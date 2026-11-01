@@ -52,12 +52,10 @@ _AGENTS_CLOSURE = {
     "cogniverse-core",
     "cogniverse-synthetic",
     "cogniverse-vespa",
+    "cogniverse-evaluation",
     "cogniverse-agents",
 }
-_APP_CLOSURE = _AGENTS_CLOSURE | {
-    "cogniverse-evaluation",
-    "cogniverse-telemetry-phoenix",
-}
+_APP_CLOSURE = _AGENTS_CLOSURE | {"cogniverse-telemetry-phoenix"}
 BASE_CLOSURES = {
     "cogniverse-agents": _AGENTS_CLOSURE,
     "cogniverse-runtime": _APP_CLOSURE | {"cogniverse-runtime"},
