@@ -32,6 +32,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     LOOP_BREAKING_TEMPERATURE,
     REPEATED_SPEECH_AGREEMENT,
     TRANSCRIBE_ATTEMPTS,
+    EmptyTranscriptError,
     compression_ratio,
     pcm16_wav_samples,
     reaches_chunk_end,
@@ -43,6 +44,7 @@ from cogniverse_foundation.inference_specs import (
     VLLM_IMAGE_TAG,
     get_inference_service_spec,
 )
+from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
 pytestmark = [
@@ -761,15 +763,22 @@ def test_a_server_answering_empty_for_speech_fails_the_transcription(
     with _Server(
         speech_chunks, upstream=vllm_asr_url, rewrite=lambda index, fields: ""
     ) as server:
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        with pytest.raises(ContentProcessingError) as raised:
+            _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
 
-    assert set(transcript) == {"video_id", "error", "full_text", "segments"}
-    assert (transcript["full_text"], transcript["segments"]) == ("", [])
-    assert transcript["error"].startswith(f"{SPEECH_CLIP}: chunk 0 (0.00-")
-    assert transcript["error"].endswith(
+    assert raised.value.context == {
+        "original_type": "EmptyTranscriptError",
+        "content_path": str(SPEECH_CLIP),
+        "stage": "transcription",
+        "profile": None,
+    }
+    assert type(raised.value.__cause__) is EmptyTranscriptError
+    assert raised.value.args[0].startswith(f"{SPEECH_CLIP}: chunk 0 (0.00-")
+    assert raised.value.args[0].endswith(
         "carries sound but came back with an empty transcript on all "
         f"{TRANSCRIBE_ATTEMPTS} attempts"
     )
+    assert list((tmp_path / "transcripts").iterdir()) == []
     assert server.of_chunk(0) == [
         (fmt, t) for t in FALLBACK_TEMPERATURES for fmt in (V, J)
     ]

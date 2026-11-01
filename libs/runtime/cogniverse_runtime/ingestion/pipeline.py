@@ -685,10 +685,8 @@ class VideoIngestionPipeline:
     async def set_cached_transcript(
         self, video_path: Path, transcript_data: dict[str, Any]
     ) -> None:
-        # Don't cache a failed transcription — ``transcribe_audio`` returns an
-        # ``error`` key with empty text/segments when the ASR call fails;
-        # caching it would serve the stale failure on re-ingest even after ASR
-        # recovers.
+        # A transcript carrying an ``error`` key records a failure; it is
+        # never cached.
         if not self.cache or not transcript_data or transcript_data.get("error"):
             return
         await self.cache.set_transcript(
@@ -838,13 +836,13 @@ class VideoIngestionPipeline:
     @staticmethod
     def _embedding_run_status(
         processing_results: dict[str, Any],
-    ) -> tuple[str, str | None, list[str]]:
+    ) -> tuple[str, str | None, list[dict[str, str]]]:
         """Derive (status, error, errors) from the embedding stage result.
 
-        A run that loses any segment or feed is a data-loss failure; returning
-        ``completed`` would make the missing search documents indistinguishable
-        from a correct ingest. No embedding stage (embeddings disabled) is a
-        success.
+        ``completed``: every document fed. ``partial``: some segments failed
+        (each named in ``errors``) and at least one document fed. ``failed``:
+        nothing fed, or documents lost with no segment named. No embedding
+        stage (embeddings disabled) is ``completed``.
         """
         if "embeddings" not in processing_results:
             return "completed", None, []
@@ -889,12 +887,20 @@ class VideoIngestionPipeline:
         errors_value = embed["errors"]
         if type(errors_value) is not list:
             return malformed(
-                "field 'errors' must be a list of strings, "
+                "field 'errors' must be a list of segment failures, "
                 f"got {type(errors_value).__name__}"
             )
+        record_fields = {"segment_id", "error_type", "error"}
         for index, value in enumerate(errors_value):
-            if type(value) is not str or not value.strip():
-                return malformed(f"field 'errors[{index}]' must be a non-empty string")
+            if (
+                type(value) is not dict
+                or set(value) != record_fields
+                or any(type(v) is not str or not v.strip() for v in value.values())
+            ):
+                return malformed(
+                    f"field 'errors[{index}]' must be an object of non-empty "
+                    "strings segment_id, error_type and error"
+                )
 
         total = counts["total_documents"]
         processed = counts["documents_processed"]
@@ -917,12 +923,19 @@ class VideoIngestionPipeline:
                 f"embedding stage fed 0 of {total} documents to the backend",
                 errors,
             )
-        if errors:
-            noun = "error" if len(errors) == 1 else "errors"
+        if errors and fed == 0:
+            noun = "segment" if len(errors) == 1 else "segments"
             return (
                 "failed",
-                f"embedding stage reported {len(errors)} {noun} after feeding "
-                f"{fed} of {total} documents",
+                f"embedding stage fed no documents; {len(errors)} {noun} failed",
+                errors,
+            )
+        if errors:
+            noun = "segment" if len(errors) == 1 else "segments"
+            return (
+                "partial",
+                f"embedding stage fed {fed} of {total} documents; "
+                f"{len(errors)} {noun} failed",
                 errors,
             )
         if total > 0 and fed != total:
@@ -1393,10 +1406,21 @@ class VideoIngestionPipeline:
         successful = sum(
             1 for r in results if isinstance(r, dict) and r.get("status") == "completed"
         )
+        partial = sum(
+            1 for r in results if isinstance(r, dict) and r.get("status") == "partial"
+        )
         failed = len(results) - successful
         cancelled = sum(
             1 for r in results if isinstance(r, dict) and r.get("status") == "cancelled"
         )
+        if cancelled > 0:
+            batch_status = "cancelled"
+        elif failed == 0:
+            batch_status = "completed"
+        elif successful + partial > 0:
+            batch_status = "partial"
+        else:
+            batch_status = "failed"
 
         self.logger.info(
             f"Concurrent processing completed: {successful}/{len(video_files)} successful in {total_time:.1f}s"
@@ -1419,21 +1443,7 @@ class VideoIngestionPipeline:
                     message=f"Ingestion cancelled: {successful} completed, {cancelled} cancelled",
                 )
             )
-        elif failed > 0:
-            await self._emit_event(
-                create_complete_event(
-                    task_id=self.job_id,
-                    tenant_id=self.tenant_id,
-                    result={
-                        "successful": successful,
-                        "failed": failed,
-                        "total": len(video_files),
-                    },
-                    summary=f"Ingestion completed with errors: {successful}/{len(video_files)} successful",
-                    execution_time_seconds=total_time,
-                )
-            )
-        else:
+        elif failed == 0:
             await self._emit_event(
                 create_complete_event(
                     task_id=self.job_id,
@@ -1448,16 +1458,14 @@ class VideoIngestionPipeline:
                 )
             )
 
-        # Return structured result with job_id
+        # A batch with failed videos ends without a completion event: its
+        # terminal status reports it.
         return {
             "job_id": self.job_id,
-            "status": (
-                "cancelled"
-                if cancelled > 0
-                else ("completed" if failed == 0 else "completed_with_errors")
-            ),
+            "status": batch_status,
             "total_videos": len(video_files),
             "successful": successful,
+            "partial": partial,
             "failed": failed,
             "cancelled": cancelled,
             "execution_time_seconds": total_time,

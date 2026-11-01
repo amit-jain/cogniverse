@@ -430,7 +430,8 @@ async def get_active(redis: aioredis.Redis, tenant_id: str) -> int:
 STATUS_STREAM_KEY_PREFIX = "ingest:status:"
 
 # Status states after which a job's stream receives no further events.
-TERMINAL_STATUS_STATES = frozenset({"complete", "failed", "cancelled"})
+# ``partial``: some segments were indexed and the rest are named as failed.
+TERMINAL_STATUS_STATES = frozenset({"complete", "partial", "failed", "cancelled"})
 
 
 def _status_stream_key(ingest_id: str) -> str:

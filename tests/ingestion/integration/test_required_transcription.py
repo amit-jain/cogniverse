@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+import requests
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError
 
@@ -22,6 +23,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     pcm16_wav_samples,
     split_for_whisper,
 )
+from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion_worker import idempotency, queue
@@ -320,6 +322,33 @@ async def test_asr_failure_fails_job_and_allows_plain_resubmission(
     assert retried.existing is False
     assert retried.state == "queued"
     assert retried.ingest_id != submitted.ingest_id
+
+
+def test_transcription_failure_raises_and_writes_no_transcript(failing_asr, tmp_path):
+    """A failing ASR call raises with the video and stage; no transcript file
+    is written and no dict standing in for a transcript is returned."""
+    endpoint, _, release = failing_asr
+    release.set()
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    processor = AudioProcessor(logging.getLogger(__name__), endpoint=endpoint)
+
+    with pytest.raises(ContentProcessingError) as raised:
+        processor.transcribe_audio(video, tmp_path / "out")
+
+    assert raised.value.context == {
+        "original_type": "HTTPError",
+        "content_path": str(video),
+        "stage": "transcription",
+        "profile": None,
+    }
+    assert raised.value.args == (
+        f"503 Server Error: Service Unavailable for url: "
+        f"{endpoint}/v1/audio/transcriptions",
+    )
+    assert type(raised.value.__cause__) is requests.HTTPError
+    assert raised.value.__cause__.response.status_code == 503
+    assert list((tmp_path / "out" / "transcripts").iterdir()) == []
 
 
 @pytest.mark.asyncio

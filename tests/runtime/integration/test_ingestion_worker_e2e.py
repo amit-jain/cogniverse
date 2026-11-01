@@ -201,7 +201,13 @@ async def _local_path_failure_processor(job: IngestJob) -> dict:
             f"content_path={LOCAL_COPY}, stage=transcription, "
             "profile=video_colpali_smol500_mv_frame)"
         ),
-        "errors": [f"ffmpeg could not open {LOCAL_COPY}"],
+        "errors": [
+            {
+                "segment_id": f"{job.ingest_id}_seg_0",
+                "error_type": "CalledProcessError",
+                "error": f"ffmpeg could not open {LOCAL_COPY}",
+            }
+        ],
         "results": {},
     }
 
@@ -511,7 +517,8 @@ class TestEnqueueAndWorker:
                     f"data found when processing input: '{LOCAL_NAME}' (Context: "
                     f"content_path={LOCAL_NAME}, stage=transcription, "
                     "profile=video_colpali_smol500_mv_frame) "
-                    f"[ffmpeg could not open {LOCAL_NAME}]"
+                    f"[{submission.ingest_id}_seg_0: CalledProcessError: "
+                    f"ffmpeg could not open {LOCAL_NAME}]"
                 ),
                 "error_type": "IngestPipelineError",
             }

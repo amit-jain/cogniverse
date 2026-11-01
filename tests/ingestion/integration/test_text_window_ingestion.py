@@ -309,8 +309,13 @@ def test_window_service_failure_fails_the_document_instead_of_truncating():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing failed for model "
-            f"{MODEL!r} at {endpoint}"
+            {
+                "segment_id": "faulted_faulted",
+                "error_type": "HTTPError",
+                "error": (
+                    f"remote ColBERT windowing failed for model {MODEL!r} at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -339,8 +344,15 @@ def test_partial_window_coverage_fails_the_document():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing returned spans covering "
-            f"0..100 of {len(text)} characters from model {MODEL!r} at {endpoint}"
+            {
+                "segment_id": "clipped_clipped",
+                "error_type": "RuntimeError",
+                "error": (
+                    "remote ColBERT windowing returned spans covering "
+                    f"0..100 of {len(text)} characters from model {MODEL!r} "
+                    f"at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -369,8 +381,15 @@ def test_gapped_window_coverage_fails_the_document():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing returned spans that break at "
-            f"100..200 between index 0 and 1 from model {MODEL!r} at {endpoint}"
+            {
+                "segment_id": "gapped_gapped",
+                "error_type": "RuntimeError",
+                "error": (
+                    "remote ColBERT windowing returned spans that break at "
+                    f"100..200 between index 0 and 1 from model {MODEL!r} "
+                    f"at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -399,8 +418,15 @@ def test_overlapping_window_coverage_fails_the_document():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing returned spans that break at "
-            f"200..100 between index 0 and 1 from model {MODEL!r} at {endpoint}"
+            {
+                "segment_id": "overlapped_overlapped",
+                "error_type": "RuntimeError",
+                "error": (
+                    "remote ColBERT windowing returned spans that break at "
+                    f"200..100 between index 0 and 1 from model {MODEL!r} "
+                    f"at {endpoint}"
+                ),
+            }
         ]
 
 

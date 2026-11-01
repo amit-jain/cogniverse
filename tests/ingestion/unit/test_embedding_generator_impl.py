@@ -380,7 +380,13 @@ class TestEmbeddingGeneratorImpl:
         assert result.total_documents == 0
         assert result.documents_processed == 0
         assert result.documents_fed == 0
-        assert "No segments found in video_data" in result.errors
+        assert result.errors == [
+            {
+                "segment_id": "test_video",
+                "error_type": "NoSegments",
+                "error": "No segments found in video_data",
+            }
+        ]
         assert result.processing_time >= 0
 
     def test_generate_embeddings_multi_doc_mode(
@@ -529,8 +535,16 @@ class TestEmbeddingGeneratorImpl:
 
             assert result.video_id == "test_video"
             assert result.documents_processed == 0
-            assert "Segment 0: Embedding error" in result.errors
-            assert "Segment 1: Embedding error" in result.errors
+            assert result.errors[0] == {
+                "segment_id": "test_video_seg_0",
+                "error_type": "Exception",
+                "error": "Embedding error",
+            }
+            assert result.errors[1] == {
+                "segment_id": "test_video_seg_1",
+                "error_type": "Exception",
+                "error": "Embedding error",
+            }
 
     def test_process_multi_documents_no_embeddings(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -609,7 +623,13 @@ class TestEmbeddingGeneratorImpl:
             assert result.total_documents == 1
             assert result.documents_processed == 0
             assert result.documents_fed == 0
-            assert "No embeddings generated" in result.errors
+            assert result.errors == [
+                {
+                    "segment_id": "test_video_seg_0",
+                    "error_type": "ValueError",
+                    "error": "embedding generation returned no output (see error log)",
+                }
+            ]
 
     def test_process_single_document_single_embedding(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -677,7 +697,13 @@ class TestEmbeddingGeneratorImpl:
                 result.documents_processed == 1
             )  # Still creates document with successful embeddings
             assert result.documents_fed == 1
-            assert "Segment 1: Segment error" in result.errors
+            assert result.errors == [
+                {
+                    "segment_id": "test_video_seg_1",
+                    "error_type": "Exception",
+                    "error": "Segment error",
+                }
+            ]
 
     def test_generate_segment_embeddings_chunk_path(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -694,7 +720,7 @@ class TestEmbeddingGeneratorImpl:
             generator, "_generate_chunk_embeddings", return_value=mock_embeddings
         ) as mock_chunk:
             result = generator._generate_segment_embeddings(
-                segment, Path("/video.mp4"), {}
+                segment, Path("/video.mp4"), {}, "video_seg_0"
             )
 
             mock_chunk.assert_called_once_with(Path("/path/to/chunk.mp4"))
@@ -715,7 +741,7 @@ class TestEmbeddingGeneratorImpl:
             generator, "_generate_chunk_embeddings", return_value=mock_embeddings
         ) as mock_chunk:
             result = generator._generate_segment_embeddings(
-                segment, Path("/video.mp4"), {}
+                segment, Path("/video.mp4"), {}, "video_seg_0"
             )
 
             mock_chunk.assert_called_once_with(Path("/path/to/video.mp4"))
@@ -736,7 +762,7 @@ class TestEmbeddingGeneratorImpl:
             generator, "_generate_frame_embeddings", return_value=mock_embeddings
         ) as mock_frame:
             result = generator._generate_segment_embeddings(
-                segment, Path("/video.mp4"), {}
+                segment, Path("/video.mp4"), {}, "video_seg_0"
             )
 
             mock_frame.assert_called_once_with(Path("/path/to/frame.jpg"))
@@ -757,7 +783,7 @@ class TestEmbeddingGeneratorImpl:
             generator, "_generate_frame_embeddings", return_value=mock_embeddings
         ) as mock_frame:
             result = generator._generate_segment_embeddings(
-                segment, Path("/video.mp4"), {}
+                segment, Path("/video.mp4"), {}, "video_seg_0"
             )
 
             mock_frame.assert_called_once_with(Path("/path/to/frame.png"))
@@ -778,27 +804,31 @@ class TestEmbeddingGeneratorImpl:
             generator, "_generate_time_segment_embeddings", return_value=mock_embeddings
         ) as mock_time:
             result = generator._generate_segment_embeddings(
-                segment, Path("/video.mp4"), {}
+                segment, Path("/video.mp4"), {}, "video_seg_0"
             )
 
-            mock_time.assert_called_once_with(Path("/video.mp4"), 10.0, 20.0)
+            mock_time.assert_called_once_with(
+                Path("/video.mp4"), 10.0, 20.0, segment_id="video_seg_0"
+            )
             np.testing.assert_array_equal(result, mock_embeddings)
 
     def test_generate_segment_embeddings_unknown_type(
         self, frame_based_config, mock_logger, mock_backend_client
     ):
-        """Test _generate_segment_embeddings with unknown segment type."""
+        """A segment with no path and no time range is malformed input."""
         generator = EmbeddingGeneratorImpl(
             frame_based_config, mock_logger, mock_backend_client
         )
 
         segment = {"unknown_field": "unknown_value"}
 
-        result = generator._generate_segment_embeddings(segment, Path("/video.mp4"), {})
+        with pytest.raises(ValueError) as raised:
+            generator._generate_segment_embeddings(
+                segment, Path("/video.mp4"), {}, "video_seg_4"
+            )
 
-        assert result is None
-        mock_logger.warning.assert_called_with(
-            "Unknown segment type: dict_keys(['unknown_field'])"
+        assert str(raised.value) == (
+            "Segment video_seg_4 has no path and no time range: keys ['unknown_field']"
         )
 
     @patch("torch.no_grad")
@@ -1321,7 +1351,7 @@ class TestEmbeddingGeneratorImpl:
         mock_no_grad.return_value = ctx
 
         result = generator._generate_time_segment_embeddings(
-            Path("/path/to/video.mp4"), 0.0, 30.0
+            Path("/path/to/video.mp4"), 0.0, 30.0, segment_id="video_seg_0"
         )
 
         mock_get_model.assert_called_once()
@@ -1516,6 +1546,48 @@ class TestEmbeddingGeneratorImpl:
             f"unexpected shape (3,){_EMPTY_EMBEDDING_CONTEXT}"
         )
 
+    @pytest.mark.requires_ffmpeg
+    def test_time_segment_service_failure_raises_naming_the_segment(
+        self, mock_logger, mock_backend_client
+    ):
+        """A 503 from the segment embedding service raises with the segment
+        id and the HTTP cause; the segment is never returned as no vector."""
+        with _chunk_embedding_server(lambda body: (503, {"error": "overloaded"})) as (
+            base_url,
+            requests_seen,
+        ):
+            generator = EmbeddingGeneratorImpl(
+                {
+                    "embedding_model": "google/embeddinggemma-2",
+                    "model_loader": "embeddinggemma2",
+                    "remote_inference_url": base_url,
+                    "modalities": ["video"],
+                    "schema_name": "video_embeddinggemma2_sv_chunk_6s",
+                },
+                mock_logger,
+                mock_backend_client,
+            )
+            with pytest.raises(EmbeddingGenerationError) as raised:
+                generator._generate_time_segment_embeddings(
+                    _SAMPLE_VIDEO, 0.0, 2.0, segment_id="clip_seg_3"
+                )
+
+        assert raised.value.segment_id == "clip_seg_3"
+        assert str(raised.value) == (
+            f"Time segment embedding failed for {_SAMPLE_VIDEO}: "
+            f"InferenceServiceUnavailableError: vllm_omni_embed at {base_url} "
+            f'failed (503): {{"error": "overloaded"}} (Context: '
+            "segment_id=clip_seg_3, model_name=None, segment_count=None, "
+            "embedding_type=None)"
+        )
+        http_error = raised.value.__cause__.__cause__
+        assert type(http_error) is requests.HTTPError
+        assert http_error.response.status_code == 503
+        # One attempt at the client: the ingestion pipeline retries a segment.
+        assert [
+            body["messages"][0]["content"][0]["type"] for body in requests_seen
+        ] == ["video_url"]
+
     def test_generate_time_segment_embeddings_segment_embedder(
         self, frame_based_config, mock_logger, mock_backend_client
     ):
@@ -1531,7 +1603,7 @@ class TestEmbeddingGeneratorImpl:
         }
 
         result = generator._generate_time_segment_embeddings(
-            Path("/video.mp4"), 10.0, 20.0
+            Path("/video.mp4"), 10.0, 20.0, segment_id="video_seg_1"
         )
 
         np.testing.assert_array_equal(result, mock_embeddings)
@@ -1549,11 +1621,18 @@ class TestEmbeddingGeneratorImpl:
         generator.segment_loader = Mock()
         generator.segment_loader.process_video_segment.return_value = None
 
-        result = generator._generate_time_segment_embeddings(
-            Path("/video.mp4"), 10.0, 20.0
-        )
+        with pytest.raises(EmbeddingGenerationError) as raised:
+            generator._generate_time_segment_embeddings(
+                Path("/video.mp4"), 10.0, 20.0, segment_id="video_seg_1"
+            )
 
-        assert result is None
+        assert raised.value.segment_id == "video_seg_1"
+        assert str(raised.value) == (
+            "Time segment embedding failed for /video.mp4: "
+            f"{frame_based_config['model_loader']} returned no embeddings "
+            "(Context: segment_id=video_seg_1, model_name=None, "
+            "segment_count=None, embedding_type=None)"
+        )
 
     @patch("torch.no_grad")
     @patch("cv2.cvtColor")
@@ -1605,7 +1684,7 @@ class TestEmbeddingGeneratorImpl:
         mock_no_grad.return_value = context_manager
 
         result = generator._generate_time_segment_embeddings(
-            Path("/video.mp4"), 10.0, 20.0
+            Path("/video.mp4"), 10.0, 20.0, segment_id="video_seg_1"
         )
 
         assert result is not None
@@ -1616,7 +1695,9 @@ class TestEmbeddingGeneratorImpl:
         # segment must reuse the same capture, and release happens when the
         # generator finishes the video.
         mock_cap.isOpened.return_value = True
-        generator._generate_time_segment_embeddings(Path("/video.mp4"), 20.0, 30.0)
+        generator._generate_time_segment_embeddings(
+            Path("/video.mp4"), 20.0, 30.0, segment_id="video_seg_2"
+        )
         assert mock_video_capture.call_count == 1, "capture must be reused"
         mock_cap.release.assert_not_called()
         generator._release_video_capture()
@@ -1639,11 +1720,17 @@ class TestEmbeddingGeneratorImpl:
         mock_cap.read.return_value = (False, None)
         mock_video_capture.return_value = mock_cap
 
-        result = generator._generate_time_segment_embeddings(
-            Path("/video.mp4"), 10.0, 20.0
-        )
+        with pytest.raises(EmbeddingGenerationError) as raised:
+            generator._generate_time_segment_embeddings(
+                Path("/video.mp4"), 10.0, 20.0, segment_id="video_seg_1"
+            )
 
-        assert result is None
+        assert raised.value.segment_id == "video_seg_1"
+        assert str(raised.value) == (
+            "Time segment embedding failed for /video.mp4: no readable frames "
+            "between 10.0s and 20.0s (Context: segment_id=video_seg_1, "
+            "model_name=None, segment_count=None, embedding_type=None)"
+        )
 
     def test_extract_segments_document_files(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -1837,7 +1924,11 @@ class TestEmbeddingGeneratorImpl:
         )
         assert result.documents_processed == 0
         assert len(result.errors) == 1
-        assert "no extracted text" in result.errors[0]
+        assert result.errors[0] == {
+            "segment_id": "test_d1",
+            "error_type": "ValueError",
+            "error": "Document 'empty.txt' has no extracted text.",
+        }
 
 
 @pytest.mark.unit
@@ -2222,7 +2313,11 @@ class TestRemoteFrameBatching:
         generator = self._generator_with_remote(frame_config, calls)
         segments = self._frame_segments(tmp_path, 8)
 
-        results = list(generator._iter_segment_embeddings(segments, Path("v.mp4"), {}))
+        results = list(
+            generator._iter_segment_embeddings(
+                segments, Path("v.mp4"), {"video_id": "v"}
+            )
+        )
 
         assert calls == [8], f"expected one batched call, got batches {calls}"
         assert [idx for idx, _, _ in results] == list(range(8))
@@ -2244,7 +2339,11 @@ class TestRemoteFrameBatching:
         sentinel = np.ones((2, 16), dtype=np.float32)
         generator._generate_segment_embeddings = Mock(return_value=sentinel)
 
-        results = list(generator._iter_segment_embeddings(segments, Path("v.mp4"), {}))
+        results = list(
+            generator._iter_segment_embeddings(
+                segments, Path("v.mp4"), {"video_id": "v"}
+            )
+        )
 
         # Two frame runs → two remote calls of sizes 2 and 1; the time
         # segment goes through the single-segment path in position.
@@ -2252,7 +2351,7 @@ class TestRemoteFrameBatching:
         assert [idx for idx, _, _ in results] == [0, 1, 2, 3]
         assert results[2][2] is sentinel
         generator._generate_segment_embeddings.assert_called_once_with(
-            time_seg, Path("v.mp4"), {}
+            time_seg, Path("v.mp4"), {"video_id": "v"}, "v_seg_2"
         )
 
     def test_failed_batch_falls_back_to_single_frames(self, frame_config, tmp_path):
@@ -2270,7 +2369,11 @@ class TestRemoteFrameBatching:
 
         generator.processor.process_images = flaky_process_images
 
-        results = list(generator._iter_segment_embeddings(segments, Path("v.mp4"), {}))
+        results = list(
+            generator._iter_segment_embeddings(
+                segments, Path("v.mp4"), {"video_id": "v"}
+            )
+        )
 
         # One failed batch of 3, then three single-frame retries.
         assert calls == [3, 1, 1, 1]
@@ -2369,7 +2472,9 @@ class TestFeedRejectionSurfacing:
         fed = impl._feed_documents([Mock()] * 3, errors=errors)
 
         assert fed == 2
-        assert errors == ["document doc-bad: rejected at feed (HTTP 400)"]
+        assert errors == [
+            {"segment_id": "doc-bad", "error_type": "FeedRejected", "error": "HTTP 400"}
+        ]
 
     def test_feed_documents_without_errors_list_still_returns_count(self):
         impl = self._impl()

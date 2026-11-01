@@ -8,8 +8,8 @@ public URLs are:
 Events replay from the start of the job (so a late-connecting client
 sees the full history), then long-poll the Redis stream for new
 events. The connection closes when a terminal event (``complete``,
-``failed`` or ``cancelled``) is observed, or after ``timeout_seconds`` of
-inactivity.
+``partial``, ``failed`` or ``cancelled``) is observed, or after
+``timeout_seconds`` of inactivity.
 """
 
 from __future__ import annotations

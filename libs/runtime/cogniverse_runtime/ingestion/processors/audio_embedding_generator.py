@@ -20,6 +20,7 @@ from cogniverse_foundation.config.inference_auth import inference_headers
 from cogniverse_foundation.config.inference_service import (
     require_in_process_backend,
 )
+from cogniverse_runtime.ingestion.exceptions import EmbeddingGenerationError
 
 logger = logging.getLogger(__name__)
 
@@ -327,37 +328,43 @@ class AudioEmbeddingGenerator:
 
         Returns:
             768-dim semantic embedding
+
+        Raises:
+            EmbeddingGenerationError: ``text`` is blank, or the embedder failed.
         """
+        model_name = self._semantic_model_name or "default semantic embedder"
         if not text or not text.strip():
-            logger.warning("Empty text provided for semantic embedding")
-            return np.zeros(768, dtype=np.float32)
+            raise EmbeddingGenerationError(
+                "Semantic embedding needs non-empty text",
+                model_name=model_name,
+                embedding_type="semantic",
+            )
 
         try:
-            # Generate embedding
             embedding = self.semantic_model.encode(
                 text,
                 convert_to_numpy=True,
                 normalize_embeddings=True,
             )
-
-            # Ensure exactly 768 dimensions
-            if embedding.shape[0] != 768:
-                logger.warning(
-                    f"Semantic embedding has {embedding.shape[0]} dims, expected 768"
-                )
-                if embedding.shape[0] > 768:
-                    embedding = embedding[:768]
-                else:
-                    # Pad with zeros
-                    padding = np.zeros(768 - embedding.shape[0])
-                    embedding = np.concatenate([embedding, padding])
-
-            return embedding
-
         except Exception as e:
-            logger.error(f"Failed to generate semantic embedding: {e}")
-            # Return zero vector on failure
-            return np.zeros(768, dtype=np.float32)
+            raise EmbeddingGenerationError(
+                f"Semantic embedding failed: {type(e).__name__}: {e}",
+                model_name=model_name,
+                embedding_type="semantic",
+            ) from e
+
+        # Ensure exactly 768 dimensions
+        if embedding.shape[0] != 768:
+            logger.warning(
+                f"Semantic embedding has {embedding.shape[0]} dims, expected 768"
+            )
+            if embedding.shape[0] > 768:
+                embedding = embedding[:768]
+            else:
+                padding = np.zeros(768 - embedding.shape[0])
+                embedding = np.concatenate([embedding, padding])
+
+        return embedding
 
     def generate_embeddings(
         self,
@@ -365,7 +372,7 @@ class AudioEmbeddingGenerator:
         audio_array: Optional[np.ndarray] = None,
         transcript: Optional[str] = None,
         sample_rate: int = 48000,
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
         """
         Generate both acoustic and semantic embeddings
 
@@ -376,20 +383,15 @@ class AudioEmbeddingGenerator:
             sample_rate: Audio sample rate
 
         Returns:
-            Tuple of (acoustic_embedding [512], semantic_embedding [768])
+            Tuple of (acoustic_embedding [512], semantic_embedding [768]); the
+            semantic embedding is None when there is no transcript to embed.
         """
-        # Generate acoustic embedding
         acoustic_embedding = self.generate_acoustic_embedding(
             audio_path=audio_path,
             audio_array=audio_array,
             sample_rate=sample_rate,
         )
-
-        # Generate semantic embedding
-        if transcript:
-            semantic_embedding = self.generate_semantic_embedding(transcript)
-        else:
-            logger.warning("No transcript provided for semantic embedding")
-            semantic_embedding = np.zeros(768, dtype=np.float32)
-
+        semantic_embedding = (
+            self.generate_semantic_embedding(transcript) if transcript else None
+        )
         return acoustic_embedding, semantic_embedding

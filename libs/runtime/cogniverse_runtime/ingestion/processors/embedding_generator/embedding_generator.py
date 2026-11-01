@@ -12,12 +12,15 @@ from typing import Any
 
 @dataclass
 class EmbeddingResult:
+    """One embedding run. ``errors`` holds a ``{segment_id, error_type,
+    error}`` record for every segment or document the run did not index."""
+
     video_id: str
     total_documents: int
     documents_processed: int
     documents_fed: int
     processing_time: float
-    errors: list[str]
+    errors: list[dict[str, str]]
     metadata: dict[str, Any]
 
 

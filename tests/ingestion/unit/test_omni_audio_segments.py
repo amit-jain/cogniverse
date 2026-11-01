@@ -37,7 +37,7 @@ def _window_seconds(body: dict) -> float:
 
 
 class _Server:
-    def __init__(self, fail_on_window: int | None = None) -> None:
+    def __init__(self, fail_on_window: int | None = None, status: int = 500) -> None:
         self.windows: list[float] = []
         owner = self
 
@@ -47,13 +47,13 @@ class _Server:
                 seconds = _window_seconds(body)
                 owner.windows.append(round(seconds, 2))
                 if fail_on_window is not None and round(seconds) == fail_on_window:
-                    status, payload = 500, {"error": "engine dead"}
+                    code, payload = status, {"error": "engine dead"}
                 else:
                     vector = [0.0] * 768
                     vector[round(seconds)] = 1.0
-                    status, payload = 200, {"data": [{"index": 0, "embedding": vector}]}
+                    code, payload = 200, {"data": [{"index": 0, "embedding": vector}]}
                 data = json.dumps(payload).encode()
-                self.send_response(status)
+                self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -187,10 +187,20 @@ def test_each_window_becomes_one_document_with_its_own_vector(tmp_path):
     } == {("clip", "rain.wav", str(clip), "en", 25.0, "s3://bucket/rain.wav")}
 
 
-def test_a_failed_window_feeds_nothing_for_the_file(tmp_path):
+@pytest.mark.parametrize(
+    ("status", "attempts", "error_type"),
+    [(500, 2, "HTTPError"), (400, 1, "ValueError")],
+)
+def test_a_failed_window_is_named_and_the_files_other_windows_feed(
+    tmp_path, status, attempts, error_type
+):
+    """A window whose service call fails is attempted once more when the
+    failure is transient (5xx) and not again when it is the request's fault
+    (4xx); it is then recorded under its document id, never fed as a vector,
+    and the file's other windows feed."""
     clip = _tone(tmp_path / "clip.wav", 25.0)
     backend = _RecordingBackend()
-    with _Server(fail_on_window=5) as server:
+    with _Server(fail_on_window=5, status=status) as server:
         result = _generator(server.url, backend).generate_embeddings(
             {
                 "video_id": "clip",
@@ -200,9 +210,25 @@ def test_a_failed_window_feeds_nothing_for_the_file(tmp_path):
             tmp_path,
         )
 
-    assert backend.fed == []
-    assert (result.documents_processed, result.documents_fed) == (0, 0)
+    assert sorted(server.windows) == [5.0] * attempts + [10.0, 10.0]
+    assert [doc.id for doc in backend.fed] == ["clip_clip_w0000", "clip_clip_w0001"]
+    assert [
+        int(np.argmax(doc.embeddings["embedding"]["data"])) for doc in backend.fed
+    ] == [10, 10]
+    assert (
+        result.total_documents,
+        result.documents_processed,
+        result.documents_fed,
+    ) == (3, 2, 2)
+    reason = (
+        f"{server.url} rejected the request (400): "
+        if status == 400
+        else f"{server.url} failed (500): "
+    )
     assert result.errors == [
-        f"Audio 0: vllm_omni_embed at {server.url} failed (500): "
-        '{"error": "engine dead"}'
+        {
+            "segment_id": "clip_clip_w0002",
+            "error_type": error_type,
+            "error": f"vllm_omni_embed at {reason}" + '{"error": "engine dead"}',
+        }
     ]

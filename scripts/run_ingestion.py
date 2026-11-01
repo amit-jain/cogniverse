@@ -228,17 +228,17 @@ async def main_async():
             total_docs_fed = sum(
                 r.get("results", {}).get("embeddings", {}).get("documents_fed", 0)
                 for r in per_item_results
-                if isinstance(r, dict) and r.get("status") == "completed"
+                if isinstance(r, dict) and r.get("status") in ("completed", "partial")
             )
+            status_text = {
+                "completed": "completed",
+                "partial": "partially completed",
+                "failed": "failed",
+                "cancelled": "cancelled",
+            }[job_result["status"]]
         else:
             num_items = successful = total_docs_fed = failed = 0
-
-        if successful == 0:
             status_text = "failed"
-        elif successful < num_items:
-            status_text = "partially completed"
-        else:
-            status_text = "completed"
 
         print(f"\nProfile {profile} {status_text}!")
         print(f"   Time: {total_time:.2f} seconds")

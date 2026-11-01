@@ -5,8 +5,12 @@ Custom Exception Classes for Generic Ingestion Pipeline.
 Simplified exception hierarchy for any type of content ingestion.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+import httpx
+import requests
 
 
 class PipelineException(Exception):
@@ -45,7 +49,10 @@ class ContentProcessingError(PipelineException):
 
 
 class EmbeddingGenerationError(PipelineException):
-    """Raised when embedding generation fails."""
+    """Raised when embedding generation fails.
+
+    ``segment_id`` names the segment whose embedding failed, when one did.
+    """
 
     def __init__(
         self,
@@ -55,6 +62,7 @@ class EmbeddingGenerationError(PipelineException):
         embedding_type: str | None = None,
         **context,
     ):
+        self.segment_id = context.get("segment_id")
         context.update(
             {
                 "model_name": model_name,
@@ -142,3 +150,48 @@ def wrap_backend_error(
         original_error=str(original_exception),
         original_type=type(original_exception).__name__,
     )
+
+
+def failure_record(segment_id: str, error_type: str, error: str) -> dict[str, str]:
+    """The record a run's result carries for a segment it did not index."""
+    return {"segment_id": segment_id, "error_type": error_type, "error": error}
+
+
+def segment_failure(segment_id: str, error: BaseException) -> dict[str, str]:
+    """The record of ``segment_id`` failing with ``error``; ``error_type``
+    names the root of the error's cause chain."""
+    root = error
+    while root.__cause__ is not None:
+        root = root.__cause__
+    return failure_record(segment_id, type(root).__name__, str(error))
+
+
+def describe_segment_failures(failures: Iterable[dict[str, str]]) -> str:
+    """One line naming every failed segment, its error type and its error."""
+    return "; ".join(
+        f"{f['segment_id']}: {f['error_type']}: {f['error']}" for f in failures
+    )
+
+
+def is_transient_failure(error: BaseException) -> bool:
+    """Whether another attempt can succeed: a transport error, a timeout or an
+    HTTP 5xx somewhere in ``error``'s cause chain. An HTTP 4xx, malformed
+    input and everything else are permanent."""
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, (requests.HTTPError, httpx.HTTPStatusError)):
+            response = current.response
+            return response is not None and response.status_code >= 500
+        if isinstance(
+            current,
+            (
+                requests.ConnectionError,
+                requests.Timeout,
+                httpx.TransportError,
+                ConnectionError,
+                TimeoutError,
+            ),
+        ):
+            return True
+        current = current.__cause__
+    return False

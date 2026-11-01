@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
@@ -342,15 +343,21 @@ class TestAudioProcessor:
             mock_output_manager_instance.get_processing_dir.return_value = temp_dir
             mock_output_manager.return_value = mock_output_manager_instance
 
-            result = processor.transcribe_audio(nonexistent_file)
+            with pytest.raises(ContentProcessingError) as raised:
+                processor.transcribe_audio(nonexistent_file)
             # The container is opened before either transcription branch, so
             # a missing file is reported by that open and never reaches the
             # model.
-            assert result["error"] == (
-                f"[Errno 2] No such file or directory: '{nonexistent_file}'"
+            assert raised.value.args == (
+                f"[Errno 2] No such file or directory: '{nonexistent_file}'",
             )
-            assert result["full_text"] == ""
-            assert result["segments"] == []
+            assert raised.value.context == {
+                "original_type": "FileNotFoundError",
+                "content_path": str(nonexistent_file),
+                "stage": "transcription",
+                "profile": None,
+            }
+            assert (temp_dir / "nonexistent_transcript.json").exists() is False
             mock_model.transcribe.assert_not_called()
 
     @patch("whisper.load_model")
@@ -369,10 +376,10 @@ class TestAudioProcessor:
             mock_output_manager_instance.get_processing_dir.return_value = temp_dir
             mock_output_manager.return_value = mock_output_manager_instance
 
-            result = processor.transcribe_audio(sample_audio_bearing_path)
-            # Should return error result instead of raising
-            assert "error" in result
-            assert "Whisper error" in result["error"]
+            with pytest.raises(ContentProcessingError) as raised:
+                processor.transcribe_audio(sample_audio_bearing_path)
+            assert raised.value.args == ("Whisper error",)
+            assert raised.value.context["original_type"] == "Exception"
 
     def test_transcribe_audio_output_directory_structure(
         self, processor, temp_dir, sample_audio_bearing_path

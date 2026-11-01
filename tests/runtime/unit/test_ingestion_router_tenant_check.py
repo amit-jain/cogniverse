@@ -704,8 +704,8 @@ async def test_partial_batch_failure_lands_in_job_status(
     monkeypatch, tmp_path, shared_state_redis
 ):
     """The background ingestion task reads the pipeline's per-video results:
-    a 2-of-3 batch must surface the failed video id + reason and the
-    completed_with_errors status — not report completed with no errors."""
+    a 2-of-3 batch surfaces the failed video and its reason, records
+    ``partial`` and ends its task ``partial`` — never complete."""
     from unittest.mock import MagicMock
 
     from cogniverse_runtime.routers import ingestion as ing
@@ -717,7 +717,7 @@ async def test_partial_batch_failure_lands_in_job_status(
         async def process_videos_concurrent(self, video_files, max_concurrent):
             return {
                 "job_id": "j-partial",
-                "status": "completed_with_errors",
+                "status": "partial",
                 "total_videos": 3,
                 "successful": 2,
                 "failed": 1,
@@ -751,9 +751,8 @@ async def test_partial_batch_failure_lands_in_job_status(
         key_prefix=f"test:ingestion-job:{uuid.uuid4().hex}",
     )
     await store.create("j-partial")
-    events = await _task_events(shared_state_redis).open_task(
-        INGESTION, "j-partial", "acme:acme"
-    )
+    task_events = _task_events(shared_state_redis)
+    events = await task_events.open_task(INGESTION, "j-partial", "acme:acme")
     req = ing.IngestionRequest(
         video_dir=str(tmp_path),
         profile="video_colpali_smol500_mv_frame",
@@ -769,10 +768,25 @@ async def test_partial_batch_failure_lands_in_job_status(
         events=events,
     )
     job = ing.IngestionStatus(**await store.get("j-partial"))
-    assert job.status == "completed_with_errors"
+    assert job.status == "partial"
     assert job.errors == ["bad.mp4: schema mismatch"]
     assert job.videos_processed == 2
     assert job.videos_total == 3
+    ended = await task_events.read("j-partial", kind=INGESTION)
+    assert ended.closed is True
+    assert [json.loads(data) for _, _, data in ended.events] == [
+        {
+            "state": "partial",
+            "ingest_id": "j-partial",
+            "result": {
+                "status": "partial",
+                "videos_processed": 2,
+                "errors": ["bad.mp4: schema mismatch"],
+            },
+            "error_type": "PartialIngestion",
+            "error": "bad.mp4: schema mismatch",
+        }
+    ]
 
 
 @pytest.mark.asyncio

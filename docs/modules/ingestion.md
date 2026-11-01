@@ -75,7 +75,7 @@ libs/runtime/cogniverse_runtime/ingestion_worker/
 | `queue.py` | Redis Streams primitives (`submit`, `claim`, `ack`, `autoclaim`, `times_delivered`, active counters, status streams) + the `IngestJob` dataclass that flows through the stream. `publish_status_if_absent` seeds a status stream only when it does not exist, in one server-side step, so concurrent callers restoring a reclaimed stream write exactly one event between them and a surviving stream keeps its history. |
 | `idempotency.py` | Computes a per-file SHA at upload time; subsequent uploads of the same file return the existing `ingest_id` instead of re-running the pipeline. `force=true` query-param bypasses this. `get_done_ingest_id` distinguishes a completed run from an in-flight one for the reaper. |
 | `submit_api.py` | No router defined here — `enqueue_ingestion` is the queue-submission helper called by the `POST /ingestion/upload` handler in `routers/ingestion.py` after the route has resolved the canonical tenant's profile and uploaded the file to MinIO. Takes the upload's original `filename` and writes it on the job's `queued` status event (and on a re-seeded snapshot). Computes the idempotency SHA, marks the inflight key and increments the tenant's active counter BEFORE the job becomes claimable, enqueues an `IngestJob` on Redis; once the job is queued it is listed as an active ingestion task in the task event store the caller passes as `task_events` (the runtime passes its per-process store, on its shared-state client; `TaskEventStore.register_queued`; a worker that claims it first records it itself, so a refused registration is logged); the router then returns `202 + ingest_id` (or blocks for the terminal event when `wait=true`). The XADD and the committed marker (`ingest:submitted:<sha>`) commit in one MULTI/EXEC, so a submit failure verifies that marker on a fresh read before compensating: a genuine failure clears the inflight marker and restores the counter, while a reply lost after the transaction committed (the job is durably enqueued) is treated as success — no clear, no decrement — so a resubmit cannot duplicate the job. An idempotency hit returns the existing run's `ingest_id` carrying that run's state (`complete` once the done marker is set, otherwise `in_flight`) and re-seeds its status stream when Redis has already reclaimed it — the done marker outlives the stream by days — so every `ingest_id` this helper returns is readable through `GET /ingestion/{id}/status`. |
-| `status_api.py` | `GET /ingestion/{ingest_id}/status` and `/events` — read the job's status stream; `complete`, `failed` and `cancelled` are terminal (`queue.TERMINAL_STATUS_STATES`). The same stream serves `/events/ingestion/{job_id}`. |
+| `status_api.py` | `GET /ingestion/{ingest_id}/status` and `/events` — read the job's status stream; `complete`, `partial`, `failed` and `cancelled` are terminal (`queue.TERMINAL_STATUS_STATES`). The same stream serves `/events/ingestion/{job_id}`. |
 | `backpressure.py` | Per-tenant counter for in-flight jobs + automatic 429 when the cap is hit. |
 | `reaper.py` | A worker SIGKILLed between claim and ack strands its entry in a dead consumer's PEL — `claim()` reads only new entries, so the upload would be silently lost and XLEN would inflate until queue-depth backpressure 429s every submit. `run_reaper_once` XAUTOCLAIMs entries idle past `INGEST_REAPER_MIN_IDLE_MS` (default 5 min) and re-drives them idempotently: a sha already marked done is settled (ack + clear stale inflight and graph markers, no reprocess, no double decrement); a graph-pending entry is never dead-lettered, whatever its delivery count, and is re-driven once the hold since its last recorded failure (`ingest:graph-redrive:<message_id>`: re-drive count, time, cause) has elapsed — `INGEST_REAPER_MIN_IDLE_MS` doubled per re-drive so far, clamped at `GRAPH_REDRIVE_HOLD_CAP_MS` (6h), each re-drive logged with its number, the last cause and the next hold; anything else re-runs through `_process_job` like a fresh claim. After recovery the sweep drops consumer names idle past the same threshold that own no pending entry (`queue.prune_consumers`, one atomic script: snapshot, idle and pending checks, `XGROUP DELCONSUMER`) — every pod incarnation leaves one behind and Redis keeps them forever; the caller's own name is never dropped and a name that owns an entry is never touched. Live workers heartbeat their claim every `INGEST_HEARTBEAT_INTERVAL_SECONDS` (default 60s, XCLAIM-to-self with `justid` so the delivery counter is untouched), resetting the PEL idle clock — the min-idle threshold therefore only ever fires on entries whose owner stopped heartbeating (crashed), never on a live job whose pipeline outlives the threshold. An unmarked job redelivered more than `INGEST_REAPER_MAX_DELIVERIES` times (default 5) without completing — a pod-killing poison message — is abandoned to the `ingest:queue:dead` stream with a `failed` terminal event instead of crash-looping the ingestor; the settle (dead-stream entry, inflight clear, slot decrement) runs as one atomic exactly-once server-side step gated on an `ingest:dead:<message_id>` marker, so a crash-redelivery re-publishes the terminal and acks but can never double-free a tenant slot or duplicate the dead entry. `worker.run()` starts `reaper_loop` (interval `INGEST_REAPER_INTERVAL_SECONDS`, default 60s, first sweep after one full interval) unless `INGEST_REAPER_ENABLED=false`. |
 
@@ -1010,16 +1010,35 @@ class EmbeddingResult:
     documents_processed: int
     documents_fed: int
     processing_time: float
-    errors: list[str]
+    errors: list[dict[str, str]]
     metadata: dict
 ```
 
+`errors` holds one `{segment_id, error_type, error}` record for every segment
+or document the run did not index: `segment_id` is the id the document would
+have had (`<video_id>_seg_<index>` for a video segment,
+`<content_id>_<audio_id>_w<window>` for an audio window, the document id for a
+feed rejection), `error_type` the type of the root of the error's cause chain
+(`HTTPError`, `ValueError`, `FeedRejected`, ...) and `error` the error.
+
 When an embedding stage runs, its result must contain the non-negative integer
 fields `total_documents`, `documents_processed`, and `documents_fed`, plus an
-`errors` list containing only non-empty strings. Processed documents cannot
-exceed the total, and fed documents cannot exceed the processed count. An
-explicit stage `error`, a malformed result, a non-empty `errors` list, or any
-partial feed produces a terminal failure with the embedding-stage context.
+`errors` list of such records, each with non-empty string fields. Processed documents
+cannot exceed the total, and fed documents cannot exceed the processed count.
+`VideoIngestionPipeline._embedding_run_status` derives the video's status:
+`completed` when every document fed; `partial` when some segments failed and
+at least one document fed (`embedding stage fed F of T documents; N segments
+failed`, the records under the result's `errors`); `failed` for an explicit
+stage `error`, a malformed result, nothing fed, or documents lost with no
+segment named.
+
+A segment's embedding call gets a second attempt only when the first fails
+transiently (`ingestion.exceptions.is_transient_failure`: a transport error, a
+timeout or an HTTP 5xx anywhere in the cause chain); an HTTP 4xx or malformed
+input fails it at once. EmbeddingGemma 2 segment and audio-window calls make a
+single attempt at the client (`embed_messages(..., retried=False)`), so a
+segment costs at most two service calls. Remote ColPali frames are sent in
+batches, and a failed batch is followed by one call per frame.
 
 The concrete implementation is `EmbeddingGeneratorImpl` (below), constructed via
 `EmbeddingGeneratorFactory` / `create_embedding_generator`.
@@ -1028,7 +1047,7 @@ The concrete implementation is `EmbeddingGeneratorImpl` (below), constructed via
 
 **Purpose**: Concrete embedding generator supporting frame, chunk, video, document and audio content types via `model_loader` dispatch.
 
-Frame and chunk embedding failures now raise `EmbeddingGenerationError` with the source path and failure detail, so unreadable media and remote inference errors fail the stage instead of disappearing as `None`.
+Frame, chunk and time-segment embedding failures raise `EmbeddingGenerationError` with the source path and failure detail; a time segment's error also carries its `segment_id` (the document id the segment is indexed under, `<video_id>_seg_<index>`). A time segment with no readable frames, and a segment with neither a path nor a time range, raise as well; no generator returns `None` for a segment.
 ffprobe failures in chunk extraction raise `RuntimeError` with the video path and probe output instead of returning an empty chunk list.
 
 **Extends**: `BaseEmbeddingGenerator`
@@ -1538,8 +1557,11 @@ out of the transcript, which lists it under `dropped_chunks` (`chunk_index`,
 `start_s`, `end_s`, `compression_ratios`); the ingest's terminal result and
 the upload response carry that list as `transcript_dropped_chunks`. The
 transcription fails only when every chunk raises `GarbledTranscriptError`, or
-when one raises `EmptyTranscriptError`. A failed transcription returns the
-`error` dict, which fails the pipeline's transcription stage.
+when one raises `EmptyTranscriptError`. A failed transcription raises
+`ContentProcessingError` (`stage="transcription"`, the video as
+`content_path`, the cause chained) and writes no transcript file, which fails
+the pipeline's transcription stage. A container with no audio stream returns
+an empty transcript.
 
 ```python
 processor = AudioProcessor(logger, model="whisper-large-v3", language="auto")
@@ -1641,7 +1663,7 @@ These plain classes back the processors above and are not auto-discovered by
 `ProcessorManager` themselves:
 
 - `AudioTranscriber` (`audio_transcriber.py`) — Whisper model loading and the core transcription call; used by `AudioProcessor`.
-- `AudioEmbeddingGenerator` (`audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
+- `AudioEmbeddingGenerator` (`audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. `generate_semantic_embedding(text)` raises `EmbeddingGenerationError` for blank text or a failed embedder call, never a zero vector; `generate_embeddings` returns `None` for the semantic vector when there is no transcript. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
 - `VLMDescriptor` (`vlm_descriptor.py`) — HTTP client for an OpenAI-compatible `/v1` vision chat endpoint; used by `VLMProcessor`.
 - `pool_document_tokens` (`embedding_generator/token_pooling.py`) — hierarchical token pooling of a document's multi-vector before feed (Ward-linkage clusters of its tokens, cut at `n_tokens // pool_factor`, each mean-pooled and L2-renormalized), the method of colpali_engine's `HierarchicalTokenPooler` in numpy and scipy. `EmbeddingGeneratorImpl` applies it to frame, chunk and image multi-vectors when the profile sets `model_config.token_pool_factor`; queries are never pooled.
 
@@ -2367,7 +2389,7 @@ With a queue, `process_videos_concurrent` emits:
 On a job's ingestion task each event is stored as a status entry
 `{"state": "running", "ingest_id", "event": ...}`; the end-of-job event is held
 until `/ingestion/start` has recorded the job's outcome and is stored with the
-terminal status (`complete`, `failed` or `cancelled`).
+terminal status (`complete`, `partial`, `failed` or `cancelled`).
 
 ### Pipeline Outside the Runtime
 

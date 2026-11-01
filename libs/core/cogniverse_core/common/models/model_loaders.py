@@ -631,12 +631,20 @@ class RemoteInferenceClient:
             "usage": result.get("usage", {}),
         }
 
-    def embed_messages(self, content: List[Dict[str, Any]], *, timeout: float):
+    def embed_messages(
+        self,
+        content: List[Dict[str, Any]],
+        *,
+        timeout: float,
+        retried: bool = True,
+    ):
         """One ``vllm_omni_embed`` vector for a chat message's content parts.
 
         Returns the L2-normalized float32 vector. A 4xx is the request's
         fault and raises ValueError at once; an unreachable, hung or failing
-        server is retried, then raises InferenceServiceUnavailableError.
+        server raises InferenceServiceUnavailableError, after two more
+        attempts when ``retried`` and at once otherwise (the ingestion
+        pipeline retries a failed segment itself).
         """
         from cogniverse_foundation.inference_specs import (
             get_inference_service_spec,
@@ -651,10 +659,9 @@ class RemoteInferenceClient:
             "messages": [{"role": "user", "content": content}],
             "add_special_tokens": True,
         }
+        post = self._post_embeddings_retried if retried else self._post_embeddings
         try:
-            data = self._breaker.call(
-                self._post_embeddings_retried, payload, timeout=timeout
-            )
+            data = self._breaker.call(post, payload, timeout=timeout)
         except requests.HTTPError as exc:
             raise InferenceServiceUnavailableError(
                 OMNI_EMBED_SERVICE,
@@ -688,16 +695,7 @@ class RemoteInferenceClient:
             )
         return vector / norm
 
-    @retry_with_backoff(
-        config=RetryConfig(
-            max_attempts=3,
-            initial_delay=0.5,
-            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
-        )
-    )
-    def _post_embeddings_retried(
-        self, payload: Dict[str, Any], *, timeout: float
-    ) -> Any:
+    def _post_embeddings(self, payload: Dict[str, Any], *, timeout: float) -> Any:
         response = self.session.post(
             f"{self.endpoint_url}/v1/embeddings", json=payload, timeout=timeout
         )
@@ -708,6 +706,14 @@ class RemoteInferenceClient:
             )
         response.raise_for_status()
         return response.json()
+
+    _post_embeddings_retried = retry_with_backoff(
+        config=RetryConfig(
+            max_attempts=3,
+            initial_delay=0.5,
+            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
+        )
+    )(_post_embeddings)
 
 
 class RemoteColPaliLoader(ModelLoader):
@@ -834,24 +840,34 @@ class _EmbeddingGemma2Remote:
             )
         if "audio" in self.modalities:
             content.append(self._audio_part(video_path, start_time, end_time))
-        vector = self.client.embed_messages(content, timeout=SEGMENT_EMBED_TIMEOUT_S)
+        vector = self.client.embed_messages(
+            content, timeout=SEGMENT_EMBED_TIMEOUT_S, retried=False
+        )
         return {
             "embeddings_np": vector,
             "processing_time": time.monotonic() - started,
         }
 
     def embed_audio_window(
-        self, audio_path: Path, start_time: float, end_time: float
+        self,
+        audio_path: Path,
+        start_time: float,
+        end_time: float,
+        *,
+        retried: bool = False,
     ) -> np.ndarray:
+        """One audio window's vector. A single attempt unless ``retried``:
+        ingestion retries a failed window itself."""
         return self.client.embed_messages(
             [self._audio_part(audio_path, start_time, end_time)],
             timeout=SEGMENT_EMBED_TIMEOUT_S,
+            retried=retried,
         )
 
     def embed_audio_clip(self, audio_path: Path) -> np.ndarray:
         """A whole clip as the normalized mean of its window vectors."""
         vectors = [
-            self.embed_audio_window(audio_path, start, end)
+            self.embed_audio_window(audio_path, start, end, retried=True)
             for start, end in audio_windows(media_duration_seconds(audio_path))
         ]
         mean = np.mean(vectors, axis=0)

@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
 
@@ -315,17 +316,21 @@ class TestAudioProcessor:
         mock_load_model.return_value = mock_model
 
         with patch("cogniverse_core.common.utils.output_manager.get_output_manager"):
-            result = processor.transcribe_audio(sample_audio_bearing_path)
+            with pytest.raises(ContentProcessingError) as raised:
+                processor.transcribe_audio(sample_audio_bearing_path)
 
-        # Should return error result instead of raising
-        assert result["video_id"] == "test_video"
-        assert "error" in result
-        assert "Whisper transcription failed" in result["error"]
-        assert result["full_text"] == ""
-        assert result["segments"] == []
-
-        # Should log error
-        processor.logger.error.assert_called()
+        assert raised.value.args == ("Whisper transcription failed",)
+        assert raised.value.context == {
+            "original_type": "Exception",
+            "content_path": str(sample_audio_bearing_path),
+            "stage": "transcription",
+            "profile": None,
+        }
+        assert raised.value.__cause__ is mock_model.transcribe.side_effect
+        assert str(raised.value.__cause__) == "Whisper transcription failed"
+        assert processor.logger.error.call_args.args == (
+            "   ❌ Audio transcription failed: Whisper transcription failed",
+        )
 
     def test_cleanup_method(self, processor):
         """Test cleanup method."""

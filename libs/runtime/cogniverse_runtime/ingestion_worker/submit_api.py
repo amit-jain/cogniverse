@@ -57,7 +57,7 @@ class EnqueueResult:
     ingest_id: str
     sha: str
     # The state the status stream last showed: "queued" | "in_flight" |
-    # "running" | "retrying" | "complete" | "failed".
+    # "running" | "retrying" | "complete" | "partial" | "failed" | "cancelled".
     state: str
     existing: bool  # True iff this is an idempotency hit
     final_event: Optional[dict] = None  # the terminal event, when wait observed one
@@ -157,8 +157,8 @@ async def _wait_for_terminal(
     redis: aioredis.Redis, ingest_id: str, deadline_seconds: float
 ) -> WaitOutcome:
     """Long-poll the status stream until a terminal event is observed or
-    ``deadline_seconds`` elapses. Terminal = ``state in {complete, failed,
-    cancelled}``.
+    ``deadline_seconds`` elapses. Terminal = ``state in
+    queue.TERMINAL_STATUS_STATES``.
 
     On timeout the outcome carries the newest event the stream held, so the
     caller reports what the worker was actually doing. Raises

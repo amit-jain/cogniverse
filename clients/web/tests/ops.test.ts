@@ -13,7 +13,7 @@ import {
   selfConsistencyLines,
   type ReviewedItem,
 } from '../src/client/ops/ApprovalsView';
-import { ingestOutcome, TERMINAL } from '../src/client/ops/IngestionView';
+import { batchSummary, ingestOutcome, TERMINAL } from '../src/client/ops/IngestionView';
 import { jsonText, parseJsonObject, sameJson } from '../src/client/ops/forms';
 import { splitList, withSavedReviews } from '../src/client/ops/WorkflowReviewsView';
 import { matchingPoints } from '../src/client/ops/EmbeddingAtlasView';
@@ -218,31 +218,34 @@ describe('matchingPoints', () => {
 
 describe('ingestOutcome', () => {
   it('treats a cancelled ingest as finished, with its reason', () => {
-    expect([...TERMINAL].sort()).toEqual(['cancelled', 'complete', 'failed']);
+    expect([...TERMINAL].sort()).toEqual(['cancelled', 'complete', 'failed', 'partial']);
     expect(ingestOutcome({ state: 'cancelled', reason: 'tenant deleted' }, false)).toEqual({
       text: 'Cancelled: tenant deleted',
       failed: true,
+      partial: false,
     });
-    expect(ingestOutcome({ state: 'cancelled' }, false)).toEqual({ text: 'Cancelled: no reason given', failed: true });
+    expect(ingestOutcome({ state: 'cancelled' }, false)).toEqual({ text: 'Cancelled: no reason given', failed: true, partial: false });
   });
 
   it('reports a completion that fed no documents as a failure', () => {
     expect(
       ingestOutcome({ state: 'complete', result: { video_id: 'v1', chunks: 2, documents_fed: 0 } }, false),
-    ).toEqual({ text: 'v1: completed without feeding any documents.', failed: true });
+    ).toEqual({ text: 'v1: completed without feeding any documents.', failed: true, partial: false });
     expect(ingestOutcome({ state: 'complete', result: { video_id: 'v1', chunks: 2 } }, false)).toEqual({
       text: 'v1: completed without reporting the documents it fed.',
       failed: true,
+      partial: false,
     });
     expect(
       ingestOutcome({ state: 'complete', result: { video_id: 'v1', documents_fed: '3' as unknown as number } }, false),
-    ).toEqual({ text: 'v1: completed with an invalid documents_fed ("3").', failed: true });
+    ).toEqual({ text: 'v1: completed with an invalid documents_fed ("3").', failed: true, partial: false });
   });
 
   it('reads a re-upload of ingested bytes without counts as already ingested', () => {
     expect(ingestOutcome({ state: 'complete', result: { video_id: 'v1' } }, true)).toEqual({
       text: 'v1: already ingested; nothing was fed again.',
       failed: false,
+      partial: false,
     });
   });
 
@@ -252,12 +255,76 @@ describe('ingestOutcome', () => {
         { state: 'complete', result: { video_id: 'v1', chunks: 3, documents_fed: 3, graph_nodes: 4, graph_edges: 2 } },
         false,
       ),
-    ).toEqual({ text: 'v1: 3 chunks, 3 documents fed. Graph: 4 nodes, 2 edges.', failed: false });
+    ).toEqual({ text: 'v1: 3 chunks, 3 documents fed. Graph: 4 nodes, 2 edges.', failed: false, partial: false });
     expect(ingestOutcome({ state: 'failed', error_type: 'IngestPipelineError', error: 'no frames' }, false)).toEqual({
       text: 'IngestPipelineError: no frames',
       failed: true,
+      partial: false,
     });
-    expect(ingestOutcome({ state: 'running' }, false)).toEqual({ text: '', failed: false });
+    expect(ingestOutcome({ state: 'running' }, false)).toEqual({ text: '', failed: false, partial: false });
+  });
+
+  it('reports a partial ingest as finished, apart from complete and failed, naming each failed segment', () => {
+    expect(
+      ingestOutcome(
+        {
+          state: 'partial',
+          error: 'embedding stage fed 3 of 4 documents; 1 segment failed',
+          error_type: 'PartialIngestion',
+          result: {
+            video_id: 'v1',
+            documents_fed: 3,
+            segment_errors: [{ segment_id: 'v1_seg_2', error_type: 'HTTPError', error: '503 Server Error' }],
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      text: 'v1: partially ingested: 3 documents fed; 1 segment failed: v1_seg_2 (HTTPError: 503 Server Error)',
+      failed: false,
+      partial: true,
+    });
+    expect(TERMINAL.has('partial')).toBe(true);
+  });
+});
+
+describe('batchSummary', () => {
+  const batch = {
+    id: 'b1',
+    filename: 'clip.mp4',
+    entries: [
+      { profile: 'frames', ingestId: 'i1' },
+      { profile: 'chunks', ingestId: 'i2' },
+      { profile: 'audio', ingestId: 'i3' },
+    ],
+  };
+
+  it('names partial profiles apart from failed ones', () => {
+    expect(
+      batchSummary(batch, {
+        i1: { failed: false, partial: false },
+        i2: { failed: false, partial: true },
+        i3: { failed: true, partial: false },
+      }),
+    ).toBe('clip.mp4: ingestion failed for audio; partially ingested for chunks (2 of 3 profiles).');
+    expect(
+      batchSummary(batch, {
+        i1: { failed: false, partial: false },
+        i2: { failed: false, partial: true },
+        i3: { failed: false, partial: false },
+      }),
+    ).toBe('clip.mp4: partially ingested for chunks (1 of 3 profiles).');
+    expect(
+      batchSummary(batch, {
+        i1: { failed: false, partial: false },
+        i2: { failed: false, partial: false },
+        i3: { failed: false, partial: false },
+      }),
+    ).toBe('clip.mp4: all 3 profiles ingested.');
+  });
+
+  it('counts a partial ingest as finished', () => {
+    expect(batchSummary(batch, { i1: { failed: false, partial: true } })).toBe('clip.mp4: 1 of 3 profiles finished.');
   });
 });
 
