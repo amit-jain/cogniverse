@@ -64,7 +64,7 @@ async def test_upsert_route_returns_502_when_every_feed_fails(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _noop_assert
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _noop_assert
     )
 
     class _Mgr:
@@ -96,7 +96,7 @@ async def test_upsert_route_reports_partial_status(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _noop_assert
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _noop_assert
     )
 
     class _Mgr:

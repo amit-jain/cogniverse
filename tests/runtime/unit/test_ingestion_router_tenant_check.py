@@ -135,7 +135,7 @@ def graph_client_missing_tenant():
     # The router imports assert_tenant_exists *inside* upsert(), so patch
     # the source module rather than the router-local name.
     with patch(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists",
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists",
         new=_missing,
     ):
         with TestClient(app) as client:
@@ -339,29 +339,27 @@ class TestTenantExistenceCache:
     async def test_positive_result_cached_negative_rechecked(self, monkeypatch):
         from unittest.mock import AsyncMock
 
-        from cogniverse_core.common import tenant_utils
-
-        monkeypatch.setattr(tenant_utils, "_TENANT_EXISTS_CACHE", {}, raising=True)
-
-        lookups = AsyncMock(side_effect=[None, object(), object()])
         import cogniverse_runtime.admin.tenant_manager as tm
 
+        monkeypatch.setattr(tm, "_TENANT_EXISTS_CACHE", {}, raising=True)
+
+        lookups = AsyncMock(side_effect=[None, object(), object()])
         monkeypatch.setattr(tm, "get_tenant_internal", lookups)
 
         from fastapi import HTTPException
 
         # Unknown tenant: 404 and NOT cached.
         with pytest.raises(HTTPException):
-            await tenant_utils.assert_tenant_exists("acme:prod")
-        assert tenant_utils._TENANT_EXISTS_CACHE == {}
+            await tm.assert_tenant_exists("acme:prod")
+        assert tm._TENANT_EXISTS_CACHE == {}
 
         # Tenant now exists (created between calls): visible immediately.
-        await tenant_utils.assert_tenant_exists("acme:prod")
+        await tm.assert_tenant_exists("acme:prod")
         assert lookups.await_count == 2
 
         # Repeat checks within the TTL are served from the cache.
-        await tenant_utils.assert_tenant_exists("acme:prod")
-        await tenant_utils.assert_tenant_exists("acme:prod")
+        await tm.assert_tenant_exists("acme:prod")
+        await tm.assert_tenant_exists("acme:prod")
         assert lookups.await_count == 2
 
     @pytest.mark.asyncio
@@ -371,25 +369,61 @@ class TestTenantExistenceCache:
         the TTL (a deleted tenant's search kept returning its documents)."""
         from unittest.mock import AsyncMock
 
-        from cogniverse_core.common import tenant_utils
-
-        monkeypatch.setattr(tenant_utils, "_TENANT_EXISTS_CACHE", {}, raising=True)
-
-        lookups = AsyncMock(side_effect=[object(), None])
         import cogniverse_runtime.admin.tenant_manager as tm
 
+        monkeypatch.setattr(tm, "_TENANT_EXISTS_CACHE", {}, raising=True)
+
+        lookups = AsyncMock(side_effect=[object(), None])
         monkeypatch.setattr(tm, "get_tenant_internal", lookups)
 
         from fastapi import HTTPException
 
-        await tenant_utils.assert_tenant_exists("acme:prod")
+        await tm.assert_tenant_exists("acme:prod")
         assert lookups.await_count == 1
 
         # Deletion invalidates; the next check must hit the store and 404.
-        tenant_utils.invalidate_tenant_exists("acme:prod")
+        tm.invalidate_tenant_exists("acme:prod")
         with pytest.raises(HTTPException):
-            await tenant_utils.assert_tenant_exists("acme:prod")
+            await tm.assert_tenant_exists("acme:prod")
         assert lookups.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_concurrent_checks_cache_only_the_existing_tenant(self, monkeypatch):
+        """Cold checks for an existing and a missing tenant, all in flight at
+        once: every existing-tenant check passes, every missing-tenant check
+        404s, and only the existing tenant is cached."""
+        import asyncio
+
+        from fastapi import HTTPException
+
+        import cogniverse_runtime.admin.tenant_manager as tm
+
+        monkeypatch.setattr(tm, "_TENANT_EXISTS_CACHE", {}, raising=True)
+        callers = 6
+        arrived = []
+        all_in = asyncio.Event()
+
+        async def lookup(canonical):
+            arrived.append(canonical)
+            if len(arrived) == callers:
+                all_in.set()
+            await asyncio.wait_for(all_in.wait(), timeout=5)
+            return object() if canonical == "acme:prod" else None
+
+        monkeypatch.setattr(tm, "get_tenant_internal", lookup)
+
+        results = await asyncio.gather(
+            *[tm.assert_tenant_exists("acme:prod") for _ in range(3)],
+            *[tm.assert_tenant_exists("acme:gone") for _ in range(3)],
+            return_exceptions=True,
+        )
+
+        assert results[:3] == [None, None, None]
+        assert [(type(r), r.status_code, r.detail) for r in results[3:]] == [
+            (HTTPException, 404, "Tenant 'acme:gone' not registered")
+        ] * 3
+        assert sorted(arrived) == ["acme:gone"] * 3 + ["acme:prod"] * 3
+        assert list(tm._TENANT_EXISTS_CACHE) == ["acme:prod"]
 
 
 @pytest.mark.unit

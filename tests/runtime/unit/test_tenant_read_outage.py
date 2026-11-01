@@ -59,11 +59,11 @@ async def test_get_organization_internal_raises_503_on_outage(monkeypatch):
 async def test_assert_tenant_exists_surfaces_503_not_404_on_outage(monkeypatch):
     """The whole point: the guard on every tenant-scoped request must return a
     retryable 503 on outage, not a 404 that reads as 'tenant deregistered'."""
-    from cogniverse_core.common import tenant_utils
+    import cogniverse_runtime.admin.tenant_manager as tm
 
     # Fresh tenant id so the positive cache doesn't short-circuit.
     tid = "outagetest:outagetest"
-    tenant_utils._TENANT_EXISTS_CACHE.pop(tid, None)
+    tm._TENANT_EXISTS_CACHE.pop(tid, None)
 
     async def _raise_503(_canonical):
         raise HTTPException(status_code=503, detail="registry down")
@@ -73,7 +73,7 @@ async def test_assert_tenant_exists_surfaces_503_not_404_on_outage(monkeypatch):
     )
 
     with pytest.raises(HTTPException) as exc:
-        await tenant_utils.assert_tenant_exists(tid)
+        await tm.assert_tenant_exists(tid)
     assert exc.value.status_code == 503
 
 

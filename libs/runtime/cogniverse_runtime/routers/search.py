@@ -11,10 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from cogniverse_agents.search.service import SearchService
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-from cogniverse_core.common.tenant_utils import (
-    assert_tenant_exists,
-    require_tenant_id,
-)
+from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.query.encoders import (
     EncoderNotConfiguredError,
     EncoderUnavailableError,
@@ -22,6 +19,7 @@ from cogniverse_core.query.encoders import (
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.utils import get_config, resolve_default_profile
 from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 from cogniverse_runtime.http_errors import (
     failure_body,
     failure_response,

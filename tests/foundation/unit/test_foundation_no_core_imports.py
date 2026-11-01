@@ -58,9 +58,32 @@ def test_core_reexports_foundation_tenant_utils():
     ):
         assert getattr(ct, name) is getattr(ft, name)
     assert ct.SYSTEM_TENANT_ID == ft.SYSTEM_TENANT_ID == "__system__"
-    # Runtime-coupled helpers stay in core.
-    assert hasattr(ct, "assert_tenant_exists")
-    assert hasattr(ct, "invalidate_tenant_exists")
+    # The tenant-existence check reads the runtime's tenant registry, so it
+    # lives in the runtime; core keeps the deletion markers.
+    assert ct.__all__ == [
+        "SYSTEM_TENANT_ID",
+        "TEST_TENANT_ID",
+        "parse_tenant_id",
+        "canonical_tenant_id",
+        "get_tenant_storage_path",
+        "validate_tenant_id",
+        "require_tenant_id",
+        "sanitize_k8s_label_value",
+        "TenantDeletedError",
+        "mark_tenant_deleted",
+        "complete_tenant_delete",
+        "clear_tenant_deleted",
+        "tenant_is_deleted",
+        "tenant_delete_pending",
+        "raise_if_tenant_deleted",
+    ]
+    assert (
+        hasattr(ct, "assert_tenant_exists"),
+        hasattr(ct, "_TENANT_EXISTS_CACHE"),
+    ) == (
+        False,
+        False,
+    )
 
 
 def test_core_reexports_foundation_dspy_registry():

@@ -147,9 +147,7 @@ async def upsert(request: UpsertRequest) -> UpsertResponse:
         Mention,
         Node,
     )
-    from cogniverse_core.common.tenant_utils import (
-        assert_tenant_exists,
-    )
+    from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
     # Canonicalize before EVERY downstream use so the document's
     # tenant_id field matches the form queries (stats/search/neighbors)
@@ -234,9 +232,7 @@ async def search_nodes(
     top_k: int = Query(10, ge=1, le=100),
 ) -> NodeSearchResponse:
     """Semantic search over graph nodes."""
-    from cogniverse_core.common.tenant_utils import (
-        assert_tenant_exists,
-    )
+    from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
     tenant_id = _canonical_or_400(tenant_id)
     await assert_tenant_exists(tenant_id)
@@ -255,9 +251,7 @@ async def get_neighbors(
     depth: int = Query(1, ge=1, le=3),
 ) -> NeighborsResponse:
     """Return direct neighbors (out and in) of a node by name."""
-    from cogniverse_core.common.tenant_utils import (
-        assert_tenant_exists,
-    )
+    from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
     tenant_id = _canonical_or_400(tenant_id)
     await assert_tenant_exists(tenant_id)
@@ -274,9 +268,7 @@ async def get_path(
     max_depth: int = Query(4, ge=1, le=6),
 ) -> PathResponse:
     """Shortest path between two nodes by name."""
-    from cogniverse_core.common.tenant_utils import (
-        assert_tenant_exists,
-    )
+    from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
     tenant_id = _canonical_or_400(tenant_id)
     await assert_tenant_exists(tenant_id)
@@ -293,9 +285,7 @@ async def get_path(
 @router.get("/stats", response_model=StatsResponse)
 async def get_stats(tenant_id: str) -> StatsResponse:
     """Graph statistics: node and edge counts, top-degree nodes."""
-    from cogniverse_core.common.tenant_utils import (
-        assert_tenant_exists,
-    )
+    from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
     tenant_id = _canonical_or_400(tenant_id)
     await assert_tenant_exists(tenant_id)

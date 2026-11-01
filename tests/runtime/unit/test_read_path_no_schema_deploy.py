@@ -152,7 +152,7 @@ def _capture_deploy(monkeypatch, _restore_graph_factory):
         return None
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _noop
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _noop
     )
     return captured
 

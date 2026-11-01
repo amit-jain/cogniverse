@@ -2272,6 +2272,8 @@ DELETE /admin/tenants/acme:production
 | `validate_tenant_name(tenant_name)` | Validate tenant name format |
 | `get_backend()` | Resolve the metadata backend through `BackendRegistry.get_metadata_backend` (per call) |
 | `metadata_backend()` | Context manager: resolve + hold the backend for one operation |
+| `assert_tenant_exists(tenant_id)` | 404 for an unregistered tenant, 503 when the registry read fails; positive results cached 30 s |
+| `invalidate_tenant_exists(tenant_id)` | Drop a deleted tenant from the existence cache |
 | `set_schema_loader(schema_loader)` | Inject SchemaLoader during app startup |
 | `set_backend(backend)` | Inject the metadata backend; `None` restores registry resolution |
 

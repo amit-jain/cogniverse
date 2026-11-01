@@ -700,7 +700,8 @@ Tenant *management* (CRUD for organizations and tenants) is a separate concern h
 
 ```python
 from fastapi import HTTPException
-from cogniverse_core.common.tenant_utils import assert_tenant_exists, require_tenant_id
+from cogniverse_core.common.tenant_utils import require_tenant_id
+from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
 @router.post("/", response_model=None)
 async def search(request: SearchRequest, ...):

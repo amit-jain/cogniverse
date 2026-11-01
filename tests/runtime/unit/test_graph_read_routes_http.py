@@ -77,7 +77,7 @@ def graph_env(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _noop_assert
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _noop_assert
     )
 
     stub = _StubGraphManager()
