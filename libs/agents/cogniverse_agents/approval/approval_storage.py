@@ -1848,7 +1848,10 @@ class ApprovalStorageImpl(ApprovalStorage):
 
     async def record_decision(self, decision: ReviewDecision, item: ReviewItem) -> None:
         """
-        Record human decision as telemetry annotation
+        Record a human decision as a required ``approval_decision`` span.
+
+        The span is exported on a worker thread; raises ``RuntimeError`` when
+        the telemetry backend does not accept it.
 
         Args:
             decision: Human decision
@@ -1867,11 +1870,27 @@ class ApprovalStorageImpl(ApprovalStorage):
             "corrections": json.dumps(decision.corrections),
         }
 
+        try:
+            await asyncio.to_thread(self._write_decision_span, decision, attributes)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Approval decision for item {decision.item_id} failed to export"
+            ) from exc
+        logger.info(
+            "Recorded decision for %s: %s",
+            decision.item_id,
+            "APPROVED" if decision.approved else "REJECTED",
+        )
+
+    def _write_decision_span(
+        self, decision: ReviewDecision, attributes: Dict[str, Any]
+    ) -> None:
         with self.telemetry_manager.span(
             name="approval_decision",
             tenant_id=self.tenant_id,
             project_name=self.project_name,
             attributes=attributes,
+            require_export=True,
         ) as decision_span:
             decision_span.add_event(
                 "human_decision",
@@ -1882,12 +1901,7 @@ class ApprovalStorageImpl(ApprovalStorage):
                     "has_corrections": len(decision.corrections) > 0,
                 },
             )
-
             decision_span.set_status(Status(StatusCode.OK))
-            logger.info(
-                f"Recorded decision for {decision.item_id}: "
-                f"{'APPROVED' if decision.approved else 'REJECTED'}"
-            )
 
     async def get_item_span_id(
         self, item_id: str, batch_id: Optional[str] = None
