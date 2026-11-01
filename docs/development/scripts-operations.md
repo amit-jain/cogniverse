@@ -700,6 +700,8 @@ def main():
     args = parser.parse_args()
 
     # Initialize ExperimentTracker from SDK
+    from pathlib import Path
+
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
     from cogniverse_foundation.config.utils import create_default_config_manager
