@@ -150,11 +150,11 @@ def _count_learned_strategies(tenant_full_id: str) -> int:
     """Count strategy-type memories for a tenant via the admin route.
 
     Route is ``/admin/tenant/{tid}/memories`` (singular ``tenant``)
-    with ``type=strategy`` — the chart maps that to the
-    ``_strategy_store`` Mem0 namespace where scheduled-distillation
+    with ``type=strategy`` — the route reads the per-agent
+    ``_strategy_store_<agent>`` Mem0 namespaces where scheduled-distillation
     writes learned_strategy memories. The kind metadata distinction
     isn't exposed at the HTTP layer; ``type=strategy`` is the right
-    proxy because the namespace is dedicated to that kind.
+    proxy because those namespaces are dedicated to that kind.
 
     Polls a few seconds because the upstream test in the same sweep
     triggers a runtime rollout, and this probe can race the rollout
