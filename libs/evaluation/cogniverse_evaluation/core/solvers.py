@@ -318,7 +318,7 @@ def create_batch_solver(
         provider = get_evaluation_provider()
 
         # Get ground truth strategy
-        from .ground_truth import get_ground_truth_strategy
+        from .ground_truth import GroundTruthExtractionError, get_ground_truth_strategy
 
         ground_truth_strategy = get_ground_truth_strategy(config)
 
@@ -374,10 +374,23 @@ def create_batch_solver(
         for _, row in df.iterrows():
             trace_data = trace_dict_from_span_row(row)
 
-            # Extract ground truth for this trace
-            ground_truth_result = await ground_truth_strategy.extract_ground_truth(
-                trace_data, backend
-            )
+            # A failed extraction is recorded on its trace and carries no
+            # ground truth or confidence; the other traces still extract.
+            try:
+                ground_truth_result = await ground_truth_strategy.extract_ground_truth(
+                    trace_data, backend
+                )
+            except GroundTruthExtractionError as e:
+                logger.warning(
+                    f"Ground truth extraction failed for trace "
+                    f"{trace_data.get('trace_id')}: {e}"
+                )
+                trace_data["ground_truth_error"] = {
+                    "error_type": type(e).__name__,
+                    "error": str(e),
+                }
+                traces.append(trace_data)
+                continue
 
             trace_data["ground_truth"] = ground_truth_result["expected_items"]
             trace_data["ground_truth_confidence"] = ground_truth_result["confidence"]
@@ -401,14 +414,22 @@ def create_batch_solver(
 
         matched = _traces_for_query(traces, query, project)
         state.metadata["trace_ids"] = [str(trace["trace_id"]) for trace in matched]
+        extracted = [t for t in matched if "ground_truth_error" not in t]
         state.metadata["ground_truth_stats"] = {
             "total_traces": len(matched),
             "traces_with_ground_truth": sum(
-                1 for t in matched if t.get("ground_truth")
+                1 for t in extracted if t.get("ground_truth")
             ),
-            "average_confidence": float(
-                np.mean([t.get("ground_truth_confidence", 0) for t in matched])
+            "average_confidence": (
+                float(np.mean([t["ground_truth_confidence"] for t in extracted]))
+                if extracted
+                else None
             ),
+            "ground_truth_failures": [
+                {"trace_id": str(t["trace_id"]), **t["ground_truth_error"]}
+                for t in matched
+                if "ground_truth_error" in t
+            ],
         }
         if reranking_strategy:
             state.metadata["reranking_strategy"] = reranking_strategy

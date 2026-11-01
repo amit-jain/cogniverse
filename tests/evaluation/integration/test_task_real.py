@@ -260,6 +260,7 @@ class TestBatchSolverRealPhoenix:
             "total_traces": 1,
             "traces_with_ground_truth": 0,
             "average_confidence": 0.0,
+            "ground_truth_failures": [],
         }
 
         packed = json.loads(result.output.choices[0].message.content)
@@ -284,6 +285,7 @@ class TestBatchSolverRealPhoenix:
                 "total_traces": 1,
                 "traces_with_ground_truth": 0,
                 "average_confidence": 0.0,
+                "ground_truth_failures": [],
             },
         }
 

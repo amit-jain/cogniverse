@@ -875,8 +875,8 @@ class TestEvaluateAgentSpans:
 
     @pytest.mark.asyncio
     async def test_unscored_judge_response_is_skipped_not_averaged(self, monitor):
-        """A judge reply with no parseable score (LM failure) is skipped, not
-        folded into the live quality average as a neutral 0.5."""
+        """A judge reply with no parseable score is skipped, not folded into
+        the live quality average as a neutral 0.5."""
         import pandas as pd
 
         from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
@@ -897,7 +897,7 @@ class TestEvaluateAgentSpans:
         )
 
         judge = LLMJudgeCore(model_name="x", base_url="http://unused")
-        responses = iter(["Score: 8/10. Good.", "Evaluation failed: refused"])
+        responses = iter(["Score: 8/10. Good.", "I cannot rate these results."])
 
         async def fake_call_llm(prompt, system_prompt=None, images=None):
             return next(responses)
@@ -913,6 +913,7 @@ class TestEvaluateAgentSpans:
         # Only the scored span counts; averaging the failed one would give 0.65.
         assert result.sample_count == 1
         assert result.score == 0.8
+        assert result.judge_failures == []
 
     @pytest.mark.asyncio
     async def test_evaluate_agent_spans_scores_concurrently(self, monitor):
@@ -956,10 +957,10 @@ class TestEvaluateAgentSpans:
         assert result.score == pytest.approx(0.8)
 
     @pytest.mark.asyncio
-    async def test_unreachable_lm_endpoint_skips_span(self, monitor):
-        """A real LM transport failure (unreachable endpoint) skips the span
-        instead of scoring a fabricated 0.5 — exercises the real _call_llm
-        httpx error path, not a stub."""
+    async def test_unreachable_lm_endpoint_records_judge_failure(self, monitor):
+        """A real LM transport failure (unreachable endpoint) is recorded as
+        that span's judge failure naming the endpoint; the span gets no
+        score — exercises the real _call_llm httpx error path, not a stub."""
         import pandas as pd
 
         from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
@@ -973,8 +974,7 @@ class TestEvaluateAgentSpans:
                 }
             ]
         )
-        # Port 1 refuses immediately -> _call_llm catches httpx error and
-        # returns its failure sentinel string.
+        # Port 1 refuses immediately -> _call_llm raises JudgeCallError.
         monitor._llm_judge = LLMJudgeCore(model_name="x", base_url="http://127.0.0.1:1")
 
         with patch.object(
@@ -984,13 +984,29 @@ class TestEvaluateAgentSpans:
 
         assert result.sample_count == 0
         assert result.score == 0.0
+        assert result.low_scoring_examples == []
+        assert result.high_scoring_examples == []
+        assert result.judge_failures == [
+            {
+                "span_id": "s1",
+                "error_type": "JudgeCallError",
+                "error": (
+                    "LLM judge call to http://127.0.0.1:1/v1/chat/completions "
+                    "(model x) failed: ConnectError: All connection attempts failed"
+                ),
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_all_judge_failures_yield_no_samples(self, monitor):
-        """Every judgement failing leaves zero samples, not a 0.5 average."""
+        """Every judgement failing leaves zero samples, not a 0.5 average, and
+        each span is recorded as its own judge failure."""
         import pandas as pd
 
-        from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
+        from cogniverse_evaluation.evaluators.llm_judge import (
+            JudgeCallError,
+            LLMJudgeCore,
+        )
 
         spans = pd.DataFrame(
             [
@@ -999,10 +1015,12 @@ class TestEvaluateAgentSpans:
             ]
         )
 
-        judge = LLMJudgeCore(model_name="x", base_url="http://unused")
+        judge = LLMJudgeCore(model_name="x", base_url="http://judge:9")
 
         async def fake_call_llm(prompt, system_prompt=None, images=None):
-            return "Evaluation failed: boom"
+            raise JudgeCallError(
+                "http://judge:9/v1/chat/completions", "x", TimeoutError("boom")
+            )
 
         judge._call_llm = fake_call_llm
         monitor._llm_judge = judge
@@ -1014,6 +1032,60 @@ class TestEvaluateAgentSpans:
 
         assert result.sample_count == 0
         assert result.score == 0.0
+        message = (
+            "LLM judge call to http://judge:9/v1/chat/completions (model x) "
+            "failed: TimeoutError: boom"
+        )
+        assert result.judge_failures == [
+            {"span_id": "s1", "error_type": "JudgeCallError", "error": message},
+            {"span_id": "s2", "error_type": "JudgeCallError", "error": message},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_judge_failure_mid_batch_scores_only_the_judged_spans(self, monitor):
+        """One span's judge call failing leaves the other spans scored and
+        records the failed span by id; the failure contributes no score."""
+        import pandas as pd
+
+        from cogniverse_evaluation.evaluators.llm_judge import (
+            JudgeCallError,
+            LLMJudgeCore,
+        )
+
+        spans = pd.DataFrame(
+            [
+                {"span_id": f"s{i}", "attributes": {"query": f"q{i}"}, "outputs": {}}
+                for i in range(3)
+            ]
+        )
+        judge = LLMJudgeCore(model_name="x", base_url="http://judge:9")
+
+        async def fake_call_llm(prompt, system_prompt=None, images=None):
+            if "q1" in prompt:
+                raise JudgeCallError(
+                    "http://judge:9/v1/chat/completions", "x", ConnectionError("reset")
+                )
+            return "Score: 9/10. Good." if "q0" in prompt else "Score: 3/10. Weak."
+
+        judge._call_llm = fake_call_llm
+        monitor._llm_judge = judge
+
+        result = await monitor._evaluate_agent_spans(AgentType.SEARCH, spans, None)
+
+        assert result.sample_count == 2
+        assert result.score == pytest.approx(0.6)
+        assert [e["span_id"] for e in result.high_scoring_examples] == ["s0"]
+        assert [e["span_id"] for e in result.low_scoring_examples] == ["s2"]
+        assert result.judge_failures == [
+            {
+                "span_id": "s1",
+                "error_type": "JudgeCallError",
+                "error": (
+                    "LLM judge call to http://judge:9/v1/chat/completions "
+                    "(model x) failed: ConnectionError: reset"
+                ),
+            }
+        ]
 
 
 class TestGetAgentBaseline:

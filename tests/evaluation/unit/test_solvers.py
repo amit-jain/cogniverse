@@ -331,6 +331,7 @@ class TestBatchSolver:
             "total_traces": 1,
             "traces_with_ground_truth": 1,
             "average_confidence": 0.9,
+            "ground_truth_failures": [],
         }
         packed = json.loads(result.output.choices[0].message.content)
         assert packed["query"] == "what is a quark"
@@ -363,6 +364,117 @@ class TestBatchSolver:
             ).search_configs
             == packed["search_configs"]
         )
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_failed_extraction_is_recorded_per_trace_not_scored(
+        self, monkeypatch
+    ):
+        """A trace whose ground-truth extraction fails is recorded by trace id
+        with the error; it contributes no ground truth and no confidence, and
+        the other trace answering the same query keeps its ground truth."""
+        from unittest.mock import AsyncMock
+
+        import pandas as pd
+
+        from cogniverse_evaluation.core.ground_truth import (
+            BackendError,
+            GroundTruthExtractionError,
+        )
+
+        df = _populated_traces_df()
+        failing = df.iloc[[0]].copy()
+        failing["context.span_id"] = "span-c"
+        failing["context.trace_id"] = "trace-c"
+        df = pd.concat([df, failing], ignore_index=True)
+        _seed_solver_provider(monkeypatch, df)
+
+        async def _extract(trace_data, _backend):
+            if trace_data["trace_id"] == "trace-c":
+                raise GroundTruthExtractionError(
+                    "SchemaAwareGroundTruthStrategy",
+                    trace_data["query"],
+                    BackendError("Search failed: vespa refused"),
+                )
+            return {
+                "expected_items": [f"gt-{trace_data['trace_id']}"],
+                "confidence": 0.8,
+                "source": "fixture",
+            }
+
+        monkeypatch.setattr(
+            "cogniverse_evaluation.core.ground_truth.get_ground_truth_strategy",
+            lambda *_a, **_kw: Mock(
+                extract_ground_truth=AsyncMock(side_effect=_extract)
+            ),
+            raising=False,
+        )
+        solver = create_batch_solver(trace_ids=None, config={"tenant_id": "acme:acme"})
+
+        result = await solver(_sample_state("what is a quark"), Mock())
+
+        assert result.metadata["trace_ids"] == ["trace-a", "trace-c"]
+        assert result.metadata["ground_truth_stats"] == {
+            "total_traces": 2,
+            "traces_with_ground_truth": 1,
+            "average_confidence": 0.8,
+            "ground_truth_failures": [
+                {
+                    "trace_id": "trace-c",
+                    "error_type": "GroundTruthExtractionError",
+                    "error": (
+                        "SchemaAwareGroundTruthStrategy ground truth extraction "
+                        "for query 'what is a quark' failed: BackendError: "
+                        "Search failed: vespa refused"
+                    ),
+                }
+            ],
+        }
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_every_extraction_failing_reports_no_confidence(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from cogniverse_evaluation.core.ground_truth import (
+            GroundTruthExtractionError,
+        )
+
+        _seed_solver_provider(monkeypatch, _populated_traces_df())
+
+        async def _extract(trace_data, _backend):
+            raise GroundTruthExtractionError(
+                "DatasetGroundTruthStrategy", trace_data["query"], TimeoutError("t")
+            )
+
+        monkeypatch.setattr(
+            "cogniverse_evaluation.core.ground_truth.get_ground_truth_strategy",
+            lambda *_a, **_kw: Mock(
+                extract_ground_truth=AsyncMock(side_effect=_extract)
+            ),
+            raising=False,
+        )
+        solver = create_batch_solver(
+            trace_ids=["trace-b"], config={"tenant_id": "acme:acme"}
+        )
+
+        result = await solver(_sample_state("explain entanglement"), Mock())
+
+        assert result.metadata["ground_truth_stats"] == {
+            "total_traces": 1,
+            "traces_with_ground_truth": 0,
+            "average_confidence": None,
+            "ground_truth_failures": [
+                {
+                    "trace_id": "trace-b",
+                    "error_type": "GroundTruthExtractionError",
+                    "error": (
+                        "DatasetGroundTruthStrategy ground truth extraction for "
+                        "query 'explain entanglement' failed: TimeoutError: t"
+                    ),
+                }
+            ],
+        }
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -434,6 +546,7 @@ class TestBatchSolver:
             "total_traces": 1,
             "traces_with_ground_truth": 1,
             "average_confidence": 0.9,
+            "ground_truth_failures": [],
         }
         packed = json.loads(result.output.choices[0].message.content)
         assert list(packed["search_configs"]) == ["trace-b"]

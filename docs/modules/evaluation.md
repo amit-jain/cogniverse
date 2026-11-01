@@ -1432,11 +1432,15 @@ The evaluation module provides LLM-based evaluators for video retrieval quality:
 **1. LLMJudgeCore**
 
 Scores query-result relevance via an OAI-compatible LLM endpoint. Used by the
-quality monitor for live-traffic relevance scoring; `_extract_score_from_response`
-parses an `X/10` or `0.x` rating (or `None` for an unscored/failed reply),
-clamped to `[0, 1]` — an LM reply like "12/10" or "100/10" is capped rather
-than skewing persisted quality means and the 0.8/0.5 example-classification
-gates.
+quality monitor for live-traffic relevance scoring. `_call_llm` raises
+`JudgeCallError` (carrying `endpoint` and `model`, the transport or decode
+error chained) when the endpoint is unreachable, answers non-2xx, or returns
+no message content; the quality monitor records such a span in
+`AgentEvalResult.judge_failures` (`{"span_id", "error_type", "error"}`) and
+gives it no score. `_extract_score_from_response` parses an `X/10` or `0.x`
+rating (or `None` for a reply with no rating), clamped to `[0, 1]` — an LM
+reply like "12/10" or "100/10" is capped rather than skewing persisted
+quality means and the 0.8/0.5 example-classification gates.
 
 ```python
 from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
@@ -1991,8 +1995,17 @@ one of four `GroundTruthStrategy` (ABC) implementations, all with the same
 `get_schema_analyzer(schema_name, schema_fields)`; `DefaultSchemaAnalyzer` is
 the generic fallback, and `SchemaAnalyzerRegistry` / `register_analyzer(...)`
 is how the video/document/image plugins (see Plugin System below) plug in
-their own analyzers. Exceptions raised during extraction subclass
-`GroundTruthError` (`SchemaDiscoveryError`, `BackendError`).
+their own analyzers. A failed extraction raises `GroundTruthExtractionError`
+(attributes `strategy`, `query`; the `SchemaDiscoveryError`, `BackendError` or
+dataset-read error chained as `__cause__`); a successful extraction that finds
+nothing returns an empty `expected_items`. `no_backend`, `no_query` and
+`no_dataset` sources report a strategy that was not given what it needs.
+`HybridGroundTruthStrategy` returns the most confident result and raises only
+when a strategy failed and no strategy found ground truth. The batch solver
+records a failed trace in `ground_truth_stats["ground_truth_failures"]`
+(`{"trace_id", "error_type", "error"}`); it adds nothing to
+`traces_with_ground_truth` or `average_confidence` (`None` when no trace
+extracted).
 
 `SchemaAwareGroundTruthStrategy` caches discovered schema fields per schema
 name on the strategy instance (`self.schema_cache`) — discovery costs several

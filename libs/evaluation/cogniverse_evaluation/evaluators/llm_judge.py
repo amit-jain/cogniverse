@@ -18,6 +18,22 @@ from cogniverse_foundation.config.llm_factory import resolve_inference_api_key
 logger = logging.getLogger(__name__)
 
 
+class JudgeCallError(RuntimeError):
+    """The judge endpoint failed to return a verdict.
+
+    Carries the chat-completions ``endpoint`` and ``model`` it called; the
+    transport or decode error is chained as ``__cause__``.
+    """
+
+    def __init__(self, endpoint: str, model: str, cause: BaseException):
+        self.endpoint = endpoint
+        self.model = model
+        super().__init__(
+            f"LLM judge call to {endpoint} (model {model}) failed: "
+            f"{type(cause).__name__}: {cause}"
+        )
+
+
 class LLMJudgeCore:
     """Base class for LLM judge evaluators.
 
@@ -95,9 +111,11 @@ class LLMJudgeCore:
                 logged and skipped.
 
         Returns:
-            LLM response text (empty string on transport failure — the
-            error is logged but doesn't propagate so a single judge
-            failure doesn't abort the whole evaluation batch).
+            LLM response text.
+
+        Raises:
+            JudgeCallError: the endpoint was unreachable, answered a non-2xx
+                status, or returned a body with no message content.
         """
         encoded_images: list[str] = []
         if images:
@@ -124,9 +142,8 @@ class LLMJudgeCore:
                 resp.raise_for_status()
                 data = resp.json()
             return data["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
-            logger.error(f"LLM call failed: {e}")
-            return f"Evaluation failed: {str(e)}"
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as e:
+            raise JudgeCallError(url, self.model_name, e) from e
 
     def _extract_score_from_response(self, response: str) -> tuple[float | None, str]:
         """
@@ -137,9 +154,9 @@ class LLMJudgeCore:
 
         Returns:
             Tuple of (score, explanation). ``score`` is ``None`` when the
-            response carries no parseable score (an LM transport failure or a
-            reply with no rating) — distinct from a real ``0.5`` so callers can
-            skip a non-judgement instead of treating it as neutral.
+            reply carries no parseable rating — distinct from a real ``0.5``
+            so callers can skip a non-judgement instead of treating it as
+            neutral.
         """
         import re
 
