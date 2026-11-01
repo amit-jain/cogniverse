@@ -155,7 +155,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         self._encoder_config = deps.encoder_config
         self._image_profile = deps.image_profile
         self._deployed_image_schema = deps.deployed_image_schema
-        self._config_manager = deps.config_manager
+        if deps.config_manager is not None:
+            self.bind_config_manager(deps.config_manager)
         self.schema_loader = deps.schema_loader
 
         # The encoder resolves lazily through QueryEncoderFactory
