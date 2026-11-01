@@ -166,7 +166,11 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 
 - `pillow==12.2.0`: Image processing
 
-**Note:** Phoenix, Plotly, and Tabulate are optional dependencies provided by other packages in the workspace (e.g. `cogniverse-telemetry-phoenix` supplies the `PhoenixEvaluationProvider` and `PhoenixAnalytics`).
+- `tabulate==0.10.0`: Experiment tables in `ExperimentTracker`
+
+- `opentelemetry-exporter-otlp-proto-http==1.41.0`: OTLP span export in `data/storage.py`
+
+**Note:** Phoenix and Plotly come from `cogniverse-telemetry-phoenix`, which supplies the `PhoenixEvaluationProvider` and `PhoenixAnalytics`.
 
 ---
 

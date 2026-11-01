@@ -16,6 +16,7 @@ dependencies = [
     "arize-phoenix-client==3.5.0",
     "arize-phoenix-otel==0.17.1",
     "pandas==2.3.3",
+    "plotly==6.7.0",
 ]
 
 [project.entry-points."cogniverse.telemetry.providers"]

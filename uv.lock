@@ -968,6 +968,8 @@ dependencies = [
     { name = "fsspec" },
     { name = "litellm" },
     { name = "mem0ai" },
+    { name = "msgpack" },
+    { name = "opencv-python" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-instrumentation" },
     { name = "opentelemetry-sdk" },
@@ -1000,7 +1002,9 @@ requires-dist = [
     { name = "fsspec", specifier = "==2026.2.0" },
     { name = "litellm", specifier = "==1.95.0" },
     { name = "mem0ai", specifier = "==1.0.11" },
+    { name = "msgpack", specifier = "==1.1.2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==1.20.0" },
+    { name = "opencv-python", specifier = "==4.13.0.92" },
     { name = "opentelemetry-api", specifier = "==1.41.0" },
     { name = "opentelemetry-instrumentation", specifier = "==0.62b0" },
     { name = "opentelemetry-sdk", specifier = "==1.41.0" },
@@ -1025,9 +1029,11 @@ dependencies = [
     { name = "inspect-ai" },
     { name = "litellm" },
     { name = "numpy" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "pandas" },
     { name = "pillow" },
     { name = "scikit-learn" },
+    { name = "tabulate" },
 ]
 
 [package.metadata]
@@ -1038,9 +1044,11 @@ requires-dist = [
     { name = "inspect-ai", specifier = "==0.3.272" },
     { name = "litellm", specifier = "==1.95.0" },
     { name = "numpy", specifier = "==2.4.4" },
+    { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.41.0" },
     { name = "pandas", specifier = "==2.3.3" },
     { name = "pillow", specifier = "==12.2.0" },
     { name = "scikit-learn", specifier = "==1.8.0" },
+    { name = "tabulate", specifier = "==0.10.0" },
 ]
 
 [[package]]
@@ -1294,6 +1302,7 @@ dependencies = [
     { name = "cogniverse-evaluation" },
     { name = "cogniverse-foundation" },
     { name = "pandas" },
+    { name = "plotly" },
 ]
 
 [package.metadata]
@@ -1304,6 +1313,7 @@ requires-dist = [
     { name = "cogniverse-evaluation", editable = "libs/evaluation" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "pandas", specifier = "==2.3.3" },
+    { name = "plotly", specifier = "==6.7.0" },
 ]
 
 [[package]]
