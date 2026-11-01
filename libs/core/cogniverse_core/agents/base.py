@@ -905,17 +905,17 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
         span_name = f"{self.__class__.__name__}.process"
         return self.telemetry_manager.span(span_name, tenant_id=tenant_id)
 
-    def _adapter_lm_context(self) -> ContextManager[Any]:
+    async def _adapter_lm_context(self) -> ContextManager[Any]:
         """Return a context manager binding this agent's active fine-tuned
         adapter LM for the duration of a ``call_dspy`` invocation, or a
         ``nullcontext`` when there is no adapter to apply.
 
         The base agent never routes to an adapter. Adapter-aware agents (whose
         DSPy call runs on the shared global LM rather than a per-agent one)
-        override this to look up their tenant's active adapter and, if present,
-        return ``dspy.context(lm=<adapter LM>)`` — vLLM serves the LoRA by name,
-        so the DSPy call runs against the fine-tuned model. Opt-in and safe: a
-        non-overriding agent's call is wrapped in a zero-cost no-op.
+        override this to look up their tenant's active adapter off the event
+        loop and, if present, return ``dspy.context(lm=<adapter LM>)`` — vLLM
+        serves the LoRA by name, so the DSPy call runs against the fine-tuned
+        model. A non-overriding agent's call is wrapped in a no-op.
         """
         return nullcontext()
 
@@ -1018,8 +1018,9 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
 
         from cogniverse_foundation.config.lm_deadline import bound_lm_call_deadline
 
+        adapter_context = await self._adapter_lm_context()
         with (
-            self._adapter_lm_context(),
+            adapter_context,
             _dispatched_prompt_overlay(self, module) as call_module,
             bound_lm_call_deadline(deadline),
             _abandoned_on_early_exit(deadline),

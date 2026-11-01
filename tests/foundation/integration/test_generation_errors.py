@@ -38,10 +38,13 @@ from cogniverse_runtime.routers import agents, openai_compat
 from tests.utils.a2a_protocol import production_a2a
 from tests.utils.memory_store import InMemoryConfigStore
 
+# The text-analysis agent reads its tenant's active adapter; this module runs
+# without Vespa, so lookups answer from an empty in-memory adapter store.
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.ci_fast,
     pytest.mark.no_shared_vespa,
+    pytest.mark.usefixtures("adapter_registry_without_adapters"),
 ]
 
 MODEL = "openai/generation-contract"

@@ -109,7 +109,7 @@ libs/
 ├── finetuning/              # cogniverse-finetuning
 ├── APPLICATION LAYER
 ├── runtime/                 # cogniverse-runtime
-├── cli/                     # cogniverse-cli (standalone, no cogniverse deps)
+├── cli/                     # cogniverse-cli (depends on foundation, agents)
 └── messaging/               # cogniverse-messaging (depends on cogniverse-foundation only)
 ```
 

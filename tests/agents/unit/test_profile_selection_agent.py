@@ -225,6 +225,7 @@ class TestProfileSelectionModule:
             assert get_args(annotation) == expected
 
 
+@pytest.mark.usefixtures("adapter_registry_without_adapters")
 class TestProfileSelectionAgent:
     """Test ProfileSelectionAgent core functionality"""
 

@@ -1,59 +1,146 @@
 """
 Adapter Loader for Agents
 
-Utility for loading trained LoRA adapters from the registry.
-Agents can use this to dynamically load fine-tuned adapters.
+Resolves a tenant's active fine-tuned adapter from the adapter registry and
+applies it to an agent's LM.
 """
 
+import asyncio
 import logging
-from typing import Any, Dict, Optional, Tuple
+import threading
+import time
+from contextlib import nullcontext
+from typing import Any, Callable, ContextManager, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# Last successful registry answer per (tenant, agent) — including a
-# successful "no active adapter" (stored as None). A registry outage reuses
-# this instead of silently reverting a finetuned tenant to the base model.
-_LAST_KNOWN_ADAPTERS: Dict[Tuple[str, str], Any] = {}
+ACTIVE_ADAPTER_TTL_S = 60.0
 
 
-def _resolve_active_adapter(tenant_id: str, agent_type: str) -> Any:
-    """Return the active adapter object for ``(tenant, agent_type)``, or None
-    when there is genuinely no active adapter.
+class AdapterLookupError(RuntimeError):
+    """The adapter registry could not say which adapter is active."""
 
-    Outage-aware: ``AdapterRegistry.get_active_adapter`` RAISES on a Vespa /
-    registry outage (a successful "no adapter" returns None). Flattening that
-    raise to None silently reverts a finetuned tenant to the base model, so on
-    an outage this reuses the last successful answer for the key; only when
-    there is no prior state does it degrade to the base model (None) with an
-    error log. On success it records the answer for future outages.
-    """
+
+def _default_registry() -> Any:
     from cogniverse_core.adapters import AdapterRegistry
 
-    key = (tenant_id, agent_type)
-    try:
-        adapter = AdapterRegistry().get_active_adapter(tenant_id, agent_type)
-    except Exception as exc:  # noqa: BLE001 — outage, not absence
-        if key in _LAST_KNOWN_ADAPTERS:
-            cached = _LAST_KNOWN_ADAPTERS[key]
-            logger.warning(
-                "active-adapter lookup failed for %s/%s: %r — reusing last "
-                "known state (%s)",
-                tenant_id,
-                agent_type,
-                exc,
-                cached.name if cached else "no active adapter",
+    return AdapterRegistry()
+
+
+class _Flight:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.adapter: Any = None
+        self.error: Optional[AdapterLookupError] = None
+
+
+_MISS = object()
+
+
+class ActiveAdapterResolver:
+    """The active adapter per ``(tenant, agent_type)``.
+
+    An answer, including "no active adapter" (``None``), is kept for
+    ``ttl_s``. Concurrent lookups of a key with no fresh answer share one
+    registry read, which runs on a worker thread. A failed read raises
+    ``AdapterLookupError`` for every caller sharing it and is not kept. The
+    registry is built once, on first lookup.
+    """
+
+    def __init__(
+        self,
+        registry_factory: Callable[[], Any] = _default_registry,
+        ttl_s: float = ACTIVE_ADAPTER_TTL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._registry_factory = registry_factory
+        self._ttl_s = ttl_s
+        self._clock = clock
+        self._registry: Any = None
+        self._registry_lock = threading.Lock()
+        self._lock = threading.Lock()
+        self._answers: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+        self._flights: Dict[Tuple[str, str], _Flight] = {}
+
+    def _fresh(self, key: Tuple[str, str]) -> Any:
+        with self._lock:
+            answer = self._answers.get(key)
+        if answer is not None and answer[0] > self._clock():
+            return answer[1]
+        return _MISS
+
+    def _registry_instance(self) -> Any:
+        with self._registry_lock:
+            if self._registry is None:
+                self._registry = self._registry_factory()
+            return self._registry
+
+    def resolve(self, tenant_id: str, agent_type: str) -> Any:
+        """Blocking lookup; for worker threads only."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(
+                f"active-adapter lookup for tenant {tenant_id!r}, agent type "
+                f"{agent_type!r} called on an event loop thread; await "
+                "resolve_async instead"
             )
-            return cached
-        logger.error(
-            "active-adapter lookup failed for %s/%s: %r — no known prior state, "
-            "serving the base model",
-            tenant_id,
-            agent_type,
-            exc,
-        )
-        return None
-    _LAST_KNOWN_ADAPTERS[key] = adapter
-    return adapter
+        key = (tenant_id, agent_type)
+        with self._lock:
+            answer = self._answers.get(key)
+            if answer is not None and answer[0] > self._clock():
+                return answer[1]
+            flight = self._flights.get(key)
+            leader = flight is None
+            if leader:
+                flight = _Flight()
+                self._flights[key] = flight
+        if not leader:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            return flight.adapter
+        try:
+            adapter = self._registry_instance().get_active_adapter(
+                tenant_id, agent_type
+            )
+        except Exception as exc:
+            flight.error = AdapterLookupError(
+                f"adapter registry lookup failed for tenant {tenant_id!r}, "
+                f"agent type {agent_type!r}: {exc!r}"
+            )
+            flight.error.__cause__ = exc
+            raise flight.error from exc
+        else:
+            flight.adapter = adapter
+            now = self._clock()
+            with self._lock:
+                for stale in [k for k, (exp, _) in self._answers.items() if exp <= now]:
+                    del self._answers[stale]
+                self._answers[key] = (now + self._ttl_s, adapter)
+            return adapter
+        finally:
+            with self._lock:
+                del self._flights[key]
+            flight.done.set()
+
+    async def resolve_async(self, tenant_id: str, agent_type: str) -> Any:
+        """A fresh answer without leaving the loop; otherwise the blocking
+        lookup on a worker thread."""
+        fresh = self._fresh((tenant_id, agent_type))
+        if fresh is not _MISS:
+            return fresh
+        return await asyncio.to_thread(self.resolve, tenant_id, agent_type)
+
+
+_RESOLVER = ActiveAdapterResolver()
+
+
+def active_adapter_resolver() -> ActiveAdapterResolver:
+    """The process's active-adapter resolver."""
+    return _RESOLVER
 
 
 def get_active_adapter_path(
@@ -80,13 +167,16 @@ def get_active_adapter_path(
     Returns:
         Local filesystem path to the active adapter, or None if none is active
 
+    Raises:
+        AdapterLookupError: The registry could not be read.
+
     Example:
         >>> cache_dir = config_manager.get_system_config().adapter_cache_dir
         >>> adapter_path = get_active_adapter_path("tenant1", "routing", cache_dir)
         >>> if adapter_path:
         ...     model.load_adapter(adapter_path)
     """
-    adapter = _resolve_active_adapter(tenant_id, agent_type)
+    adapter = active_adapter_resolver().resolve(tenant_id, agent_type)
     if not adapter:
         logger.debug(f"No active adapter for {tenant_id}/{agent_type}")
         return None
@@ -104,16 +194,18 @@ def get_active_adapter_path(
         return None
 
 
-def adapter_lm_context(tenant_id: str, agent_type: str, config_manager=None):
+async def adapter_lm_context(
+    tenant_id: str, agent_type: str, config_manager=None
+) -> ContextManager[Any]:
     """A ``dspy.context`` binding the tenant's active adapter LM for
     ``agent_type``, or a ``nullcontext`` when no adapter is active.
 
     For agents whose DSPy call runs on the shared global LM (not a per-agent
     one), this is the seam that applies a tenant's fine-tuning: the active
     adapter's registry ``name`` becomes the LM model (vLLM serves the LoRA by
-    name), built from the tenant's own LM endpoint. An absent adapter, a
-    registry outage with no prior answer, or an endpoint-resolution failure
-    degrades to the base model.
+    name), built from the tenant's own LM endpoint. The lookup and the LM
+    build run off the event loop. An endpoint-resolution failure degrades to
+    the base model.
 
     Args:
         tenant_id: Tenant whose active adapter applies.
@@ -122,13 +214,21 @@ def adapter_lm_context(tenant_id: str, agent_type: str, config_manager=None):
             pass the dispatcher-injected manager when available. When None,
             the process-default manager is resolved so the standalone-agent
             path still binds the adapter instead of silently degrading.
-    """
-    from contextlib import nullcontext
 
-    adapter = _resolve_active_adapter(tenant_id, agent_type)
+    Raises:
+        AdapterLookupError: The registry could not be read.
+    """
+    adapter = await active_adapter_resolver().resolve_async(tenant_id, agent_type)
     if not adapter:
         return nullcontext()
+    return await asyncio.to_thread(
+        _adapter_lm, tenant_id, agent_type, adapter, config_manager
+    )
 
+
+def _adapter_lm(
+    tenant_id: str, agent_type: str, adapter: Any, config_manager
+) -> ContextManager[Any]:
     try:
         import dataclasses
 
@@ -142,12 +242,6 @@ def adapter_lm_context(tenant_id: str, agent_type: str, config_manager=None):
         from cogniverse_foundation.dspy.model_format import ensure_provider_prefix
 
         if config_manager is None:
-            # Standalone-agent path (no dispatcher injection). get_config
-            # REQUIRES a manager — passing None raises, and the except below
-            # would then silently strand every tenant on the base model, so
-            # resolve the process-default manager here (same bootstrap the
-            # AdapterRegistry above uses). An unresolvable environment still
-            # degrades via the except.
             config_manager = create_default_config_manager()
         system_config = get_config(tenant_id=tenant_id, config_manager=config_manager)
         primary = system_config.get_llm_config().primary
@@ -180,13 +274,16 @@ def get_adapter_metadata(
     Returns:
         Dict with adapter metadata, or None if no active adapter
 
+    Raises:
+        AdapterLookupError: The registry could not be read.
+
     Example:
         >>> metadata = get_adapter_metadata("tenant1", "routing")
         >>> if metadata:
         ...     print(f"Using adapter: {metadata['name']} v{metadata['version']}")
         ...     print(f"Trained with: {metadata['training_method']}")
     """
-    adapter = _resolve_active_adapter(tenant_id, agent_type)
+    adapter = active_adapter_resolver().resolve(tenant_id, agent_type)
     if not adapter:
         return None
 

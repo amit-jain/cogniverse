@@ -911,26 +911,37 @@ reporting the tenant's schemas as undeployed.
 `ProfileSelectionDeps.available_profiles` is only a standalone fallback for
 local construction or tests without tenant state.
 
-#### Fine-tuned adapters (`adapter_loader.py`)
-
-`cogniverse_agents/adapter_loader.py` reads a tenant's active adapter from
-`cogniverse_core.adapters.AdapterRegistry` (see [core](core.md#adapters-adapters)).
-`adapter_lm_context(tenant_id, agent_type, config_manager)` returns a
-`dspy.context` whose LM is the tenant's primary LM endpoint with the adapter's
-registry name as the model (vLLM serves the LoRA under that name), or a
-`nullcontext` when no adapter is active; `ProfileSelectionAgent` applies it
-around each DSPy call. `get_active_adapter_path(tenant_id, agent_type,
-adapter_cache_dir)` resolves the adapter's URI to a local path, downloading
-`hf://`, `s3://` and `modal://` adapters, and `get_adapter_metadata` returns
-its metadata. A registry outage reuses the last successful answer for that
-tenant and agent type; with none, the base model serves and an error is
-logged. `TextAnalysisAgent` routes its LM to the tenant's `entity_extraction`
-adapter the same way and rechecks it every 300 seconds.
-
 ```python
 # Standalone fallback; the runtime injects tenant-usable profiles instead.
 deps = ProfileSelectionDeps()
 ```
+
+#### Fine-tuned adapters (`adapter_loader.py`)
+
+`cogniverse_agents/adapter_loader.py` reads a tenant's active adapter from
+`cogniverse_core.adapters.AdapterRegistry` (see [core](core.md#adapters-adapters))
+through the process's `ActiveAdapterResolver`. The resolver keeps each
+`(tenant, agent_type)` answer, including "no active adapter", for
+`ACTIVE_ADAPTER_TTL_S` (60 s); concurrent lookups of a key with no fresh answer
+share one registry read on a worker thread, and the registry is built once.
+A failed read raises `AdapterLookupError` naming the tenant and agent type for
+every caller sharing it and is not kept; only a genuine "no active adapter"
+serves the base model. The blocking `resolve` refuses to run on an event loop
+thread; async callers await `resolve_async`, which answers a fresh key without
+leaving the loop.
+
+`await adapter_lm_context(tenant_id, agent_type, config_manager)` returns a
+`dspy.context` whose LM is the tenant's primary LM endpoint with the adapter's
+registry name as the model (vLLM serves the LoRA under that name), or a
+`nullcontext` when no adapter is active; `ProfileSelectionAgent` applies it
+around each DSPy call (`AgentBase._adapter_lm_context` is awaited by
+`call_dspy`). `get_active_adapter_path(tenant_id, agent_type,
+adapter_cache_dir)` resolves the adapter's URI to a local path, downloading
+`hf://`, `s3://` and `modal://` adapters, and `get_adapter_metadata` returns
+its metadata; both block. `TextAnalysisAgent` routes its LM to the tenant's
+`entity_extraction` adapter when it is built and rechecks it every 300 seconds
+in `analyze_text`; the dispatcher and the standalone app build the agent and
+run `analyze_text` on a worker thread.
 
 #### Decision Criteria
 

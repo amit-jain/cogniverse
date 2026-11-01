@@ -1,5 +1,5 @@
 """
-In-memory implementation of ConfigStore for unit testing.
+In-memory ConfigStore and AdapterStore implementations for unit testing.
 
 Provides a simple dict-based storage that doesn't require
 any external backend (Vespa, SQLite, etc.).
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from threading import RLock
 from typing import Any, Dict, List, Optional
 
+from cogniverse_sdk.interfaces.adapter_store import AdapterStore
 from cogniverse_sdk.interfaces.config_store import (
     ConfigEntry,
     ConfigScope,
@@ -518,3 +519,89 @@ def serve_every_shipped_profile(config_manager, tenants, service_url: str) -> No
             register_deployed_schema(
                 config_manager, tenant_id, profile_base_schema_name(name, data)
             )
+
+
+class InMemoryAdapterStore(AdapterStore):
+    """Dict-backed AdapterStore holding documents in the Vespa field shape."""
+
+    def __init__(self) -> None:
+        self._docs: Dict[str, Dict[str, Any]] = {}
+        self._lock = RLock()
+
+    def initialize(self) -> None:
+        return None
+
+    def save_adapter(self, metadata: Dict[str, Any]) -> str:
+        with self._lock:
+            self._docs[metadata["adapter_id"]] = dict(metadata)
+        return metadata["adapter_id"]
+
+    def get_adapter(self, adapter_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            doc = self._docs.get(adapter_id)
+        return {"fields": dict(doc)} if doc else None
+
+    def list_adapters(
+        self,
+        tenant_id: Optional[str] = None,
+        agent_type: Optional[str] = None,
+        model_type: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        wanted = {
+            "tenant_id": tenant_id,
+            "agent_type": agent_type,
+            "model_type": model_type,
+            "status": status,
+        }
+        with self._lock:
+            docs = [
+                {"fields": dict(doc)}
+                for doc in self._docs.values()
+                if all(v is None or doc.get(k) == v for k, v in wanted.items())
+            ]
+        return docs[:limit]
+
+    def get_active_adapter(
+        self, tenant_id: str, agent_type: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            for doc in self._docs.values():
+                if (
+                    doc["tenant_id"] == tenant_id
+                    and doc["agent_type"] == agent_type
+                    and doc["is_active"] == 1
+                ):
+                    return {"fields": dict(doc)}
+        return None
+
+    def set_active(self, adapter_id: str, tenant_id: str, agent_type: str) -> None:
+        with self._lock:
+            for doc in self._docs.values():
+                if doc["tenant_id"] == tenant_id and doc["agent_type"] == agent_type:
+                    doc["is_active"] = 0
+                    doc["status"] = "inactive"
+            self._docs[adapter_id]["is_active"] = 1
+            self._docs[adapter_id]["status"] = "active"
+
+    def deactivate_adapter(self, adapter_id: str) -> None:
+        with self._lock:
+            self._docs[adapter_id]["is_active"] = 0
+            self._docs[adapter_id]["status"] = "inactive"
+
+    def deprecate_adapter(self, adapter_id: str) -> None:
+        with self._lock:
+            self._docs[adapter_id]["is_active"] = 0
+            self._docs[adapter_id]["status"] = "deprecated"
+
+    def delete_adapter(self, adapter_id: str) -> bool:
+        with self._lock:
+            return self._docs.pop(adapter_id, None) is not None
+
+    def health_check(self) -> bool:
+        return True
+
+    def get_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {"total_adapters": len(self._docs)}

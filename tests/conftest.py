@@ -713,6 +713,62 @@ def backend_config_env():
         del os.environ["BACKEND_PORT"]
 
 
+@pytest.fixture(autouse=True)
+def _fresh_adapter_resolver():
+    """Each test starts with an empty active-adapter resolver.
+
+    The process resolver keeps answers for a TTL and builds its registry from
+    the backend environment once; without this, a registry built against the
+    dead sentinel by one test would answer for a later test bound to
+    ``shared_vespa``. It does not request ``monkeypatch``: an autouse request
+    would move that fixture's teardown after other fixtures' teardowns.
+    """
+    import sys
+
+    adapter_loader = sys.modules.get("cogniverse_agents.adapter_loader")
+    if adapter_loader is not None:
+        adapter_loader._RESOLVER = adapter_loader.ActiveAdapterResolver()
+    yield
+
+
+@pytest.fixture
+def adapter_registry_without_adapters(monkeypatch):
+    """Answer every active-adapter lookup from an empty in-memory store, so the
+    agent under test runs on its base model."""
+    from cogniverse_agents import adapter_loader
+    from cogniverse_core.adapters import AdapterRegistry
+    from tests.utils.memory_store import InMemoryAdapterStore
+
+    registry = AdapterRegistry(store=InMemoryAdapterStore())
+    monkeypatch.setattr(
+        adapter_loader,
+        "_RESOLVER",
+        adapter_loader.ActiveAdapterResolver(registry_factory=lambda: registry),
+    )
+    return registry
+
+
+@pytest.fixture
+def vespa_adapter_registry(shared_vespa, monkeypatch):
+    """Answer active-adapter lookups from ``shared_vespa``'s adapter_registry
+    schema, which holds no adapter for a tenant the test did not register."""
+    from cogniverse_agents import adapter_loader
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+
+    registry = AdapterRegistry(
+        store=VespaAdapterStore(
+            backend_url="http://localhost", backend_port=shared_vespa["http_port"]
+        )
+    )
+    monkeypatch.setattr(
+        adapter_loader,
+        "_RESOLVER",
+        adapter_loader.ActiveAdapterResolver(registry_factory=lambda: registry),
+    )
+    return registry
+
+
 @pytest.fixture(scope="session", autouse=True)
 def cogniverse_test_config(backend_config_env, tmp_path_factory):
     """Point ``COGNIVERSE_CONFIG`` at an isolated production-config clone.

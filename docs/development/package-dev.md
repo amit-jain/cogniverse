@@ -139,7 +139,7 @@ cogniverse/
 │   │       ├── ingestion/      # Data ingestion
 │   │       ├── ingestion_worker/ # Redis-Streams ingestion worker
 │   │       └── routers/        # API routers
-│   ├── cli/               # cogniverse_cli (standalone, no cogniverse deps)
+│   ├── cli/               # cogniverse_cli (depends on foundation, agents)
 │   │   ├── pyproject.toml
 │   │   └── cogniverse_cli/
 │   │       ├── main.py         # `cogniverse` Click entry point
@@ -282,7 +282,7 @@ flowchart TB
 
 - `cogniverse_runtime`: Depends on `sdk`, `foundation`, `core`, `synthetic`, `vespa`, `agents`, `telemetry-phoenix`, `evaluation`
 
-- `cogniverse_cli`: Standalone Click CLI — no dependencies on other Cogniverse packages (talks to the runtime over HTTP)
+- `cogniverse_cli`: Click CLI — depends on `foundation` and `agents` (graph extraction in `cogniverse index`); talks to the runtime over HTTP
 
 - `cogniverse_messaging`: Standalone Telegram gateway — no dependencies on other Cogniverse packages (talks to the runtime over HTTP)
 
