@@ -48,8 +48,9 @@ pytestmark = [pytest.mark.integration]
 def _configure_dspy_lm(gemma_inference_endpoint):
     """Module-scoped: DSPy on the LM the session resolved.
 
-    ``gemma_inference_endpoint`` resolves the Modal Gemma service or the exact
-    local LM and exports the ``TEST_LLM_*`` env ``make_dspy_lm`` reads.
+    ``gemma_inference_endpoint`` resolves the exact Gemma endpoint
+    (``tests/utils/hermetic_llm.py``) and exports the ``TEST_LLM_*`` env
+    ``make_dspy_lm`` reads.
     """
     lm = make_dspy_lm()
     dspy.configure(lm=lm)

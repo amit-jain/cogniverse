@@ -770,7 +770,7 @@ endpoint from, in order:
 2. JSON file at ``tests/evaluation/integration/resources/test_llm.json``
    (gitignored; a ``test_llm.example.json`` is checked in).
 3. ``llm_config.primary`` of the session config ``ensure_host_ollama``
-   writes, which points at the Modal Gemma (see "Model endpoints" below).
+   writes, which points at the resolved Gemma (see "Model endpoints" below).
 4. Otherwise, the fixture fails the test with a message explaining how to
    configure an endpoint.
 
@@ -788,28 +788,36 @@ before the session config is materialized.
 
 No test starts a model on this host: no model container, no vLLM, Ollama or
 model-server process. Parallel test runs share the host's memory, and a local
-model copy holds gigabytes of it. Every model a test uses is served remotely:
+model copy holds gigabytes of it. Every model a test uses, chat LLMs included,
+is served by the ``cogniverse-e2e`` cluster; Modal is used only for a model
+the cluster does not serve:
 
-- **Chat LLMs** (the Gemma student, the Qwen teacher) are served on Modal.
-  ``ensure_llm`` (``tests/utils/hermetic_llm.py``), which ``ensure_host_ollama``,
+- **Chat LLMs** (the Gemma student, the Qwen teacher). ``ensure_llm``
+  (``tests/utils/hermetic_llm.py``), which ``ensure_host_ollama``,
   ``gemma_inference_endpoint`` and ``requires_inference("vllm_llm_student")``
-  use, reads the role's deployment through ``ModalInferenceLifecycle.status``
-  and accepts it only when its authenticated ``/v1/models`` names the exact
-  model and revision. It does not depend on any cluster. An
-  ``INFERENCE_SERVICE_URLS`` entry for ``vllm_llm_student`` or
-  ``vllm_llm_teacher`` replaces the Modal lookup. A missing
-  ``COGNIVERSE_INFERENCE_API_KEY``, an undeployed app or a wrong model raises
-  ``ModalLlmNotDeployedError`` or ``LlmEndpointMismatchError`` naming the
-  deploy command; the test fails, never skips or falls back.
+  use, resolves a role's service in order: an ``INFERENCE_SERVICE_URLS``
+  entry for ``vllm_llm_student`` or ``vllm_llm_teacher``; the cluster's host
+  port for the service (its chart nodePort mapped through ``E2E_HOST_PORTS``
+  in ``tests/e2e/cluster.py``); the service's Modal deployment, read through
+  ``ModalInferenceLifecycle.status``, only when nothing answers at that port.
+  An endpoint is accepted only when its ``/v1/models`` names the exact model
+  and its revision is the pinned one — reported by the endpoint, or, for
+  vLLM, the ``--revision`` of the cluster workload publishing it.
+  ``COGNIVERSE_INFERENCE_API_KEY`` is required only for a Modal endpoint. A
+  cluster or explicit endpoint serving another model raises
+  ``LlmEndpointMismatchError`` naming the endpoint and source, without
+  trying Modal; a model neither the cluster nor Modal serves raises
+  ``LlmNotServedError`` naming both and the remedy (enable
+  ``inference.<service>.enabled`` with a replica on the cluster). The test
+  fails, never skips.
 - **Every other model** (ColPali/Tomoro, DenseOn, PyLate LateOn and the code
-  encoder, GLiNER, ASR, CLAP, EmbeddingGemma 2, face-embed) is served by the
-  ``cogniverse-e2e`` cluster on GPU. ``remote_inference``
-  (``tests/fixtures/inference.py``) and the ``requires_inference`` marker
-  resolve a service from an explicit ``INFERENCE_SERVICE_URLS`` entry, else
-  the workload the ``cogniverse-e2e`` cluster (then the ``cogniverse`` dev
-  cluster) publishes through its load balancer, and validate its model
-  identity. With no endpoint it raises ``RemoteServiceUnavailable`` naming
-  the service.
+  encoder, GLiNER, ASR, CLAP, EmbeddingGemma 2, face-embed).
+  ``remote_inference`` (``tests/fixtures/inference.py``) and the
+  ``requires_inference`` marker resolve a service from an explicit
+  ``INFERENCE_SERVICE_URLS`` entry, else the workload the ``cogniverse-e2e``
+  cluster (then the ``cogniverse`` dev cluster) publishes through its load
+  balancer, and validate its model identity. With no endpoint it raises
+  ``RemoteServiceUnavailable`` naming the service.
 
 Containers that serve no model (Vespa, Redis, MinIO, Phoenix, the semantic
 router stack) are still started by the tests' own fixtures.
@@ -817,15 +825,9 @@ router stack) are still started by the tests' own fixtures.
 Before a run that needs models:
 
 ```bash
-# Modal credentials and the inference key live in .env/ (loaded by tests/conftest.py)
-ls .env/MODAL_TOKEN_ID.env .env/MODAL_TOKEN_SECRET.env .env/COGNIVERSE_INFERENCE_API_KEY.env
-
-# The chat models must be deployed on Modal
-uv run cogniverse inference modal status vllm_llm_student vllm_llm_teacher
-uv run cogniverse inference modal deploy vllm_llm_student   # if status fails
-
-# The other models come from the cogniverse-e2e cluster
+# Every model, the student chat model included, comes from the cogniverse-e2e cluster
 kubectl --context k3d-cogniverse-e2e -n cogniverse get deploy,svc
+curl http://localhost:33910/v1/models   # the student (chart nodePort 29010)
 ```
 
 When the deploy serves the chat models from Modal, the e2e session runs
@@ -890,7 +892,7 @@ COGNIVERSE_TEST_LLM_PROVIDER_URI="vllm/Qwen/Qwen2.5-7B-Instruct" \
 COGNIVERSE_TEST_LLM_BASE_URL="http://vllm.internal:8000/v1" \
 uv run pytest tests/evaluation/integration/
 
-# No env vars set: the fixture uses the Modal Gemma ensure_host_ollama resolves.
+# No env vars set: the fixture uses the Gemma ensure_host_ollama resolves.
 uv run pytest tests/evaluation/integration/test_visual_judge_e2e.py
 ```
 

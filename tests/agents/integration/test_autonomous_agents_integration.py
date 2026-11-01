@@ -66,7 +66,7 @@ def real_dspy_lm(gemma_inference_endpoint):
     """Real DSPy LM against the endpoint provisioned by the session fixture.
 
     ``gemma_inference_endpoint`` (tests/agents/integration/conftest.py)
-    resolves the Modal Gemma service or the local test LM and exports the
+    resolves the exact Gemma endpoint (``tests/utils/hermetic_llm.py``) and exports the
     ``TEST_LLM_*`` env vars ``make_dspy_lm`` reads.
     """
     lm = make_dspy_lm()

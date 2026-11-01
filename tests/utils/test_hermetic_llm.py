@@ -1,10 +1,12 @@
-"""How ``ensure_llm`` resolves a chat model: Modal or an explicit URL, never local."""
+"""How ``ensure_llm`` resolves a chat model: an explicit URL, the e2e cluster,
+then Modal; never a model started on this host."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import textwrap
@@ -15,17 +17,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
+import yaml
 from cogniverse_cli.modal_inference_lifecycle import ModalLifecycleError
 
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from tests.e2e.cluster import E2E_HOST_PORTS
 from tests.utils import hermetic_llm
 from tests.utils.hermetic_llm import (
+    CLUSTER_SOURCE,
     MODEL,
     TEACHER_MODEL,
+    TEST_INFERENCE_API_KEY,
     LlmEndpointMismatchError,
+    LlmNotServedError,
     LlmResolver,
-    ModalLlmNotDeployedError,
 )
+from tests.utils.model_resolution import ModelResolution, resolution_counts
 
 STUDENT = get_inference_service_spec("vllm_llm_student")
 TEACHER = get_inference_service_spec("vllm_llm_teacher")
@@ -35,6 +42,11 @@ REMEDY = (
     "Tests never start a model on this host; deploy it with "
     "`uv run cogniverse inference modal deploy vllm_llm_student` (check with "
     "`uv run cogniverse inference modal status vllm_llm_student`)."
+)
+CLUSTER_REMEDY = (
+    "Tests never start a model on this host; enable "
+    "inference.vllm_llm_student.enabled with replicaCount >= 1 on the "
+    "cogniverse-e2e cluster."
 )
 
 
@@ -83,19 +95,72 @@ class _ModalServing:
             timeout=spec.boot_deadline_seconds,
         )
 
-    def resolver(self) -> LlmResolver:
-        return LlmResolver(modal_web_url=self.web_url, http_client=self.client)
+    def resolver(self, cluster_url: str | None = None, **kwargs) -> LlmResolver:
+        """Modal behind a cluster that serves nothing, unless ``cluster_url``."""
+        dead = cluster_url or _dead_url()
+        return LlmResolver(
+            modal_web_url=self.web_url,
+            modal_http_client=self.client,
+            cluster_base_url=lambda spec: dead,
+            deployed_revision=kwargs.pop("deployed_revision", _no_workload),
+            **kwargs,
+        )
+
+
+def _no_workload(spec, base_url) -> None:
+    return None
+
+
+def _decisions_for(model: str) -> list[ModelResolution]:
+    """This process's recorded decisions for ``model``, latest last."""
+    return [
+        decision
+        for decision, _ in resolution_counts()
+        if decision.subject == f"LM {model}"
+    ]
+
+
+def _deployed_at(url: str, revision: str):
+    """The cluster workload publishing ``url`` was rendered with ``revision``."""
+
+    def deployed(spec, base_url):
+        return revision if base_url == url else None
+
+    return deployed
+
+
+def _dead_url() -> str:
+    """A loopback port nothing listens on: connections are refused."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    return f"http://127.0.0.1:{port}"
 
 
 @contextmanager
-def _identity_server(model_id: str, revision: str | None):
-    """A real local OpenAI model-list endpoint for the explicit override."""
+def _identity_server(model_id: str, revision: str | None, *, behaviour="serve"):
+    """A real local OpenAI model-list endpoint.
+
+    ``serve`` answers the model list (vLLM's carries no revision when
+    ``revision`` is None), ``close`` accepts and drops the connection without
+    a response (the k3d load balancer in front of a Service with no ready
+    pod), and ``hang`` never answers.
+    """
     body = json.dumps(_model_list(model_id, revision)).encode()
     seen: list[tuple[str, str | None]] = []
+    seen_lock = threading.Lock()
+    release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append((self.path, self.headers.get("Authorization")))
+            with seen_lock:
+                seen.append((self.path, self.headers.get("Authorization")))
+            if behaviour == "close":
+                self.close_connection = True
+                return
+            if behaviour == "hang":
+                release.wait(timeout=30)
+                return
             self.send_response(200 if self.path == "/v1/models" else 404)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -106,11 +171,13 @@ def _identity_server(model_id: str, revision: str | None):
             return
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}", seen
     finally:
+        release.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -211,51 +278,298 @@ class TestModalResolution:
             f"revision {STUDENT.model_revision!r}, got {'0' * 40!r}"
         )
 
-    def test_an_undeployed_app_raises_naming_the_deploy_command(
-        self, modal_env
-    ) -> None:
+    def test_a_model_neither_source_serves_raises_naming_both(self, modal_env) -> None:
         modal = _ModalServing(
             lookup_error=ModalLifecycleError(
                 "vllm_llm_student: failed to read Modal endpoint: App "
                 "'cogniverse-vllm-llm-student' not found in environment 'main'."
             )
         )
+        dead = _dead_url()
 
-        with pytest.raises(ModalLlmNotDeployedError) as caught:
-            modal.resolver().resolve(MODEL)
+        with pytest.raises(LlmNotServedError) as caught:
+            modal.resolver(dead).resolve(MODEL)
 
         assert str(caught.value) == (
-            f"vllm_llm_student ({MODEL}): Modal names no endpoint for "
+            f"vllm_llm_student ({MODEL}): cogniverse-e2e cluster serves nothing "
+            f"at {dead} (refused a connection); Modal names no endpoint for "
             "cogniverse-vllm-llm-student: vllm_llm_student: failed to read Modal "
             "endpoint: App 'cogniverse-vllm-llm-student' not found in environment "
-            "'main'.. " + REMEDY
+            "'main'.. " + CLUSTER_REMEDY
         )
         assert (caught.value.service, caught.value.model) == (
             "vllm_llm_student",
             MODEL,
         )
         assert modal.clients == []
+        assert _decisions_for(MODEL)[-1] == ModelResolution(
+            f"LM {MODEL}",
+            "refused",
+            None,
+            (CLUSTER_SOURCE, "modal cogniverse-vllm-llm-student"),
+            caught.value.detail,
+        )
 
-    def test_a_missing_inference_key_raises_before_asking_modal(
+    def test_a_missing_inference_key_skips_modal_after_the_cluster(
         self, monkeypatch
     ) -> None:
         monkeypatch.delenv("COGNIVERSE_INFERENCE_API_KEY", raising=False)
         monkeypatch.delenv("INFERENCE_SERVICE_URLS", raising=False)
         modal = _ModalServing()
+        dead = _dead_url()
 
-        with pytest.raises(ModalLlmNotDeployedError) as caught:
-            modal.resolver().resolve(MODEL)
+        with pytest.raises(LlmNotServedError) as caught:
+            modal.resolver(dead).resolve(MODEL)
 
         assert str(caught.value) == (
-            f"vllm_llm_student ({MODEL}): COGNIVERSE_INFERENCE_API_KEY is not "
-            "set, so no Modal endpoint can be authenticated. Tests never start a "
-            "model on this host; put the key in "
-            ".env/COGNIVERSE_INFERENCE_API_KEY.env."
+            f"vllm_llm_student ({MODEL}): cogniverse-e2e cluster serves nothing "
+            f"at {dead} (refused a connection); COGNIVERSE_INFERENCE_API_KEY is "
+            "not set, so no Modal endpoint can be authenticated. " + CLUSTER_REMEDY
         )
         assert modal.lookups == []
 
 
+class TestClusterResolution:
+    """The e2e cluster's host port for the service, before Modal."""
+
+    def test_the_cluster_serving_the_exact_model_is_used_before_modal(
+        self, modal_env
+    ) -> None:
+        modal = _ModalServing()
+        with _identity_server(STUDENT.model_id, None) as (url, seen):
+            endpoint = modal.resolver(
+                url, deployed_revision=_deployed_at(url, STUDENT.model_revision)
+            ).resolve(MODEL)
+
+        assert (
+            endpoint.service,
+            endpoint.provider,
+            endpoint.base_url,
+            dict(endpoint.headers),
+            endpoint.model_id,
+            endpoint.model_revision,
+        ) == (
+            "vllm_llm_student",
+            "local",
+            url,
+            {"Authorization": f"Bearer {API_KEY}"},
+            STUDENT.model_id,
+            STUDENT.model_revision,
+        )
+        assert seen == [("/v1/models", f"Bearer {API_KEY}")]
+        assert modal.lookups == []
+        assert modal.clients == []
+        assert _decisions_for(MODEL)[-1] == ModelResolution(
+            f"LM {MODEL}", "resolved-remote", url, (CLUSTER_SOURCE,)
+        )
+
+    def test_the_cluster_needs_no_inference_key(self, monkeypatch) -> None:
+        monkeypatch.delenv("COGNIVERSE_INFERENCE_API_KEY", raising=False)
+        monkeypatch.delenv("INFERENCE_SERVICE_URLS", raising=False)
+        modal = _ModalServing()
+        with _identity_server(STUDENT.model_id, None) as (url, seen):
+            endpoint = modal.resolver(
+                url, deployed_revision=_deployed_at(url, STUDENT.model_revision)
+            ).resolve(MODEL)
+
+        assert (endpoint.base_url, dict(endpoint.headers)) == (
+            url,
+            {"Authorization": f"Bearer {TEST_INFERENCE_API_KEY}"},
+        )
+        assert seen == [("/v1/models", f"Bearer {TEST_INFERENCE_API_KEY}")]
+        assert modal.lookups == []
+
+    def test_a_cluster_serving_another_model_is_refused_without_modal(
+        self, modal_env
+    ) -> None:
+        modal = _ModalServing()
+        with _identity_server(TEACHER.model_id, None) as (url, _):
+            with pytest.raises(LlmEndpointMismatchError) as caught:
+                modal.resolver(
+                    url, deployed_revision=_deployed_at(url, STUDENT.model_revision)
+                ).resolve(MODEL)
+
+        assert str(caught.value) == (
+            f"vllm_llm_student ({MODEL}): cogniverse-e2e cluster endpoint {url} "
+            "does not serve it exactly: ModelIdentityError: vllm_llm_student: "
+            f"expected model {MODEL!r}, got {TEACHER.model_id!r}. Tests never "
+            "start a model on this host; redeploy inference.vllm_llm_student on "
+            "the cogniverse-e2e cluster with the model and revision "
+            "charts/cogniverse/values.yaml pins."
+        )
+        assert modal.lookups == []
+        assert _decisions_for(MODEL)[-1] == ModelResolution(
+            f"LM {MODEL}", "refused", None, (CLUSTER_SOURCE,), caught.value.detail
+        )
+
+    def test_a_cluster_deployment_at_another_revision_is_refused(
+        self, modal_env
+    ) -> None:
+        modal = _ModalServing()
+        with _identity_server(STUDENT.model_id, None) as (url, seen):
+            with pytest.raises(LlmEndpointMismatchError) as caught:
+                modal.resolver(
+                    url, deployed_revision=_deployed_at(url, "0" * 40)
+                ).resolve(MODEL)
+
+        assert caught.value.detail == (
+            f"cogniverse-e2e cluster endpoint {url} does not serve it exactly: "
+            "ModelIdentityError: vllm_llm_student: deployment revision "
+            f"{'0' * 40!r} does not match expected {STUDENT.model_revision!r}"
+        )
+        assert seen == []
+        assert modal.lookups == []
+
+    def test_a_revisionless_endpoint_no_workload_publishes_is_refused(
+        self, modal_env
+    ) -> None:
+        modal = _ModalServing()
+        with _identity_server(STUDENT.model_id, None) as (url, _):
+            with pytest.raises(LlmEndpointMismatchError) as caught:
+                modal.resolver(url).resolve(MODEL)
+
+        assert caught.value.detail == (
+            f"cogniverse-e2e cluster endpoint {url} does not serve it exactly: "
+            "ModelIdentityError: vllm_llm_student: expected revision "
+            f"{STUDENT.model_revision!r}, got None"
+        )
+        assert modal.lookups == []
+
+    def test_a_dead_cluster_port_falls_through_to_modal(self, modal_env) -> None:
+        modal = _ModalServing()
+
+        endpoint = modal.resolver(_dead_url()).resolve(MODEL)
+
+        assert (endpoint.provider, endpoint.base_url) == ("modal", MODAL_URL)
+        assert modal.lookups == ["cogniverse-vllm-llm-student"]
+        assert modal.requests == [(f"{MODAL_URL}/v1/models", f"Bearer {API_KEY}")]
+
+    def test_a_service_with_no_ready_pod_falls_through_to_modal(
+        self, modal_env
+    ) -> None:
+        modal = _ModalServing()
+        with _identity_server(STUDENT.model_id, None, behaviour="close") as (
+            url,
+            seen,
+        ):
+            endpoint = modal.resolver(url).resolve(MODEL)
+
+        assert endpoint.base_url == MODAL_URL
+        assert seen == [("/v1/models", f"Bearer {API_KEY}")]
+        assert modal.lookups == ["cogniverse-vllm-llm-student"]
+
+    def test_a_hung_cluster_endpoint_raises_instead_of_falling_through(
+        self, modal_env
+    ) -> None:
+        modal = _ModalServing()
+        with _identity_server(STUDENT.model_id, None, behaviour="hang") as (url, _):
+            with pytest.raises(LlmEndpointMismatchError) as caught:
+                modal.resolver(
+                    url,
+                    local_http_client=lambda spec: httpx.Client(timeout=0.5),
+                    deployed_revision=_deployed_at(url, STUDENT.model_revision),
+                ).resolve(MODEL)
+
+        assert caught.value.detail == (
+            f"cogniverse-e2e cluster endpoint {url} does not serve it exactly: "
+            "EndpointTimeoutError: vllm_llm_student: local model identity "
+            "request timed out"
+        )
+        assert modal.lookups == []
+
+    def test_concurrent_callers_share_one_cluster_resolution(self, modal_env) -> None:
+        modal = _ModalServing()
+        lookups: list[str] = []
+        lookup_lock = threading.Lock()
+
+        def deployed(spec, base_url):
+            with lookup_lock:
+                lookups.append(base_url)
+            return STUDENT.model_revision
+
+        callers = 16
+        barrier = threading.Barrier(callers)
+        with _identity_server(STUDENT.model_id, None) as (url, seen):
+            resolver = modal.resolver(url, deployed_revision=deployed)
+
+            def resolve(_):
+                barrier.wait(timeout=10)
+                return resolver.resolve(MODEL)
+
+            with ThreadPoolExecutor(max_workers=callers) as pool:
+                endpoints = list(pool.map(resolve, range(callers)))
+
+        assert len({id(endpoint) for endpoint in endpoints}) == 1
+        assert endpoints[0].base_url == url
+        assert seen == [("/v1/models", f"Bearer {API_KEY}")]
+        assert lookups == [url]
+        assert modal.lookups == []
+
+
+class TestClusterHostPort:
+    """The cluster URL comes from the chart's nodePort and E2E_HOST_PORTS."""
+
+    @staticmethod
+    def _values(tmp_path, node_port: int):
+        values = tmp_path / "values.yaml"
+        values.write_text(
+            yaml.safe_dump(
+                {
+                    "inference": {
+                        "vllm_llm_student": {
+                            "service": {"type": "NodePort", "nodePort": node_port}
+                        }
+                    }
+                }
+            )
+        )
+        return values
+
+    def test_the_host_port_maps_the_charts_node_port(self, tmp_path) -> None:
+        (host_port,) = [host for host, node in E2E_HOST_PORTS.items() if node == 29004]
+
+        assert hermetic_llm.cluster_base_url(
+            STUDENT, values_path=self._values(tmp_path, 29004)
+        ) == (f"http://127.0.0.1:{host_port}")
+
+    def test_a_node_port_the_cluster_does_not_forward_is_refused(
+        self, tmp_path
+    ) -> None:
+        with pytest.raises(LookupError) as caught:
+            hermetic_llm.cluster_base_url(
+                STUDENT, values_path=self._values(tmp_path, 29999)
+            )
+
+        assert str(caught.value) == (
+            "vllm_llm_student: chart nodePort 29999 has no host port in "
+            "tests/e2e/cluster.py E2E_HOST_PORTS"
+        )
+
+    def test_the_shipped_chart_is_read(self) -> None:
+        chart = yaml.safe_load(hermetic_llm.CHART_VALUES.read_text())
+        node_port = chart["inference"]["vllm_llm_student"]["service"]["nodePort"]
+        (host_port,) = [
+            host for host, node in E2E_HOST_PORTS.items() if node == node_port
+        ]
+
+        assert hermetic_llm.cluster_base_url(STUDENT) == (
+            f"http://127.0.0.1:{host_port}"
+        )
+
+
+def _cluster_never_asked(spec):
+    raise AssertionError(f"{spec.name}: an explicit URL must not consult the cluster")
+
+
 class TestExplicitOverride:
+    @staticmethod
+    def _resolver(modal: _ModalServing, deployed_revision=_no_workload):
+        return LlmResolver(
+            modal_web_url=modal.web_url,
+            cluster_base_url=_cluster_never_asked,
+            deployed_revision=deployed_revision,
+        )
+
     def test_an_explicit_url_is_used_instead_of_modal(self, monkeypatch) -> None:
         modal = _ModalServing()
         monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", API_KEY)
@@ -266,11 +580,49 @@ class TestExplicitOverride:
             monkeypatch.setenv(
                 "INFERENCE_SERVICE_URLS", json.dumps({"vllm_llm_student": url})
             )
-            endpoint = LlmResolver(modal_web_url=modal.web_url).resolve(MODEL)
+            endpoint = self._resolver(modal).resolve(MODEL)
 
         assert (endpoint.provider, endpoint.base_url) == ("local", url)
         assert seen == [("/v1/models", f"Bearer {API_KEY}")]
         assert modal.lookups == []
+
+    def test_an_explicit_local_url_needs_no_inference_key(self, monkeypatch) -> None:
+        modal = _ModalServing()
+        monkeypatch.delenv("COGNIVERSE_INFERENCE_API_KEY", raising=False)
+        with _identity_server(STUDENT.model_id, STUDENT.model_revision) as (
+            url,
+            seen,
+        ):
+            monkeypatch.setenv(
+                "INFERENCE_SERVICE_URLS", json.dumps({"vllm_llm_student": url})
+            )
+            endpoint = self._resolver(modal).resolve(MODEL)
+
+        assert (endpoint.base_url, dict(endpoint.headers)) == (
+            url,
+            {"Authorization": f"Bearer {TEST_INFERENCE_API_KEY}"},
+        )
+        assert seen == [("/v1/models", f"Bearer {TEST_INFERENCE_API_KEY}")]
+        assert modal.lookups == []
+
+    def test_an_explicit_vllm_url_a_workload_publishes_takes_its_revision(
+        self, monkeypatch
+    ) -> None:
+        modal = _ModalServing()
+        monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", API_KEY)
+        with _identity_server(STUDENT.model_id, None) as (url, seen):
+            monkeypatch.setenv(
+                "INFERENCE_SERVICE_URLS", json.dumps({"vllm_llm_student": f"{url}/"})
+            )
+            endpoint = self._resolver(
+                modal, _deployed_at(url, STUDENT.model_revision)
+            ).resolve(MODEL)
+
+        assert (endpoint.base_url, endpoint.model_revision) == (
+            url,
+            STUDENT.model_revision,
+        )
+        assert seen == [("/v1/models", f"Bearer {API_KEY}")]
 
     def test_a_wrong_explicit_url_fails_without_falling_back_to_modal(
         self, monkeypatch
@@ -282,12 +634,30 @@ class TestExplicitOverride:
                 "INFERENCE_SERVICE_URLS", json.dumps({"vllm_llm_student": url})
             )
             with pytest.raises(LlmEndpointMismatchError) as caught:
-                LlmResolver(modal_web_url=modal.web_url).resolve(MODEL)
+                self._resolver(modal).resolve(MODEL)
 
         assert caught.value.detail == (
             f"INFERENCE_SERVICE_URLS endpoint {url} does not serve it exactly: "
             f"ModelIdentityError: vllm_llm_student: expected model {MODEL!r}, "
             f"got {TEACHER.model_id!r}"
+        )
+        assert modal.lookups == []
+
+    def test_a_dead_explicit_url_fails_without_falling_back(self, monkeypatch) -> None:
+        modal = _ModalServing()
+        monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", API_KEY)
+        dead = _dead_url()
+        monkeypatch.setenv(
+            "INFERENCE_SERVICE_URLS", json.dumps({"vllm_llm_student": dead})
+        )
+
+        with pytest.raises(LlmEndpointMismatchError) as caught:
+            self._resolver(modal).resolve(MODEL)
+
+        assert caught.value.detail == (
+            f"INFERENCE_SERVICE_URLS endpoint {dead} does not serve it exactly: "
+            "EndpointUnavailableError: vllm_llm_student: explicit local endpoint "
+            "refused a connection"
         )
         assert modal.lookups == []
 
@@ -321,7 +691,7 @@ class TestConcurrentResolution:
             barrier.wait(timeout=10)
             try:
                 resolver.resolve(MODEL)
-            except ModalLlmNotDeployedError as exc:
+            except LlmNotServedError as exc:
                 return exc
             raise AssertionError("resolution must fail")
 
@@ -344,7 +714,13 @@ class TestConcurrentResolution:
             serving = student if spec.name == "vllm_llm_student" else teacher
             return serving.client(spec)
 
-        resolver = LlmResolver(modal_web_url=web_url, http_client=client)
+        dead = _dead_url()
+        resolver = LlmResolver(
+            modal_web_url=web_url,
+            modal_http_client=client,
+            cluster_base_url=lambda spec: dead,
+            deployed_revision=_no_workload,
+        )
         barrier = threading.Barrier(2)
 
         def resolve(model):
