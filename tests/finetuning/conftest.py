@@ -52,3 +52,121 @@ def _default_telemetry_singleton():
     telemetry_manager_module._telemetry_manager = TelemetryManager(TelemetryConfig())
     yield
     TelemetryManager.reset()
+
+
+def _word_level_tokenizer():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4}
+    vocab.update({"hello": 5, "world": 6})
+    tokenizer = Tokenizer(models.WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer,
+        unk_token="[UNK]",
+        pad_token="[PAD]",
+        cls_token="[CLS]",
+        sep_token="[SEP]",
+        mask_token="[MASK]",
+        eos_token="[SEP]",
+    )
+
+
+@pytest.fixture
+def models_built_from_config(monkeypatch):
+    """Serve the trainers' model loads from ``config.json`` with fresh weights.
+
+    The session refuses in-process weight loads (``tests/fixtures/
+    no_local_models.py``). These loaders build the real architecture a local
+    checkpoint directory declares, so PEFT runs against the exact module tree
+    a downloaded checkpoint of that architecture has, without loading weights.
+    ``SentenceTransformer(path)`` becomes the same ``0``/``1`` module pair
+    sentence-transformers assembles for a plain transformers checkpoint:
+    ``models.Transformer`` followed by mean ``models.Pooling``.
+    """
+    from collections import OrderedDict
+
+    import sentence_transformers
+    import torch
+    from sentence_transformers import models
+    from transformers import AutoConfig, AutoModel, AutoModelForCausalLM
+
+    def built_by(auto_cls):
+        def from_pretrained(path, *args, config=None, **kwargs):
+            return auto_cls.from_config(config or AutoConfig.from_pretrained(path))
+
+        return staticmethod(from_pretrained)
+
+    def sentence_transformer(path, *args, **kwargs):
+        transformer = models.Transformer(str(path))
+        pooling = models.Pooling(transformer.get_word_embedding_dimension(), "mean")
+        return torch.nn.Sequential(OrderedDict([("0", transformer), ("1", pooling)]))
+
+    monkeypatch.setattr(
+        AutoModelForCausalLM, "from_pretrained", built_by(AutoModelForCausalLM)
+    )
+    monkeypatch.setattr(AutoModel, "from_pretrained", built_by(AutoModel))
+    monkeypatch.setattr(
+        sentence_transformers, "SentenceTransformer", sentence_transformer
+    )
+
+
+def _tiny_checkpoint(tmp_path_factory, name, config):
+    path = tmp_path_factory.mktemp(name)
+    config.save_pretrained(path)
+    _word_level_tokenizer().save_pretrained(path)
+    return path
+
+
+@pytest.fixture
+def tiny_causal_lm_dir(tmp_path_factory, models_built_from_config):
+    """A one-layer Llama checkpoint directory.
+
+    Its attention projections are ``q_proj``/``k_proj``/``v_proj``/``o_proj``;
+    a ``target_modules`` list naming anything else makes PEFT reject it.
+    """
+    from transformers import LlamaConfig
+
+    config = LlamaConfig(
+        vocab_size=7,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        max_position_embeddings=32,
+    )
+    return _tiny_checkpoint(tmp_path_factory, "tiny_causal_lm", config)
+
+
+@pytest.fixture
+def tiny_gpt2_dir(tmp_path_factory, models_built_from_config):
+    """A one-layer GPT-2 checkpoint directory.
+
+    GPT-2 fuses its attention projections into ``c_attn``, so the trainers'
+    default ``q_proj``/``k_proj``/``v_proj``/``o_proj`` targets match nothing.
+    """
+    from transformers import GPT2Config
+
+    config = GPT2Config(vocab_size=7, n_embd=16, n_layer=1, n_head=2, n_positions=32)
+    return _tiny_checkpoint(tmp_path_factory, "tiny_gpt2", config)
+
+
+@pytest.fixture
+def tiny_sentence_encoder_dir(tmp_path_factory, models_built_from_config):
+    """A one-layer BERT checkpoint directory.
+
+    Its attention projections are ``query``/``key``/``value``.
+    """
+    from transformers import BertConfig
+
+    config = BertConfig(
+        vocab_size=7,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        max_position_embeddings=32,
+    )
+    return _tiny_checkpoint(tmp_path_factory, "tiny_sentence_encoder", config)

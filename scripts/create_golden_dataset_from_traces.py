@@ -589,7 +589,10 @@ async def async_main():
 
         # Update golden dataset in code if desired
         print("\n📝 To use this dataset in experiments:")
-        print("  1. Copy the dataset to src/evaluation/evaluators/golden_dataset.py")
+        print(
+            "  1. Copy the dataset to "
+            "libs/evaluation/cogniverse_evaluation/evaluators/golden_dataset.py"
+        )
         print(f"  2. Or load from file: pd.read_json('{json_path}')")
     elif not dataset:
         print("\n⚠️  No challenging queries found. Try:")

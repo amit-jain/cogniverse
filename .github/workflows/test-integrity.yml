@@ -90,6 +90,7 @@ jobs:
           tests/backends/unit/test_ranking_strategy_extractor.py \
           tests/cli/unit/test_dockerfile_network_fetches.py \
           tests/cli/unit/test_e2e_contracts.py \
+          tests/common/unit/test_check_embedding_integrity.py \
           tests/common/unit/test_ci_coverage_guard.py \
           tests/common/unit/test_cli_release_job.py \
           tests/common/unit/test_ci_fast_excludes_model_spawners.py \
@@ -98,11 +99,13 @@ jobs:
           tests/common/unit/test_config_manager_bind_guard.py \
           tests/common/unit/test_e2e_conftest_import_guard.py \
           tests/common/unit/test_entity_type_vocabulary_guard.py \
+          tests/common/unit/test_extract_sample_video_queries.py \
           tests/test_scripts_cli.py \
           tests/common/unit/test_inpod_telemetry_prelude_guard.py \
           tests/common/unit/test_kubectl_context_contract_e2e.py \
           tests/common/unit/test_package_layering.py \
           tests/common/unit/test_phoenix_image_pin_guard.py \
+          tests/common/unit/test_referenced_test_paths_exist.py \
           tests/common/unit/test_schema_reference_guard.py \
           tests/common/unit/test_system_config_reads.py \
           tests/common/unit/test_tenant_create_budget_guard.py \

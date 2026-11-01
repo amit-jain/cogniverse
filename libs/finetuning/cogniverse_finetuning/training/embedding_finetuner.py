@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Literal
 
+from cogniverse_finetuning.training.errors import LoRAApplicationError
+
 logger = logging.getLogger(__name__)
 
 
@@ -199,32 +201,25 @@ class EmbeddingFinetuner:
         lora_dropout: float,
         target_modules: List[str],
     ):
-        """Apply LoRA adapters to model."""
-        try:
-            from peft import LoraConfig, get_peft_model
+        """Apply LoRA adapters to model.
 
-            # Create LoRA config
+        Raises:
+            LoRAApplicationError: PEFT could not attach the adapters.
+        """
+        from peft import LoraConfig, get_peft_model
+
+        try:
             lora_config = LoraConfig(
                 r=lora_r,
                 lora_alpha=lora_alpha,
                 target_modules=target_modules,
                 lora_dropout=lora_dropout,
                 bias="none",
-                task_type="FEATURE_EXTRACTION",  # Embedding models
+                task_type="FEATURE_EXTRACTION",
             )
-
-            # Apply to model
-            model = get_peft_model(model, lora_config)
-
-            return model
-
+            return get_peft_model(model, lora_config)
         except Exception as e:
-            logger.warning(
-                f"Failed to apply LoRA (continuing without): {e}. "
-                "This may be because sentence-transformers doesn't directly "
-                "support PEFT. Consider using transformers AutoModel instead."
-            )
-            return model
+            raise LoRAApplicationError(self.base_model, target_modules) from e
 
     def _create_triplet_loss(self, model, triplet_margin: float, distance_metric: str):
         """Create triplet loss function."""

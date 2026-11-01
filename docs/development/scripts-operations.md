@@ -77,13 +77,13 @@ scripts/
 │   └── vlm_caption_bakeoff.py        # VLM caption comparison
 │
 ├── Utilities & Operations
+│   ├── check_embedding_integrity.py  # Check a vespa visit export: vector length vs schema dimension, NaN/inf, all-zero
 │   ├── discover_tenants.py           # Tenant discovery
 │   ├── export_backend_embeddings.py  # Backend embedding export (tenant-aware)
 │   ├── manage_phoenix_data.py        # Phoenix data management
 │   ├── prune_config_metadata.py      # Config metadata pruning
 │   ├── release_manifest.py           # Stage pinned release sources, validate builds, write dist/BUILD_MANIFEST.json, check publishability
-│   ├── start_phoenix.py              # Start Phoenix service
-│   └── version_bump.py               # Version management
+│   └── start_phoenix.py              # Start Phoenix service
 │
 └── Shell Scripts (build, local dev, test infrastructure)
     ├── build_packages.sh             # Build the release package set in dependency order
@@ -98,7 +98,7 @@ scripts/
     ├── run_integration_per_package.sh # Run integration tests one package at a time (isolated processes)
     ├── run_e2e_batched.sh            # Run the e2e suite in two batches with a runtime restart between them
     ├── record_test_goldens.sh        # Re-record integration-test goldens against the live k3d cluster
-    ├── analyze_vespa_embeddings.sh   # Export Vespa embeddings and run an integrity check
+    ├── analyze_vespa_embeddings.sh   # Export one document type with vespa visit and run check_embedding_integrity.py
     ├── memsnap_sampler.sh            # Sample /admin/debug/memsnap at fixed intervals
     └── sweep_state_snapshot.sh       # Snapshot cluster + Vespa + Mem0 registry state during a sweep
 ```

@@ -3867,7 +3867,9 @@ terminal event: `agent` is the agent class (the A2A executor replaces it with
 the dispatch name), `error_type` is the leaf exception type — ExceptionGroups
 from TaskGroups are flattened to their leaves — and the exception text stays
 server-side (logged with the full traceback), since it can carry credentialed
-backend URLs.
+backend URLs. A final result blocked by an output rail yields the same event
+shape with `error_type` `RailBlockedError`; the rail name and reason are logged
+server-side.
 
 ---
 

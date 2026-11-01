@@ -1,13 +1,14 @@
 """
 Unit tests for SFT trainer.
 
-Tests initialization, delegation, LoRA fallback, and validation split logic.
+Tests initialization, delegation, LoRA application, and validation split logic.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from cogniverse_finetuning.training.errors import LoRAApplicationError
 from cogniverse_finetuning.training.sft_trainer import SFTFinetuner
 
 
@@ -170,8 +171,8 @@ class TestValidationSplit:
 
 
 @pytest.mark.unit
-class TestLoRAFallback:
-    """Test LoRA fallback logic for SFT trainer"""
+class TestLoRAApplication:
+    """LoRA application for the SFT trainer"""
 
     @pytest.mark.asyncio
     async def test_lora_success_path(self):
@@ -232,65 +233,57 @@ class TestLoRAFallback:
             mock_peft_model.print_trainable_parameters.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_lora_fallback_on_error(self, caplog):
-        """Test that when LoRA fails, it logs a warning and continues with full fine-tuning"""
+    async def test_lora_failure_raises_instead_of_full_finetuning(
+        self, tiny_causal_lm_dir, tmp_path
+    ):
+        """A model PEFT cannot attach to fails the run; it never trains in full."""
+        output_dir = tmp_path / "adapter"
         finetuner = SFTFinetuner(
-            base_model="HuggingFaceTB/SmolLM-135M", output_dir="/tmp/output"
+            base_model=str(tiny_causal_lm_dir), output_dir=str(output_dir)
         )
+        dataset = [{"text": f"hello world {i}"} for i in range(4)]
+        config = {
+            "use_lora": True,
+            "target_modules": ["gate_attn_proj"],
+            "fp16": False,
+            "epochs": 1,
+        }
 
-        dataset = [{"text": f"Example {i}"} for i in range(50)]
-        config = {"use_lora": True, "epochs": 1, "learning_rate": 2e-4}
-
-        # Mock all dependencies
-        mock_model = MagicMock()
-        mock_model.config.eos_token_id = 0
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.eos_token = "<eos>"
-        mock_tokenizer.pad_token = None
-        mock_dataset = MagicMock()
-        mock_trainer = MagicMock()
-        mock_train_result = MagicMock()
-        mock_train_result.metrics = {"train_loss": 0.5}
-        mock_trainer.train.return_value = mock_train_result
-
-        with (
-            patch("transformers.AutoModelForCausalLM") as mock_model_cls,
-            patch("transformers.AutoTokenizer") as mock_tokenizer_cls,
-            patch("datasets.Dataset.from_list") as mock_from_list,
-            patch("peft.LoraConfig"),
-            patch(
-                "peft.get_peft_model", side_effect=Exception("LoRA not supported")
-            ) as mock_get_peft_model_func,
-            patch("trl.SFTTrainer", return_value=mock_trainer) as mock_sft_trainer,
-            patch("pathlib.Path.mkdir"),
-            caplog.at_level("WARNING"),
-        ):
-            mock_model_cls.from_pretrained.return_value = mock_model
-            mock_tokenizer_cls.from_pretrained.return_value = mock_tokenizer
-            mock_from_list.return_value = mock_dataset
-
-            # No try/except: _train_local must run to completion against these
-            # mocks. A swallowed exception here hid the evaluation_strategy
-            # TypeError (transformers renamed it) for the whole local-train path.
+        with pytest.raises(LoRAApplicationError) as exc_info:
             await finetuner._train_local(dataset, config)
 
-            # Verify get_peft_model was called (and raised exception)
-            mock_get_peft_model_func.assert_called_once()
+        assert str(exc_info.value) == (
+            f"LoRA could not be applied to {tiny_causal_lm_dir} with "
+            "target_modules=['gate_attn_proj']; set use_lora=False to "
+            "fine-tune the full model"
+        )
+        assert type(exc_info.value.__cause__) is ValueError
+        assert str(exc_info.value.__cause__) == (
+            "Target modules {'gate_attn_proj'} not found in the base model. "
+            "Please check the target modules and try again."
+        )
+        assert not output_dir.exists()
 
-            # Verify warning was logged
-            assert any(
-                "Failed to apply LoRA" in record.message for record in caplog.records
-            )
-            assert any(
-                "continuing with full fine-tuning" in record.message
-                for record in caplog.records
-            )
+    @pytest.mark.asyncio
+    async def test_default_targets_on_fused_attention_model_raise(
+        self, tiny_gpt2_dir, tmp_path
+    ):
+        """GPT-2 has no q/k/v/o projections, so the default targets cannot attach."""
+        output_dir = tmp_path / "adapter"
+        finetuner = SFTFinetuner(
+            base_model=str(tiny_gpt2_dir), output_dir=str(output_dir)
+        )
 
-            # SFTTrainer must have been constructed with the base model (LoRA
-            # failed, so training continues without the PEFT wrapper).
-            assert mock_sft_trainer.called
-            trainer_call_kwargs = mock_sft_trainer.call_args[1]
-            assert trainer_call_kwargs.get("model") == mock_model
+        with pytest.raises(LoRAApplicationError) as exc_info:
+            await finetuner._train_local([{"text": "hello world"}], {"fp16": False})
+
+        assert str(exc_info.value) == (
+            f"LoRA could not be applied to {tiny_gpt2_dir} with "
+            "target_modules=['q_proj', 'v_proj', 'k_proj', 'o_proj']; "
+            "set use_lora=False to fine-tune the full model"
+        )
+        assert type(exc_info.value.__cause__) is ValueError
+        assert not output_dir.exists()
 
     @pytest.mark.asyncio
     async def test_lora_disabled_via_config(self):

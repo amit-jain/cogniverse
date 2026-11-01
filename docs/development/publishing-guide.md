@@ -333,9 +333,6 @@ and verify it. For **air-gapped** clusters, `mirror-third-party.yml`
 (`workflow_dispatch`) copies the third-party images (vespa/phoenix/ollama/redis/
 minio/vllm/envoy/…) — enumerated from a chart render — into a registry you name.
 
-> The old `scripts/version_bump.py` (rewriting a hardcoded `version` in every
-> file) is superseded — the version lives in git, not in the files.
-
 ### Image tags: release vs. dev
 
 - **Release** (`release-images.yml` on a `v*` tag) → `docker.io/cogniverse/<name>:<version>`

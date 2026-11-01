@@ -1317,7 +1317,23 @@ class AgentBase(ConfigManagerAware, ABC, Generic[InputT, OutputT, DepsT]):
                     except RailBlockedError as exc:
                         rail_error = exc
                 if rail_error is not None:
-                    yield {"type": "error", "message": str(rail_error)}
+                    agent_cls = type(self).__name__
+                    error_type = type(rail_error).__name__
+                    logger.warning(
+                        "%s output blocked by rail %s: %s",
+                        agent_cls,
+                        rail_error.rail_name,
+                        rail_error.reason,
+                    )
+                    yield {
+                        "type": "error",
+                        "agent": agent_cls,
+                        "error_type": error_type,
+                        "message": (
+                            f"{agent_cls} streaming failed with {error_type}. "
+                            "See server logs for detail."
+                        ),
+                    }
                 else:
                     yield {"type": "final", "data": payload}
         finally:
