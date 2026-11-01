@@ -747,8 +747,7 @@ The runner invokes deployed Modal functions directly, receives a gzipped tar
 archive as bytes, and extracts its `adapter/` directory under the requested local
 output directory. Each Modal call writes to a unique temporary workspace.
 The Modal image (`modal_app.IMAGE_PACKAGES`) pins every package to its
-`uv.lock` version (`bitsandbytes`, which is not in the lockfile, stays at
-`>=0.45.0`) and builds the SFT and DPO trainers the same way as the local
+`uv.lock` version and builds the SFT and DPO trainers the same way as the local
 trainers below. The SFT and DPO functions report `train_samples`, the number
 of training rows.
 
@@ -845,7 +844,6 @@ gradient_accumulation_steps: int = 4
 learning_rate: float = 0.00005
 warmup_steps: int = 100
 max_seq_length: int = 512
-max_prompt_length: int = 256
 fp16: bool = True
 output_dir: str = "outputs/dpo_adapters"
 save_steps: int = 500
@@ -860,8 +858,7 @@ to the trainable model.
 The trainer builds trl's `DPOConfig` from the dictionary: `beta` is passed
 through, `max_seq_length` becomes `max_length`, and `fp16` is the only
 precision switch (`bf16=False`). The tokenizer is passed to `DPOTrainer` as
-`processing_class`. trl 1.1.0 has no prompt-only length limit, so
-`max_prompt_length` is not applied.
+`processing_class`.
 
 ### Embedding training
 

@@ -36,7 +36,6 @@ class DPOConfig:
     learning_rate: float = 5e-5  # Lower LR for DPO
     warmup_steps: int = 100
     max_seq_length: int = 512
-    max_prompt_length: int = 256
     fp16: bool = True
 
     # Output
