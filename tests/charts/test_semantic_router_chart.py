@@ -359,26 +359,24 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == [
             "# " + self.WARNING
         ]
-        assert {
-            decision["name"]: decision["tier_degraded"]
+        # The pinned router rejects unknown decision fields, so the
+        # substitution is named only in the warning above.
+        assert [
+            decision["name"]
             for decision in _sr_config(docs)["routing"]["decisions"]
             if "tier_degraded" in decision
-        } == {
-            "pro-technical-keyword": "pro_model_unavailable",
-            "pro-technical-domain": "pro_model_unavailable",
-            "pro-default": "pro_model_unavailable",
-        }
+        ] == []
 
-    def test_an_unserved_teacher_marks_the_short_reasoning_pro_decision(self):
+    def test_an_unserved_teacher_leaves_recipe_decisions_unmarked(self):
         result = _helm_template(*self.UNSERVED)
         assert result.returncode == 0, result.stderr
         docs = list(filter(None, yaml.safe_load_all(result.stdout)))
-        assert {
-            decision["name"]: decision["tier_degraded"]
+        assert [
+            decision["name"]
             for recipe in _sr_config(docs)["recipes"]
             for decision in recipe["routing"]["decisions"]
             if "tier_degraded" in decision
-        } == {"short-reasoning-pro": "pro_model_unavailable"}
+        ] == []
 
     @pytest.mark.parametrize(
         "teacher",

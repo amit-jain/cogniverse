@@ -88,9 +88,6 @@ routing:
     # Deterministic keyword trigger for reasoning; the domain classifier
     # (below) catches technical prompts the keyword list misses.
     - name: pro-technical-keyword
-{{- if include "cogniverse.srTierDegraded" . }}
-      tier_degraded: pro_model_unavailable
-{{- end }}
       priority: 300
       rules:
         operator: AND
@@ -113,9 +110,6 @@ routing:
               header: x-vsr-cache-control
               allowed: [max-age]
     - name: pro-technical-domain
-{{- if include "cogniverse.srTierDegraded" . }}
-      tier_degraded: pro_model_unavailable
-{{- end }}
       priority: 250
       rules:
         operator: AND
@@ -129,9 +123,6 @@ routing:
           use_reasoning: true
       plugins: *exact_cache
     - name: pro-default
-{{- if include "cogniverse.srTierDegraded" . }}
-      tier_degraded: pro_model_unavailable
-{{- end }}
       priority: 200
       rules:
         operator: AND
@@ -273,9 +264,6 @@ recipes:
         role_bindings: *role_bindings
       decisions:
         - name: short-reasoning-pro
-{{- if include "cogniverse.srTierDegraded" . }}
-          tier_degraded: pro_model_unavailable
-{{- end }}
           priority: 200
           rules:
             operator: AND
