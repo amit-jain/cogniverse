@@ -390,3 +390,60 @@ async def test_nul_byte_key_round_trips_through_encoded_path(tmp_path):
     assert backend._path_to_key(path) == key
     assert await backend.get(key) == "x"
     assert await backend.exists(key) is True
+
+
+def _fs_manager(base_path, **backend_overrides):
+    from cogniverse_core.common.cache.base import CacheConfig, CacheManager
+
+    backend = {
+        "backend_type": "structured_filesystem",
+        "base_path": str(base_path),
+        "cleanup_on_startup": False,
+    }
+    backend.update(backend_overrides)
+    return CacheManager(CacheConfig(backends=[backend]))
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_unreadable_entry_raises_cache_backend_error_not_a_miss(tmp_path):
+    import pickle
+
+    from cogniverse_core.common.cache import CacheBackendError
+    from cogniverse_core.common.cache.pipeline_cache import PipelineArtifactCache
+
+    manager = _fs_manager(tmp_path, enable_ttl=False, enable_compression=False)
+    cache = PipelineArtifactCache(manager, ttl=0, profile="profile")
+    video = "/videos/corrupt.mp4"
+    assert await cache.set_transcript(video, {"text": "ok"}) is True
+    key = cache._generate_artifact_key(
+        cache._generate_video_key(video), "transcript", model="base", lang="auto"
+    )
+    manager.backends[0]._key_to_path(key).write_bytes(b"not a pickle")
+
+    with pytest.raises(CacheBackendError) as exc_info:
+        await cache.get_transcript(video)
+
+    err = exc_info.value
+    assert str(err) == (
+        "Cache backend StructuredFilesystemBackend (tier 0) failed reading key "
+        f"{key!r}: invalid load key, 'n'."
+    )
+    assert err.backend == "StructuredFilesystemBackend"
+    assert err.key == key
+    assert type(err.__cause__) is pickle.UnpicklingError
+    assert manager._stats == {"hits": 0, "misses": 0, "sets": 1, "deletes": 0}
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_absent_entry_is_a_miss_returning_none(tmp_path):
+    from cogniverse_core.common.cache.pipeline_cache import PipelineArtifactCache
+
+    manager = _fs_manager(tmp_path)
+    cache = PipelineArtifactCache(manager, ttl=0, profile="profile")
+
+    assert await cache.get_transcript("/videos/never-cached.mp4") is None
+    assert manager._stats == {"hits": 0, "misses": 1, "sets": 0, "deletes": 0}

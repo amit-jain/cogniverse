@@ -7,12 +7,18 @@ module optimization workflow.
 
 Used by Argo CronWorkflow for automated background optimization.
 
+Exit codes: 0 = optimization triggered and succeeded, 1 = skipped (disabled,
+too soon, or too few traces), 2 = error (a config or trace-count read failed,
+or the optimization run failed). Telemetry endpoints come from
+TELEMETRY_OTLP_ENDPOINT / TELEMETRY_HTTP_ENDPOINT when set.
+
 Usage:
     python scripts/auto_optimization_trigger.py --tenant-id default --module routing
 """
 
 import argparse
 import logging
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -22,7 +28,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+from cogniverse_foundation.telemetry.manager import (
+    configure_telemetry_endpoints,
+    get_telemetry_manager,
+)
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -47,6 +56,9 @@ class AutoOptimizationTrigger:
 
         # Get telemetry provider for trace queries
         telemetry_manager = get_telemetry_manager()
+        self.telemetry_http_endpoint = telemetry_manager.provider_endpoints()[
+            "http_endpoint"
+        ]
         self.provider = telemetry_manager.get_provider(tenant_id=tenant_id)
 
     def check_auto_optimization_enabled(self) -> tuple[bool, dict]:
@@ -55,23 +67,21 @@ class AutoOptimizationTrigger:
 
         Returns:
             Tuple of (enabled, config_dict)
+
+        Raises:
+            The config store's error when the routing config cannot be read.
         """
-        try:
-            routing_config = self.config_manager.get_routing_config(self.tenant_id)
+        routing_config = self.config_manager.get_routing_config(self.tenant_id)
 
-            enabled = routing_config.enable_auto_optimization
-            config_dict = {
-                "enabled": enabled,
-                "interval_seconds": routing_config.optimization_interval_seconds,
-                "min_samples": routing_config.min_samples_for_optimization,
-            }
+        enabled = routing_config.enable_auto_optimization
+        config_dict = {
+            "enabled": enabled,
+            "interval_seconds": routing_config.optimization_interval_seconds,
+            "min_samples": routing_config.min_samples_for_optimization,
+        }
 
-            logger.info(f"Auto-optimization config: {config_dict}")
-            return enabled, config_dict
-
-        except Exception as e:
-            logger.error(f"Failed to get routing config: {e}")
-            return False, {}
+        logger.info(f"Auto-optimization config: {config_dict}")
+        return enabled, config_dict
 
     async def check_trace_count(
         self, min_samples: int, lookback_hours: int = 24
@@ -85,35 +95,35 @@ class AutoOptimizationTrigger:
 
         Returns:
             Tuple of (sufficient, actual_count)
-        """
-        try:
-            # Calculate time window — UTC-aware so the Phoenix lookback window
-            # is not shifted by the host's local offset (Phoenix stores UTC).
-            end_time = datetime.now(timezone.utc)
-            start_time = end_time - timedelta(hours=lookback_hours)
 
-            # Query spans using provider abstraction
-            phoenix_project = f"cogniverse-{self.tenant_id}"
+        Raises:
+            RuntimeError: naming the telemetry endpoint and project, chained
+                from the provider's error, when the spans cannot be read.
+        """
+        # UTC-aware so the Phoenix lookback window is not shifted by the
+        # host's local offset (Phoenix stores UTC).
+        end_time = datetime.now(timezone.utc)
+        start_time = end_time - timedelta(hours=lookback_hours)
+
+        phoenix_project = f"cogniverse-{self.tenant_id}"
+        try:
             spans_df = await self.provider.traces.get_spans(
                 start_time=start_time, end_time=end_time, project=phoenix_project
             )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Trace count read from {self.telemetry_http_endpoint} "
+                f"(project {phoenix_project}) failed: {type(exc).__name__}: {exc}"
+            ) from exc
 
-            if spans_df is None or spans_df.empty:
-                count = 0
-            else:
-                count = len(spans_df)
+        count = 0 if spans_df is None or spans_df.empty else len(spans_df)
+        sufficient = count >= min_samples
 
-            sufficient = count >= min_samples
+        logger.info(
+            f"Traces: {count} found (need {min_samples}), sufficient={sufficient}"
+        )
 
-            logger.info(
-                f"Traces: {count} found (need {min_samples}), sufficient={sufficient}"
-            )
-
-            return sufficient, count
-
-        except Exception as e:
-            logger.error(f"Failed to check traces: {e}")
-            return False, 0
+        return sufficient, count
 
     def check_last_optimization_time(self, interval_seconds: int) -> tuple[bool, str]:
         """
@@ -285,10 +295,20 @@ async def async_main():
 
     args = parser.parse_args()
 
-    trigger = AutoOptimizationTrigger(tenant_id=args.tenant_id, module=args.module)
-
-    exit_code = await trigger.run()
-    return exit_code
+    configure_telemetry_endpoints(
+        otlp_endpoint=os.environ.get("TELEMETRY_OTLP_ENDPOINT"),
+        http_endpoint=os.environ.get("TELEMETRY_HTTP_ENDPOINT"),
+    )
+    try:
+        trigger = AutoOptimizationTrigger(tenant_id=args.tenant_id, module=args.module)
+        return await trigger.run()
+    except Exception as exc:
+        logger.exception("Auto-optimization trigger failed")
+        print(
+            f"auto-optimization trigger failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return 2
 
 
 def main():

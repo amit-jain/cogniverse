@@ -8,6 +8,9 @@ deferred past a grace window; a cold-start loser and teardown still close now.
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
 from cogniverse_foundation.caching import TenantLRUCache
@@ -59,19 +62,60 @@ def test_evicted_instance_is_not_closed_while_held():
     assert held in queued
 
 
-def test_grace_window_sweep_closes_queued_instance():
-    held = _DeferredCloseRegistry.get("p", tenant_id="t1")
-    _DeferredCloseRegistry.get("p", tenant_id="t2")  # evicts + queues t1's
+class _RecordingProvider:
+    """Records the order instances are closed in and signals each close."""
 
-    # Backdate the queued entry past the grace window, then trigger a sweep
-    # via another eviction.
-    epr._pending_close[:] = [
-        (at - epr._EVICTED_CLOSE_GRACE_S - 1, k, inst)
-        for (at, k, inst) in epr._pending_close
-    ]
-    _DeferredCloseRegistry.get("p", tenant_id="t3")  # sweep fires
+    closed_order: list = []
+    lock = threading.Lock()
 
-    assert held.closed is True, "queued instance not closed after the grace window"
+    def __init__(self, **kwargs):
+        self.closed = threading.Event()
+
+    def initialize(self, config):
+        self.tenant_id = config["tenant_id"]
+
+    def close(self):
+        with _RecordingProvider.lock:
+            _RecordingProvider.closed_order.append(self.tenant_id)
+        self.closed.set()
+
+
+def _closer_threads():
+    return [t for t in threading.enumerate() if t.name == epr._CLOSER_THREAD_NAME]
+
+
+def test_closer_thread_closes_after_grace_without_another_eviction(monkeypatch):
+    monkeypatch.setattr(epr, "_EVICTED_CLOSE_GRACE_S", 0.3)
+    _DeferredCloseRegistry.register("rec", _RecordingProvider)
+    _RecordingProvider.closed_order = []
+
+    held = _DeferredCloseRegistry.get("rec", tenant_id="t1")
+    evicted_at = time.monotonic()
+    _DeferredCloseRegistry.get("rec", tenant_id="t2")  # evicts t1, the last eviction
+
+    assert held.closed.is_set() is False
+    assert held.closed.wait(timeout=5) is True
+    assert time.monotonic() - evicted_at >= 0.3
+    assert _RecordingProvider.closed_order == ["t1:t1"]
+    assert epr._pending_close == []
+    assert len(_closer_threads()) == 1
+
+
+def test_one_closer_thread_closes_churned_evictions_oldest_first(monkeypatch):
+    monkeypatch.setattr(epr, "_EVICTED_CLOSE_GRACE_S", 0.2)
+    _DeferredCloseRegistry.register("rec", _RecordingProvider)
+    _RecordingProvider.closed_order = []
+    tenants = [f"t{i:02d}" for i in range(40)]
+
+    instances = [_DeferredCloseRegistry.get("rec", tenant_id=t) for t in tenants]
+    threads_during_churn = len(_closer_threads())
+
+    for inst in instances[:-1]:
+        assert inst.closed.wait(timeout=5) is True
+    assert threads_during_churn == 1
+    assert len(_closer_threads()) == 1
+    assert _RecordingProvider.closed_order == [f"{t}:{t}" for t in tenants[:-1]]
+    assert instances[-1].closed.is_set() is False
 
 
 def test_reset_flushes_pending_close_immediately():

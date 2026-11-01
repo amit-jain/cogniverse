@@ -4040,7 +4040,8 @@ DetailedReportAgent store `_config_manager`); with routing disabled the endpoint
 is used unchanged. The non-event instance is reused only while the tenant, the
 routed identity (model + `api_base` + headers) and the caps match, and each
 call returns the instance built for its own key even when a concurrent request
-replaces the cached one.
+replaces the cached one. Concurrent first calls for one key build it once and
+share it; a failed build raises in every waiting call and is not cached.
 `WikiManager._merge_with_rlm` routes the same way via its own `config_manager`.
 
 ### A/B Testing with RLM

@@ -11,6 +11,7 @@ Features:
 
 import logging
 import threading
+from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from cogniverse_agents.inference.rlm_inference import (
@@ -122,8 +123,7 @@ class RLMAwareMixin(ConfigManagerAware):
             )
 
         # The last instance is reused while the tenant, routed identity and
-        # caps match. A concurrent request that swaps the slot in between
-        # never changes what this call returns.
+        # caps match.
         key = (
             tenant_id,
             routed.model,
@@ -134,20 +134,41 @@ class RLMAwareMixin(ConfigManagerAware):
             timeout_seconds,
             cache,
         )
+        # One build per key: the first caller builds under an in-flight
+        # future that concurrent callers for the same key wait on. A failed
+        # build reaches every waiter and is not cached.
         with _RLM_CACHE_LOCK:
             cached = self.__dict__.get("_rlm_cached")
             if cached is not None and cached[0] == key:
                 return cached[1]
-        instance = RLMInference(
-            llm_config=routed,
-            max_iterations=max_iterations,
-            max_llm_calls=max_llm_calls,
-            timeout_seconds=timeout_seconds,
-            cache=cache,
-            tenant_id=tenant_id,
-        )
+            inflight = self.__dict__.setdefault("_rlm_inflight", {})
+            pending = inflight.get(key)
+            if pending is None:
+                pending = inflight[key] = Future()
+                builder = True
+            else:
+                builder = False
+        if not builder:
+            return pending.result()
+
+        try:
+            instance = RLMInference(
+                llm_config=routed,
+                max_iterations=max_iterations,
+                max_llm_calls=max_llm_calls,
+                timeout_seconds=timeout_seconds,
+                cache=cache,
+                tenant_id=tenant_id,
+            )
+        except BaseException as exc:
+            with _RLM_CACHE_LOCK:
+                del inflight[key]
+            pending.set_exception(exc)
+            raise
         with _RLM_CACHE_LOCK:
             self.__dict__["_rlm_cached"] = (key, instance)
+            del inflight[key]
+        pending.set_result(instance)
         return instance
 
     def should_use_rlm_for_query(

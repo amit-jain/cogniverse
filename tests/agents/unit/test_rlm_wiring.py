@@ -245,6 +245,89 @@ class TestRLMAwareMixinRouting:
         ]
 
 
+def _counting_rlm(monkeypatch, *, fail_first: bool = False):
+    """Swap in a real RLMInference subclass that counts constructions and
+    holds each one open long enough for every concurrent caller to arrive."""
+    import time
+
+    from cogniverse_agents.inference.rlm_inference import RLMInference
+    from cogniverse_agents.mixins import rlm_aware_mixin
+
+    builds = {"count": 0}
+    count_lock = threading.Lock()
+
+    class _CountingRLM(RLMInference):
+        def __init__(self, *args, **kwargs):
+            with count_lock:
+                builds["count"] += 1
+                attempt = builds["count"]
+            time.sleep(0.3)
+            if fail_first and attempt == 1:
+                raise ConnectionError("rlm build failed on attempt 1")
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(rlm_aware_mixin, "RLMInference", _CountingRLM)
+    return builds
+
+
+class TestRLMCacheColdBuild:
+    def _endpoint(self):
+        return LLMEndpointConfig(model="openai/gpt-4o", api_base=_DIRECT)
+
+    def _host(self, monkeypatch):
+        monkeypatch.setattr(deno_check, "_skip_deno_check", True)
+        cfg = MagicMock()
+        cfg.get_semantic_router.return_value = SemanticRouterConfig(enabled=False)
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config", lambda **kw: cfg
+        )
+        return _MixinHost(MagicMock())
+
+    def test_concurrent_first_calls_build_once_and_share_it(self, monkeypatch):
+        host = self._host(monkeypatch)
+        builds = _counting_rlm(monkeypatch)
+        n = 8
+        start = threading.Barrier(n)
+
+        def request(_):
+            start.wait(timeout=10)
+            return host.get_rlm(self._endpoint(), tenant_id="acme:prod")
+
+        with ThreadPoolExecutor(max_workers=n) as pool:
+            served = list(pool.map(request, range(n)))
+
+        assert builds["count"] == 1
+        assert len({id(rlm) for rlm in served}) == 1
+        assert served[0]._tenant_id == "acme:prod"
+        assert host.get_rlm(self._endpoint(), tenant_id="acme:prod") is served[0]
+        assert builds["count"] == 1
+
+    def test_failed_build_is_shared_by_waiters_and_not_cached(self, monkeypatch):
+        host = self._host(monkeypatch)
+        builds = _counting_rlm(monkeypatch, fail_first=True)
+        n = 4
+        start = threading.Barrier(n)
+
+        def request(_):
+            start.wait(timeout=10)
+            try:
+                return host.get_rlm(self._endpoint(), tenant_id="acme:prod")
+            except ConnectionError as exc:
+                return str(exc)
+
+        with ThreadPoolExecutor(max_workers=n) as pool:
+            outcomes = list(pool.map(request, range(n)))
+
+        assert outcomes == ["rlm build failed on attempt 1"] * n
+        assert builds["count"] == 1
+
+        rebuilt = host.get_rlm(self._endpoint(), tenant_id="acme:prod")
+        assert builds["count"] == 2
+        assert rebuilt._tenant_id == "acme:prod"
+        assert host.get_rlm(self._endpoint(), tenant_id="acme:prod") is rebuilt
+        assert builds["count"] == 2
+
+
 class TestHostAgentsThreadConfigManagerToRLM:
     """A constructor-injected config_manager reaches get_rlm's routing path."""
 

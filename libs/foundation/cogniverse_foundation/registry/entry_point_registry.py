@@ -45,13 +45,16 @@ _CONFIGURED_TENANT_CACHE_CAPACITY: Optional[int] = None
 # LRU capacity eviction can drop an instance that a concurrent request still
 # holds (``get()`` returned it and the caller is mid-await). Closing its
 # sockets/sessions then is a use-after-close. So a capacity-evicted instance is
-# queued and closed on a later sweep, once this grace window has passed — by
-# which time any realistic request has released it. (A finalizer cannot trigger
-# the close on last-reference-drop: calling the instance's own close() requires
-# holding the instance, which would keep it alive and never fire.)
+# queued, and one daemon closer thread closes it once this grace window has
+# passed — by which time any realistic request has released it. (A finalizer
+# cannot trigger the close on last-reference-drop: calling the instance's own
+# close() requires holding the instance, which would keep it alive.)
 _EVICTED_CLOSE_GRACE_S = 60.0
 _pending_close: "List[Tuple[float, str, Any]]" = []
 _pending_close_lock = threading.Lock()
+_pending_close_changed = threading.Condition(_pending_close_lock)
+_CLOSER_THREAD_NAME = "entry-point-evicted-closer"
+_closer_thread: Optional[threading.Thread] = None
 # Reentrant: loading one registry's plugin can import a module that runs
 # another registry's discovery on the same thread.
 _discover_lock = threading.RLock()
@@ -108,30 +111,43 @@ def configure_tenant_cache_capacity(capacity: int) -> None:
     _reconfigure_entry_point_cache(EntryPointRegistry, _tenant_cache_capacity())
 
 
+def _close_evicted_after_grace() -> None:
+    """Closer thread body: close each queued instance, oldest first, once it
+    has been queued for the grace window."""
+    while True:
+        with _pending_close_changed:
+            while not _pending_close:
+                _pending_close_changed.wait()
+            remaining = _EVICTED_CLOSE_GRACE_S - (
+                time.monotonic() - _pending_close[0][0]
+            )
+            if remaining > 0:
+                _pending_close_changed.wait(remaining)
+                continue
+            _evicted_at, key, instance = _pending_close.pop(0)
+        _close_instance_now(key, instance)
+
+
 def _on_instance_evicted(key: str, instance: Any) -> None:
-    """Defer the close of an LRU-capacity-evicted plugin instance.
+    """Queue an LRU-capacity-evicted plugin instance for a deferred close.
 
     Phoenix / OTLP / Vespa-store plugins hold sockets, HTTP clients, and
-    pyvespa app handles. Releasing them on eviction prevents the transport
-    pool from leaking one socket per tenant for the process lifetime — but a
-    capacity-evicted instance may still be held by an in-flight request, so the
-    close is queued and performed on a later sweep after the grace window, not
-    synchronously. A same-timestamp sweep also drains anything already past the
-    window so the queue can't grow without a subsequent eviction.
+    pyvespa app handles; closing them on eviction keeps the transport pool
+    from leaking one socket per tenant. A capacity-evicted instance may still
+    be held by an in-flight request, so the closer thread (started on the
+    first eviction, one per process) closes it after the grace window.
     """
-    now = time.monotonic()
-    to_close: "List[Tuple[str, Any]]" = []
-    with _pending_close_lock:
-        _pending_close.append((now, key, instance))
-        keep: "List[Tuple[float, str, Any]]" = []
-        for evicted_at, k, inst in _pending_close:
-            if now - evicted_at >= _EVICTED_CLOSE_GRACE_S:
-                to_close.append((k, inst))
-            else:
-                keep.append((evicted_at, k, inst))
-        _pending_close[:] = keep
-    for k, inst in to_close:
-        _close_instance_now(k, inst)
+    global _closer_thread
+    with _pending_close_changed:
+        _pending_close.append((time.monotonic(), key, instance))
+        if _closer_thread is None or not _closer_thread.is_alive():
+            _closer_thread = threading.Thread(
+                target=_close_evicted_after_grace,
+                name=_CLOSER_THREAD_NAME,
+                daemon=True,
+            )
+            _closer_thread.start()
+        _pending_close_changed.notify()
 
 
 class EntryPointRegistry(Generic[T]):

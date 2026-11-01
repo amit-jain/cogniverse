@@ -679,3 +679,128 @@ def test_phoenix_string_coercions_preserve_exact_boolean_and_null_values():
     assert _provider_value_matches_canonical("None", None) is False
     assert _provider_value_matches_canonical("nan", None) is False
     assert _provider_value_matches_canonical("NaN", None) is False
+
+
+def _dead_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.asyncio
+async def test_record_decision_raises_when_the_collector_is_down():
+    """A reviewer's decision span must reach the collector: an export it does
+    not accept raises with the item named. The export runs on a worker
+    thread; on the event loop the required span refuses to open at all."""
+    from cogniverse_core.approval.interfaces import ReviewDecision, ReviewItem
+    from cogniverse_foundation.telemetry.config import (
+        BatchExportConfig,
+        TelemetryConfig,
+        TelemetryLevel,
+    )
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+
+    collector_port = _dead_port()
+    TelemetryManager.reset()
+    telemetry = TelemetryManager(
+        TelemetryConfig(
+            level=TelemetryLevel.VERBOSE,
+            otlp_endpoint=f"127.0.0.1:{collector_port}",
+            batch_config=BatchExportConfig(export_timeout_millis=2000),
+        )
+    )
+    try:
+        storage = ApprovalStorageImpl(
+            grpc_endpoint=f"http://127.0.0.1:{collector_port}",
+            http_endpoint=f"http://127.0.0.1:{_dead_port()}",
+            tenant_id="acme:acme",
+            telemetry_manager=telemetry,
+        )
+        item = ReviewItem(item_id="item-7", data={"query": "q"}, confidence=0.4)
+        decision = ReviewDecision(item_id="item-7", approved=False, reviewer="r")
+
+        with pytest.raises(RuntimeError) as exc_info:
+            await storage.record_decision(decision, item)
+
+        assert str(exc_info.value) == (
+            "Approval decision for item item-7 failed to export"
+        )
+        assert f"127.0.0.1:{collector_port}" in str(exc_info.value.__cause__)
+    finally:
+        TelemetryManager.reset()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_record_decisions_export_in_parallel_off_the_loop():
+    """N decisions recorded at once export on N worker threads at the same
+    time (a barrier only N simultaneous exports can pass), each span carrying
+    its own decision; none runs on the event loop thread."""
+    from cogniverse_core.approval.interfaces import ReviewDecision, ReviewItem
+
+    n = 6
+    barrier = threading.Barrier(n, timeout=10)
+    loop_thread = threading.get_ident()
+    exported = []
+    export_threads = set()
+    lock = threading.Lock()
+
+    class _BarrierTelemetry:
+        def span(self, **kwargs):
+            assert kwargs["require_export"] is True
+            assert kwargs["name"] == "approval_decision"
+
+            class _Span(_FlushSpanCtx):
+                def add_event(self, name, attributes):
+                    self.event = (name, attributes)
+
+                def __exit__(self, exc_type, exc, tb):
+                    barrier.wait()
+                    with lock:
+                        export_threads.add(threading.get_ident())
+                        exported.append(
+                            (
+                                kwargs["attributes"]["item_id"],
+                                kwargs["attributes"]["approved"],
+                                kwargs["attributes"]["reviewer"],
+                                self.event,
+                            )
+                        )
+                    return False
+
+            return _Span()
+
+    storage = object.__new__(ApprovalStorageImpl)
+    storage.tenant_id = "acme:acme"
+    storage.project_name = "synthetic_data"
+    storage.telemetry_manager = _BarrierTelemetry()
+
+    async def decide(i):
+        item = ReviewItem(item_id=f"item-{i}", data={"q": i}, confidence=0.3)
+        decision = ReviewDecision(
+            item_id=f"item-{i}", approved=i % 2 == 0, reviewer=f"rev-{i}"
+        )
+        await storage.record_decision(decision, item)
+
+    await asyncio.gather(*(decide(i) for i in range(n)))
+
+    assert sorted(exported) == [
+        (
+            f"item-{i}",
+            i % 2 == 0,
+            f"rev-{i}",
+            (
+                "human_decision",
+                {
+                    "item_id": f"item-{i}",
+                    "approved": i % 2 == 0,
+                    "has_feedback": False,
+                    "has_corrections": False,
+                },
+            ),
+        )
+        for i in range(n)
+    ]
+    assert len(export_threads) == n
+    assert loop_thread not in export_threads

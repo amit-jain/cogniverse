@@ -244,6 +244,49 @@ async def test_transcript_hit_skips_transcription_on_fresh_pod(tmp_path, video):
 
 
 @pytest.mark.asyncio
+async def test_cache_outage_fails_the_step_instead_of_recomputing(tmp_path, video):
+    import socket
+
+    from cogniverse_core.common.cache import CacheBackendError
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_port = s.getsockname()[1]
+    pss = ProcessingStrategySet()
+    audio_proc = _FakeAudioProcessor()
+    pm = _FakeProcessorManager(audio=audio_proc)
+    pipe = _make_pipeline(
+        tmp_path / "cache",
+        tmp_path / "pod1",
+        extra_backends=[
+            {
+                "backend_type": "s3",
+                "endpoint": f"http://127.0.0.1:{dead_port}",
+                "access_key": "k",
+                "secret_key": "s",
+                "bucket": "never-created",
+                "key_prefix": "pipeline/",
+                "priority": 1,
+            }
+        ],
+    )
+    expected_key = pipe.cache._generate_artifact_key(
+        pipe.cache._generate_video_key(str(video)),
+        "transcript",
+        model="base",
+        lang="auto",
+    )
+
+    with pytest.raises(CacheBackendError) as exc_info:
+        await pss._process_transcription(_TranscriptionStrategy(), video, pm, pipe, {})
+
+    assert exc_info.value.backend == "S3CacheBackend"
+    assert exc_info.value.key == expected_key
+    assert f"127.0.0.1:{dead_port}" in str(exc_info.value)
+    assert audio_proc.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_failed_transcript_is_not_cached(tmp_path, video):
     pipe = _make_pipeline(tmp_path / "cache", tmp_path / "pod1")
 
