@@ -44,11 +44,12 @@ threshold is met, synthetic generation is optional, but every generated item
 must pass through the approval workflow. High-confidence items may be
 auto-approved by that workflow; lower-confidence items wait for a human decision.
 
-Local SFT and DPO attempt LoRA first. If PEFT cannot attach to the selected model,
-those trainers log the failure and continue with full-model fine-tuning. The
-embedding trainer similarly attempts LoRA and continues with the unwrapped
-sentence-transformers model when attachment fails. Callers must therefore size
-compute and storage for the full-model fallback.
+With `use_lora=True` (the default), the local SFT, DPO and embedding trainers
+attach LoRA adapters through PEFT. If PEFT cannot attach them to the selected
+model (for example, no module matches `target_modules`), the trainer raises
+`LoRAApplicationError` naming the base model and the targets, chained to the
+PEFT error, before any training starts. Full-model fine-tuning happens only with
+`use_lora=False`.
 
 ## Architecture
 
@@ -118,6 +119,7 @@ libs/finetuning/
         ├── backend.py
         ├── dpo_trainer.py
         ├── embedding_finetuner.py
+        ├── errors.py
         ├── modal_app.py
         ├── modal_runner.py
         └── sft_trainer.py
@@ -842,8 +844,8 @@ logging_steps: int = 100
 ```
 
 `DPOResult` contains `adapter_path`, `metrics`, `base_model`, and `lora_config`.
-DPO loads a trainable model and a frozen reference model. LoRA, when successful,
-is applied only to the trainable model.
+DPO loads a trainable model and a frozen reference model. LoRA is applied only
+to the trainable model.
 
 ### Embedding training
 
@@ -986,8 +988,8 @@ adapter-directory/
 └── special_tokens_map.json
 ```
 
-Tokenizer contents vary by model. A full-model fallback may instead write model
-weights such as `model.safetensors`; it is not a LoRA adapter artifact.
+Tokenizer contents vary by model. A `use_lora=False` run writes model weights
+such as `model.safetensors`; it is not a LoRA adapter artifact.
 
 ### Inference helpers
 
@@ -1458,6 +1460,7 @@ This inventory names every public top-level definition in the package source.
 | `training.backend` | `TrainingJobConfig`, `TrainingJobResult`, `TrainingBackend`, `LocalTrainingBackend`, `RemoteTrainingBackend` |
 | `training.dpo_trainer` | `DPOConfig`, `DPOResult`, `DPOFinetuner` |
 | `training.embedding_finetuner` | `EmbeddingTrainingConfig`, `EmbeddingTrainingResult`, `EmbeddingFinetuner` |
+| `training.errors` | `LoRAApplicationError` |
 | `training.modal_app` | `train_sft_remote`, `train_dpo_remote`, `train_embedding_remote` |
 | `training.modal_runner` | `ModalJobConfig`, `ModalJobResult`, `ModalTrainingRunner` |
 | `training.sft_trainer` | `SFTConfig`, `SFTResult`, `SFTFinetuner` |

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
+from cogniverse_finetuning.training.errors import LoRAApplicationError
+
 logger = logging.getLogger(__name__)
 
 
@@ -166,27 +168,23 @@ class DPOFinetuner:
         # 3. Apply LoRA if enabled (only to trainable model, not reference)
         use_lora = config.get("use_lora", True)
         if use_lora:
+            target_modules = config.get(
+                "target_modules", ["q_proj", "v_proj", "k_proj", "o_proj"]
+            )
             try:
                 lora_config = LoraConfig(
                     r=config.get("lora_r", 8),
                     lora_alpha=config.get("lora_alpha", 16),
-                    target_modules=config.get(
-                        "target_modules", ["q_proj", "v_proj", "k_proj", "o_proj"]
-                    ),
+                    target_modules=target_modules,
                     lora_dropout=config.get("lora_dropout", 0.1),
                     bias="none",
                     task_type="CAUSAL_LM",
                 )
                 model = get_peft_model(model, lora_config)
-                model.print_trainable_parameters()
-                logger.info("LoRA applied successfully")
             except Exception as e:
-                logger.warning(
-                    f"Failed to apply LoRA (continuing with full fine-tuning): {e}. "
-                    "This may happen if the model architecture doesn't have the expected linear layers. "
-                    "Training will proceed with full model fine-tuning instead."
-                )
-                # Continue with full fine-tuning (no LoRA)
+                raise LoRAApplicationError(self.base_model, target_modules) from e
+            model.print_trainable_parameters()
+            logger.info("LoRA applied successfully")
 
         # 4. Training arguments
         output_path = Path(self.output_dir)
