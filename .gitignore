@@ -122,6 +122,9 @@ htmlcov_*/
 # Generated files
 configs/schemas/ranking_strategies.json
 
+# Local architecture contracts
+EGM.md
+
 # Ideas folder (future implementations)
 ideas/
 docs/internal/
