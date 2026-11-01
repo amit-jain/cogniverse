@@ -29,7 +29,7 @@ Cogniverse consists of **12 independent packages** organized in a **layered arch
 | **cogniverse-core** | Business logic and system configuration | cogniverse-foundation, cogniverse-sdk |
 | **cogniverse-agents** | Agent implementations | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation |
 | **cogniverse-vespa** | Vespa backend integration | cogniverse-sdk, cogniverse-core |
-| **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-evaluation, cogniverse-telemetry-phoenix (agents/vespa optional) |
+| **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-agents, cogniverse-evaluation, cogniverse-telemetry-phoenix |
 
 ### Other Packages
 

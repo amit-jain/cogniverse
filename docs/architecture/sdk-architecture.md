@@ -690,7 +690,7 @@ flowchart TD
     runtime --> sdk
     runtime --> core
     runtime --> synthetic
-    runtime -.-> vespa
+    runtime --> vespa
     runtime --> agents
     runtime --> phoenix
     finetuning --> sdk
