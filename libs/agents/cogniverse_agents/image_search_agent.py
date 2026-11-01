@@ -21,6 +21,7 @@ from cogniverse_agents.search.vespa_query import (
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.registries.backend_registry import get_backend_registry
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,22 @@ class ImageSearchDeps(AgentDeps):
         None,
         description="Dispatcher-verified image schema state for this tenant",
     )
+    config_manager: Any = Field(
+        None,
+        repr=False,
+        description=(
+            "ConfigManager for the metadata backend that checks the image "
+            "schema when deployed_image_schema is unset"
+        ),
+    )
+    schema_loader: Any = Field(
+        None,
+        repr=False,
+        description=(
+            "SchemaLoader for the metadata backend that checks the image "
+            "schema when deployed_image_schema is unset"
+        ),
+    )
 
 
 class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearchDeps]):
@@ -138,6 +155,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         self._encoder_config = deps.encoder_config
         self._image_profile = deps.image_profile
         self._deployed_image_schema = deps.deployed_image_schema
+        self._config_manager = deps.config_manager
+        self.schema_loader = deps.schema_loader
 
         # The encoder resolves lazily through QueryEncoderFactory
         self._query_encoder = None
@@ -148,9 +167,9 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         """Return True when the tenant has deployed the image schema."""
         if self._deployed_image_schema is not None:
             return self._deployed_image_schema
-        from cogniverse_runtime.admin.tenant_manager import get_backend
-
-        backend = get_backend()
+        backend = get_backend_registry().get_metadata_backend(
+            self.config_manager, self.schema_loader
+        )
         return backend.schema_exists("image_colpali_mv", tenant_id=self._tenant_id)
 
     @property

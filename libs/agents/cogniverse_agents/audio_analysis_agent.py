@@ -767,9 +767,9 @@ class AudioAnalysisAgent(
         """Return True when the tenant has deployed the audio schema."""
         if self._deployed_audio_schema is not None:
             return self._deployed_audio_schema
-        from cogniverse_runtime.admin.tenant_manager import get_backend
-
-        backend = get_backend()
+        backend = get_backend_registry().get_metadata_backend(
+            self.config_manager, self.schema_loader
+        )
         return backend.schema_exists(self._audio_schema, tenant_id=self._tenant_id)
 
     def _default_search_mode(self) -> str:

@@ -390,6 +390,36 @@ class BackendRegistry:
         return instance
 
     @classmethod
+    def get_metadata_backend(cls, config_manager, schema_loader) -> IngestionBackend:
+        """The cross-tenant metadata backend.
+
+        Bound to the system tenant at the system config's backend endpoint;
+        callers pass the tenant to each schema operation. The backend type is
+        the config's ``backend_type``, ``vespa`` when unset.
+
+        Raises:
+            ValueError: ``config_manager`` or ``schema_loader`` is None.
+        """
+        if config_manager is None:
+            raise ValueError("config_manager is required for the metadata backend")
+        if schema_loader is None:
+            raise ValueError("schema_loader is required for the metadata backend")
+
+        from cogniverse_foundation.config.utils import get_config
+
+        config = get_config(tenant_id="system", config_manager=config_manager)
+        return cls.get_ingestion_backend(
+            config.get("backend_type", "vespa"),
+            tenant_id="system",
+            config={
+                "url": config.get("backend_url"),
+                "port": config.get("backend_port"),
+            },
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+        )
+
+    @classmethod
     def get_search_backend(
         cls,
         name: str,

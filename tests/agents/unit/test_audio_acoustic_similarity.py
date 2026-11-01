@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from cogniverse_agents.audio_analysis_agent import AudioAnalysisAgent
+from cogniverse_core.registries.backend_registry import BackendRegistry
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -24,6 +25,8 @@ def _agent():
     agent._tenant_id = "acme:acme"
     agent._vespa_endpoint = "http://vespa:8080"
     agent._deployed_audio_schema = None
+    agent._config_manager = object()
+    agent.schema_loader = object()
     agent._audio_profile = "audio_clap_semantic"
     agent._audio_schema = "audio_content"
     agent._acoustic_service = "clap_embed"
@@ -54,9 +57,8 @@ async def test_acoustic_similarity_searches_and_returns_results(monkeypatch):
     agent = _agent()
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-    )
+    resolve = MagicMock(return_value=backend)
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     with (
         patch.object(agent, "_get_audio_path", return_value="/tmp/ref.wav"),
         patch(
@@ -76,6 +78,10 @@ async def test_acoustic_similarity_searches_and_returns_results(monkeypatch):
         call("audio_content", tenant_id="acme:acme"),
         call("audio_content", tenant_id="acme:acme"),
     ]
+    assert resolve.call_args_list == [
+        call(agent._config_manager, agent.schema_loader),
+        call(agent._config_manager, agent.schema_loader),
+    ]
 
 
 @pytest.mark.asyncio
@@ -83,9 +89,8 @@ async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch):
     agent = _agent()
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-    )
+    resolve = MagicMock(return_value=backend)
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     captured = {}
 
     def fake_post(endpoint, params, timeout):
@@ -106,6 +111,7 @@ async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch):
     assert backend.schema_exists.call_args_list == [
         call("audio_content", tenant_id="acme:acme")
     ]
+    assert resolve.call_args_list == [call(agent._config_manager, agent.schema_loader)]
 
 
 @pytest.mark.asyncio
@@ -113,9 +119,8 @@ async def test_find_similar_audio_returns_empty_when_schema_missing(monkeypatch)
     agent = _agent()
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=False)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-    )
+    resolve = MagicMock(return_value=backend)
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
 
     results = await agent.find_similar_audio(
         "s3://bucket/ref.wav", similarity_type="acoustic", limit=5
@@ -125,6 +130,7 @@ async def test_find_similar_audio_returns_empty_when_schema_missing(monkeypatch)
     assert backend.schema_exists.call_args_list == [
         call("audio_content", tenant_id="acme:acme")
     ]
+    assert resolve.call_args_list == [call(agent._config_manager, agent.schema_loader)]
 
 
 @pytest.mark.asyncio
@@ -136,9 +142,8 @@ async def test_search_by_acoustic_embedding_raises_when_schema_lookup_fails(
     backend.schema_exists = MagicMock(
         side_effect=RuntimeError("schema registry unavailable")
     )
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-    )
+    resolve = MagicMock(return_value=backend)
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
 
     with pytest.raises(RuntimeError, match="schema registry unavailable"):
         await agent._search_by_acoustic_embedding(np.ones(512, dtype=np.float32), 3)
@@ -146,6 +151,7 @@ async def test_search_by_acoustic_embedding_raises_when_schema_lookup_fails(
     assert backend.schema_exists.call_args_list == [
         call("audio_content", tenant_id="acme:acme")
     ]
+    assert resolve.call_args_list == [call(agent._config_manager, agent.schema_loader)]
 
 
 @pytest.mark.asyncio

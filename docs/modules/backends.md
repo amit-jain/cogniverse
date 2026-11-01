@@ -564,6 +564,12 @@ ingestion_backend = BackendRegistry.get_ingestion_backend(
     schema_loader=schema_loader
 )
 ingestion_backend.ingest_documents(documents, schema_name="video_colpali_smol500_mv_frame")
+
+# The cross-tenant metadata backend: tenant "system" at the system config's
+# endpoint, of the config's backend_type ("vespa" when unset). Pass the tenant
+# to each schema operation.
+metadata_backend = BackendRegistry.get_metadata_backend(config_manager, schema_loader)
+metadata_backend.schema_exists("image_colpali_mv", tenant_id="acme:acme")
 ```
 
 **Key Features**:

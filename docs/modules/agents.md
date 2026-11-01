@@ -2484,6 +2484,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
 `_encode_image` delegates to `query_encoder.encode_image`, so the query image is embedded by the deployed encoder (the image profile's sidecar via `QueryEncoderFactory`) — the same model that embedded the stored images, which is what makes MaxSim between them meaningful. Query patches are not padded; MaxSim ranks over the real patch count, as on the text side.
 
+**Schema check:** with `ImageSearchDeps.deployed_image_schema` unset, the agent asks the metadata backend whether the tenant has deployed `image_colpali_mv`, resolving it with `BackendRegistry.get_metadata_backend(config_manager, schema_loader)` from the `config_manager` and `schema_loader` on its deps. An agent built without them raises (`AgentConfigurationError` / `ValueError`) instead of searching. `AudioAnalysisAgent` checks its audio schema the same way when `deployed_audio_schema` is unset. The dispatcher passes the verified state, so served requests skip the check.
+
 A chat client that sends a photo reaches this through the runtime: the gateway base64-encodes the photo into the dispatch context as `media_content_b64`, and `AgentDispatcher._execute_image_search_task(query, tenant_id, top_k, image_b64=...)` decodes it and calls `search_by_image`. Caption text is not mixed into an image query — the image profile's ranking expresses one query tensor, so a caption would silently override the visual match.
 
 ---

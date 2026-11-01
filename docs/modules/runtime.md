@@ -2273,7 +2273,7 @@ DELETE /admin/tenants/acme:production
 |----------|---------|
 | `validate_org_id(org_id)` | Validate org ID format (alphanumeric + underscore) |
 | `validate_tenant_name(tenant_name)` | Validate tenant name format |
-| `get_backend()` | Resolve the metadata backend from the registry (per call) |
+| `get_backend()` | Resolve the metadata backend through `BackendRegistry.get_metadata_backend` (per call) |
 | `metadata_backend()` | Context manager: resolve + hold the backend for one operation |
 | `set_schema_loader(schema_loader)` | Inject SchemaLoader during app startup |
 | `set_backend(backend)` | Inject the metadata backend; `None` restores registry resolution |

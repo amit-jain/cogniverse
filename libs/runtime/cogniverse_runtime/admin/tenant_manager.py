@@ -236,9 +236,6 @@ def get_backend() -> Backend:
     if config_manager is None:
         config_manager = _default_config_manager()
 
-    config = get_config(tenant_id="system", config_manager=config_manager)
-    backend_type = config.get("backend_type", "vespa")
-
     from cogniverse_core.registries.backend_registry import BackendRegistry
 
     if _schema_loader is None:
@@ -246,18 +243,8 @@ def get_backend() -> Backend:
             "SchemaLoader not initialized. Call set_schema_loader() during app startup."
         )
 
-    # No tenant_id in the backend config: metadata operations span every
-    # tenant, and tenant_id is passed explicitly to the schema operations
-    # that need it.
-    return BackendRegistry.get_instance().get_ingestion_backend(
-        backend_type,
-        tenant_id="system",
-        config={
-            "url": config.get("backend_url"),
-            "port": config.get("backend_port"),
-        },
-        config_manager=config_manager,
-        schema_loader=_schema_loader,
+    return BackendRegistry.get_instance().get_metadata_backend(
+        config_manager, _schema_loader
     )
 
 
