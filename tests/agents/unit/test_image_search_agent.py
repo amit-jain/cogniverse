@@ -21,6 +21,7 @@ from cogniverse_agents.image_search_agent import (
     ImageSearchDeps,
 )
 from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.registries.backend_registry import BackendRegistry
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -33,6 +34,31 @@ def _memory_config_manager():
     store = InMemoryConfigStore()
     store.initialize()
     return ConfigManager(store=store)
+
+
+def _bind_metadata_backend(monkeypatch, agent, backend):
+    """Bind ``backend`` as the metadata backend core resolves, and give the
+    bare agent the config manager and schema loader it resolves with.
+
+    Returns the (config_manager, schema_loader) pairs each resolution named.
+    """
+    config_manager = _memory_config_manager()
+    schema_loader = object()
+    agent._config_manager = config_manager
+    agent.schema_loader = schema_loader
+    resolved = []
+
+    def resolve(registry, requested_config_manager, requested_schema_loader):
+        resolved.append(
+            (
+                requested_config_manager is config_manager,
+                requested_schema_loader is schema_loader,
+            )
+        )
+        return backend
+
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
+    return resolved
 
 
 _CONFIG = json.loads(Path("configs/config.json").read_text())
@@ -57,20 +83,24 @@ class TestImageSearchAgent:
         QueryEncoderFactory._encoder_cache.clear()
         self._schema_backend = MagicMock()
         self._schema_backend.schema_exists = MagicMock(return_value=True)
-        self._schema_backend_patch = patch(
-            "cogniverse_runtime.admin.tenant_manager.get_backend",
+        self._schema_loader = object()
+        self._config_manager = _memory_config_manager()
+        self._schema_backend_patch = patch.object(
+            BackendRegistry,
+            "get_metadata_backend",
             return_value=self._schema_backend,
         )
-        self._schema_backend_patch.start()
+        self._resolve_metadata_backend = self._schema_backend_patch.start()
         self.agent = ImageSearchAgent(
             deps=ImageSearchDeps(
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 encoder_config=_MergedConfig({"vllm_colpali": _COLPALI_URL}),
+                config_manager=self._config_manager,
+                schema_loader=self._schema_loader,
             ),
             port=8005,
         )
-        self.agent.bind_config_manager(_memory_config_manager())
 
     def teardown_method(self):
         QueryEncoderFactory._encoder_cache.clear()
@@ -220,6 +250,9 @@ class TestImageSearchAgent:
         assert results == []
         assert self._schema_backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="test_tenant")
+        ]
+        assert self._resolve_metadata_backend.call_args_list == [
+            call(self._config_manager, self._schema_loader)
         ]
         self.agent._query_encoder.encode.assert_not_called()
 
@@ -381,9 +414,7 @@ class TestImageSearchFilterEscaping:
         agent._deployed_image_schema = None
         backend = MagicMock()
         backend.schema_exists = MagicMock(return_value=True)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        resolved = _bind_metadata_backend(monkeypatch, agent, backend)
 
         captured = {}
 
@@ -416,6 +447,7 @@ class TestImageSearchFilterEscaping:
         assert backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="acme:acme")
         ]
+        assert resolved == [(True, True)]
 
 
 class TestImageSearchEventLoop:
@@ -447,9 +479,7 @@ class TestImageSearchEventLoop:
         agent._deployed_image_schema = None
         backend = MagicMock()
         backend.schema_exists = MagicMock(return_value=True)
-        monkeypatch.setattr(
-            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-        )
+        resolved = _bind_metadata_backend(monkeypatch, agent, backend)
 
         async def releaser():
             await asyncio.sleep(0.05)
@@ -468,6 +498,7 @@ class TestImageSearchEventLoop:
         assert backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="acme:acme")
         ]
+        assert resolved == [(True, True)]
 
 
 @pytest.mark.asyncio
@@ -487,9 +518,7 @@ async def test_search_images_offloads_blocking_encode(monkeypatch):
     agent._deployed_image_schema = None
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-    )
+    resolved = _bind_metadata_backend(monkeypatch, agent, backend)
 
     async def fake_search_vespa(**kwargs):
         return []
@@ -507,6 +536,7 @@ async def test_search_images_offloads_blocking_encode(monkeypatch):
     assert backend.schema_exists.call_args_list == [
         call("image_colpali_mv", tenant_id="acme:acme")
     ]
+    assert resolved == [(True, True)]
 
 
 @pytest.mark.asyncio
@@ -525,9 +555,7 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
     agent._deployed_image_schema = None
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
-    )
+    resolved = _bind_metadata_backend(monkeypatch, agent, backend)
 
     async def fake_search_vespa(**kwargs):
         return []
@@ -546,3 +574,4 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
     assert backend.schema_exists.call_args_list == [
         call("image_colpali_mv", tenant_id="acme:acme")
     ]
+    assert resolved == [(True, True)]

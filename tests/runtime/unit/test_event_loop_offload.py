@@ -446,7 +446,7 @@ async def test_graph_read_route_offloads_factory_resolution(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _noop
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _noop
     )
     try:
         ticks = await _ticks_during(

@@ -35,6 +35,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     EmptyTranscriptError,
     loudest_frame_dbfs,
 )
+from cogniverse_core.registries.backend_registry import BackendRegistry
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -173,17 +174,21 @@ class TestAudioAnalysisAgent:
         """Set up test fixtures"""
         self._schema_backend = MagicMock()
         self._schema_backend.schema_exists = MagicMock(return_value=True)
-        self._schema_backend_patch = patch(
-            "cogniverse_runtime.admin.tenant_manager.get_backend",
+        self._config_manager = _in_memory_config_manager()
+        self._schema_loader = object()
+        self._schema_backend_patch = patch.object(
+            BackendRegistry,
+            "get_metadata_backend",
             return_value=self._schema_backend,
         )
-        self._schema_backend_patch.start()
+        self._resolve_metadata_backend = self._schema_backend_patch.start()
         self.agent = AudioAnalysisAgent(
             deps=AudioAnalysisDeps(
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 whisper_model_size="base",
-                config_manager=_in_memory_config_manager(),
+                config_manager=self._config_manager,
+                schema_loader=self._schema_loader,
             ),
             port=8006,
         )
@@ -631,6 +636,9 @@ class TestAudioAnalysisAgent:
         assert results == []
         assert self._schema_backend.schema_exists.call_args_list == [
             call("audio_content", tenant_id="test_tenant")
+        ]
+        assert self._resolve_metadata_backend.call_args_list == [
+            call(self._config_manager, self._schema_loader)
         ]
         self.agent._embedding_generator.generate_acoustic_text_embedding.assert_not_called()
         self.agent._search_by_acoustic_embedding.assert_not_awaited()
@@ -1702,10 +1710,12 @@ async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     agent = _bare_acoustic_agent(blocking_embed)
     schema_backend = MagicMock()
     schema_backend.schema_exists = MagicMock(return_value=True)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend",
-        lambda: schema_backend,
-    )
+    config_manager = _in_memory_config_manager()
+    schema_loader = object()
+    agent._config_manager = config_manager
+    agent.schema_loader = schema_loader
+    resolve = MagicMock(return_value=schema_backend)
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
         lambda endpoint, params, timeout: _EmptyVespaResp(),
@@ -1722,6 +1732,10 @@ async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     assert schema_backend.schema_exists.call_args_list == [
         call("audio_content", tenant_id="test:test"),
         call("audio_content", tenant_id="test:test"),
+    ]
+    assert resolve.call_args_list == [
+        call(config_manager, schema_loader),
+        call(config_manager, schema_loader),
     ]
 
 

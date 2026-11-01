@@ -67,10 +67,13 @@ flowchart TB
         AgentConfigFile["<span style='color:#000'>agent_config.py<br/>AgentConfig, DSPy settings</span>"]
         LlmFactory["<span style='color:#000'>llm_factory.py<br/>create_dspy_lm()</span>"]
         InferenceAuth["<span style='color:#000'>inference_auth.py<br/>inference_headers</span>"]
+        InferenceServiceFile["<span style='color:#000'>inference_service.py<br/>parse_inference_service_urls, require_in_process_backend</span>"]
+        EntrypointEnv["<span style='color:#000'>entrypoint_env.py<br/>resolve_library_env_defaults</span>"]
         SemanticRouterFile["<span style='color:#000'>semantic_router.py<br/>apply_semantic_routing, create_routed_lm</span>"]
         LmResponseCache["<span style='color:#000'>lm_response_cache.py<br/>TenantScopedLMCache</span>"]
         LmEndpointAvailability["<span style='color:#000'>lm_endpoint_availability.py<br/>LMEndpointAvailability, LMEndpointNotServing</span>"]
         Utils["<span style='color:#000'>utils.py<br/>ConfigUtils, create_default_config_manager</span>"]
+        StoreRegistry["<span style='color:#000'>store_registry.py<br/>ConfigStoreRegistry</span>"]
         ApiMixin["<span style='color:#000'>api_mixin.py<br/>ConfigAPIMixin (FastAPI endpoints)</span>"]
         Bootstrap["<span style='color:#000'>bootstrap.py<br/>BootstrapConfig</span>"]
         VespaStore["<span style='color:#000'>VespaConfigStore<br/>(in cogniverse_vespa)</span>"]
@@ -142,9 +145,12 @@ flowchart TB
     style AgentConfigFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style LlmFactory fill:#ffb74d,stroke:#ef6c00,color:#000
     style InferenceAuth fill:#ffb74d,stroke:#ef6c00,color:#000
+    style InferenceServiceFile fill:#ffb74d,stroke:#ef6c00,color:#000
+    style EntrypointEnv fill:#ffb74d,stroke:#ef6c00,color:#000
     style ArgoClientFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style SemanticRouterFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style Utils fill:#ffb74d,stroke:#ef6c00,color:#000
+    style StoreRegistry fill:#ffb74d,stroke:#ef6c00,color:#000
     style ApiMixin fill:#ffb74d,stroke:#ef6c00,color:#000
     style Bootstrap fill:#ffb74d,stroke:#ef6c00,color:#000
     style VespaStore fill:#ffb74d,stroke:#ef6c00,color:#000
@@ -206,7 +212,13 @@ flowchart TB
   propagate, and callers receive isolated profile values.
   `ConfigUtils(tenant_id, config_manager).backend_profiles()` returns that
   merged catalog, reading only the backend configs.
-- Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore)
+- Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore).
+  `create_default_config_manager()` builds a new store per call: the class
+  registered under the bootstrap's `backend.type` in the
+  `cogniverse.config.stores` entry-point group
+  (`ConfigStoreRegistry.plugin_class`), constructed with `BACKEND_URL` and
+  `BACKEND_PORT`. An unregistered type raises `ValueError` naming the
+  registered ones.
 
 ```python
 from cogniverse_foundation.config.utils import create_default_config_manager
@@ -234,7 +246,7 @@ other URLs get no headers. `endpoint_root(url)` reduces any endpoint URL
 (`.../v1`, `.../v1/chat/completions`) to that root.
 
 The runtime API and ingestion worker parse `INFERENCE_SERVICE_URLS` with
-`cogniverse_runtime.inference_services.parse_inference_service_urls`. The
+`cogniverse_foundation.config.inference_service.parse_inference_service_urls`. The
 runtime API persists the parsed endpoints into `SystemConfig`; the ingestion
 worker pins them on its `ConfigManager` with `pin_inference_service_urls`, so
 its reads carry them without writing to the store.
@@ -1019,7 +1031,7 @@ The `cogniverse_foundation/registry/` subpackage provides
 `importlib.metadata` entry points. Subclasses declare an
 entry-point group and a label; the base handles discovery, manual
 registration, conflict detection, tenant-scoped or config-keyed
-caching, and lifecycle-style initialization. Four registries in the
+caching, and lifecycle-style initialization. Five registries in the
 codebase are thin subclasses of this base:
 
 | Registry | Subpackage | Entry-point group | Tenant-scoped |
@@ -1028,6 +1040,7 @@ codebase are thin subclasses of this base:
 | `EvaluationRegistry` | `cogniverse_evaluation.providers.registry` | `cogniverse.evaluation.providers` | yes |
 | `WorkflowStoreRegistry` | `cogniverse_core.registries.workflow_store_registry` | `cogniverse.workflow.stores` | no |
 | `AdapterStoreRegistry` | `cogniverse_core.registries.adapter_store_registry` | `cogniverse.adapter.stores` | no |
+| `ConfigStoreRegistry` | `cogniverse_foundation.config.store_registry` | `cogniverse.config.stores` | no |
 
 ### Defining a new registry
 
@@ -1051,7 +1064,8 @@ default = "my_pkg.stores.default_impl:DefaultStore"
 ```
 
 Callers fetch instances with `MyStoreRegistry.get(name="default",
-config={...})`. Conflict detection is always on — if two installed
+config={...})`, or the class alone with `MyStoreRegistry.plugin_class("default")`
+(both raise `ValueError` naming the available plugins for an unknown name). Conflict detection is always on — if two installed
 packages both register `name="default"` under the same group,
 `discover()` raises `ValueError` rather than silently picking one.
 Discovery runs once per registry even when threads race the first lookup. For a
@@ -1519,13 +1533,13 @@ flowchart TB
 
 **Not a declared dependency, but imported at runtime:**
 
-- `cogniverse-vespa`: `VespaConfigStore` is imported lazily inside `create_default_config_manager()` — only required when `backend.type == "vespa"`
+- `cogniverse-vespa`: registers `VespaConfigStore` as `vespa` in the `cogniverse.config.stores` entry-point group; `create_default_config_manager()` needs it installed when `backend.type == "vespa"`
 
 **Package Structure — `cogniverse_foundation/common/`:**
 
 The shared, dependency-free helpers that the whole stack uses live here so foundation code (`config/manager.py`, `config/utils.py`, `config/unified_config.py`, `config/api_mixin.py`, `registry/entry_point_registry.py`) can use them without importing upward into `cogniverse-core`:
 
-- `common/tenant_utils.py` — tenant identity helpers (`SYSTEM_TENANT_ID`, `require_tenant_id`, `canonical_tenant_id`, `parse_tenant_id`, `validate_tenant_id`, `get_tenant_storage_path`, `sanitize_k8s_label_value`). `cogniverse_core.common.tenant_utils` re-exports these, so existing `from cogniverse_core.common.tenant_utils import ...` call sites keep working; the runtime-coupled `assert_tenant_exists` stays in core.
+- `common/tenant_utils.py` — tenant identity helpers (`SYSTEM_TENANT_ID`, `require_tenant_id`, `canonical_tenant_id`, `parse_tenant_id`, `validate_tenant_id`, `get_tenant_storage_path`, `sanitize_k8s_label_value`). `cogniverse_core.common.tenant_utils` re-exports these.
 - `common/dspy_module_registry.py` — `DSPyModuleRegistry` / `DSPyOptimizerRegistry`, re-exported from `cogniverse_core.common.dspy_module_registry`.
 
 This keeps the Core → Foundation dependency direction one-way: `cogniverse-foundation` no longer imports `cogniverse-core` and is usable standalone.

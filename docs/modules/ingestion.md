@@ -39,7 +39,6 @@ libs/runtime/cogniverse_runtime/ingestion/
     ├── keyframe_processor.py      # Histogram-based keyframe extraction
     ├── chunk_processor.py         # FFmpeg-based chunk extraction
     ├── audio_processor.py         # Whisper transcription
-    ├── audio_transcriber.py       # Audio transcription core logic
     ├── audio_embedding_generator.py # Audio embedding generation
     ├── vlm_processor.py           # VLM description generation
     ├── vlm_descriptor.py          # VLM description core logic
@@ -1669,7 +1668,6 @@ class VideoSegment:
 These plain classes back the processors above and are not auto-discovered by
 `ProcessorManager` themselves:
 
-- `AudioTranscriber` (`audio_transcriber.py`) — Whisper model loading and the core transcription call; used by `AudioProcessor`.
 - `AudioEmbeddingGenerator` (`audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. `generate_semantic_embedding(text)` raises `EmbeddingGenerationError` for blank text or a failed embedder call, never a zero vector; `generate_embeddings` returns `None` for the semantic vector when there is no transcript. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
 - `VLMDescriptor` (`vlm_descriptor.py`) — HTTP client for an OpenAI-compatible `/v1` vision chat endpoint; used by `VLMProcessor`.
 - `pool_document_tokens` (`embedding_generator/token_pooling.py`) — hierarchical token pooling of a document's multi-vector before feed (Ward-linkage clusters of its tokens, cut at `n_tokens // pool_factor`, each mean-pooled and L2-renormalized), the method of colpali_engine's `HierarchicalTokenPooler` in numpy and scipy. `EmbeddingGeneratorImpl` applies it to frame, chunk and image multi-vectors when the profile sets `model_config.token_pool_factor`; queries are never pooled.

@@ -94,7 +94,7 @@ surface without repeating their implementation guides.
 | `dynamic_dspy_mixin` | `DynamicDSPyMixin` | Runtime DSPy LM, signature, module, and optimizer configuration. |
 | `dspy_module_registry` | `DSPyModuleRegistry`, `DSPyOptimizerRegistry` | Re-exports of the Foundation registries used by the mixin. |
 | `health_mixin` | `HealthCheckMixin` | Standard component health-check behavior. |
-| `tenant_utils` | `SYSTEM_TENANT_ID`, `TEST_TENANT_ID`, `parse_tenant_id`, `canonical_tenant_id`, `get_tenant_storage_path`, `validate_tenant_id`, `require_tenant_id`, `sanitize_k8s_label_value`, `invalidate_tenant_exists`, `assert_tenant_exists` | Pure tenant helpers re-exported from Foundation plus Core's tenant-registry existence cache. |
+| `tenant_utils` | `SYSTEM_TENANT_ID`, `TEST_TENANT_ID`, `parse_tenant_id`, `canonical_tenant_id`, `get_tenant_storage_path`, `validate_tenant_id`, `require_tenant_id`, `sanitize_k8s_label_value`, and the tenant deletion markers | Pure tenant helpers re-exported from Foundation plus the deletion markers. The tenant-registry existence check (`assert_tenant_exists`) is the runtime's (`cogniverse_runtime.admin.tenant_manager`). |
 | `vlm_interface` | `VisualAnalysisSignature`, `VLMInterface` | DSPy signature and interface for vision-language analysis. |
 
 | Cache module | Public API | Purpose |
@@ -941,20 +941,25 @@ Beyond the four functions above, `tenant_utils` exports:
 | `TEST_TENANT_ID` | constant (`"test:unit"`) | Sentinel tenant_id used by test fixtures; registered once per session via `POST /admin/tenants`. |
 | `require_tenant_id(tenant_id, *, source)` | function | Raises `ValueError` if `tenant_id` is `None`/empty/non-string, then returns it canonicalized via `canonical_tenant_id`. `source` names the caller (e.g. `"RoutingConfigUnified"`) for the error message. Used by `RoutingConfigUnified.__post_init__` and `ConfigManager` to enforce a required tenant_id. |
 | `sanitize_k8s_label_value(value)` | function | Makes a value legal as a Kubernetes label value (`([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]`, ≤63 chars): unsupported chars (e.g. the `:` in a canonical tenant_id) become `-`, edges are trimmed, empty results fall back to `"unknown"` (`"acme:acme"` → `"acme-acme"`). Shared by the tenant router's Argo CronWorkflow labels and `quality_monitor`'s optimization-workflow labels; the raw tenant_id still travels via CLI args / workflow parameters wherever the exact value matters. |
-| `invalidate_tenant_exists(tenant_id)` | function | Drops a tenant from the positive-only existence cache after deletion, so a deleted tenant doesn't keep passing `assert_tenant_exists` for the remainder of the TTL. |
-| `assert_tenant_exists(tenant_id)` | async function | Raises `HTTPException(404)` if `tenant_id` was never registered (looked up via `TenantManager.get_tenant_internal`). `SYSTEM_TENANT_ID` bypasses the check. Positive results are cached for 30 seconds since this runs on every search/ingestion/graph request. |
 | `mark_tenant_deleted(store, tenant_id)` | function | Writes the tenant's deletion marker (an immutable config record: `SYSTEM_TENANT_ID`, `ConfigScope.SYSTEM`, service `tenant_deletions`, key the canonical tenant id), after a record under service `tenant_deletions_pending` that says its delete has not completed. Idempotent. The tenant delete writes them before dropping anything. |
 | `complete_tenant_delete(store, tenant_id)` / `tenant_delete_pending(store, tenant_id)` | functions | The first removes the pending record once every step of the delete has run; the marker stays. The second reads whether the tenant is marked and its delete still pending; tenant create finishes such a delete before creating. A pending record without the marker is no delete. |
 | `tenant_is_deleted(store, tenant_id)` / `raise_if_tenant_deleted(store, tenant_id)` | functions | Read the marker from the store now (one document point read); the second raises `TenantDeletedError`. A store outage raises rather than reading as "not deleted". `SchemaRegistry.deploy_schemas` checks it before deciding and again under the deploy lease before activating, and `Mem0MemoryManager.add_memory` / `update_memory` / `restore_archived_memory` check it before writing, so no process recreates a deleted tenant's schemas or memories. |
 | `clear_tenant_deleted(store, tenant_id)` | function | Removes the marker and its pending record; tenant create calls it before deploying the tenant's schemas. Returns `False` when the tenant was not marked. |
 | `TenantDeletedError` | exception | A write or schema deploy for a tenant marked deleted; the admin deploy route answers it with 410 `tenant_deleted`. |
 
+The tenant-registry existence check lives in the runtime, beside the registry
+it reads (`libs/runtime/cogniverse_runtime/admin/tenant_manager.py`):
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `invalidate_tenant_exists(tenant_id)` | function | Drops a tenant from the positive-only existence cache after deletion, so a deleted tenant doesn't keep passing `assert_tenant_exists` for the remainder of the TTL. |
+| `assert_tenant_exists(tenant_id)` | async function | Raises `HTTPException(404)` if `tenant_id` was never registered (looked up via `get_tenant_internal`), and 503 when the registry read fails. `SYSTEM_TENANT_ID` bypasses the check. Positive results are cached for 30 seconds since this runs on every search/ingestion/graph request. |
+
 ```python
 from dataclasses import dataclass
 
-from cogniverse_core.common.tenant_utils import (
-    SYSTEM_TENANT_ID,
-    require_tenant_id,
+from cogniverse_core.common.tenant_utils import require_tenant_id
+from cogniverse_runtime.admin.tenant_manager import (
     assert_tenant_exists,
     invalidate_tenant_exists,
 )

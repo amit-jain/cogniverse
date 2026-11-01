@@ -24,6 +24,7 @@ from cogniverse_agents.search.vespa_query import (
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_core.common.models.audio_transcriber import AudioTranscriber
 from cogniverse_core.common.models.whisper_transcription import (
     AudioChunk,
     ChunkTranscript,
@@ -42,7 +43,6 @@ from cogniverse_foundation.config.inference_auth import inference_headers
 from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
-from cogniverse_runtime.ingestion.processors.audio_transcriber import AudioTranscriber
 from cogniverse_vespa._yql import nearest_neighbor
 
 logger = logging.getLogger(__name__)
@@ -767,9 +767,9 @@ class AudioAnalysisAgent(
         """Return True when the tenant has deployed the audio schema."""
         if self._deployed_audio_schema is not None:
             return self._deployed_audio_schema
-        from cogniverse_runtime.admin.tenant_manager import get_backend
-
-        backend = get_backend()
+        backend = get_backend_registry().get_metadata_backend(
+            self.config_manager, self.schema_loader
+        )
         return backend.schema_exists(self._audio_schema, tenant_id=self._tenant_id)
 
     def _default_search_mode(self) -> str:

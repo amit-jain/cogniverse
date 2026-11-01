@@ -49,7 +49,6 @@ The runtime sits at the top of the package hierarchy, depending on all other mod
 The runtime entry surfaces are `cogniverse_runtime/main.py`,
 `cogniverse_runtime/runtime_cli.py` (the image's command),
 `cogniverse_runtime/agent_dispatcher.py`,
-`cogniverse_runtime/inference_services.py`,
 `cogniverse_runtime/startup_wait.py`,
 `cogniverse_runtime/provision_tenant.py`, and
 `cogniverse_runtime/synthetic_config.py`.
@@ -88,7 +87,6 @@ cogniverse_runtime/
 ├── session_state.py                 # Conversation ledger + /v1 continuation store in Redis
 ├── task_events.py                   # Workflow + ingestion task events, cancellation, active index in Redis
 ├── inference_health_check.py        # Startup inference-service probes
-├── inference_services.py            # Validated external inference endpoints
 ├── startup_wait.py                  # Dependency-readiness command + in-process startup wait
 ├── synthetic_config.py              # Synthetic-service runtime configuration
 ├── routers/                         # FastAPI routers (one per API surface)
@@ -125,7 +123,6 @@ cogniverse_runtime/
 │   └── processors/                  # Per-processor implementations
 │       ├── keyframe_processor.py
 │       ├── chunk_processor.py
-│       ├── audio_transcriber.py
 │       ├── audio_processor.py
 │       ├── audio_embedding_generator.py
 │       ├── vlm_processor.py
@@ -716,7 +713,7 @@ manager.list_processors()
 | `VLMProcessor` | `vlm` | Generate frame descriptions via an OpenAI-compatible `/v1` VLM endpoint |
 | `SingleVectorProcessor` | `single_vector` | Process for single-vector embeddings |
 
-`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioTranscriber` (Whisper transcription), `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings), and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
+`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
 
 ---
 
@@ -2273,8 +2270,10 @@ DELETE /admin/tenants/acme:production
 |----------|---------|
 | `validate_org_id(org_id)` | Validate org ID format (alphanumeric + underscore) |
 | `validate_tenant_name(tenant_name)` | Validate tenant name format |
-| `get_backend()` | Resolve the metadata backend from the registry (per call) |
+| `get_backend()` | Resolve the metadata backend through `BackendRegistry.get_metadata_backend` (per call) |
 | `metadata_backend()` | Context manager: resolve + hold the backend for one operation |
+| `assert_tenant_exists(tenant_id)` | 404 for an unregistered tenant, 503 when the registry read fails; positive results cached 30 s |
+| `invalidate_tenant_exists(tenant_id)` | Drop a deleted tenant from the existence cache |
 | `set_schema_loader(schema_loader)` | Inject SchemaLoader during app startup |
 | `set_backend(backend)` | Inject the metadata backend; `None` restores registry resolution |
 
@@ -2726,14 +2725,14 @@ requires a valid `harness.models` map. Its `cogniverse` and `cogniverse/coding`
 entries select the answer and workspace agents; `COGNIVERSE_ACP_AGENT` and
 `COGNIVERSE_ACP_CODING_AGENT` override those selections. Invalid configuration
 exits with status 2. Dispatcher construction is lazy and locked across concurrent
-first prompts. The shared `entrypoint_env` resolver reads `MINIO_ENDPOINT`,
+first prompts. `cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults` reads `MINIO_ENDPOINT`,
 `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `TELEMETRY_OTLP_ENDPOINT`,
 `TELEMETRY_HTTP_ENDPOINT`, `COGNIVERSE_SEMANTIC_EMBED_URL`,
 `COGNIVERSE_SEMANTIC_EMBED_MODEL`, `COGNIVERSE_TENANT_CACHE_CAPACITY`,
 `COGNIVERSE_ORCH_RLM_PROMOTION`, `COGNIVERSE_ORCH_RLM_PROMOTION_FRACTION`,
 and `COGNIVERSE_RLM_SKIP_DENO_CHECK` once at startup. The semantic embedder
 URL falls back to the `denseon` entry of `INFERENCE_SERVICE_URLS`, and
-`configure_runtime_library_defaults` sets it as the embedder default in every
+`cogniverse_runtime.entrypoint_env.configure_runtime_library_defaults` sets it as the embedder default in every
 entrypoint that calls it: the runtime, the ingestion worker, the quality
 monitor, the optimization CLI, tenant provisioning and ACP.
 The runtime and the ingestion worker hand both telemetry endpoints to the

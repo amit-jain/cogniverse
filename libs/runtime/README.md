@@ -330,7 +330,8 @@ in the request itself and is validated per-endpoint:
 Each request model carries its own `tenant_id` field (or query parameter where
 the route has no body, e.g. `GET /search/profiles`). `cogniverse_core.common.
 tenant_utils.require_tenant_id` rejects a missing value with HTTP 400, and
-`assert_tenant_exists` rejects an unregistered tenant with HTTP 404:
+`cogniverse_runtime.admin.tenant_manager.assert_tenant_exists` rejects an
+unregistered tenant with HTTP 404:
 
 ```bash
 curl -X POST http://localhost:8000/search/ \

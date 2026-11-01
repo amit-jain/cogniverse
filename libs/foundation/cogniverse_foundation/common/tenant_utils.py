@@ -5,10 +5,7 @@ They live in foundation (the lowest layer above the SDK) so that
 foundation config/telemetry code can enforce tenant identity without
 importing upward into ``cogniverse_core`` — the reverse of the correct
 layering. ``cogniverse_core.common.tenant_utils`` re-exports every symbol
-here, so existing ``from cogniverse_core.common.tenant_utils import ...``
-call sites keep working. The runtime-coupled helpers
-(``assert_tenant_exists`` and its cache) stay in core because they reach
-the tenant registry.
+here.
 
 Supports two formats:
 - Simple: "acme" → single-level directory

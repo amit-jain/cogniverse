@@ -40,3 +40,6 @@ packages = ["cogniverse_vespa"]
 
 [project.entry-points."cogniverse.adapter.stores"]
 vespa = "cogniverse_vespa.registry.adapter_store:VespaAdapterStore"
+
+[project.entry-points."cogniverse.config.stores"]
+vespa = "cogniverse_vespa.config.config_store:VespaConfigStore"

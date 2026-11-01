@@ -40,12 +40,12 @@ import redis.asyncio as aioredis
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_core.registries.schema_deploy_lease import LeaseWaitTimeout
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 from cogniverse_runtime.cluster_events import (
     CONFIG_EVENT_CHANNEL,
     CONFIG_EVENT_HANDLERS,
     ClusterEvents,
 )
-from cogniverse_runtime.inference_services import parse_inference_service_urls
 from cogniverse_runtime.ingestion.exceptions import describe_segment_failures
 from cogniverse_runtime.ingestion_worker import idempotency, queue
 from cogniverse_runtime.ingestion_worker.queue import IngestJob
@@ -1157,9 +1157,11 @@ async def run(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    from cogniverse_foundation.config.entrypoint_env import (
+        resolve_library_env_defaults,
+    )
     from cogniverse_runtime.entrypoint_env import (
         configure_runtime_library_defaults,
-        resolve_library_env_defaults,
     )
 
     runtime_defaults = resolve_library_env_defaults()

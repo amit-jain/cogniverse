@@ -148,7 +148,6 @@ def release_deleted_tenant(payload: Dict) -> Dict:
     from cogniverse_agents.background_memory_writes import (
         get_background_memory_writer,
     )
-    from cogniverse_core.common.tenant_utils import invalidate_tenant_exists
     from cogniverse_core.memory.manager import Mem0MemoryManager
     from cogniverse_foundation.caching import evict_tenant_from_registered_caches
 
@@ -236,9 +235,6 @@ def get_backend() -> Backend:
     if config_manager is None:
         config_manager = _default_config_manager()
 
-    config = get_config(tenant_id="system", config_manager=config_manager)
-    backend_type = config.get("backend_type", "vespa")
-
     from cogniverse_core.registries.backend_registry import BackendRegistry
 
     if _schema_loader is None:
@@ -246,18 +242,8 @@ def get_backend() -> Backend:
             "SchemaLoader not initialized. Call set_schema_loader() during app startup."
         )
 
-    # No tenant_id in the backend config: metadata operations span every
-    # tenant, and tenant_id is passed explicitly to the schema operations
-    # that need it.
-    return BackendRegistry.get_instance().get_ingestion_backend(
-        backend_type,
-        tenant_id="system",
-        config={
-            "url": config.get("backend_url"),
-            "port": config.get("backend_port"),
-        },
-        config_manager=config_manager,
-        schema_loader=_schema_loader,
+    return BackendRegistry.get_instance().get_metadata_backend(
+        config_manager, _schema_loader
     )
 
 
@@ -1128,6 +1114,56 @@ async def get_tenant_internal(tenant_full_id: str) -> Optional[Tenant]:
         status=fields.get("status", "active"),
         schemas_deployed=fields.get("schemas_deployed", []),
     )
+
+
+# Tenants confirmed to exist, with the monotonic time of confirmation.
+# Existence is effectively permanent (deletion is a rare admin action), so a
+# short positive-only cache removes a Vespa GET from every request without
+# caching absence — an unknown tenant is re-checked every time, so a freshly
+# created tenant is visible immediately.
+_TENANT_EXISTS_CACHE: dict = {}
+_TENANT_EXISTS_TTL_S = 30.0
+
+
+def invalidate_tenant_exists(tenant_id: str) -> None:
+    """Drop a tenant from the existence cache after deletion.
+
+    Without this, a deleted tenant keeps passing assert_tenant_exists for
+    up to the TTL, so search/ingestion requests proceed against schemas
+    that are being torn down instead of getting the 404.
+    """
+    _TENANT_EXISTS_CACHE.pop(canonical_tenant_id(tenant_id), None)
+
+
+async def assert_tenant_exists(tenant_id: str) -> None:
+    """
+    Raise HTTPException(404) if tenant_id was never registered.
+
+    Looks up the tenant via TenantManager.get_tenant_internal, which reads
+    Vespa's tenant_metadata schema. SYSTEM_TENANT_ID bypasses the check
+    (it's a runtime-internal identity that isn't registered as a user
+    tenant). Positive results are cached for a short TTL — this check sits
+    on every search/ingestion/graph request.
+    """
+    if tenant_id == SYSTEM_TENANT_ID:
+        return
+
+    canonical = canonical_tenant_id(tenant_id)
+    confirmed_at = _TENANT_EXISTS_CACHE.get(canonical)
+    now = time.monotonic()
+    if confirmed_at is not None and now - confirmed_at < _TENANT_EXISTS_TTL_S:
+        return
+
+    tenant = await get_tenant_internal(canonical)
+    if tenant is not None:
+        _TENANT_EXISTS_CACHE[canonical] = now
+        return
+    _TENANT_EXISTS_CACHE.pop(canonical, None)
+    if tenant is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Tenant '{tenant_id}' not registered",
+        )
 
 
 def _tier_config_manager():

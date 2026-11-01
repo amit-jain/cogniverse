@@ -53,7 +53,7 @@ def _build_app(counts, *, tenant_exists=True, monkeypatch):
             )
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _assert
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _assert
     )
 
     stub = _StubGraphManager(counts)

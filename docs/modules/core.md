@@ -104,7 +104,7 @@ cogniverse_core/
 │   ├── models/                  # Model loaders (see Model Loaders section)
 │   ├── media/                   # Media access abstraction (see Media Access section)
 │   ├── utils/                   # Utility functions (see Utility Modules section)
-│   ├── tenant_utils.py          # Re-exports foundation tenant helpers; hosts assert_tenant_exists and tenant deletion markers
+│   ├── tenant_utils.py          # Re-exports foundation tenant helpers; hosts tenant deletion markers
 │   ├── dspy_module_registry.py  # Re-exports foundation DSPyModuleRegistry / DSPyOptimizerRegistry
 │   ├── dynamic_dspy_mixin.py    # Dynamic DSPy mixin
 │   ├── health_mixin.py          # Health check mixin
@@ -2361,6 +2361,18 @@ profiles on one service keep separate wrappers.
 encoder) for such a model without `remote_inference_url` raises a clear
 `RuntimeError` directing the operator to serve via vLLM and set
 `inference_service_url` (profile `inference_services.embedding`).
+
+### In-process transcription (audio_transcriber.py)
+
+`AudioTranscriber(model_size="base", device=None)` transcribes a file with
+faster-whisper (installed by the `cogniverse-runtime[whisper-local]` extra),
+loading the model on first use. `transcribe_audio(video_path, output_dir=None)`
+returns `video_id`, `video_path`, `language`, `language_probability`,
+`duration`, `segments`, `full_text`, `processing_time_seconds` and
+`created_at`, and writes the same JSON to `transcripts/<video_id>.json` under
+`output_dir` (the OutputManager's processing dir when unset). A failed
+transcription returns `video_id`, `video_path`, `error` and `created_at`.
+`AudioAnalysisAgent` uses it when no `whisper_endpoint` is configured.
 
 ### Chunked Whisper transcription (whisper_transcription.py)
 

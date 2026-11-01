@@ -69,7 +69,7 @@ def seeded_tenant_id(values_path: Path = K3S_VALUES) -> str:
 
 TENANT_ID = seeded_tenant_id()
 IN_POD_TELEMETRY_PRELUDE = (
-    "from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults; "
+    "from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults; "
     "from cogniverse_foundation.telemetry.manager import get_telemetry_manager; "
     "get_telemetry_manager(otlp_endpoint=resolve_library_env_defaults()['telemetry_otlp_endpoint']); "
 )

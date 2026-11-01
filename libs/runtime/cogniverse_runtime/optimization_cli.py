@@ -101,8 +101,10 @@ def _cli_config_manager():
     inference endpoints in this process, as the runtime API and ingestion
     worker serve it; absent, the persisted discovery answers.
     """
+    from cogniverse_foundation.config.inference_service import (
+        parse_inference_service_urls,
+    )
     from cogniverse_foundation.config.utils import create_default_config_manager
-    from cogniverse_runtime.inference_services import parse_inference_service_urls
 
     manager = create_default_config_manager()
     service_urls = parse_inference_service_urls(
@@ -7433,11 +7435,15 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
 
-    from cogniverse_runtime.entrypoint_env import (
-        configure_runtime_library_defaults,
+    from cogniverse_foundation.config.entrypoint_env import (
         resolve_library_env_defaults,
     )
-    from cogniverse_runtime.inference_services import parse_inference_service_urls
+    from cogniverse_foundation.config.inference_service import (
+        parse_inference_service_urls,
+    )
+    from cogniverse_runtime.entrypoint_env import (
+        configure_runtime_library_defaults,
+    )
 
     runtime_env = resolve_library_env_defaults()
     configure_runtime_library_defaults(runtime_env)
