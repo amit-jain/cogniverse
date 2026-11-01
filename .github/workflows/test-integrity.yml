@@ -98,6 +98,7 @@ jobs:
           tests/common/unit/test_config_manager_bind_guard.py \
           tests/common/unit/test_e2e_conftest_import_guard.py \
           tests/common/unit/test_entity_type_vocabulary_guard.py \
+          tests/common/unit/test_extract_sample_video_queries.py \
           tests/test_scripts_cli.py \
           tests/common/unit/test_inpod_telemetry_prelude_guard.py \
           tests/common/unit/test_kubectl_context_contract_e2e.py \

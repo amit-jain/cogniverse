@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Dict, List, Set
 
+REPO_ROOT = Path(__file__).absolute().parents[3]
+
 
 def extract_video_ids_from_filenames(sample_videos_dir: Path) -> Set[str]:
     """Extract video IDs from sample video filenames."""
@@ -51,9 +53,7 @@ def extract_queries_for_videos(qa_file: Path, video_ids: Set[str]) -> List[Dict]
     return matching_queries
 
 
-def main():
-    # Paths
-    base_dir = Path("/Users/amjain/source/hobby/cogniverse")
+def main(base_dir: Path = REPO_ROOT):
     sample_videos_dir = base_dir / "data/testset/evaluation/sample_videos"
     queries_dir = base_dir / "data/testset/queries"
     output_dir = base_dir / "data/testset/evaluation"
