@@ -234,8 +234,8 @@ def test_the_artifact_reset_leaves_one_fresh_version_and_no_inherited_history(
     from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
     from cogniverse_agents.optimizer.example_selection import confirmation_stats
     from cogniverse_agents.profile_selection_agent import ProfileSelectionModule
+    from cogniverse_foundation.config import entrypoint_env
     from cogniverse_foundation.telemetry import manager as telemetry_manager
-    from cogniverse_runtime import entrypoint_env
     from tests.evaluation.fakes import InMemoryDatasetStore, StubTelemetryProvider
 
     store = InMemoryDatasetStore()
@@ -300,11 +300,11 @@ def test_the_skip_ceiling_script_changes_only_the_ceiling(monkeypatch, capsys):
     """Run the in-pod script against a real ConfigManager over an in-memory
     store: the ceiling is set and read back, the previous value is printed,
     and the tenant's other routing fields stay as stored."""
+    from cogniverse_foundation.config import entrypoint_env
     from cogniverse_foundation.config import utils as config_utils
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import RoutingConfigUnified
     from cogniverse_foundation.telemetry import manager as telemetry_manager
-    from cogniverse_runtime import entrypoint_env
     from tests.utils.memory_store import InMemoryConfigStore
 
     manager = ConfigManager(store=InMemoryConfigStore())

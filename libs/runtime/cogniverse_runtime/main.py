@@ -57,6 +57,10 @@ from cogniverse_core.registries.backend_registry import (
     BackendRegistry,
     leased_backend,
 )
+from cogniverse_foundation.config.entrypoint_env import (
+    resolve_library_env_defaults as _resolve_library_env_defaults_from_entrypoint,
+)
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 from cogniverse_foundation.config.utils import get_config
 from cogniverse_foundation.telemetry.manager import (
     configure_telemetry_endpoints,
@@ -70,11 +74,7 @@ from cogniverse_runtime.config_loader import get_config_loader
 from cogniverse_runtime.entrypoint_env import (
     configure_runtime_library_defaults as _configure_runtime_library_defaults_from_entrypoint,
 )
-from cogniverse_runtime.entrypoint_env import (
-    resolve_library_env_defaults as _resolve_library_env_defaults_from_entrypoint,
-)
 from cogniverse_runtime.harness_keys import HarnessKeyStore
-from cogniverse_runtime.inference_services import parse_inference_service_urls
 from cogniverse_runtime.routers import (
     admin,
     ag_ui,

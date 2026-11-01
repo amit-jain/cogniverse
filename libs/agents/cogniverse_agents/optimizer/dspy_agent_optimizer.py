@@ -783,12 +783,12 @@ async def main():
     optimizer = DSPyAgentPromptOptimizer()
 
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+    from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults
     from cogniverse_foundation.config.utils import (
         create_default_config_manager,
         get_config,
     )
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-    from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults
 
     runtime_env = resolve_library_env_defaults()
     telemetry_otlp_endpoint = runtime_env["telemetry_otlp_endpoint"]

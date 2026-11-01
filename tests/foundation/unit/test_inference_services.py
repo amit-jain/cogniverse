@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from cogniverse_runtime.inference_services import parse_inference_service_urls
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 
 
 def test_absent_configuration_has_no_override() -> None:

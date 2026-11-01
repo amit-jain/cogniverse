@@ -424,7 +424,7 @@ def _selection_summary_in_pod(
             from cogniverse_foundation.config.utils import create_default_config_manager
             from cogniverse_foundation.telemetry.config import SPAN_NAME_QUERY_ENHANCEMENT
             from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-            from cogniverse_runtime.inference_services import parse_inference_service_urls
+            from cogniverse_foundation.config.inference_service import parse_inference_service_urls
             from cogniverse_runtime.optimization_cli import (
                 SIMBA_ARTIFACT_KEY,
                 _apply_training_selection,
@@ -524,7 +524,7 @@ def _selection_summary_in_pod(
             from cogniverse_foundation.config.utils import create_default_config_manager
             from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
             from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-            from cogniverse_runtime.inference_services import parse_inference_service_urls
+            from cogniverse_foundation.config.inference_service import parse_inference_service_urls
             from cogniverse_runtime.optimization_cli import (
                 _apply_training_selection,
                 _load_approved_synthetic_data,
@@ -630,7 +630,7 @@ def _selection_summary_in_pod(
             from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
             from cogniverse_foundation.config.utils import create_default_config_manager
             from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-            from cogniverse_runtime.inference_services import parse_inference_service_urls
+            from cogniverse_foundation.config.inference_service import parse_inference_service_urls
             from cogniverse_agents.optimizer.entity_extraction_ground_truth import (
                 load_entity_extraction_ground_truth_rows,
             )

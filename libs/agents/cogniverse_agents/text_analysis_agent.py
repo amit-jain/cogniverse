@@ -449,7 +449,7 @@ async def analyze_text_endpoint(http_request: Request, request: AnalyzeRequest):
 
 if __name__ == "__main__":
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-    from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults
+    from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults
 
     _runtime_defaults = resolve_library_env_defaults()
     configure_tenant_cache_capacity(_runtime_defaults["tenant_cache_capacity"])

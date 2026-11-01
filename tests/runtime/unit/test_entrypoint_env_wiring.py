@@ -103,7 +103,7 @@ def _telemetry_manager_spy(events: list[str]):
 
 def _patch_shared_resolver(monkeypatch, events: list[str]):
     monkeypatch.setattr(
-        "cogniverse_runtime.entrypoint_env.resolve_library_env_defaults",
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         _resolver_spy(events),
     )
 
@@ -403,7 +403,7 @@ def test_text_analysis_agent_main_uses_public_resolver_import():
         encoding="utf-8"
     )
     assert (
-        "from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults"
+        "from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults"
         in text
     )
     assert (
@@ -414,7 +414,7 @@ def test_text_analysis_agent_main_uses_public_resolver_import():
 @pytest.mark.asyncio
 async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
     monkeypatch.setattr(
-        "cogniverse_runtime.entrypoint_env.resolve_library_env_defaults",
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         lambda: {
             "minio_endpoint": "http://minio.internal:9000",
             "minio_access_key": "minio-access",
@@ -616,7 +616,7 @@ def test_main_bootstrap_reads_telemetry_from_the_deployment_http_endpoint(
 @pytest.mark.asyncio
 async def test_worker_bootstrap_fails_without_minio_when_s3_cache_enabled(monkeypatch):
     monkeypatch.setattr(
-        "cogniverse_runtime.entrypoint_env.resolve_library_env_defaults",
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         lambda: {
             "minio_endpoint": None,
             "minio_access_key": None,

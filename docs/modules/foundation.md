@@ -67,6 +67,8 @@ flowchart TB
         AgentConfigFile["<span style='color:#000'>agent_config.py<br/>AgentConfig, DSPy settings</span>"]
         LlmFactory["<span style='color:#000'>llm_factory.py<br/>create_dspy_lm()</span>"]
         InferenceAuth["<span style='color:#000'>inference_auth.py<br/>inference_headers</span>"]
+        InferenceServiceFile["<span style='color:#000'>inference_service.py<br/>parse_inference_service_urls, require_in_process_backend</span>"]
+        EntrypointEnv["<span style='color:#000'>entrypoint_env.py<br/>resolve_library_env_defaults</span>"]
         SemanticRouterFile["<span style='color:#000'>semantic_router.py<br/>apply_semantic_routing, create_routed_lm</span>"]
         LmResponseCache["<span style='color:#000'>lm_response_cache.py<br/>TenantScopedLMCache</span>"]
         LmEndpointAvailability["<span style='color:#000'>lm_endpoint_availability.py<br/>LMEndpointAvailability, LMEndpointNotServing</span>"]
@@ -142,6 +144,8 @@ flowchart TB
     style AgentConfigFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style LlmFactory fill:#ffb74d,stroke:#ef6c00,color:#000
     style InferenceAuth fill:#ffb74d,stroke:#ef6c00,color:#000
+    style InferenceServiceFile fill:#ffb74d,stroke:#ef6c00,color:#000
+    style EntrypointEnv fill:#ffb74d,stroke:#ef6c00,color:#000
     style ArgoClientFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style SemanticRouterFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style Utils fill:#ffb74d,stroke:#ef6c00,color:#000
@@ -234,7 +238,7 @@ other URLs get no headers. `endpoint_root(url)` reduces any endpoint URL
 (`.../v1`, `.../v1/chat/completions`) to that root.
 
 The runtime API and ingestion worker parse `INFERENCE_SERVICE_URLS` with
-`cogniverse_runtime.inference_services.parse_inference_service_urls`. The
+`cogniverse_foundation.config.inference_service.parse_inference_service_urls`. The
 runtime API persists the parsed endpoints into `SystemConfig`; the ingestion
 worker pins them on its `ConfigManager` with `pin_inference_service_urls`, so
 its reads carry them without writing to the store.

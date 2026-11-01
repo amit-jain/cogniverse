@@ -32,11 +32,11 @@ from cogniverse_cli.inference_endpoints import (
 )
 
 from cogniverse_foundation.config.inference_auth import is_modal_inference_url
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 from cogniverse_foundation.inference_specs import (
     INFERENCE_SERVICE_SPECS,
     InferenceServiceSpec,
 )
-from cogniverse_runtime.inference_services import parse_inference_service_urls
 from tests.utils.model_resolution import ModelResolution, record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
