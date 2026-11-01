@@ -279,6 +279,24 @@ class EntryPointRegistry(Generic[T]):
         return list(cls._registry_classes.keys())
 
     @classmethod
+    def plugin_class(cls, name: str) -> Type[T]:
+        """The class registered under ``name``.
+
+        Raises:
+            ValueError: no plugin is registered under ``name``; the message
+                names the available ones.
+        """
+        if not cls._entry_points_loaded:
+            cls.discover()
+        if name not in cls._registry_classes:
+            available = list(cls._registry_classes.keys())
+            raise ValueError(
+                f"{cls._label.title()} '{name}' not found. "
+                f"Available: {available or 'none'}"
+            )
+        return cls._registry_classes[name]
+
+    @classmethod
     def is_available(cls, name: str) -> bool:
         """Whether a plugin with this name is registered."""
         if not cls._entry_points_loaded:
@@ -335,12 +353,7 @@ class EntryPointRegistry(Generic[T]):
             name = next(iter(cls._registry_classes))
             logger.info("No %s specified, using first available: %s", cls._label, name)
 
-        if name not in cls._registry_classes:
-            available = list(cls._registry_classes.keys())
-            raise ValueError(
-                f"{cls._label.title()} '{name}' not found. "
-                f"Available: {available or 'none'}"
-            )
+        klass = cls.plugin_class(name)
 
         cache_key = cls._cache_key(name, config or {}, tenant_id)
         cached = cls._instances.get(cache_key)
@@ -348,7 +361,6 @@ class EntryPointRegistry(Generic[T]):
             logger.debug("Returning cached %s: %s", cls._label, cache_key)
             return cached
 
-        klass = cls._registry_classes[name]
         instance = cls._create_instance(klass, config or {}, tenant_id)
         # Atomically resolve concurrent cold-starts to one shared instance. A
         # plain set() would displace-and-close an instance another thread is

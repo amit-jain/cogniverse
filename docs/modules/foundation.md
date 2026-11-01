@@ -73,6 +73,7 @@ flowchart TB
         LmResponseCache["<span style='color:#000'>lm_response_cache.py<br/>TenantScopedLMCache</span>"]
         LmEndpointAvailability["<span style='color:#000'>lm_endpoint_availability.py<br/>LMEndpointAvailability, LMEndpointNotServing</span>"]
         Utils["<span style='color:#000'>utils.py<br/>ConfigUtils, create_default_config_manager</span>"]
+        StoreRegistry["<span style='color:#000'>store_registry.py<br/>ConfigStoreRegistry</span>"]
         ApiMixin["<span style='color:#000'>api_mixin.py<br/>ConfigAPIMixin (FastAPI endpoints)</span>"]
         Bootstrap["<span style='color:#000'>bootstrap.py<br/>BootstrapConfig</span>"]
         VespaStore["<span style='color:#000'>VespaConfigStore<br/>(in cogniverse_vespa)</span>"]
@@ -149,6 +150,7 @@ flowchart TB
     style ArgoClientFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style SemanticRouterFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style Utils fill:#ffb74d,stroke:#ef6c00,color:#000
+    style StoreRegistry fill:#ffb74d,stroke:#ef6c00,color:#000
     style ApiMixin fill:#ffb74d,stroke:#ef6c00,color:#000
     style Bootstrap fill:#ffb74d,stroke:#ef6c00,color:#000
     style VespaStore fill:#ffb74d,stroke:#ef6c00,color:#000
@@ -210,7 +212,13 @@ flowchart TB
   propagate, and callers receive isolated profile values.
   `ConfigUtils(tenant_id, config_manager).backend_profiles()` returns that
   merged catalog, reading only the backend configs.
-- Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore)
+- Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore).
+  `create_default_config_manager()` builds a new store per call: the class
+  registered under the bootstrap's `backend.type` in the
+  `cogniverse.config.stores` entry-point group
+  (`ConfigStoreRegistry.plugin_class`), constructed with `BACKEND_URL` and
+  `BACKEND_PORT`. An unregistered type raises `ValueError` naming the
+  registered ones.
 
 ```python
 from cogniverse_foundation.config.utils import create_default_config_manager
@@ -1023,7 +1031,7 @@ The `cogniverse_foundation/registry/` subpackage provides
 `importlib.metadata` entry points. Subclasses declare an
 entry-point group and a label; the base handles discovery, manual
 registration, conflict detection, tenant-scoped or config-keyed
-caching, and lifecycle-style initialization. Four registries in the
+caching, and lifecycle-style initialization. Five registries in the
 codebase are thin subclasses of this base:
 
 | Registry | Subpackage | Entry-point group | Tenant-scoped |
@@ -1032,6 +1040,7 @@ codebase are thin subclasses of this base:
 | `EvaluationRegistry` | `cogniverse_evaluation.providers.registry` | `cogniverse.evaluation.providers` | yes |
 | `WorkflowStoreRegistry` | `cogniverse_core.registries.workflow_store_registry` | `cogniverse.workflow.stores` | no |
 | `AdapterStoreRegistry` | `cogniverse_core.registries.adapter_store_registry` | `cogniverse.adapter.stores` | no |
+| `ConfigStoreRegistry` | `cogniverse_foundation.config.store_registry` | `cogniverse.config.stores` | no |
 
 ### Defining a new registry
 
@@ -1055,7 +1064,8 @@ default = "my_pkg.stores.default_impl:DefaultStore"
 ```
 
 Callers fetch instances with `MyStoreRegistry.get(name="default",
-config={...})`. Conflict detection is always on — if two installed
+config={...})`, or the class alone with `MyStoreRegistry.plugin_class("default")`
+(both raise `ValueError` naming the available plugins for an unknown name). Conflict detection is always on — if two installed
 packages both register `name="default"` under the same group,
 `discover()` raises `ValueError` rather than silently picking one.
 Discovery runs once per registry even when threads race the first lookup. For a
@@ -1523,7 +1533,7 @@ flowchart TB
 
 **Not a declared dependency, but imported at runtime:**
 
-- `cogniverse-vespa`: `VespaConfigStore` is imported lazily inside `create_default_config_manager()` — only required when `backend.type == "vespa"`
+- `cogniverse-vespa`: registers `VespaConfigStore` as `vespa` in the `cogniverse.config.stores` entry-point group; `create_default_config_manager()` needs it installed when `backend.type == "vespa"`
 
 **Package Structure — `cogniverse_foundation/common/`:**
 

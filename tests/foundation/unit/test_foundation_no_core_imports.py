@@ -11,6 +11,7 @@ scans every foundation source file and fails if any reintroduces a core import.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,50 @@ def test_core_reexports_foundation_dspy_registry():
 
     assert cdr.DSPyModuleRegistry is fdr.DSPyModuleRegistry
     assert cdr.DSPyOptimizerRegistry is fdr.DSPyOptimizerRegistry
+
+
+_SAME_OR_LOWER_LAYER = ("cogniverse_foundation", "cogniverse_sdk")
+
+
+def _upward_imports(package_root: Path) -> list[str]:
+    """Every import of a ``cogniverse_*`` package other than foundation or the
+    SDK under ``package_root``, at module or function level, as
+    ``path:line: module``."""
+    offenders = []
+    for path in sorted(package_root.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                top = name.split(".")[0]
+                if top.startswith("cogniverse_") and top not in _SAME_OR_LOWER_LAYER:
+                    rel = path.relative_to(package_root.parent).as_posix()
+                    offenders.append(f"{rel}:{node.lineno}: {name}")
+    return offenders
+
+
+def test_detector_reports_module_and_function_level_upward_imports(tmp_path):
+    package = tmp_path / "cogniverse_foundation"
+    (package / "config").mkdir(parents=True)
+    (package / "config" / "utils.py").write_text(
+        "import json\n"
+        "from cogniverse_sdk.interfaces.config_store import ConfigStore\n"
+        "\n"
+        "def build():\n"
+        "    from cogniverse_vespa.config.config_store import VespaConfigStore\n"
+        "    import cogniverse_agents.search\n"
+    )
+    (package / "same_layer.py").write_text("from cogniverse_foundation.a import b\n")
+
+    assert _upward_imports(package) == [
+        "cogniverse_foundation/config/utils.py:5: cogniverse_vespa.config.config_store",
+        "cogniverse_foundation/config/utils.py:6: cogniverse_agents.search",
+    ]
+
+
+def test_no_foundation_module_imports_a_package_above_it():
+    assert _upward_imports(FOUNDATION_SRC) == []

@@ -2934,6 +2934,8 @@ for doc in documents:
 
 Vespa-based configuration storage with multi-tenant support, implementing the `ConfigStore` interface. Reads retry transient Vespa failures (connection refused, timeouts, 5xx) with backoff and raise `ConfigStoreUnavailableError` (from `cogniverse_sdk.interfaces.config_store`) once the budget is spent; a clean absence returns `None`. The quality-monitor startup wait retries on that error rather than exiting the sidecar.
 
+`libs/vespa/pyproject.toml` registers it as `vespa` in the `cogniverse.config.stores` entry-point group; `create_default_config_manager()` builds it from there when `backend.type` is `vespa`.
+
 ### Document Structure
 
 `config_value` is stored as a JSON-serialized string (`json.dumps(config_value)`

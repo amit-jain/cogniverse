@@ -660,6 +660,10 @@ def create_default_config_manager() -> ConfigManager:
     """
     Factory function to create ConfigManager with backend store.
 
+    The store is the class registered under ``backend.type`` in the
+    ``cogniverse.config.stores`` entry-point group, built with the
+    bootstrap's backend URL and port. Every call builds a new store.
+
     Requires:
         Environment variables: BACKEND_URL, BACKEND_PORT (optional)
         Config file: configs/config.json with backend.type
@@ -668,7 +672,9 @@ def create_default_config_manager() -> ConfigManager:
         ConfigManager instance with appropriate backend store
 
     Raises:
-        ValueError: If BACKEND_URL not set or unsupported backend type
+        ValueError: If BACKEND_URL is not set, or no config store is
+            registered under ``backend.type`` (the message names the
+            available ones)
 
     Example:
         # Set environment variables first
@@ -682,19 +688,14 @@ def create_default_config_manager() -> ConfigManager:
         config_manager = ConfigManager(store=mock_store)
     """
     from cogniverse_foundation.config.bootstrap import BootstrapConfig
+    from cogniverse_foundation.config.store_registry import ConfigStoreRegistry
 
     bootstrap = BootstrapConfig.from_environment()
-
-    if bootstrap.backend_type == "vespa":
-        from cogniverse_vespa.config.config_store import VespaConfigStore
-
-        store = VespaConfigStore(
-            backend_url=bootstrap.backend_url,
-            backend_port=bootstrap.backend_port,
-        )
-    else:
-        raise ValueError(f"Unsupported backend type: {bootstrap.backend_type}")
-
+    store_class = ConfigStoreRegistry.plugin_class(bootstrap.backend_type)
+    store = store_class(
+        backend_url=bootstrap.backend_url,
+        backend_port=bootstrap.backend_port,
+    )
     return ConfigManager(store=store)
 
 
