@@ -1344,9 +1344,9 @@ The registry-orphan half: A schema whose activation is in flight in another proc
 
 The `tenant_id` on every memory, pin, endorse, promote, and restore route below is canonicalized via `canonical_tenant_id` at route entry — mem0 partitions rows by the exact tenant string, so simple form (`acme`) and colon form (`acme:acme`) address the same partition.
 
-**DELETE /admin/memories/{tenant_id}/{memory_id}** — Delete any memory by id regardless of namespace (tries `_user_memories` then `_strategy_store`). 404 if not found in either.
+**DELETE /admin/memories/{tenant_id}/{memory_id}** — Delete any memory by id regardless of namespace (the user's, an agent's, or an agent's `_strategy_store_<agent>`). 404 if no memory has that id.
 
-**DELETE /admin/memories/{tenant_id}?type={preference|strategy|all}** — Clear memories by type (`preference` → `_user_memories`, `strategy` → `_strategy_store`); omitted/`all` clears both namespaces.
+**DELETE /admin/memories/{tenant_id}?type={preference|strategy|all}** — Clear memories by type: `preference` → `_user_memories`; `strategy` → `_strategy_store_<agent>` for every agent the tenant has an agent config for (`ConfigManager.list_agent_names`); omitted/`all` clears both. A failed read of the agent configs or of any namespace raises (500), leaving the namespaces after it uncleared.
 
 **DELETE /admin/tenants/{tenant_id}/sessions/{session_id}** — Hard-delete every `EPHEMERAL_SESSION`-retention memory tagged with `session_id`, schema-driven via `Mem0MemoryManager.drop_session`. Response includes per-kind deletion counts and a total.
 

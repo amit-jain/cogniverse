@@ -552,7 +552,7 @@ All scheduled and on-demand optimization ultimately runs one `--mode` of `cogniv
 | `synthetic` | Generates training examples for other modes via `SyntheticDataService` and submits them for review (auto-approving those at or above the threshold) | none (LLM-generated) |
 | `routing` | `gateway-thresholds`, `entity-extraction` and `profile` in one pod | their spans |
 | `unified` | `routing`, then `workflow` | their spans |
-| `triggered` | Strategy distillation from the trigger dataset (`strategies_distilled` output) | golden/trigger dataset |
+| `triggered` | Strategy distillation from the trigger dataset (`strategies_distilled` count, or `strategy_distillation_error` on failure) | golden/trigger dataset |
 | `rollback` | Restores a tenant's active prompts/demos artifacts to a prior snapshotted version (self-reversible — snapshots the current version first) | `ArtifactManager` version history |
 | `ab-compare` | Runs `RLMABRunner` over a Phoenix queries dataset to compare two RLM configurations ("arms"), emitting an `rlm.ab_compare` span per row | a saved Phoenix dataset (`query`/`context` columns) |
 | `egress-netpol` | Emits Kubernetes `NetworkPolicy` YAMLs from each agent's `network_policies.deny_all_other` policy config | policy YAMLs on disk, not spans |

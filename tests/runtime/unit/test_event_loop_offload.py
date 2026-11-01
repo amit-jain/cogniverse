@@ -675,8 +675,14 @@ async def test_admin_clear_memories_offloaded(monkeypatch):
     from cogniverse_runtime.routers import admin
 
     _stub_admin_memory_manager(monkeypatch, clear_agent_memory=_blocking(0.3))
+    from cogniverse_foundation.config.manager import ConfigManager
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    config_manager = ConfigManager(store=InMemoryConfigStore())
     ticks = await _ticks_during(
-        lambda: admin.admin_clear_memories("acme:acme", type=None)
+        lambda: admin.admin_clear_memories(
+            "acme:acme", type=None, config_manager=config_manager
+        )
     )
     assert ticks >= 10, f"only {ticks} ticks — clear_agent_memory ran on the loop"
 

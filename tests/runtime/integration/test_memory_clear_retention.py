@@ -108,6 +108,7 @@ def _ids(mm, namespace):
 def memory_app(memory_store, monkeypatch):
     managers, proxy, cm = memory_store
     monkeypatch.setattr(tenant, "_config_manager", cm)
+    monkeypatch.setattr(admin, "_config_manager", cm)
     app = FastAPI()
     app.include_router(admin.router, prefix="/admin")
     app.include_router(tenant.router)
@@ -786,3 +787,139 @@ async def test_health_reads_the_store_and_names_an_outage(memory_store, memory_a
         "The memory store did not answer a read (VespaError)."
     )
     assert len(refused) == 2
+
+
+def _agent_config(agent_name):
+    from cogniverse_foundation.config.agent_config import (
+        AgentConfig,
+        DSPyModuleType,
+        ModuleConfig,
+    )
+
+    return AgentConfig(
+        agent_name=agent_name,
+        agent_version="1.0.0",
+        agent_description=f"{agent_name} for strategy clearing",
+        agent_url=f"http://localhost:8000/agents/{agent_name}",
+        capabilities=["search"],
+        skills=[],
+        module_config=ModuleConfig(
+            module_type=DSPyModuleType.PREDICT, signature="query -> answer"
+        ),
+    )
+
+
+@pytest.fixture
+def strategy_agents(memory_store, memory_app):
+    """Two agents configured for the target tenant; the admin router reads
+    them through the same ConfigManager the strategy learner uses."""
+    from cogniverse_sdk.interfaces.config_store import ConfigScope
+
+    managers, _, cm = memory_store
+    target = managers[0]
+    agents = ["search_agent", "summarizer_agent"]
+    for agent in agents:
+        cm.set_agent_config(target.tenant_id, agent, _agent_config(agent))
+    yield agents
+    for agent in agents:
+        cm.store.delete_config(
+            tenant_id=target.tenant_id,
+            scope=ConfigScope.AGENT,
+            service=agent,
+            config_key="agent_config",
+        )
+
+
+@pytest.mark.asyncio
+async def test_admin_strategy_delete_and_clear_reach_every_agent_namespace(
+    memory_store, memory_app, strategy_agents
+):
+    managers, _, _ = memory_store
+    target, peer = managers
+    search = _seed(target, "_strategy_store_search_agent", 3, prefix="search")
+    summary = _seed(target, "_strategy_store_summarizer_agent", 2, prefix="summary")
+    users = _seed(target, "_user_memories", 2, prefix="user")
+    peer_strategies = _seed(peer, "_strategy_store_search_agent", 2, prefix="peer")
+    victim = f"{target.tenant_id}-search-001"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=memory_app), base_url="http://runtime"
+    ) as client:
+        deleted = await client.delete(f"/admin/memories/{target.tenant_id}/{victim}")
+        assert (deleted.status_code, deleted.json()) == (
+            200,
+            {"status": "deleted", "memory_id": victim},
+        )
+        assert _ids(target, "_strategy_store_search_agent") == search - {victim}
+        assert _ids(target, "_strategy_store_summarizer_agent") == summary
+
+        cleared = await client.delete(
+            f"/admin/memories/{target.tenant_id}", params={"type": "strategy"}
+        )
+
+    assert (cleared.status_code, cleared.json()) == (
+        200,
+        {"status": "cleared", "type": "strategy"},
+    )
+    assert _ids(target, "_strategy_store_search_agent") == set()
+    assert _ids(target, "_strategy_store_summarizer_agent") == set()
+    assert _ids(target, "_user_memories") == users
+    assert _ids(peer, "_strategy_store_search_agent") == peer_strategies
+
+
+@pytest.mark.asyncio
+async def test_admin_clear_all_reaches_user_and_every_strategy_namespace(
+    memory_store, memory_app, strategy_agents
+):
+    managers, _, _ = memory_store
+    target, _peer = managers
+    _seed(target, "_strategy_store_search_agent", 2, prefix="search")
+    _seed(target, "_strategy_store_summarizer_agent", 2, prefix="summary")
+    _seed(target, "_user_memories", 2, prefix="user")
+    untouched = _seed(target, "search_agent", 2, prefix="agent")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=memory_app), base_url="http://runtime"
+    ) as client:
+        cleared = await client.delete(f"/admin/memories/{target.tenant_id}")
+
+    assert (cleared.status_code, cleared.json()) == (
+        200,
+        {"status": "cleared", "type": "all"},
+    )
+    assert _ids(target, "_user_memories") == set()
+    assert _ids(target, "_strategy_store_search_agent") == set()
+    assert _ids(target, "_strategy_store_summarizer_agent") == set()
+    assert _ids(target, "search_agent") == untouched
+
+
+@pytest.mark.asyncio
+async def test_admin_strategy_clear_fails_when_a_namespace_read_fails(
+    memory_store, memory_app, strategy_agents
+):
+    managers, proxy, _ = memory_store
+    target, _peer = managers
+    _seed(target, "_strategy_store_search_agent", 2, prefix="search")
+    summary = _seed(target, "_strategy_store_summarizer_agent", 2, prefix="summary")
+    refused = []
+
+    def intercept(method, path, body):
+        namespace = "_strategy_store_summarizer_agent"
+        if namespace in unquote(path) or namespace.encode() in (body or b""):
+            refused.append((method, path))
+            return 503, {"message": "injected strategy namespace outage"}
+
+    proxy.intercept = intercept
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=memory_app, raise_app_exceptions=False),
+        base_url="http://runtime",
+    ) as client:
+        response = await client.delete(
+            f"/admin/memories/{target.tenant_id}", params={"type": "strategy"}
+        )
+    proxy.intercept = None
+
+    assert (response.status_code, response.text) == (500, "Internal Server Error")
+    assert len(refused) == 1
+    assert _ids(target, "_strategy_store_search_agent") == set()
+    assert _ids(target, "_strategy_store_summarizer_agent") == summary
