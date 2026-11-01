@@ -12742,8 +12742,9 @@ class TestStrategyDistillationResult:
         )
 
         assert result == {
-            "error": (
+            "strategy_distillation_error": (
                 "ValueError: SystemConfig.backend_url is required for strategy "
                 "distillation"
             )
         }
+        assert "strategies_distilled" not in result

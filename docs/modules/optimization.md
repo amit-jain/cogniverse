@@ -682,9 +682,9 @@ After the per-agent loop, it **also** runs strategy distillation: builds (or reu
 `Mem0MemoryManager` for the tenant (requires `SystemConfig.backend_url`/`backend_port`, an `api_base` on
 the resolved LLM endpoint, and a configured `denseon` inference-service URL — raises `ValueError` if any
 are missing) and calls `StrategyLearner(memory_manager, tenant_id, llm_config=llm_config, config_manager=config_manager).learn_from_trigger_dataset(trigger_df)`.
-Distillation failure, including a memory read failing during de-duplication, is logged as non-fatal and
-recorded as `results["strategies_distilled"] = {"error": "<ExceptionType>: <message>"}`; a success records
-the count.
+A success records `results["strategies_distilled"]`, the number of strategies (an int). A failure,
+including a memory read failing during de-duplication, is logged as non-fatal and records
+`results["strategy_distillation_error"] = "<ExceptionType>: <message>"` instead; a result never carries both.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 

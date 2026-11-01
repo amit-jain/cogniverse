@@ -1692,11 +1692,12 @@ def _profile_selection_pairs(
 
 async def _distill_strategies(
     *, tenant_id: str, trigger_df, system_config, llm_endpoint, config_manager
-):
+) -> Dict[str, Any]:
     """Distill and store strategies from the trigger dataset.
 
-    Returns the number of strategies, or ``{"error": "<Type>: <message>"}``
-    when distillation fails; the failure is non-fatal to the run.
+    Returns the run-result entry: ``{"strategies_distilled": <count>}`` on
+    success, or ``{"strategy_distillation_error": "<Type>: <message>"}`` when
+    distillation fails; the failure is non-fatal to the run.
     """
     try:
         from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
@@ -1743,10 +1744,10 @@ async def _distill_strategies(
         )
         strategies = await learner.learn_from_trigger_dataset(trigger_df)
         logger.info(f"Distilled {len(strategies)} strategies from trigger dataset")
-        return len(strategies)
+        return {"strategies_distilled": len(strategies)}
     except Exception as e:
         logger.warning(f"Strategy distillation failed (non-fatal): {e!r}")
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"strategy_distillation_error": f"{type(e).__name__}: {e}"}
 
 
 async def run_triggered_optimization(
@@ -1864,7 +1865,7 @@ async def run_triggered_optimization(
             logger.error(f"Optimization failed for {agent_name}: {e}")
             results[agent_name] = {"status": "failed", "error": str(e)}
 
-    results["strategies_distilled"] = await _distill_strategies(
+    results |= await _distill_strategies(
         tenant_id=tenant_id,
         trigger_df=trigger_df,
         system_config=system_config,

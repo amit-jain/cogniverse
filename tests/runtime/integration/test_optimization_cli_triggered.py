@@ -287,6 +287,9 @@ class TestTriggeredOptimization:
         assert json.loads(json.dumps(module.dump_state())) == published["state"]
 
         # Strategy distillation should have run.
+        assert "strategy_distillation_error" not in result, result.get(
+            "strategy_distillation_error"
+        )
         assert "strategies_distilled" in result
         assert result["strategies_distilled"] >= 0
         # Both pinned scores were drawn: one pre-score, one candidate score.

@@ -543,3 +543,82 @@ class TestWildcardStrategyLookup:
             "%22wildcard_strat_outage%3Awildcard_strat_outage%22"
             "+and+config_metadata.scope+%3D%3D+%22agent%22"
         ) in message
+
+
+@pytest.mark.integration
+class TestStrategyDistillationResult:
+    """The success shape of the optimization CLI's distillation entry; the
+    failure shape is pinned in tests/runtime/unit/test_batch_optimization_modes.py."""
+
+    @pytest.mark.asyncio
+    async def test_successful_distillation_records_only_the_count(
+        self, memory_manager_without_lm, vespa_instance, shared_denseon
+    ):
+        import json
+        import socket
+
+        import pandas as pd
+
+        from cogniverse_foundation.config.unified_config import (
+            LLMEndpointConfig,
+            SystemConfig,
+        )
+        from cogniverse_runtime.optimization_cli import _distill_strategies
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+        trigger_df = pd.DataFrame(
+            [
+                {
+                    "agent": "search",
+                    "category": "high_scoring",
+                    "query": f"find the red car {i}",
+                    "score": 0.9,
+                    "output": json.dumps({"results": [1, 2, 3]}),
+                }
+                for i in range(5)
+            ]
+        )
+        expected = {
+            "I prefer the following approach for search: Object queries (what, "
+            "show, find) perform well with current search configuration (100% "
+            "score above threshold). I use this when Query contains object "
+            "keywords.",
+            "I prefer the following approach for search: High-scoring searches "
+            "return an average of 3 results. Adjust top_k accordingly. I use "
+            "this when Configuring search result count.",
+        }
+        namespace = f"{STRATEGY_AGENT_NAME}_search"
+
+        try:
+            result = await _distill_strategies(
+                tenant_id=memory_manager_without_lm.tenant_id,
+                trigger_df=trigger_df,
+                system_config=SystemConfig(
+                    backend_url="http://localhost",
+                    backend_port=vespa_instance["http_port"],
+                    inference_service_urls={"denseon": shared_denseon},
+                ),
+                llm_endpoint=LLMEndpointConfig(
+                    model="openai/unused",
+                    api_base=f"http://127.0.0.1:{dead_port}/v1",
+                ),
+                config_manager=None,
+            )
+
+            assert result == {"strategies_distilled": 2}
+            stored = _poll(
+                lambda: memory_manager_without_lm.get_all_memories(
+                    tenant_id="test", agent_name=namespace
+                ),
+                lambda rows: {row["memory"] for row in rows} == expected,
+            )
+            assert {row["memory"] for row in stored} == expected
+        finally:
+            for row in memory_manager_without_lm.get_all_memories(
+                tenant_id="test", agent_name=namespace
+            ):
+                memory_manager_without_lm.delete_memory(
+                    memory_id=row["id"], tenant_id="test", agent_name=namespace
+                )
