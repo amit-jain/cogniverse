@@ -302,18 +302,13 @@ uv run python -m cogniverse_runtime.optimization_cli \
 **Conditional optimization trigger for Argo CronWorkflow**
 
 ```bash
-# Check conditions and trigger optimization
+# Check conditions and trigger optimization; the config store comes from
+# BACKEND_URL/BACKEND_PORT, Phoenix from TELEMETRY_HTTP_ENDPOINT when set
+BACKEND_URL=http://localhost BACKEND_PORT=8080 \
+TELEMETRY_HTTP_ENDPOINT=http://localhost:6006 \
 uv run python scripts/auto_optimization_trigger.py \
   --tenant-id default \
-  --module routing \
-  --phoenix-endpoint http://localhost:6006
-
-# Manual trigger (bypass conditions)
-uv run python scripts/auto_optimization_trigger.py \
-  --tenant-id default \
-  --module modality \
-  --force \
-  --lookback-hours 48
+  --module routing
 ```
 
 **Conditions Checked:**
@@ -325,7 +320,7 @@ uv run python scripts/auto_optimization_trigger.py \
 - Config-driven optimization scheduling
 - Phoenix trace count validation
 - Marker file tracking (prevents duplicate runs)
-- Exit codes: 0=triggered, 1=skipped, 2=error
+- Exit codes: 0=triggered, 1=skipped, 2=error. A routing-config or trace-count read that fails is an error (2), printed to stderr as `auto-optimization trigger failed: <Type>: <message>`; it never reads as a skip
 
 **Imports:**
 - `cogniverse_foundation.config.utils` - Config management
