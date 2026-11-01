@@ -90,6 +90,7 @@ jobs:
           tests/backends/unit/test_ranking_strategy_extractor.py \
           tests/cli/unit/test_dockerfile_network_fetches.py \
           tests/cli/unit/test_e2e_contracts.py \
+          tests/common/unit/test_check_embedding_integrity.py \
           tests/common/unit/test_ci_coverage_guard.py \
           tests/common/unit/test_cli_release_job.py \
           tests/common/unit/test_ci_fast_excludes_model_spawners.py \

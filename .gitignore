@@ -73,6 +73,7 @@ video_rag_agent/
 debug_*.py
 check_*.py
 !scripts/check_offline_model_pods.py
+!scripts/check_embedding_integrity.py
 
 # Model files
 *.bin
