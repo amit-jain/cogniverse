@@ -1,9 +1,8 @@
-"""Coverage for repo CLI scripts that previously had no tests.
+"""Coverage for repo CLI scripts.
 
-``version_bump`` carries pure semantic-version logic exercised directly; the
-Vespa/Phoenix management CLIs are service wrappers, so they get a ``--help``
-smoke test that proves the entry point imports and its argparse is valid
-without needing a live backend. Scripts whose ``main()`` takes injectable
+The Vespa/Phoenix management CLIs are service wrappers, so they get a
+``--help`` smoke test that proves the entry point imports and its argparse is
+valid without needing a live backend. Scripts whose ``main()`` takes injectable
 boundaries (config manager, subprocess, requests, tracker) additionally get
 in-process tests with those boundaries stubbed.
 """
@@ -36,9 +35,6 @@ def _load(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-vb = _load("version_bump")
 
 
 def test_ci_local_builds_verbose_long_traceback_command():
@@ -571,34 +567,6 @@ def test_test_runner_commands_never_request_short_tracebacks():
                 offenders.append(f"{path.name}:{line_number}")
 
     assert offenders == []
-
-
-class TestVersionBump:
-    def test_parse_valid(self):
-        assert vb.parse_version("1.2.3") == (1, 2, 3, "")
-        assert vb.parse_version("10.0.4-alpha.1") == (10, 0, 4, "-alpha.1")
-
-    @pytest.mark.parametrize("bad", ["1.2", "v1.2.3", "1.2.3.4", "", "1.2.x"])
-    def test_parse_invalid_raises(self, bad):
-        with pytest.raises(ValueError):
-            vb.parse_version(bad)
-
-    def test_format(self):
-        assert vb.format_version(1, 2, 3) == "1.2.3"
-        assert vb.format_version(1, 2, 3, "-rc.0") == "1.2.3-rc.0"
-
-    def test_bump_major_minor_patch(self):
-        assert vb.bump_version("1.2.3", "major") == "2.0.0"
-        assert vb.bump_version("1.2.3", "minor") == "1.3.0"
-        assert vb.bump_version("1.2.3", "patch") == "1.2.4"
-        assert vb.bump_version("1.2.3-alpha.1", "patch") == "1.2.4"
-
-    def test_bump_prerelease(self):
-        assert vb.bump_version("1.2.3", "prerelease", "alpha") == "1.2.4-alpha.0"
-        assert (
-            vb.bump_version("1.2.4-alpha.0", "prerelease", "alpha") == "1.2.4-alpha.1"
-        )
-        assert vb.bump_version("1.2.4-alpha.1", "prerelease", "beta") == "1.2.4-beta.0"
 
 
 _WRAPPER_CLIS = [

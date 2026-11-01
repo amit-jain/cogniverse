@@ -83,8 +83,7 @@ scripts/
 │   ├── manage_phoenix_data.py        # Phoenix data management
 │   ├── prune_config_metadata.py      # Config metadata pruning
 │   ├── release_manifest.py           # Stage pinned release sources, validate builds, write dist/BUILD_MANIFEST.json, check publishability
-│   ├── start_phoenix.py              # Start Phoenix service
-│   └── version_bump.py               # Version management
+│   └── start_phoenix.py              # Start Phoenix service
 │
 └── Shell Scripts (build, local dev, test infrastructure)
     ├── build_packages.sh             # Build the release package set in dependency order

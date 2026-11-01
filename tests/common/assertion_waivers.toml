@@ -143,3 +143,13 @@ removed_symbols = [
     "libs/core/cogniverse_core/common/cache/pipeline_cache.py:PipelineArtifactCache.set_segment_frames",
 ]
 reason = "The per-segment frame cache round trip and miss, removed with the cache methods: no ingestion path cached segment frames."
+
+[[waiver]]
+file = "tests/test_scripts_cli.py"
+max_net_loss = 11
+removed_symbols = [
+    "scripts/version_bump.py:parse_version",
+    "scripts/version_bump.py:format_version",
+    "scripts/version_bump.py:bump_version",
+]
+reason = "Semantic-version parsing and bumping tests, removed with scripts/version_bump.py: package versions come from git tags (hatch-vcs), released with make release."
