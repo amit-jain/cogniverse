@@ -18,6 +18,9 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect, sync_playwright
 
+from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
+from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_runtime.routers import agents as agents_router
 from tests.utils.web_client import (
     recording_telemetry_sink,
     serve_web,
@@ -32,6 +35,9 @@ from tests.utils.web_ops import (
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 TENANTS = ("webmem:alpha", "webmem:beta")
+# Registered out of name order: the suggestions follow the runtime's order.
+AGENTS = ("summarizer_agent", "search_agent")
+STRATEGY_NAMESPACE = strategy_namespace("search_agent")
 SYSTEM_NOTE = (
     "A system namespace: the runtime manages these memories, so they are "
     "read-only here."
@@ -61,6 +67,11 @@ def runtime_url(config_manager, schema_loader, workflow_state_redis_url):
     with serve_ops_runtime(
         config_manager, schema_loader, workflow_state_redis_url
     ) as url:
+        registry = agents_router.get_registry()
+        for name in AGENTS:
+            registry.register_agent(
+                AgentEndpoint(name=name, url="http://localhost:8000", capabilities=[])
+            )
         yield url
 
 
@@ -205,7 +216,7 @@ class TestMemoryView:
                 ("m-old", "_user_memories", "an archived note", None, 1700000100, True),
                 (
                     "m-strategy",
-                    "_strategy_store",
+                    STRATEGY_NAMESPACE,
                     "route video questions to colpali",
                     None,
                     1700000000,
@@ -342,8 +353,17 @@ class TestMemoryView:
         expect(page.get_by_role("status")).to_have_text("Deleted memory m-zone.")
         assert set(_rows(manager, "_user_memories")) == {saved_id, "m-dark"}
 
-        _namespace(page, "_strategy_store")
-        system = _panel(page, tenant, "_strategy_store")
+        suggestions = page.locator("#memory-namespaces option")
+        expect(suggestions).to_have_count(5)
+        assert suggestions.evaluate_all("options => options.map(o => o.value)") == [
+            "_user_memories",
+            "summarizer_agent",
+            strategy_namespace("summarizer_agent"),
+            "search_agent",
+            strategy_namespace("search_agent"),
+        ]
+        _namespace(page, STRATEGY_NAMESPACE)
+        system = _panel(page, tenant, STRATEGY_NAMESPACE)
         expect(system.get_by_text(f"1 live, 0 archived. {SYSTEM_NOTE}")).to_be_visible()
         expect(_table_rows(system).locator(ID_COLUMN)).to_have_text(["m-strategy"])
         expect(
@@ -375,7 +395,7 @@ class TestMemoryView:
         expect(agent.get_by_text("No memories in search_agent.")).to_be_visible()
         assert _rows(manager, "search_agent") == {}
         assert set(_rows(manager, "_user_memories")) == {saved_id, "m-dark"}
-        assert set(_rows(manager, "_strategy_store")) == {"m-strategy"}
+        assert set(_rows(manager, STRATEGY_NAMESPACE)) == {"m-strategy"}
         search = agent.get_by_role("form", name="Search memories")
         search.get_by_label("Query").fill("lecture clips")
         search.get_by_role("button", name="Search").click()
