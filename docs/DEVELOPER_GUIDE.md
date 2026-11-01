@@ -191,7 +191,7 @@ Two distillation paths run in sequence:
 1. **Pattern extraction** (no LLM): statistical analysis of scored traces grouped by agent. Identifies keyword categories (temporal, object, action, comparison) that correlate with high or low scores. Produces org-level `Strategy` objects.
 2. **LLM contrastive distillation** (optional, needs `llm_config`): pairs a high-scoring and low-scoring trace per agent, feeds them to a DSPy `Predict` module to identify what made the difference.
 
-Strategies are stored in Vespa memory with `type=strategy` metadata under a reserved agent name `_strategy_store`. Deduplication uses Jaccard similarity (threshold: 0.9) to avoid storing redundant strategies.
+Strategies are stored in Vespa memory with `type=strategy` metadata in one namespace per agent, `_strategy_store_<agent>`. Deduplication uses Jaccard similarity (threshold: 0.9) to avoid storing redundant strategies.
 
 **Two-level scoping:**
 

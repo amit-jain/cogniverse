@@ -62,7 +62,7 @@ The Cache Module provides a **comprehensive caching infrastructure** for the Cog
    - TTL-based expiration
    - Automatic cleanup of expired entries
    - Cache statistics
-   - Graceful degradation
+   - Read failures raise `CacheBackendError`, distinct from a miss
    - Pattern-based invalidation
 
 ## Package Structure
@@ -2311,7 +2311,7 @@ The Cache Module provides **production-ready caching infrastructure** for the Co
 
 - Human-readable filesystem structure for debugging
 
-- Graceful degradation on cache failures
+- Cache read failures raise `CacheBackendError`; writes are best effort
 
 - Profile-based namespace isolation
 
