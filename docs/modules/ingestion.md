@@ -858,7 +858,10 @@ strategy_set = StrategyFactory.create_from_profile_config(profile_config)
 
 - Uses dynamic imports (`importlib`) to instantiate strategy classes
 - No hardcoded if/elif logic - fully config-driven
-- All strategy classes must be in `cogniverse_runtime.ingestion.strategies`
+- All strategy classes must be in `cogniverse_runtime.ingestion.strategies`,
+  each registered under its class name in the `cogniverse.ingestion.strategies`
+  entry-point group (`libs/runtime/pyproject.toml`), which is how core's
+  `ProfileValidator` checks a profile's strategy classes
 
 #### Profile-level `inference_services` injection (opt-in)
 

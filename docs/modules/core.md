@@ -83,6 +83,7 @@ cogniverse_core/
 │   ├── schema_deploy_lease.py   # Cross-process lease on the application package
 │   ├── adapter_store_registry.py # AdapterStoreRegistry (entry-point auto-discovery)
 │   ├── workflow_store_registry.py # WorkflowStoreRegistry (entry-point auto-discovery)
+│   ├── ingestion_strategy_registry.py # IngestionStrategyRegistry (entry-point auto-discovery)
 │   └── exceptions.py            # Registry exceptions
 ├── memory/                      # Memory system
 │   ├── manager.py               # Mem0MemoryManager (add_memory, search_memory, drop_session, lifecycle tick)
@@ -924,7 +925,7 @@ by tenant and schema name. `refusal` is the recorded refusal when it was
 recorded for the definition shipped now, else `None`: the migration has not
 reached the schema yet. A registry or refusal read failure raises.
 
-### AdapterStoreRegistry / WorkflowStoreRegistry
+### AdapterStoreRegistry / WorkflowStoreRegistry / IngestionStrategyRegistry
 
 Thin subclasses of `cogniverse_foundation.registry.EntryPointRegistry` that
 auto-discover implementations registered via Python entry points, so
@@ -939,6 +940,9 @@ from cogniverse_core.registries import AdapterStoreRegistry, WorkflowStoreRegist
 #
 #   [project.entry-points."cogniverse.workflow.stores"]
 #   telemetry = "cogniverse_agents.workflow.telemetry_workflow_store:TelemetryWorkflowStore"
+#
+#   [project.entry-points."cogniverse.ingestion.strategies"]
+#   FrameSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:FrameSegmentationStrategy"
 
 adapter_store = AdapterStoreRegistry.get(
     name="vespa", config={"backend_url": "http://localhost", "backend_port": 8080}
@@ -947,6 +951,11 @@ workflow_store = WorkflowStoreRegistry.get(
     name="telemetry", config={"telemetry_provider": telemetry_provider}
 )
 ```
+
+`IngestionStrategyRegistry` (`registries/ingestion_strategy_registry.py`)
+holds classes, not instances: the runtime registers each ingestion strategy
+class under its class name, and `ProfileValidator` checks a profile's
+`strategies.<kind>.class` with `IngestionStrategyRegistry.is_available(name)`.
 
 ---
 
@@ -2711,7 +2720,7 @@ Sequence: construct the backend (without a registry) -> build or reuse a
 ### ProfileValidator (validation/profile_validator.py)
 
 Validates a `BackendProfileConfig` before it is created or updated — schema
-template existence, importable strategy classes, and consistent profile
+template existence, registered strategy classes, and consistent profile
 settings — so a broken profile fails at admin-API time, not at first search.
 
 ```python
@@ -2720,6 +2729,11 @@ from cogniverse_core.validation.profile_validator import ProfileValidator
 validator = ProfileValidator(config_manager, schema_templates_dir=Path("configs/schemas"))
 errors = validator.validate_profile(profile, tenant_id="acme", is_update=False)
 ```
+
+A strategy's `class` must be a bare class name registered in the
+`cogniverse.ingestion.strategies` entry-point group; any other value fails
+with `Strategy class '<class>' is not a registered ingestion strategy.
+Registered: [<sorted names>]`.
 
 `VALID_EMBEDDING_TYPES = ["multi_vector", "single_vector"]` are the accepted
 embedding types. Profile types are the types of the shipped profiles in

@@ -2,15 +2,18 @@
 Profile Validator
 
 Validates backend profile configurations before creation/update.
-Ensures schema templates exist, strategy classes are importable,
-and profile settings are consistent.
+Ensures schema templates exist, strategy classes are registered ingestion
+strategies, and profile settings are consistent.
 """
 
-import importlib
 import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
+
+from cogniverse_core.registries.ingestion_strategy_registry import (
+    IngestionStrategyRegistry,
+)
 
 if TYPE_CHECKING:
     from cogniverse_foundation.config.manager import ConfigManager
@@ -387,56 +390,19 @@ class ProfileValidator:
                 )
                 continue
 
-            # Validate strategy class exists
             if not self._strategy_class_exists(strategy_class):
+                registered = sorted(IngestionStrategyRegistry.list_available())
                 errors.append(
-                    f"Strategy class '{strategy_class}' not found. "
-                    "Ensure the class is importable from the configured module path."
+                    f"Strategy class '{strategy_class}' is not a registered "
+                    f"ingestion strategy. Registered: {registered}"
                 )
 
         return errors
 
-    def _strategy_class_exists(self, class_path: str) -> bool:
-        """
-        Check if strategy class can be imported.
-
-        Args:
-            class_path: Full class path like "FrameSegmentationStrategy"
-                       or "module.ClassName"
-
-        Returns:
-            True if class is importable, False otherwise
-        """
-        try:
-            # Handle simple class names (assume they're in cogniverse packages)
-            if "." not in class_path:
-                # Try common locations
-                possible_modules = [
-                    "cogniverse_runtime.ingestion.strategies",
-                ]
-
-                for module_path in possible_modules:
-                    try:
-                        module = importlib.import_module(module_path)
-                        if hasattr(module, class_path):
-                            return True
-                    except ImportError:
-                        continue
-
-                logger.warning(
-                    f"Strategy class '{class_path}' not found in common locations. "
-                    "Consider using fully qualified path."
-                )
-                return False
-
-            # Handle fully qualified paths
-            module_path, class_name = class_path.rsplit(".", 1)
-            module = importlib.import_module(module_path)
-            return hasattr(module, class_name)
-
-        except ImportError as e:
-            logger.warning(f"Cannot import strategy class '{class_path}': {e}")
-            return False
+    def _strategy_class_exists(self, class_name: str) -> bool:
+        """Whether ``class_name`` is a registered ingestion strategy (the
+        ``cogniverse.ingestion.strategies`` entry-point group)."""
+        return IngestionStrategyRegistry.is_available(class_name)
 
     def _validate_embedding_dimensions(
         self, profile: "BackendProfileConfig"

@@ -109,6 +109,26 @@ whisper-local = [
 ]
 all = ["cogniverse-agents"]
 
+[project.entry-points."cogniverse.ingestion.strategies"]
+AudioEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:AudioEmbeddingStrategy"
+AudioFileSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:AudioFileSegmentationStrategy"
+AudioTranscriptionStrategy = "cogniverse_runtime.ingestion.strategies:AudioTranscriptionStrategy"
+ChunkSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:ChunkSegmentationStrategy"
+CodeSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:CodeSegmentationStrategy"
+CodeTextEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:CodeTextEmbeddingStrategy"
+DocumentSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:DocumentSegmentationStrategy"
+DocumentTextEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:DocumentTextEmbeddingStrategy"
+DocumentVisualEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:DocumentVisualEmbeddingStrategy"
+DocumentVisualSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:DocumentVisualSegmentationStrategy"
+FrameSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:FrameSegmentationStrategy"
+ImageSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:ImageSegmentationStrategy"
+MultiVectorEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:MultiVectorEmbeddingStrategy"
+NoDescriptionStrategy = "cogniverse_runtime.ingestion.strategies:NoDescriptionStrategy"
+NoTranscriptionStrategy = "cogniverse_runtime.ingestion.strategies:NoTranscriptionStrategy"
+SingleVectorEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:SingleVectorEmbeddingStrategy"
+SingleVectorSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:SingleVectorSegmentationStrategy"
+VLMDescriptionStrategy = "cogniverse_runtime.ingestion.strategies:VLMDescriptionStrategy"
+
 [tool.uv.sources]
 cogniverse-sdk = { workspace = true }
 cogniverse-foundation = { workspace = true }
