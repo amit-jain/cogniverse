@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
@@ -25,6 +24,7 @@ from cogniverse_runtime.optimization_cli import (
     _profile_selection_profile_types,
     _profile_selection_title_fields,
 )
+from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, make_config_manager
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]

@@ -274,13 +274,13 @@ flowchart TB
 
 - `cogniverse_vespa`: Depends on `sdk`, `core`
 
-- `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`
+- `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`, `vespa`
 
 - `cogniverse_finetuning`: Depends on `sdk`, `core`, `agents`, `synthetic`, `foundation`
 
 **Application Layer** (depends on lower layers as needed):
 
-- `cogniverse_runtime`: Depends on `sdk`, `core`, `synthetic` (optional: `agents`, `vespa`)
+- `cogniverse_runtime`: Depends on `sdk`, `foundation`, `core`, `synthetic`, `vespa`, `agents`, `telemetry-phoenix`, `evaluation`
 
 - `cogniverse_cli`: Standalone Click CLI — no dependencies on other Cogniverse packages (talks to the runtime over HTTP)
 

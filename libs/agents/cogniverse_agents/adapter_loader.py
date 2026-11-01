@@ -25,11 +25,9 @@ def _resolve_active_adapter(tenant_id: str, agent_type: str) -> Any:
     raise to None silently reverts a finetuned tenant to the base model, so on
     an outage this reuses the last successful answer for the key; only when
     there is no prior state does it degrade to the base model (None) with an
-    error log. On success it records the answer for future outages. Raises
-    ``ImportError`` when cogniverse_finetuning isn't installed — callers treat
-    that as "no adapter".
+    error log. On success it records the answer for future outages.
     """
-    from cogniverse_finetuning.registry import AdapterRegistry
+    from cogniverse_core.adapters import AdapterRegistry
 
     key = (tenant_id, agent_type)
     try:
@@ -88,18 +86,13 @@ def get_active_adapter_path(
         >>> if adapter_path:
         ...     model.load_adapter(adapter_path)
     """
-    try:
-        adapter = _resolve_active_adapter(tenant_id, agent_type)
-    except ImportError:
-        logger.debug("cogniverse_finetuning not available, skipping adapter lookup")
-        return None
-
+    adapter = _resolve_active_adapter(tenant_id, agent_type)
     if not adapter:
         logger.debug(f"No active adapter for {tenant_id}/{agent_type}")
         return None
 
     try:
-        from cogniverse_finetuning.registry import resolve_adapter_path
+        from cogniverse_core.adapters import resolve_adapter_path
 
         logger.info(
             f"Found active adapter for {tenant_id}/{agent_type}: "
@@ -118,8 +111,9 @@ def adapter_lm_context(tenant_id: str, agent_type: str, config_manager=None):
     For agents whose DSPy call runs on the shared global LM (not a per-agent
     one), this is the seam that applies a tenant's fine-tuning: the active
     adapter's registry ``name`` becomes the LM model (vLLM serves the LoRA by
-    name), built from the tenant's own LM endpoint. Any missing registry,
-    absent adapter, or endpoint-resolution failure degrades to the base model.
+    name), built from the tenant's own LM endpoint. An absent adapter, a
+    registry outage with no prior answer, or an endpoint-resolution failure
+    degrades to the base model.
 
     Args:
         tenant_id: Tenant whose active adapter applies.
@@ -131,11 +125,7 @@ def adapter_lm_context(tenant_id: str, agent_type: str, config_manager=None):
     """
     from contextlib import nullcontext
 
-    try:
-        adapter = _resolve_active_adapter(tenant_id, agent_type)
-    except ImportError:
-        return nullcontext()
-
+    adapter = _resolve_active_adapter(tenant_id, agent_type)
     if not adapter:
         return nullcontext()
 
@@ -196,12 +186,7 @@ def get_adapter_metadata(
         ...     print(f"Using adapter: {metadata['name']} v{metadata['version']}")
         ...     print(f"Trained with: {metadata['training_method']}")
     """
-    try:
-        adapter = _resolve_active_adapter(tenant_id, agent_type)
-    except ImportError:
-        logger.debug("cogniverse_finetuning not available, skipping adapter lookup")
-        return None
-
+    adapter = _resolve_active_adapter(tenant_id, agent_type)
     if not adapter:
         return None
 

@@ -678,6 +678,7 @@ flowchart TD
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
+    synthetic --> vespa
 
     %% Implementation Layer dependencies
     agents --> sdk
@@ -690,7 +691,7 @@ flowchart TD
     runtime --> sdk
     runtime --> core
     runtime --> synthetic
-    runtime -.-> vespa
+    runtime --> vespa
     runtime --> agents
     runtime --> phoenix
     finetuning --> sdk

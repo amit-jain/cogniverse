@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from cogniverse_finetuning.registry.models import AdapterMetadata
+from cogniverse_core.adapters.models import AdapterMetadata
 
 logger = logging.getLogger(__name__)
 

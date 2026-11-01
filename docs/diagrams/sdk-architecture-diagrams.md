@@ -813,7 +813,7 @@ flowchart TB
         ModalTrainingRunner["<span style='color:#000'>ModalTrainingRunner<br/>modal_runner.py</span>"]
     end
 
-    subgraph FinetuningRegistrySubg["<span style='color:#000'>Registry (registry/)</span>"]
+    subgraph FinetuningRegistrySubg["<span style='color:#000'>Adapters (cogniverse_core.adapters)</span>"]
         AdapterRegistry["<span style='color:#000'>AdapterRegistry<br/>adapter_registry.py</span>"]
         AdapterStorage["<span style='color:#000'>AdapterStorage (ABC)<br/>HuggingFace / Local<br/>storage.py</span>"]
     end

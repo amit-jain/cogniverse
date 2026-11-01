@@ -132,12 +132,12 @@ flowchart TB
 |---------|-------|---------|-------------|
 | **sdk** | Foundation | Backend interfaces, Document model | interfaces/, document.py |
 | **foundation** | Foundation | Config base, telemetry interfaces | config/, telemetry/ |
-| **core** | Core | Base classes, registries, memory | agents/, common/, registries/ |
+| **core** | Core | Base classes, registries, memory, trained adapters | agents/, common/, registries/, adapters/ |
 | **evaluation** | Core | Experiments, metrics, datasets, evaluators | core/, metrics/, evaluators/ |
 | **synthetic** | Core | Synthetic data generation | service.py, generators/ |
 | **agents** | Implementation | Routing, search, orchestration, strategy learner, wiki knowledge base | routing/, search/, orchestrator/, tools/, optimizer/, wiki/ |
 | **vespa** | Implementation | Vespa backend, schema management | config/, registry/ |
-| **finetuning** | Implementation | LLM fine-tuning (SFT, DPO) | training/, dataset/, registry/ |
+| **finetuning** | Implementation | LLM fine-tuning (SFT, DPO) | training/, dataset/, evaluation/ |
 | **telemetry-phoenix** | Implementation | Phoenix telemetry provider (plugin) | provider.py, evaluation/ |
 | **runtime** | Application | FastAPI server, ingestion, optimization CLI, quality monitor CLI | routers/, ingestion/, admin/, optimization_cli.py, quality_monitor_cli.py |
 | **messaging** | Application | Telegram messaging gateway | gateway.py, auth.py, command_router.py |

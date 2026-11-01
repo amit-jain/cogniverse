@@ -108,12 +108,6 @@ libs/finetuning/
     ├── evaluation/
     │   ├── __init__.py
     │   └── adapter_evaluator.py
-    ├── registry/
-    │   ├── __init__.py
-    │   ├── adapter_registry.py
-    │   ├── inference.py
-    │   ├── models.py
-    │   └── storage.py
     └── training/
         ├── __init__.py
         ├── backend.py
@@ -903,92 +897,9 @@ approval validation provide the stronger content checks before formatting.
 
 ## Adapter Registry and Storage
 
-### Registry model
-
-`AdapterMetadata` fields are:
-
-```text
-adapter_id: str
-tenant_id: str
-name: str
-version: str
-base_model: str
-model_type: Literal["llm", "embedding"]
-agent_type: Optional[str]
-training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"]
-adapter_path: str
-adapter_uri: Optional[str] = None
-status: Literal["active", "inactive", "deprecated"] = "inactive"
-is_active: bool = False
-metrics: Dict[str, Any] = {}
-training_config: Dict[str, Any] = {}
-experiment_run_id: Optional[str] = None
-created_at: datetime = current UTC time
-updated_at: datetime = current UTC time
-```
-
-It exposes `to_vespa_doc()`, `from_vespa_doc(doc)`, and `get_effective_uri()`.
-`generate_adapter_id()` creates registry identifiers.
-
-`AdapterRegistry(store: Optional[Any] = None)` exposes:
-
-```text
-register_adapter(tenant_id, name, version, base_model, model_type,
-                 training_method, adapter_path, agent_type=None,
-                 adapter_uri=None, metrics=None, training_config=None,
-                 experiment_run_id=None) -> str
-get_adapter(adapter_id) -> Optional[AdapterMetadata]
-list_adapters(tenant_id, agent_type=None, status=None, model_type=None)
-get_active_adapter(tenant_id, agent_type)
-activate_adapter(adapter_id)
-deactivate_adapter(adapter_id)
-deprecate_adapter(adapter_id)
-delete_adapter(adapter_id)
-get_latest_version(tenant_id, name, agent_type=None)
-get_stats()
-health_check()
-```
-
-```python
-from cogniverse_finetuning.registry import AdapterRegistry
-
-
-def register_routing_adapter(
-    registry: AdapterRegistry,
-    adapter_path: str,
-) -> str:
-    return registry.register_adapter(
-        tenant_id="acme",
-        name="sft_routing",
-        version="1.0.0",
-        base_model="HuggingFaceTB/SmolLM-135M",
-        model_type="llm",
-        training_method="sft",
-        adapter_path=adapter_path,
-        agent_type="routing",
-        metrics={"train_loss": 0.42},
-    )
-```
-
-### Storage
-
-`AdapterStorage` defines `upload(local_path, destination_uri)`,
-`download(source_uri, local_path)`, and `exists(uri)`. Implementations are
-`LocalStorage`, `HuggingFaceStorage(token=None)`, `S3Storage` (configured via
-`S3StorageConfig`), and `ModalVolumeStorage`.
-
-```text
-get_storage_backend(uri: str, **kwargs) -> AdapterStorage
-upload_adapter(local_path: str, destination_uri: str,
-               token: Optional[str] = None) -> str
-download_adapter(source_uri: str, local_path: str) -> str
-adapter_exists(uri: str) -> bool
-```
-
-The adapter storage factory implements plain paths/`file://`, `hf://`,
-`s3://`, and `modal://`. `get_storage_backend()` resolves S3 and Modal
-settings from `kwargs` and environment variables; other schemes raise
-`ValueError`.
+Trained adapters are registered, uploaded and resolved through
+`cogniverse_core.adapters`; its registry model, storage backends and
+inference helpers are documented in [core](core.md#adapters-adapters).
 
 When PEFT LoRA is active, `save_pretrained` uses safe serialization by default:
 
@@ -1003,39 +914,6 @@ adapter-directory/
 
 Tokenizer contents vary by model. A `use_lora=False` run writes model weights
 such as `model.safetensors`; it is not a LoRA adapter artifact.
-
-### Inference helpers
-
-`AdapterInfo` contains `adapter_id`, `name`, `version`, `base_model`,
-`adapter_uri`, and `adapter_path`.
-
-```text
-get_active_adapter_for_inference(tenant_id, agent_type)
-    -> Optional[AdapterInfo]
-list_available_adapters(tenant_id, agent_type=None, model_type=None)
-    -> list[AdapterInfo]
-resolve_adapter_path(adapter_uri, cache_dir) -> str
-```
-
-Only genuine absence returns `None` or an empty list; registry failures
-propagate. `resolve_adapter_path` returns plain paths and `file://` paths
-directly, and downloads `hf://`, `s3://`, and `modal://` URIs under
-`cache_dir`. `gs://` raises `ValueError`.
-
-vLLM is an external runtime dependency, not a dependency of this package. Its
-LoRA call shape is illustrated here rather than presented as an in-package
-executable example:
-
-```text
-from vllm import LLM
-from vllm.lora.request import LoRARequest
-
-llm = LLM(model=adapter.base_model, enable_lora=True)
-outputs = llm.generate(
-    prompts,
-    lora_request=LoRARequest("routing-adapter", 1, local_adapter_path),
-)
-```
 
 ## Usage
 
@@ -1469,10 +1347,6 @@ This inventory names every public top-level definition in the package source.
 | `dataset.trace_converter` | `instruction_template`, `InstructionExample`, `InstructionDataset`, `ConversationTurn`, `ConversationTrajectory`, `TrajectoryDataset`, `TraceToInstructionConverter`, `TraceToTrajectoryConverter` |
 | `dataset.utils` | `DatasetUtils`, `prepare_dataset_splits`, `upload_splits_to_hf_hub` |
 | `evaluation.adapter_evaluator` | `EvaluationMetrics`, `ComparisonResult`, `AdapterEvaluator` |
-| `registry.adapter_registry` | `AdapterRegistry`, `generate_adapter_id` |
-| `registry.inference` | `AdapterInfo`, `get_active_adapter_for_inference`, `list_available_adapters`, `resolve_adapter_path` |
-| `registry.models` | `AdapterMetadata` |
-| `registry.storage` | `AdapterStorage`, `HuggingFaceStorage`, `LocalStorage`, `get_storage_backend`, `upload_adapter`, `download_adapter`, `adapter_exists` |
 | `training.backend` | `TrainingJobConfig`, `TrainingJobResult`, `TrainingBackend`, `LocalTrainingBackend`, `RemoteTrainingBackend` |
 | `training.dpo_trainer` | `DPOConfig`, `DPOResult`, `DPOFinetuner` |
 | `training.embedding_finetuner` | `EmbeddingTrainingConfig`, `EmbeddingTrainingResult`, `EmbeddingFinetuner` |
@@ -1503,4 +1377,4 @@ This inventory names every public top-level definition in the package source.
 - `libs/finetuning/cogniverse_finetuning/dataset/`
 - `libs/finetuning/cogniverse_finetuning/training/`
 - `libs/finetuning/cogniverse_finetuning/evaluation/`
-- `libs/finetuning/cogniverse_finetuning/registry/`
+- `libs/core/cogniverse_core/adapters/`

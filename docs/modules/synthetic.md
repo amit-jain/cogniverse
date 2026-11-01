@@ -892,7 +892,18 @@ assert SyntheticDataConfidenceExtractor().get_confidence_breakdown(example_dict)
 ## Utilities (`utils/`)
 
 The `cogniverse_synthetic/utils` subpackage contains the content-normalization
-and agent-selection helpers used by routing generation.
+and agent-selection helpers used by routing generation, and the tenant profile
+servability readers.
+
+- **`profile_servability.py`** — `tenant_profile_servability(config_manager,
+  tenant_id)` returns each of the tenant's profiles as a
+  `ProfileServability(name, profile, state)` row in `PROFILE_TYPE_ORDER`;
+  `servable_tenant_profiles` is its servable subset as `(name, profile)` and
+  `tenant_usable_profile_names` its servable names, raising `ValueError` that
+  names every missing inference service and undeployed schema when none is
+  servable. `ProfileGenerator`, the profile selection agent, the orchestrator,
+  `GET /search/profiles` and the optimizer read the tenant's profiles through
+  them; see [foundation](foundation.md) for the servability rule.
 
 - **`AgentInferrer`** (`agent_inference.py`) — infers routing agents from
   modality, content characteristics, workflow shape, or task text through
@@ -952,7 +963,8 @@ cogniverse_synthetic/
 │   └── workflow.py            # WorkflowGenerator
 ├── utils/
 │   ├── __init__.py            # Utility exports
-│   └── agent_inference.py     # AgentInferrer
+│   ├── agent_inference.py     # AgentInferrer
+│   └── profile_servability.py # Tenant profile servability readers
 └── approval/
     ├── __init__.py              # Approval exports
     ├── confidence_extractor.py  # SyntheticDataConfidenceExtractor
@@ -1005,7 +1017,7 @@ flowchart TB
     style SDK fill:#81c784,stroke:#388e3c,color:#000
 ```
 
-**Dependencies:** `cogniverse-sdk`, `cogniverse-foundation`, `cogniverse-core`, `dspy-ai`, `pydantic`, `httpx`, `fastapi`
+**Dependencies:** `cogniverse-sdk`, `cogniverse-foundation`, `cogniverse-core`, `cogniverse-vespa`, `dspy-ai`, `pydantic`, `httpx`, `fastapi`
 
 **Dependents:** `cogniverse-runtime`, `cogniverse-agents`, `cogniverse-finetuning` (declared workspace dependencies)
 

@@ -1726,11 +1726,13 @@ class TestArtifactAffectsBehavior:
             ProfileSelectionDeps,
             ProfileSelectionInput,
             ProfileSelectionModule,
-            servable_tenant_profiles,
         )
         from cogniverse_foundation.config.unified_config import BackendConfig
         from cogniverse_foundation.config.utils import get_config
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+        from cogniverse_synthetic.utils.profile_servability import (
+            servable_tenant_profiles,
+        )
         from tests.agents.integration.conftest import inject_tomoro_url
         from tests.utils.vespa_test_helpers import (
             deploy_tenant_schema,

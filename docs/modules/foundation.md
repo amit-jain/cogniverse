@@ -432,7 +432,7 @@ embedding service must resolve to a URL in `inference_service_urls`
 be in `deployed_schemas` (`PROFILE_SCHEMA_NOT_DEPLOYED` otherwise).
 `profile_is_servable` is the boolean form. The deployed set is per tenant and
 comes from `cogniverse_core.registries.schema_registry.tenant_deployed_schema_names`;
-callers in `cogniverse_agents.profile_selection_agent` compose the two, so this
+callers in `cogniverse_synthetic.utils.profile_servability` compose the two, so this
 module keeps no dependency on core.
 
 `tenant_profile_servability(config_manager, tenant_id)` there lists the

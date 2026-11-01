@@ -45,7 +45,7 @@ def get_active_adapter_for_inference(
         AdapterInfo with URI for loading, or None if no active adapter
 
     Example (vLLM integration):
-        >>> from cogniverse_finetuning.registry.inference import get_active_adapter_for_inference
+        >>> from cogniverse_core.adapters.inference import get_active_adapter_for_inference
         >>>
         >>> adapter = get_active_adapter_for_inference("tenant1", "routing")
         >>> if adapter:
@@ -54,7 +54,7 @@ def get_active_adapter_for_inference(
         ...         lora_path = adapter.adapter_path
         ...     else:
         ...         # For cloud URIs, download first
-        ...         from cogniverse_finetuning.registry import download_adapter
+        ...         from cogniverse_core.adapters import download_adapter
         ...         lora_path = download_adapter(
         ...             adapter.adapter_uri,
         ...             cfg.adapter_cache_dir,  # from SystemConfig
@@ -64,7 +64,7 @@ def get_active_adapter_for_inference(
         ...     llm = LLM(model=adapter.base_model, enable_lora=True)
         ...     output = llm.generate(prompts, lora_request=LoRARequest("adapter", 1, lora_path))
     """
-    from cogniverse_finetuning.registry import AdapterRegistry
+    from cogniverse_core.adapters import AdapterRegistry
 
     # A registry outage must propagate — flattening it to None reads as
     # "no fine-tuned adapter" and silently routes inference to the base
@@ -109,7 +109,7 @@ def list_available_adapters(
         >>> for adapter in adapters:
         ...     print(f"{adapter.name} v{adapter.version}: {adapter.adapter_uri}")
     """
-    from cogniverse_finetuning.registry import AdapterRegistry
+    from cogniverse_core.adapters import AdapterRegistry
 
     # A registry outage must propagate — an empty list on an outage reads
     # as "no adapters available" and inference servers pre-load nothing.
@@ -181,7 +181,7 @@ def resolve_adapter_path(adapter_uri: str, cache_dir: str) -> str:
     # Cloud URI — download under cache_dir.
     from pathlib import Path
 
-    from cogniverse_finetuning.registry import download_adapter
+    from cogniverse_core.adapters import download_adapter
 
     cache_path = Path(cache_dir)
     cache_path.mkdir(parents=True, exist_ok=True)

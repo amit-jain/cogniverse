@@ -504,7 +504,7 @@ class FinetuningOrchestrator:
             if self.registry is not None:
                 return self.registry
             try:
-                from cogniverse_finetuning.registry import AdapterRegistry
+                from cogniverse_core.adapters import AdapterRegistry
 
                 self.registry = AdapterRegistry()
             except Exception as error:
@@ -543,7 +543,7 @@ class FinetuningOrchestrator:
         destination_uri = f"{base_uri}/{adapter_name}"
 
         try:
-            from cogniverse_finetuning.registry import upload_adapter
+            from cogniverse_core.adapters import upload_adapter
 
             # Build destination URI with adapter-specific path
             # e.g., hf://myorg/adapters -> hf://myorg/adapters/sft_routing_v1.0.0

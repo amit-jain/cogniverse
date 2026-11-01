@@ -45,8 +45,8 @@ flowchart TD
 
     runtime --> sdk
     runtime --> core
-    runtime -.->|optional| vespa
-    runtime -.->|optional| agents
+    runtime --> vespa
+    runtime --> agents
     finetuning --> sdk
     finetuning --> core
     finetuning --> agents
@@ -61,6 +61,7 @@ flowchart TD
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
+    synthetic --> vespa
 
     core --> sdk
     core --> foundation

@@ -18,12 +18,7 @@ LIBS = REPO_ROOT / "libs"
 _OPTIONAL_HANDLERS = {"ImportError", "ModuleNotFoundError", "Exception"}
 # Packages an image may lack by contract: the import site documents that it
 # raises ImportError and every caller handles that as feature-absent.
-OPTIONAL_PACKAGES = {
-    # adapter_loader._resolve_active_adapter raises ImportError without
-    # cogniverse_finetuning; adapter_lm_context and load_adapter_for_agent
-    # catch it and serve the base model.
-    "cogniverse_finetuning",
-}
+OPTIONAL_PACKAGES: set[str] = set()
 
 
 def image_packages(dockerfile: Path) -> list[str]:

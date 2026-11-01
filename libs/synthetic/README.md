@@ -54,6 +54,7 @@ flowchart TB
     Synthetic --> SDK
     Synthetic --> Foundation
     Synthetic --> Core
+    Synthetic --> Vespa
     Agents --> Synthetic
     Runtime --> Synthetic
     Finetuning --> Synthetic
@@ -71,6 +72,7 @@ flowchart TB
 - `cogniverse-sdk` (required) - Backend interface
 - `cogniverse-foundation` (required) - Configuration classes (`BackendConfig`, `SyntheticGeneratorConfig`, etc.)
 - `cogniverse-core` (required) - Approval interfaces and tenant constants
+- `cogniverse-vespa` (required) - Schema definitions read for source identity fields
 
 **External Dependencies:**
 - `dspy-ai==3.4.0` - DSPy framework for LLM programs

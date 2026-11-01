@@ -1163,6 +1163,7 @@ dependencies = [
     { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
     { name = "cogniverse-telemetry-phoenix" },
+    { name = "cogniverse-vespa" },
     { name = "fastapi" },
     { name = "httpr" },
     { name = "librosa" },
@@ -1189,13 +1190,9 @@ agents = [
 ]
 all = [
     { name = "cogniverse-agents" },
-    { name = "cogniverse-vespa" },
 ]
 torch-local = [
     { name = "cogniverse-agents", extra = ["torch-local"] },
-]
-vespa = [
-    { name = "cogniverse-vespa" },
 ]
 whisper-local = [
     { name = "faster-whisper" },
@@ -1218,8 +1215,7 @@ requires-dist = [
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
     { name = "cogniverse-telemetry-phoenix", editable = "libs/telemetry-phoenix" },
-    { name = "cogniverse-vespa", marker = "extra == 'all'", editable = "libs/vespa" },
-    { name = "cogniverse-vespa", marker = "extra == 'vespa'", editable = "libs/vespa" },
+    { name = "cogniverse-vespa", editable = "libs/vespa" },
     { name = "fastapi", specifier = "==0.141.1" },
     { name = "faster-whisper", marker = "extra == 'whisper-local'", specifier = "==1.2.1" },
     { name = "httpr", specifier = "==0.4.1" },
@@ -1241,7 +1237,7 @@ requires-dist = [
     { name = "umap-learn", specifier = "==0.5.12" },
     { name = "uvicorn", specifier = "==0.44.0" },
 ]
-provides-extras = ["agents", "all", "torch-local", "vespa", "whisper-local"]
+provides-extras = ["agents", "all", "torch-local", "whisper-local"]
 
 [[package]]
 name = "cogniverse-sdk"
@@ -1271,6 +1267,7 @@ dependencies = [
     { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
+    { name = "cogniverse-vespa" },
     { name = "dspy" },
     { name = "dspy-ai" },
     { name = "fastapi" },
@@ -1284,6 +1281,7 @@ requires-dist = [
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
+    { name = "cogniverse-vespa", editable = "libs/vespa" },
     { name = "dspy", specifier = "==3.4.0" },
     { name = "dspy-ai", specifier = "==3.4.0" },
     { name = "fastapi", specifier = "==0.141.1" },

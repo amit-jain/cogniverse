@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
 from cogniverse_foundation.config.unified_config import BackendConfig
+from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
 from tests.utils.vespa_test_helpers import load_raw_schema_json, shipped_profile
 
 logger = logging.getLogger(__name__)

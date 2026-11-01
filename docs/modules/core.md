@@ -17,21 +17,22 @@
 5. [RLM Options](#rlm-options)
 6. [Agent Mixins](#agent-mixins)
 7. [Registries](#registries)
-8. [Memory Management](#memory-management)
-9. [Query Encoding](#query-encoding)
-10. [Event System](#event-system)
-11. [Durable Execution](#durable-execution)
-12. [Approval Interfaces](#approval-interfaces)
-13. [Media Access](#media-access)
-14. [Configuration](#configuration)
-15. [Usage Examples](#usage-examples)
-16. [Architecture Position](#architecture-position)
-17. [Testing](#testing)
-18. [Cache Subsystem](#cache-subsystem)
-19. [Utility Modules](#utility-modules)
-20. [VLM Interface](#vlm-interface)
-21. [Model Loaders](#model-loaders)
-22. [Backend Factory & Profile Validation](#backend-factory-profile-validation)
+8. [Adapters](#adapters-adapters)
+9. [Memory Management](#memory-management)
+10. [Query Encoding](#query-encoding)
+11. [Event System](#event-system)
+12. [Durable Execution](#durable-execution)
+13. [Approval Interfaces](#approval-interfaces)
+14. [Media Access](#media-access)
+15. [Configuration](#configuration)
+16. [Usage Examples](#usage-examples)
+17. [Architecture Position](#architecture-position)
+18. [Testing](#testing)
+19. [Cache Subsystem](#cache-subsystem)
+20. [Utility Modules](#utility-modules)
+21. [VLM Interface](#vlm-interface)
+22. [Model Loaders](#model-loaders)
+23. [Backend Factory & Profile Validation](#backend-factory-profile-validation)
 
 ---
 
@@ -70,6 +71,11 @@ cogniverse_core/
 │   ├── interfaces.py            # ApprovalStatus, ReviewItem, ReviewDecision, ApprovalBatch,
 │   │                             # ConfidenceExtractor, FeedbackHandler, ApprovalStorage
 │   └── training_schema.py       # Exact approved synthetic supervision contracts
+├── adapters/                    # Trained adapter registry, storage, inference lookup
+│   ├── adapter_registry.py      # AdapterRegistry, generate_adapter_id
+│   ├── inference.py             # AdapterInfo, active-adapter lookup, resolve_adapter_path
+│   ├── models.py                # AdapterMetadata
+│   └── storage.py               # Local / Hugging Face / S3 / Modal adapter storage
 ├── registries/                  # Component registries
 │   ├── agent_registry.py        # Agent class registration
 │   ├── backend_registry.py      # Backend provider registration
@@ -935,6 +941,139 @@ adapter_store = AdapterStoreRegistry.get(
 )
 workflow_store = WorkflowStoreRegistry.get(
     name="telemetry", config={"telemetry_provider": telemetry_provider}
+)
+```
+
+---
+
+## Adapters (`adapters/`)
+
+`cogniverse_core.adapters` records trained LoRA adapters, stores their
+weights, and resolves the active adapter for inference. The finetuning
+orchestrator registers and uploads adapters through it; agents read the
+tenant's active adapter through it (`cogniverse_agents.adapter_loader`,
+`TextAnalysisAgent`). Metadata persists in the `AdapterStore` that
+`AdapterStoreRegistry` resolves from the bootstrap backend. Every
+third-party client a storage scheme needs (`huggingface_hub`, `boto3`,
+`modal`) is imported when that scheme is used, not at module import.
+
+### Registry model
+
+`AdapterMetadata` fields are:
+
+```text
+adapter_id: str
+tenant_id: str
+name: str
+version: str
+base_model: str
+model_type: Literal["llm", "embedding"]
+agent_type: Optional[str]
+training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"]
+adapter_path: str
+adapter_uri: Optional[str] = None
+status: Literal["active", "inactive", "deprecated"] = "inactive"
+is_active: bool = False
+metrics: Dict[str, Any] = {}
+training_config: Dict[str, Any] = {}
+experiment_run_id: Optional[str] = None
+created_at: datetime = current UTC time
+updated_at: datetime = current UTC time
+```
+
+It exposes `to_vespa_doc()`, `from_vespa_doc(doc)`, and `get_effective_uri()`.
+`generate_adapter_id()` creates registry identifiers.
+
+`AdapterRegistry(store: Optional[Any] = None)` exposes:
+
+```text
+register_adapter(tenant_id, name, version, base_model, model_type,
+                 training_method, adapter_path, agent_type=None,
+                 adapter_uri=None, metrics=None, training_config=None,
+                 experiment_run_id=None) -> str
+get_adapter(adapter_id) -> Optional[AdapterMetadata]
+list_adapters(tenant_id, agent_type=None, status=None, model_type=None)
+get_active_adapter(tenant_id, agent_type)
+activate_adapter(adapter_id)
+deactivate_adapter(adapter_id)
+deprecate_adapter(adapter_id)
+delete_adapter(adapter_id)
+get_latest_version(tenant_id, name, agent_type=None)
+get_stats()
+health_check()
+```
+
+```python
+from cogniverse_core.adapters import AdapterRegistry
+
+
+def register_routing_adapter(
+    registry: AdapterRegistry,
+    adapter_path: str,
+) -> str:
+    return registry.register_adapter(
+        tenant_id="acme",
+        name="sft_routing",
+        version="1.0.0",
+        base_model="HuggingFaceTB/SmolLM-135M",
+        model_type="llm",
+        training_method="sft",
+        adapter_path=adapter_path,
+        agent_type="routing",
+        metrics={"train_loss": 0.42},
+    )
+```
+
+### Storage
+
+`AdapterStorage` defines `upload(local_path, destination_uri)`,
+`download(source_uri, local_path)`, and `exists(uri)`. Implementations are
+`LocalStorage`, `HuggingFaceStorage(token=None)`, `S3Storage` (configured via
+`S3StorageConfig`), and `ModalVolumeStorage`.
+
+```text
+get_storage_backend(uri: str, **kwargs) -> AdapterStorage
+upload_adapter(local_path: str, destination_uri: str,
+               token: Optional[str] = None) -> str
+download_adapter(source_uri: str, local_path: str) -> str
+adapter_exists(uri: str) -> bool
+```
+
+The adapter storage factory implements plain paths/`file://`, `hf://`,
+`s3://`, and `modal://`. `get_storage_backend()` resolves S3 and Modal
+settings from `kwargs` and environment variables; other schemes raise
+`ValueError`.
+
+### Inference helpers
+
+`AdapterInfo` contains `adapter_id`, `name`, `version`, `base_model`,
+`adapter_uri`, and `adapter_path`.
+
+```text
+get_active_adapter_for_inference(tenant_id, agent_type)
+    -> Optional[AdapterInfo]
+list_available_adapters(tenant_id, agent_type=None, model_type=None)
+    -> list[AdapterInfo]
+resolve_adapter_path(adapter_uri, cache_dir) -> str
+```
+
+Only genuine absence returns `None` or an empty list; registry failures
+propagate. `resolve_adapter_path` returns plain paths and `file://` paths
+directly, and downloads `hf://`, `s3://`, and `modal://` URIs under
+`cache_dir`. `gs://` raises `ValueError`.
+
+vLLM is an external runtime dependency, not a dependency of this package. Its
+LoRA call shape is illustrated here rather than presented as an in-package
+executable example:
+
+```text
+from vllm import LLM
+from vllm.lora.request import LoRARequest
+
+llm = LLM(model=adapter.base_model, enable_lora=True)
+outputs = llm.generate(
+    prompts,
+    lora_request=LoRARequest("routing-adapter", 1, local_adapter_path),
 )
 ```
 

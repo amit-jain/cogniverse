@@ -52,7 +52,7 @@ Application Layer
 - `cogniverse-sdk` (required) - Backend/config-store interfaces
 - `cogniverse-core` (required) - Registries, memory, tenant utilities
 - `cogniverse-foundation` (transitive, via `cogniverse-core`) - Base configuration and telemetry
-- `cogniverse-vespa` (optional extra `[vespa]`) - Vespa backend operations
+- `cogniverse-vespa` (required) - Vespa backend operations
 - `cogniverse-agents` (required) - Routing, search, and ingestion agents used by mounted routers
 - `cogniverse-synthetic` (required) - Synthetic data generation
 - `cogniverse-telemetry-phoenix` (required) - Phoenix provider used by admin canary actions and the optimization and quality-monitor CLIs
@@ -149,12 +149,11 @@ uv pip install -e libs/runtime
 ### Production
 
 ```bash
-pip install cogniverse-runtime[vespa]
+pip install cogniverse-runtime
 
 # Installs:
 # - cogniverse-sdk, cogniverse-core (required; cogniverse-foundation transitively)
-# - cogniverse-vespa (via the `vespa` extra)
-# - cogniverse-agents, cogniverse-synthetic, and cogniverse-telemetry-phoenix (required)
+# - cogniverse-vespa, cogniverse-agents, cogniverse-synthetic, and cogniverse-telemetry-phoenix (required)
 # - fastapi, uvicorn, pydantic
 ```
 
@@ -646,6 +645,6 @@ MIT License - See [LICENSE](../../LICENSE) for details.
 
 - **cogniverse-core**: Registries, memory, tenant utilities (required dependency)
 - **cogniverse-agents**: Agent implementations (required dependency)
-- **cogniverse-vespa**: Vespa backend (optional `vespa` extra)
+- **cogniverse-vespa**: Vespa backend (required dependency)
 - **cogniverse-synthetic**: Synthetic data generation (required dependency)
 - **cogniverse-telemetry-phoenix**: Phoenix telemetry and evaluation provider (required dependency)

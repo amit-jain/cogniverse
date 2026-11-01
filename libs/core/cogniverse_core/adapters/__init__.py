@@ -4,7 +4,7 @@ Adapter Registry Module
 Provides adapter lifecycle management for trained LoRA adapters.
 
 Usage:
-    >>> from cogniverse_finetuning.registry import AdapterRegistry, AdapterMetadata
+    >>> from cogniverse_core.adapters import AdapterRegistry, AdapterMetadata
     >>> registry = AdapterRegistry()
     >>> adapter_id = registry.register_adapter(
     ...     tenant_id="tenant1",
@@ -19,18 +19,18 @@ Usage:
     >>> registry.activate_adapter(adapter_id)
 """
 
-from cogniverse_finetuning.registry.adapter_registry import (
+from cogniverse_core.adapters.adapter_registry import (
     AdapterRegistry,
     generate_adapter_id,
 )
-from cogniverse_finetuning.registry.inference import (
+from cogniverse_core.adapters.inference import (
     AdapterInfo,
     get_active_adapter_for_inference,
     list_available_adapters,
     resolve_adapter_path,
 )
-from cogniverse_finetuning.registry.models import AdapterMetadata
-from cogniverse_finetuning.registry.storage import (
+from cogniverse_core.adapters.models import AdapterMetadata
+from cogniverse_core.adapters.storage import (
     AdapterStorage,
     HuggingFaceStorage,
     LocalStorage,

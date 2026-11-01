@@ -52,7 +52,7 @@ def adapter_store(vespa_instance):
 @pytest.fixture
 def adapter_registry(adapter_store):
     """Create AdapterRegistry with real Vespa store."""
-    from cogniverse_finetuning.registry import AdapterRegistry
+    from cogniverse_core.adapters import AdapterRegistry
 
     return AdapterRegistry(store=adapter_store)
 

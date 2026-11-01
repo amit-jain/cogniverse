@@ -427,7 +427,9 @@ async def list_profiles(
     user-facing display. Detailed config (pipeline, strategies, schema
     internals) is admin-only via GET /admin/profiles.
     """
-    from cogniverse_agents.profile_selection_agent import servable_tenant_profiles
+    from cogniverse_synthetic.utils.profile_servability import (
+        servable_tenant_profiles,
+    )
 
     # Config store + schema registry reads; keep both off the event loop.
     servable = await asyncio.to_thread(

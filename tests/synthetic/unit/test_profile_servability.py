@@ -13,11 +13,6 @@ import time
 
 import pytest
 
-from cogniverse_agents.profile_selection_agent import (
-    servable_tenant_profiles,
-    tenant_profile_servability,
-    tenant_usable_profile_names,
-)
 from cogniverse_core.registries.exceptions import RegistryStorageError
 from cogniverse_core.registries.schema_registry import SCHEMA_REGISTRY_SERVICE
 from cogniverse_foundation.config.manager import ConfigManager
@@ -28,6 +23,11 @@ from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
     profile_is_servable,
     profile_servability,
+)
+from cogniverse_synthetic.utils.profile_servability import (
+    servable_tenant_profiles,
+    tenant_profile_servability,
+    tenant_usable_profile_names,
 )
 from tests.utils.memory_store import (
     InMemoryConfigStore,

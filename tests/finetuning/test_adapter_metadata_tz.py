@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import timezone
 
-from cogniverse_finetuning.registry.models import AdapterMetadata
+from cogniverse_core.adapters.models import AdapterMetadata
 
 
 def test_default_created_at_is_tz_aware():

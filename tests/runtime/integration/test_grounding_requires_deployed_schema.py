@@ -20,10 +20,6 @@ from pathlib import Path
 import dspy
 import pytest
 
-from cogniverse_agents.profile_selection_agent import (
-    servable_tenant_profiles,
-    tenant_profile_servability,
-)
 from cogniverse_agents.search_agent import QUERY_REWRITE_FAILED
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -42,6 +38,10 @@ from cogniverse_runtime.agent_dispatcher import (
     GroundingPlan,
 )
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
+from cogniverse_synthetic.utils.profile_servability import (
+    servable_tenant_profiles,
+    tenant_profile_servability,
+)
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.vespa_docker import VespaDockerManager
 from tests.utils.vespa_test_helpers import feed_text_documents

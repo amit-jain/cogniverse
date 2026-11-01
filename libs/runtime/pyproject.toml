@@ -14,6 +14,7 @@ dependencies = [
     "cogniverse-foundation",
     "cogniverse-core",
     "cogniverse-synthetic",
+    "cogniverse-vespa",
     # Required, not optional: main.py mounts the search and ingestion
     # routers unconditionally and both import cogniverse_agents at module
     # load (search.service.SearchService, graph.graph_schema.Mention), so a
@@ -94,7 +95,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-vespa = ["cogniverse-vespa"]
 agents = ["cogniverse-agents"]
 torch-local = ["cogniverse-agents[torch-local]"]
 # Opt-in for in-process Whisper. Production deployments POST audio to
@@ -106,7 +106,7 @@ whisper-local = [
     "openai-whisper==20250625",
     "faster-whisper==1.2.1",
 ]
-all = ["cogniverse-vespa", "cogniverse-agents"]
+all = ["cogniverse-agents"]
 
 [tool.uv.sources]
 cogniverse-sdk = { workspace = true }

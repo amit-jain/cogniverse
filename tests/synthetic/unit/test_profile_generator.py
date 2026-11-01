@@ -10,7 +10,6 @@ from cogniverse_agents.profile_selection_agent import (
     ProfileSelectionAgent,
     ProfileSelectionDeps,
     ProfileSelectionInput,
-    tenant_usable_profile_names,
 )
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
@@ -19,6 +18,7 @@ from cogniverse_foundation.config.unified_config import (
 )
 from cogniverse_synthetic.generators import ProfileGenerator
 from cogniverse_synthetic.registry import get_optimizer_config
+from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
 from tests.utils.memory_store import (
     InMemoryConfigStore,
