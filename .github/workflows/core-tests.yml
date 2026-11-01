@@ -219,7 +219,7 @@ jobs:
 
     - name: Test module imports
       run: |
-        uv run --no-sync python -c "from cogniverse_core.registries.registry import get_registry; print('Registry import successful')"
+        uv run --no-sync python -c "from cogniverse_core.registries.backend_registry import BackendRegistry; print('Registry import successful')"
         uv run --no-sync python -c "from cogniverse_foundation.config import BootstrapConfig; print('BootstrapConfig import successful')"
         uv run --no-sync python -c "from cogniverse_sdk.interfaces import Backend; print('Backend import successful')"
         echo "All core imports successful"

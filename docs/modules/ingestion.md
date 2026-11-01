@@ -27,8 +27,8 @@ libs/runtime/cogniverse_runtime/ingestion/
 ├── pipeline_builder.py            # Pipeline construction utilities
 ├── strategy_factory.py            # Creates strategy sets from config
 ├── strategy.py                    # Strategy/StrategyConfig — unified processing/ranking/storage
-│                                   # strategy model used by cogniverse_core.registries.registry
-│                                   # (distinct from the BaseStrategy processors below)
+│                                   # strategy model (distinct from the BaseStrategy processors below)
+├── strategy_registry.py           # StrategyRegistry / get_registry — process-wide StrategyConfig
 ├── strategies.py                  # 18 BaseStrategy implementations (Frame, Chunk, SingleVector,
 │                                   # Image, AudioFile, Document, DocumentVisual, Code, etc.)
 ├── processing_strategy_set.py     # Strategy container with execution flow

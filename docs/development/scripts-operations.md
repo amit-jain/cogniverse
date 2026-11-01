@@ -700,7 +700,9 @@ def main():
     args = parser.parse_args()
 
     # Initialize ExperimentTracker from SDK
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
+    from cogniverse_foundation.config.utils import create_default_config_manager
 
     # tenant_id is required — ExperimentTracker has no default tenant
     tracker = ExperimentTracker(
@@ -715,6 +717,8 @@ def main():
 
     # Get configurations (profiles x strategies matrix)
     tracker.get_experiment_configurations(
+        config_manager=create_default_config_manager(),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         profiles=args.profiles,
         strategies=args.strategies,
         all_strategies=args.all_strategies,
@@ -927,7 +931,7 @@ flowchart TB
     Entry["<span style='color:#000'>run_experiments_with_visualization.py</span>"]
     Init["<span style='color:#000'>Initialize ExperimentTracker(tenant_id, ...)<br/>cogniverse_evaluation.core.experiment_tracker<br/>Separate 'experiments' project</span>"]
     Dataset["<span style='color:#000'>create_or_get_dataset()<br/>Load or create dataset from CSV,<br/>register with Phoenix</span>"]
-    Config["<span style='color:#000'>get_experiment_configurations()<br/>Filter profiles/strategies,<br/>build profile × strategy matrix</span>"]
+    Config["<span style='color:#000'>get_experiment_configurations()<br/>Filter profiles/strategies,<br/>profiles from the config manager, strategies from<br/>each schema's rank profiles</span>"]
 
     subgraph PerCombo["<span style='color:#000'>FOR each profile × strategy</span>"]
         Create["<span style='color:#000'>Create Experiment<br/>Name: '{profile} - {strategy}', attach to dataset</span>"]

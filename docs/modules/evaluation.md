@@ -652,10 +652,18 @@ dataset_url: str | None                # Dataset URL
 
 **Main Methods:**
 
-#### `get_experiment_configurations(profiles: list[str] | None = None, strategies: list[str] | None = None, all_strategies: bool = False) -> list[dict]`
-Get experiment configurations from strategy registry.
+#### `get_experiment_configurations(*, config_manager: ConfigManager, schema_loader: SchemaLoader, profiles: list[str] | None = None, strategies: list[str] | None = None, all_strategies: bool = False) -> list[dict]`
+The profile x ranking-strategy matrix to run. Profiles come from the tracker
+tenant's backend profile catalog (`get_config(tenant_id, config_manager).backend_profiles()`:
+the shipped profiles plus the tenant's stored ones); a profile's strategies are
+the rank profiles of its schema (`schema_loader.load_schema(schema_name)`), in
+schema order. A profile the catalog lacks is skipped with a warning.
 
 **Parameters:**
+
+- `config_manager`: ConfigManager the profile catalog is read through
+
+- `schema_loader`: SchemaLoader the profiles' schemas are read from
 
 - `profiles`: List of profiles to test (None = all)
 
@@ -667,10 +675,17 @@ Get experiment configurations from strategy registry.
 
 **Example:**
 ```python
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import create_default_config_manager
+
 tracker = ExperimentTracker(tenant_id="your_org:production")
 
 # Get configurations for specific profiles
 configs = tracker.get_experiment_configurations(
+    config_manager=create_default_config_manager(),
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
     profiles=["video_colpali_smol500_mv_frame", "video_embeddinggemma2_sv_chunk_6s"],
     strategies=["binary_binary", "hybrid_float_bm25"]
 )
@@ -791,10 +806,19 @@ Run all configured experiments.
 
 **Example:**
 ```python
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import create_default_config_manager
+
 tracker = ExperimentTracker(tenant_id="your_org:production")
 
 # Configure experiments
-tracker.get_experiment_configurations(profiles=["video_colpali_smol500_mv_frame"])
+tracker.get_experiment_configurations(
+    config_manager=create_default_config_manager(),
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    profiles=["video_colpali_smol500_mv_frame"],
+)
 
 # Create dataset
 dataset_name = tracker.create_or_get_dataset(csv_path="data/queries.csv")
@@ -2222,7 +2246,11 @@ value falls back to `str(analysis)`).
 """
 Complete experiment workflow with Phoenix visualization.
 """
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
+from cogniverse_foundation.config.utils import create_default_config_manager
 
 # Initialize tracker
 tracker = ExperimentTracker(
@@ -2234,6 +2262,8 @@ tracker = ExperimentTracker(
 
 # Get experiment configurations
 configs = tracker.get_experiment_configurations(
+    config_manager=create_default_config_manager(),
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
     profiles=["video_colpali_smol500_mv_frame", "video_embeddinggemma2_sv_chunk_6s"],
     strategies=["binary_binary", "hybrid_float_bm25"]
 )
@@ -3239,14 +3269,27 @@ calls, without a live Phoenix.
 
 1. **Experiment Tracking:**
 ```python
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.manager import ConfigManager
+from tests.utils.memory_store import InMemoryConfigStore
+
+
 def test_experiment_configurations():
     """Verify experiment configuration retrieval."""
     tracker = ExperimentTracker(tenant_id="test_org:test")
     configs = tracker.get_experiment_configurations(
-        profiles=["test_profile"]
+        config_manager=ConfigManager(store=InMemoryConfigStore()),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        profiles=["code_lateon_mv"],
     )
-    assert len(configs) > 0
-    assert all("strategies" in c for c in configs)
+    assert configs == [
+        {
+            "profile": "code_lateon_mv",
+            "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+        }
+    ]
 ```
 
 2. **Routing Evaluation:**

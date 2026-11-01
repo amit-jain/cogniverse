@@ -83,8 +83,7 @@ cogniverse_core/
 │   ├── schema_deploy_lease.py   # Cross-process lease on the application package
 │   ├── adapter_store_registry.py # AdapterStoreRegistry (entry-point auto-discovery)
 │   ├── workflow_store_registry.py # WorkflowStoreRegistry (entry-point auto-discovery)
-│   ├── exceptions.py            # Registry exceptions
-│   └── registry.py              # Base registry class
+│   └── exceptions.py            # Registry exceptions
 ├── memory/                      # Memory system
 │   ├── manager.py               # Mem0MemoryManager (add_memory, search_memory, drop_session, lifecycle tick)
 │   ├── schema.py                # KnowledgeSchema, KnowledgeRegistry, Retention, Sensitivity, Pinnable, ContradictionPolicy

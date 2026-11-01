@@ -9,10 +9,9 @@ This registry provides:
 
 import logging
 import threading
-from typing import TYPE_CHECKING, Any, Dict
+from typing import Any, Dict
 
-if TYPE_CHECKING:
-    from cogniverse_runtime.ingestion.strategy import Strategy
+from cogniverse_runtime.ingestion.strategy import Strategy, StrategyConfig
 
 logger = logging.getLogger(__name__)
 
@@ -33,13 +32,11 @@ class StrategyRegistry:
 
     def __init__(self):
         if not self._initialized:
-            from cogniverse_runtime.ingestion.strategy import StrategyConfig
-
             self.strategy_config = StrategyConfig()
             self._initialized = True
             logger.info("StrategyRegistry initialized")
 
-    def get_strategy(self, profile_name: str) -> "Strategy":
+    def get_strategy(self, profile_name: str) -> Strategy:
         """
         Get complete strategy for a profile.
 
@@ -140,10 +137,8 @@ class StrategyRegistry:
 
     def list_profiles(self) -> list:
         """List all available profiles."""
-        # Profiles live under backend.profiles — the same source get_strategy
-        # resolves from. The old read targeted a config key that does not
-        # exist, so this always returned [] (and the experiment tracker's
-        # profile fallback silently produced zero experiments).
+        # Profiles live under backend.profiles — the source get_strategy
+        # resolves from.
         backend_config = self.strategy_config.config.get("backend", {})
         return list(backend_config.get("profiles", {}).keys())
 
@@ -154,8 +149,6 @@ class StrategyRegistry:
 
     def reload(self):
         """Reload all configurations from disk."""
-        from cogniverse_runtime.ingestion.strategy import StrategyConfig
-
         self.strategy_config = StrategyConfig()
         logger.info("StrategyRegistry reloaded")
 

@@ -115,6 +115,7 @@ cogniverse_runtime/
 │   ├── processor_manager.py         # Auto-discovery of processors
 │   ├── strategies.py                # Concrete strategy implementations
 │   ├── strategy.py                  # Strategy base classes
+│   ├── strategy_registry.py         # StrategyRegistry / get_registry over StrategyConfig
 │   ├── strategy_factory.py          # Profile-driven strategy construction
 │   ├── processing_strategy_set.py
 │   └── processors/                  # Per-processor implementations

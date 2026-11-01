@@ -14,11 +14,24 @@ from typing import Optional
 import pandas as pd
 from tabulate import tabulate
 
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.task import evaluation_task
 from cogniverse_evaluation.providers import get_evaluation_provider
 from cogniverse_evaluation.providers.base import EvaluationProvider
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.utils import (
+    create_default_config_manager,
+    get_config,
+)
+from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 
 logger = logging.getLogger(__name__)
+
+
+def _ranking_strategy_names(schema: dict) -> list[str]:
+    """The rank profile names of a schema definition, in order."""
+    rank_profiles = schema.get("rank-profiles", schema.get("rank_profiles", []))
+    return [rank_profile["name"] for rank_profile in rank_profiles]
 
 
 class ExperimentTracker:
@@ -87,22 +100,23 @@ class ExperimentTracker:
 
     def get_experiment_configurations(
         self,
+        *,
+        config_manager: ConfigManager,
+        schema_loader: SchemaLoader,
         profiles: list[str] | None = None,
         strategies: list[str] | None = None,
         all_strategies: bool = False,
     ) -> list[dict]:
-        """
-        Get experiment configurations from strategy registry.
+        """The profile x ranking-strategy matrix to run.
 
-        Compatible with run_experiments_with_visualization.py
+        Profiles come from the tracker tenant's backend profile catalog
+        (``config_manager``); a profile's strategies are the rank profiles of
+        its schema (``schema_loader``), in schema order.
         """
-        from cogniverse_core.registries.registry import get_registry
-
-        registry = get_registry()
+        catalog = get_config(self.tenant_id, config_manager).backend_profiles()
         configurations = []
 
-        # Get profiles to test
-        profiles_to_test = profiles or registry.list_profiles()
+        profiles_to_test = profiles or list(catalog)
 
         # Strategy descriptions for visualization
         strategy_descriptions = {
@@ -130,8 +144,9 @@ class ExperimentTracker:
 
         for profile in profiles_to_test:
             try:
-                # Get ranking strategies for this profile
-                available_strategies = registry.list_ranking_strategies(profile)
+                available_strategies = _ranking_strategy_names(
+                    schema_loader.load_schema(catalog[profile].schema_name)
+                )
 
                 # Filter strategies
                 if strategies:
@@ -672,8 +687,9 @@ def main(args):
         llm_base_url=args.llm_base_url,
     )
 
-    # Get configurations (same as original)
     _ = tracker.get_experiment_configurations(
+        config_manager=create_default_config_manager(),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         profiles=args.profiles,
         strategies=args.strategies,
         all_strategies=args.all_strategies,
