@@ -26,6 +26,21 @@ MIN_TRACES_FOR_PATTERN = 5
 DEDUP_SIMILARITY_THRESHOLD = 0.9
 
 
+def strategy_namespace(agent_name: str) -> str:
+    """The Mem0 namespace holding one agent's strategies."""
+    return f"{STRATEGY_AGENT_NAME}_{agent_name}"
+
+
+def tenant_strategy_namespaces(config_manager, tenant_id: str) -> List[str]:
+    """Strategy namespaces of every agent the tenant has an agent config for.
+
+    Raises when the agent configs cannot be read.
+    """
+    return [
+        strategy_namespace(name) for name in config_manager.list_agent_names(tenant_id)
+    ]
+
+
 @dataclass
 class Strategy:
     """A learned strategy distilled from execution traces."""
@@ -470,7 +485,7 @@ class StrategyLearner:
         # Use an agent-specific Mem0 namespace so Vespa's agent_id field isolates
         # strategies at the storage layer. All strategies share the STRATEGY_AGENT_NAME
         # prefix so they're easy to identify, but each agent gets its own suffix.
-        agent_namespace = f"{STRATEGY_AGENT_NAME}_{strategy.agent}"
+        agent_namespace = strategy_namespace(strategy.agent)
 
         # Deduplication read. An outage raises: a blind fresh write would
         # create a duplicate whose confirmation_count resets to 1, and
@@ -602,20 +617,18 @@ class StrategyLearner:
             return []
 
         if agent_name and agent_name != "*":
-            agent_names = [agent_name]
+            namespaces = [strategy_namespace(agent_name)]
         else:
             if self.config_manager is None:
                 raise ValueError(
                     "A wildcard strategy lookup reads the tenant's agent names "
                     "from its agent configs and needs a config_manager"
                 )
-            agent_names = self.config_manager.list_agent_names(self.tenant_id)
+            namespaces = tenant_strategy_namespaces(self.config_manager, self.tenant_id)
 
         all_strategies: List[Dict[str, Any]] = []
-        for name in agent_names:
-            all_strategies.extend(
-                self._search_namespace(query, f"{STRATEGY_AGENT_NAME}_{name}", top_k)
-            )
+        for namespace in namespaces:
+            all_strategies.extend(self._search_namespace(query, namespace, top_k))
 
         # Confirmation-aware decay: low-confirmation old strategies sink.
         ranked = self.rank_strategies_with_decay(all_strategies)

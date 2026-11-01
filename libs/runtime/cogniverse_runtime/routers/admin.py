@@ -1427,12 +1427,25 @@ async def drain_outbound_messages() -> Dict[str, Any]:
     }
 
 
-_ADMIN_TYPE_TO_NAMESPACE: Dict[str, str] = {
-    "preference": "_user_memories",
-    "strategy": "_strategy_store",
-}
+_ADMIN_MEMORY_TYPES = ("preference", "strategy")
 
-_ADMIN_ALL_NAMESPACES = ["_user_memories", "_strategy_store"]
+
+def _admin_clear_namespaces(
+    memory_type: str, config_manager: ConfigManager, tenant_id: str
+) -> List[str]:
+    """Namespaces a clear of ``memory_type`` ("preference", "strategy" or
+    "all") empties: the user namespace and/or the strategy namespace of every
+    agent the tenant has an agent config for."""
+    from cogniverse_agents.optimizer.strategy_learner import (
+        tenant_strategy_namespaces,
+    )
+
+    namespaces: List[str] = []
+    if memory_type in ("preference", "all"):
+        namespaces.append("_user_memories")
+    if memory_type in ("strategy", "all"):
+        namespaces.extend(tenant_strategy_namespaces(config_manager, tenant_id))
+    return namespaces
 
 
 @router.delete("/memories/{tenant_id}/{memory_id}")
@@ -1469,21 +1482,17 @@ async def admin_clear_memories(
     type: Optional[str] = Query(
         default=None, description="Memory type to clear: preference, strategy, or all"
     ),
+    config_manager: ConfigManager = Depends(get_config_manager_dependency),
 ):
-    """Admin: clear memories by type. Can clear system memories (strategies)."""
+    """Admin: clear memories by type. Strategies are cleared from every
+    agent's strategy namespace; a failed read of any namespace raises."""
     from cogniverse_core.memory.manager import Mem0MemoryManager
 
     tenant_id = canonical_tenant_or_400(tenant_id)
 
-    if type and type != "all":
-        ns = _ADMIN_TYPE_TO_NAMESPACE.get(type)
-        if ns is None:
-            raise HTTPException(status_code=400, detail=f"Unknown memory type: {type}")
-        namespaces = [ns]
-        cleared_type = type
-    else:
-        namespaces = list(_ADMIN_ALL_NAMESPACES)
-        cleared_type = "all"
+    cleared_type = type if type and type != "all" else "all"
+    if cleared_type != "all" and cleared_type not in _ADMIN_MEMORY_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unknown memory type: {type}")
 
     def _clear() -> None:
         mgr = Mem0MemoryManager(tenant_id)
@@ -1491,7 +1500,9 @@ async def admin_clear_memories(
             raise HTTPException(
                 status_code=503, detail="Memory backend not initialised"
             )
-        for namespace in namespaces:
+        for namespace in _admin_clear_namespaces(
+            cleared_type, config_manager, tenant_id
+        ):
             mgr.clear_agent_memory(tenant_id=tenant_id, agent_name=namespace)
 
     await asyncio.to_thread(_clear)
