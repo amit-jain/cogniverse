@@ -4,12 +4,23 @@ Unit tests for SFT trainer.
 Tests initialization, delegation, LoRA application, and validation split logic.
 """
 
+import math
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from trl import SFTConfig as TRLSFTConfig
 
 from cogniverse_finetuning.training.errors import LoRAApplicationError
 from cogniverse_finetuning.training.sft_trainer import SFTFinetuner
+
+_SFT_TRAINER_KWARGS = [
+    "args",
+    "callbacks",
+    "eval_dataset",
+    "model",
+    "processing_class",
+    "train_dataset",
+]
 
 
 @pytest.mark.unit
@@ -99,10 +110,18 @@ class TestValidationSplit:
             assert mock_from_list.call_count == 1
             mock_from_list.assert_called_once_with(dataset)
 
-            # SFTTrainer must have been constructed with eval_dataset=None.
+            # SFTTrainer is built with the trl 1.1.0 signature: the tokenizer
+            # goes in processing_class, text field and length live on SFTConfig.
             assert mock_sft_trainer.called
             trainer_call_kwargs = mock_sft_trainer.call_args[1]
-            assert trainer_call_kwargs.get("eval_dataset") is None
+            assert sorted(trainer_call_kwargs) == _SFT_TRAINER_KWARGS
+            assert trainer_call_kwargs["processing_class"] is mock_tokenizer
+            assert trainer_call_kwargs["train_dataset"] is mock_dataset
+            assert trainer_call_kwargs["eval_dataset"] is None
+            args = trainer_call_kwargs["args"]
+            assert type(args) is TRLSFTConfig
+            assert (args.dataset_text_field, args.max_length) == ("text", 512)
+            assert (args.eval_strategy, args.load_best_model_at_end) == ("no", False)
 
     @pytest.mark.asyncio
     async def test_validation_split_for_large_dataset(self):
@@ -164,10 +183,16 @@ class TestValidationSplit:
             assert len(train_call_args) == split_idx  # 135
             assert len(val_call_args) == 150 - split_idx  # 15
 
-            # SFTTrainer must have been constructed with a real eval_dataset.
+            # SFTTrainer must have been constructed with the validation split.
             assert mock_sft_trainer.called
             trainer_call_kwargs = mock_sft_trainer.call_args[1]
-            assert trainer_call_kwargs.get("eval_dataset") is not None
+            assert sorted(trainer_call_kwargs) == _SFT_TRAINER_KWARGS
+            assert trainer_call_kwargs["train_dataset"] is mock_train_dataset
+            assert trainer_call_kwargs["eval_dataset"] is mock_val_dataset
+            args = trainer_call_kwargs["args"]
+            assert type(args) is TRLSFTConfig
+            assert (args.eval_strategy, args.load_best_model_at_end) == ("steps", True)
+            assert args.metric_for_best_model == "eval_loss"
 
 
 @pytest.mark.unit
@@ -335,3 +360,49 @@ class TestLoRAApplication:
             assert mock_sft_trainer.called
             trainer_call_kwargs = mock_sft_trainer.call_args[1]
             assert trainer_call_kwargs.get("model") == mock_model
+
+
+@pytest.mark.unit
+class TestRealTraining:
+    """The local path builds the real trl SFTTrainer and trains a LoRA adapter."""
+
+    @pytest.mark.asyncio
+    async def test_one_step_trains_and_saves_lora_adapter(
+        self, tiny_causal_lm_dir, tmp_path, one_step_lora_run
+    ):
+        output_dir = tmp_path / "adapter"
+        finetuner = SFTFinetuner(
+            base_model=str(tiny_causal_lm_dir), output_dir=str(output_dir)
+        )
+        dataset = [{"text": "hello world"}, {"text": "world hello"}]
+        config = {
+            "use_lora": True,
+            "fp16": False,
+            "epochs": 1,
+            "batch_size": 2,
+            "gradient_accumulation_steps": 1,
+            "warmup_steps": 0,
+            "logging_steps": 1,
+            "max_seq_length": 8,
+        }
+
+        result = await finetuner._train_local(dataset, config)
+
+        assert result["adapter_path"] == str(output_dir)
+        args = one_step_lora_run(output_dir, tiny_causal_lm_dir)
+        assert type(args).__module__ == "trl.trainer.sft_config"
+        assert type(args).__name__ == "SFTConfig"
+        assert (args.dataset_text_field, args.max_length) == ("text", 8)
+        assert (args.fp16, args.bf16) == (False, False)
+        train_loss = result["metrics"].pop("train_loss")
+        assert math.isfinite(train_loss)
+        assert result["metrics"] == {
+            "train_samples": None,
+            "total_examples": 2,
+            "train_examples": 2,
+            "epochs": 1,
+            "batch_size": 2,
+            "learning_rate": 2e-4,
+            "max_seq_length": 8,
+            "used_validation_split": False,
+        }

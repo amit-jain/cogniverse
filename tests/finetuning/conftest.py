@@ -112,6 +112,55 @@ def models_built_from_config(monkeypatch):
     )
 
 
+@pytest.fixture
+def one_step_lora_run():
+    """Check a trainer output dir holds one optimizer step and a LoRA-only adapter.
+
+    Returns the trl config the trainer persisted in ``training_args.bin``.
+    """
+    import json
+
+    import torch
+    from safetensors import safe_open
+
+    run_files = [
+        "README.md",
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        "checkpoint-1",
+        "special_tokens_map.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "training_args.bin",
+    ]
+    lora_weight_keys = sorted(
+        f"base_model.model.model.layers.0.self_attn.{proj}.lora_{ab}.weight"
+        for proj in ("q_proj", "k_proj", "v_proj", "o_proj")
+        for ab in ("A", "B")
+    )
+
+    def check(output_dir, base_model_dir):
+        assert sorted(p.name for p in output_dir.iterdir()) == run_files
+        trainer_state = json.loads(
+            (output_dir / "checkpoint-1" / "trainer_state.json").read_text()
+        )
+        assert trainer_state["global_step"] == 1
+        adapter_config = json.loads((output_dir / "adapter_config.json").read_text())
+        assert adapter_config["base_model_name_or_path"] == str(base_model_dir)
+        assert (adapter_config["r"], adapter_config["lora_alpha"]) == (8, 16)
+        assert sorted(adapter_config["target_modules"]) == [
+            "k_proj",
+            "o_proj",
+            "q_proj",
+            "v_proj",
+        ]
+        with safe_open(output_dir / "adapter_model.safetensors", framework="pt") as f:
+            assert sorted(f.keys()) == lora_weight_keys
+        return torch.load(output_dir / "training_args.bin", weights_only=False)
+
+    return check
+
+
 def _tiny_checkpoint(tmp_path_factory, name, config):
     path = tmp_path_factory.mktemp(name)
     config.save_pretrained(path)

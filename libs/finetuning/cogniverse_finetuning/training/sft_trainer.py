@@ -115,7 +115,8 @@ class SFTFinetuner:
         import torch
         from datasets import Dataset
         from peft import LoraConfig, get_peft_model
-        from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import SFTConfig as TRLSFTConfig
         from trl import SFTTrainer
 
         logger.info(f"Training {self.base_model} with {len(dataset)} examples...")
@@ -180,7 +181,7 @@ class SFTFinetuner:
         output_path = Path(self.output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
 
-        training_args = TrainingArguments(
+        training_args = TRLSFTConfig(
             output_dir=str(output_path),
             num_train_epochs=config.get("epochs", 3),
             per_device_train_batch_size=config.get("batch_size", 4),
@@ -188,17 +189,18 @@ class SFTFinetuner:
             learning_rate=config.get("learning_rate", 2e-4),
             warmup_steps=config.get("warmup_steps", 100),
             fp16=fp16,
+            bf16=False,
             logging_steps=config.get("logging_steps", 100),
             save_steps=config.get("save_steps", 500),
             eval_steps=config.get("eval_steps", 500) if val_dataset else None,
-            # transformers renamed evaluation_strategy -> eval_strategy; the old
-            # name raises TypeError on the installed transformers (>=4.x).
             eval_strategy="steps" if val_dataset else "no",
             save_total_limit=3,
             load_best_model_at_end=True if val_dataset else False,
             metric_for_best_model="eval_loss" if val_dataset else None,
             greater_is_better=False if val_dataset else None,
             report_to="none",
+            dataset_text_field=config.get("dataset_text_field", "text"),
+            max_length=config.get("max_seq_length", 512),
         )
 
         # 5. Early stopping callback (if validation enabled)
@@ -220,9 +222,7 @@ class SFTFinetuner:
             args=training_args,
             train_dataset=train_dataset,
             eval_dataset=val_dataset,
-            tokenizer=tokenizer,
-            dataset_text_field=config.get("dataset_text_field", "text"),
-            max_seq_length=config.get("max_seq_length", 512),
+            processing_class=tokenizer,
             callbacks=callbacks,
         )
 

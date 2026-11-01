@@ -525,7 +525,10 @@ def test_tenant_phoenix_project_isolation():
 
 **Test Cross-Tenant Data Boundaries:**
 ```python
-# tests/integration/test_multi_tenant_isolation.py
+# Real tests: tests/e2e/test_multiprofile_and_isolation_e2e.py
+# (TestCrossTenantIsolation) and
+# tests/memory/integration/test_mem0_vespa_integration.py
+# (test_multi_tenant_isolation)
 import pytest
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
