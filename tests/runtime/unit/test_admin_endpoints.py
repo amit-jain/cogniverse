@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
 from cogniverse_runtime.routers import admin as admin_router
 
 
@@ -124,7 +125,10 @@ class TestAdminDeleteMemory:
         argument is signature compatibility), so the route makes exactly one
         manager call."""
         stub_cls = _make_stub_manager_class(
-            delete_results={"_user_memories": True, "_strategy_store": True}
+            delete_results={
+                "_user_memories": True,
+                strategy_namespace("search_agent"): True,
+            }
         )
         monkeypatch.setattr(
             "cogniverse_core.memory.manager.Mem0MemoryManager", stub_cls
@@ -210,7 +214,10 @@ class TestAdminDeleteMemory:
         delete would probe a partition the canonical-form writers never
         touched and 404 on a memory that exists."""
         stub_cls = _make_stub_manager_class(
-            delete_results={"_user_memories": True, "_strategy_store": True}
+            delete_results={
+                "_user_memories": True,
+                strategy_namespace("search_agent"): True,
+            }
         )
         monkeypatch.setattr(
             "cogniverse_core.memory.manager.Mem0MemoryManager", stub_cls

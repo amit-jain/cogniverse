@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
 from cogniverse_core.memory.lifecycle_scheduler import LifecycleScheduler
 from cogniverse_core.memory.manager import Mem0MemoryManager, affirm_memory_profile
 from cogniverse_core.memory.pinning import PIN_AGENT_NAME, PinService
@@ -32,6 +33,8 @@ from tests.utils.vespa_test_helpers import (
 )
 
 pytestmark = pytest.mark.no_shared_vespa
+
+STRATEGY_NAMESPACE = strategy_namespace("search_agent")
 
 
 @pytest.fixture(scope="module")
@@ -325,7 +328,7 @@ async def test_delete_removes_only_a_memory_of_the_named_namespace(
         [
             (rows["user"], "_user_memories"),
             (rows["agent"], "search_agent"),
-            (rows["strategy"], "_strategy_store"),
+            (rows["strategy"], STRATEGY_NAMESPACE),
         ],
     )
     peer_row = f"{peer.tenant_id}-user"
@@ -340,7 +343,7 @@ async def test_delete_removes_only_a_memory_of_the_named_namespace(
         )
         system = await client.delete(
             f"/{target.tenant_id}/memories/{rows['strategy']}",
-            params={"agent_name": "_strategy_store"},
+            params={"agent_name": STRATEGY_NAMESPACE},
         )
         other_tenant = await client.delete(f"/{target.tenant_id}/memories/{peer_row}")
         agent = await client.delete(
@@ -358,7 +361,7 @@ async def test_delete_removes_only_a_memory_of_the_named_namespace(
     assert (system.status_code, system.json()) == (
         403,
         {
-            "detail": "_strategy_store is a system memory namespace; "
+            "detail": f"{STRATEGY_NAMESPACE} is a system memory namespace; "
             "the runtime manages it."
         },
     )
@@ -369,7 +372,7 @@ async def test_delete_removes_only_a_memory_of_the_named_namespace(
     assert (agent.status_code, agent.json()) == (200, {"status": "deleted"})
     assert _ids(target, "_user_memories") == {rows["user"]}
     assert _ids(target, "search_agent") == set()
-    assert _ids(target, "_strategy_store") == {rows["strategy"]}
+    assert _ids(target, STRATEGY_NAMESPACE) == {rows["strategy"]}
     assert _ids(peer, "_user_memories") == {peer_row}
 
 
@@ -381,13 +384,13 @@ async def test_clear_names_its_namespace_and_refuses_a_system_one(
     target, _peer = managers
     users = _seed(target, "_user_memories", 3, prefix="user")
     _seed(target, "search_agent", 120, prefix="agent")
-    strategies = _seed(target, "_strategy_store", 2, prefix="strategy")
+    strategies = _seed(target, STRATEGY_NAMESPACE, 2, prefix="strategy")
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=memory_app), base_url="http://runtime"
     ) as client:
         system = await client.delete(
-            f"/{target.tenant_id}/memories", params={"agent_name": "_strategy_store"}
+            f"/{target.tenant_id}/memories", params={"agent_name": STRATEGY_NAMESPACE}
         )
         cleared = await client.delete(
             f"/{target.tenant_id}/memories", params={"agent_name": "search_agent"}
@@ -396,7 +399,7 @@ async def test_clear_names_its_namespace_and_refuses_a_system_one(
     assert (system.status_code, system.json()) == (
         403,
         {
-            "detail": "_strategy_store is a system memory namespace; "
+            "detail": f"{STRATEGY_NAMESPACE} is a system memory namespace; "
             "the runtime manages it."
         },
     )
@@ -406,7 +409,7 @@ async def test_clear_names_its_namespace_and_refuses_a_system_one(
     )
     assert _ids(target, "search_agent") == set()
     assert _ids(target, "_user_memories") == users
-    assert _ids(target, "_strategy_store") == strategies
+    assert _ids(target, STRATEGY_NAMESPACE) == strategies
 
 
 @pytest.mark.asyncio
@@ -417,7 +420,7 @@ async def test_stats_count_live_and_archived_rows_past_the_page(
     target, peer = managers
     # _seed archives every third row: 69 of 205.
     _seed(target, "_user_memories", 205)
-    _seed(target, "_strategy_store", 4, prefix="strategy")
+    _seed(target, STRATEGY_NAMESPACE, 4, prefix="strategy")
     _seed(peer, "_user_memories", 7, prefix="peer")
 
     async with httpx.AsyncClient(
@@ -426,7 +429,7 @@ async def test_stats_count_live_and_archived_rows_past_the_page(
         users = await client.get(f"/{target.tenant_id}/memories/stats")
         strategies = await client.get(
             f"/{target.tenant_id}/memories/stats",
-            params={"agent_name": "_strategy_store"},
+            params={"agent_name": STRATEGY_NAMESPACE},
         )
         empty = await client.get(
             f"/{target.tenant_id}/memories/stats",
@@ -441,7 +444,7 @@ async def test_stats_count_live_and_archived_rows_past_the_page(
         "writable": True,
     }
     assert strategies.json() == {
-        "agent_name": "_strategy_store",
+        "agent_name": STRATEGY_NAMESPACE,
         "user_id": target.tenant_id,
         "total": 2,
         "archived": 2,

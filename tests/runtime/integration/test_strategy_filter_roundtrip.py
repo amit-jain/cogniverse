@@ -20,9 +20,9 @@ import pytest
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.optimizer.strategy_learner import (
-    STRATEGY_AGENT_NAME,
     Strategy,
     StrategyLearner,
+    strategy_namespace,
 )
 
 # How long a seeded strategy may take to become visible to Vespa. The feed is
@@ -59,7 +59,7 @@ def _seed_strategy(
     )
     learner._store_strategy(strategy)
 
-    namespace = f"{STRATEGY_AGENT_NAME}_{agent_name}"
+    namespace = strategy_namespace(agent_name)
     stored = _poll(
         lambda: memory_manager.get_all_memories(
             tenant_id=tenant_id,
@@ -589,7 +589,7 @@ class TestStrategyDistillationResult:
             "return an average of 3 results. Adjust top_k accordingly. I use "
             "this when Configuring search result count.",
         }
-        namespace = f"{STRATEGY_AGENT_NAME}_search"
+        namespace = strategy_namespace("search")
 
         try:
             result = await _distill_strategies(
