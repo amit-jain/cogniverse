@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from cogniverse_finetuning.registry.storage import S3Storage, S3StorageConfig
+from cogniverse_core.adapters.storage import S3Storage, S3StorageConfig
 from tests.system.minio_test_manager import MinIOTestManager
 
 pytestmark = pytest.mark.integration

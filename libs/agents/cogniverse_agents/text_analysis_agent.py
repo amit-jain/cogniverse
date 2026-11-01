@@ -172,16 +172,14 @@ class TextAnalysisAgent(
         returning that name makes analyze_text() run against the fine-tuned
         model. No active adapter (the common case) → None → base model. A
         registry OUTAGE reuses the last successful answer for this agent; only
-        an outage with no prior answer degrades to the base model (import
-        failures always do) rather than breaking agent construction.
+        an outage with no prior answer degrades to the base model rather than
+        breaking agent construction.
         """
         tenant_id = getattr(self, "tenant_id", None)
         if not tenant_id:
             return None
-        try:
-            from cogniverse_finetuning.registry import AdapterRegistry
-        except ImportError:
-            return None
+        from cogniverse_core.adapters import AdapterRegistry
+
         try:
             adapter = AdapterRegistry().get_active_adapter(
                 tenant_id, "entity_extraction"

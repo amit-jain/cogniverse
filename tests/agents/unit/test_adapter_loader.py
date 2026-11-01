@@ -45,9 +45,9 @@ def test_cloud_uri_downloads_under_cache_dir(tmp_path):
     expected_local = str(tmp_path / "routing_v2")
 
     with (
-        patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry),
+        patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry),
         patch(
-            "cogniverse_finetuning.registry.download_adapter",
+            "cogniverse_core.adapters.download_adapter",
             return_value=expected_local,
         ) as mock_download,
     ):
@@ -67,8 +67,8 @@ def test_local_file_uri_resolves_to_its_path():
     registry.get_active_adapter.return_value = _adapter("file:///models/routing_lora")
 
     with (
-        patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry),
-        patch("cogniverse_finetuning.registry.download_adapter") as mock_download,
+        patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry),
+        patch("cogniverse_core.adapters.download_adapter") as mock_download,
     ):
         path = get_active_adapter_path("t1", "routing", adapter_cache_dir="/cache")
 
@@ -83,7 +83,7 @@ def test_empty_cache_dir_is_rejected_for_a_cloud_adapter():
     registry = Mock()
     registry.get_active_adapter.return_value = _adapter("s3://bucket/adapters/x")
 
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         assert get_active_adapter_path("t1", "routing", adapter_cache_dir="") is None
 
 
@@ -91,7 +91,7 @@ def test_empty_cache_dir_is_rejected_for_a_cloud_adapter():
 def test_no_active_adapter_returns_none():
     registry = Mock()
     registry.get_active_adapter.return_value = None
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         assert (
             get_active_adapter_path("t1", "routing", adapter_cache_dir="/cache") is None
         )
@@ -141,7 +141,7 @@ def test_adapter_lm_context_binds_adapter_model_when_active():
     registry.get_active_adapter.return_value = adapter
 
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         with dspy.context(lm=ambient):
             with adapter_lm_context(
                 "acme:acme", "profile_selection", config_manager=_real_config_manager()
@@ -166,7 +166,7 @@ def test_adapter_lm_context_is_noop_without_active_adapter():
     registry.get_active_adapter.return_value = None
     ambient = Mock()
 
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         with dspy.context(lm=ambient):
             with adapter_lm_context("acme:acme", "profile_selection"):
                 assert dspy.settings.lm is ambient
@@ -193,7 +193,7 @@ def test_adapter_lm_context_without_manager_resolves_default(monkeypatch):
         lambda: cm,
     )
 
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         with adapter_lm_context("acme:acme", "profile_selection"):
             assert dspy.settings.lm.model == "openai/profile_sft_v2"
 
@@ -254,7 +254,7 @@ def test_profile_selection_binds_adapter_with_injected_config_manager():
     agent.deps = Mock()
 
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         with dspy.context(lm=ambient):
             with agent._adapter_lm_context():
                 bound = dspy.settings.lm
@@ -588,7 +588,7 @@ def test_adapter_lm_context_outage_reuses_last_known_adapter():
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
     cm = _real_config_manager()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
         with adapter_lm_context(
             "outage:tenant", "profile_selection", config_manager=cm
         ):
@@ -597,7 +597,7 @@ def test_adapter_lm_context_outage_reuses_last_known_adapter():
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         with dspy.context(lm=ambient):
             with adapter_lm_context(
                 "outage:tenant", "profile_selection", config_manager=cm
@@ -623,7 +623,7 @@ def test_adapter_lm_context_outage_without_history_degrades_with_error(caplog):
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         with dspy.context(lm=ambient):
             with caplog.at_level(
                 logging.ERROR, logger="cogniverse_agents.adapter_loader"
@@ -647,14 +647,14 @@ def test_adapter_lm_context_outage_after_known_absence_stays_base_quietly(caplog
     adapter_loader._LAST_KNOWN_ADAPTERS.clear()
     none_reg = Mock()
     none_reg.get_active_adapter.return_value = None
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=none_reg):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=none_reg):
         with adapter_lm_context("absent:tenant", "profile_selection"):
             pass
 
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         with dspy.context(lm=ambient):
             with caplog.at_level(
                 logging.ERROR, logger="cogniverse_agents.adapter_loader"
@@ -678,12 +678,12 @@ def test_text_analysis_adapter_outage_reuses_last_known():
     adapter.name = "entity_sft_v9"
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
         assert agent._active_adapter_model() == "entity_sft_v9"
 
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         assert agent._active_adapter_model() == "entity_sft_v9"
 
 
@@ -696,7 +696,7 @@ def test_text_analysis_adapter_outage_without_history_returns_none():
 
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         assert agent._active_adapter_model() is None
 
 
@@ -710,7 +710,7 @@ def test_get_active_adapter_path_outage_reuses_last_known():
     adapter_loader._LAST_KNOWN_ADAPTERS.clear()
     ok = Mock()
     ok.get_active_adapter.return_value = _adapter("file:///models/routing_lora")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
         first = get_active_adapter_path(
             "outage:pathtenant", "routing", adapter_cache_dir="/cache"
         )
@@ -718,7 +718,7 @@ def test_get_active_adapter_path_outage_reuses_last_known():
 
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         during_outage = get_active_adapter_path(
             "outage:pathtenant", "routing", adapter_cache_dir="/cache"
         )
@@ -736,7 +736,7 @@ def test_get_active_adapter_path_outage_without_history_returns_none():
     adapter_loader._LAST_KNOWN_ADAPTERS.clear()
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         assert (
             get_active_adapter_path(
                 "cold:pathtenant", "routing", adapter_cache_dir="/c"
@@ -763,13 +763,13 @@ def test_get_adapter_metadata_outage_reuses_last_known():
     adapter.metrics = {"f1": 0.9}
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
         first = get_adapter_metadata("outage:metatenant", "routing")
     assert first["name"] == "routing_sft_v3"
 
     dead = Mock()
     dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=dead):
         during_outage = get_adapter_metadata("outage:metatenant", "routing")
     assert during_outage is not None and during_outage["name"] == "routing_sft_v3", (
         "outage dropped a known adapter's metadata to None"

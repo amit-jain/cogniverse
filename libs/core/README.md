@@ -17,6 +17,7 @@ This package bridges the foundation layers (`sdk`, `foundation`, `evaluation`) a
 ```
 cogniverse_core/
 ├── __init__.py
+├── adapters/                # Trained adapter registry, storage, inference lookup
 ├── agents/                  # Agent base classes and mixins
 │   ├── a2a_agent.py         # A2A protocol agent
 │   ├── a2a_mixin.py         # A2A endpoints mixin

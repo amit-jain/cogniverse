@@ -84,9 +84,7 @@ class TestTextAnalysisAgent:
         registry = MagicMock()
         registry.get_active_adapter.return_value = adapter
 
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry", return_value=registry
-        ):
+        with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
             assert agent._active_adapter_model() == "entity_sft_v3"
         registry.get_active_adapter.assert_called_once_with(
             agent.tenant_id, "entity_extraction"
@@ -94,9 +92,7 @@ class TestTextAnalysisAgent:
 
         # No active adapter → base model.
         registry.get_active_adapter.return_value = None
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry", return_value=registry
-        ):
+        with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
             assert agent._active_adapter_model() is None
 
     def test_initialization_without_tenant_id_raises_error(self, config_manager_memory):

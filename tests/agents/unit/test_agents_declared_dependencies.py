@@ -136,3 +136,16 @@ def test_profile_servability_lives_in_synthetic_not_agents():
         "tenant_usable_profile_names",
     ]
     assert modules_importing("synthetic", "cogniverse_agents") == []
+
+
+def test_agents_reads_the_adapter_registry_from_core():
+    assert modules_importing("agents", "cogniverse_finetuning") == []
+    assert sorted(
+        {
+            site.rsplit(":", 1)[0]
+            for site in modules_importing("agents", "cogniverse_core.adapters")
+        }
+    ) == [
+        "agents/cogniverse_agents/adapter_loader.py",
+        "agents/cogniverse_agents/text_analysis_agent.py",
+    ]

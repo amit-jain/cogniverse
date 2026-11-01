@@ -1022,7 +1022,7 @@ class TestOrchestrationFlows:
             ),
             patch.object(orchestrator, "_create_backend") as create_backend,
             patch(
-                "cogniverse_finetuning.registry.upload_adapter",
+                "cogniverse_core.adapters.upload_adapter",
                 side_effect=ConnectionError("storage offline"),
             ),
         ):
@@ -1836,7 +1836,7 @@ class TestAdapterStorageUpload:
             captured["token"] = token
             return destination_uri
 
-        with patch("cogniverse_finetuning.registry.upload_adapter", _fake_upload):
+        with patch("cogniverse_core.adapters.upload_adapter", _fake_upload):
             final_uri = orch._upload_adapter_to_storage(config, result)
 
         assert captured["token"] == "hf_secret_abc"
@@ -1861,7 +1861,7 @@ class TestAdapterStorageUpload:
         result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
 
         with patch(
-            "cogniverse_finetuning.registry.upload_adapter",
+            "cogniverse_core.adapters.upload_adapter",
             side_effect=ConnectionError("storage offline"),
         ):
             with pytest.raises(
@@ -1892,7 +1892,7 @@ class TestAdapterStorageUpload:
         result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
 
         with patch(
-            "cogniverse_finetuning.registry.upload_adapter",
+            "cogniverse_core.adapters.upload_adapter",
             return_value="",
         ):
             with pytest.raises(
@@ -1947,7 +1947,7 @@ class TestAdapterStorageUpload:
         result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
 
         with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry",
+            "cogniverse_core.adapters.AdapterRegistry",
             side_effect=ConnectionError("Vespa registry offline"),
         ):
             with pytest.raises(
@@ -2145,7 +2145,7 @@ async def test_concurrent_finalization_initializes_registry_once_and_keeps_run_c
     results = [_finished_result("sft") for _ in configs]
 
     with patch(
-        "cogniverse_finetuning.registry.AdapterRegistry", return_value=registry
+        "cogniverse_core.adapters.AdapterRegistry", return_value=registry
     ) as registry_class:
         finalized = await asyncio.gather(
             *(
