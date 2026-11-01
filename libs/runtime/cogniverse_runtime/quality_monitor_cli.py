@@ -500,7 +500,7 @@ async def run_annotation_feedback_cycle(
 
     import cogniverse_agents.routing.annotation_storage as annotation_storage_mod
     from cogniverse_core.common.tenant_utils import canonical_tenant_id
-    from cogniverse_evaluation.quality_monitor import (
+    from cogniverse_runtime.quality_monitor import (
         submit_argo_optimization_workflow,
     )
 
@@ -919,7 +919,7 @@ def main():
         with open(args.golden_dataset_path, encoding="utf-8") as golden_file:
             golden_queries = json.load(golden_file)
 
-    from cogniverse_evaluation.quality_monitor import QualityMonitor
+    from cogniverse_runtime.quality_monitor import QualityMonitor
 
     telemetry_provider = _build_phoenix_provider(
         tenant_id=args.tenant_id,

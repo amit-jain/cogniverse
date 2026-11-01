@@ -110,7 +110,7 @@ async def test_resume_skips_already_compiled_agents(
         raise RuntimeError("disabled in test")
 
     monkeypatch.setattr("cogniverse_core.memory.manager.Mem0MemoryManager", _boom)
-    monkeypatch.setattr("cogniverse_evaluation.quality_monitor.QualityMonitor", _boom)
+    monkeypatch.setattr("cogniverse_runtime.quality_monitor.QualityMonitor", _boom)
 
     # The compile is stubbed, so the teacher it would bootstrap from is not
     # reached either: the readiness probe records the endpoint it was handed.
@@ -236,7 +236,7 @@ async def test_resume_skips_a_real_dspy_compile(
         raise RuntimeError("disabled in test")
 
     monkeypatch.setattr("cogniverse_core.memory.manager.Mem0MemoryManager", _boom)
-    monkeypatch.setattr("cogniverse_evaluation.quality_monitor.QualityMonitor", _boom)
+    monkeypatch.setattr("cogniverse_runtime.quality_monitor.QualityMonitor", _boom)
 
     real_optimize = optimization_cli._optimize_agent
 

@@ -13,7 +13,7 @@ Each agent type registers:
   ``online_eval.<name>`` annotation per structural result.
 
 Adding an agent type to the optimization loop = one entry here plus an
-``AgentType`` member in ``quality_monitor``.
+``AgentType`` member in ``cogniverse_runtime.quality_monitor``.
 """
 
 from __future__ import annotations

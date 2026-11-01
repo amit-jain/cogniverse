@@ -33,7 +33,11 @@ from cogniverse_agents.optimizer.golden_set_ground_truth import (
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
 from cogniverse_core.query.encoders import QueryEncoderFactory
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_foundation.telemetry.providers.base import (
+    DatasetNotFoundError,
+    DatasetStoreUnavailableError,
+)
+from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -41,10 +45,6 @@ from cogniverse_evaluation.quality_monitor import (
     OptimizationTrigger,
     QualityMonitor,
     Verdict,
-)
-from cogniverse_foundation.telemetry.providers.base import (
-    DatasetNotFoundError,
-    DatasetStoreUnavailableError,
 )
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
@@ -438,15 +438,13 @@ class TestGoldenEvalRealVespa:
         # Only check_thresholds' records: whether the evaluations above logged
         # at INFO depends on the level another module left on the root logger.
         caplog.clear()
-        with caplog.at_level(
-            logging.INFO, logger="cogniverse_evaluation.quality_monitor"
-        ):
+        with caplog.at_level(logging.INFO, logger="cogniverse_runtime.quality_monitor"):
             verdicts = monitor.check_thresholds(result2, None)
         assert verdicts == {AgentType.SEARCH: Verdict.OPTIMIZE}
         assert [
             record.message
             for record in caplog.records
-            if record.name == "cogniverse_evaluation.quality_monitor"
+            if record.name == "cogniverse_runtime.quality_monitor"
         ] == [
             "Golden MRR dropped 29.8% (0.950 → 0.667)",
             "Golden nDCG dropped 29.8% (0.950 → 0.667)",
@@ -732,7 +730,7 @@ class TestQualityMonitorTenantOwnership:
                     ),
                 ),
                 patch(
-                    "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                    "cogniverse_runtime.quality_monitor.asyncio.sleep",
                     side_effect=controlled_sleep,
                 ),
                 caplog.at_level(logging.INFO),
@@ -831,7 +829,7 @@ class TestQualityMonitorTenantOwnership:
                     for record in caplog.records
                     if record.name
                     in {
-                        "cogniverse_evaluation.quality_monitor",
+                        "cogniverse_runtime.quality_monitor",
                         "cogniverse_runtime.quality_monitor_cli",
                     }
                 ]
@@ -888,7 +886,7 @@ class TestQualityMonitorTenantOwnership:
                     sum(
                         record.getMessage().startswith("Golden eval:")
                         for record in caplog.records
-                        if record.name == "cogniverse_evaluation.quality_monitor"
+                        if record.name == "cogniverse_runtime.quality_monitor"
                     )
                     == 1
                 )

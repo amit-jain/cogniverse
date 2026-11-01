@@ -10,6 +10,7 @@ authors = [
 ]
 
 dependencies = [
+    "cogniverse-foundation",
     "cogniverse-core",
     "cogniverse-evaluation",
     "arize-phoenix-client==3.5.0",
@@ -24,6 +25,7 @@ phoenix = "cogniverse_telemetry_phoenix:PhoenixProvider"
 phoenix = "cogniverse_telemetry_phoenix.evaluation.evaluation_provider:PhoenixEvaluationProvider"
 
 [tool.uv.sources]
+cogniverse-foundation = { workspace = true }
 cogniverse-core = { workspace = true }
 cogniverse-evaluation = { workspace = true }
 

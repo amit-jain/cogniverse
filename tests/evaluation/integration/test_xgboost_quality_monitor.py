@@ -12,7 +12,7 @@ from datetime import datetime
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -146,9 +146,7 @@ class TestXGBoostQualityMonitorIntegration:
             },
         )
 
-        with caplog.at_level(
-            logging.INFO, logger="cogniverse_evaluation.quality_monitor"
-        ):
+        with caplog.at_level(logging.INFO, logger="cogniverse_runtime.quality_monitor"):
             verdicts = monitor_with_xgboost.check_thresholds(golden, live)
 
         assert verdicts == {
@@ -160,7 +158,7 @@ class TestXGBoostQualityMonitorIntegration:
         assert [
             record.message
             for record in caplog.records
-            if record.name == "cogniverse_evaluation.quality_monitor"
+            if record.name == "cogniverse_runtime.quality_monitor"
         ] == [
             "Golden MRR dropped 37.5% (0.800 → 0.500)",
             "summary live score 0.300 < floor 0.5",

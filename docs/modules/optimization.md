@@ -697,7 +697,7 @@ non-empty `tenant_id`.
 
 | Class | Purpose | Wired into |
 |---|---|---|
-| `TrainingDecisionModel` | Binary train/skip gate + expected-improvement estimate from `ModelingContext` features (real/synthetic sample counts, success rate, confidence, days since last training, etc.) | `cogniverse_evaluation.quality_monitor.QualityMonitor._apply_training_decision_model` — confirms or overrides the monitor's own train/skip verdict |
+| `TrainingDecisionModel` | Binary train/skip gate + expected-improvement estimate from `ModelingContext` features (real/synthetic sample counts, success rate, confidence, days since last training, etc.) | `cogniverse_runtime.quality_monitor.QualityMonitor._apply_training_decision_model` — confirms or overrides the monitor's own train/skip verdict |
 | `TrainingStrategyModel` | Multi-class selection among `TrainingStrategy.{PURE_REAL, HYBRID, SYNTHETIC, SKIP}` | Not called by any production pipeline today; exercised directly in `tests/routing/unit/test_xgboost_meta_models.py` |
 | `FusionBenefitModel` | Regression estimate of whether multi-signal fusion helps for a given context | Not called by any production pipeline today; exercised directly in tests |
 

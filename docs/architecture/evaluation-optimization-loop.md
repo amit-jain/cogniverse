@@ -485,7 +485,7 @@ compiled module still runs on the agent's regular (smaller/faster) LM in product
 
 Trigger thresholds live in `AutomationRulesConfig` (`cogniverse_agents.routing.config`),
 consumed by the annotation cycles in `quality_monitor_cli`, and
-`QualityMonitor.QualityThresholds` (`cogniverse_evaluation.quality_monitor`), consumed by
+`QualityMonitor.QualityThresholds` (`cogniverse_runtime.quality_monitor`), consumed by
 the quality-monitor Deployment — not by a live in-process RL loop:
 
 | Config | Field | Default | Meaning |
@@ -854,7 +854,7 @@ stored in `output.value` at write time.
 
 ## Continuous Quality Monitoring
 
-The Quality Monitor (`cogniverse_evaluation.quality_monitor.QualityMonitor`) runs in its own Deployment (`cogniverse-quality-monitor`) and reaches the runtime over its Service DNS name, so a monitor crash never drops the runtime Service endpoints. It applies two independent evaluation strategies on a schedule and triggers Argo optimization workflows when quality falls below threshold.
+The Quality Monitor (`cogniverse_runtime.quality_monitor.QualityMonitor`) runs in its own Deployment (`cogniverse-quality-monitor`) and reaches the runtime over its Service DNS name, so a monitor crash never drops the runtime Service endpoints. It applies two independent evaluation strategies on a schedule and triggers Argo optimization workflows when quality falls below threshold.
 
 ### Dual Evaluation Strategy
 

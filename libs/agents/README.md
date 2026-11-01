@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-07-26
 **Layer:** Implementation
-**Dependencies:** cogniverse-sdk, cogniverse-core, cogniverse-synthetic, cogniverse-vespa
+**Dependencies:** cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation
 
 Agent implementations for routing, multi-modal search, and orchestration.
 
@@ -208,9 +208,11 @@ pip install cogniverse-agents
 
 **Internal:**
 - `cogniverse-sdk`: Backend interfaces
+- `cogniverse-foundation`: Configuration and telemetry
 - `cogniverse-core`: Base classes and registries
 - `cogniverse-synthetic`: Synthetic data generation
 - `cogniverse-vespa`: Vespa backends, schemas, and query encoders
+- `cogniverse-evaluation`: Evaluation metrics and experiment tracking
 
 **Optional local inference (`torch-local`):**
 - `torch==2.8.0`

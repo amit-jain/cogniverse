@@ -96,7 +96,7 @@ def patched(monkeypatch):
         lambda *a, **k: _StubTelemetry(),
     )
     monkeypatch.setattr(
-        "cogniverse_evaluation.quality_monitor.QualityMonitor", _StubMonitor
+        "cogniverse_runtime.quality_monitor.QualityMonitor", _StubMonitor
     )
     monkeypatch.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: None, raising=False

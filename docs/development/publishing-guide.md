@@ -26,10 +26,10 @@ Cogniverse consists of **12 independent packages** organized in a **layered arch
 
 | Package | Description | Dependencies |
 |---------|-------------|--------------|
-| **cogniverse-core** | Business logic and system configuration | cogniverse-foundation, cogniverse-sdk, cogniverse-evaluation |
-| **cogniverse-agents** | Agent implementations | cogniverse-sdk, cogniverse-core, cogniverse-synthetic |
+| **cogniverse-core** | Business logic and system configuration | cogniverse-foundation, cogniverse-sdk |
+| **cogniverse-agents** | Agent implementations | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation |
 | **cogniverse-vespa** | Vespa backend integration | cogniverse-sdk, cogniverse-core |
-| **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-core, cogniverse-synthetic (agents/vespa optional) |
+| **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-evaluation, cogniverse-telemetry-phoenix (agents/vespa optional) |
 
 ### Other Packages
 
@@ -110,7 +110,7 @@ libs/
 ├── APPLICATION LAYER
 ├── runtime/                 # cogniverse-runtime
 ├── cli/                     # cogniverse-cli (standalone, no cogniverse deps)
-└── messaging/               # cogniverse-messaging (standalone, no cogniverse deps)
+└── messaging/               # cogniverse-messaging (depends on cogniverse-foundation only)
 ```
 
 **Key File: `pyproject.toml` (Foundation Layer Example)**

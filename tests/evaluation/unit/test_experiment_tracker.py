@@ -481,28 +481,73 @@ class TestExperimentTracker:
             mock_json_dump.assert_called_once()
 
     @pytest.mark.unit
-    def test_generate_html_report_success(self, tracker):
-        """Test generating HTML report successfully."""
-        with patch(
-            "scripts.generate_integrated_evaluation_report.generate_integrated_report"
-        ) as mock_gen:
-            mock_gen.return_value = Path("/tmp/report.html")
+    def test_generate_html_report_renders_the_saved_results(
+        self, mock_dependencies, tmp_path, monkeypatch
+    ):
+        """save_results writes the experiment files; generate_html_report
+        reads exactly those files back into the report."""
+        monkeypatch.chdir(tmp_path)
+        tracker = ExperimentTracker(
+            tenant_id="test:unit", output_dir=tmp_path / "experiment_results"
+        )
+        tracker.dataset_url = "http://phoenix:6006/datasets/golden"
+        tables = {
+            "strategy_comparison": pd.DataFrame(
+                [
+                    {
+                        "Profile": "frame_based_colpali",
+                        "Strategy": "binary_binary",
+                        "Status": "Success",
+                        "Experiment Name": "exp_colpali_binary",
+                    }
+                ]
+            )
+        }
+        experiments = [
+            {
+                "status": "success",
+                "experiment_name": "exp_colpali_binary",
+                "description": "ColPali binary run",
+                "profile": "frame_based_colpali",
+                "strategy": "binary_binary",
+            },
+            {"status": "failed", "experiment_name": "exp_broken"},
+        ]
+        tracker.save_results(tables, experiments)
 
-            result = tracker.generate_html_report()
+        report = tracker.generate_html_report()
 
-            assert result == Path("/tmp/report.html")
-            mock_gen.assert_called_once()
+        assert report.resolve().parent == tmp_path.resolve() / "outputs" / "reports"
+        html = report.read_text()
+        assert (
+            '<div class="stat-value">2</div>\n                <div class="stat-label">Total Experiments</div>'
+            in html
+        )
+        assert '<div class="stat-value">50.0%</div>' in html
+        assert "<td>frame_based_colpali</td>" in html
+        assert '<td class="experiment-name">exp_colpali_binary</td>' in html
+        assert "<h4>ColPali binary run</h4>" in html
+        assert (
+            'Phoenix URL: <a href="http://phoenix:6006/datasets/golden" '
+            'target="_blank">View in Phoenix</a>'
+        ) in html
 
     @pytest.mark.unit
-    def test_generate_html_report_failure(self, tracker):
-        """Test handling HTML report generation failure."""
-        with patch(
-            "scripts.generate_integrated_evaluation_report.generate_integrated_report",
-            side_effect=ImportError("Module not found"),
-        ):
-            result = tracker.generate_html_report()
+    def test_generate_html_report_failure_raises(
+        self, mock_dependencies, tmp_path, monkeypatch
+    ):
+        """A report that cannot be written raises; it is not returned as None."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "outputs").mkdir()
+        (tmp_path / "outputs" / "reports").write_text("not a directory")
+        tracker = ExperimentTracker(
+            tenant_id="test:unit", output_dir=tmp_path / "experiment_results"
+        )
 
-            assert result is None
+        with pytest.raises(FileExistsError) as info:
+            tracker.generate_html_report()
+
+        assert info.value.filename == "outputs/reports"
 
     @pytest.mark.unit
     def test_main_function_with_args(self, mock_dependencies):

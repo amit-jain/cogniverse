@@ -9,7 +9,7 @@ import pytest
 from cogniverse_agents.optimizer.golden_set_ground_truth import (
     GoldenSetGroundTruthStoreUnavailableError,
 )
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.quality_monitor import (
     QualityMonitor,
 )
 from tests.evaluation.fakes import (
@@ -66,7 +66,7 @@ async def test_dataset_store_comes_from_telemetry_provider_identity():
 
     assert monitor._get_dataset_store() is store
 
-    import cogniverse_evaluation.quality_monitor as qm
+    import cogniverse_runtime.quality_monitor as qm
 
     assert "PhoenixDatasetStore" not in vars(qm)
 
@@ -303,7 +303,7 @@ async def test_no_selected_search_profile_skips_golden_eval_without_searching(
 
     monitor.evaluate_live_traffic = no_live_traffic
     forced = await monitor.force_optimization_cycle()
-    with caplog.at_level("INFO", logger="cogniverse_evaluation.quality_monitor"):
+    with caplog.at_level("INFO", logger="cogniverse_runtime.quality_monitor"):
         attempted = await monitor._run_scheduled_iteration(
             now=10_000.0, last_golden=float("-inf"), last_live=10_000.0
         )

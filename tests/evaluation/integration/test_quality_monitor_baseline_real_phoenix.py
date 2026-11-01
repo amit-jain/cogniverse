@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.quality_monitor import (
     AgentType,
     GoldenEvalResult,
     QualityMonitor,

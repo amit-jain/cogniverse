@@ -70,6 +70,35 @@ class TestEvaluationTaskRealPhoenix:
         assert task.metadata["mode"] == "batch"
         assert task.metadata["dataset_name"] == "test_dataset"
 
+    def test_batch_reranking_strategy_without_reranker_raises(
+        self, search_evaluator_provider
+    ):
+        with pytest.raises(ValueError) as info:
+            evaluation_task(
+                mode="batch",
+                dataset_name="test_dataset",
+                config={"reranking_strategy": "multi_modal"},
+            )
+
+        assert str(info.value) == (
+            "reranking_strategy 'multi_modal' requires a reranker callable: pass "
+            "reranker= to create_batch_solver / evaluation_task (the runtime "
+            "provides cogniverse_runtime.trace_reranking.apply_reranking_to_traces)"
+        )
+
+    def test_batch_reranker_is_threaded_to_the_solver(self, search_evaluator_provider):
+        from cogniverse_runtime.trace_reranking import apply_reranking_to_traces
+
+        task = evaluation_task(
+            mode="batch",
+            dataset_name="test_dataset",
+            config={"reranking_strategy": "multi_modal"},
+            reranker=apply_reranking_to_traces,
+        )
+
+        assert task.metadata["mode"] == "batch"
+        assert len(task.dataset) == 2
+
     def test_config_controls_scorer_set(self, search_evaluator_provider):
         task = evaluation_task(
             mode="experiment",

@@ -873,6 +873,7 @@ name = "cogniverse-agents"
 source = { editable = "libs/agents" }
 dependencies = [
     { name = "cogniverse-core" },
+    { name = "cogniverse-evaluation" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
@@ -902,6 +903,7 @@ torch-local = [
 [package.metadata]
 requires-dist = [
     { name = "cogniverse-core", editable = "libs/core" },
+    { name = "cogniverse-evaluation", editable = "libs/evaluation" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
@@ -1017,6 +1019,7 @@ provides-extras = ["dev"]
 name = "cogniverse-evaluation"
 source = { editable = "libs/evaluation" }
 dependencies = [
+    { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "inspect-ai" },
@@ -1029,6 +1032,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "inspect-ai", specifier = "==0.3.272" },
@@ -1124,12 +1128,14 @@ requires-dist = [
 name = "cogniverse-messaging"
 source = { editable = "libs/messaging" }
 dependencies = [
+    { name = "cogniverse-foundation" },
     { name = "httpx" },
     { name = "python-telegram-bot", extra = ["webhooks"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "python-telegram-bot", extras = ["webhooks"], specifier = "==22.7" },
 ]
@@ -1144,6 +1150,7 @@ dependencies = [
     { name = "boto3" },
     { name = "cogniverse-agents" },
     { name = "cogniverse-core" },
+    { name = "cogniverse-evaluation" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
@@ -1198,6 +1205,7 @@ requires-dist = [
     { name = "cogniverse-agents", marker = "extra == 'all'", editable = "libs/agents" },
     { name = "cogniverse-agents", extras = ["torch-local"], marker = "extra == 'torch-local'", editable = "libs/agents" },
     { name = "cogniverse-core", editable = "libs/core" },
+    { name = "cogniverse-evaluation", editable = "libs/evaluation" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
@@ -1284,6 +1292,7 @@ dependencies = [
     { name = "arize-phoenix-otel" },
     { name = "cogniverse-core" },
     { name = "cogniverse-evaluation" },
+    { name = "cogniverse-foundation" },
     { name = "pandas" },
 ]
 
@@ -1293,6 +1302,7 @@ requires-dist = [
     { name = "arize-phoenix-otel", specifier = "==0.17.1" },
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-evaluation", editable = "libs/evaluation" },
+    { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "pandas", specifier = "==2.3.3" },
 ]
 

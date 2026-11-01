@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -112,12 +112,13 @@ class TestSpanEvaluatorEndpoint:
             argo_api_url="http://localhost:2746",
             argo_namespace="test-ns",
         )
-        import cogniverse_evaluation.providers as providers_mod
-
-        monitor._make_span_evaluator()
-        # The suite-level autouse fixture mocks the factory; the wiring
-        # under test is the CALL — the monitor must hand its endpoint over.
-        call = providers_mod.get_evaluation_provider.call_args
+        # The wiring under test is the CALL — the monitor must hand its
+        # endpoint over to the provider factory.
+        with patch(
+            "cogniverse_evaluation.providers.get_evaluation_provider"
+        ) as factory:
+            monitor._make_span_evaluator()
+        call = factory.call_args
         assert call.kwargs["tenant_id"] == CANON
         assert call.kwargs["config"]["http_endpoint"] == (
             "http://cogniverse-phoenix:6006"
@@ -465,7 +466,7 @@ class TestArgoSubmission:
         here would be a second definition of the optimizer pod, silently
         without the per-tenant mutex, the cpu/memory requests and limits, and
         the backend/inference/LLM env the shared template declares."""
-        from cogniverse_evaluation.quality_monitor import QualityMonitor
+        from cogniverse_runtime.quality_monitor import QualityMonitor
 
         monitor = QualityMonitor(
             tenant_id="acme",
@@ -557,7 +558,7 @@ class TestOptimizationWorkflowSubmission:
         """Kubernetes label values reject ':' — the canonical tenant form
         must be sanitized in labels while the tenant-id parameter keeps the
         exact value Argo interpolates into the per-tenant mutex."""
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -576,7 +577,7 @@ class TestOptimizationWorkflowSubmission:
 
     @pytest.mark.asyncio
     async def test_workflow_carries_only_a_reference_and_arguments(self):
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             OPTIMIZATION_WORKFLOW_PARAMETER_NAMES,
             submit_argo_optimization_workflow,
         )
@@ -617,7 +618,7 @@ class TestOptimizationWorkflowSubmission:
 
     @pytest.mark.asyncio
     async def test_triggered_mode_passes_the_agent_set_and_dataset(self):
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -643,7 +644,7 @@ class TestOptimizationWorkflowSubmission:
     async def test_no_template_refuses_to_submit(self):
         """Fault contract: submitting without a template spawns a pod with no
         mutex, no resources and no endpoints, and Argo reports it accepted."""
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -659,7 +660,7 @@ class TestOptimizationWorkflowSubmission:
     async def test_argo_rejection_is_reported_as_failure(self):
         """A non-2xx from the Argo API means no pod was created; the caller
         must see False rather than a clean return that reads as submitted."""
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -1452,7 +1453,7 @@ class TestSpanNameByAgent:
         ``<ClassName>.process`` spans; routing / query_enhancement /
         entity_extraction / profile_selection are scored on the richer
         ``cogniverse.*`` domain spans their agents emit."""
-        from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT
+        from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT
 
         process_span_types = {
             AgentType.SEARCH: "SearchAgent.process",
@@ -1470,7 +1471,7 @@ class TestSpanNameByAgent:
 
     def test_span_names_cover_all_agent_types(self):
         """Every AgentType in the enum must have an entry."""
-        from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT
+        from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT
 
         for agent_type in AgentType:
             assert agent_type in SPAN_NAME_BY_AGENT, (
@@ -1482,7 +1483,7 @@ class TestSpanNameByAgent:
         """The class-name half of each span name must correspond to a real
         agent class. If an agent gets renamed, this test catches the drift
         between the class name and the lookup table."""
-        from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT
+        from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT
 
         expected = {
             AgentType.SEARCH: "SearchAgent",
@@ -1758,7 +1759,7 @@ class TestBaselineReads:
 
         monitor._llm_judge = _StubJudge()
         with patch(
-            "cogniverse_evaluation.quality_monitor.get_agent_evaluator",
+            "cogniverse_runtime.quality_monitor.get_agent_evaluator",
             return_value=_StubEvaluator(),
         ):
             result = await monitor._evaluate_agent_spans(
@@ -2236,11 +2237,11 @@ class TestRunLoop:
                 side_effect=[first_live, second_live],
             ) as live_eval,
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.get_event_loop",
+                "cogniverse_runtime.quality_monitor.asyncio.get_event_loop",
                 return_value=loop_clock,
             ),
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 side_effect=bounded_sleep,
             ),
         ):
@@ -2324,7 +2325,7 @@ class TestRunLoop:
                 return_value=present_live,
             ),
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 side_effect=stop_after_iteration,
             ),
         ):
@@ -2410,7 +2411,7 @@ class TestRunLoop:
                 return_value=True,
             ) as submit,
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 new_callable=AsyncMock,
                 side_effect=_StopLoop,
             ),
@@ -2470,11 +2471,11 @@ class TestRunLoop:
                 return_value=True,
             ) as submit,
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.get_event_loop",
+                "cogniverse_runtime.quality_monitor.asyncio.get_event_loop",
                 return_value=loop_clock,
             ),
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 new_callable=AsyncMock,
                 side_effect=_StopLoop,
             ),

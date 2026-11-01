@@ -190,7 +190,7 @@ async def test_missing_golden_keeps_annotation_sibling_until_shutdown(monkeypatc
     from cogniverse_agents.optimizer.golden_set_ground_truth import (
         GoldenSetGroundTruthMissingError,
     )
-    from cogniverse_evaluation.quality_monitor import LiveEvalResult, QualityMonitor
+    from cogniverse_runtime.quality_monitor import LiveEvalResult, QualityMonitor
 
     annotation_started = asyncio.Event()
     annotation_cancelled = asyncio.Event()

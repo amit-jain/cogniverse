@@ -40,7 +40,6 @@ from cogniverse_core.agents.base import (
     AgentInput,
     AgentOutput,
 )
-from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT, AgentType
 from cogniverse_foundation.telemetry.config import (
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_GATEWAY,
@@ -62,6 +61,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     read_span_io,
 )
 from cogniverse_foundation.telemetry.span_metrics import profile_selection_metrics
+from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT, AgentType
 
 
 def _memory_config_manager():

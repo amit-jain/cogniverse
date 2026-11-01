@@ -11,20 +11,18 @@
 libs/evaluation/cogniverse_evaluation/
 ├── __init__.py                          # Package initialization
 ├── cli.py                               # CLI for evaluation tasks
-├── online_evaluator.py                  # Online evaluation pipeline
-├── quality_monitor.py                   # Quality monitoring
 ├── recorded_searches.py                 # Recorded searches scored against a tenant's golden set
 ├── span_evaluator.py                    # SpanEvaluator for retrospective evaluation
 ├── core/                                # Core evaluation framework
 │   ├── __init__.py
 │   ├── experiment_tracker.py            # ExperimentTracker main class
+│   ├── integrated_report.py             # generate_integrated_report: tabbed HTML over saved experiment results
 │   ├── solvers.py                       # Inspect AI solvers
 │   ├── task.py                          # Evaluation task definitions
 │   ├── ground_truth.py                  # Ground truth extraction
 │   ├── schema_analyzer.py               # Schema analysis framework
 │   ├── inspect_scorers.py               # Inspect AI scorer helpers
 │   ├── inspect_model.py                 # Inspect AI "cogniverse" model provider (litellm)
-│   ├── reranking.py                     # Reranking logic
 │   └── solver_output.py                 # Solver output formatting
 ├── evaluators/                          # Evaluator implementations
 │   ├── agent_evaluators.py              # Per-agent-type evaluator registry (judge prompts + structural evals)
@@ -153,6 +151,8 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 - `cogniverse-foundation`: Core configuration and telemetry interfaces
 
 - `cogniverse-sdk`: SDK utilities
+
+- `cogniverse-core`: Tenant ids, registries, media locators
 
 **External:**
 
@@ -1637,7 +1637,7 @@ provider = get_evaluation_provider(tenant_id="your_org:production")
 
 ### 7. OnlineEvaluator
 
-**File:** `libs/evaluation/cogniverse_evaluation/online_evaluator.py`
+**File:** `libs/runtime/cogniverse_runtime/online_evaluator.py`
 
 **Purpose:** Score individual `cogniverse.routing` spans in real time (as opposed to `SpanEvaluator`'s retrospective batch evaluation) and persist the scores as telemetry annotations for drift detection.
 
@@ -1648,6 +1648,7 @@ OnlineEvaluator(
     provider: TelemetryProvider,
     project_name: str,
     config: OnlineEvaluationConfig | None = None,  # from cogniverse_agents.routing.config
+    agent_type: str = "routing",  # selects the per-agent evaluator registry entry
 )
 ```
 
@@ -1675,7 +1676,7 @@ timestamp: datetime
 
 ```python
 import asyncio
-from cogniverse_evaluation.online_evaluator import OnlineEvaluator
+from cogniverse_runtime.online_evaluator import OnlineEvaluator
 from cogniverse_foundation.telemetry.registry import TelemetryRegistry
 
 async def score_live_span(span_data: dict):
@@ -1702,7 +1703,7 @@ success (`well_calibrated` / `moderately_calibrated` / `poorly_calibrated`).
 
 ### 8. QualityMonitor
 
-**File:** `libs/evaluation/cogniverse_evaluation/quality_monitor.py`
+**File:** `libs/runtime/cogniverse_runtime/quality_monitor.py`
 
 **Purpose:** Continuous, scheduled quality monitor across all agents. Runs two evaluation strategies and decides whether to trigger an Argo optimization workflow — it composes `SpanEvaluator`, `LLMJudgeCore`, and the telemetry provider's `datasets` store rather than reimplementing them. Golden queries come from the tenant's versioned `config/golden_set_ground_truth` blob via `ArtifactManager`.
 
@@ -1817,7 +1818,7 @@ population floor (lookback spans plus approved synthetic data); `_build_trigger(
 **Example:**
 
 ```python
-from cogniverse_evaluation.quality_monitor import QualityMonitor, QualityThresholds
+from cogniverse_runtime.quality_monitor import QualityMonitor, QualityThresholds
 
 monitor = QualityMonitor(
     tenant_id="your_org:production",
@@ -2991,6 +2992,21 @@ batch_solver = create_batch_solver(
     }
 )
 
+# Reranking: the batch solver applies the reranker callable it is given;
+# reranking_strategy without reranker= raises ValueError at construction.
+# evaluation_task(..., reranker=...) threads it through. The runtime supplies
+# cogniverse_runtime.trace_reranking.apply_reranking_to_traces.
+# use_backend_for_ground_truth resolves the shared search backend from
+# BackendRegistry.get_search_backend and requires "config_manager" and
+# "schemas_dir" in the config (ValueError at construction otherwise).
+from cogniverse_runtime.trace_reranking import apply_reranking_to_traces
+
+reranked_batch_solver = create_batch_solver(
+    trace_ids=None,
+    config={"tenant_id": "acme:acme", "reranking_strategy": "multi_modal"},
+    reranker=apply_reranking_to_traces,
+)
+
 # Live solver - monitors and evaluates live traces
 live_solver = create_live_solver(
     config={
@@ -3176,15 +3192,15 @@ result = evaluator.evaluate(
 - `test_routing_evaluator.py` — routing outcome classification, metric calculation, `parse_confidence` label/percent coercion
 - `test_agent_evaluators.py` — per-agent-type registry (`evaluators/agent_evaluators.py`): every agent type has an entry, judge prompts are byte-identical, routing confidence calibration reads the canonical `output.value` JSON (with the legacy attribute still honored)
 - `test_span_evaluator.py` — span evaluation dispatch, evaluator resolution
-- `test_quality_monitor.py` — threshold checks, verdict decisions, baseline read/write fault contracts (`_read_baseline_metric`/`_get_agent_baseline` raise on outage, `None` only when genuinely absent), `_store_trigger_dataset`/`submit_optimization` dataset-name wiring
-- `test_online_evaluator_confidence.py` — confidence calibration scoring
 - `test_data_managers.py` — `DatasetManager` / `TraceManager`
 - `test_storage.py` — `TelemetryStorage` connection/health-check handling, `get_traces_for_evaluation` raising `ConnectionError` when disconnected
 - `test_ground_truth.py` — ground truth strategy dispatch, per-schema discovery caching, `BackendGroundTruthStrategy`'s tighter `top_k`
+- `test_ground_truth_extraction_errors.py` — `GroundTruthExtractionError` on search/schema failure; empty results only from a successful extraction
+- `test_llm_judge_call_errors.py` — `JudgeCallError` from real HTTP endpoints that refuse, answer 503, or return no message content
 - `test_golden_dataset_from_traces.py` — `scripts/create_golden_dataset_from_traces.py`'s `GoldenDatasetGenerator` reads the flattened Phoenix span frame (`attributes.input.value`/`attributes.output.value`), not bare `input`/`output`, and mines `expected_videos` as source title keys
 - `test_metrics.py` — MRR/nDCG/precision/recall/F1/MAP
 - `test_evaluators.py` — `Evaluator` base class, reference-free evaluators
-- `test_inspect_scorers.py`, `test_solvers.py`, `test_task.py`, `test_reranking.py` — Inspect AI integration
+- `test_inspect_scorers.py`, `test_solvers.py`, `test_task.py` — Inspect AI integration
 - `test_plugin_analyzers.py`, `test_visual_plugin.py`, `test_schema_agnostic.py` — schema analyzer / visual plugin registration across document, image, and video schemas
 - `test_visual_judge_frame_cleanup.py` — `ConfigurableVisualJudge.evaluate` unlinks its extracted temp frame files on both success and failure
 - `test_media_helpers.py` — `_media_helpers` source/frame resolution
@@ -3196,7 +3212,7 @@ result = evaluator.evaluate(
 
 `tests/evaluation/fakes.py` provides `InMemoryDatasetStore`/`FailingDatasetStore`
 — real `DatasetStore` subclasses (not `MagicMock`s) backed by an in-process
-dict, shared by `test_quality_monitor.py` and others to exercise the
+dict, shared by `tests/runtime/unit/test_quality_monitor.py` and others to exercise the
 not-found/outage contract through the same method signatures production code
 calls, without a live Phoenix.
 
@@ -3356,9 +3372,9 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 
 - SpanEvaluator: `libs/evaluation/cogniverse_evaluation/span_evaluator.py`
 
-- OnlineEvaluator: `libs/evaluation/cogniverse_evaluation/online_evaluator.py`
+- OnlineEvaluator: `libs/runtime/cogniverse_runtime/online_evaluator.py`
 
-- QualityMonitor: `libs/evaluation/cogniverse_evaluation/quality_monitor.py`
+- QualityMonitor: `libs/runtime/cogniverse_runtime/quality_monitor.py`
 
 - Evaluation Provider System: `libs/evaluation/cogniverse_evaluation/providers/base.py`, `providers/registry.py`
 

@@ -255,9 +255,9 @@ flowchart TB
     style Runtime fill:#64b5f6,stroke:#1565c0,color:#000
 ```
 
-`cogniverse-messaging` is not imported by any other `libs/*` package, and is not declared as a workspace dependency of any package — it talks to the runtime over HTTP and only reaches into `cogniverse_core`/`cogniverse_sdk` directly for invite-token storage in `auth.py`.
+`cogniverse-messaging` is not imported by any other `libs/*` package, and is not declared as a workspace dependency of any package — it talks to the runtime over HTTP.
 
-**Dependencies:** `python-telegram-bot[webhooks]`, `httpx` (declared); `cogniverse_core`, `cogniverse_sdk` (imported directly, not declared in `pyproject.toml`)
+**Dependencies:** `cogniverse-foundation` (trace-context headers in `runtime_client.py`), `python-telegram-bot[webhooks]`, `httpx`
 
 **Dependents:** none (standalone service)
 

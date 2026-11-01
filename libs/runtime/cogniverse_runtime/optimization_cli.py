@@ -1857,7 +1857,7 @@ async def run_triggered_optimization(
 
     # Post-optimization: run golden eval to verify improvement (best-effort)
     try:
-        from cogniverse_evaluation.quality_monitor import QualityMonitor
+        from cogniverse_runtime.quality_monitor import QualityMonitor
 
         if not llm_endpoint.api_base:
             raise ValueError("LLMEndpointConfig.api_base required for post-eval")
@@ -4936,12 +4936,12 @@ async def run_online_routing_evaluation(
     and persistence are driven by automation_rules.online_evaluation in config.
     """
     from cogniverse_agents.routing.config import OnlineEvaluationConfig
-    from cogniverse_evaluation.online_evaluator import OnlineEvaluator
     from cogniverse_foundation.config.utils import (
         get_config,
     )
     from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_runtime.online_evaluator import OnlineEvaluator
 
     config_manager = _cli_config_manager()
     cfg = get_config(tenant_id=tenant_id, config_manager=config_manager)
@@ -5119,11 +5119,11 @@ async def run_online_evaluation(
         OptimizationTriggersConfig,
     )
     from cogniverse_evaluation.evaluators.agent_evaluators import get_agent_evaluator
-    from cogniverse_evaluation.online_evaluator import OnlineEvaluator
     from cogniverse_foundation.config.utils import (
         get_config,
     )
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_runtime.online_evaluator import OnlineEvaluator
 
     config_manager = _cli_config_manager()
     cfg = get_config(tenant_id=tenant_id, config_manager=config_manager)

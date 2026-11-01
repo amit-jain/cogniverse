@@ -255,7 +255,7 @@ class RerankerSearchResult:
 
 `QueryModality` is a closed taxonomy shared with the offline routing/optimization
 pipeline (`routing/modality_*` modules, `routing/xgboost_meta_models.py`,
-`evaluation/quality_monitor.py`) — it doubles as a dict key for per-modality
+`runtime/quality_monitor.py`) — it doubles as a dict key for per-modality
 analytics buckets and XGBoost feature schemas, so adding or removing a value is a
 training-contract change for the offline optimization pipeline, not a local edit.
 
@@ -657,9 +657,9 @@ reranked_dicts = await rerank_result_dicts(
 
 ---
 
-### 9. Evaluation Bridge (cogniverse_evaluation/core/reranking.py)
+### 9. Evaluation Bridge (cogniverse_runtime/trace_reranking.py)
 
-**Package:** `cogniverse_evaluation` (Core Layer)
+**Package:** `cogniverse_runtime` (Application Layer)
 
 The evaluation harness reranks each trace's retrieved results with the same
 live reranker the search path ships, via the shared `rerank_result_dicts`
@@ -1126,7 +1126,7 @@ except Exception as e:
 - `tests/routing/unit/test_multi_modal_reranker.py`: Heuristic scoring logic (`TestMultiModalReranker`, `TestRankingDiversity`)
 - `tests/routing/unit/test_learned_reranker.py`: `LearnedReranker` config loading, `rerank`/`rerank_sync`/`get_model_info` (mocked LiteLLM)
 - `tests/routing/unit/test_learned_reranker_integration.py`: End-to-end learned + hybrid reranking scenarios (`TestLearnedRerankingIntegration`, `TestHybridRerankingIntegration`, `TestRerankingOAICompat`, `TestRerankingCorrectsRetrievalOrder`) — named "integration" but lives in `unit/` and mocks LiteLLM
-- `tests/evaluation/unit/test_reranking.py`: `apply_reranking_to_traces` evaluation bridge (reorders trace results, no-op on unknown strategy, timestamp parsing)
+- `tests/runtime/unit/test_trace_reranking.py`: `apply_reranking_to_traces` evaluation bridge (reorders trace results, no-op on unknown strategy, timestamp parsing)
 
 **Example Test** (adapted from `tests/routing/unit/test_multi_modal_reranker.py::test_cross_modal_score`):
 ```python
@@ -1168,7 +1168,7 @@ def test_cross_modal_score():
 ### Integration Tests
 
 **Location**: `tests/routing/unit/test_learned_reranker_integration.py` and
-`tests/evaluation/unit/test_reranking.py` (there is no `tests/routing/integration/`
+`tests/runtime/unit/test_trace_reranking.py` (there is no `tests/routing/integration/`
 suite dedicated to reranking; that directory covers deep-research, feature, and
 trace-connectivity integration instead).
 
@@ -1243,7 +1243,7 @@ print(f"Learned: {time*1000:.1f}ms")  # dominated by the network round-trip to t
 - **[backends.md](backends.md)**: Vespa `SearchBackend` implementation provides the initial search results this module reranks
 - **[cache.md](cache.md)**: General-purpose caching infrastructure (filesystem/S3/MinIO backends) that can be used to cache reranked results, as shown in Scalability Strategies above — reranking has no dedicated built-in cache
 - **[telemetry.md](telemetry.md)**: `search_span`, `encode_span`, and `backend_search_span` instrument the search/rerank path
-- **[evaluation.md](evaluation.md)**: `apply_reranking_to_traces` reruns the live reranker over evaluation traces (see Evaluation Bridge above); `core/solvers.py` also constructs `SearchService` directly to run fresh searches
+- **[evaluation.md](evaluation.md)**: `apply_reranking_to_traces` reruns the live reranker over evaluation traces (see Evaluation Bridge above); the evaluation batch solver takes it as its `reranker=` callable
 
 ---
 
