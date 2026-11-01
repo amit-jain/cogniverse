@@ -514,7 +514,7 @@ class TestStrategyRetrieval:
         )
         assert actual_namespace == "_strategy_store_search_agent", (
             f"Expected namespace '_strategy_store_search_agent', got '{actual_namespace}'. "
-            f"Fix #6 must use namespace-based isolation, not Python post-filtering."
+            f"Strategies are isolated by namespace, not filtered in Python."
         )
         assert len(search_strategies) == 1
 
