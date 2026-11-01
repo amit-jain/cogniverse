@@ -4,10 +4,13 @@ Unit tests for AudioProcessor - Testing actual implementation.
 Tests real audio transcription functionality using Whisper.
 """
 
+import asyncio
 from unittest.mock import Mock, patch
 
 import pytest
 
+from cogniverse_core.common.cache import CacheConfig, CacheManager
+from cogniverse_core.common.cache.pipeline_cache import PipelineArtifactCache
 from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
@@ -238,26 +241,37 @@ class TestAudioProcessor:
 
     @patch("whisper.load_model")
     def test_transcribe_audio_with_cache_hit(
-        self, mock_load_model, processor, sample_video_path
+        self, mock_load_model, processor, sample_video_path, temp_dir
     ):
-        """Test transcription with cache hit."""
-        # Mock cache with existing transcript
-        mock_cache = Mock()
+        """A transcript stored in the real filesystem cache, under the
+        processor's model and language, comes back without loading Whisper."""
+        cache = _filesystem_cache(temp_dir / "cache")
         cached_transcript = {
             "video_id": "test_video",
             "full_text": "Cached transcript",
             "language": "en",
             "segments": [],
         }
-        mock_cache.get_transcript.return_value = cached_transcript
+        assert asyncio.run(
+            cache.set_transcript(
+                str(sample_video_path),
+                cached_transcript,
+                model_size="whisper-base",
+                language="en",
+            )
+        )
 
-        result = processor.transcribe_audio(sample_video_path, cache=mock_cache)
+        result = processor.transcribe_audio(sample_video_path, cache=cache)
 
-        # Should return cached result without loading Whisper
         assert result == cached_transcript
         mock_load_model.assert_not_called()
-        mock_cache.get_transcript.assert_called_once_with(
-            sample_video_path, "test_video"
+        assert (
+            asyncio.run(
+                cache.get_transcript(
+                    str(sample_video_path), model_size="whisper-base", language=None
+                )
+            )
+            is None
         )
 
     @patch("whisper.load_model")
@@ -270,12 +284,10 @@ class TestAudioProcessor:
         temp_dir,
         sample_audio_bearing_path,
     ):
-        """Test transcription with cache miss and subsequent save."""
-        # Mock cache with no existing transcript
-        mock_cache = Mock()
-        mock_cache.get_transcript.return_value = None
+        """A miss transcribes once and stores the transcript in the real
+        filesystem cache under the processor's model and language."""
+        cache = _filesystem_cache(temp_dir / "cache")
 
-        # Mock Whisper model
         mock_model = Mock()
         mock_transcription = {
             "text": "New transcript",
@@ -286,25 +298,23 @@ class TestAudioProcessor:
         mock_model.transcribe.return_value = mock_transcription
         mock_load_model.return_value = mock_model
 
-        # Mock output manager
         mock_manager = Mock()
         mock_manager.get_processing_dir.return_value = temp_dir
         mock_output_manager.return_value = mock_manager
 
-        with patch("builtins.open", create=True), patch("json.dump"):
-            processor.transcribe_audio(sample_audio_bearing_path, cache=mock_cache)
+        result = processor.transcribe_audio(sample_audio_bearing_path, cache=cache)
 
-        # Should have checked cache first
-        mock_cache.get_transcript.assert_called_once_with(
-            sample_audio_bearing_path, "test_video"
+        assert mock_model.transcribe.call_count == 1
+        stored = asyncio.run(
+            cache.get_transcript(
+                str(sample_audio_bearing_path), model_size="whisper-base", language="en"
+            )
         )
-
-        # Should have saved to cache after transcription
-        mock_cache.set_transcript.assert_called_once()
-        cache_save_args = mock_cache.set_transcript.call_args[0]
-        assert cache_save_args[0] == sample_audio_bearing_path
-        assert cache_save_args[1] == "test_video"
-        assert cache_save_args[2]["full_text"] == "New transcript"
+        assert stored == result
+        assert stored["full_text"] == "New transcript"
+        assert stored["segments"] == [
+            {"start": 0.0, "end": 3.0, "text": "New transcript"}
+        ]
 
     @patch("whisper.load_model")
     def test_transcribe_audio_whisper_error(
@@ -358,3 +368,26 @@ class TestAudioProcessor:
         """Test processor name constant."""
         assert processor.PROCESSOR_NAME == "audio"
         assert processor.get_processor_name() == "audio"
+
+
+def _filesystem_cache(cache_dir) -> PipelineArtifactCache:
+    """The pipeline's transcript cache on a real structured-filesystem tier."""
+    return PipelineArtifactCache(
+        CacheManager(
+            CacheConfig(
+                backends=[
+                    {
+                        "backend_type": "structured_filesystem",
+                        "base_path": str(cache_dir),
+                        "serialization_format": "pickle",
+                        "priority": 0,
+                        "enable_ttl": False,
+                        "cleanup_on_startup": False,
+                    }
+                ],
+                default_ttl=0,
+            )
+        ),
+        ttl=0,
+        profile="audio",
+    )

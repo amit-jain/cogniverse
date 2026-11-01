@@ -1563,7 +1563,12 @@ when one raises `EmptyTranscriptError`. A failed transcription raises
 `ContentProcessingError` (`stage="transcription"`, the video as
 `content_path`, the cause chained) and writes no transcript file, which fails
 the pipeline's transcription stage. A container with no audio stream returns
-an empty transcript.
+an empty transcript. `cache` is a `PipelineArtifactCache` keyed by the processor's
+model and language: a hit returns the stored transcript without asking ASR, a
+miss stores the new one, and a cache that fails its read raises
+`CacheBackendError` before ASR is asked. The cache's coroutines run to
+completion inside the call, so it is called from a thread with no running
+event loop, as the pipeline's `asyncio.to_thread` call is.
 
 ```python
 processor = AudioProcessor(logger, model="whisper-large-v3", language="auto")
