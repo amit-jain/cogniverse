@@ -592,6 +592,11 @@ async def real_stack(
             # for its deploy-gate; point them at the real test containers.
             redis_url=redis_container,
             minio_endpoint=minio_container["endpoint"],
+            # The claim extractor loads the tenant's compiled artifact from
+            # the dataset store at these endpoints; they must be this test's
+            # Phoenix, not SystemConfig's localhost:6006 default.
+            telemetry_url=phoenix_container["http_endpoint"],
+            telemetry_collector_endpoint=phoenix_container["otlp_endpoint"],
             # The embedding factory and the worker's GraphManager factory
             # both resolve endpoints from this dict (vllm_colpali at
             # embedding-generator build time; gliner/colbert_pylate at graph
