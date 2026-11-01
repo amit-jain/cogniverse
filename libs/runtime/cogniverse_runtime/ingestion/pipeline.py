@@ -43,11 +43,11 @@ from cogniverse_core.events import (
     create_progress_event,
     create_status_event,
 )
-from cogniverse_foundation.config.utils import get_config
-from cogniverse_runtime.ingestion.exceptions import (
+from cogniverse_core.ingestion.exceptions import (
     PipelineException,
     wrap_content_error,
 )
+from cogniverse_foundation.config.utils import get_config
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.processors.embedding_generator import (
     create_embedding_generator,

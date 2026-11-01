@@ -122,7 +122,7 @@ class TestOriginalFilenameTitles:
         """The upload filename should survive to the audio schema title."""
         import logging
 
-        from cogniverse_runtime.ingestion.processors import (
+        from cogniverse_core.common.models import (
             audio_embedding_generator as aeg,
         )
 
@@ -179,7 +179,7 @@ class TestOriginalFilenameTitles:
         """Missing upload names fall back to the localized object basename."""
         import logging
 
-        from cogniverse_runtime.ingestion.processors import (
+        from cogniverse_core.common.models import (
             audio_embedding_generator as aeg,
         )
 
@@ -239,7 +239,7 @@ class TestAudioChunkResilience:
         just without the acoustic_embedding field."""
         import logging
 
-        from cogniverse_runtime.ingestion.processors import (
+        from cogniverse_core.common.models import (
             audio_embedding_generator as aeg,
         )
 

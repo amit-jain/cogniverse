@@ -40,11 +40,11 @@ from cogniverse_core.common.models.whisper_transcription import (
     split_for_whisper,
     word_agreement,
 )
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_foundation.inference_specs import (
     VLLM_IMAGE_TAG,
     get_inference_service_spec,
 )
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
 pytestmark = [

@@ -18,7 +18,7 @@ import pytest
 import requests
 from cogniverse_cli.modal_inference.servers import clap as clap_embed_server
 
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
+from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
 

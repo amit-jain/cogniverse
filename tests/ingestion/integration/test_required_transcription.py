@@ -23,7 +23,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     pcm16_wav_samples,
     split_for_whisper,
 )
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion_worker import idempotency, queue

@@ -31,9 +31,9 @@ from cogniverse_core.common.models.whisper_transcription import (
     sampling_fields,
     transcribe_in_chunks,
 )
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_foundation.config.inference_auth import endpoint_root, inference_headers
 
-from ..exceptions import ContentProcessingError
 from ..processor_base import BaseProcessor
 from .served_model import resolve_served_model_id
 

@@ -32,12 +32,12 @@ from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
     require_tenant_id,
 )
+from cogniverse_core.ingestion.exceptions import describe_segment_failures
 from cogniverse_core.registries.backend_registry import BackendRegistry, leased_backend
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.utils import get_config, resolve_default_profile
 from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 from cogniverse_runtime.http_errors import failure_response
-from cogniverse_runtime.ingestion.exceptions import describe_segment_failures
 from cogniverse_runtime.ingestion_jobs import (
     IngestionJobStore,
     IngestionJobStoreUnavailableError,

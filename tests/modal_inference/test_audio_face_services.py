@@ -27,10 +27,10 @@ from cogniverse_cli.modal_inference.servers import face as face_server
 from PIL import Image
 
 from cogniverse_agents.graph.face_extractor import extract_faces_per_keyframe
-from cogniverse_foundation.inference_specs import get_inference_service_spec
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
+from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
+from cogniverse_foundation.inference_specs import get_inference_service_spec
 
 API_KEY = "audio-face-test-key"
 VIDEO_A = Path("tests/system/resources/videos/v_-D1gdv_gQyw.mp4")

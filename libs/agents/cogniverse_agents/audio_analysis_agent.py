@@ -24,6 +24,9 @@ from cogniverse_agents.search.vespa_query import (
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_core.common.models.audio_embedding_generator import (
+    AudioEmbeddingGenerator,
+)
 from cogniverse_core.common.models.audio_transcriber import AudioTranscriber
 from cogniverse_core.common.models.whisper_transcription import (
     AudioChunk,
@@ -40,9 +43,6 @@ from cogniverse_core.registries.backend_registry import (
     leased_backend,
 )
 from cogniverse_foundation.config.inference_auth import inference_headers
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
-    AudioEmbeddingGenerator,
-)
 from cogniverse_vespa._yql import nearest_neighbor
 
 logger = logging.getLogger(__name__)

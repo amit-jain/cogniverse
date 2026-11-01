@@ -26,11 +26,11 @@ import pytest
 from vespa.application import Vespa
 from vespa.package import ApplicationPackage
 
-from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
-from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
+from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
+from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
     EmbeddingGeneratorImpl,
 )

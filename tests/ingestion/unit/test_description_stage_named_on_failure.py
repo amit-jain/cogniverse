@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from cogniverse_runtime.ingestion.processor_base import BaseStrategy
 

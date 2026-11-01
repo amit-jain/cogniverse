@@ -31,6 +31,9 @@ from cogniverse_agents.audio_analysis_agent import (
     AudioAnalysisAgent,
     AudioAnalysisDeps,
 )
+from cogniverse_core.common.models.audio_embedding_generator import (
+    AudioEmbeddingGenerator,
+)
 from cogniverse_core.query.encoders import EncoderUnavailableError
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -38,9 +41,6 @@ from cogniverse_foundation.config.inference_service import (
     InferenceServiceUnavailableError,
 )
 from cogniverse_foundation.config.utils import get_config
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
-    AudioEmbeddingGenerator,
-)
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (  # noqa: E501
     EmbeddingGeneratorImpl,
 )

@@ -119,12 +119,10 @@ cogniverse_runtime/
 │   ├── strategy.py                  # Strategy base classes
 │   ├── strategy_factory.py          # Profile-driven strategy construction
 │   ├── processing_strategy_set.py
-│   ├── exceptions.py
 │   └── processors/                  # Per-processor implementations
 │       ├── keyframe_processor.py
 │       ├── chunk_processor.py
 │       ├── audio_processor.py
-│       ├── audio_embedding_generator.py
 │       ├── vlm_processor.py
 │       ├── vlm_descriptor.py
 │       ├── single_vector_processor.py
@@ -713,7 +711,7 @@ manager.list_processors()
 | `VLMProcessor` | `vlm` | Generate frame descriptions via an OpenAI-compatible `/v1` VLM endpoint |
 | `SingleVectorProcessor` | `single_vector` | Process for single-vector embeddings |
 
-`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
+`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings, in `cogniverse_core.common.models`) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
 
 ---
 

@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processing_strategy_set import (
     ProcessingStrategySet,
 )

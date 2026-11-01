@@ -15,7 +15,7 @@ from types import MappingProxyType, ModuleType
 import numpy as np
 import pytest
 
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
+from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
 
@@ -48,7 +48,7 @@ class _FakeClapClient:
 def fake_remote_clap_client(monkeypatch):
     _FakeClapClient.instances = []
     monkeypatch.setattr(
-        "cogniverse_runtime.ingestion.processors.audio_embedding_generator.RemoteClapClient",
+        "cogniverse_core.common.models.audio_embedding_generator.RemoteClapClient",
         _FakeClapClient,
     )
 
@@ -309,7 +309,7 @@ def test_concurrent_semantic_access_builds_one_embedder(monkeypatch):
         return object()
 
     monkeypatch.setattr(
-        "cogniverse_runtime.ingestion.processors.audio_embedding_generator.get_semantic_embedder",
+        "cogniverse_core.common.models.audio_embedding_generator.get_semantic_embedder",
         build_embedder,
     )
     generator = AudioEmbeddingGenerator(
@@ -356,7 +356,7 @@ def test_failed_concurrent_semantic_build_retries_once(monkeypatch):
         return embedder
 
     monkeypatch.setattr(
-        "cogniverse_runtime.ingestion.processors.audio_embedding_generator.get_semantic_embedder",
+        "cogniverse_core.common.models.audio_embedding_generator.get_semantic_embedder",
         build_embedder,
     )
     generator = AudioEmbeddingGenerator()

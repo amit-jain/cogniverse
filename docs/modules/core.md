@@ -118,6 +118,8 @@ cogniverse_core/
 ├── durable/                     # Durable execution for long-running workflows (see Durable Execution section)
 │   ├── pipeline_checkpoint.py   # PipelineCheckpoint / PipelineCheckpointStatus / PipelineCheckpointConfig
 │   └── pipeline_checkpoint_storage.py # PipelineCheckpointStorage (span persist + resume lookup)
+├── ingestion/                   # Ingestion failure contract (see Ingestion Exceptions section)
+│   └── exceptions.py            # PipelineException hierarchy, segment failure records, is_transient_failure
 ├── query/                       # Query encoding utilities (see Query Encoding section)
 │   └── encoders.py              # QueryEncoder implementations + QueryEncoderFactory
 ├── factories/                   # Factory classes
@@ -2284,6 +2286,21 @@ result = await vlm.analyze_visual_content(
 
 ---
 
+## Ingestion Exceptions
+
+`cogniverse_core/ingestion/exceptions.py` holds the failure contract the
+runtime's ingestion pipeline and core's model clients share. `PipelineException(message,
+context)` appends its context to `str()`; `ContentProcessingError`,
+`EmbeddingGenerationError` (whose `segment_id` names the failed segment),
+`BackendError` and `ProcessorError` subclass it, and the `wrap_*_error`
+helpers build each from a caught exception. `failure_record`,
+`segment_failure` and `describe_segment_failures` build and render the
+per-segment failures a run reports. `is_transient_failure(error)` is true when
+a transport error, a timeout or an HTTP 5xx sits in the error's cause chain;
+an HTTP 4xx and everything else are permanent.
+
+---
+
 ## Model Loaders
 
 **Location:** `common/models/`
@@ -2373,6 +2390,19 @@ returns `video_id`, `video_path`, `language`, `language_probability`,
 `output_dir` (the OutputManager's processing dir when unset). A failed
 transcription returns `video_id`, `video_path`, `error` and `created_at`.
 `AudioAnalysisAgent` uses it when no `whisper_endpoint` is configured.
+
+### Audio embeddings (audio_embedding_generator.py)
+
+`AudioEmbeddingGenerator(clap_model="laion/clap-htsat-unfused",
+semantic_model=None, clap_endpoint_url=None, clap_headers=None)` produces the
+512-dimension CLAP acoustic embedding (`generate_acoustic_embedding`) through
+the `clap_embed` service when `clap_endpoint_url` is set, otherwise in process
+with `transformers` (loaded on first use), and the 768-dimension semantic
+embedding of a transcript (`generate_semantic_embedding`) through the shared
+semantic embedder. A failed or blank-text semantic embedding raises
+`cogniverse_core.ingestion.exceptions.EmbeddingGenerationError`, never a zero
+vector. The runtime's `EmbeddingGeneratorImpl` uses it for audio segments and
+`AudioAnalysisAgent` for audio search.
 
 ### Chunked Whisper transcription (whisper_transcription.py)
 

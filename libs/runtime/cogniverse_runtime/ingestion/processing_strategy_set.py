@@ -10,7 +10,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .exceptions import ContentProcessingError, PipelineException
+from cogniverse_core.ingestion.exceptions import (
+    ContentProcessingError,
+    PipelineException,
+)
+
 from .processor_base import BaseStrategy
 from .strategies import AUDIO_EXTENSIONS, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS
 

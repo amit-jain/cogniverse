@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from cogniverse_runtime.ingestion.exceptions import (
+from cogniverse_core.ingestion.exceptions import (
     EmbeddingGenerationError,
     failure_record,
     is_transient_failure,
@@ -897,7 +897,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         if self.profile_config.get("model_loader") == "embeddinggemma2":
             return self._process_omni_audio_segments(video_data, segments)
 
-        from ..audio_embedding_generator import AudioEmbeddingGenerator
+        from cogniverse_core.common.models.audio_embedding_generator import (
+            AudioEmbeddingGenerator,
+        )
 
         content_id = video_data.get("video_id", "unknown")
 
