@@ -45,7 +45,10 @@ class ContentProcessingError(PipelineException):
 
 
 class EmbeddingGenerationError(PipelineException):
-    """Raised when embedding generation fails."""
+    """Raised when embedding generation fails.
+
+    ``segment_id`` names the segment whose embedding failed, when one did.
+    """
 
     def __init__(
         self,
@@ -55,6 +58,7 @@ class EmbeddingGenerationError(PipelineException):
         embedding_type: str | None = None,
         **context,
     ):
+        self.segment_id = context.get("segment_id")
         context.update(
             {
                 "model_name": model_name,

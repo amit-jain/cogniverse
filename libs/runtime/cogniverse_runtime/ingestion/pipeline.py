@@ -685,10 +685,8 @@ class VideoIngestionPipeline:
     async def set_cached_transcript(
         self, video_path: Path, transcript_data: dict[str, Any]
     ) -> None:
-        # Don't cache a failed transcription — ``transcribe_audio`` returns an
-        # ``error`` key with empty text/segments when the ASR call fails;
-        # caching it would serve the stale failure on re-ingest even after ASR
-        # recovers.
+        # A transcript carrying an ``error`` key records a failure; it is
+        # never cached.
         if not self.cache or not transcript_data or transcript_data.get("error"):
             return
         await self.cache.set_transcript(

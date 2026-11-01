@@ -1028,7 +1028,7 @@ The concrete implementation is `EmbeddingGeneratorImpl` (below), constructed via
 
 **Purpose**: Concrete embedding generator supporting frame, chunk, video, document and audio content types via `model_loader` dispatch.
 
-Frame and chunk embedding failures now raise `EmbeddingGenerationError` with the source path and failure detail, so unreadable media and remote inference errors fail the stage instead of disappearing as `None`.
+Frame, chunk and time-segment embedding failures raise `EmbeddingGenerationError` with the source path and failure detail; a time segment's error also carries its `segment_id` (the document id the segment is indexed under, `<video_id>_seg_<index>`). A time segment with no readable frames, and a segment with neither a path nor a time range, raise as well; no generator returns `None` for a segment.
 ffprobe failures in chunk extraction raise `RuntimeError` with the video path and probe output instead of returning an empty chunk list.
 
 **Extends**: `BaseEmbeddingGenerator`
@@ -1538,8 +1538,11 @@ out of the transcript, which lists it under `dropped_chunks` (`chunk_index`,
 `start_s`, `end_s`, `compression_ratios`); the ingest's terminal result and
 the upload response carry that list as `transcript_dropped_chunks`. The
 transcription fails only when every chunk raises `GarbledTranscriptError`, or
-when one raises `EmptyTranscriptError`. A failed transcription returns the
-`error` dict, which fails the pipeline's transcription stage.
+when one raises `EmptyTranscriptError`. A failed transcription raises
+`ContentProcessingError` (`stage="transcription"`, the video as
+`content_path`, the cause chained) and writes no transcript file, which fails
+the pipeline's transcription stage. A container with no audio stream returns
+an empty transcript.
 
 ```python
 processor = AudioProcessor(logger, model="whisper-large-v3", language="auto")
@@ -1641,7 +1644,7 @@ These plain classes back the processors above and are not auto-discovered by
 `ProcessorManager` themselves:
 
 - `AudioTranscriber` (`audio_transcriber.py`) — Whisper model loading and the core transcription call; used by `AudioProcessor`.
-- `AudioEmbeddingGenerator` (`audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
+- `AudioEmbeddingGenerator` (`audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. `generate_semantic_embedding(text)` raises `EmbeddingGenerationError` for blank text or a failed embedder call, never a zero vector; `generate_embeddings` returns `None` for the semantic vector when there is no transcript. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
 - `VLMDescriptor` (`vlm_descriptor.py`) — HTTP client for an OpenAI-compatible `/v1` vision chat endpoint; used by `VLMProcessor`.
 - `pool_document_tokens` (`embedding_generator/token_pooling.py`) — hierarchical token pooling of a document's multi-vector before feed (Ward-linkage clusters of its tokens, cut at `n_tokens // pool_factor`, each mean-pooled and L2-renormalized), the method of colpali_engine's `HierarchicalTokenPooler` in numpy and scipy. `EmbeddingGeneratorImpl` applies it to frame, chunk and image multi-vectors when the profile sets `model_config.token_pool_factor`; queries are never pooled.
 

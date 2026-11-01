@@ -99,6 +99,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         *,
         label: str,
         error_path,
+        segment_id: str | None = None,
     ):
         """Embed one segment, raising when the service returns no vector.
 
@@ -118,6 +119,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 label,
                 error_path,
                 f"{model_loader} returned no embeddings",
+                segment_id=segment_id,
             )
         self.logger.debug(
             f"    Generated {label.lower()} embeddings: "
@@ -319,11 +321,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         *,
         endpoint: str | None = None,
         cause: Exception | None = None,
+        segment_id: str | None = None,
     ) -> None:
         prefix = f"{source} embedding failed for {source_path}"
         if endpoint:
             prefix += f" via {endpoint}"
-        error = EmbeddingGenerationError(f"{prefix}: {detail}")
+        context = {} if segment_id is None else {"segment_id": segment_id}
+        error = EmbeddingGenerationError(f"{prefix}: {detail}", **context)
         if cause is not None:
             raise error from cause
         raise error
@@ -1084,8 +1088,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         )
 
     def _generate_segment_embeddings(
-        self, segment: dict[str, Any], video_path: Path, video_data: dict[str, Any]
-    ) -> np.ndarray | None:
+        self,
+        segment: dict[str, Any],
+        video_path: Path,
+        video_data: dict[str, Any],
+        segment_id: str,
+    ) -> np.ndarray:
         """
         Generate embeddings for a single segment.
 
@@ -1093,6 +1101,10 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         - Frame: Load image and process
         - Chunk: Process video file or segment
         - Window: Process time range
+
+        Raises:
+            EmbeddingGenerationError: the segment's embedding failed.
+            ValueError: the segment carries no path and no time range.
         """
         # All segments are now dictionaries
         # Check for chunk segments first (video files)
@@ -1116,11 +1128,16 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         elif "start_time" in segment and "end_time" in segment:
             # Time-based segment (including single-vector segments)
             return self._generate_time_segment_embeddings(
-                video_path, segment["start_time"], segment["end_time"]
+                video_path,
+                segment["start_time"],
+                segment["end_time"],
+                segment_id=segment_id,
             )
         else:
-            self.logger.warning(f"Unknown segment type: {segment.keys()}")
-            return None
+            raise ValueError(
+                f"Segment {segment_id} has no path and no time range: "
+                f"keys {sorted(segment)}"
+            )
 
     # Frames grouped per remote embedding call; their per-image requests run
     # concurrently and vLLM's continuous batching shares the forward passes.
@@ -1254,7 +1271,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     i += len(batch)
                     continue
             try:
-                emb = self._generate_segment_embeddings(segment, video_path, video_data)
+                emb = self._generate_segment_embeddings(
+                    segment,
+                    video_path,
+                    video_data,
+                    self._segment_document_id(video_data["video_id"], i),
+                )
             except Exception as exc:
                 emb = exc
             yield i, segment, emb
@@ -1535,9 +1557,20 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         self._tls.segment_capture = None
 
     def _generate_time_segment_embeddings(
-        self, video_path: Path, start_time: float, end_time: float
-    ) -> np.ndarray | None:
-        """Generate embeddings for a time segment."""
+        self,
+        video_path: Path,
+        start_time: float,
+        end_time: float,
+        *,
+        segment_id: str,
+    ) -> np.ndarray:
+        """Generate embeddings for a time segment.
+
+        Raises:
+            EmbeddingGenerationError: carrying ``segment_id``, when the segment
+                yields no frames or the embedding call fails.
+        """
+        label = "Time segment"
         try:
             if self._segment_embedder is not None:
                 self.logger.debug(
@@ -1547,87 +1580,108 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     video_path,
                     start_time,
                     end_time,
-                    label="Time segment",
+                    label=label,
                     error_path=video_path,
+                    segment_id=segment_id,
                 )
-            else:
-                # Extract frames from time segment for other models
-                import cv2
+            # Extract frames from time segment for other models
+            import cv2
 
-                # ColPali/ColQwen load lazily on first use; this frame-extraction
-                # path uses self.model/self.processor, so load them if needed.
-                if (
-                    self.profile_config.get("model_loader") in ("colpali", "colqwen")
-                    and not self.model
-                ):
-                    with self._model_load_lock:
-                        if not self.model:
-                            self._load_model()
+            # ColPali/ColQwen load lazily on first use; this frame-extraction
+            # path uses self.model/self.processor, so load them if needed.
+            if (
+                self.profile_config.get("model_loader") in ("colpali", "colqwen")
+                and not self.model
+            ):
+                with self._model_load_lock:
+                    if not self.model:
+                        self._load_model()
 
-                cap = self._get_video_capture(video_path)
-                fps = cap.get(cv2.CAP_PROP_FPS)
+            cap = self._get_video_capture(video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS)
 
-                # Set to start time
-                start_frame = int(start_time * fps)
-                end_frame = int(end_time * fps)
-                cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+            # Set to start time
+            start_frame = int(start_time * fps)
+            end_frame = int(end_time * fps)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 
-                frames = []
-                target_fps = self.profile_config.get("fps", 0.5)
-                interval = int(fps / target_fps) if fps > target_fps else 1
+            frames = []
+            target_fps = self.profile_config.get("fps", 0.5)
+            interval = int(fps / target_fps) if fps > target_fps else 1
 
-                for frame_idx in range(
-                    start_frame, min(end_frame, start_frame + 10 * interval), interval
-                ):
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-                    ret, frame = cap.read()
-                    if ret:
-                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        frames.append(Image.fromarray(frame_rgb))
+            for frame_idx in range(
+                start_frame, min(end_frame, start_frame + 10 * interval), interval
+            ):
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                ret, frame = cap.read()
+                if ret:
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    frames.append(Image.fromarray(frame_rgb))
 
-                if not frames:
-                    return None
-
-                # Remote ColPali/ColQwen path — same dict-vs-tensor split as
-                # _generate_frame_embeddings.
-                from cogniverse_core.common.models.model_loaders import (
-                    RemoteInferenceClient,
+            if not frames:
+                self._raise_embedding_error(
+                    label,
+                    video_path,
+                    f"no readable frames between {start_time:.1f}s and {end_time:.1f}s",
+                    segment_id=segment_id,
                 )
 
-                if isinstance(self.processor, RemoteInferenceClient):
-                    result = self.processor.process_images(
-                        frames, model_name=self.model_name
+            # Remote ColPali/ColQwen path — same dict-vs-tensor split as
+            # _generate_frame_embeddings.
+            from cogniverse_core.common.models.model_loaders import (
+                RemoteInferenceClient,
+            )
+
+            if isinstance(self.processor, RemoteInferenceClient):
+                endpoint = self._remote_endpoint_label(self.processor)
+                result = self.processor.process_images(
+                    frames, model_name=self.model_name
+                )
+                embeddings_arr = np.asarray(result.get("embeddings", []))
+                if embeddings_arr.size == 0:
+                    self._raise_embedding_error(
+                        label,
+                        video_path,
+                        f"no embeddings returned for {len(frames)} frame(s)",
+                        endpoint=endpoint,
+                        segment_id=segment_id,
                     )
-                    embeddings_arr = np.asarray(result.get("embeddings", []))
-                    if embeddings_arr.size == 0:
-                        return None
-                    if len(frames) > 1 and embeddings_arr.ndim >= 2:
-                        embeddings_arr = embeddings_arr.mean(axis=0, dtype=np.float64)
-                    if embeddings_arr.ndim == 2 and embeddings_arr.shape[0] > 1:
-                        embeddings_arr = pool_document_tokens(
-                            embeddings_arr, self._token_pool_factor
-                        )
-                    return embeddings_arr.astype(np.float32, copy=False)
+                if len(frames) > 1 and embeddings_arr.ndim >= 2:
+                    embeddings_arr = embeddings_arr.mean(axis=0, dtype=np.float64)
+                if embeddings_arr.ndim == 2 and embeddings_arr.shape[0] > 1:
+                    embeddings_arr = pool_document_tokens(
+                        embeddings_arr, self._token_pool_factor
+                    )
+                return embeddings_arr.astype(np.float32, copy=False)
 
-                import torch
+            import torch
 
-                batch_inputs = self.processor.process_images(frames).to(
-                    self.model.device
-                )
-                with torch.no_grad():
-                    embeddings = self.model(**batch_inputs)
+            batch_inputs = self.processor.process_images(frames).to(self.model.device)
+            with torch.no_grad():
+                embeddings = self.model(**batch_inputs)
 
-                embeddings_np = embeddings.cpu().numpy()
-                seg_arr = (
-                    embeddings_np.mean(axis=0) if len(frames) > 1 else embeddings_np
-                )
-                if seg_arr.ndim == 2 and seg_arr.shape[0] > 1:
-                    seg_arr = pool_document_tokens(seg_arr, self._token_pool_factor)
-                return seg_arr
+            embeddings_np = embeddings.cpu().numpy()
+            seg_arr = embeddings_np.mean(axis=0) if len(frames) > 1 else embeddings_np
+            if seg_arr.ndim == 2 and seg_arr.shape[0] > 1:
+                seg_arr = pool_document_tokens(seg_arr, self._token_pool_factor)
+            return seg_arr
 
+        except EmbeddingGenerationError:
+            raise
         except Exception as e:
             self.logger.error(f"Error generating time segment embeddings: {e}")
-            return None
+            self._raise_embedding_error(
+                label,
+                video_path,
+                f"{type(e).__name__}: {e}",
+                cause=e,
+                segment_id=segment_id,
+            )
+
+    @staticmethod
+    def _segment_document_id(video_id: str, segment_idx: int) -> str:
+        """The id of the document a video segment is indexed as."""
+        return f"{video_id}_seg_{segment_idx}"
 
     def _create_segment_document(
         self,
@@ -1647,8 +1701,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         start_time = segment.get("timestamp", segment.get("start_time", 0.0))
         end_time = segment.get("end_time", start_time + 1.0)
 
-        # Create document
-        doc_id = f"{video_id}_seg_{segment_idx}"
+        doc_id = self._segment_document_id(video_id, segment_idx)
 
         document = Document(
             id=doc_id,

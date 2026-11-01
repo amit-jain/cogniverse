@@ -31,6 +31,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     pcm16_wav_samples,
     split_for_whisper,
 )
+from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -258,18 +259,22 @@ def test_a_chunk_empty_on_every_attempt_fails_the_transcription_naming_it(tmp_pa
     clip = _clip(tmp_path, "spoken")
     loudest = loudest_frame_dbfs(_CLIPS["spoken"][472000:])
     with _Whisper(always_empty=[("spoken", 29.5)]) as whisper:
-        transcript = _processor(whisper.url).transcribe_audio(clip, tmp_path)
+        with pytest.raises(ContentProcessingError) as raised:
+            _processor(whisper.url).transcribe_audio(clip, tmp_path)
 
-    assert transcript == {
-        "video_id": "spoken",
-        "error": (
+    assert (raised.value.args, raised.value.context) == (
+        (
             f"{clip}: chunk 1 (29.50-45.00s, loudest frame {loudest:.1f} dBFS) "
             "carries sound but came back with an empty transcript on all "
-            f"{TRANSCRIBE_ATTEMPTS} attempts"
+            f"{TRANSCRIBE_ATTEMPTS} attempts",
         ),
-        "full_text": "",
-        "segments": [],
-    }
+        {
+            "original_type": "EmptyTranscriptError",
+            "content_path": str(clip),
+            "stage": "transcription",
+            "profile": None,
+        },
+    )
     assert whisper.formats == [("spoken", 0.0, V, 0.0), ("spoken", 0.0, J, 0.0)] + [
         ("spoken", 29.5, fmt, t) for t in FALLBACK_TEMPERATURES for fmt in (V, J)
     ]
@@ -318,18 +323,22 @@ def test_every_chunk_looping_on_every_attempt_fails_the_transcription(tmp_path):
     clip = _clip(tmp_path, "spoken")
     ratios = ", ".join(f"{compression_ratio(loop):.2f}" for loop in LOOPS.values())
     with _Whisper(untimed_loop=[("spoken", 0.0), ("spoken", 29.5)]) as whisper:
-        transcript = _processor(whisper.url).transcribe_audio(clip, tmp_path)
+        with pytest.raises(ContentProcessingError) as raised:
+            _processor(whisper.url).transcribe_audio(clip, tmp_path)
 
-    assert transcript == {
-        "video_id": "spoken",
-        "error": (
+    assert (raised.value.args, raised.value.context) == (
+        (
             f"{clip}: chunk 1 (29.50-45.00s) came back unusable on all "
             f"{TRANSCRIBE_ATTEMPTS} attempts: 6 repetition loops (compression "
-            f"ratio {ratios}, above 2.4) and 0 empty"
+            f"ratio {ratios}, above 2.4) and 0 empty",
         ),
-        "full_text": "",
-        "segments": [],
-    }
+        {
+            "original_type": "GarbledTranscriptError",
+            "content_path": str(clip),
+            "stage": "transcription",
+            "profile": None,
+        },
+    )
     assert whisper.formats == [
         ("spoken", start, fmt, t)
         for start in (0.0, 29.5)
@@ -343,17 +352,21 @@ def test_a_failed_untimed_request_fails_the_transcription_without_another_attemp
 ):
     clip = _clip(tmp_path, "spoken")
     with _Whisper(untimed_unavailable=[("spoken", 29.5)]) as whisper:
-        transcript = _processor(whisper.url).transcribe_audio(clip, tmp_path)
+        with pytest.raises(ContentProcessingError) as raised:
+            _processor(whisper.url).transcribe_audio(clip, tmp_path)
 
-    assert transcript == {
-        "video_id": "spoken",
-        "error": (
+    assert (raised.value.args, raised.value.context) == (
+        (
             "503 Server Error: Service Unavailable for url: "
-            f"{whisper.url}/v1/audio/transcriptions"
+            f"{whisper.url}/v1/audio/transcriptions",
         ),
-        "full_text": "",
-        "segments": [],
-    }
+        {
+            "original_type": "HTTPError",
+            "content_path": str(clip),
+            "stage": "transcription",
+            "profile": None,
+        },
+    )
     assert whisper.formats == [
         ("spoken", 0.0, V, 0.0),
         ("spoken", 0.0, J, 0.0),

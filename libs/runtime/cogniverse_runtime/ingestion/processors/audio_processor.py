@@ -32,6 +32,7 @@ from cogniverse_core.common.models.whisper_transcription import (
 )
 from cogniverse_foundation.config.inference_auth import endpoint_root, inference_headers
 
+from ..exceptions import ContentProcessingError
 from ..processor_base import BaseProcessor
 from .served_model import resolve_served_model_id
 
@@ -129,7 +130,14 @@ class AudioProcessor(BaseProcessor):
     def transcribe_audio(
         self, video_path: Path, output_dir: Path = None, cache=None
     ) -> dict[str, Any]:
-        """Transcribe audio from video."""
+        """Transcribe audio from video.
+
+        A container with no audio stream yields an empty transcript.
+
+        Raises:
+            ContentProcessingError: transcription failed; nothing is written
+                or cached.
+        """
         self.logger.info(f"🎤 Transcribing audio from: {video_path.name}")
 
         video_id = video_path.stem
@@ -190,12 +198,12 @@ class AudioProcessor(BaseProcessor):
 
         except Exception as e:
             self.logger.error(f"   ❌ Audio transcription failed: {e}")
-            return {
-                "video_id": video_id,
-                "error": str(e),
-                "full_text": "",
-                "segments": [],
-            }
+            raise ContentProcessingError(
+                str(e),
+                content_path=video_path,
+                stage="transcription",
+                original_type=type(e).__name__,
+            ) from e
 
     @staticmethod
     def _has_audio_stream(video_path: Path) -> bool:

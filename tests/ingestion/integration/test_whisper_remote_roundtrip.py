@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processing_strategy_set import (
     ProcessingStrategySet,
 )
@@ -254,19 +255,22 @@ def test_language_auto_is_omitted_from_request(stub_whisper, tmp_path):
     )
 
 
-def test_pod_500_surfaces_as_error_dict(stub_whisper, tmp_path):
-    """A pod-side 5xx must produce the error-shaped result dict (the
-    same shape ``transcribe_audio`` produces for any exception in the
-    local path), not a silently-empty 'success' that downstream stages
-    would treat as a real but empty transcript."""
+def test_pod_500_raises_with_the_file_and_stage(stub_whisper, tmp_path):
+    """A pod-side 5xx raises ``ContentProcessingError`` naming the file and
+    the transcription stage, with the HTTP error chained; nothing is written,
+    so no downstream stage reads an empty transcript as a real one."""
 
     class _Failing(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             return
 
         def do_GET(self) -> None:
-            self.send_response(404)
+            body = b'{"data": [{"id": "openai/whisper-base"}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
 
         def do_POST(self) -> None:
             self.send_response(500)
@@ -286,14 +290,21 @@ def test_pod_500_surfaces_as_error_dict(stub_whisper, tmp_path):
             model="base",
             endpoint=f"http://127.0.0.1:{port}",
         )
-        result = processor.transcribe_audio(audio_path, output_dir=tmp_path)
+        with pytest.raises(ContentProcessingError) as raised:
+            processor.transcribe_audio(audio_path, output_dir=tmp_path)
 
-        assert "error" in result, (
-            "pod-side 500 must produce an error-shaped result, "
-            "not a silently-empty success"
+        assert raised.value.args == (
+            "500 Server Error: Internal Server Error for url: "
+            f"http://127.0.0.1:{port}/v1/audio/transcriptions",
         )
-        assert result["full_text"] == ""
-        assert result["segments"] == []
+        assert raised.value.context == {
+            "original_type": "HTTPError",
+            "content_path": str(audio_path),
+            "stage": "transcription",
+            "profile": None,
+        }
+        assert raised.value.__cause__.response.status_code == 500
+        assert list((tmp_path / "transcripts").iterdir()) == []
     finally:
         server.shutdown()
         server.server_close()
