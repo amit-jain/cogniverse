@@ -789,7 +789,7 @@ def write_startup_config(
 
 
 def _resolve_library_env_defaults() -> dict[str, str | int | float | bool | None]:
-    """Read the library-module defaults from the shared runtime resolver."""
+    """Read the library-module defaults from foundation's entrypoint resolver."""
     return _resolve_library_env_defaults_from_entrypoint()
 
 
