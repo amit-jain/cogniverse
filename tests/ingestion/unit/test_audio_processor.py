@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory

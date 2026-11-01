@@ -19,7 +19,7 @@ PROFILE = "video_colpali_smol500_mv_frame"
 
 @pytest.fixture()
 def registry(tmp_path, monkeypatch):
-    import cogniverse_core.registries.registry as registry_module
+    import cogniverse_runtime.ingestion.strategy_registry as registry_module
     from cogniverse_vespa.ranking_strategy_extractor import (
         extract_all_ranking_strategies,
         save_ranking_strategies,

@@ -108,8 +108,9 @@ def main():
     if args.test_multiple_strategies:
         args.all_strategies = True
 
-    # Import and run ExperimentTracker
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
+    from cogniverse_foundation.config.utils import create_default_config_manager
 
     tracker = ExperimentTracker(
         tenant_id=args.tenant_id,
@@ -121,8 +122,9 @@ def main():
         llm_base_url=args.llm_base_url,
     )
 
-    # Get configurations
     tracker.get_experiment_configurations(
+        config_manager=create_default_config_manager(),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         profiles=args.profiles,
         strategies=args.strategies,
         all_strategies=args.all_strategies,

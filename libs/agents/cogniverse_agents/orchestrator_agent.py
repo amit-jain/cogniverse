@@ -55,54 +55,16 @@ from cogniverse_core.events import (
     publish_phase,
     raise_if_cancelled,
 )
+from cogniverse_core.messaging import InboundQueue
+from cogniverse_core.messaging_redis import (
+    RedisInboundQueue,
+    resolve_inbound_queue_registry,
+)
 from cogniverse_foundation.telemetry.context import trace_headers
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     record_span_io,
 )
-
-# Per-session inbound messaging — looked up lazily so the orchestrator
-# can run without the runtime layer wired (e.g. agent-only unit tests
-# don't import cogniverse_runtime). When the import fails we operate
-# as if no inbound channel is available — drain becomes a no-op.
-try:
-    from cogniverse_runtime.messaging import (
-        InboundQueue as _InboundQueue,
-    )
-    from cogniverse_runtime.messaging import (
-        get_inbound_queue_registry as _get_inbound_queue_registry,
-    )
-except ImportError:  # pragma: no cover — runtime not wired in agent-only contexts
-    _InboundQueue = None  # type: ignore[assignment]
-    _get_inbound_queue_registry = None  # type: ignore[assignment]
-
-
-async def _resolve_inbound_registry_for_orchestrator(redis_url: str = ""):
-    """Pick in-pod vs Redis backend from a caller-supplied URL.
-
-    Mirrors the routers/agents.py helper so the HTTP route and the
-    orchestrator hit the same registry instance per pod. When
-    ``redis_url`` is non-empty, both go through the cross-pod Redis
-    backend and messages routed across pods land where the
-    orchestrator drains them.
-
-    The caller MUST source ``redis_url`` from
-    ``SystemConfig.redis_url`` (populated at runtime startup from
-    the ``REDIS_URL`` env var). This function does not read env.
-    """
-    if _get_inbound_queue_registry is None:
-        return None
-    if redis_url:
-        try:
-            from cogniverse_runtime.messaging_redis import (
-                get_redis_inbound_queue_registry as _get_redis_reg,
-            )
-
-            return await _get_redis_reg(redis_url)
-        except ImportError:  # pragma: no cover
-            pass
-    return _get_inbound_queue_registry()
-
 
 if TYPE_CHECKING:
     from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
@@ -1253,14 +1215,12 @@ class OrchestratorAgent(
         # /agents/{name}/message`` see 202 instead of 404. Closed in
         # the ``finally`` block below; closure makes subsequent POSTs
         # 404 and raises ``QueueClosedError`` on any in-flight enqueue.
-        inbound_queue: Optional["_InboundQueue"] = None
-        if session_id and _get_inbound_queue_registry is not None:
+        inbound_queue: InboundQueue | RedisInboundQueue | None = None
+        if session_id:
             try:
-                _reg = await _resolve_inbound_registry_for_orchestrator(
-                    redis_url=self._config_manager.get_system_config().redis_url
+                _reg = await resolve_inbound_queue_registry(
+                    self._config_manager.get_system_config().redis_url
                 )
-                if _reg is None:
-                    raise RuntimeError("no inbound registry available")
                 inbound_queue = await _reg.get_or_create_queue(session_id, tenant_id)
             except ValueError as exc:
                 # Cross-tenant session collision — surface as a routing
@@ -1507,13 +1467,12 @@ class OrchestratorAgent(
             # /agents/{name}/message for this session_id return 404 and
             # any race with an in-flight enqueue surfaces
             # QueueClosedError (handled by the HTTP route as 404).
-            if session_id and _get_inbound_queue_registry is not None:
+            if session_id:
                 try:
-                    _reg = await _resolve_inbound_registry_for_orchestrator(
-                        redis_url=self._config_manager.get_system_config().redis_url
+                    _reg = await resolve_inbound_queue_registry(
+                        self._config_manager.get_system_config().redis_url
                     )
-                    if _reg is not None:
-                        await _reg.close_queue(session_id)
+                    await _reg.close_queue(session_id)
                 except Exception as exc:  # noqa: BLE001 — log + degrade
                     logger.warning(
                         "Inbound session close failed for session_id=%s: %s",
@@ -2776,7 +2735,7 @@ class OrchestratorAgent(
         workflow_id: str,
         session_id: Optional[str],
         agent_results_sink: Dict[str, Any],
-        inbound_queue: Optional["_InboundQueue"] = None,
+        inbound_queue: InboundQueue | RedisInboundQueue | None = None,
         execution_order_sink: Optional[List[str]] = None,
         agent_observations_sink: Optional[List[Dict[str, Any]]] = None,
         seed_evidence: Optional[List[Dict[str, Any]]] = None,

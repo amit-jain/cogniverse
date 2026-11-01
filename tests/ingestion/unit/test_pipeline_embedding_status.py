@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import requests
 
-from cogniverse_runtime.ingestion.exceptions import (
+from cogniverse_core.ingestion.exceptions import (
     EmbeddingGenerationError,
     describe_segment_failures,
     is_transient_failure,

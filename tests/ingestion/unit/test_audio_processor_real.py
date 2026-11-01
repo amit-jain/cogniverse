@@ -11,7 +11,7 @@ import pytest
 
 from cogniverse_core.common.cache import CacheConfig, CacheManager
 from cogniverse_core.common.cache.pipeline_cache import PipelineArtifactCache
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
 

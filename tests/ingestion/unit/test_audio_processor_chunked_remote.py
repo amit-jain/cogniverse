@@ -35,7 +35,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     pcm16_wav_samples,
     split_for_whisper,
 )
-from cogniverse_runtime.ingestion.exceptions import ContentProcessingError
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]

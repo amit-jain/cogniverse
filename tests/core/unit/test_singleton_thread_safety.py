@@ -75,7 +75,7 @@ def test_get_queue_manager_builds_once_under_race(monkeypatch):
 
 @pytest.mark.unit
 def test_get_registry_builds_once_under_race(monkeypatch):
-    import cogniverse_core.registries.registry as mod
+    import cogniverse_runtime.ingestion.strategy_registry as mod
 
     mod._registry = None
     mod.StrategyRegistry._instance = None
@@ -95,7 +95,7 @@ def test_get_registry_builds_once_under_race(monkeypatch):
 
 @pytest.mark.unit
 def test_get_registry_recovers_after_constructor_failure(monkeypatch):
-    import cogniverse_core.registries.registry as mod
+    import cogniverse_runtime.ingestion.strategy_registry as mod
 
     attempts = 0
     ready = object()

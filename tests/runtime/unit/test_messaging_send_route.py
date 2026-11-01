@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from cogniverse_runtime import messaging
+from cogniverse_core import messaging
 from cogniverse_runtime.routers import admin
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]

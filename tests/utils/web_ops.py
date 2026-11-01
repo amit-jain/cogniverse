@@ -41,6 +41,7 @@ from fastapi import FastAPI
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.tenant_utils import parse_tenant_id
 from cogniverse_core.memory.manager import Mem0MemoryManager, affirm_memory_profile
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -51,7 +52,6 @@ from cogniverse_runtime.cluster_events import CONFIG_EVENT_HANDLERS, ClusterEven
 from cogniverse_runtime.harness_keys import HarnessKeyStore
 from cogniverse_runtime.ingestion_worker import status_api
 from cogniverse_runtime.ingestion_worker import worker as ingest_worker
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _claim_loop
 from cogniverse_runtime.routers import (
     admin,

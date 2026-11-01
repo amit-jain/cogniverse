@@ -27,19 +27,17 @@ libs/runtime/cogniverse_runtime/ingestion/
 ├── pipeline_builder.py            # Pipeline construction utilities
 ├── strategy_factory.py            # Creates strategy sets from config
 ├── strategy.py                    # Strategy/StrategyConfig — unified processing/ranking/storage
-│                                   # strategy model used by cogniverse_core.registries.registry
-│                                   # (distinct from the BaseStrategy processors below)
+│                                   # strategy model (distinct from the BaseStrategy processors below)
+├── strategy_registry.py           # StrategyRegistry / get_registry — process-wide StrategyConfig
 ├── strategies.py                  # 18 BaseStrategy implementations (Frame, Chunk, SingleVector,
 │                                   # Image, AudioFile, Document, DocumentVisual, Code, etc.)
 ├── processing_strategy_set.py     # Strategy container with execution flow
 ├── processor_manager.py           # Manages processor instances
 ├── processor_base.py              # Base classes for processors and strategies
-├── exceptions.py                  # Pipeline-specific exceptions
 └── processors/
     ├── keyframe_processor.py      # Histogram-based keyframe extraction
     ├── chunk_processor.py         # FFmpeg-based chunk extraction
     ├── audio_processor.py         # Whisper transcription
-    ├── audio_embedding_generator.py # Audio embedding generation
     ├── vlm_processor.py           # VLM description generation
     ├── vlm_descriptor.py          # VLM description core logic
     ├── served_model.py            # Served model-id discovery for /v1 endpoints
@@ -60,7 +58,6 @@ libs/runtime/cogniverse_runtime/ingestion_worker/
 ├── worker.py                  # Long-lived Redis-Streams consumer; pod entrypoint
 ├── queue.py                   # XADD / XREADGROUP / XACK helpers + IngestJob model
 ├── idempotency.py             # SHA-keyed dedup: same file SHA → same ingest_id
-├── redis_client.py            # aioredis pool factory
 ├── minio_client.py            # boto3 wrapper for the cogniverse-ingest bucket
 ├── submit_api.py              # enqueue_ingestion — queue submission called by the POST /ingestion/upload handler
 ├── status_api.py              # GET /ingestion/{id}/status + /events route handlers
@@ -861,7 +858,10 @@ strategy_set = StrategyFactory.create_from_profile_config(profile_config)
 
 - Uses dynamic imports (`importlib`) to instantiate strategy classes
 - No hardcoded if/elif logic - fully config-driven
-- All strategy classes must be in `cogniverse_runtime.ingestion.strategies`
+- All strategy classes must be in `cogniverse_runtime.ingestion.strategies`,
+  each registered under its class name in the `cogniverse.ingestion.strategies`
+  entry-point group (`libs/runtime/pyproject.toml`), which is how core's
+  `ProfileValidator` checks a profile's strategy classes
 
 #### Profile-level `inference_services` injection (opt-in)
 
@@ -1032,7 +1032,7 @@ stage `error`, a malformed result, nothing fed, or documents lost with no
 segment named.
 
 A segment's embedding call gets a second attempt only when the first fails
-transiently (`ingestion.exceptions.is_transient_failure`: a transport error, a
+transiently (`cogniverse_core.ingestion.exceptions.is_transient_failure`: a transport error, a
 timeout or an HTTP 5xx anywhere in the cause chain); an HTTP 4xx or malformed
 input fails it at once. EmbeddingGemma 2 segment and audio-window calls
 (`embed_messages(..., retried=False)`) and remote ColPali/ColQwen chunk and
@@ -1668,7 +1668,7 @@ class VideoSegment:
 These plain classes back the processors above and are not auto-discovered by
 `ProcessorManager` themselves:
 
-- `AudioEmbeddingGenerator` (`audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. `generate_semantic_embedding(text)` raises `EmbeddingGenerationError` for blank text or a failed embedder call, never a zero vector; `generate_embeddings` returns `None` for the semantic vector when there is no transcript. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
+- `AudioEmbeddingGenerator` (`cogniverse_core/common/models/audio_embedding_generator.py`) — lazy CLAP loading and acoustic embedding generation; used by `EmbeddingGeneratorImpl._process_audio_segments()`. `generate_semantic_embedding(text)` raises `EmbeddingGenerationError` for blank text or a failed embedder call, never a zero vector; `generate_embeddings` returns `None` for the semantic vector when there is no transcript. Remote (`clap_endpoint_url`) calls reuse one pooled `httpx.Client` across the instance instead of opening a connection per segment; `close()` releases that pooled client.
 - `VLMDescriptor` (`vlm_descriptor.py`) — HTTP client for an OpenAI-compatible `/v1` vision chat endpoint; used by `VLMProcessor`.
 - `pool_document_tokens` (`embedding_generator/token_pooling.py`) — hierarchical token pooling of a document's multi-vector before feed (Ward-linkage clusters of its tokens, cut at `n_tokens // pool_factor`, each mean-pooled and L2-renormalized), the method of colpali_engine's `HierarchicalTokenPooler` in numpy and scipy. `EmbeddingGeneratorImpl` applies it to frame, chunk and image multi-vectors when the profile sets `model_config.token_pool_factor`; queries are never pooled.
 
@@ -2124,7 +2124,7 @@ pipeline_cache:
 
 **Pipeline Exceptions**:
 ```python
-from cogniverse_runtime.ingestion.exceptions import PipelineException
+from cogniverse_core.ingestion.exceptions import PipelineException
 
 try:
     result = await pipeline.process_video_async(video_path)

@@ -19,7 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from cogniverse_runtime.messaging import (
+from cogniverse_core.messaging import (
     QueueClosedError,
     get_inbound_queue_registry,
     reset_inbound_queue_registry_for_testing,
@@ -363,10 +363,10 @@ def test_get_session_returns_404_when_not_active(client):
 
 def test_queue_closed_error_is_public_for_consumers():
     # Trivial but locked: the HTTP route catches QueueClosedError, so
-    # the symbol MUST stay importable from cogniverse_runtime.messaging.
+    # the symbol MUST stay importable from cogniverse_core.messaging.
     # A refactor that hides it internally would break the route and
     # surface only as a 500 in production — this catches it at lint time.
-    assert QueueClosedError.__module__ == "cogniverse_runtime.messaging"
+    assert QueueClosedError.__module__ == "cogniverse_core.messaging"
 
 
 # --------------------------------------------------------------------- #

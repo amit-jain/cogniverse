@@ -1,11 +1,11 @@
 """Redis-backed durable cross-pod inbound messaging.
 
 Replaces the in-pod
-:class:`cogniverse_runtime.messaging.InboundQueueRegistry`
+:class:`cogniverse_core.messaging.InboundQueueRegistry`
 singleton with a Redis-backed implementation so messages survive
 pod restarts AND route correctly across pods sharing the same
-Redis instance. Activated when ``REDIS_URL`` is set in the runtime
-env (see ``routers.agents._resolve_inbound_registry``).
+Redis instance. Activated when ``SystemConfig.redis_url`` is set (see
+:func:`resolve_inbound_queue_registry`).
 
 Redis state shape:
 
@@ -17,15 +17,12 @@ Redis state shape:
   ``LPUSH``; ``drain`` runs a Lua script that returns all elements
   AND clears the list atomically.
 
-Wiring:
-
-* ``REDIS_URL`` env set → callers use :class:`RedisInboundQueueRegistry`
-  via :func:`get_inbound_queue_registry_from_env`.
-* ``REDIS_URL`` unset → in-pod singleton from ``messaging.py``.
-
-The two paths share the same public surface (``InboundQueue`` +
-``InboundQueueRegistry`` shape) so the HTTP route and orchestrator
-don't branch — only the registry-factory does.
+Wiring: :func:`resolve_inbound_queue_registry` returns
+:class:`RedisInboundQueueRegistry` for a non-empty Redis URL and the
+in-pod singleton from ``messaging.py`` for an empty one. The two share
+one public surface (``InboundQueue`` + ``InboundQueueRegistry`` shape),
+so the HTTP route and the orchestrator call that one function and don't
+branch.
 """
 
 from __future__ import annotations
@@ -39,10 +36,12 @@ from typing import Dict, List, Optional
 
 import redis.asyncio as aioredis
 
-from cogniverse_runtime.messaging import (
+from cogniverse_core.messaging import (
     InboundMessage,
+    InboundQueueRegistry,
     OutboundMessage,
     QueueClosedError,
+    get_inbound_queue_registry,
 )
 
 logger = logging.getLogger(__name__)
@@ -201,7 +200,7 @@ class RedisInboundQueueRegistry:
     """Cross-pod registry for :class:`RedisInboundQueue` instances.
 
     Mirrors the public surface of the in-pod
-    :class:`cogniverse_runtime.messaging.InboundQueueRegistry` so the
+    :class:`cogniverse_core.messaging.InboundQueueRegistry` so the
     HTTP route and orchestrator can use either backend
     interchangeably.
 
@@ -336,13 +335,26 @@ async def get_redis_inbound_queue_registry(
     """
     global _redis_registry_singleton
     if _redis_registry_singleton is None:
-        from cogniverse_runtime.ingestion_worker.redis_client import get_redis
+        from cogniverse_core.redis_client import get_redis
 
         redis = await get_redis(redis_url)
         _redis_registry_singleton = RedisInboundQueueRegistry(
             redis, active_ttl_seconds=active_ttl_seconds
         )
     return _redis_registry_singleton
+
+
+async def resolve_inbound_queue_registry(
+    redis_url: str,
+) -> RedisInboundQueueRegistry | InboundQueueRegistry:
+    """The inbound registry for ``redis_url`` (``SystemConfig.redis_url``):
+    the Redis-backed singleton when it is set, the in-pod singleton when it
+    is empty. The HTTP route and the orchestrator both resolve through this,
+    so a session registered by one is the session the other enqueues into.
+    """
+    if redis_url:
+        return await get_redis_inbound_queue_registry(redis_url)
+    return get_inbound_queue_registry()
 
 
 def reset_redis_inbound_queue_registry_for_testing() -> None:
@@ -412,7 +424,7 @@ async def get_redis_outbound_queue(redis_url: str) -> RedisOutboundQueue:
     """
     global _redis_outbound_singleton
     if _redis_outbound_singleton is None:
-        from cogniverse_runtime.ingestion_worker.redis_client import get_redis
+        from cogniverse_core.redis_client import get_redis
 
         redis = await get_redis(redis_url)
         _redis_outbound_singleton = RedisOutboundQueue(redis)

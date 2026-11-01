@@ -83,8 +83,8 @@ cogniverse_core/
 │   ├── schema_deploy_lease.py   # Cross-process lease on the application package
 │   ├── adapter_store_registry.py # AdapterStoreRegistry (entry-point auto-discovery)
 │   ├── workflow_store_registry.py # WorkflowStoreRegistry (entry-point auto-discovery)
-│   ├── exceptions.py            # Registry exceptions
-│   └── registry.py              # Base registry class
+│   ├── ingestion_strategy_registry.py # IngestionStrategyRegistry (entry-point auto-discovery)
+│   └── exceptions.py            # Registry exceptions
 ├── memory/                      # Memory system
 │   ├── manager.py               # Mem0MemoryManager (add_memory, search_memory, drop_session, lifecycle tick)
 │   ├── schema.py                # KnowledgeSchema, KnowledgeRegistry, Retention, Sensitivity, Pinnable, ContradictionPolicy
@@ -118,6 +118,11 @@ cogniverse_core/
 ├── durable/                     # Durable execution for long-running workflows (see Durable Execution section)
 │   ├── pipeline_checkpoint.py   # PipelineCheckpoint / PipelineCheckpointStatus / PipelineCheckpointConfig
 │   └── pipeline_checkpoint_storage.py # PipelineCheckpointStorage (span persist + resume lookup)
+├── messaging.py                 # In-pod inbound session queues + outbound delivery queue
+├── messaging_redis.py           # Redis-backed cross-pod variants + resolve_inbound_queue_registry
+├── redis_client.py              # Process-wide redis.asyncio pool (get_redis / close_redis)
+├── ingestion/                   # Ingestion failure contract (see Ingestion Exceptions section)
+│   └── exceptions.py            # PipelineException hierarchy, segment failure records, is_transient_failure
 ├── query/                       # Query encoding utilities (see Query Encoding section)
 │   └── encoders.py              # QueryEncoder implementations + QueryEncoderFactory
 ├── factories/                   # Factory classes
@@ -920,7 +925,7 @@ by tenant and schema name. `refusal` is the recorded refusal when it was
 recorded for the definition shipped now, else `None`: the migration has not
 reached the schema yet. A registry or refusal read failure raises.
 
-### AdapterStoreRegistry / WorkflowStoreRegistry
+### AdapterStoreRegistry / WorkflowStoreRegistry / IngestionStrategyRegistry
 
 Thin subclasses of `cogniverse_foundation.registry.EntryPointRegistry` that
 auto-discover implementations registered via Python entry points, so
@@ -935,6 +940,9 @@ from cogniverse_core.registries import AdapterStoreRegistry, WorkflowStoreRegist
 #
 #   [project.entry-points."cogniverse.workflow.stores"]
 #   telemetry = "cogniverse_agents.workflow.telemetry_workflow_store:TelemetryWorkflowStore"
+#
+#   [project.entry-points."cogniverse.ingestion.strategies"]
+#   FrameSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:FrameSegmentationStrategy"
 
 adapter_store = AdapterStoreRegistry.get(
     name="vespa", config={"backend_url": "http://localhost", "backend_port": 8080}
@@ -943,6 +951,11 @@ workflow_store = WorkflowStoreRegistry.get(
     name="telemetry", config={"telemetry_provider": telemetry_provider}
 )
 ```
+
+`IngestionStrategyRegistry` (`registries/ingestion_strategy_registry.py`)
+holds classes, not instances: the runtime registers each ingestion strategy
+class under its class name, and `ProfileValidator` checks a profile's
+`strategies.<kind>.class` with `IngestionStrategyRegistry.is_available(name)`.
 
 ---
 
@@ -2284,6 +2297,39 @@ result = await vlm.analyze_visual_content(
 
 ---
 
+## Session Messaging
+
+`cogniverse_core/messaging.py` holds the per-session inbound queues
+(`InboundMessage`, `InboundQueue`, `InboundQueueRegistry`,
+`get_inbound_queue_registry()`) and the outbound delivery queue
+(`OutboundMessage`, `OutboundQueue`, `get_outbound_queue()`);
+`cogniverse_core/messaging_redis.py` holds their Redis-backed cross-pod
+variants. `await resolve_inbound_queue_registry(redis_url)` returns the
+Redis-backed registry singleton for a non-empty URL and the in-pod singleton
+for an empty one; the runtime's `POST /agents/{name}/message` route and
+`OrchestratorAgent` both resolve through it, so a session the orchestrator
+registers is the one the route enqueues into. Both Redis singletons use the
+process-wide pool from `cogniverse_core/redis_client.py` (`get_redis(url)`,
+`close_redis()`), which the ingestion queue shares. The runtime guide
+(`docs/modules/runtime.md`, "Inbound messaging") describes the Redis state.
+
+---
+
+## Ingestion Exceptions
+
+`cogniverse_core/ingestion/exceptions.py` holds the failure contract the
+runtime's ingestion pipeline and core's model clients share. `PipelineException(message,
+context)` appends its context to `str()`; `ContentProcessingError`,
+`EmbeddingGenerationError` (whose `segment_id` names the failed segment),
+`BackendError` and `ProcessorError` subclass it, and the `wrap_*_error`
+helpers build each from a caught exception. `failure_record`,
+`segment_failure` and `describe_segment_failures` build and render the
+per-segment failures a run reports. `is_transient_failure(error)` is true when
+a transport error, a timeout or an HTTP 5xx sits in the error's cause chain;
+an HTTP 4xx and everything else are permanent.
+
+---
+
 ## Model Loaders
 
 **Location:** `common/models/`
@@ -2373,6 +2419,19 @@ returns `video_id`, `video_path`, `language`, `language_probability`,
 `output_dir` (the OutputManager's processing dir when unset). A failed
 transcription returns `video_id`, `video_path`, `error` and `created_at`.
 `AudioAnalysisAgent` uses it when no `whisper_endpoint` is configured.
+
+### Audio embeddings (audio_embedding_generator.py)
+
+`AudioEmbeddingGenerator(clap_model="laion/clap-htsat-unfused",
+semantic_model=None, clap_endpoint_url=None, clap_headers=None)` produces the
+512-dimension CLAP acoustic embedding (`generate_acoustic_embedding`) through
+the `clap_embed` service when `clap_endpoint_url` is set, otherwise in process
+with `transformers` (loaded on first use), and the 768-dimension semantic
+embedding of a transcript (`generate_semantic_embedding`) through the shared
+semantic embedder. A failed or blank-text semantic embedding raises
+`cogniverse_core.ingestion.exceptions.EmbeddingGenerationError`, never a zero
+vector. The runtime's `EmbeddingGeneratorImpl` uses it for audio segments and
+`AudioAnalysisAgent` for audio search.
 
 ### Chunked Whisper transcription (whisper_transcription.py)
 
@@ -2661,7 +2720,7 @@ Sequence: construct the backend (without a registry) -> build or reuse a
 ### ProfileValidator (validation/profile_validator.py)
 
 Validates a `BackendProfileConfig` before it is created or updated — schema
-template existence, importable strategy classes, and consistent profile
+template existence, registered strategy classes, and consistent profile
 settings — so a broken profile fails at admin-API time, not at first search.
 
 ```python
@@ -2670,6 +2729,11 @@ from cogniverse_core.validation.profile_validator import ProfileValidator
 validator = ProfileValidator(config_manager, schema_templates_dir=Path("configs/schemas"))
 errors = validator.validate_profile(profile, tenant_id="acme", is_update=False)
 ```
+
+A strategy's `class` must be a bare class name registered in the
+`cogniverse.ingestion.strategies` entry-point group; any other value fails
+with `Strategy class '<class>' is not a registered ingestion strategy.
+Registered: [<sorted names>]`.
 
 `VALID_EMBEDDING_TYPES = ["multi_vector", "single_vector"]` are the accepted
 embedding types. Profile types are the types of the shipped profiles in

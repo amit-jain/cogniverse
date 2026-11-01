@@ -17,14 +17,14 @@ import numpy as np
 import pytest
 import requests
 
+from cogniverse_core.common.models.audio_embedding_generator import (
+    AudioEmbeddingGenerator,
+)
 from cogniverse_core.common.models.semantic_embedder import (
     configure_semantic_embedder_defaults,
     reset_semantic_embedder_cache,
 )
-from cogniverse_runtime.ingestion.exceptions import EmbeddingGenerationError
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
-    AudioEmbeddingGenerator,
-)
+from cogniverse_core.ingestion.exceptions import EmbeddingGenerationError
 
 
 def test_clap_failure_raises_instead_of_zero_vector():

@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
+from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
 

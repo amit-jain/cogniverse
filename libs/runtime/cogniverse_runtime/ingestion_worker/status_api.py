@@ -23,9 +23,9 @@ import re
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from cogniverse_core.redis_client import get_redis
 from cogniverse_runtime.http_errors import failure_response
 from cogniverse_runtime.ingestion_worker import queue
-from cogniverse_runtime.ingestion_worker.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
 

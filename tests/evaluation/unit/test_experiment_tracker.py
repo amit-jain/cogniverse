@@ -8,7 +8,31 @@ from unittest.mock import Mock, mock_open, patch
 import pandas as pd
 import pytest
 
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import BackendProfileConfig
+from tests.utils.memory_store import InMemoryConfigStore
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+VIDEO_COMMON = [
+    ("bm25_only", "Text Only"),
+    ("float_float", "Float"),
+    ("binary_binary", "Binary"),
+    ("float_binary", "Float-Binary"),
+    ("phased", "Phased"),
+    ("hybrid_binary_bm25", "Hybrid + Desc"),
+    ("hybrid_binary_bm25_no_description", "Hybrid (No Desc)"),
+]
+SIX_COMMON = [
+    ("bm25_only", "Text Only"),
+    ("float_float", "Float"),
+    ("binary_binary", "Binary"),
+    ("float_binary", "Float-Binary"),
+    ("phased", "Phased"),
+    ("hybrid_binary_bm25", "Hybrid + Desc"),
+]
 
 
 class TestExperimentTracker:
@@ -112,112 +136,158 @@ class TestExperimentTracker:
 
         assert captured["config"]["evaluation"]["enable_quality_evaluators"] is True
 
-    @pytest.mark.unit
-    def test_get_experiment_configurations_default(self, tracker):
-        """Test getting experiment configurations with defaults."""
-        with patch(
-            "cogniverse_core.registries.registry.get_registry"
-        ) as mock_get_registry:
-            mock_registry = Mock()
-            mock_registry.list_profiles.return_value = ["profile1", "profile2"]
-            mock_registry.list_ranking_strategies.return_value = [
-                "binary_binary",
-                "float_float",
-                "custom_strategy",
-            ]
-            mock_get_registry.return_value = mock_registry
-
-            configs = tracker.get_experiment_configurations()
-
-            assert len(configs) == 2
-            assert configs[0]["profile"] == "profile1"
-            assert configs[1]["profile"] == "profile2"
-
-            # Should filter to common strategies only
-            strategies = [strategy for strategy, desc in configs[0]["strategies"]]
-            assert "binary_binary" in strategies
-            assert "float_float" in strategies
-            assert "custom_strategy" not in strategies
+    @pytest.fixture
+    def catalog(self, monkeypatch):
+        """The shipped profiles (configs/config.json) and schemas, read through
+        a real ConfigManager and FilesystemSchemaLoader."""
+        monkeypatch.chdir(REPO_ROOT)
+        monkeypatch.delenv("COGNIVERSE_CONFIG", raising=False)
+        return {
+            "config_manager": ConfigManager(store=InMemoryConfigStore()),
+            "schema_loader": FilesystemSchemaLoader(REPO_ROOT / "configs" / "schemas"),
+        }
 
     @pytest.mark.unit
-    def test_get_experiment_configurations_specific_profiles(self, tracker):
-        """Test getting configurations for specific profiles."""
-        with patch(
-            "cogniverse_core.registries.registry.get_registry"
-        ) as mock_get_registry:
-            mock_registry = Mock()
-            mock_registry.list_ranking_strategies.return_value = [
-                "binary_binary",
-                "float_float",
-            ]
-            mock_get_registry.return_value = mock_registry
+    def test_get_experiment_configurations_default(self, tracker, catalog):
+        """Every shipped profile with a common strategy, in catalog order, each
+        with its schema's common rank profiles in schema order."""
+        configs = tracker.get_experiment_configurations(**catalog)
 
-            configs = tracker.get_experiment_configurations(profiles=["profile1"])
-
-            assert len(configs) == 1
-            assert configs[0]["profile"] == "profile1"
-
-    @pytest.mark.unit
-    def test_get_experiment_configurations_specific_strategies(self, tracker):
-        """Test getting configurations for specific strategies."""
-        with patch(
-            "cogniverse_core.registries.registry.get_registry"
-        ) as mock_get_registry:
-            mock_registry = Mock()
-            mock_registry.list_profiles.return_value = ["profile1"]
-            mock_registry.list_ranking_strategies.return_value = [
-                "binary_binary",
-                "float_float",
-                "phased",
-            ]
-            mock_get_registry.return_value = mock_registry
-
-            configs = tracker.get_experiment_configurations(
-                strategies=["binary_binary"]
-            )
-
-            assert len(configs) == 1
-            strategies = [strategy for strategy, desc in configs[0]["strategies"]]
-            assert strategies == ["binary_binary"]
+        assert configs == [
+            {"profile": "video_colpali_smol500_mv_frame", "strategies": VIDEO_COMMON},
+            {"profile": "image_colpali_mv", "strategies": SIX_COMMON},
+            {"profile": "document_text_semantic", "strategies": SIX_COMMON},
+            {"profile": "document_visual_colpali", "strategies": SIX_COMMON},
+            {
+                "profile": "lateon_mv",
+                "strategies": [
+                    ("float_float", "Float"),
+                    ("float_binary", "Float-Binary"),
+                    ("bm25_only", "Text Only"),
+                    ("hybrid_binary_bm25", "Hybrid + Desc"),
+                ],
+            },
+            {"profile": "video_colqwen_omni_mv_chunk_30s", "strategies": VIDEO_COMMON},
+            {
+                "profile": "video_embeddinggemma2_sv_chunk_6s",
+                "strategies": [
+                    ("bm25_only", "Text Only"),
+                    ("binary_binary", "Binary"),
+                    ("float_float", "Float"),
+                    ("float_binary", "Float-Binary"),
+                    ("phased", "Phased"),
+                    ("hybrid_binary_bm25", "Hybrid + Desc"),
+                ],
+            },
+            {
+                "profile": "code_lateon_mv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            },
+        ]
+        assert tracker.configurations == configs
 
     @pytest.mark.unit
-    def test_get_experiment_configurations_all_strategies(self, tracker):
-        """Test getting configurations with all strategies."""
-        with patch(
-            "cogniverse_core.registries.registry.get_registry"
-        ) as mock_get_registry:
-            mock_registry = Mock()
-            mock_registry.list_profiles.return_value = ["profile1"]
-            mock_registry.list_ranking_strategies.return_value = [
-                "binary_binary",
-                "custom_strategy",
-            ]
-            mock_get_registry.return_value = mock_registry
+    def test_get_experiment_configurations_specific_profiles(self, tracker, catalog):
+        """Only the named profiles, in the order named."""
+        configs = tracker.get_experiment_configurations(
+            profiles=["code_lateon_mv", "image_colpali_mv"], **catalog
+        )
 
-            configs = tracker.get_experiment_configurations(all_strategies=True)
-
-            assert len(configs) == 1
-            strategies = [strategy for strategy, desc in configs[0]["strategies"]]
-            assert "binary_binary" in strategies
-            assert "custom_strategy" in strategies
+        assert configs == [
+            {
+                "profile": "code_lateon_mv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            },
+            {"profile": "image_colpali_mv", "strategies": SIX_COMMON},
+        ]
+        assert tracker.configurations == configs
 
     @pytest.mark.unit
-    def test_get_experiment_configurations_registry_error(self, tracker):
-        """Test handling registry errors gracefully."""
-        with patch(
-            "cogniverse_core.registries.registry.get_registry"
-        ) as mock_get_registry:
-            mock_registry = Mock()
-            mock_registry.list_profiles.return_value = ["profile1"]
-            mock_registry.list_ranking_strategies.side_effect = Exception(
-                "Registry error"
-            )
-            mock_get_registry.return_value = mock_registry
+    def test_get_experiment_configurations_specific_strategies(self, tracker, catalog):
+        """Named strategies the schema has, in schema order; others dropped."""
+        configs = tracker.get_experiment_configurations(
+            profiles=["video_colpali_smol500_mv_frame"],
+            strategies=["hybrid_bm25_float", "phased", "no_such_strategy"],
+            **catalog,
+        )
 
-            configs = tracker.get_experiment_configurations()
+        assert configs == [
+            {
+                "profile": "video_colpali_smol500_mv_frame",
+                "strategies": [
+                    ("phased", "Phased"),
+                    ("hybrid_bm25_float", "Hybrid Bm25 Float"),
+                ],
+            }
+        ]
+        assert tracker.configurations == configs
 
-            # Should handle error and return empty list
-            assert configs == []
+    @pytest.mark.unit
+    def test_get_experiment_configurations_all_strategies(self, tracker, catalog):
+        """all_strategies keeps every rank profile, described by title case
+        where no description is set."""
+        configs = tracker.get_experiment_configurations(
+            profiles=["wiki_semantic"], all_strategies=True, **catalog
+        )
+
+        assert configs == [
+            {
+                "profile": "wiki_semantic",
+                "strategies": [
+                    ("semantic_search", "Semantic Search"),
+                    ("bm25", "Bm25"),
+                    ("hybrid", "Hybrid"),
+                ],
+            }
+        ]
+        assert tracker.configurations == configs
+
+    @pytest.mark.unit
+    def test_get_experiment_configurations_reads_the_tenants_profiles(
+        self, tracker, catalog
+    ):
+        """A profile stored for the tracker's tenant joins the catalog."""
+        catalog["config_manager"].add_backend_profile(
+            BackendProfileConfig(
+                profile_name="tenant_lateon",
+                type="document",
+                schema_name="lateon_mv",
+            ),
+            tenant_id="test:unit",
+        )
+
+        configs = tracker.get_experiment_configurations(**catalog)
+
+        assert [c["profile"] for c in configs] == [
+            "video_colpali_smol500_mv_frame",
+            "image_colpali_mv",
+            "document_text_semantic",
+            "document_visual_colpali",
+            "lateon_mv",
+            "video_colqwen_omni_mv_chunk_30s",
+            "video_embeddinggemma2_sv_chunk_6s",
+            "code_lateon_mv",
+            "tenant_lateon",
+        ]
+        assert configs[-1]["strategies"] == configs[4]["strategies"]
+        assert tracker.configurations == configs
+
+    @pytest.mark.unit
+    def test_get_experiment_configurations_skips_an_unknown_profile(
+        self, tracker, catalog
+    ):
+        """A profile the catalog lacks is skipped; the others still run."""
+        configs = tracker.get_experiment_configurations(
+            profiles=["no_such_profile", "code_lateon_mv"], **catalog
+        )
+
+        assert configs == [
+            {
+                "profile": "code_lateon_mv",
+                "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+            }
+        ]
+        assert tracker.configurations == configs
 
     @pytest.mark.unit
     def test_run_experiment_success(self, tracker):
@@ -550,9 +620,18 @@ class TestExperimentTracker:
         assert info.value.filename == "outputs/reports"
 
     @pytest.mark.unit
-    def test_main_function_with_args(self, mock_dependencies):
+    def test_main_function_with_args(self, mock_dependencies, monkeypatch):
         """Test main function with arguments."""
+        from cogniverse_evaluation.core import experiment_tracker
         from cogniverse_evaluation.core.experiment_tracker import main
+
+        monkeypatch.chdir(REPO_ROOT)
+        config_manager = ConfigManager(store=InMemoryConfigStore())
+        monkeypatch.setattr(
+            experiment_tracker,
+            "create_default_config_manager",
+            lambda: config_manager,
+        )
 
         mock_args = Mock()
         mock_args.quality_evaluators = True
@@ -582,6 +661,16 @@ class TestExperimentTracker:
 
             mock_tracker_class.assert_called_once()
             mock_tracker.get_experiment_configurations.assert_called_once()
+            kwargs = mock_tracker.get_experiment_configurations.call_args.kwargs
+            schema_loader = kwargs.pop("schema_loader")
+            assert kwargs == {
+                "config_manager": config_manager,
+                "profiles": ["profile1"],
+                "strategies": ["strategy1"],
+                "all_strategies": False,
+            }
+            assert type(schema_loader) is FilesystemSchemaLoader
+            assert schema_loader.base_path == Path("configs/schemas")
             mock_tracker.run_all_experiments.assert_called_once()
 
     @pytest.mark.unit

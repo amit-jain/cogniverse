@@ -12,7 +12,7 @@ Tests profile validation logic including:
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -39,6 +39,27 @@ def _shipped_profile_types() -> list[str]:
 
 
 SHIPPED_PROFILE_TYPES = _shipped_profile_types()
+
+REGISTERED_STRATEGIES = [
+    "AudioEmbeddingStrategy",
+    "AudioFileSegmentationStrategy",
+    "AudioTranscriptionStrategy",
+    "ChunkSegmentationStrategy",
+    "CodeSegmentationStrategy",
+    "CodeTextEmbeddingStrategy",
+    "DocumentSegmentationStrategy",
+    "DocumentTextEmbeddingStrategy",
+    "DocumentVisualEmbeddingStrategy",
+    "DocumentVisualSegmentationStrategy",
+    "FrameSegmentationStrategy",
+    "ImageSegmentationStrategy",
+    "MultiVectorEmbeddingStrategy",
+    "NoDescriptionStrategy",
+    "NoTranscriptionStrategy",
+    "SingleVectorEmbeddingStrategy",
+    "SingleVectorSegmentationStrategy",
+    "VLMDescriptionStrategy",
+]
 
 
 @pytest.fixture
@@ -506,9 +527,8 @@ class TestStrategyValidation:
             },
         }
 
-        with patch.object(validator, "_strategy_class_exists", return_value=True):
-            errors = validator._validate_strategies(valid_strategies)
-            assert not errors
+        errors = validator._validate_strategies(valid_strategies)
+        assert errors == []
 
     def test_missing_strategy_class(self, validator: ProfileValidator):
         """Strategy without 'class' field should fail."""
@@ -531,10 +551,11 @@ class TestStrategyValidation:
             }
         }
 
-        with patch.object(validator, "_strategy_class_exists", return_value=False):
-            errors = validator._validate_strategies(invalid_strategies)
-            assert errors
-            assert any("not found" in err for err in errors)
+        errors = validator._validate_strategies(invalid_strategies)
+        assert errors == [
+            "Strategy class 'NonexistentStrategy' is not a registered ingestion "
+            f"strategy. Registered: {REGISTERED_STRATEGIES}"
+        ]
 
     def test_non_dict_strategy_config(self, validator: ProfileValidator):
         """Strategy config that's not a dict should fail."""
@@ -746,43 +767,48 @@ class TestFullProfileValidation:
 
 
 class TestStrategyClassExists:
-    """Test strategy class importability checking."""
+    """Strategy classes resolve through the ``cogniverse.ingestion.strategies``
+    entry-point group the runtime registers."""
 
-    def test_simple_class_name_found(self, validator: ProfileValidator):
-        """Simple class name in common location should be found."""
-        with patch("importlib.import_module") as mock_import:
-            mock_module = MagicMock()
-            mock_module.FrameSegmentationStrategy = MagicMock
-            mock_import.return_value = mock_module
+    def test_registered_class_validates(self, validator: ProfileValidator):
+        assert validator._strategy_class_exists("FrameSegmentationStrategy") is True
+        assert validator._strategy_class_exists("CodeTextEmbeddingStrategy") is True
+        assert (
+            validator._validate_strategies(
+                {
+                    "segmentation": {
+                        "class": "FrameSegmentationStrategy",
+                        "params": {"fps": 1.0},
+                    },
+                    "embedding": {"class": "MultiVectorEmbeddingStrategy"},
+                }
+            )
+            == []
+        )
 
-            result = validator._strategy_class_exists("FrameSegmentationStrategy")
-            assert result
+    def test_unknown_class_fails_naming_the_registered_ones(
+        self, validator: ProfileValidator
+    ):
+        assert validator._strategy_class_exists("NonexistentStrategy") is False
+        assert validator._validate_strategies(
+            {"segmentation": {"class": "NonexistentStrategy"}}
+        ) == [
+            "Strategy class 'NonexistentStrategy' is not a registered ingestion "
+            f"strategy. Registered: {REGISTERED_STRATEGIES}"
+        ]
 
-    def test_simple_class_name_not_found(self, validator: ProfileValidator):
-        """Simple class name not in any location should return False."""
-        with patch("importlib.import_module") as mock_import:
-            mock_import.side_effect = ImportError("Module not found")
+    def test_dotted_class_path_is_not_a_registered_class(
+        self, validator: ProfileValidator
+    ):
+        """The strategy factory resolves a bare class name only, so a dotted
+        path is rejected even when it names a real class."""
+        dotted = "cogniverse_runtime.ingestion.strategies.FrameSegmentationStrategy"
 
-            result = validator._strategy_class_exists("NonexistentStrategy")
-            assert not result
-
-    def test_fully_qualified_class_name(self, validator: ProfileValidator):
-        """Fully qualified class path should be importable."""
-        with patch("importlib.import_module") as mock_import:
-            mock_module = MagicMock()
-            mock_module.CustomStrategy = MagicMock
-            mock_import.return_value = mock_module
-
-            result = validator._strategy_class_exists("custom.module.CustomStrategy")
-            assert result
-
-    def test_invalid_module_path(self, validator: ProfileValidator):
-        """Invalid module path should return False."""
-        with patch("importlib.import_module") as mock_import:
-            mock_import.side_effect = ImportError("No module named 'invalid'")
-
-            result = validator._strategy_class_exists("invalid.module.Class")
-            assert not result
+        assert validator._strategy_class_exists(dotted) is False
+        assert validator._validate_strategies({"segmentation": {"class": dotted}}) == [
+            f"Strategy class '{dotted}' is not a registered ingestion "
+            f"strategy. Registered: {REGISTERED_STRATEGIES}"
+        ]
 
 
 class TestUpdateValidatesStrategyValues:

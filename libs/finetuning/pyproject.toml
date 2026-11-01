@@ -10,7 +10,6 @@ authors = [
 ]
 
 dependencies = [
-    "cogniverse-sdk",
     "cogniverse-core",
     "cogniverse-agents",
     "cogniverse-synthetic",       # Reuse existing synthetic data generation
@@ -46,7 +45,6 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-cogniverse-sdk = { workspace = true }
 cogniverse-core = { workspace = true }
 cogniverse-agents = { workspace = true }
 cogniverse-synthetic = { workspace = true }

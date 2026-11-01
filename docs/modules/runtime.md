@@ -72,8 +72,6 @@ cogniverse_runtime/
 ├── agent_registry_store.py          # Redis store of agent registrations
 ├── ingestion_jobs.py                # /ingestion/start job status, owner leases
 ├── memory_init.py                   # Mem0 client + per-tenant memory setup
-├── messaging.py                     # In-pod InboundQueueRegistry primitive
-├── messaging_redis.py               # Redis-backed cross-pod + durable variant
 ├── openshell_cert_rotator.py        # mTLS cert rotation for OpenShell sandbox
 ├── openshell_health.py              # OpenShell gateway health probing
 ├── optimization_cli.py              # DSPy optimizer entrypoint (compile/serve)
@@ -117,14 +115,13 @@ cogniverse_runtime/
 │   ├── processor_manager.py         # Auto-discovery of processors
 │   ├── strategies.py                # Concrete strategy implementations
 │   ├── strategy.py                  # Strategy base classes
+│   ├── strategy_registry.py         # StrategyRegistry / get_registry over StrategyConfig
 │   ├── strategy_factory.py          # Profile-driven strategy construction
 │   ├── processing_strategy_set.py
-│   ├── exceptions.py
 │   └── processors/                  # Per-processor implementations
 │       ├── keyframe_processor.py
 │       ├── chunk_processor.py
 │       ├── audio_processor.py
-│       ├── audio_embedding_generator.py
 │       ├── vlm_processor.py
 │       ├── vlm_descriptor.py
 │       ├── single_vector_processor.py
@@ -137,7 +134,6 @@ cogniverse_runtime/
 ├── ingestion_worker/                # Async Redis-Streams ingestion worker
 │   ├── worker.py                    # Worker entrypoint + queue consumer
 │   ├── queue.py
-│   ├── redis_client.py
 │   ├── minio_client.py
 │   ├── submit_api.py
 │   ├── status_api.py
@@ -713,7 +709,7 @@ manager.list_processors()
 | `VLMProcessor` | `vlm` | Generate frame descriptions via an OpenAI-compatible `/v1` VLM endpoint |
 | `SingleVectorProcessor` | `single_vector` | Process for single-vector embeddings |
 
-`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
+`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings, in `cogniverse_core.common.models`) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
 
 ---
 
@@ -1216,15 +1212,15 @@ modules; the tenant's visual-disable setting rejects them explicitly.
 
 #### Inbound messaging (per-session)
 
-The runtime ships an inbound-messaging primitive in `cogniverse_runtime.messaging` so callers can push messages INTO a running agent session — the inverse of the outbound `EventQueue` pattern. Three primitives:
+The runtime serves an inbound-messaging primitive from `cogniverse_core.messaging` (`cogniverse_core/messaging.py`) so callers can push messages INTO a running agent session — the inverse of the outbound `EventQueue` pattern. Three primitives:
 
 - `InboundMessage` — frozen dataclass: `session_id`, `role`, `content`, `tags: tuple[str, ...]`, `created_at`, `deadline_ms`. Tags drive agent behaviour: `("stop",)` triggers cooperative cancellation; `("constraint",)` / `("interrupt",)` inject context into the next iteration; `("system",)` is reserved for supervisor messages.
 - `InboundQueue` — per-session async FIFO. `enqueue()` is non-blocking; `drain()` returns all buffered messages in submission order AND atomically clears the buffer. Past-deadline messages drop at drain (not at enqueue) so a slow agent that drains rarely still sees fresh messages.
 - `InboundQueueRegistry` — registry of `(session_id) -> InboundQueue` shared between the HTTP route and the agent. `get_or_create_queue(session_id, tenant_id)` is idempotent (same instance on re-resolve). `get_queue(session_id)` returns `None` for unknown sessions so the HTTP route can decide between 202 (active) and 404 (not active). `close_queue(session_id)` removes the queue from the registry AND marks the underlying queue closed — subsequent `enqueue()` raises `QueueClosedError`. Cross-tenant session-id collision raises `ValueError`.
 
-Module-level singleton via `get_inbound_queue_registry()`; the HTTP route and the orchestrator both go through the singleton so messages from either side land in the same buffer.
+Module-level singleton via `get_inbound_queue_registry()`. The HTTP route (`routers.agents._resolve_inbound_registry`) and the orchestrator both resolve the registry through `cogniverse_core.messaging_redis.resolve_inbound_queue_registry(SystemConfig.redis_url)`, so messages from either side land in the same buffer.
 
-Multi-pod + durability are shipped via `cogniverse_runtime.messaging_redis`. When `REDIS_URL` is set in the runtime env, `routers.agents._resolve_inbound_registry` (and the orchestrator's equivalent resolver) swap in a `RedisInboundQueueRegistry` whose Redis state survives pod restarts AND routes correctly across pods sharing the same Redis. Redis state shape:
+Multi-pod + durability are shipped via `cogniverse_core.messaging_redis` (`cogniverse_core/messaging_redis.py`). When `SystemConfig.redis_url` is set (from `REDIS_URL` at runtime startup), `resolve_inbound_queue_registry` returns a `RedisInboundQueueRegistry` on the shared Redis pool (`cogniverse_core.redis_client.get_redis`) whose Redis state survives pod restarts AND routes correctly across pods sharing the same Redis. Redis state shape:
 
 - `session:<session_id>:tenant` — string with TTL. Value is the tenant_id. `SET NX` semantics make cross-tenant collision detection atomic.
 - `inbound:<tenant_id>:<session_id>` — list. `enqueue` does LPUSH and refreshes an EXPIRE bounded by the active-marker TTL, so an abandoned (never-closed) session self-expires instead of leaking; `drain` runs a server-side Lua script that LRANGE + DEL atomically so concurrent enqueues are never partially observed.
@@ -1233,7 +1229,7 @@ Verified end-to-end against a live cluster with `kubectl delete pod --wait=true`
 
 #### Outbound messaging (delivery)
 
-The inverse path — the runtime hands job-completion notifications to the gateway for delivery — ships alongside the inbound primitive in `cogniverse_runtime.messaging`:
+The inverse path — the runtime hands job-completion notifications to the gateway for delivery — lives alongside the inbound primitive in `cogniverse_core.messaging`:
 
 - `OutboundMessage` — frozen dataclass: `tenant_id`, `chat_id`, `text`, `created_at`, `platform="telegram"`.
 - `OutboundQueue` — process-wide async FIFO. `enqueue()` appends under a lock; `drain()` returns every buffered message AND atomically clears the buffer, so a concurrent enqueue racing a drain is never lost or duplicated. Module-level singleton via `get_outbound_queue()`.

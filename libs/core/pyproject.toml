@@ -39,6 +39,8 @@ dependencies = [
     "aiohttp==3.13.5",
     # Decode audio for the remote Whisper client
     "av==13.1.0",
+    # Inbound/outbound session messaging queues and the shared Redis pool
+    "redis==5.2.1",
 ]
 
 [project.optional-dependencies]

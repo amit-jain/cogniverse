@@ -856,9 +856,12 @@ class TestRunExperimentsWithVisualization:
     def test_main_wires_tracker(self, monkeypatch, capsys):
         import inspect
 
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
         from cogniverse_evaluation.core.experiment_tracker import (
             ExperimentTracker as RealExperimentTracker,
         )
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.memory_store import InMemoryConfigStore
 
         real_signature = inspect.signature(RealExperimentTracker)
 
@@ -877,6 +880,11 @@ class TestRunExperimentsWithVisualization:
             return tracker
 
         tracker_cls = MagicMock(name="ExperimentTracker", side_effect=_construct)
+        config_manager = ConfigManager(store=InMemoryConfigStore())
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.create_default_config_manager",
+            lambda: config_manager,
+        )
 
         pkg = types.ModuleType("cogniverse_evaluation")
         core = types.ModuleType("cogniverse_evaluation.core")
@@ -913,11 +921,17 @@ class TestRunExperimentsWithVisualization:
             llm_model=None,
             llm_base_url=None,
         )
-        tracker.get_experiment_configurations.assert_called_once_with(
-            profiles=["frame_based_colpali"],
-            strategies=None,
-            all_strategies=True,
-        )
+        tracker.get_experiment_configurations.assert_called_once()
+        kwargs = tracker.get_experiment_configurations.call_args.kwargs
+        schema_loader = kwargs.pop("schema_loader")
+        assert kwargs == {
+            "config_manager": config_manager,
+            "profiles": ["frame_based_colpali"],
+            "strategies": None,
+            "all_strategies": True,
+        }
+        assert type(schema_loader) is FilesystemSchemaLoader
+        assert schema_loader.base_path == Path("configs/schemas")
         tracker.create_or_get_dataset.assert_called_once_with(
             dataset_name="golden_eval_v1", csv_path=None, force_new=False
         )

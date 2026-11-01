@@ -24,8 +24,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from cogniverse_core import redis_client as redis_client_mod
 from cogniverse_runtime.ingestion_worker import minio_client, submit_api
-from cogniverse_runtime.ingestion_worker import redis_client as redis_client_mod
 from cogniverse_runtime.ingestion_worker.submit_api import (
     EnqueueResult,
     StatusStreamUnavailable,

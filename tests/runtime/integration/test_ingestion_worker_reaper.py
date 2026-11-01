@@ -22,8 +22,8 @@ import time
 
 import pytest
 
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker import idempotency, queue, reaper, worker
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 
 pytestmark = [
     pytest.mark.integration,

@@ -26,8 +26,8 @@ import uuid
 
 import pytest
 
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker import idempotency, queue
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.task_events import TaskEventStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]

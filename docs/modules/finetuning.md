@@ -1317,7 +1317,7 @@ All entries below are direct package dependencies in `libs/finetuning/pyproject.
 
 | Purpose | Dependencies |
 |---|---|
-| Cogniverse workspace | `cogniverse-sdk`, `cogniverse-core`, `cogniverse-agents`, `cogniverse-synthetic`, `cogniverse-foundation` |
+| Cogniverse workspace | `cogniverse-core`, `cogniverse-agents`, `cogniverse-synthetic`, `cogniverse-foundation` |
 | Model training | `peft==0.17.1`, `transformers==4.56.2`, `datasets==4.8.4`, `accelerate==1.13.0`, `trl==1.1.0`, `torch==2.8.0`, `scipy==1.17.1` |
 | Embeddings | `sentence-transformers==5.1.1` |
 | Experiment dependency | `mlflow==3.11.1` |

@@ -95,6 +95,7 @@ jobs:
           tests/common/unit/test_cli_release_job.py \
           tests/common/unit/test_ci_fast_excludes_model_spawners.py \
           tests/common/unit/test_ci_job_timeout_budgets.py \
+          tests/common/unit/test_declared_package_graph.py \
           tests/common/unit/test_config_keys_have_readers.py \
           tests/common/unit/test_config_manager_bind_guard.py \
           tests/common/unit/test_e2e_conftest_import_guard.py \
@@ -113,3 +114,32 @@ jobs:
           tests/common/unit/test_uv_version_pinned.py \
           tests/runtime/unit/test_marker_coverage.py \
           --tb=long -v
+
+  isolated-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # hatch-vcs derives each package's version from the repository.
+        fetch-depth: 0
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        version: "0.12.19"
+
+    - name: Install dependencies
+      run: uv sync --all-packages --all-extras --no-extra cuda --no-extra rocm
+
+    - name: Each package imports with only its declared dependencies
+      timeout-minutes: 40
+      run: |
+        uv run --no-sync python -m pytest tests/common/isolated_install \
+          -m isolated_install --tb=long -v

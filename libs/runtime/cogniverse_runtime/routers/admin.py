@@ -1357,13 +1357,13 @@ async def _resolve_outbound_queue():
     expose ``enqueue``/``drain``. Env reads for ``REDIS_URL`` happen at the
     runtime startup boundary (main.py); this never touches env directly.
     """
-    from cogniverse_runtime.messaging import get_outbound_queue
+    from cogniverse_core.messaging import get_outbound_queue
 
     redis_url = ""
     if _config_manager is not None:
         redis_url = _config_manager.get_system_config().redis_url
     if redis_url:
-        from cogniverse_runtime.messaging_redis import get_redis_outbound_queue
+        from cogniverse_core.messaging_redis import get_redis_outbound_queue
 
         return await get_redis_outbound_queue(redis_url)
     return get_outbound_queue()
@@ -1378,7 +1378,7 @@ async def send_message(request: SendMessageRequest) -> Dict[str, int]:
     tenant has no linked chats). A backend outage while resolving surfaces as
     503 so callers can retry — it is never read as "no linked chats".
     """
-    from cogniverse_runtime.messaging import OutboundMessage
+    from cogniverse_core.messaging import OutboundMessage
 
     try:
         chat_ids = await asyncio.to_thread(

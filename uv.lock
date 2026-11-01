@@ -977,6 +977,7 @@ dependencies = [
     { name = "opentelemetry-sdk" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "redis" },
     { name = "s3fs" },
 ]
 
@@ -1016,6 +1017,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12.0" },
     { name = "pyyaml", specifier = "==6.0.3" },
+    { name = "redis", specifier = "==5.2.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.10" },
     { name = "s3fs", specifier = "==2026.2.0" },
 ]
@@ -1062,7 +1064,6 @@ dependencies = [
     { name = "cogniverse-agents" },
     { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
-    { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
     { name = "datasets" },
     { name = "huggingface-hub" },
@@ -1088,7 +1089,6 @@ requires-dist = [
     { name = "cogniverse-agents", editable = "libs/agents" },
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
-    { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
     { name = "datasets", specifier = "==4.8.4" },
     { name = "huggingface-hub", specifier = ">=0.28.0" },

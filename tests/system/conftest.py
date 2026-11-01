@@ -44,8 +44,8 @@ def shared_system_vespa(shared_vespa, request):
         BackendRegistry,
         get_backend_registry,
     )
-    from cogniverse_core.registries.registry import get_registry
     from cogniverse_foundation.config.manager import ConfigManager
+    from cogniverse_runtime.ingestion.strategy_registry import get_registry
 
     test_config_path = (
         Path(__file__).parent / "resources" / "configs" / "system_test_config.json"

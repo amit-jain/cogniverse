@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 import requests
 
-from cogniverse_runtime.ingestion.exceptions import EmbeddingGenerationError
+from cogniverse_core.ingestion.exceptions import EmbeddingGenerationError
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator import (
     EmbeddingResult,
 )

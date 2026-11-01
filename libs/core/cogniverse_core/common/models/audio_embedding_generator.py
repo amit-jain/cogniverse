@@ -16,11 +16,11 @@ import numpy as np
 
 from cogniverse_core.common.models.model_loaders import RemoteClapClient
 from cogniverse_core.common.models.semantic_embedder import get_semantic_embedder
+from cogniverse_core.ingestion.exceptions import EmbeddingGenerationError
 from cogniverse_foundation.config.inference_auth import inference_headers
 from cogniverse_foundation.config.inference_service import (
     require_in_process_backend,
 )
-from cogniverse_runtime.ingestion.exceptions import EmbeddingGenerationError
 
 logger = logging.getLogger(__name__)
 

@@ -165,7 +165,7 @@ uv run python scripts/ingest_audio.py \
 
 **Imports:**
 - `cogniverse_core.common.models.audio_transcriber` - Whisper transcription
-- `cogniverse_runtime.ingestion.processors.audio_embedding_generator` - Embeddings
+- `cogniverse_core.common.models.audio_embedding_generator` - Embeddings
 
 ---
 

@@ -20,8 +20,8 @@ import time
 import pytest
 import redis.asyncio as aioredis
 
-from cogniverse_runtime.messaging import OutboundMessage
-from cogniverse_runtime.messaging_redis import (
+from cogniverse_core.messaging import OutboundMessage
+from cogniverse_core.messaging_redis import (
     _OUTBOUND_KEY,
     RedisOutboundQueue,
     reset_redis_outbound_queue_for_testing,
