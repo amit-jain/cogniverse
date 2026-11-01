@@ -239,7 +239,7 @@ class SFTFinetuner:
         # 9. Collect metrics and return
         metrics = {
             "train_loss": train_result.metrics.get("train_loss"),
-            "train_samples": train_result.metrics.get("train_samples"),
+            "train_samples": len(train_dataset),
             "total_examples": len(dataset),
             "train_examples": (
                 len(train_dataset)
@@ -256,7 +256,7 @@ class SFTFinetuner:
         if val_dataset:
             eval_result = trainer.evaluate()
             metrics["eval_loss"] = eval_result.get("eval_loss")
-            metrics["eval_samples"] = eval_result.get("eval_samples")
+            metrics["eval_samples"] = len(val_dataset)
             metrics["val_examples"] = len(val_dataset)
             metrics["used_validation_split"] = True
             logger.info(f"Validation loss: {metrics['eval_loss']:.4f}")

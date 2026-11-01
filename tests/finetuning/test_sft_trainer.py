@@ -397,7 +397,7 @@ class TestRealTraining:
         train_loss = result["metrics"].pop("train_loss")
         assert math.isfinite(train_loss)
         assert result["metrics"] == {
-            "train_samples": None,
+            "train_samples": 2,
             "total_examples": 2,
             "train_examples": 2,
             "epochs": 1,
@@ -405,4 +405,42 @@ class TestRealTraining:
             "learning_rate": 2e-4,
             "max_seq_length": 8,
             "used_validation_split": False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_validation_split_reports_the_rows_each_side_used(
+        self, tiny_causal_lm_dir, tmp_path
+    ):
+        """110 rows split 99/11; one step covers all 99 training rows."""
+        finetuner = SFTFinetuner(
+            base_model=str(tiny_causal_lm_dir), output_dir=str(tmp_path / "adapter")
+        )
+        dataset = [{"text": "hello world"} for _ in range(110)]
+        config = {
+            "use_lora": True,
+            "fp16": False,
+            "epochs": 1,
+            "batch_size": 99,
+            "gradient_accumulation_steps": 1,
+            "warmup_steps": 0,
+            "logging_steps": 1,
+            "max_seq_length": 8,
+        }
+
+        result = await finetuner._train_local(dataset, config)
+
+        metrics = result["metrics"]
+        assert math.isfinite(metrics.pop("train_loss"))
+        assert math.isfinite(metrics.pop("eval_loss"))
+        assert metrics == {
+            "train_samples": 99,
+            "total_examples": 110,
+            "train_examples": 99,
+            "epochs": 1,
+            "batch_size": 99,
+            "learning_rate": 2e-4,
+            "max_seq_length": 8,
+            "eval_samples": 11,
+            "val_examples": 11,
+            "used_validation_split": True,
         }

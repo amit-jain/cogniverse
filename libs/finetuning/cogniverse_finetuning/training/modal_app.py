@@ -31,20 +31,20 @@ def _adapter_workspace() -> str:
 # Create Modal app
 app = modal.App("cogniverse-finetuning")
 
-# Create container image with all dependencies
-# trl is pinned to the lockfile version: the trainers below are built against
-# its constructor and config signatures.
+# Packages are pinned to the versions in uv.lock, so the remote trainers run
+# against the same library APIs as the local ones. bitsandbytes is not in the
+# lockfile.
 IMAGE_PACKAGES = [
-    "transformers>=4.50.0",
+    "transformers==4.56.2",
     "trl==1.1.0",
-    "peft>=0.13.0",
-    "accelerate>=1.2.0",
-    "torch>=2.5.0",
-    "datasets>=3.2.0",
+    "peft==0.17.1",
+    "accelerate==1.13.0",
+    "torch==2.8.0",
+    "datasets==4.8.4",
     "bitsandbytes>=0.45.0",
-    "sentence-transformers>=3.3.0",
-    "boto3>=1.28.0",
-    "huggingface-hub>=0.28.0",
+    "sentence-transformers==5.1.1",
+    "boto3==1.43.46",
+    "huggingface-hub==0.36.2",
 ]
 image = modal.Image.debian_slim(python_version="3.12").pip_install(*IMAGE_PACKAGES)
 
@@ -169,6 +169,7 @@ def train_sft_remote(
         "adapter_bytes": adapter_bytes,  # Modal serializes this automatically
         "metrics": {
             "train_loss": train_result.metrics.get("train_loss"),
+            "train_samples": len(dataset),
             "total_examples": len(dataset),
             "epochs": config.get("epochs", 3),
         },
@@ -297,6 +298,7 @@ def train_dpo_remote(
         "adapter_bytes": adapter_bytes,  # Modal serializes this automatically
         "metrics": {
             "train_loss": train_result.metrics.get("train_loss"),
+            "train_samples": len(dataset),
             "total_pairs": len(dataset),
             "epochs": config.get("epochs", 3),
             "beta": config.get("beta", 0.1),

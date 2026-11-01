@@ -252,7 +252,7 @@ class DPOFinetuner:
         # 9. Collect metrics and return
         metrics = {
             "train_loss": train_result.metrics.get("train_loss"),
-            "train_samples": train_result.metrics.get("train_samples"),
+            "train_samples": len(train_dataset),
             "total_pairs": len(dataset),
             "train_pairs": (
                 len(train_dataset)
@@ -270,11 +270,13 @@ class DPOFinetuner:
         if val_dataset:
             eval_result = trainer.evaluate()
             metrics["eval_loss"] = eval_result.get("eval_loss")
-            metrics["eval_samples"] = eval_result.get("eval_samples")
+            metrics["eval_samples"] = len(val_dataset)
             metrics["val_pairs"] = len(val_dataset)
-            # DPO-specific metrics
-            metrics["eval_reward_accuracy"] = eval_result.get("rewards/accuracies")
-            metrics["eval_reward_margin"] = eval_result.get("rewards/margins")
+            # DPOTrainer adds its reward metrics to the evaluation's log entry,
+            # not to the dict evaluate() returns.
+            eval_log = trainer.state.log_history[-1]
+            metrics["eval_reward_accuracy"] = eval_log["eval_rewards/accuracies"]
+            metrics["eval_reward_margin"] = eval_log["eval_rewards/margins"]
             metrics["used_validation_split"] = True
             logger.info(
                 f"Validation loss: {metrics['eval_loss']:.4f}, "

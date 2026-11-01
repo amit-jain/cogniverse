@@ -469,56 +469,40 @@ def test_layered_architecture_dependencies():
 
 **Test Tenant-Specific Configuration:**
 ```python
-# tests/test_tenant_isolation.py
+# tests/backends/unit/test_backend_config.py
+# (TestConfigManagerBackendMethods.test_tenant_isolation)
 import pytest
-from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 
-def test_tenant_config_isolation():
-    """Verify tenant IDs are distinct — isolation is enforced per-operation."""
-    # Tenant IDs are plain strings passed to operations (search, schema deploy,
-    # memory add). SystemConfig does not carry a tenant_id field; the backend
-    # URL/port are shared across tenants in the same deployment.
-    tenant_a = "acme_corp"
-    tenant_b = "globex_inc"
+from cogniverse_foundation.config.unified_config import BackendProfileConfig
 
-    assert tenant_a != tenant_b
 
-def test_tenant_schema_naming():
-    """Verify tenant schemas use correct naming convention"""
-    from cogniverse_foundation.config.utils import create_default_config_manager
-    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-    from pathlib import Path
+class TestConfigManagerBackendMethods:
+    @pytest.fixture
+    def config_manager(self, config_manager_memory):
+        """ConfigManager over an in-memory store (tests/conftest.py)."""
+        return config_manager_memory
 
-    config_manager = create_default_config_manager()
-    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-    agent = SearchAgent(
-        deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
-        config_manager=config_manager,
-        schema_loader=schema_loader,
-    )
+    def test_tenant_isolation(self, config_manager):
+        """The same profile name resolves per tenant."""
+        profile_a = BackendProfileConfig(
+            profile_name="shared_profile", schema_name="schema_a"
+        )
+        profile_b = BackendProfileConfig(
+            profile_name="shared_profile", schema_name="schema_b"
+        )
 
-    # Agent's search service should target tenant-specific schema
-    # tenant_id is per-request on search_by_text()
-    results = agent.search_by_text(
-        query="test",
-        tenant_id="acme_corp",
-        top_k=5,
-    )
+        config_manager.add_backend_profile(profile_a, tenant_id="tenant_a")
+        config_manager.add_backend_profile(profile_b, tenant_id="tenant_b")
 
-def test_tenant_phoenix_project_isolation():
-    """Verify Phoenix projects can be registered per-tenant"""
-    from cogniverse_foundation.telemetry.manager import TelemetryManager
+        retrieved_a = config_manager.get_backend_profile(
+            "shared_profile", tenant_id="tenant_a"
+        )
+        retrieved_b = config_manager.get_backend_profile(
+            "shared_profile", tenant_id="tenant_b"
+        )
 
-    # TelemetryManager is a singleton, configure per-tenant projects
-    telemetry = TelemetryManager()
-
-    # Register tenant-specific projects
-    telemetry.register_project(tenant_id="acme_corp", project_name="acme-project")
-    telemetry.register_project(tenant_id="globex_inc", project_name="globex-project")
-
-    # Verify registration succeeded (projects are stored internally)
-    # Actual project isolation is enforced when creating spans
-    assert telemetry is not None
+        assert retrieved_a.schema_name == "schema_a"
+        assert retrieved_b.schema_name == "schema_b"
 ```
 
 ### Multi-Tenant Data Isolation

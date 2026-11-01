@@ -746,9 +746,11 @@ train_embedding_remote(dataset: list[dict], base_model: str, config: dict) -> di
 The runner invokes deployed Modal functions directly, receives a gzipped tar
 archive as bytes, and extracts its `adapter/` directory under the requested local
 output directory. Each Modal call writes to a unique temporary workspace.
-The Modal image (`modal_app.IMAGE_PACKAGES`) installs `trl==1.1.0`, the version
-locked in `uv.lock`, and builds the SFT and DPO trainers the same way as the
-local trainers below.
+The Modal image (`modal_app.IMAGE_PACKAGES`) pins every package to its
+`uv.lock` version (`bitsandbytes`, which is not in the lockfile, stays at
+`>=0.45.0`) and builds the SFT and DPO trainers the same way as the local
+trainers below. The SFT and DPO functions report `train_samples`, the number
+of training rows.
 
 Deploy the app with:
 
@@ -1340,10 +1342,13 @@ checkpoint by `eval_loss`, and add `EarlyStoppingCallback` with patience 3 and
 threshold 0.0. `eval_steps` defaults to 500 and must remain compatible with the
 save cadence required by Transformers when loading the best model.
 
-SFT metrics add `eval_loss`, `eval_samples`, `val_examples`, and
-`used_validation_split=True`. DPO additionally exposes `val_pairs`,
-`eval_reward_accuracy`, and `eval_reward_margin`. With no split, metrics contain
-`used_validation_split=False`.
+Both trainers report `train_samples`, the number of rows passed to the
+trainer (the 90% side when split). SFT metrics add `eval_loss`, `eval_samples`
+(the validation row count), `val_examples`, and `used_validation_split=True`.
+DPO additionally exposes `val_pairs`, `eval_reward_accuracy`, and
+`eval_reward_margin`, read from the evaluation's log entry
+(`eval_rewards/accuracies`, `eval_rewards/margins`). With no split, metrics
+contain `used_validation_split=False`.
 
 This automatic split is separate from `DatasetUtils.split_dataset`, which is a
 general explicit train/validation/test utility. Modal SFT and DPO functions do
