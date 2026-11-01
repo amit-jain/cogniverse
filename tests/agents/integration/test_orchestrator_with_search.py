@@ -51,7 +51,6 @@ from cogniverse_agents.profile_selection_agent import (
     ProfileSelectionAgent,
     ProfileSelectionDeps,
     ProfileSelectionInput,
-    servable_tenant_profiles,
 )
 from cogniverse_agents.query_enhancement_agent import (
     QueryEnhancementAgent,
@@ -64,6 +63,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.unified_config import BackendConfig, LLMEndpointConfig
 from cogniverse_foundation.config.utils import get_config
+from cogniverse_synthetic.utils.profile_servability import servable_tenant_profiles
 from tests.agents.integration.conftest import skip_if_no_lm
 from tests.fixtures.llm import resolve_api_key, resolve_base_url, resolve_prefixed_model
 

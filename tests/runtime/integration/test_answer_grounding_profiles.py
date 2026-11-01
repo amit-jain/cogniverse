@@ -72,15 +72,15 @@ TENANT_BOTH = "grounding_both"
 
 def _shipped_names_of_type(*types: str) -> list[str]:
     """Shipped profile names of these declared types, in servable order."""
-    from cogniverse_agents.profile_selection_agent import _PROFILE_TYPE_ORDER
+    from cogniverse_synthetic.utils.profile_servability import PROFILE_TYPE_ORDER
 
     return [
         name
         for name, data in sorted(
             _SHIPPED_PROFILE_DATA.items(),
             key=lambda item: (
-                _PROFILE_TYPE_ORDER.get(
-                    str(item[1].get("type") or "").lower(), len(_PROFILE_TYPE_ORDER)
+                PROFILE_TYPE_ORDER.get(
+                    str(item[1].get("type") or "").lower(), len(PROFILE_TYPE_ORDER)
                 ),
                 item[0],
             ),
@@ -372,7 +372,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
     ):
         """The memory schema is deployed too, but the memory profile is not a
         search profile."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -388,7 +388,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
         """The tenant's own profile wrote the schema's documents with its own
         encoder, so the built-in profile declaring the same schema is not
         offered beside it."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -409,7 +409,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
     ):
         """A stored override names only what it changes; the served profile
         is the shipped one with the override on top, as search resolves it."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             servable_tenant_profiles,
         )
 
@@ -447,7 +447,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
         """Twenty resolutions on worker threads, released together, for a
         registered tenant and one that also stored a document profile: each
         returns exactly its own tenant's profiles."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -486,7 +486,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
         """A tenant with no stored profile reads its catalog and its deployed
         schemas from the store; an outage raises instead of reading as a
         tenant with nothing to serve."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 

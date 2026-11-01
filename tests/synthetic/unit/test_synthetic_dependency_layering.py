@@ -30,3 +30,7 @@ def test_vespa_does_not_depend_back_on_synthetic() -> None:
         "cogniverse-core",
     }
     assert "cogniverse-synthetic" not in imported_firstparty_packages("vespa")
+
+
+def test_synthetic_imports_exactly_what_it_declares() -> None:
+    assert imported_firstparty_packages("synthetic") == SYNTHETIC_DEPS

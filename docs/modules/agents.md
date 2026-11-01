@@ -896,7 +896,8 @@ async def _process_impl(
 #### Configuration
 
 When the runtime handles `profile_selection_agent`, it derives the candidate
-set with `tenant_usable_profile_names(ConfigManager, tenant_id)`. A profile is
+set with `tenant_usable_profile_names(ConfigManager, tenant_id)` from
+`cogniverse_synthetic.utils.profile_servability`. A profile is
 usable only when both halves hold: its embedding service resolves to a URL in
 `SystemConfig.inference_service_urls`, and this tenant's schema for it is
 deployed (read from the schema registry). Neither half alone can serve a

@@ -3246,12 +3246,12 @@ class AgentDispatcher:
         the caller offloads it.
         """
         from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
-        from cogniverse_agents.profile_selection_agent import (
-            tenant_profile_servability,
-        )
         from cogniverse_foundation.config.unified_config import (
             PROFILE_SCHEMA_NOT_DEPLOYED,
             PROFILE_SERVABLE,
+        )
+        from cogniverse_synthetic.utils.profile_servability import (
+            tenant_profile_servability,
         )
 
         rows = tenant_profile_servability(self._config_manager, tenant_id)

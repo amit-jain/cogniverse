@@ -1656,7 +1656,9 @@ def _profile_selection_pairs(
     ``available_profiles`` comes from the span attribute when present; legacy
     spans derive it from the tenant's live usable profile set.
     """
-    from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
+    from cogniverse_synthetic.utils.profile_servability import (
+        tenant_usable_profile_names,
+    )
 
     pairs: List[Dict[str, Any]] = []
     for position, (_, row) in enumerate(spans_df.iterrows()):
@@ -5387,13 +5389,15 @@ async def run_profile_optimization(
     examples train it too unless ``use_synthetic_data`` is false;
     ``max_rounds`` sets the compile's bootstrap rounds.
     """
-    from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_foundation.config.utils import (
         get_config,
     )
     from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_synthetic.utils.profile_servability import (
+        tenant_usable_profile_names,
+    )
 
     logger.info(
         "Starting profile selection optimization for tenant=%s lookback=%dh",

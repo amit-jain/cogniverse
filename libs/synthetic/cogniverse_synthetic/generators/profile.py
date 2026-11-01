@@ -16,7 +16,6 @@ from typing import Any, Dict, List
 
 from pydantic import BaseModel, ValidationError
 
-from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
 from cogniverse_core.approval.training_schema import (
     PROFILE_TRAINING_MODALITIES,
     validate_approved_training_values,
@@ -30,6 +29,9 @@ from cogniverse_synthetic.generators.base import (
 )
 from cogniverse_synthetic.schemas import ProfileSelectionExampleSchema
 from cogniverse_synthetic.topics import TopicSaliency, extract_topic
+from cogniverse_synthetic.utils.profile_servability import (
+    tenant_usable_profile_names,
+)
 
 logger = logging.getLogger(__name__)
 

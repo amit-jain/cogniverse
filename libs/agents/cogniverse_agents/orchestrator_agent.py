@@ -1540,10 +1540,10 @@ class OrchestratorAgent(
         registry outage raises rather than planning against a guess.
         """
         from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_foundation.config.utils import get_config
+        from cogniverse_synthetic.utils.profile_servability import (
             servable_tenant_profiles,
         )
-        from cogniverse_foundation.config.utils import get_config
 
         def read() -> tuple[Dict[str, Any], set[str]]:
             agents_config = get_config(

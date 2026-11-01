@@ -280,7 +280,7 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
         return optimization_cli.ProfileLabelDerivationResult({}, [], [])
 
     monkeypatch.setattr(
-        "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+        "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
         usable_profiles,
     )
     monkeypatch.setattr(

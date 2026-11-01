@@ -32,7 +32,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.unified_config import (
     SyntheticGeneratorConfig,
@@ -50,6 +49,7 @@ from cogniverse_synthetic.topics import (
     topic_source_text,
 )
 from cogniverse_synthetic.utils.agent_inference import AgentInferrer
+from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
 from tests.e2e.artifacts import _atomic_artifact
 from tests.e2e.cluster import (
     KUBECTL_CONTEXT,

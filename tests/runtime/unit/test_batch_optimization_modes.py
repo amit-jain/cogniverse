@@ -1413,7 +1413,7 @@ class TestEmptySpanHandling:
             p1,
             p2,
             patch(
-                "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+                "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
                 return_value=["video_colpali_smol500_mv_frame"],
             ),
             patch(
@@ -1435,9 +1435,6 @@ class TestEmptySpanHandling:
 class TestProfileSelectionTrainingExamples:
     @pytest.mark.asyncio
     async def test_profile_pairs_use_recorded_pool_and_live_fallback(self):
-        from cogniverse_agents.profile_selection_agent import (
-            tenant_usable_profile_names,
-        )
         from cogniverse_foundation.config.manager import ConfigManager
         from cogniverse_foundation.config.unified_config import (
             BackendProfileConfig,
@@ -1445,6 +1442,9 @@ class TestProfileSelectionTrainingExamples:
             profile_embedding_service,
         )
         from cogniverse_runtime.optimization_cli import _profile_selection_pairs
+        from cogniverse_synthetic.utils.profile_servability import (
+            tenant_usable_profile_names,
+        )
         from tests.utils.memory_store import (
             InMemoryConfigStore,
             register_deployed_schema,
@@ -1738,7 +1738,7 @@ class TestSpansWithNoExamples:
             p1,
             p2,
             patch(
-                "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+                "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
                 return_value=["video_colpali_smol500_mv_frame"],
             ),
             patch(
@@ -4771,7 +4771,7 @@ class TestProfileSelectionOptimization:
             p1,
             p2,
             patch(
-                "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+                "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
                 return_value=candidate_profiles,
             ),
             patch(

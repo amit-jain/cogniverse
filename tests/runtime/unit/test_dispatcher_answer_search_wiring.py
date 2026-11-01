@@ -100,15 +100,15 @@ _SHIPPED_SERVICE_URLS = {
 
 def _profile_names_of_type(*types: str) -> list[str]:
     """Shipped profile names of these declared types, in servable order."""
-    from cogniverse_agents.profile_selection_agent import _PROFILE_TYPE_ORDER
+    from cogniverse_synthetic.utils.profile_servability import PROFILE_TYPE_ORDER
 
     return [
         name
         for name, profile in sorted(
             _SHIPPED_PROFILES.items(),
             key=lambda item: (
-                _PROFILE_TYPE_ORDER.get(
-                    (item[1].type or "").lower(), len(_PROFILE_TYPE_ORDER)
+                PROFILE_TYPE_ORDER.get(
+                    (item[1].type or "").lower(), len(PROFILE_TYPE_ORDER)
                 ),
                 item[0],
             ),

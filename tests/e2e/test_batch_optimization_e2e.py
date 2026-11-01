@@ -3392,7 +3392,7 @@ def _usable_profile_names_in_pod(tenant_id: str = TENANT_ID) -> list[str]:
     script = (
         "import json; "
         "from cogniverse_foundation.config.utils import create_default_config_manager; "
-        "from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names; "
+        "from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names; "
         f"print('__USABLE__' + json.dumps(tenant_usable_profile_names(create_default_config_manager(), {tenant_id!r})))"
     )
     result = subprocess.run(
