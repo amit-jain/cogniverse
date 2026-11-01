@@ -151,6 +151,10 @@ SCHEMA_REFERENCE_FIXTURES = {
         "Injected backend timeout target",
         "video_acme_acme",
     ),
+    "tests/common/unit/test_check_embedding_integrity.py": (
+        "Tenant-scoped document type of the shipped code_lateon_mv schema",
+        "code_lateon_mv_acme_prod",
+    ),
     "tests/common/unit/test_profile_validator.py": (
         "Malformed and absent temporary schema files",
         "invalid_schema malformed nonexistent",
