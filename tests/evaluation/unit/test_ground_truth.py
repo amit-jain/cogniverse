@@ -164,6 +164,8 @@ class TestSchemaAwareGroundTruthStrategy:
         with pytest.raises(GroundTruthExtractionError) as info:
             await strategy.extract_ground_truth(trace_data, backend=backend)
 
+        assert info.value.query == "test query"
+        assert type(info.value.__cause__).__name__ == "SchemaDiscoveryError"
         assert info.value.strategy == "SchemaAwareGroundTruthStrategy"
         assert str(info.value) == (
             "SchemaAwareGroundTruthStrategy ground truth extraction for query "
@@ -191,6 +193,8 @@ class TestSchemaAwareGroundTruthStrategy:
             with pytest.raises(GroundTruthExtractionError) as info:
                 await strategy.extract_ground_truth(trace_data, backend=backend)
 
+            assert info.value.query == "test query"
+            assert type(info.value.__cause__).__name__ == "BackendError"
             assert str(info.value) == (
                 "SchemaAwareGroundTruthStrategy ground truth extraction for "
                 "query 'test query' failed: BackendError: Search failed: "
@@ -373,6 +377,8 @@ class TestBackendGroundTruthStrategy:
         with pytest.raises(GroundTruthExtractionError) as info:
             await strategy.extract_ground_truth(trace_data, backend=backend)
 
+        assert info.value.query == "test query"
+        assert type(info.value.__cause__).__name__ == "SchemaDiscoveryError"
         assert info.value.strategy == "BackendGroundTruthStrategy"
         assert str(info.value) == (
             "BackendGroundTruthStrategy ground truth extraction for query "
@@ -448,6 +454,8 @@ class TestHybridGroundTruthStrategy:
         with pytest.raises(GroundTruthExtractionError) as info:
             await strategy.extract_ground_truth(trace_data, backend)
 
+        assert info.value.query == "test"
+        assert type(info.value.__cause__).__name__ == "GroundTruthExtractionError"
         assert info.value.strategy == "HybridGroundTruthStrategy"
         assert info.value.__cause__.strategy == "BackendGroundTruthStrategy"
 
@@ -812,6 +820,8 @@ class TestDatasetGroundTruthStrategyExtended:
                 with pytest.raises(GroundTruthExtractionError) as info:
                     await strategy.extract_ground_truth(trace_data)
 
+                assert info.value.query == "test query"
+                assert type(info.value.__cause__).__name__ == "GroundTruthError"
                 assert str(info.value) == (
                     "DatasetGroundTruthStrategy ground truth extraction for "
                     "query 'test query' failed: GroundTruthError: get_dataset "
@@ -840,6 +850,8 @@ class TestHybridGroundTruthStrategyExtended:
         with pytest.raises(GroundTruthExtractionError) as info:
             await strategy.extract_ground_truth(trace_data, backend)
 
+        assert info.value.query == "test"
+        assert type(info.value.__cause__).__name__ == "GroundTruthExtractionError"
         assert str(info.value) == (
             "HybridGroundTruthStrategy ground truth extraction for query 'test' "
             "failed: GroundTruthExtractionError: BackendGroundTruthStrategy "
