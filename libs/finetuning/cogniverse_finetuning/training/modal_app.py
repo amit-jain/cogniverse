@@ -32,8 +32,7 @@ def _adapter_workspace() -> str:
 app = modal.App("cogniverse-finetuning")
 
 # Packages are pinned to the versions in uv.lock, so the remote trainers run
-# against the same library APIs as the local ones. bitsandbytes is not in the
-# lockfile.
+# against the same library APIs as the local ones.
 IMAGE_PACKAGES = [
     "transformers==4.56.2",
     "trl==1.1.0",
@@ -41,7 +40,6 @@ IMAGE_PACKAGES = [
     "accelerate==1.13.0",
     "torch==2.8.0",
     "datasets==4.8.4",
-    "bitsandbytes>=0.45.0",
     "sentence-transformers==5.1.1",
     "boto3==1.43.46",
     "huggingface-hub==0.36.2",

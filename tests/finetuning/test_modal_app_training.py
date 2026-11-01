@@ -54,7 +54,7 @@ def test_image_pins_every_locked_package_to_the_locked_version():
     specs = _image_specs()
 
     assert len(specs) == len(modal_app.IMAGE_PACKAGES)
-    assert sorted(name for name in specs if name not in locked) == ["bitsandbytes"]
+    assert sorted(name for name in specs if name not in locked) == []
     assert {name: [specs[name]] for name in specs if name in locked} == {
         name: [("==", version) for version in locked[name]]
         for name in specs
