@@ -1,10 +1,5 @@
-"""Core sits below the evaluation stack and must not depend on it.
-
-cogniverse-evaluation depends on foundation + sdk; core declaring
-cogniverse-evaluation was a backwards edge (higher layer pulled by a lower
-one). Core's code imports nothing from cogniverse_evaluation, so the
-dependency was also unused. This pins the layering so it cannot regress.
-"""
+"""Core sits below the evaluation stack: evaluation builds on core,
+foundation and sdk, and core depends on none of the layers above it."""
 
 from __future__ import annotations
 
@@ -33,10 +28,12 @@ def test_core_does_not_depend_on_evaluation():
 
 
 def test_evaluation_depends_on_core_direction_is_downward():
-    # Sanity check the correct direction still holds: evaluation may depend on
-    # the lower layers, never the reverse.
-    eval_deps = _firstparty_deps("cogniverse-evaluation")
-    assert (
-        "cogniverse-core" not in eval_deps
-    )  # evaluation builds on foundation, not core
-    assert "cogniverse-foundation" in eval_deps
+    assert _firstparty_deps("cogniverse-evaluation") == {
+        "cogniverse-core",
+        "cogniverse-foundation",
+        "cogniverse-sdk",
+    }
+    assert _firstparty_deps("cogniverse-core") == {
+        "cogniverse-foundation",
+        "cogniverse-sdk",
+    }

@@ -183,6 +183,10 @@ SCHEMA_REFERENCE_FIXTURES = {
         "Injected backend schema and ranking metadata",
         "cached_schema test test_schema video_schema",
     ),
+    "tests/evaluation/unit/test_ground_truth_extraction_errors.py": (
+        "Fake backend schema and an undiscoverable schema for extraction failures",
+        "unknown_schema video_test",
+    ),
     "tests/evaluation/unit/test_schema_agnostic.py": (
         "Schema analyzer modality fixtures",
         "custom_data document_index documents image_collection images video_frames",
