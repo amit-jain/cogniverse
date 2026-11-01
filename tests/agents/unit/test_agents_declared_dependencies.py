@@ -145,7 +145,14 @@ def test_agents_reads_the_adapter_registry_from_core():
             site.rsplit(":", 1)[0]
             for site in modules_importing("agents", "cogniverse_core.adapters")
         }
+    ) == ["agents/cogniverse_agents/adapter_loader.py"]
+    assert sorted(
+        {
+            site.rsplit(":", 1)[0]
+            for site in modules_importing("agents", "cogniverse_agents.adapter_loader")
+        }
     ) == [
-        "agents/cogniverse_agents/adapter_loader.py",
+        "agents/cogniverse_agents/__init__.py",
+        "agents/cogniverse_agents/profile_selection_agent.py",
         "agents/cogniverse_agents/text_analysis_agent.py",
     ]

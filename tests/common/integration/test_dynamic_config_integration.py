@@ -31,7 +31,7 @@ class TestDynamicConfigIntegration:
         return ConfigManager(store=store)
 
     @pytest.fixture
-    def fresh_agent(self, config_manager):
+    def fresh_agent(self, config_manager, vespa_adapter_registry):
         """Create fresh TextAnalysisAgent instance with clean config"""
         from fastapi import FastAPI
 

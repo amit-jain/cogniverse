@@ -90,7 +90,10 @@ class TestTextAnalysisAgent:
             agent.tenant_id, "entity_extraction"
         )
 
-        # No active adapter → base model.
+        # No active adapter → base model, once the cached answer has expired.
+        from cogniverse_agents import adapter_loader
+
+        adapter_loader._RESOLVER = adapter_loader.ActiveAdapterResolver()
         registry.get_active_adapter.return_value = None
         with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
             assert agent._active_adapter_model() is None
@@ -103,6 +106,7 @@ class TestTextAnalysisAgent:
         with pytest.raises(ValueError, match="tenant_id is required"):
             TextAnalysisAgent(tenant_id=None, config_manager=config_manager_memory)
 
+    @pytest.mark.usefixtures("adapter_registry_without_adapters")
     @patch("cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.register_signature")
     @patch(
         "cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.initialize_dynamic_dspy"
@@ -152,6 +156,7 @@ class TestTextAnalysisAgent:
                 text="Test text", analysis_type="summary"
             )
 
+    @pytest.mark.usefixtures("adapter_registry_without_adapters")
     @patch("cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.register_signature")
     @patch(
         "cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.initialize_dynamic_dspy"
@@ -186,6 +191,7 @@ class TestTextAnalysisAgent:
         # float("high") would raise ValueError and 500 the /analyze route.
         assert result["confidence"] == 0.9
 
+    @pytest.mark.usefixtures("adapter_registry_without_adapters")
     @patch("cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.register_signature")
     @patch(
         "cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.initialize_dynamic_dspy"

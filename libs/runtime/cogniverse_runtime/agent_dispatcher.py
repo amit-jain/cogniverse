@@ -4112,16 +4112,17 @@ class AgentDispatcher:
     ) -> Dict[str, Any]:
         from cogniverse_agents.text_analysis_agent import TextAnalysisAgent
 
-        agent = TextAnalysisAgent(
-            tenant_id=tenant_id, config_manager=self._config_manager
-        )
-
         analysis_type = context.get("analysis_type", "summary")
-        # analyze_text() invokes a DSPy module (blocking LLM call); run it off
-        # the event loop so concurrent A2A requests aren't stalled.
-        result = await asyncio.to_thread(
-            agent.analyze_text, text=query, analysis_type=analysis_type
-        )
+
+        # Construction reads the agent config and the adapter registry, and
+        # analyze_text() is a blocking LM call: both run off the event loop.
+        def build_and_analyze() -> Dict[str, Any]:
+            agent = TextAnalysisAgent(
+                tenant_id=tenant_id, config_manager=self._config_manager
+            )
+            return agent.analyze_text(text=query, analysis_type=analysis_type)
+
+        result = await asyncio.to_thread(build_and_analyze)
 
         return {
             "status": "success",

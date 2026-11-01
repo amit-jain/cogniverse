@@ -33,7 +33,11 @@ from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
 from tests.utils.synthetic_config import video_synthetic_generator_config
 from tests.utils.vespa_test_helpers import make_config_manager
 
-pytestmark = [pytest.mark.integration, pytest.mark.local_only]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.local_only,
+    pytest.mark.usefixtures("vespa_adapter_registry"),
+]
 
 
 @pytest.fixture(scope="module")

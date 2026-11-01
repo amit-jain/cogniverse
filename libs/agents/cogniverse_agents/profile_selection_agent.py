@@ -267,7 +267,7 @@ class ProfileSelectionAgent(
             f"profiles: {len(deps.available_profiles)}"
         )
 
-    def _adapter_lm_context(self):
+    async def _adapter_lm_context(self):
         """Route the DSPy call to this tenant's active profile_selection adapter.
 
         Closes the finetuning->inference loop for profile selection: the module
@@ -286,7 +286,7 @@ class ProfileSelectionAgent(
         )
         if not tenant_id:
             return nullcontext()
-        return adapter_lm_context(
+        return await adapter_lm_context(
             tenant_id,
             "profile_selection",
             config_manager=self._config_manager,
