@@ -14,7 +14,6 @@ pytestmark = [pytest.mark.unit]
 
 def test_finetuning_declares_the_packages_below_it() -> None:
     assert declared_firstparty_deps("finetuning") == {
-        "cogniverse-sdk",
         "cogniverse-foundation",
         "cogniverse-core",
         "cogniverse-synthetic",

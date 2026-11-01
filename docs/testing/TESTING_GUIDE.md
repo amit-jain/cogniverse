@@ -1027,6 +1027,26 @@ selections do not count. `test-integrity.yml` runs the whole-tree guards with
 no `paths` filter, since any filter would skip them on the commits they exist
 to catch.
 
+### Package boundary guards
+
+- `tests/common/unit/test_declared_package_graph.py` — each package's
+  `pyproject.toml` `dependencies` hold exactly the workspace packages it
+  imports: module-level and function-level imports, imports under
+  `if TYPE_CHECKING`, and string-named dynamic imports (a string constant that
+  is a dotted `cogniverse_*` module path, optionally `:attribute`). An import
+  inside `try/except ImportError` may instead be declared in an
+  optional-dependency extra. A declared package nothing imports fails too, and
+  the declared graph, extras included, has no cycle. Runs in the unit
+  selection and in `test-integrity.yml`.
+- `tests/common/isolated_install/test_isolated_install.py` (marker
+  `isolated_install`, job `isolated-install` in `test-integrity.yml`) — per
+  package, a fresh virtualenv holding exactly `uv export --package <name>`'s
+  locked closure, then every module of the package imported, and every
+  string-named import of a workspace module its source makes outside
+  `try/except ImportError` resolved (`module` or `module:attribute`), with
+  `python -I` from outside the repository. It pins the installed
+  `cogniverse-*` set to the declared closure and the failure map to `{}`.
+
 ### Assertion-strength guard and its waivers
 
 `tests/common/unit/test_assertion_strength_guard.py` fails a change that
