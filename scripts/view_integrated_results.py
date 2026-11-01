@@ -4,13 +4,9 @@ View integrated results from both quantitative tests and evaluation experiments
 """
 
 import argparse
-import sys
 import webbrowser
-from pathlib import Path
 
-sys.path.append(str(Path(__file__).parent.parent))
-
-from scripts.generate_integrated_evaluation_report import generate_integrated_report
+from cogniverse_evaluation.core.integrated_report import generate_integrated_report
 
 
 def main():

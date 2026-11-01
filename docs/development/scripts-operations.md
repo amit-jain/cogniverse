@@ -736,7 +736,7 @@ def main():
 
     # Save results (CSV + JSON) and generate HTML report
     tracker.save_results(tables, experiments)
-    tracker.generate_html_report()
+    html_path = tracker.generate_html_report()  # Path of the integrated report under output_dir
 ```
 
 **Output:**

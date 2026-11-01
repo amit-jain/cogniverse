@@ -79,6 +79,9 @@ cogniverse_runtime/
 ├── openshell_health.py              # OpenShell gateway health probing
 ├── optimization_cli.py              # DSPy optimizer entrypoint (compile/serve)
 ├── quality_monitor_cli.py           # Quality-monitor CLI entry
+├── quality_monitor.py               # QualityMonitor: golden-set + live-traffic evaluation, Argo triggers
+├── online_evaluator.py              # OnlineEvaluator: per-span scoring persisted as annotations
+├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
 ├── sandbox_http.py                  # Sandbox HTTP transport layer
 ├── sandbox_manager.py               # SandboxManager + policy enforcement
 ├── sandbox_pool.py                  # Capacity-bounded per-task sandbox leases
@@ -2183,6 +2186,8 @@ flowchart TB
 - `cogniverse-foundation`: Configuration and telemetry
 
 - `cogniverse-synthetic`: Synthetic data generation
+
+- `cogniverse-evaluation`: Metrics, evaluators and experiment tracking used by `QualityMonitor`, `OnlineEvaluator` and `trace_reranking`
 
 - `cogniverse-telemetry-phoenix`: Phoenix provider for admin canary routes and the optimization and quality-monitor CLIs
 

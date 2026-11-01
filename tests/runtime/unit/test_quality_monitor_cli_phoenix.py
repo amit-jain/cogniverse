@@ -200,7 +200,7 @@ class TestPhoenixUrlReachesTelemetryManager:
             patch.object(
                 quality_monitor_cli, "run_annotation_cycle", side_effect=_fake_cycle
             ),
-            patch("cogniverse_evaluation.quality_monitor.QualityMonitor"),
+            patch("cogniverse_runtime.quality_monitor.QualityMonitor"),
             patch("sys.argv", argv),
         ):
             with pytest.raises(SystemExit) as excinfo:

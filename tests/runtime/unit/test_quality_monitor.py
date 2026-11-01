@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -112,12 +112,13 @@ class TestSpanEvaluatorEndpoint:
             argo_api_url="http://localhost:2746",
             argo_namespace="test-ns",
         )
-        import cogniverse_evaluation.providers as providers_mod
-
-        monitor._make_span_evaluator()
-        # The suite-level autouse fixture mocks the factory; the wiring
-        # under test is the CALL — the monitor must hand its endpoint over.
-        call = providers_mod.get_evaluation_provider.call_args
+        # The wiring under test is the CALL — the monitor must hand its
+        # endpoint over to the provider factory.
+        with patch(
+            "cogniverse_evaluation.providers.get_evaluation_provider"
+        ) as factory:
+            monitor._make_span_evaluator()
+        call = factory.call_args
         assert call.kwargs["tenant_id"] == CANON
         assert call.kwargs["config"]["http_endpoint"] == (
             "http://cogniverse-phoenix:6006"
@@ -465,7 +466,7 @@ class TestArgoSubmission:
         here would be a second definition of the optimizer pod, silently
         without the per-tenant mutex, the cpu/memory requests and limits, and
         the backend/inference/LLM env the shared template declares."""
-        from cogniverse_evaluation.quality_monitor import QualityMonitor
+        from cogniverse_runtime.quality_monitor import QualityMonitor
 
         monitor = QualityMonitor(
             tenant_id="acme",
@@ -557,7 +558,7 @@ class TestOptimizationWorkflowSubmission:
         """Kubernetes label values reject ':' — the canonical tenant form
         must be sanitized in labels while the tenant-id parameter keeps the
         exact value Argo interpolates into the per-tenant mutex."""
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -576,7 +577,7 @@ class TestOptimizationWorkflowSubmission:
 
     @pytest.mark.asyncio
     async def test_workflow_carries_only_a_reference_and_arguments(self):
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             OPTIMIZATION_WORKFLOW_PARAMETER_NAMES,
             submit_argo_optimization_workflow,
         )
@@ -617,7 +618,7 @@ class TestOptimizationWorkflowSubmission:
 
     @pytest.mark.asyncio
     async def test_triggered_mode_passes_the_agent_set_and_dataset(self):
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -643,7 +644,7 @@ class TestOptimizationWorkflowSubmission:
     async def test_no_template_refuses_to_submit(self):
         """Fault contract: submitting without a template spawns a pod with no
         mutex, no resources and no endpoints, and Argo reports it accepted."""
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -659,7 +660,7 @@ class TestOptimizationWorkflowSubmission:
     async def test_argo_rejection_is_reported_as_failure(self):
         """A non-2xx from the Argo API means no pod was created; the caller
         must see False rather than a clean return that reads as submitted."""
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             submit_argo_optimization_workflow,
         )
 
@@ -875,8 +876,8 @@ class TestEvaluateAgentSpans:
 
     @pytest.mark.asyncio
     async def test_unscored_judge_response_is_skipped_not_averaged(self, monitor):
-        """A judge reply with no parseable score (LM failure) is skipped, not
-        folded into the live quality average as a neutral 0.5."""
+        """A judge reply with no parseable score is skipped, not folded into
+        the live quality average as a neutral 0.5."""
         import pandas as pd
 
         from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
@@ -897,7 +898,7 @@ class TestEvaluateAgentSpans:
         )
 
         judge = LLMJudgeCore(model_name="x", base_url="http://unused")
-        responses = iter(["Score: 8/10. Good.", "Evaluation failed: refused"])
+        responses = iter(["Score: 8/10. Good.", "I cannot rate these results."])
 
         async def fake_call_llm(prompt, system_prompt=None, images=None):
             return next(responses)
@@ -913,6 +914,7 @@ class TestEvaluateAgentSpans:
         # Only the scored span counts; averaging the failed one would give 0.65.
         assert result.sample_count == 1
         assert result.score == 0.8
+        assert result.judge_failures == []
 
     @pytest.mark.asyncio
     async def test_evaluate_agent_spans_scores_concurrently(self, monitor):
@@ -956,10 +958,10 @@ class TestEvaluateAgentSpans:
         assert result.score == pytest.approx(0.8)
 
     @pytest.mark.asyncio
-    async def test_unreachable_lm_endpoint_skips_span(self, monitor):
-        """A real LM transport failure (unreachable endpoint) skips the span
-        instead of scoring a fabricated 0.5 — exercises the real _call_llm
-        httpx error path, not a stub."""
+    async def test_unreachable_lm_endpoint_records_judge_failure(self, monitor):
+        """A real LM transport failure (unreachable endpoint) is recorded as
+        that span's judge failure naming the endpoint; the span gets no
+        score — exercises the real _call_llm httpx error path, not a stub."""
         import pandas as pd
 
         from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
@@ -973,8 +975,7 @@ class TestEvaluateAgentSpans:
                 }
             ]
         )
-        # Port 1 refuses immediately -> _call_llm catches httpx error and
-        # returns its failure sentinel string.
+        # Port 1 refuses immediately -> _call_llm raises JudgeCallError.
         monitor._llm_judge = LLMJudgeCore(model_name="x", base_url="http://127.0.0.1:1")
 
         with patch.object(
@@ -984,13 +985,29 @@ class TestEvaluateAgentSpans:
 
         assert result.sample_count == 0
         assert result.score == 0.0
+        assert result.low_scoring_examples == []
+        assert result.high_scoring_examples == []
+        assert result.judge_failures == [
+            {
+                "span_id": "s1",
+                "error_type": "JudgeCallError",
+                "error": (
+                    "LLM judge call to http://127.0.0.1:1/v1/chat/completions "
+                    "(model x) failed: ConnectError: All connection attempts failed"
+                ),
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_all_judge_failures_yield_no_samples(self, monitor):
-        """Every judgement failing leaves zero samples, not a 0.5 average."""
+        """Every judgement failing leaves zero samples, not a 0.5 average, and
+        each span is recorded as its own judge failure."""
         import pandas as pd
 
-        from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
+        from cogniverse_evaluation.evaluators.llm_judge import (
+            JudgeCallError,
+            LLMJudgeCore,
+        )
 
         spans = pd.DataFrame(
             [
@@ -999,10 +1016,12 @@ class TestEvaluateAgentSpans:
             ]
         )
 
-        judge = LLMJudgeCore(model_name="x", base_url="http://unused")
+        judge = LLMJudgeCore(model_name="x", base_url="http://judge:9")
 
         async def fake_call_llm(prompt, system_prompt=None, images=None):
-            return "Evaluation failed: boom"
+            raise JudgeCallError(
+                "http://judge:9/v1/chat/completions", "x", TimeoutError("boom")
+            )
 
         judge._call_llm = fake_call_llm
         monitor._llm_judge = judge
@@ -1014,6 +1033,60 @@ class TestEvaluateAgentSpans:
 
         assert result.sample_count == 0
         assert result.score == 0.0
+        message = (
+            "LLM judge call to http://judge:9/v1/chat/completions (model x) "
+            "failed: TimeoutError: boom"
+        )
+        assert result.judge_failures == [
+            {"span_id": "s1", "error_type": "JudgeCallError", "error": message},
+            {"span_id": "s2", "error_type": "JudgeCallError", "error": message},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_judge_failure_mid_batch_scores_only_the_judged_spans(self, monitor):
+        """One span's judge call failing leaves the other spans scored and
+        records the failed span by id; the failure contributes no score."""
+        import pandas as pd
+
+        from cogniverse_evaluation.evaluators.llm_judge import (
+            JudgeCallError,
+            LLMJudgeCore,
+        )
+
+        spans = pd.DataFrame(
+            [
+                {"span_id": f"s{i}", "attributes": {"query": f"q{i}"}, "outputs": {}}
+                for i in range(3)
+            ]
+        )
+        judge = LLMJudgeCore(model_name="x", base_url="http://judge:9")
+
+        async def fake_call_llm(prompt, system_prompt=None, images=None):
+            if "q1" in prompt:
+                raise JudgeCallError(
+                    "http://judge:9/v1/chat/completions", "x", ConnectionError("reset")
+                )
+            return "Score: 9/10. Good." if "q0" in prompt else "Score: 3/10. Weak."
+
+        judge._call_llm = fake_call_llm
+        monitor._llm_judge = judge
+
+        result = await monitor._evaluate_agent_spans(AgentType.SEARCH, spans, None)
+
+        assert result.sample_count == 2
+        assert result.score == pytest.approx(0.6)
+        assert [e["span_id"] for e in result.high_scoring_examples] == ["s0"]
+        assert [e["span_id"] for e in result.low_scoring_examples] == ["s2"]
+        assert result.judge_failures == [
+            {
+                "span_id": "s1",
+                "error_type": "JudgeCallError",
+                "error": (
+                    "LLM judge call to http://judge:9/v1/chat/completions "
+                    "(model x) failed: ConnectionError: reset"
+                ),
+            }
+        ]
 
 
 class TestGetAgentBaseline:
@@ -1380,7 +1453,7 @@ class TestSpanNameByAgent:
         ``<ClassName>.process`` spans; routing / query_enhancement /
         entity_extraction / profile_selection are scored on the richer
         ``cogniverse.*`` domain spans their agents emit."""
-        from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT
+        from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT
 
         process_span_types = {
             AgentType.SEARCH: "SearchAgent.process",
@@ -1398,7 +1471,7 @@ class TestSpanNameByAgent:
 
     def test_span_names_cover_all_agent_types(self):
         """Every AgentType in the enum must have an entry."""
-        from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT
+        from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT
 
         for agent_type in AgentType:
             assert agent_type in SPAN_NAME_BY_AGENT, (
@@ -1410,7 +1483,7 @@ class TestSpanNameByAgent:
         """The class-name half of each span name must correspond to a real
         agent class. If an agent gets renamed, this test catches the drift
         between the class name and the lookup table."""
-        from cogniverse_evaluation.quality_monitor import SPAN_NAME_BY_AGENT
+        from cogniverse_runtime.quality_monitor import SPAN_NAME_BY_AGENT
 
         expected = {
             AgentType.SEARCH: "SearchAgent",
@@ -1686,7 +1759,7 @@ class TestBaselineReads:
 
         monitor._llm_judge = _StubJudge()
         with patch(
-            "cogniverse_evaluation.quality_monitor.get_agent_evaluator",
+            "cogniverse_runtime.quality_monitor.get_agent_evaluator",
             return_value=_StubEvaluator(),
         ):
             result = await monitor._evaluate_agent_spans(
@@ -2164,11 +2237,11 @@ class TestRunLoop:
                 side_effect=[first_live, second_live],
             ) as live_eval,
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.get_event_loop",
+                "cogniverse_runtime.quality_monitor.asyncio.get_event_loop",
                 return_value=loop_clock,
             ),
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 side_effect=bounded_sleep,
             ),
         ):
@@ -2252,7 +2325,7 @@ class TestRunLoop:
                 return_value=present_live,
             ),
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 side_effect=stop_after_iteration,
             ),
         ):
@@ -2338,7 +2411,7 @@ class TestRunLoop:
                 return_value=True,
             ) as submit,
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 new_callable=AsyncMock,
                 side_effect=_StopLoop,
             ),
@@ -2398,11 +2471,11 @@ class TestRunLoop:
                 return_value=True,
             ) as submit,
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.get_event_loop",
+                "cogniverse_runtime.quality_monitor.asyncio.get_event_loop",
                 return_value=loop_clock,
             ),
             patch(
-                "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                "cogniverse_runtime.quality_monitor.asyncio.sleep",
                 new_callable=AsyncMock,
                 side_effect=_StopLoop,
             ),

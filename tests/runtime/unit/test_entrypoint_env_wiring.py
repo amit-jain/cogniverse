@@ -216,7 +216,7 @@ def test_quality_monitor_cli_resolves_before_telemetry(monkeypatch):
         quality_monitor_cli, "_build_phoenix_provider", lambda **k: None
     )
     monkeypatch.setattr(
-        "cogniverse_evaluation.quality_monitor.QualityMonitor", _StubMonitor
+        "cogniverse_runtime.quality_monitor.QualityMonitor", _StubMonitor
     )
     monkeypatch.setattr(
         quality_monitor_cli, "run_annotation_cycle", _fake_annotation_cycle

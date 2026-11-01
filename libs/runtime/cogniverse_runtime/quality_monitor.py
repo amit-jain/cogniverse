@@ -95,6 +95,9 @@ class AgentEvalResult:
     # latency/status (so the ceiling checks are skipped rather than firing on 0).
     error_rate: Optional[float] = None
     latency_p95_ms: Optional[float] = None
+    # One entry per sampled span whose judge call failed:
+    # ``{"span_id", "error_type", "error"}``. A failed span carries no score.
+    judge_failures: List[Dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -525,7 +528,8 @@ class QualityMonitor:
                 for agent, result in live_result.agent_results.items():
                     logger.info(
                         f"Live eval {agent.value}: score={result.score:.3f}, "
-                        f"samples={result.sample_count}"
+                        f"samples={result.sample_count}, "
+                        f"judge_failures={len(result.judge_failures)}"
                     )
             except Exception as e:
                 logger.error(f"Live eval failed: {e}")
@@ -773,14 +777,17 @@ class QualityMonitor:
         so a telemetry outage fails the whole cycle rather than being
         swallowed per agent.
         """
+        from cogniverse_evaluation.evaluators.llm_judge import JudgeCallError
+
         judge = self._get_llm_judge()
         scores = []
         low_scoring = []
         high_scoring = []
+        judge_failures: List[Dict[str, str]] = []
 
         evaluator = get_agent_evaluator(agent_type.value)
 
-        async def _score_span(span) -> Optional[tuple]:
+        async def _score_span(span) -> Optional[tuple | Dict[str, str]]:
             attributes = span.get("attributes", {})
             outputs = span.get("outputs", {})
             query = attributes.get("query", "")
@@ -803,28 +810,37 @@ class QualityMonitor:
                         "your response."
                     ),
                 )
-                score, explanation = judge._extract_score_from_response(response)
-                if score is None:
-                    # LM failure or a reply with no parseable score — skip
-                    # rather than fold a fabricated neutral 0.5 into the
-                    # persisted live quality average.
-                    logger.warning(
-                        "Skipping %s span with no parseable judge score",
-                        agent_type.value,
-                    )
-                    return None
-
-                example = {
-                    "query": query,
-                    "agent": agent_type.value,
-                    "score": score,
-                    "explanation": explanation,
+            except JudgeCallError as e:
+                logger.warning(
+                    "Judge call failed for %s span %s: %s",
+                    agent_type.value,
+                    span.get("span_id", ""),
+                    e,
+                )
+                return {
                     "span_id": span.get("span_id", ""),
+                    "error_type": type(e).__name__,
+                    "error": str(e),
                 }
-                return score, example, outputs
-            except Exception as e:
-                logger.warning(f"LLM judge failed for span: {e}")
+            score, explanation = judge._extract_score_from_response(response)
+            if score is None:
+                # A reply with no parseable score — skip rather than fold a
+                # fabricated neutral 0.5 into the persisted live quality
+                # average.
+                logger.warning(
+                    "Skipping %s span with no parseable judge score",
+                    agent_type.value,
+                )
                 return None
+
+            example = {
+                "query": query,
+                "agent": agent_type.value,
+                "score": score,
+                "explanation": explanation,
+                "span_id": span.get("span_id", ""),
+            }
+            return score, example, outputs
 
         # Each span is an independent judge call — score them concurrently.
         # Aggregation below stays serial and in span order for stable output.
@@ -833,6 +849,9 @@ class QualityMonitor:
         )
         for item in scored:
             if item is None:
+                continue
+            if isinstance(item, dict):
+                judge_failures.append(item)
                 continue
             score, example, outputs = item
             scores.append(score)
@@ -868,6 +887,7 @@ class QualityMonitor:
             metrics=metrics,
             error_rate=error_rate,
             latency_p95_ms=latency_p95,
+            judge_failures=judge_failures,
         )
 
     @staticmethod

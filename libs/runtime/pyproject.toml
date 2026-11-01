@@ -20,9 +20,10 @@ dependencies = [
     # base install without agents cannot even import the app to start.
     "cogniverse-agents",
     # Admin canary routes and the optimization/quality-monitor CLIs construct
-    # PhoenixProvider directly. The provider also supplies their evaluation
-    # dependency, so these installed entry points require it in the base package.
+    # PhoenixProvider directly, so these installed entry points require it in
+    # the base package.
     "cogniverse-telemetry-phoenix",
+    "cogniverse-evaluation",
 
     # FastAPI and server
     "fastapi==0.141.1",
@@ -115,6 +116,7 @@ cogniverse-synthetic = { workspace = true }
 cogniverse-vespa = { workspace = true }
 cogniverse-agents = { workspace = true }
 cogniverse-telemetry-phoenix = { workspace = true }
+cogniverse-evaluation = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

@@ -53,6 +53,23 @@ class BackendError(GroundTruthError):
     pass
 
 
+class GroundTruthExtractionError(GroundTruthError):
+    """A strategy failed to extract ground truth for a query.
+
+    Distinct from a successful extraction that found nothing, which returns
+    an empty ``expected_items``. The underlying error is chained as
+    ``__cause__``.
+    """
+
+    def __init__(self, strategy: str, query: str, cause: BaseException):
+        self.strategy = strategy
+        self.query = query
+        super().__init__(
+            f"{strategy} ground truth extraction for query {query!r} failed: "
+            f"{type(cause).__name__}: {cause}"
+        )
+
+
 def get_ground_truth_strategy(config: dict[str, Any]) -> "GroundTruthStrategy":
     """Get appropriate ground truth strategy based on config.
 
@@ -97,6 +114,10 @@ class GroundTruthStrategy(ABC):
                 - confidence: float between 0-1 indicating confidence
                 - source: str indicating where ground truth came from
                 - metadata: additional metadata about extraction
+
+        Raises:
+            GroundTruthExtractionError: the backend, dataset or schema read
+                the extraction depends on failed.
         """
         pass
 
@@ -193,30 +214,8 @@ class SchemaAwareGroundTruthStrategy(GroundTruthStrategy):
                 },
             }
 
-        except SchemaDiscoveryError as e:
-            logger.error(f"Failed to discover schema: {e}")
-            return {
-                "expected_items": [],
-                "confidence": 0.0,
-                "source": "schema_discovery_error",
-                "metadata": {"error": str(e)},
-            }
-        except BackendError as e:
-            logger.error(f"Backend error during ground truth extraction: {e}")
-            return {
-                "expected_items": [],
-                "confidence": 0.0,
-                "source": "backend_error",
-                "metadata": {"error": str(e)},
-            }
         except Exception as e:
-            logger.error(f"Unexpected error during ground truth extraction: {e}")
-            return {
-                "expected_items": [],
-                "confidence": 0.0,
-                "source": "extraction_error",
-                "metadata": {"error": str(e)},
-            }
+            raise GroundTruthExtractionError(type(self).__name__, query, e) from e
 
     async def _get_schema_info(
         self, trace_data: dict[str, Any], backend: Any
@@ -677,31 +676,34 @@ class DatasetGroundTruthStrategy(GroundTruthStrategy):
                 }
 
             except Exception as e:
-                logger.warning(f"Failed to load from Phoenix dataset: {e}")
-
-                # Try loading from local file as fallback
                 import json
                 import os
 
                 dataset_path = f"data/datasets/{dataset_name}.json"
-                if os.path.exists(dataset_path):
-                    with open(dataset_path) as f:
-                        dataset_data = json.load(f)
+                if not os.path.exists(dataset_path):
+                    raise GroundTruthExtractionError(
+                        type(self).__name__, query, e
+                    ) from e
+                logger.warning(
+                    f"Phoenix dataset {dataset_name!r} unreadable ({e}); "
+                    f"reading {dataset_path}"
+                )
+                with open(dataset_path) as f:
+                    dataset_data = json.load(f)
 
-                    # Search for query in dataset
-                    for item in dataset_data.get("queries", []):
-                        if item.get("query") == query:
-                            return {
-                                "expected_items": item.get("expected_items", []),
-                                "confidence": 0.9,  # Slightly lower confidence for file-based
-                                "source": "dataset_file",
-                                "metadata": {
-                                    "dataset": dataset_name,
-                                    "file": dataset_path,
-                                },
-                            }
+                for item in dataset_data.get("queries", []):
+                    if item.get("query") == query:
+                        return {
+                            "expected_items": item.get("expected_items", []),
+                            "confidence": 0.9,  # Slightly lower confidence for file-based
+                            "source": "dataset_file",
+                            "metadata": {
+                                "dataset": dataset_name,
+                                "file": dataset_path,
+                            },
+                        }
 
-                # Dataset exists but query not found
+                # Dataset file read but query not found
                 return {
                     "expected_items": [],
                     "confidence": 0.0,
@@ -713,13 +715,10 @@ class DatasetGroundTruthStrategy(GroundTruthStrategy):
                     },
                 }
 
+        except GroundTruthExtractionError:
+            raise
         except Exception as e:
-            return {
-                "expected_items": [],
-                "confidence": 0.0,
-                "source": "dataset_error",
-                "metadata": {"error": str(e)},
-            }
+            raise GroundTruthExtractionError(type(self).__name__, query, e) from e
 
 
 class BackendGroundTruthStrategy(GroundTruthStrategy):
@@ -747,7 +746,12 @@ class BackendGroundTruthStrategy(GroundTruthStrategy):
         modified_trace["metadata"] = dict(modified_trace.get("metadata") or {})
         modified_trace["metadata"]["high_precision"] = True
 
-        return await strategy.extract_ground_truth(modified_trace, backend)
+        try:
+            return await strategy.extract_ground_truth(modified_trace, backend)
+        except GroundTruthExtractionError as e:
+            raise GroundTruthExtractionError(
+                type(self).__name__, e.query, e.__cause__
+            ) from e.__cause__
 
 
 class HybridGroundTruthStrategy(GroundTruthStrategy):
@@ -756,28 +760,31 @@ class HybridGroundTruthStrategy(GroundTruthStrategy):
     async def extract_ground_truth(
         self, trace_data: dict[str, Any], backend: Any | None = None
     ) -> dict[str, Any]:
-        """Extract ground truth using multiple strategies and combine results."""
+        """Extract ground truth using multiple strategies and combine results.
+
+        The most confident result wins. A strategy failure is tolerated only
+        when another strategy found ground truth; otherwise it raises, so a
+        failed extraction never reads as an empty one.
+        """
         strategies = [SchemaAwareGroundTruthStrategy(), BackendGroundTruthStrategy()]
 
         results = []
+        failure: GroundTruthExtractionError | None = None
         for strategy in strategies:
             try:
-                result = await strategy.extract_ground_truth(trace_data, backend)
-                if result["confidence"] > 0:
-                    results.append(result)
-            except Exception as e:
+                results.append(await strategy.extract_ground_truth(trace_data, backend))
+            except GroundTruthExtractionError as e:
                 logger.warning(f"Strategy {strategy.__class__.__name__} failed: {e}")
+                failure = e
 
-        if not results:
-            return {
-                "expected_items": [],
-                "confidence": 0.0,
-                "source": "all_strategies_failed",
-                "metadata": {"error": "All ground truth strategies failed"},
-            }
+        confident = [r for r in results if r["confidence"] > 0]
+        if failure is not None and not confident:
+            raise GroundTruthExtractionError(
+                type(self).__name__, trace_data.get("query", ""), failure
+            ) from failure
 
         # Use the result with highest confidence
-        best_result = max(results, key=lambda r: r["confidence"])
+        best_result = max(confident or results, key=lambda r: r["confidence"])
         best_result["source"] = f"hybrid_{best_result['source']}"
         best_result["metadata"]["strategies_tried"] = len(strategies)
 

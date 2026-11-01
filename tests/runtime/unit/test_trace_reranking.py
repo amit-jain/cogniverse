@@ -6,7 +6,7 @@ in-process and exercises the real shared rerank_result_dicts service.
 
 import pytest
 
-from cogniverse_evaluation.core.reranking import apply_reranking_to_traces
+from cogniverse_runtime.trace_reranking import apply_reranking_to_traces
 
 pytestmark = pytest.mark.unit
 

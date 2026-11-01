@@ -23,8 +23,6 @@ cogniverse_evaluation/
 ├── __init__.py
 ├── cli.py                   # Command-line interface for evaluations
 ├── span_evaluator.py        # Span-level evaluation
-├── online_evaluator.py      # Online (live) evaluation
-├── quality_monitor.py       # Quality monitoring
 ├── analysis/                # Evaluation analysis tools
 ├── core/                    # Core evaluation primitives
 │   ├── task.py              # Inspect AI Task construction
@@ -32,7 +30,6 @@ cogniverse_evaluation/
 │   ├── inspect_scorers.py   # Configured Inspect scorers
 │   ├── experiment_tracker.py
 │   ├── ground_truth.py
-│   ├── reranking.py
 │   ├── schema_analyzer.py
 │   └── solver_output.py
 ├── evaluators/              # Built-in evaluators

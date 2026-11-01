@@ -24,17 +24,17 @@ import asyncio
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.config_loader import (
+    OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
+    WorkflowSettings,
+    get_workflow_settings,
+)
+from cogniverse_runtime.quality_monitor import (
     OPTIMIZATION_WORKFLOW_PARAMETER_NAMES,
     AgentType,
     OptimizationTrigger,
     QualityMonitor,
     submit_argo_optimization_workflow,
-)
-from cogniverse_runtime.config_loader import (
-    OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
-    WorkflowSettings,
-    get_workflow_settings,
 )
 from cogniverse_runtime.routers.tenant import _build_optimization_workflow_manifest
 

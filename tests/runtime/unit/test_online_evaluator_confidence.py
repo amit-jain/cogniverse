@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from cogniverse_evaluation.online_evaluator import OnlineEvaluator
+from cogniverse_runtime.online_evaluator import OnlineEvaluator
 
 pytestmark = pytest.mark.unit
 
@@ -39,7 +39,7 @@ async def test_persist_failure_raises_after_attempting_all():
     from datetime import datetime, timezone
     from unittest.mock import AsyncMock
 
-    from cogniverse_evaluation.online_evaluator import OnlineEvalResult
+    from cogniverse_runtime.online_evaluator import OnlineEvalResult
 
     provider = Mock()
     attempted = []

@@ -4,9 +4,13 @@ dynamic = ["version"]
 description = "Messaging gateway for Telegram/Slack integration"
 requires-python = ">=3.12"
 dependencies = [
+    "cogniverse-foundation",
     "python-telegram-bot[webhooks]==22.7",
     "httpx==0.28.1",
 ]
+
+[tool.uv.sources]
+cogniverse-foundation = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

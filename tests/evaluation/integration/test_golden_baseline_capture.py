@@ -13,14 +13,14 @@ from datetime import datetime
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_foundation.telemetry.config import TelemetryConfig
+from cogniverse_foundation.telemetry.manager import TelemetryManager
+from cogniverse_runtime.quality_monitor import (
     AgentType,
     GoldenEvalResult,
     QualityMonitor,
     Verdict,
 )
-from cogniverse_foundation.telemetry.config import TelemetryConfig
-from cogniverse_foundation.telemetry.manager import TelemetryManager
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 

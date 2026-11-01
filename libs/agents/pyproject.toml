@@ -15,6 +15,7 @@ dependencies = [
     "cogniverse-core",
     "cogniverse-synthetic",
     "cogniverse-vespa",
+    "cogniverse-evaluation",
     # Cross-replica canonical records for regenerated approval items.
     "redis==5.2.1",
     # FastAPI File/Form upload parameters.
@@ -48,6 +49,7 @@ cogniverse-foundation = { workspace = true }
 cogniverse-core = { workspace = true }
 cogniverse-synthetic = { workspace = true }
 cogniverse-vespa = { workspace = true }
+cogniverse-evaluation = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

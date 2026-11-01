@@ -133,7 +133,7 @@ flowchart TB
 | **sdk** | Foundation | Backend interfaces, Document model | interfaces/, document.py |
 | **foundation** | Foundation | Config base, telemetry interfaces | config/, telemetry/ |
 | **core** | Core | Base classes, registries, memory | agents/, common/, registries/ |
-| **evaluation** | Core | Experiments, metrics, datasets, quality monitor | core/, metrics/, evaluators/, quality_monitor.py |
+| **evaluation** | Core | Experiments, metrics, datasets, evaluators | core/, metrics/, evaluators/ |
 | **synthetic** | Core | Synthetic data generation | service.py, generators/ |
 | **agents** | Implementation | Routing, search, orchestration, strategy learner, wiki knowledge base | routing/, search/, orchestrator/, tools/, optimizer/, wiki/ |
 | **vespa** | Implementation | Vespa backend, schema management | config/, registry/ |
@@ -156,7 +156,7 @@ When either strategy finds quality below threshold, the monitor submits an Argo 
 
 ```mermaid
 flowchart TB
-    QM["<span style='color:#000'><b>QualityMonitor</b><br/>cogniverse_evaluation.quality_monitor</span>"]
+    QM["<span style='color:#000'><b>QualityMonitor</b><br/>cogniverse_runtime.quality_monitor</span>"]
     evalGolden["<span style='color:#000'><b>evaluate_golden_set()</b><br/>→ GoldenEvalResult (MRR, NDCG, Precision@5)</span>"]
     evalLive["<span style='color:#000'><b>evaluate_live_traffic()</b><br/>→ LiveEvalResult (per-agent scores)</span>"]
     updateBaseline["<span style='color:#000'><b>update_baseline()</b><br/>Stores new baseline in Phoenix dataset</span>"]

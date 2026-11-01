@@ -1115,18 +1115,18 @@ cd ../runtime && uv publish
 |-----------------|---------|--------------|---------------------|---------------|---------------------|-------------------|----------------|------------------|
 | cogniverse-sdk | 0.2.0   | -            | -                   | -             | -                   | -                 | -              | -                |
 | cogniverse-foundation | 0.2.0 | >=0.2.0    | -                   | -             | -                   | -                 | -              | -                |
-| cogniverse-evaluation | 0.2.0 | >=0.2.0    | >=0.2.0             | -             | -                   | -                 | -              | -                |
-| cogniverse-core | 0.2.0   | >=0.2.0      | >=0.2.0             | -             | >=0.2.0             | -                 | -              | -                |
-| cogniverse-telemetry-phoenix | 0.2.0 | -  | -                   | >=0.2.0       | >=0.2.0             | -                 | -              | -                |
-| cogniverse-agents | 0.2.0   | >=0.2.0    | -                   | >=0.2.0       | -                   | >=0.2.0           | -              | -                |
+| cogniverse-evaluation | 0.2.0 | >=0.2.0    | >=0.2.0             | >=0.2.0       | -                   | -                 | -              | -                |
+| cogniverse-core | 0.2.0   | >=0.2.0      | >=0.2.0             | -             | -                   | -                 | -              | -                |
+| cogniverse-telemetry-phoenix | 0.2.0 | -  | >=0.2.0             | >=0.2.0       | >=0.2.0             | -                 | -              | -                |
+| cogniverse-agents | 0.2.0   | >=0.2.0    | >=0.2.0             | >=0.2.0       | >=0.2.0             | >=0.2.0           | -              | -                |
 | cogniverse-vespa | 0.2.0   | >=0.2.0     | -                   | >=0.2.0       | -                   | -                 | -              | -                |
 | cogniverse-synthetic | 0.2.0 | >=0.2.0    | >=0.2.0             | >=0.2.0       | -                   | -                 | -              | -                |
 | cogniverse-finetuning | 0.2.0 | >=0.2.0   | >=0.2.0             | >=0.2.0       | -                   | >=0.2.0           | >=0.2.0        | -                |
-| cogniverse-runtime | 0.2.0 | >=0.2.0     | -                   | >=0.2.0       | -                   | >=0.2.0           | -              | -                |
+| cogniverse-runtime | 0.2.0 | >=0.2.0     | >=0.2.0             | >=0.2.0       | >=0.2.0             | >=0.2.0           | -              | -                |
 
 Note: This shows required dependencies only (columns cover the packages most
-often bumped together; cli and messaging are omitted because they carry no
-cogniverse-* dependencies at any version). Runtime has optional dependencies
+often bumped together; cli is omitted because it carries no cogniverse-*
+dependencies; messaging is omitted because it requires only foundation). Runtime has optional dependencies
 on agents and vespa.
 
 ---

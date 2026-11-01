@@ -90,7 +90,7 @@ class TestRegistryCoverage:
             assert callable(entry.judge_prompt), f"{agent_type} has no judge"
 
     def test_quality_monitor_agent_types_align_with_registry(self):
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             SPAN_NAME_BY_AGENT,
             AgentType,
         )
@@ -101,7 +101,7 @@ class TestRegistryCoverage:
             assert SPAN_NAME_BY_AGENT[agent_type] == entry.span_name
 
     def test_new_agent_types_map_to_domain_span_names(self):
-        from cogniverse_evaluation.quality_monitor import (
+        from cogniverse_runtime.quality_monitor import (
             SPAN_NAME_BY_AGENT,
             AgentType,
         )
@@ -233,7 +233,7 @@ class TestRoutingStructuralEvaluators:
         """End-to-end through OnlineEvaluator — the path the span-eval cycle
         uses. Before the fix this returned the 0.5 default for every real
         gateway span."""
-        from cogniverse_evaluation.online_evaluator import OnlineEvaluator
+        from cogniverse_runtime.online_evaluator import OnlineEvaluator
 
         ev = OnlineEvaluator(provider=Mock(), project_name="p")
         out = ev._eval_confidence_calibration(_routing_span(confidence=0.9), "s1")
@@ -389,7 +389,7 @@ class TestQualityMonitorDispatchesThroughRegistry:
     extraction parity for the legacy four, coverage for the new four."""
 
     def _monitor(self, judge):
-        from cogniverse_evaluation.quality_monitor import QualityMonitor
+        from cogniverse_runtime.quality_monitor import QualityMonitor
 
         monitor = QualityMonitor(
             tenant_id="t",
@@ -411,7 +411,7 @@ class TestQualityMonitorDispatchesThroughRegistry:
     async def test_query_enhancement_span_judged_with_qe_prompt(self):
         import pandas as pd
 
-        from cogniverse_evaluation.quality_monitor import AgentType
+        from cogniverse_runtime.quality_monitor import AgentType
 
         captured = {}
 
@@ -453,7 +453,7 @@ class TestQualityMonitorDispatchesThroughRegistry:
     async def test_search_span_judged_with_exact_legacy_prompt(self):
         import pandas as pd
 
-        from cogniverse_evaluation.quality_monitor import AgentType
+        from cogniverse_runtime.quality_monitor import AgentType
 
         captured = {}
 

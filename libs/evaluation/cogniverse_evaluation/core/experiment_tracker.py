@@ -643,27 +643,17 @@ class ExperimentTracker:
 
         return csv_path, json_path
 
-    def generate_html_report(self) -> Path | None:
-        """
-        Generate integrated HTML report - same as original.
-        """
-        try:
-            from scripts.generate_integrated_evaluation_report import (
-                generate_integrated_report,
-            )
+    def generate_html_report(self) -> Path:
+        """Generate the integrated HTML report from the results
+        ``save_results`` wrote to ``output_dir``."""
+        from cogniverse_evaluation.core.integrated_report import (
+            generate_integrated_report,
+        )
 
-            print("\n📊 Generating integrated HTML report...")
-            html_report = generate_integrated_report(
-                experiment_results_dir=self.output_dir.parent
-            )
-            print(f"📄 HTML report saved to: {html_report}")
-            return html_report
-
-        except Exception as e:
-            logger.warning(f"Could not generate integrated report: {e}")
-            print(f"⚠️  Could not generate integrated report: {e}")
-            print("   Run quantitative tests first for integrated view")
-            return None
+        print("\n📊 Generating integrated HTML report...")
+        html_report = generate_integrated_report(experiment_results_dir=self.output_dir)
+        print(f"📄 HTML report saved to: {html_report}")
+        return html_report
 
 
 def main(args):

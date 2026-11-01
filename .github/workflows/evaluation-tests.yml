@@ -6,6 +6,9 @@ on:
     paths:
       - 'libs/evaluation/**'
       - 'libs/core/**'
+      - 'libs/runtime/cogniverse_runtime/quality_monitor.py'
+      - 'libs/runtime/cogniverse_runtime/online_evaluator.py'
+      - 'libs/runtime/cogniverse_runtime/trace_reranking.py'
       - 'tests/evaluation/**'
       - 'tests/system/resources/**'
       - 'tests/conftest.py'
@@ -19,6 +22,9 @@ on:
     paths:
       - 'libs/evaluation/**'
       - 'libs/core/**'
+      - 'libs/runtime/cogniverse_runtime/quality_monitor.py'
+      - 'libs/runtime/cogniverse_runtime/online_evaluator.py'
+      - 'libs/runtime/cogniverse_runtime/trace_reranking.py'
       - 'tests/evaluation/**'
       - 'tests/system/resources/**'
       - 'tests/conftest.py'

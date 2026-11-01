@@ -32,11 +32,11 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.inspect_scorers import precision_scorer, recall_scorer
 from cogniverse_evaluation.core.solvers import create_retrieval_solver
 from cogniverse_evaluation.evaluators.golden_dataset import GoldenDatasetEvaluator
-from cogniverse_evaluation.quality_monitor import QualityMonitor
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_foundation.config.utils import get_config
 from cogniverse_foundation.telemetry.context import serialize_search_results
 from cogniverse_foundation.telemetry.providers.base import DatasetNotFoundError
+from cogniverse_runtime.quality_monitor import QualityMonitor
 from cogniverse_telemetry_phoenix.provider import PhoenixProvider
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,

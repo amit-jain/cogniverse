@@ -22,9 +22,9 @@ class TestScoreExtraction:
         score, _ = self._judge()._extract_score_from_response("rating: 0.5")
         assert score == 0.5
 
-    def test_transport_failure_string_yields_none(self):
+    def test_refusal_reply_yields_none(self):
         score, _ = self._judge()._extract_score_from_response(
-            "Evaluation failed: connection refused"
+            "I could not evaluate: the results did not load."
         )
         assert score is None
 
