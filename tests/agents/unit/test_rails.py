@@ -471,9 +471,10 @@ class TestAgentBaseRailsIntegration:
             )
 
     @pytest.mark.asyncio
-    async def test_streaming_output_rail_blocks_bad_output(self):
-        """Output rails fire on the streaming path too — a blocked output
-        yields an error event and never a final data event."""
+    async def test_streaming_output_rail_blocks_bad_output(self, caplog):
+        """A blocked output streams the rail error's type name, like every
+        other error event, and never a final event; the rail's reason goes to
+        the server log only."""
         agent = _TestAgent(deps=_TestDeps())
         agent.set_rails(
             output_rails=RailChain(
@@ -481,15 +482,33 @@ class TestAgentBaseRailsIntegration:
             )
         )
 
-        gen = await agent.process(_TestInput(query="test"), stream=True)
-        events = [evt async for evt in gen]
+        with caplog.at_level(logging.INFO, logger="cogniverse_core.agents.base"):
+            gen = await agent.process(_TestInput(query="test"), stream=True)
+            events = [evt async for evt in gen]
 
-        types = [e["type"] for e in events]
-        assert "final" not in types, (
-            f"blocked output must not stream a final event: {events}"
-        )
-        assert types[-1] == "error"
-        assert "Missing required field" in events[-1]["message"]
+        assert events == [
+            {
+                "type": "error",
+                "agent": "_TestAgent",
+                "error_type": "RailBlockedError",
+                "message": (
+                    "_TestAgent streaming failed with RailBlockedError. "
+                    "See server logs for detail."
+                ),
+            }
+        ]
+        assert [
+            (record.levelname, record.getMessage())
+            for record in caplog.records
+            if record.name == "cogniverse_core.agents.base"
+        ] == [
+            (
+                "WARNING",
+                "_TestAgent output blocked by rail output_format: "
+                "Missing required field: missing_field",
+            )
+        ]
+        assert "missing_field" not in json.dumps(events)
 
     @pytest.mark.asyncio
     async def test_streaming_output_rail_allows_valid_output(self):
