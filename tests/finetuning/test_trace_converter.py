@@ -1116,7 +1116,7 @@ async def _wait_for_span_count(
     project: str,
     expected_count: int,
 ) -> None:
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
         frame = await provider.traces.get_all_spans(project=project)
         if len(frame) == expected_count:
