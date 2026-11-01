@@ -746,6 +746,9 @@ train_embedding_remote(dataset: list[dict], base_model: str, config: dict) -> di
 The runner invokes deployed Modal functions directly, receives a gzipped tar
 archive as bytes, and extracts its `adapter/` directory under the requested local
 output directory. Each Modal call writes to a unique temporary workspace.
+The Modal image (`modal_app.IMAGE_PACKAGES`) installs `trl==1.1.0`, the version
+locked in `uv.lock`, and builds the SFT and DPO trainers the same way as the
+local trainers below.
 
 Deploy the app with:
 
@@ -815,6 +818,11 @@ logging_steps: int = 100
 The active trainer API accepts a configuration dictionary and returns a
 dictionary; the config/result dataclasses document the complete typed surface.
 
+The trainer builds trl's `SFTConfig` from the dictionary: `max_seq_length`
+becomes `max_length`, `dataset_text_field` is passed through, and `fp16` is the
+only precision switch (`bf16=False`). The tokenizer is passed to `SFTTrainer`
+as `processing_class`.
+
 ### DPO
 
 `DPOFinetuner(base_model: str, output_dir: str)` exposes
@@ -846,6 +854,12 @@ logging_steps: int = 100
 `DPOResult` contains `adapter_path`, `metrics`, `base_model`, and `lora_config`.
 DPO loads a trainable model and a frozen reference model. LoRA is applied only
 to the trainable model.
+
+The trainer builds trl's `DPOConfig` from the dictionary: `beta` is passed
+through, `max_seq_length` becomes `max_length`, and `fp16` is the only
+precision switch (`bf16=False`). The tokenizer is passed to `DPOTrainer` as
+`processing_class`. trl 1.1.0 has no prompt-only length limit, so
+`max_prompt_length` is not applied.
 
 ### Embedding training
 

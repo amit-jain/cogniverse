@@ -32,9 +32,11 @@ def _adapter_workspace() -> str:
 app = modal.App("cogniverse-finetuning")
 
 # Create container image with all dependencies
-image = modal.Image.debian_slim(python_version="3.12").pip_install(
+# trl is pinned to the lockfile version: the trainers below are built against
+# its constructor and config signatures.
+IMAGE_PACKAGES = [
     "transformers>=4.50.0",
-    "trl>=0.12.0",
+    "trl==1.1.0",
     "peft>=0.13.0",
     "accelerate>=1.2.0",
     "torch>=2.5.0",
@@ -43,7 +45,8 @@ image = modal.Image.debian_slim(python_version="3.12").pip_install(
     "sentence-transformers>=3.3.0",
     "boto3>=1.28.0",
     "huggingface-hub>=0.28.0",
-)
+]
+image = modal.Image.debian_slim(python_version="3.12").pip_install(*IMAGE_PACKAGES)
 
 # Create volume for caching models
 volume = modal.Volume.from_name("finetuning-models", create_if_missing=True)
@@ -79,8 +82,8 @@ def train_sft_remote(
     import torch
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
-    from trl import SFTTrainer
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from trl import SFTConfig, SFTTrainer
 
     logger.info(f"Starting SFT training: model={base_model}, examples={len(dataset)}")
 
@@ -121,7 +124,7 @@ def train_sft_remote(
     # 4. Training arguments — per-call workspace dir so concurrent
     # training calls never collide (mkdtemp is process-unique).
     adapter_dir = _adapter_workspace()
-    training_args = TrainingArguments(
+    training_args = SFTConfig(
         output_dir=adapter_dir,
         num_train_epochs=config.get("epochs", 3),
         per_device_train_batch_size=config.get("batch_size", 4),
@@ -129,10 +132,13 @@ def train_sft_remote(
         learning_rate=config.get("learning_rate", 2e-4),
         warmup_steps=config.get("warmup_steps", 100),
         fp16=config.get("fp16", True),
+        bf16=False,
         logging_steps=config.get("logging_steps", 100),
         save_steps=config.get("save_steps", 500),
         save_total_limit=3,
         report_to="none",
+        dataset_text_field=config.get("dataset_text_field", "text"),
+        max_length=config.get("max_seq_length", 512),
     )
 
     # 5. Train
@@ -141,9 +147,7 @@ def train_sft_remote(
         model=model,
         args=training_args,
         train_dataset=dataset,
-        tokenizer=tokenizer,
-        dataset_text_field=config.get("dataset_text_field", "text"),
-        max_seq_length=config.get("max_seq_length", 512),
+        processing_class=tokenizer,
     )
 
     train_result = trainer.train()
@@ -201,8 +205,8 @@ def train_dpo_remote(
     import torch
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
-    from trl import DPOTrainer
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from trl import DPOConfig, DPOTrainer
 
     logger.info(f"Starting DPO training: model={base_model}, pairs={len(dataset)}")
 
@@ -247,7 +251,7 @@ def train_dpo_remote(
 
     # Training arguments — per-call workspace dir.
     adapter_dir = _adapter_workspace()
-    training_args = TrainingArguments(
+    training_args = DPOConfig(
         output_dir=adapter_dir,
         num_train_epochs=config.get("epochs", 3),
         per_device_train_batch_size=config.get("batch_size", 4),
@@ -255,11 +259,14 @@ def train_dpo_remote(
         learning_rate=config.get("learning_rate", 5e-5),
         warmup_steps=config.get("warmup_steps", 100),
         fp16=config.get("fp16", True),
+        bf16=False,
         logging_steps=config.get("logging_steps", 100),
         save_steps=config.get("save_steps", 500),
         save_total_limit=3,
         report_to="none",
         remove_unused_columns=False,
+        beta=config.get("beta", 0.1),
+        max_length=config.get("max_seq_length", 512),
     )
 
     # DPO Trainer
@@ -268,10 +275,7 @@ def train_dpo_remote(
         ref_model=model_ref,
         args=training_args,
         train_dataset=dataset,
-        tokenizer=tokenizer,
-        beta=config.get("beta", 0.1),
-        max_length=config.get("max_seq_length", 512),
-        max_prompt_length=config.get("max_prompt_length", 256),
+        processing_class=tokenizer,
     )
 
     train_result = trainer.train()
