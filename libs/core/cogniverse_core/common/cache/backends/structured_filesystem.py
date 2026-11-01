@@ -263,26 +263,23 @@ class StructuredFilesystemBackend(CacheBackend):
                 return None
 
         try:
-            # Special handling for image files
-            if file_path.suffix == ".jpg":
-                async with aiofiles.open(file_path, "rb") as f:
-                    data = await f.read()
-                self._stats["hits"] += 1
-                return data
-
-            # Regular serialized data
             async with aiofiles.open(file_path, "rb") as f:
                 data = await f.read()
-
-            self._stats["hits"] += 1
-            # gunzip + unpickle is CPU-bound (tens of ms on a large artifact);
-            # run it off the event loop so concurrent requests keep flowing.
-            return await asyncio.to_thread(self._deserialize, data)
-
-        except Exception as e:
-            logger.error(f"Error reading cache file {file_path}: {e}")
+        except FileNotFoundError:
+            # Removed by a concurrent delete or cleanup sweep after the
+            # existence check.
             self._stats["misses"] += 1
             return None
+
+        if file_path.suffix == ".jpg":
+            self._stats["hits"] += 1
+            return data
+
+        # gunzip + unpickle is CPU-bound (tens of ms on a large artifact);
+        # run it off the event loop so concurrent requests keep flowing.
+        value = await asyncio.to_thread(self._deserialize, data)
+        self._stats["hits"] += 1
+        return value
 
     async def set(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
         """Store value in cache"""

@@ -301,10 +301,8 @@ class S3CacheBackend(CacheBackend):
             if self._is_not_found(e):
                 self._stats["misses"] += 1
                 return None
-            logger.error("Error reading cache object %s: %s", s3_key, e)
             self._stats["errors"] += 1
-            self._stats["misses"] += 1
-            return None
+            raise
 
         if self.config.enable_ttl and self._expired(envelope):
             await self.delete(key)

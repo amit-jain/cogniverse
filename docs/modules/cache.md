@@ -70,7 +70,7 @@ The Cache Module provides a **comprehensive caching infrastructure** for the Cog
 ```text
 libs/core/cogniverse_core/common/cache/
 ├── __init__.py                      # Package exports
-├── base.py                          # Abstract base classes (CacheBackend, CacheManager)
+├── base.py                          # CacheBackend, CacheManager, CacheBackendError
 ├── registry.py                      # Backend plugin registry
 ├── pipeline_cache.py                # Video processing artifact cache
 └── backends/
@@ -249,7 +249,7 @@ flowchart TB
 
 ## Core Components
 
-### 1. CacheBackend (base.py:13-63)
+### 1. CacheBackend (base.py:25-75)
 
 **Purpose:** Abstract base class defining the cache backend interface.
 
@@ -262,7 +262,10 @@ Retrieve value from cache.
 
 - `key`: Cache key (unique identifier)
 
-**Returns:** Cached value or None if not found
+**Returns:** Cached value, or None if not found or expired
+
+**Raises:** the underlying error when the backend cannot be read (an S3
+error other than not-found, an undecodable cache file)
 
 **Example:**
 ```python
@@ -432,7 +435,7 @@ print(f"Cleaned up {cleaned} expired entries")
 
 ---
 
-### 2. CacheManager (base.py:90-254)
+### 2. CacheManager (base.py:102-286)
 
 **Purpose:** Manages multiple cache backends with tiered caching logic.
 
@@ -489,11 +492,13 @@ Get from cache, checking tiers in priority order.
 
 - `key`: Cache key
 
-**Returns:** Value if found in any tier, None otherwise
+**Returns:** Value if found in any tier, None if every tier misses
+
+**Raises:** `CacheBackendError` when a tier's read fails
 
 **Process:**
 
-1. Iterate through backends in priority order
+1. Iterate through backends in priority order; a tier error raises
 
 2. Return on first hit
 
@@ -2052,70 +2057,25 @@ asyncio.create_task(periodic_monitoring(cache_manager, interval_minutes=5))
 
 ### 6. Error Handling
 
-**Graceful Degradation:**
+A miss and a failure are different results. `CacheManager.get` returns `None`
+only when every tier misses. When a tier's `get` raises (S3/MinIO unreachable,
+an unreadable or undecodable cache file), the manager raises
+`CacheBackendError` from that error; `backend`, `tier` and `key` name what
+failed. The ingestion steps that read the pipeline cache let it propagate, so
+a cache outage fails the step instead of silently recomputing.
 
 ```python
-async def get_with_fallback(cache_manager, key: str, compute_fn):
-    """Get from cache with fallback to computation on error."""
-    try:
-        # Try cache first
-        value = await cache_manager.get(key)
-        if value is not None:
-            return value, "cache"
-    except Exception as e:
-        logger.warning(f"Cache get error for {key}: {e}")
+from cogniverse_core.common.cache import CacheBackendError
 
-    # Cache miss or error - compute value
-    try:
-        value = await compute_fn()
-
-        # Try to store in cache (don't fail if cache unavailable)
-        try:
-            await cache_manager.set(key, value)
-        except Exception as e:
-            logger.warning(f"Cache set error for {key}: {e}")
-
-        return value, "computed"
-
-    except Exception as e:
-        logger.error(f"Computation error for {key}: {e}")
-        raise
-
-# Usage
-embedding, source = await get_with_fallback(
-    cache_manager,
-    f"embedding:colpali:{hash}",
-    lambda: encoder.encode(query)
-)
-
-print(f"Got embedding from {source}")
+try:
+    value = await cache_manager.get(key)
+except CacheBackendError as e:
+    logger.error("cache read failed on %s tier %d", e.backend, e.tier)
+    raise
 ```
 
-**Retry Logic:**
-
-```python
-from tenacity import retry, stop_after_attempt, wait_exponential
-
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10)
-)
-async def get_with_retry(cache_manager, key: str):
-    """Get from cache with retry on transient errors."""
-    try:
-        return await cache_manager.get(key)
-    except IOError as e:
-        # Retry on I/O errors (transient)
-        logger.warning(f"Transient error getting {key}: {e}")
-        raise
-    except Exception as e:
-        # Don't retry on other errors
-        logger.error(f"Permanent error getting {key}: {e}")
-        return None
-
-# Usage
-value = await get_with_retry(cache_manager, key)
-```
+Writes are best effort: `set` returns `True` when at least one tier stored
+the value.
 
 ---
 
