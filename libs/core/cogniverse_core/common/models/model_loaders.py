@@ -390,24 +390,22 @@ class RemoteInferenceClient:
     def _close(self) -> None:
         self.session.close()
 
-    def process_images(self, images: list, **kwargs) -> Dict[str, Any]:
+    def process_images(
+        self, images: list, *, retried: bool = True, **kwargs
+    ) -> Dict[str, Any]:
         """Send images to the inference endpoint, guarded by the breaker.
 
-        The breaker wraps the retried call, so a down endpoint fails fast with
-        CircuitOpenError once tripped instead of retrying every request.
+        The breaker wraps the call, so a down endpoint fails fast with
+        CircuitOpenError once tripped. A transport failure or 5xx is retried
+        twice more when ``retried``; ``retried=False`` makes one attempt (the
+        ingestion pipeline retries a failed segment itself).
         """
-        return self._breaker.call(self._process_images_retried, images, **kwargs)
+        send = self._process_images_retried if retried else self._process_images_once
+        return self._breaker.call(send, images, **kwargs)
 
-    @retry_with_backoff(
-        config=RetryConfig(
-            max_attempts=3,
-            initial_delay=0.5,
-            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
-        )
-    )
-    def _process_images_retried(self, images: list, **kwargs) -> Dict[str, Any]:
+    def _process_images_once(self, images: list, **kwargs) -> Dict[str, Any]:
         """
-        Send images to remote inference endpoint with retry logic.
+        Send images to the remote inference endpoint in one attempt.
 
         Args:
             images: List of image paths or PIL images
@@ -478,14 +476,28 @@ class RemoteInferenceClient:
             self.logger.error(f"Remote inference failed: {e}")
             raise
 
-    @retry_with_backoff(
+    _process_images_retried = retry_with_backoff(
         config=RetryConfig(
             max_attempts=3,
             initial_delay=0.5,
             exceptions=(requests.RequestException, ConnectionError, TimeoutError),
         )
-    )
-    def process_images_vllm(self, images: list, **kwargs) -> Dict[str, Any]:
+    )(_process_images_once)
+
+    def process_images_vllm(
+        self, images: list, *, retried: bool = True, **kwargs
+    ) -> Dict[str, Any]:
+        """``_process_images_vllm_once``, with two more attempts after a
+        transport failure or 5xx when ``retried``; ``retried=False`` makes one
+        attempt (the ingestion pipeline retries a failed segment itself)."""
+        send = (
+            self._process_images_vllm_retried
+            if retried
+            else self._process_images_vllm_once
+        )
+        return send(images, **kwargs)
+
+    def _process_images_vllm_once(self, images: list, **kwargs) -> Dict[str, Any]:
         """POST images to vLLM's ``/pooling`` endpoint (one request per image,
         issued concurrently) and return per-token multi-vector embeddings.
 
@@ -586,6 +598,14 @@ class RemoteInferenceClient:
             "model": result.get("model"),
             "usage": result.get("usage", {}),
         }
+
+    _process_images_vllm_retried = retry_with_backoff(
+        config=RetryConfig(
+            max_attempts=3,
+            initial_delay=0.5,
+            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
+        )
+    )(_process_images_vllm_once)
 
     def process_queries_vllm(self, queries: list, **kwargs) -> Dict[str, Any]:
         """Encode text queries via vLLM, guarded by the endpoint breaker."""

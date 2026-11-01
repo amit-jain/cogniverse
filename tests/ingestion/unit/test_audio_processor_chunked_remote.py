@@ -11,6 +11,7 @@ naming the chunk, alone and under concurrent jobs.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -23,6 +24,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from cogniverse_core.common.cache import CacheConfig, CacheManager
+from cogniverse_core.common.cache.base import CacheBackendError
+from cogniverse_core.common.cache.pipeline_cache import PipelineArtifactCache
 from cogniverse_core.common.models.whisper_transcription import (
     FALLBACK_TEMPERATURES,
     TRANSCRIBE_ATTEMPTS,
@@ -497,3 +501,121 @@ def test_a_chunk_timed_to_its_end_is_not_asked_without_timestamps(tmp_path):
         {"start": 0.0, "end": 29.5, "text": "spoken-0"},
         {"start": 29.5, "end": 44.0, "text": "spoken-29.5"},
     ]
+
+
+def _filesystem_cache(cache_dir: Path) -> PipelineArtifactCache:
+    """The pipeline's transcript cache on a real structured-filesystem tier."""
+    return PipelineArtifactCache(
+        CacheManager(
+            CacheConfig(
+                backends=[
+                    {
+                        "backend_type": "structured_filesystem",
+                        "base_path": str(cache_dir),
+                        "serialization_format": "pickle",
+                        "priority": 0,
+                        "enable_ttl": False,
+                        "cleanup_on_startup": False,
+                    }
+                ],
+                default_ttl=0,
+            )
+        ),
+        ttl=0,
+        profile="audio",
+    )
+
+
+def test_a_cache_miss_transcribes_once_and_stores_the_transcript(tmp_path):
+    clip = _clip(tmp_path, "spoken")
+    cache = _filesystem_cache(tmp_path / "cache")
+    with _Whisper() as whisper:
+        transcript = _processor(whisper.url).transcribe_audio(clip, tmp_path, cache)
+
+    assert whisper.formats == [
+        ("spoken", 0.0, V, 0.0),
+        ("spoken", 0.0, J, 0.0),
+        ("spoken", 29.5, V, 0.0),
+        ("spoken", 29.5, J, 0.0),
+    ]
+    assert transcript["full_text"] == "spoken-0 spoken-29.5"
+    stored = asyncio.run(
+        cache.get_transcript(str(clip), model_size="base", language=None)
+    )
+    assert stored == transcript
+
+
+def test_a_cache_hit_returns_the_stored_transcript_without_asking_asr(tmp_path):
+    clip = _clip(tmp_path, "spoken")
+    cache = _filesystem_cache(tmp_path / "cache")
+    stored = {
+        "video_id": "spoken",
+        "full_text": "from the cache",
+        "segments": [{"start": 0.0, "end": 1.0, "text": "from the cache"}],
+    }
+    assert asyncio.run(
+        cache.set_transcript(str(clip), stored, model_size="base", language=None)
+    )
+
+    with _Whisper() as whisper:
+        transcript = _processor(whisper.url).transcribe_audio(clip, tmp_path, cache)
+
+    assert transcript == stored
+    assert whisper.formats == []
+    assert (tmp_path / "transcripts").exists() is False
+
+
+def test_a_cache_that_fails_its_read_raises_and_asr_is_not_asked(tmp_path):
+    clip = _clip(tmp_path, "spoken")
+    cache_dir = tmp_path / "cache"
+    cache = _filesystem_cache(cache_dir)
+    asyncio.run(
+        cache.set_transcript(
+            str(clip), {"full_text": "x"}, model_size="base", language=None
+        )
+    )
+    (entry,) = [path for path in cache_dir.rglob("*") if path.is_file()]
+    entry.write_bytes(b"not a cache entry")
+
+    with _Whisper() as whisper:
+        with pytest.raises(CacheBackendError) as raised:
+            _processor(whisper.url).transcribe_audio(clip, tmp_path, cache)
+
+    assert (raised.value.backend, raised.value.tier) == (
+        "StructuredFilesystemBackend",
+        0,
+    )
+    assert whisper.formats == []
+
+
+def test_concurrent_transcriptions_share_one_cache_and_keep_their_own_entries(
+    tmp_path,
+):
+    names = [f"job{index}" for index in range(4)]
+    clips = {
+        name: _clip(tmp_path, name, frequency=300.0 + 40.0 * index)
+        for index, name in enumerate(names)
+    }
+    cache = _filesystem_cache(tmp_path / "cache")
+    ready = threading.Barrier(len(names))
+
+    with _Whisper() as whisper:
+        processor = _processor(whisper.url)
+
+        def run(name: str) -> dict:
+            ready.wait(timeout=10)
+            return processor.transcribe_audio(clips[name], tmp_path / name, cache)
+
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            transcripts = dict(zip(names, pool.map(run, names)))
+
+    assert {name: t["full_text"] for name, t in transcripts.items()} == {
+        name: f"{name}-0 {name}-29.5" for name in names
+    }
+    for name in names:
+        assert (
+            asyncio.run(
+                cache.get_transcript(str(clips[name]), model_size="base", language=None)
+            )
+            == transcripts[name]
+        )

@@ -1471,7 +1471,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     endpoint = self._remote_endpoint_label(self.processor)
                     try:
                         result = self.processor.process_images(
-                            frames, model_name=self.model_name
+                            frames, model_name=self.model_name, retried=False
                         )
                     except Exception as e:
                         self._raise_embedding_error(
@@ -1700,7 +1700,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             if isinstance(self.processor, RemoteInferenceClient):
                 endpoint = self._remote_endpoint_label(self.processor)
                 result = self.processor.process_images(
-                    frames, model_name=self.model_name
+                    frames, model_name=self.model_name, retried=False
                 )
                 embeddings_arr = np.asarray(result.get("embeddings", []))
                 if embeddings_arr.size == 0:

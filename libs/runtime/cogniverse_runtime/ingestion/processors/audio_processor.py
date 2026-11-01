@@ -14,6 +14,7 @@ Transcribes audio from videos using Whisper. Two modes:
   dev hosts without a cluster ASR sidecar.
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -133,20 +134,30 @@ class AudioProcessor(BaseProcessor):
         """Transcribe audio from video.
 
         A container with no audio stream yields an empty transcript.
+        ``cache`` is a ``PipelineArtifactCache``: a hit returns the stored
+        transcript without asking ASR, a miss stores the new transcript. The
+        cache's coroutines run to completion here, so this is called from a
+        thread with no running event loop (the pipeline calls it through
+        ``asyncio.to_thread``).
 
         Raises:
             ContentProcessingError: transcription failed; nothing is written
                 or cached.
+            CacheBackendError: the cache failed its read; ASR is not asked.
         """
         self.logger.info(f"🎤 Transcribing audio from: {video_path.name}")
 
         video_id = video_path.stem
+        cache_key = {
+            "model_size": self.model,
+            "language": None if self.language in (None, "", "auto") else self.language,
+        }
 
-        # Check cache first if available
-        if cache:
-            self.logger.debug(f"Checking cache for transcript: {video_id}")
-            cached_transcript = cache.get_transcript(video_path, video_id)
-            if cached_transcript:
+        if cache is not None:
+            cached_transcript = asyncio.run(
+                cache.get_transcript(str(video_path), **cache_key)
+            )
+            if cached_transcript is not None:
                 self.logger.info(f"✅ Using cached transcript for {video_path.name}")
                 return cached_transcript
 
@@ -185,17 +196,6 @@ class AudioProcessor(BaseProcessor):
             with open(transcript_file, "w", encoding="utf-8") as f:
                 json.dump(transcript_data, f, indent=2, ensure_ascii=False)
 
-            # Save to cache if available
-            if cache:
-                cache.set_transcript(video_path, video_id, transcript_data)
-                self.logger.debug(f"Cached transcript for {video_id}")
-
-            self.logger.info(
-                f"   ✅ Audio transcribed in {transcription_time:.2f}s ({len(segments)} segments)"
-            )
-
-            return transcript_data
-
         except Exception as e:
             self.logger.error(f"   ❌ Audio transcription failed: {e}")
             raise ContentProcessingError(
@@ -204,6 +204,16 @@ class AudioProcessor(BaseProcessor):
                 stage="transcription",
                 original_type=type(e).__name__,
             ) from e
+
+        if cache is not None:
+            asyncio.run(
+                cache.set_transcript(str(video_path), transcript_data, **cache_key)
+            )
+
+        self.logger.info(
+            f"   ✅ Audio transcribed in {transcription_time:.2f}s ({len(segments)} segments)"
+        )
+        return transcript_data
 
     @staticmethod
     def _has_audio_stream(video_path: Path) -> bool:

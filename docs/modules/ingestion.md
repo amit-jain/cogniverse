@@ -1035,10 +1035,12 @@ segment named.
 A segment's embedding call gets a second attempt only when the first fails
 transiently (`ingestion.exceptions.is_transient_failure`: a transport error, a
 timeout or an HTTP 5xx anywhere in the cause chain); an HTTP 4xx or malformed
-input fails it at once. EmbeddingGemma 2 segment and audio-window calls make a
-single attempt at the client (`embed_messages(..., retried=False)`), so a
-segment costs at most two service calls. Remote ColPali frames are sent in
-batches, and a failed batch is followed by one call per frame.
+input fails it at once. EmbeddingGemma 2 segment and audio-window calls
+(`embed_messages(..., retried=False)`) and remote ColPali/ColQwen chunk and
+time-segment calls (`process_images(..., retried=False)`) make a single attempt
+at the client, so a segment costs at most two service calls. Remote ColPali
+frames are sent in batches with the client's own retry, and a failed batch is
+followed by one call per frame.
 
 The concrete implementation is `EmbeddingGeneratorImpl` (below), constructed via
 `EmbeddingGeneratorFactory` / `create_embedding_generator`.
@@ -1561,7 +1563,12 @@ when one raises `EmptyTranscriptError`. A failed transcription raises
 `ContentProcessingError` (`stage="transcription"`, the video as
 `content_path`, the cause chained) and writes no transcript file, which fails
 the pipeline's transcription stage. A container with no audio stream returns
-an empty transcript.
+an empty transcript. `cache` is a `PipelineArtifactCache` keyed by the processor's
+model and language: a hit returns the stored transcript without asking ASR, a
+miss stores the new one, and a cache that fails its read raises
+`CacheBackendError` before ASR is asked. The cache's coroutines run to
+completion inside the call, so it is called from a thread with no running
+event loop, as the pipeline's `asyncio.to_thread` call is.
 
 ```python
 processor = AudioProcessor(logger, model="whisper-large-v3", language="auto")
