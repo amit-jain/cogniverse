@@ -118,6 +118,9 @@ cogniverse_core/
 ├── durable/                     # Durable execution for long-running workflows (see Durable Execution section)
 │   ├── pipeline_checkpoint.py   # PipelineCheckpoint / PipelineCheckpointStatus / PipelineCheckpointConfig
 │   └── pipeline_checkpoint_storage.py # PipelineCheckpointStorage (span persist + resume lookup)
+├── messaging.py                 # In-pod inbound session queues + outbound delivery queue
+├── messaging_redis.py           # Redis-backed cross-pod variants + resolve_inbound_queue_registry
+├── redis_client.py              # Process-wide redis.asyncio pool (get_redis / close_redis)
 ├── ingestion/                   # Ingestion failure contract (see Ingestion Exceptions section)
 │   └── exceptions.py            # PipelineException hierarchy, segment failure records, is_transient_failure
 ├── query/                       # Query encoding utilities (see Query Encoding section)
@@ -2283,6 +2286,24 @@ result = await vlm.analyze_visual_content(
 | Signature | Purpose |
 |-----------|---------|
 | `VisualAnalysisSignature` | Basic analysis (descriptions, themes, objects, insights, relevance_score) |
+
+---
+
+## Session Messaging
+
+`cogniverse_core/messaging.py` holds the per-session inbound queues
+(`InboundMessage`, `InboundQueue`, `InboundQueueRegistry`,
+`get_inbound_queue_registry()`) and the outbound delivery queue
+(`OutboundMessage`, `OutboundQueue`, `get_outbound_queue()`);
+`cogniverse_core/messaging_redis.py` holds their Redis-backed cross-pod
+variants. `await resolve_inbound_queue_registry(redis_url)` returns the
+Redis-backed registry singleton for a non-empty URL and the in-pod singleton
+for an empty one; the runtime's `POST /agents/{name}/message` route and
+`OrchestratorAgent` both resolve through it, so a session the orchestrator
+registers is the one the route enqueues into. Both Redis singletons use the
+process-wide pool from `cogniverse_core/redis_client.py` (`get_redis(url)`,
+`close_redis()`), which the ingestion queue shares. The runtime guide
+(`docs/modules/runtime.md`, "Inbound messaging") describes the Redis state.
 
 ---
 

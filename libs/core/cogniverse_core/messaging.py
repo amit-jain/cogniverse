@@ -32,12 +32,12 @@ Three primitives:
   agent's existing reference stays valid even if the HTTP route
   re-resolves the session.
 
-This module is the in-pod registry implementation. For multi-pod
-routing + durability across pod restarts, callers should resolve
-the registry through ``agents._resolve_inbound_registry`` (or
-``orchestrator_agent._resolve_inbound_registry_for_orchestrator``)
-which swaps in :class:`cogniverse_runtime.messaging_redis.RedisInboundQueueRegistry`
-when ``REDIS_URL`` is set.
+This module is the in-pod registry implementation. The HTTP route and
+the orchestrator resolve the registry through
+:func:`cogniverse_core.messaging_redis.resolve_inbound_queue_registry`,
+which returns :class:`cogniverse_core.messaging_redis.RedisInboundQueueRegistry`
+for a configured Redis URL (multi-pod routing, durable across pod
+restarts) and this module's singleton otherwise.
 """
 
 from __future__ import annotations
@@ -247,12 +247,9 @@ class InboundQueueRegistry:
         ]
 
 
-# Module-level singleton — mirrors the cogniverse_runtime pattern of
-# in-pod registries (see EventQueueRegistry, AgentRegistry).
-# When ``REDIS_URL`` is set in the env, callers should resolve the
-# registry via the async factory in ``messaging_redis`` instead,
-# which returns a cross-pod durable backend bound to the same Redis
-# instance as the ingestion queue.
+# Module-level in-pod singleton. With a Redis URL configured,
+# ``messaging_redis.resolve_inbound_queue_registry`` returns the cross-pod
+# durable backend on the same Redis pool as the ingestion queue instead.
 _singleton_registry: Optional[InboundQueueRegistry] = None
 
 

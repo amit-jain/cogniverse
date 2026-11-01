@@ -40,6 +40,7 @@ import redis.asyncio as aioredis
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_core.ingestion.exceptions import describe_segment_failures
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_core.registries.schema_deploy_lease import LeaseWaitTimeout
 from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 from cogniverse_runtime.cluster_events import (
@@ -49,7 +50,6 @@ from cogniverse_runtime.cluster_events import (
 )
 from cogniverse_runtime.ingestion_worker import idempotency, queue
 from cogniverse_runtime.ingestion_worker.queue import IngestJob
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.startup_wait import DependencyWaitAborted
 from cogniverse_runtime.task_events import (
     INGESTION,

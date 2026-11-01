@@ -17,6 +17,8 @@ from cogniverse_agents.routing.annotation_queue import (
     AnnotationQueueUnavailableError,
 )
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
+from cogniverse_core.messaging import InboundMessage, QueueClosedError
+from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
 from cogniverse_core.query.encoders import (
     EncoderNotConfiguredError,
     EncoderUnavailableError,
@@ -38,11 +40,6 @@ from cogniverse_runtime.http_errors import (
     record_failure,
 )
 from cogniverse_runtime.llm_dependency import llm_dependency_failure
-from cogniverse_runtime.messaging import (
-    InboundMessage,
-    QueueClosedError,
-    get_inbound_queue_registry,
-)
 from cogniverse_runtime.session_state import (
     ConversationLedger,
     SessionStateUnavailable,
@@ -56,29 +53,18 @@ from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 
 
 async def _resolve_inbound_registry():
-    """Pick the in-pod or Redis-backed inbound registry from config.
-
-    Non-empty ``SystemConfig.redis_url`` → cross-pod durable Redis
-    backend. Empty → in-pod singleton. The two paths share the same
-    surface (``get_or_create_queue`` / ``get_queue`` /
-    ``close_queue``) so the route logic below doesn't branch.
+    """The inbound registry for ``SystemConfig.redis_url``.
 
     Env reads for ``REDIS_URL`` happen at the runtime startup
     boundary (see ``main.py``); this route never touches env directly.
-    Falls back to the in-pod registry when ``_config_manager`` hasn't
-    been wired (test harnesses that mount the router directly without
+    Resolves the in-pod registry when ``_config_manager`` hasn't been
+    wired (test harnesses that mount the router directly without
     running the runtime lifespan).
     """
     redis_url = ""
     if _config_manager is not None:
         redis_url = _config_manager.get_system_config().redis_url
-    if redis_url:
-        from cogniverse_runtime.messaging_redis import (
-            get_redis_inbound_queue_registry,
-        )
-
-        return await get_redis_inbound_queue_registry(redis_url)
-    return get_inbound_queue_registry()
+    return await resolve_inbound_queue_registry(redis_url)
 
 
 logger = logging.getLogger(__name__)
@@ -865,8 +851,8 @@ async def process_agent_task(
 
 # --------------------------------------------------------------------------- #
 # Inbound messaging — per-session steering into running agents.               #
-# Mirrors the design in libs/runtime/cogniverse_runtime/messaging.py.         #
-# Multi-pod + durability via libs/runtime/cogniverse_runtime/messaging_redis. #
+# Queues live in cogniverse_core.messaging; multi-pod + durability via       #
+# cogniverse_core.messaging_redis.                                            #
 # --------------------------------------------------------------------------- #
 
 

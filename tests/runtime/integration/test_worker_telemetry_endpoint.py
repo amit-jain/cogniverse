@@ -107,11 +107,11 @@ def redis_url():
 
 async def _orphan_a_job(redis_url: str, tenant_id: str) -> str:
     """Leave one job claimed by a consumer that is gone, as an OOM kill does."""
-    from cogniverse_runtime.ingestion_worker import queue
-    from cogniverse_runtime.ingestion_worker.redis_client import (
+    from cogniverse_core.redis_client import (
         close_redis,
         get_redis,
     )
+    from cogniverse_runtime.ingestion_worker import queue
 
     redis = await get_redis(redis_url)
     try:

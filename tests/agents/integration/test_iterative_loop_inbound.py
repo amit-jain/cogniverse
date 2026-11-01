@@ -36,12 +36,12 @@ from typing import Any, Dict, List
 import pytest
 
 from cogniverse_agents.orchestrator_agent import OrchestratorAgent
-from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_runtime.messaging import (
+from cogniverse_core.messaging import (
     InboundMessage,
     get_inbound_queue_registry,
     reset_inbound_queue_registry_for_testing,
 )
+from cogniverse_foundation.config.unified_config import SystemConfig
 
 
 class _StubConfigManager:

@@ -1,10 +1,10 @@
-"""Redis connection management for the ingestion queue.
+"""Process-wide Redis connection pool.
 
 Wraps ``redis.asyncio`` with a lazy singleton keyed by URL so the
-runtime, ingestor workers, and tests share one connection pool per
-process. URL is read at startup boundaries (FastAPI lifespan, worker
-``__main__``, test fixtures) and passed in explicitly — no env reads
-inside the helpers.
+ingestion queue, the session messaging queues and tests share one
+connection pool per process. URL is read at startup boundaries (FastAPI
+lifespan, worker ``__main__``, test fixtures) and passed in explicitly —
+no env reads inside the helpers.
 """
 
 from __future__ import annotations

@@ -647,8 +647,8 @@ async def upload_video(
     from botocore.exceptions import BotoCoreError, ClientError
     from redis.exceptions import RedisError
 
+    from cogniverse_core.redis_client import get_redis
     from cogniverse_runtime.ingestion_worker import minio_client
-    from cogniverse_runtime.ingestion_worker.redis_client import get_redis
     from cogniverse_runtime.ingestion_worker.submit_api import (
         BackpressureError,
         StatusStreamUnavailable,

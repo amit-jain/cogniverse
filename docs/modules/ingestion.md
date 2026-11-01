@@ -58,7 +58,6 @@ libs/runtime/cogniverse_runtime/ingestion_worker/
 ├── worker.py                  # Long-lived Redis-Streams consumer; pod entrypoint
 ├── queue.py                   # XADD / XREADGROUP / XACK helpers + IngestJob model
 ├── idempotency.py             # SHA-keyed dedup: same file SHA → same ingest_id
-├── redis_client.py            # aioredis pool factory
 ├── minio_client.py            # boto3 wrapper for the cogniverse-ingest bucket
 ├── submit_api.py              # enqueue_ingestion — queue submission called by the POST /ingestion/upload handler
 ├── status_api.py              # GET /ingestion/{id}/status + /events route handlers

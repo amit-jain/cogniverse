@@ -609,7 +609,7 @@ async def real_stack(
         )
     )
 
-    from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
+    from cogniverse_core.redis_client import close_redis, get_redis
 
     await close_redis()
     redis = await get_redis(redis_container)
@@ -642,7 +642,7 @@ async def real_stack(
 async def worker_task(real_stack):
     """Real worker spawned in-process. Uses ``_default_processor`` so
     the actual ``VideoIngestionPipeline`` runs."""
-    from cogniverse_runtime.ingestion_worker.redis_client import get_redis
+    from cogniverse_core.redis_client import get_redis
     from cogniverse_runtime.ingestion_worker.worker import (
         WorkerConfig,
         _claim_loop,
@@ -1022,10 +1022,10 @@ async def test_omitted_profile_crosses_real_minio_redis_and_worker(
     import boto3
     from botocore.client import Config
 
+    from cogniverse_core.redis_client import close_redis, get_redis
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import BackendConfig, SystemConfig
     from cogniverse_runtime.ingestion_worker import queue
-    from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
     from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _claim_loop
     from cogniverse_runtime.routers import ingestion as ingestion_router
     from cogniverse_vespa.config.config_store import VespaConfigStore
@@ -1185,10 +1185,10 @@ async def test_profile_failures_leave_real_minio_and_redis_unchanged(
     import boto3
     from botocore.client import Config
 
+    from cogniverse_core.redis_client import close_redis, get_redis
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import BackendConfig, SystemConfig
     from cogniverse_runtime.ingestion_worker import queue
-    from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
     from cogniverse_runtime.routers import ingestion as ingestion_router
     from cogniverse_vespa.config.config_store import VespaConfigStore
     from tests.utils.http_fault_proxy import InterceptFaultProxy
@@ -1325,10 +1325,10 @@ async def test_redis_failure_after_real_minio_upload_keeps_truthful_side_effects
     import redis.asyncio as aioredis
     from botocore.client import Config
 
+    from cogniverse_core.redis_client import close_redis
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import BackendConfig, SystemConfig
     from cogniverse_runtime.ingestion_worker import queue
-    from cogniverse_runtime.ingestion_worker.redis_client import close_redis
     from cogniverse_runtime.routers import ingestion as ingestion_router
     from cogniverse_vespa.config.config_store import VespaConfigStore
 
@@ -1954,7 +1954,7 @@ async def _graph_stub_processor(job) -> dict:
 
 @pytest_asyncio.fixture
 async def graph_stub_worker(real_stack):
-    from cogniverse_runtime.ingestion_worker.redis_client import get_redis
+    from cogniverse_core.redis_client import get_redis
     from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _claim_loop
 
     stop = asyncio.Event()

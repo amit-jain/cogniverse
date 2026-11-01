@@ -28,11 +28,11 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion_worker import queue
 from cogniverse_runtime.ingestion_worker import status_api as ingest_status
 from cogniverse_runtime.ingestion_worker.queue import IngestJob
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker.submit_api import (
     BackpressureError,
     enqueue_ingestion,
@@ -758,7 +758,7 @@ class TestStatusApiRedisOutage:
     async def test_status_route_maps_redis_outage_to_503(self, monkeypatch):
         monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:29071/0")
         # A fresh client per URL: drop any cached healthy client.
-        from cogniverse_runtime.ingestion_worker import redis_client
+        from cogniverse_core import redis_client
 
         await redis_client.close_redis()
 
@@ -781,7 +781,7 @@ class TestStatusApiRedisOutage:
     @pytest.mark.asyncio
     async def test_events_route_maps_redis_outage_to_503(self, monkeypatch):
         monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:29071/0")
-        from cogniverse_runtime.ingestion_worker import redis_client
+        from cogniverse_core import redis_client
 
         await redis_client.close_redis()
 
