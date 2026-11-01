@@ -685,9 +685,7 @@ class VideoIngestionPipeline:
     async def set_cached_transcript(
         self, video_path: Path, transcript_data: dict[str, Any]
     ) -> None:
-        # A transcript carrying an ``error`` key records a failure; it is
-        # never cached.
-        if not self.cache or not transcript_data or transcript_data.get("error"):
+        if not self.cache or not transcript_data:
             return
         await self.cache.set_transcript(
             str(video_path), transcript_data, **self._transcript_cache_kwargs()

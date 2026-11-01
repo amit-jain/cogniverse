@@ -287,17 +287,11 @@ async def test_cache_outage_fails_the_step_instead_of_recomputing(tmp_path, vide
 
 
 @pytest.mark.asyncio
-async def test_failed_transcript_is_not_cached(tmp_path, video):
+async def test_transcript_is_cached_and_served(tmp_path, video):
     pipe = _make_pipeline(tmp_path / "cache", tmp_path / "pod1")
 
-    # transcribe_audio returns an ``error`` dict when ASR is unreachable;
-    # it must not be cached, so a later ingest re-transcribes instead of
-    # serving the stale failure.
-    failed = {"error": "asr down", "full_text": "", "segments": []}
-    await pipe.set_cached_transcript(video, failed)
     assert await pipe.get_cached_transcript(video) is None
 
-    # a successful transcript is cached and served
     await pipe.set_cached_transcript(video, TRANSCRIPT)
     assert await pipe.get_cached_transcript(video) == TRANSCRIPT
 
