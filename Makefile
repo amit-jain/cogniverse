@@ -108,11 +108,7 @@ test-all-modules: test-ingestion test-routing test-evaluation test-agents
 # Integration tests (cross-module)
 test-integration:
 	@echo "🔗 Running integration tests across modules..."
-	uv run python -m pytest tests/integration \
-		--cov=libs \
-		--cov-report=term-missing \
-		--cov-report=html:htmlcov_integration \
-		--tb=short
+	./scripts/run_integration_per_package.sh
 
 # =============================================================================
 # LINTING (per module)
@@ -245,7 +241,7 @@ ci-test-routing:
 	uv run python -m pytest tests/routing/unit -m unit --quiet
 
 ci-test-evaluation:
-	uv run python -m pytest src/evaluation/tests -m unit --quiet
+	uv run python -m pytest tests/evaluation/unit -m unit --quiet
 
 ci-test-all: ci-test-ingestion ci-test-routing ci-test-evaluation
 
