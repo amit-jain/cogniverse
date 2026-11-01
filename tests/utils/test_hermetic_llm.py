@@ -814,6 +814,102 @@ class TestTheInferenceKeyNeverReachesATraceback:
         assert output.count(secret) == 0, output
 
 
+class TestSessionRolesFailOnlyTheTestsThatNeedThem:
+    """An unserved teacher errors the teacher tests, not the primary-only ones."""
+
+    def test_a_primary_only_test_runs_beside_an_unserved_teacher(
+        self, tmp_path
+    ) -> None:
+        dead = _dead_url()
+        with _identity_server(STUDENT.model_id, STUDENT.model_revision) as (
+            student,
+            _,
+        ):
+            session_dir = tmp_path / "session"
+            session_dir.mkdir()
+            (session_dir / "conftest.py").write_text(
+                'pytest_plugins = ["tests.conftest"]\n'
+            )
+            (session_dir / "test_roles.py").write_text(
+                textwrap.dedent(
+                    f"""
+                    import json
+                    import os
+
+                    import pytest
+
+
+                    @pytest.mark.requires_teacher_model
+                    def test_teacher():
+                        raise AssertionError("a teacher test must not run")
+
+
+                    @pytest.mark.requires_lm
+                    def test_primary():
+                        config = json.loads(
+                            open(os.environ["COGNIVERSE_CONFIG"]).read()
+                        )["llm_config"]
+                        assert (
+                            os.environ["TEST_LLM_API_BASE"],
+                            config["primary"]["api_base"],
+                            config["teacher"]["model"],
+                        ) == (
+                            "{student}/v1",
+                            "{student}/v1",
+                            "openai/__teacher_role_not_provisioned__",
+                        )
+                    """
+                )
+            )
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {"COGNIVERSE_CONFIG", "TEST_LLM_API_BASE"}
+            }
+            env.update(
+                PYTHONPATH=str(hermetic_llm.REPO_ROOT),
+                INFERENCE_SERVICE_URLS=json.dumps(
+                    {"vllm_llm_student": student, "vllm_llm_teacher": dead}
+                ),
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-p",
+                    "no:cacheprovider",
+                    "-rA",
+                    "--tb=long",
+                ],
+                cwd=session_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+
+        output = result.stdout + result.stderr
+        outcomes = dict(
+            (node, outcome)
+            for outcome, node in re.findall(
+                r"^(PASSED|FAILED|ERROR) (test_roles\.py::\w+)", output, re.M
+            )
+        )
+        assert outcomes == {
+            "test_roles.py::test_teacher": "ERROR",
+            "test_roles.py::test_primary": "PASSED",
+        }, output
+        assert (
+            "E   tests.utils.hermetic_llm.LlmEndpointMismatchError: vllm_llm_teacher "
+            f"({TEACHER_MODEL}): INFERENCE_SERVICE_URLS endpoint {dead} does not "
+            "serve it exactly: EndpointUnavailableError: vllm_llm_teacher: explicit "
+            "local endpoint refused a connection. Tests never start a model on "
+            "this host; redeploy inference.vllm_llm_teacher on the cogniverse-e2e "
+            "cluster with the model and revision charts/cogniverse/values.yaml pins."
+        ) in [line.strip().replace("E       ", "E   ") for line in output.splitlines()]
+
+
 class TestDecisionsReachTheTerminalSummaryOfAPassingRun:
     """A real nested pytest session prints each decision, whatever the capture."""
 

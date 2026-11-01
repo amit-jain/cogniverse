@@ -778,7 +778,9 @@ Hermetic session configs publish only roles whose exact model endpoint was
 resolved and verified. A primary-only session points the ``teacher`` entry at a
 dead port instead of exposing an endpoint the fixture did not check. Tests
 marked ``requires_teacher_model`` resolve and verify the distinct teacher
-before adding that role. Teacher-dependent code must call
+before adding that role. When no source serves the teacher, only those tests
+fail, each with the resolver's error; the rest of the session runs
+primary-only. Teacher-dependent code must call
 ``resolve_teacher()``, which fails explicitly when the role was not configured;
 it never falls back to the primary. Real optimizer integration tests that reach
 ``resolve_teacher()`` carry this marker so collection records the teacher role
