@@ -21,7 +21,7 @@ flowchart TD
         finetuning["cogniverse-finetuning"]
     end
 
-    subgraph TOOLS["Standalone Operator Tooling (zero internal deps, talk to runtime over HTTP)"]
+    subgraph TOOLS["Operator Tooling (talks to runtime over HTTP)"]
         cli["cogniverse-cli"]
         messaging["cogniverse-messaging"]
     end
@@ -47,6 +47,8 @@ flowchart TD
     runtime --> core
     runtime --> vespa
     runtime --> agents
+    cli --> foundation
+    cli --> agents
     finetuning --> sdk
     finetuning --> core
     finetuning --> agents
@@ -86,7 +88,7 @@ flowchart TD
     class foundation,sdk foundLayer
 ```
 
-`cogniverse-cli` (`libs/cli/`, see [modules/cli.md](../modules/cli.md)) and `cogniverse-messaging` (`libs/messaging/`, see [modules/messaging.md](../modules/messaging.md)) have no internal cogniverse dependencies — they're operator-facing HTTP clients of the runtime (CLI for local dev/ops, a Telegram bot gateway) and aren't part of the bottom-up layering below, but are worth a skim after Step 8.
+`cogniverse-cli` (`libs/cli/`, see [modules/cli.md](../modules/cli.md)) and `cogniverse-messaging` (`libs/messaging/`, see [modules/messaging.md](../modules/messaging.md)) are operator-facing HTTP clients of the runtime (CLI for local dev/ops, a Telegram bot gateway) and aren't part of the bottom-up layering below, but are worth a skim after Step 8. Both declare `cogniverse-foundation`; the CLI also declares `cogniverse-agents` for the graph extraction `cogniverse index` runs locally.
 
 ---
 

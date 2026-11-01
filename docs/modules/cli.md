@@ -331,10 +331,13 @@ flowchart TB
     style Runtime fill:#64b5f6,stroke:#1565c0,color:#000
 ```
 
-`cogniverse-cli` imports shared inference contracts from `cogniverse-foundation`.
-It drives deployed services over `kubectl`/`helm` and the runtime's HTTP API.
+`cogniverse-cli` imports shared inference contracts from `cogniverse-foundation`,
+and `cogniverse index` extracts each file's knowledge graph in the CLI process
+with `cogniverse-agents`' code and document extractors before posting it to
+`/graph/upsert`. It drives deployed services over `kubectl`/`helm` and the
+runtime's HTTP API.
 
-**Dependencies:** `click`, `cogniverse-foundation`, `fastapi`, `rich`, `httpx`, `httpx-sse`, `modal`, `pathspec`, `pyyaml`, `setuptools-scm`
+**Dependencies:** `click`, `cogniverse-foundation`, `cogniverse-agents`, `fastapi`, `rich`, `httpx`, `httpx-sse`, `modal`, `pathspec`, `pyyaml`, `setuptools-scm`
 
 **Dependents:** none (standalone entry point)
 

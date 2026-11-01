@@ -340,14 +340,11 @@ def _extract_and_upsert_graph(
     ``gliner_url`` names the GLiNER inference service text extraction calls;
     ``None`` lets ``DocExtractor`` resolve it from system configuration.
     """
-    try:
-        from cogniverse_agents.graph.code_extractor import CodeExtractor
-        from cogniverse_agents.graph.code_extractor import (
-            supported_extensions as code_exts,
-        )
-        from cogniverse_agents.graph.doc_extractor import DocExtractor
-    except ImportError:
-        return None
+    from cogniverse_agents.graph.code_extractor import CodeExtractor
+    from cogniverse_agents.graph.code_extractor import (
+        supported_extensions as code_exts,
+    )
+    from cogniverse_agents.graph.doc_extractor import DocExtractor
 
     ext = file_path.suffix.lower()
     result = None
