@@ -753,6 +753,67 @@ class TestNothingIsStartedLocally:
         assert re.findall(r"\b(subprocess|docker|Popen|vllm serve)\b", source) == []
 
 
+class TestTheInferenceKeyNeverReachesATraceback:
+    """A failed resolution's long traceback prints frame arguments and locals."""
+
+    def test_a_refusal_traceback_redacts_the_key(self, tmp_path) -> None:
+        secret = "sk-resolver-traceback-canary-7f3c"
+        session_dir = tmp_path / "session"
+        session_dir.mkdir()
+        (session_dir / "test_refusal.py").write_text(
+            textwrap.dedent(
+                f"""
+                from tests.utils.hermetic_llm import TEACHER_MODEL, LlmResolver
+
+
+                def lookup(spec, credentials):
+                    raise RuntimeError("App not found")
+
+
+                def test_refused(monkeypatch):
+                    monkeypatch.delenv("INFERENCE_SERVICE_URLS", raising=False)
+                    LlmResolver(
+                        modal_web_url=lookup,
+                        cluster_base_url=lambda spec: "{_dead_url()}",
+                        deployed_revision=lambda spec, url: None,
+                    ).resolve(TEACHER_MODEL)
+                """
+            )
+        )
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key != "INFERENCE_SERVICE_URLS"
+        }
+        env.update(
+            PYTHONPATH=str(hermetic_llm.REPO_ROOT),
+            COGNIVERSE_INFERENCE_API_KEY=secret,
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                "no:cacheprovider",
+                "--tb=long",
+                "--showlocals",
+            ],
+            cwd=session_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert re.findall(r"^E +tests\.utils\.hermetic_llm\.\w+", output, re.M) == [
+            "E           tests.utils.hermetic_llm.LlmNotServedError"
+        ], output
+        assert output.count(secret) == 0, output
+
+
 class TestDecisionsReachTheTerminalSummaryOfAPassingRun:
     """A real nested pytest session prints each decision, whatever the capture."""
 

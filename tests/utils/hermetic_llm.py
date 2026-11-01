@@ -222,7 +222,11 @@ class LlmResolver:
 
     def _resolve_once(self, spec: InferenceServiceSpec) -> ResolvedInferenceEndpoint:
         subject = f"LM {spec.model_id}"
-        token = os.environ.get("COGNIVERSE_INFERENCE_API_KEY")
+        # Credentials redact their key in repr, so a traceback that prints
+        # frame arguments and locals never shows it.
+        key = EndpointCredentials(
+            bearer_token=os.environ.get("COGNIVERSE_INFERENCE_API_KEY")
+        )
         explicit = (
             parse_inference_service_urls(os.environ.get("INFERENCE_SERVICE_URLS")) or {}
         ).get(spec.name)
@@ -234,13 +238,13 @@ class LlmResolver:
                     spec,
                     "INFERENCE_SERVICE_URLS",
                     explicit,
-                    token,
+                    key,
                     _deploy_remedy(spec.name)
                     if is_modal_inference_url(explicit)
                     else _cluster_mismatch_remedy(spec.name),
                 )
             else:
-                endpoint = self._resolve_served(spec, token, sources)
+                endpoint = self._resolve_served(spec, key, sources)
         except LlmUnavailableError as exc:
             record(
                 ModelResolution(subject, "refused", None, tuple(sources), exc.detail)
@@ -254,7 +258,10 @@ class LlmResolver:
         return endpoint
 
     def _resolve_served(
-        self, spec: InferenceServiceSpec, token: str | None, sources: list[str]
+        self,
+        spec: InferenceServiceSpec,
+        key: EndpointCredentials,
+        sources: list[str],
     ) -> ResolvedInferenceEndpoint:
         """The cluster's endpoint, else Modal's; ``sources`` records each tried."""
         cluster_url = self._cluster_base_url(spec)
@@ -264,7 +271,7 @@ class LlmResolver:
                 spec,
                 CLUSTER_SOURCE,
                 cluster_url,
-                token,
+                key,
                 _cluster_mismatch_remedy(spec.name),
                 absent_ok=True,
             )
@@ -277,7 +284,7 @@ class LlmResolver:
 
         modal_source = f"modal {spec.modal_app}"
         sources.append(modal_source)
-        if not token:
+        if not key.bearer_token:
             raise LlmNotServedError(
                 spec.name,
                 spec.model_id,
@@ -286,9 +293,7 @@ class LlmResolver:
                 _cluster_remedy(spec.name),
             )
         try:
-            modal_url = self._modal_web_url(
-                spec, EndpointCredentials(bearer_token=token)
-            )
+            modal_url = self._modal_web_url(spec, key)
         except Exception as exc:
             raise LlmNotServedError(
                 spec.name,
@@ -298,7 +303,7 @@ class LlmResolver:
                 _cluster_remedy(spec.name),
             ) from exc
         return self._verify(
-            spec, modal_source, modal_url, token, _deploy_remedy(spec.name)
+            spec, modal_source, modal_url, key, _deploy_remedy(spec.name)
         )
 
     def _verify(
@@ -306,7 +311,7 @@ class LlmResolver:
         spec: InferenceServiceSpec,
         source: str,
         base_url: str,
-        token: str | None,
+        key: EndpointCredentials,
         remedy: str,
         *,
         absent_ok: bool = False,
@@ -321,9 +326,9 @@ class LlmResolver:
             candidate = CandidateEndpoint(
                 provider="modal" if modal else "local",
                 base_url=base_url,
-                credentials=EndpointCredentials(
-                    bearer_token=token if modal else token or TEST_INFERENCE_API_KEY
-                ),
+                credentials=key
+                if modal or key.bearer_token
+                else EndpointCredentials(bearer_token=TEST_INFERENCE_API_KEY),
                 identity_evidence=EndpointIdentityEvidence.ENDPOINT,
             )
             if not modal:
