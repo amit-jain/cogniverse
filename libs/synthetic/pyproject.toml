@@ -13,6 +13,7 @@ dependencies = [
     "cogniverse-sdk",
     "cogniverse-foundation",
     "cogniverse-core",
+    "cogniverse-vespa",
     # Data validation
     "pydantic==2.13.5",
 
@@ -34,6 +35,7 @@ dependencies = [
 cogniverse-sdk = { workspace = true }
 cogniverse-foundation = { workspace = true }
 cogniverse-core = { workspace = true }
+cogniverse-vespa = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

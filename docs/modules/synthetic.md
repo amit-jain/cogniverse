@@ -1005,7 +1005,7 @@ flowchart TB
     style SDK fill:#81c784,stroke:#388e3c,color:#000
 ```
 
-**Dependencies:** `cogniverse-sdk`, `cogniverse-foundation`, `cogniverse-core`, `dspy-ai`, `pydantic`, `httpx`, `fastapi`
+**Dependencies:** `cogniverse-sdk`, `cogniverse-foundation`, `cogniverse-core`, `cogniverse-vespa`, `dspy-ai`, `pydantic`, `httpx`, `fastapi`
 
 **Dependents:** `cogniverse-runtime`, `cogniverse-agents`, `cogniverse-finetuning` (declared workspace dependencies)
 

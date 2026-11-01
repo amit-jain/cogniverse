@@ -274,7 +274,7 @@ flowchart TB
 
 - `cogniverse_vespa`: Depends on `sdk`, `core`
 
-- `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`
+- `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`, `vespa`
 
 - `cogniverse_finetuning`: Depends on `sdk`, `core`, `agents`, `synthetic`, `foundation`
 

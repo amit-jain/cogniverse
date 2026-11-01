@@ -67,7 +67,7 @@ flowchart LR
 
 **Publishing Scripts Handle the Release Set**
 
-Pushing a `v*` tag drives CI, which builds + publishes these packages (`build_packages.sh` / `publish_packages.sh`); hatch-vcs stamps each from the tag. `build_packages.sh` builds them together with every internal package they require — the release set, in dependency order: sdk, foundation, core, evaluation, synthetic, vespa, agents, telemetry-phoenix, runtime.
+Pushing a `v*` tag drives CI, which builds + publishes these packages (`build_packages.sh` / `publish_packages.sh`); hatch-vcs stamps each from the tag. `build_packages.sh` builds them together with every internal package they require — the release set, in dependency order: sdk, foundation, core, evaluation, vespa, synthetic, agents, telemetry-phoenix, runtime.
 
 **Note:** `publish_packages.sh` uploads exactly the artifacts listed in `dist/BUILD_MANIFEST.json` — the whole release set, sdk through runtime. finetuning, cli and messaging are not built or published by the scripts.
 

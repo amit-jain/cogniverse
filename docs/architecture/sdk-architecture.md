@@ -678,6 +678,7 @@ flowchart TD
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
+    synthetic --> vespa
 
     %% Implementation Layer dependencies
     agents --> sdk

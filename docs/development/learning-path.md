@@ -61,6 +61,7 @@ flowchart TD
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
+    synthetic --> vespa
 
     core --> sdk
     core --> foundation
