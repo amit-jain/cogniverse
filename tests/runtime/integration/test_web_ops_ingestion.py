@@ -75,7 +75,13 @@ async def _pipeline(job, *, endpoint: str) -> dict:
         return {
             "status": "failed",
             "error": "no keyframes extracted",
-            "errors": [f"{name} has no frames"],
+            "errors": [
+                {
+                    "segment_id": name,
+                    "error_type": "NoFrames",
+                    "error": f"{name} has no frames",
+                }
+            ],
         }
     return {
         "video_id": Path(name).stem,
@@ -291,10 +297,8 @@ class TestIngestion:
         row = _row(page, ingest_id)
         expect(row.get_by_role("cell").nth(3)).to_have_text("failed")
         status = _status(runtime_url, ingest_id)
-        error = (
-            "no keyframes extracted "
-            f"[{Path(status['history'][0]['source_url']).name} has no frames]"
-        )
+        name = Path(status["history"][0]["source_url"]).name
+        error = f"no keyframes extracted [{name}: NoFrames: {name} has no frames]"
         assert (
             status["latest"]["state"],
             status["latest"]["error_type"],

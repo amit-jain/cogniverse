@@ -380,7 +380,13 @@ class TestEmbeddingGeneratorImpl:
         assert result.total_documents == 0
         assert result.documents_processed == 0
         assert result.documents_fed == 0
-        assert "No segments found in video_data" in result.errors
+        assert result.errors == [
+            {
+                "segment_id": "test_video",
+                "error_type": "NoSegments",
+                "error": "No segments found in video_data",
+            }
+        ]
         assert result.processing_time >= 0
 
     def test_generate_embeddings_multi_doc_mode(
@@ -529,8 +535,16 @@ class TestEmbeddingGeneratorImpl:
 
             assert result.video_id == "test_video"
             assert result.documents_processed == 0
-            assert "Segment 0: Embedding error" in result.errors
-            assert "Segment 1: Embedding error" in result.errors
+            assert result.errors[0] == {
+                "segment_id": "test_video_seg_0",
+                "error_type": "Exception",
+                "error": "Embedding error",
+            }
+            assert result.errors[1] == {
+                "segment_id": "test_video_seg_1",
+                "error_type": "Exception",
+                "error": "Embedding error",
+            }
 
     def test_process_multi_documents_no_embeddings(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -609,7 +623,13 @@ class TestEmbeddingGeneratorImpl:
             assert result.total_documents == 1
             assert result.documents_processed == 0
             assert result.documents_fed == 0
-            assert "No embeddings generated" in result.errors
+            assert result.errors == [
+                {
+                    "segment_id": "test_video_seg_0",
+                    "error_type": "ValueError",
+                    "error": "embedding generation returned no output (see error log)",
+                }
+            ]
 
     def test_process_single_document_single_embedding(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -677,7 +697,13 @@ class TestEmbeddingGeneratorImpl:
                 result.documents_processed == 1
             )  # Still creates document with successful embeddings
             assert result.documents_fed == 1
-            assert "Segment 1: Segment error" in result.errors
+            assert result.errors == [
+                {
+                    "segment_id": "test_video_seg_1",
+                    "error_type": "Exception",
+                    "error": "Segment error",
+                }
+            ]
 
     def test_generate_segment_embeddings_chunk_path(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -1557,10 +1583,10 @@ class TestEmbeddingGeneratorImpl:
         http_error = raised.value.__cause__.__cause__
         assert type(http_error) is requests.HTTPError
         assert http_error.response.status_code == 503
-        # The client's own transport retry makes three attempts.
+        # One attempt at the client: the ingestion pipeline retries a segment.
         assert [
             body["messages"][0]["content"][0]["type"] for body in requests_seen
-        ] == ["video_url"] * 3
+        ] == ["video_url"]
 
     def test_generate_time_segment_embeddings_segment_embedder(
         self, frame_based_config, mock_logger, mock_backend_client
@@ -1898,7 +1924,11 @@ class TestEmbeddingGeneratorImpl:
         )
         assert result.documents_processed == 0
         assert len(result.errors) == 1
-        assert "no extracted text" in result.errors[0]
+        assert result.errors[0] == {
+            "segment_id": "test_d1",
+            "error_type": "ValueError",
+            "error": "Document 'empty.txt' has no extracted text.",
+        }
 
 
 @pytest.mark.unit
@@ -2442,7 +2472,9 @@ class TestFeedRejectionSurfacing:
         fed = impl._feed_documents([Mock()] * 3, errors=errors)
 
         assert fed == 2
-        assert errors == ["document doc-bad: rejected at feed (HTTP 400)"]
+        assert errors == [
+            {"segment_id": "doc-bad", "error_type": "FeedRejected", "error": "HTTP 400"}
+        ]
 
     def test_feed_documents_without_errors_list_still_returns_count(self):
         impl = self._impl()

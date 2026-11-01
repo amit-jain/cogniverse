@@ -6,16 +6,23 @@ This module provides a simplified, strategy-driven embedding generator that hand
 all video processing profiles through a single generic method.
 """
 
+import functools
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from cogniverse_runtime.ingestion.exceptions import EmbeddingGenerationError
+from cogniverse_runtime.ingestion.exceptions import (
+    EmbeddingGenerationError,
+    failure_record,
+    is_transient_failure,
+    segment_failure,
+)
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
 from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
@@ -198,7 +205,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 documents_processed=0,
                 documents_fed=0,
                 processing_time=time.time() - start_time,
-                errors=["No segments found in video_data"],
+                errors=[
+                    failure_record(
+                        video_id, "NoSegments", "No segments found in video_data"
+                    )
+                ],
                 metadata={},
             )
 
@@ -332,6 +343,20 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             raise error from cause
         raise error
 
+    def _embed_segment(self, segment_id: str, embed: Callable[[], Any]) -> Any:
+        """``embed()``, attempted a second time when the first attempt fails
+        transiently (``is_transient_failure``); a permanent failure, or a
+        second failure, raises."""
+        try:
+            return embed()
+        except Exception as first:
+            if not is_transient_failure(first):
+                raise
+            self.logger.warning(
+                f"Segment {segment_id} failed transiently, attempting it again: {first}"
+            )
+        return embed()
+
     def _process_multi_documents(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
@@ -430,7 +455,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
             except Exception as e:
                 self.logger.error(f"Error processing segment {idx}: {e}")
-                errors.append(f"Segment {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(self._segment_document_id(video_id, idx), e)
+                )
 
         # Flush any remaining documents from the final partial batch.
         _flush_batch()
@@ -476,7 +503,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 self.logger.debug(f"    ✅ Added embeddings shape: {embeddings.shape}")
             except Exception as e:
                 self.logger.error(f"Error processing segment {idx}: {e}")
-                errors.append(f"Segment {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(self._segment_document_id(video_id, idx), e)
+                )
 
         if not all_embeddings:
             return EmbeddingResult(
@@ -485,7 +514,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 documents_processed=0,
                 documents_fed=0,
                 processing_time=0,
-                errors=["No embeddings generated"],
+                errors=errors,
                 metadata={},
             )
 
@@ -622,7 +651,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing document {idx}: {e}")
-                errors.append(f"Document {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{doc_info.get('document_id', idx)}", e
+                    )
+                )
 
         documents_fed += self._feed_documents(feed_batch, errors=errors)
 
@@ -708,7 +741,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
             except Exception as e:
                 self.logger.error(f"Error processing page {idx}: {e}")
-                errors.append(f"Page {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{page.get('document_id', idx)}"
+                        f"_p{page.get('page_number', idx + 1)}",
+                        e,
+                    )
+                )
 
         documents_fed += self._feed_documents(feed_batch, errors=errors)
 
@@ -807,7 +846,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing code chunk {idx}: {e}")
-                errors.append(f"Code chunk {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(f"{content_id}_{seg.get('document_id', idx)}", e)
+                )
 
         documents_fed += self._feed_documents(feed_batch, errors=errors)
 
@@ -982,7 +1023,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing audio {idx}: {e}")
-                errors.append(f"Audio {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{audio_info.get('audio_id', idx)}", e
+                    )
+                )
 
         documents_fed += self._feed_documents(feed_batch, errors=errors)
 
@@ -1001,8 +1046,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
     ) -> EmbeddingResult:
         """One EmbeddingGemma 2 document per audio window of at most 10 s.
 
-        A file feeds only when every one of its windows embedded, so a failed
-        window never leaves the file partly indexed.
+        A window whose embedding fails, after a second attempt when the
+        failure is transient, is recorded under its document id; the file's
+        other windows still feed.
         """
         from cogniverse_core.common.models.model_loaders import (
             audio_windows,
@@ -1016,7 +1062,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         spoken = transcript_data.get("segments") or []
 
         feed_batch: list[Document] = []
-        errors: list[str] = []
+        errors: list[dict[str, str]] = []
         total_documents = 0
         documents_processed = 0
         for idx, audio_info in enumerate(segments):
@@ -1026,20 +1072,30 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     audio_path
                 )
                 windows = audio_windows(float(duration))
-                vectors = [
-                    self.segment_loader.embed_audio_window(audio_path, start, end)
-                    for start, end in windows
-                ]
                 audio_id = audio_info.get("audio_id", audio_path.stem)
                 title = self._resolve_title(
                     video_data.get("original_filename"),
                     audio_info.get("filename") or audio_path.name or audio_id,
                 )
-                for window_index, ((start, end), vector) in enumerate(
-                    zip(windows, vectors)
-                ):
+                total_documents += len(windows)
+                for window_index, (start, end) in enumerate(windows):
+                    window_id = f"{content_id}_{audio_id}_w{window_index:04d}"
+                    try:
+                        vector = self._embed_segment(
+                            window_id,
+                            functools.partial(
+                                self.segment_loader.embed_audio_window,
+                                audio_path,
+                                start,
+                                end,
+                            ),
+                        )
+                    except Exception as e:
+                        self.logger.error(f"Error embedding audio {window_id}: {e}")
+                        errors.append(segment_failure(window_id, e))
+                        continue
                     doc = Document(
-                        id=f"{content_id}_{audio_id}_w{window_index:04d}",
+                        id=window_id,
                         content_type=ContentType.AUDIO,
                         content_id=content_id,
                         status=ProcessingStatus.COMPLETED,
@@ -1069,12 +1125,15 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     if video_data.get("source_url"):
                         doc.add_metadata("source_url", video_data["source_url"])
                     feed_batch.append(doc)
-                total_documents += len(windows)
-                documents_processed += len(windows)
+                    documents_processed += 1
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing audio {idx}: {e}")
-                errors.append(f"Audio {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{audio_info.get('audio_id', idx)}", e
+                    )
+                )
 
         documents_fed = self._feed_documents(feed_batch, errors=errors)
         return EmbeddingResult(
@@ -1226,8 +1285,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
         Consecutive frame segments served by a remote inference client are
         encoded in batches of ``_REMOTE_FRAME_BATCH`` so their requests run
-        concurrently. Failures are yielded as the exception instance so the
-        consuming loop's per-segment error handling applies unchanged.
+        concurrently; a failed batch is followed by one call per frame. Every
+        other segment goes through ``_embed_segment``. Failures are yielded as
+        the exception instance so the consuming loop records them.
         """
         from cogniverse_core.common.models.model_loaders import (
             RemoteInferenceClient,
@@ -1270,12 +1330,17 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         yield i + offset, s, emb
                     i += len(batch)
                     continue
+            segment_id = self._segment_document_id(video_data["video_id"], i)
             try:
-                emb = self._generate_segment_embeddings(
-                    segment,
-                    video_path,
-                    video_data,
-                    self._segment_document_id(video_data["video_id"], i),
+                emb = self._embed_segment(
+                    segment_id,
+                    functools.partial(
+                        self._generate_segment_embeddings,
+                        segment,
+                        video_path,
+                        video_data,
+                        segment_id,
+                    ),
                 )
             except Exception as exc:
                 emb = exc
@@ -1845,6 +1910,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                             reason = failed_doc.get("error", "unknown error")
                         else:
                             doc_id, reason = failed_doc, "unknown error"
-                        errors.append(f"document {doc_id}: rejected at feed ({reason})")
+                        errors.append(
+                            failure_record(str(doc_id), "FeedRejected", str(reason))
+                        )
             return int(result.get("success_count", 0))
         return 0

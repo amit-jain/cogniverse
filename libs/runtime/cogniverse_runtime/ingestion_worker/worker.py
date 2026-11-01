@@ -46,6 +46,7 @@ from cogniverse_runtime.cluster_events import (
     ClusterEvents,
 )
 from cogniverse_runtime.inference_services import parse_inference_service_urls
+from cogniverse_runtime.ingestion.exceptions import describe_segment_failures
 from cogniverse_runtime.ingestion_worker import idempotency, queue
 from cogniverse_runtime.ingestion_worker.queue import IngestJob
 from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
@@ -143,7 +144,7 @@ def _raise_if_pipeline_failed(result: object) -> None:
             error = result.get("error") or f"pipeline reported status={status!r}"
             reasons = result.get("errors") or []
             if reasons:
-                error = f"{error} [" + "; ".join(str(r) for r in reasons) + "]"
+                error = f"{error} [{describe_segment_failures(reasons)}]"
             raise IngestPipelineError(str(error))
 
 
@@ -861,7 +862,7 @@ async def _run_job(
 
     Event ordering matters: cleanup (clear_inflight, mark_done,
     decrement_active, ack) runs BEFORE the terminal event publishes,
-    so when an SSE watcher observes ``state=complete|failed`` all
+    so when an SSE watcher observes ``state=complete|partial|failed`` all
     invariants (active counter accurate, idempotency record settled,
     queue PEL drained) are guaranteed consistent.
     """
@@ -922,13 +923,25 @@ async def _run_job(
                 else:
                     result = await processor(job)
                 _raise_if_pipeline_failed(result)
-                success = True
-                terminal_event = {
-                    "state": "complete",
-                    "ingest_id": job.ingest_id,
-                    "result": _summarise(result),
-                }
-                job_span.set_attribute("job.outcome", "success")
+                if isinstance(result, dict) and result.get("status") == "partial":
+                    # Some segments are indexed; the rest are named. Not
+                    # recorded as done, so the same bytes can ingest again.
+                    terminal_event = {
+                        "state": "partial",
+                        "ingest_id": job.ingest_id,
+                        "error": _without_local_paths(str(result.get("error"))),
+                        "error_type": "PartialIngestion",
+                        "result": _summarise(result),
+                    }
+                    job_span.set_attribute("job.outcome", "partial")
+                else:
+                    success = True
+                    terminal_event = {
+                        "state": "complete",
+                        "ingest_id": job.ingest_id,
+                        "result": _summarise(result),
+                    }
+                    job_span.set_attribute("job.outcome", "success")
             except GraphStageIncomplete as exc:
                 logger.warning(
                     "Ingest job %s left its graph stage incomplete; it stays "
@@ -1068,6 +1081,11 @@ def _summarise(pipeline_result: dict) -> dict:
             out[k] = pipeline_result.get(k, 0)
     if "claim_segments_failed" in pipeline_result:
         out["claim_segments_failed"] = pipeline_result.get("claim_segments_failed", 0)
+    if pipeline_result.get("status") == "partial":
+        out["segment_errors"] = [
+            {**failure, "error": _without_local_paths(failure["error"])}
+            for failure in pipeline_result.get("errors") or []
+        ]
     return out
 
 

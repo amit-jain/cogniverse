@@ -37,6 +37,7 @@ from cogniverse_core.registries.backend_registry import BackendRegistry, leased_
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.utils import get_config, resolve_default_profile
 from cogniverse_runtime.http_errors import failure_response
+from cogniverse_runtime.ingestion.exceptions import describe_segment_failures
 from cogniverse_runtime.ingestion_jobs import (
     IngestionJobStore,
     IngestionJobStoreUnavailableError,
@@ -772,9 +773,11 @@ async def upload_video(
         response["transcript_dropped_chunks"] = pipeline_result.get(
             "transcript_dropped_chunks", []
         )
-        if result.final_event.get("state") == "failed":
+        if result.final_event.get("state") in ("failed", "partial"):
             response["error"] = result.final_event["error"]
             response["error_type"] = result.final_event["error_type"]
+        if result.final_event.get("state") == "partial":
+            response["segment_errors"] = pipeline_result.get("segment_errors", [])
     else:
         response["status"] = "queued"
         response["wait_timed_out"] = False
@@ -1753,10 +1756,10 @@ async def run_ingestion(
 async def _end_task(
     events: RedisTaskEventQueue, outcome: Dict[str, Any], failure_type: Optional[str]
 ) -> None:
-    """End the job's task with its terminal status: ``cancelled``, ``failed``
-    or ``complete``, carrying the outcome. A store that cannot take it is
-    logged: the outcome is recorded, and the task reads as stopped reporting
-    once its lease lapses."""
+    """End the job's task with its terminal status: ``cancelled``, ``failed``,
+    ``partial`` or ``complete``, carrying the outcome. A store that cannot take
+    it is logged: the outcome is recorded, and the task reads as stopped
+    reporting once its lease lapses."""
     status = outcome["status"]
     fields: Dict[str, Any] = {"result": outcome}
     if status == "cancelled":
@@ -1768,6 +1771,10 @@ async def _end_task(
         fields["error"] = "; ".join(outcome.get("errors") or []) or (
             f"ingestion failed with {failure_type}"
         )
+    elif status == "partial":
+        state = "partial"
+        fields["error_type"] = "PartialIngestion"
+        fields["error"] = "; ".join(outcome["errors"])
     else:
         state = "complete"
     try:
@@ -1865,19 +1872,21 @@ async def _ingest(
     )
 
     # The job's outcome from the pipeline's per-video results — the
-    # pipeline reports failures as {"video_path", "error", "status":
-    # "failed"} rows plus a completed/completed_with_errors/cancelled
-    # status, not a top-level "errors" list.
+    # pipeline reports a video it did not fully index as a {"video_path",
+    # "error", "status": "failed" | "partial"} row, and the batch as
+    # completed/partial/failed/cancelled, not a top-level "errors" list.
     errors: List[str] = []
     for video_result in result.get("results", []):
         if not isinstance(video_result, dict):
             continue
-        if video_result.get("status") == "failed" or video_result.get("error"):
+        if video_result.get("status") in ("failed", "partial") or video_result.get(
+            "error"
+        ):
             detail = video_result.get("error", "unknown error")
             reasons = video_result.get("errors") or []
             message = f"{video_result.get('video_path', '<unknown>')}: {detail}"
             if reasons:
-                message += " [" + "; ".join(str(r) for r in reasons) + "]"
+                message += f" [{describe_segment_failures(reasons)}]"
             errors.append(message)
     return {
         "status": result.get("status", "completed"),

@@ -1,27 +1,44 @@
-"""A run that fed zero documents must report failed, not completed.
+"""The embedding stage's outcome: completed, partial or failed.
 
-The embedding stage could feed 0 of N documents to the backend (every feed
-400s) yet the pipeline unconditionally set status='completed' and dropped the
-errors, so the status API reported a successful ingest that indexed nothing.
-_embedding_run_status now derives the real outcome.
+A run that fed every document is ``completed``; one where some segments
+failed and at least one document fed is ``partial``, naming each failed
+segment; one that fed nothing is ``failed``.
 
-The second half pins the upstream contract: a segment whose embedding
-generation fails (the generators return None only on failure) must be
-recorded in ``EmbeddingResult.errors`` — not silently skipped — so partial
-embedding loss surfaces in the terminal event and an all-segments-failed run
-derives ``failed`` instead of a success that indexed nothing.
+The second half pins the upstream contract: a segment whose embedding fails
+is recorded in ``EmbeddingResult.errors`` as a ``{segment_id, error_type,
+error}`` record — not silently skipped — while the other segments feed.
 """
 
 import logging
 from pathlib import Path
 
+import httpx
 import numpy as np
 import pytest
+import requests
 
+from cogniverse_runtime.ingestion.exceptions import (
+    EmbeddingGenerationError,
+    describe_segment_failures,
+    is_transient_failure,
+    segment_failure,
+)
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (  # noqa: E501
     EmbeddingGeneratorImpl,
 )
+
+REJECTED_0 = {
+    "segment_id": "v_seg_0",
+    "error_type": "FeedRejected",
+    "error": "Vespa 400",
+}
+REJECTED_1 = {**REJECTED_0, "segment_id": "v_seg_1"}
+SEGMENT_DOWN = {
+    "segment_id": "v_seg_4",
+    "error_type": "HTTPError",
+    "error": "503 Server Error",
+}
 
 
 @pytest.mark.unit
@@ -33,13 +50,13 @@ class TestEmbeddingRunStatus:
                     "total_documents": 5,
                     "documents_processed": 5,
                     "documents_fed": 0,
-                    "errors": ["Vespa 400 on seg_0", "Vespa 400 on seg_1"],
+                    "errors": [REJECTED_0, REJECTED_1],
                 }
             }
         )
         assert status == "failed"
         assert error == "embedding stage fed 0 of 5 documents to the backend"
-        assert errors == ["Vespa 400 on seg_0", "Vespa 400 on seg_1"]
+        assert errors == [REJECTED_0, REJECTED_1]
 
     def test_all_fed_is_completed(self):
         status, error, errors = VideoIngestionPipeline._embedding_run_status(
@@ -56,22 +73,50 @@ class TestEmbeddingRunStatus:
         assert error is None
         assert errors == []
 
-    def test_partial_feed_is_failed_with_exact_counts(self):
+    def test_some_segments_failed_with_documents_fed_is_partial(self):
+        status, error, errors = VideoIngestionPipeline._embedding_run_status(
+            {
+                "embeddings": {
+                    "total_documents": 5,
+                    "documents_processed": 4,
+                    "documents_fed": 3,
+                    "errors": [SEGMENT_DOWN, REJECTED_1],
+                }
+            }
+        )
+        assert status == "partial"
+        assert error == "embedding stage fed 3 of 5 documents; 2 segments failed"
+        assert errors == [SEGMENT_DOWN, REJECTED_1]
+
+    def test_failures_with_no_document_to_feed_are_failed(self):
+        status, error, errors = VideoIngestionPipeline._embedding_run_status(
+            {
+                "embeddings": {
+                    "total_documents": 0,
+                    "documents_processed": 0,
+                    "documents_fed": 0,
+                    "errors": [SEGMENT_DOWN],
+                }
+            }
+        )
+        assert status == "failed"
+        assert error == "embedding stage fed no documents; 1 segment failed"
+        assert errors == [SEGMENT_DOWN]
+
+    def test_documents_lost_without_a_named_segment_are_failed(self):
         status, error, errors = VideoIngestionPipeline._embedding_run_status(
             {
                 "embeddings": {
                     "total_documents": 5,
                     "documents_processed": 5,
-                    "documents_fed": 3,
-                    "errors": ["Vespa 400 on seg_4"],
+                    "documents_fed": 4,
+                    "errors": [],
                 }
             }
         )
         assert status == "failed"
-        assert (
-            error == "embedding stage reported 1 error after feeding 3 of 5 documents"
-        )
-        assert errors == ["Vespa 400 on seg_4"]
+        assert error == "embedding stage fed 4 of 5 documents to the backend"
+        assert errors == []
 
     def test_no_embedding_stage_is_completed(self):
         status, error, errors = VideoIngestionPipeline._embedding_run_status(
@@ -167,18 +212,27 @@ class TestEmbeddingRunStatus:
         assert status == "failed"
         assert (
             error == "embedding stage returned malformed result: "
-            "field 'errors' must be a list of strings, got str"
+            "field 'errors' must be a list of segment failures, got str"
         )
         assert errors == []
 
-    def test_blank_error_entry_is_failed(self):
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "Vespa rejected seg_0",
+            {"segment_id": "v_seg_0", "error_type": "HTTPError", "error": "   "},
+            {"segment_id": "v_seg_0", "error_type": "HTTPError"},
+            {**{"segment_id": "v_seg_0", "error_type": "E", "error": "x"}, "at": 1},
+        ],
+    )
+    def test_malformed_error_entry_is_failed(self, entry):
         status, error, errors = VideoIngestionPipeline._embedding_run_status(
             {
                 "embeddings": {
                     "total_documents": 1,
                     "documents_processed": 1,
                     "documents_fed": 1,
-                    "errors": ["   "],
+                    "errors": [entry],
                 }
             }
         )
@@ -186,7 +240,8 @@ class TestEmbeddingRunStatus:
         assert status == "failed"
         assert (
             error == "embedding stage returned malformed result: "
-            "field 'errors[0]' must be a non-empty string"
+            "field 'errors[0]' must be an object of non-empty strings "
+            "segment_id, error_type and error"
         )
         assert errors == []
 
@@ -255,6 +310,8 @@ def _segments(names):
     ]
 
 
+NO_OUTPUT = "embedding generation returned no output (see error log)"
+
 _VIDEO_DATA = {
     "video_id": "v1",
     "video_path": "/tmp/v1.mp4",
@@ -281,7 +338,7 @@ class TestFailedSegmentEmbeddingsAreReported:
         assert result.documents_processed == 2
         assert result.documents_fed == 2
         assert result.errors == [
-            "Segment 1: embedding generation returned no output (see error log)"
+            {"segment_id": "v1_seg_1", "error_type": "ValueError", "error": NO_OUTPUT}
         ]
         assert [d.metadata["segment_index"] for d in fed_docs] == [0, 2]
         status, error, _ = VideoIngestionPipeline._embedding_run_status(
@@ -294,10 +351,8 @@ class TestFailedSegmentEmbeddingsAreReported:
                 }
             }
         )
-        assert status == "failed"
-        assert (
-            error == "embedding stage reported 1 error after feeding 2 of 3 documents"
-        )
+        assert status == "partial"
+        assert error == "embedding stage fed 2 of 3 documents; 1 segment failed"
 
     def test_multi_doc_all_segments_failed_derives_failed_status(self, monkeypatch):
         gen = _generator_with_failing_frames(
@@ -314,7 +369,11 @@ class TestFailedSegmentEmbeddingsAreReported:
         assert result.documents_processed == 0
         assert result.documents_fed == 0
         assert result.errors == [
-            f"Segment {i}: embedding generation returned no output (see error log)"
+            {
+                "segment_id": f"v1_seg_{i}",
+                "error_type": "ValueError",
+                "error": NO_OUTPUT,
+            }
             for i in range(3)
         ]
         status, error, _ = VideoIngestionPipeline._embedding_run_status(
@@ -341,7 +400,7 @@ class TestFailedSegmentEmbeddingsAreReported:
         assert result.documents_fed == 1
         assert result.documents_processed == 1
         assert result.errors == [
-            "Segment 1: embedding generation returned no output (see error log)"
+            {"segment_id": "v1_seg_1", "error_type": "ValueError", "error": NO_OUTPUT}
         ]
         status, error, errors = VideoIngestionPipeline._embedding_run_status(
             {
@@ -353,8 +412,87 @@ class TestFailedSegmentEmbeddingsAreReported:
                 }
             }
         )
-        assert status == "failed"
-        assert (
-            error == "embedding stage reported 1 error after feeding 1 of 1 documents"
-        )
+        assert status == "partial"
+        assert error == "embedding stage fed 1 of 1 documents; 1 segment failed"
         assert errors == result.errors
+
+
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} error", response=response)
+
+
+def _chained(*errors: BaseException) -> BaseException:
+    """``errors[0]`` raised from ``errors[1]`` raised from ... ``errors[-1]``."""
+    for outer, inner in zip(errors, errors[1:]):
+        outer.__cause__ = inner
+    return errors[0]
+
+
+def _httpx_status(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://embed/v1/embeddings")
+    return httpx.HTTPStatusError(
+        f"{status}", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+@pytest.mark.unit
+class TestTransientFailure:
+    @pytest.mark.parametrize(
+        ("error", "transient"),
+        [
+            (_http_error(503), True),
+            (_http_error(500), True),
+            (_http_error(429), False),
+            (_http_error(400), False),
+            (requests.ConnectionError("refused"), True),
+            (requests.Timeout("read timed out"), True),
+            (ConnectionResetError("reset by peer"), True),
+            (TimeoutError("timed out"), True),
+            (httpx.ConnectError("refused"), True),
+            (_httpx_status(502), True),
+            (_httpx_status(404), False),
+            (ValueError("rejected the request (400)"), False),
+            (RuntimeError("no vector"), False),
+            (
+                _chained(
+                    EmbeddingGenerationError("segment failed"),
+                    RuntimeError("vllm_omni_embed failed (503)"),
+                    _http_error(503),
+                ),
+                True,
+            ),
+            (
+                _chained(
+                    EmbeddingGenerationError("segment failed"),
+                    ValueError("rejected the request (400)"),
+                ),
+                False,
+            ),
+        ],
+    )
+    def test_only_transport_errors_timeouts_and_5xx_are_transient(
+        self, error, transient
+    ):
+        assert is_transient_failure(error) is transient
+
+    def test_a_segment_failure_names_the_root_cause_type(self):
+        error = _chained(
+            EmbeddingGenerationError("Time segment embedding failed: 503"),
+            RuntimeError("vllm_omni_embed failed (503)"),
+            _http_error(503),
+        )
+
+        assert segment_failure("v_seg_2", error) == {
+            "segment_id": "v_seg_2",
+            "error_type": "HTTPError",
+            "error": "Time segment embedding failed: 503 (Context: "
+            "model_name=None, segment_count=None, embedding_type=None)",
+        }
+        assert (
+            describe_segment_failures(
+                [segment_failure("v_seg_2", ValueError("bad")), REJECTED_0]
+            )
+            == "v_seg_2: ValueError: bad; v_seg_0: FeedRejected: Vespa 400"
+        )

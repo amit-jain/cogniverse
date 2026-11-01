@@ -1262,6 +1262,60 @@ class TestTerminalCleanupBestEffort:
         assert "clear_inflight" in terminal["cleanup_error"]
 
     @pytest.mark.asyncio
+    async def test_a_partial_run_ends_partial_naming_its_failed_segment(
+        self, redis, redis_container, monkeypatch
+    ):
+        """A run that indexed some segments ends ``partial``: a terminal state
+        carrying the failed segment, its cleanup run, and not recorded as
+        done, so the same bytes can be ingested again."""
+        from cogniverse_runtime.ingestion_worker import worker
+
+        monkeypatch.setenv("REDIS_URL", redis_container)
+        config = worker.WorkerConfig()
+        tenant, sha, ingest_id = "acme:acme", "sha_partial", "ing_partial"
+        await queue.increment_active(redis, tenant)
+        job = await self._submit_and_claim(redis, config, tenant, sha, ingest_id)
+        failure = {
+            "segment_id": "v_seg_2",
+            "error_type": "HTTPError",
+            "error": "Time segment embedding failed for /scratch/job/v.mp4: 503",
+        }
+
+        async def _partial(job):
+            return {
+                "video_id": "v",
+                "status": "partial",
+                "error": "embedding stage fed 3 of 4 documents; 1 segment failed",
+                "errors": [failure],
+                "results": {"embeddings": {"documents_fed": 3}},
+            }
+
+        await worker._process_job(redis, job, config, processor=_partial)
+
+        events = [event for _, event in await queue.read_status_since(redis, ingest_id)]
+        assert [event["state"] for event in events] == ["running", "partial"]
+        assert events[-1] == {
+            "state": "partial",
+            "ingest_id": ingest_id,
+            "error": "embedding stage fed 3 of 4 documents; 1 segment failed",
+            "error_type": "PartialIngestion",
+            "result": {
+                "video_id": "v",
+                "keyframes": 0,
+                "documents_fed": 3,
+                "chunks": 3,
+                "segment_errors": [
+                    {**failure, "error": "Time segment embedding failed for v.mp4: 503"}
+                ],
+            },
+        }
+        assert await redis.get(f"{idempotency.DONE_KEY_PREFIX}{sha}") is None
+        assert await redis.get(f"{idempotency.INFLIGHT_KEY_PREFIX}{sha}") is None
+        assert await queue.get_active(redis, tenant) == 0
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+
+    @pytest.mark.asyncio
     async def test_pipeline_exception_with_raising_str_still_publishes_terminal(
         self, redis, redis_container, monkeypatch
     ):

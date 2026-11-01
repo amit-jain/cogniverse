@@ -282,3 +282,62 @@ def test_a_cancelled_ingest_ends_the_poll_as_an_error(
     assert summary["files_indexed"] == 0
     assert summary["errors"] == 1
     assert "did not complete: state='cancelled'" in capture_console.getvalue()
+
+
+def test_a_partial_ingest_ends_the_poll_as_an_error_naming_its_segments(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capture_console: io.StringIO,
+) -> None:
+    """``partial`` is terminal: the poll stops at it, and the file is an
+    error naming the segments that were not indexed, not indexed."""
+    (tmp_path / "a.py").write_text("x = 1\n")
+    polls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ingestion/upload":
+            return httpx.Response(202, json={"ingest_id": "i-p", "state": "queued"})
+        if request.url.path == "/ingestion/i-p/status":
+            polls.append(request.url.path)
+            return httpx.Response(
+                200,
+                json={
+                    "state": "partial",
+                    "latest": {
+                        "error": "embedding stage fed 2 of 3 documents; "
+                        "1 segment failed",
+                        "result": {
+                            "documents_fed": 2,
+                            "segment_errors": [
+                                {
+                                    "segment_id": "a_w0001",
+                                    "error_type": "HTTPError",
+                                    "error": "503",
+                                }
+                            ],
+                        },
+                    },
+                },
+            )
+        if request.url.path == "/graph/upsert":
+            return httpx.Response(200, json={"nodes_upserted": 0, "edges_upserted": 0})
+        return httpx.Response(404, text=f"unexpected path {request.url.path}")
+
+    _mount_httpx(monkeypatch, handler)
+
+    summary = index_cli.index_files(
+        root=tmp_path,
+        content_type="code",
+        tenant_id="acme:acme",
+        runtime_url="http://runtime.test",
+    )
+
+    assert polls == ["/ingestion/i-p/status"]
+    assert summary["files_indexed"] == 0
+    assert summary["errors"] == 1
+    message = (
+        "ingest i-p was partial, failed segments: a_w0001 (HTTPError); "
+        "embedding stage fed 2 of 3 documents; 1 segment failed"
+    )
+    # The run summary prints each error's first 100 characters.
+    assert f"    a.py: 202 {message[:100]}\n" in capture_console.getvalue()

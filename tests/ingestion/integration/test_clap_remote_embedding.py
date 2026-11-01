@@ -256,8 +256,12 @@ def test_configured_clap_outage_fails_the_audio_document(tmp_path):
         result.documents_fed,
     ) == (1, 0, 0)
     assert len(result.errors) == 1
-    assert result.errors[0].startswith(
-        f"Audio 0: CLAP request to {refused_url}/embed/audio failed: ConnectionError:"
+    assert (result.errors[0]["segment_id"], result.errors[0]["error_type"]) == (
+        "outage_outage",
+        "ConnectionError",
     )
-    assert "Connection refused" in result.errors[0]
+    assert result.errors[0]["error"].startswith(
+        f"CLAP request to {refused_url}/embed/audio failed: ConnectionError:"
+    )
+    assert "Connection refused" in result.errors[0]["error"]
     assert fed == []

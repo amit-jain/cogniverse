@@ -20,7 +20,29 @@ interface IngestEvent {
     documents_fed?: number;
     graph_nodes?: number;
     graph_edges?: number;
+    segment_errors?: SegmentError[];
   };
+}
+
+/** A segment a ``partial`` ingest did not index. */
+interface SegmentError {
+  segment_id: string;
+  error_type: string;
+  error: string;
+}
+
+/** What an ingest's latest event says: ``failed`` ended without the content
+ * ingested, ``partial`` indexed some segments and names the rest. */
+export interface Outcome {
+  text: string;
+  failed: boolean;
+  partial: boolean;
+}
+
+/** How one followed ingest ended, as a batch line counts it. */
+export interface Ended {
+  failed: boolean;
+  partial: boolean;
 }
 
 interface Upload {
@@ -61,7 +83,7 @@ export interface Batch {
 }
 
 /** The states after which the runtime closes an ingest's event stream. */
-export const TERMINAL = new Set(['complete', 'failed', 'cancelled']);
+export const TERMINAL = new Set(['complete', 'partial', 'failed', 'cancelled']);
 
 /** How long an ingest is followed for a terminal state before the view
  * gives up on it. */
@@ -124,13 +146,15 @@ function useIngestEvents(ingestId: string): { events: IngestEvent[]; error: stri
 }
 
 /** What an ingest's latest event says, and whether it ended without the
- * content being ingested: failed, cancelled, or complete without feeding a
- * document. ``existing`` is a re-upload of bytes already ingested, whose
- * completion may no longer carry its counts. */
-export function ingestOutcome(event: IngestEvent | undefined, existing: boolean): { text: string; failed: boolean } {
-  if (!event) return { text: '', failed: false };
+ * content being ingested (failed, cancelled, or complete without feeding a
+ * document) or with some segments missing (partial). ``existing`` is a
+ * re-upload of bytes already ingested, whose completion may no longer carry
+ * its counts. */
+export function ingestOutcome(event: IngestEvent | undefined, existing: boolean): Outcome {
+  if (!event) return { text: '', failed: false, partial: false };
   let text = '';
   let failed = false;
+  let partial = false;
   if (event.state === 'complete') {
     const r = event.result ?? {};
     const video = r.video_id ? `${r.video_id}: ` : '';
@@ -149,6 +173,14 @@ export function ingestOutcome(event: IngestEvent | undefined, existing: boolean)
       text = `${video}${r.chunks ?? 0} chunks, ${fed} documents fed.`;
       if (r.graph_nodes !== undefined) text += ` Graph: ${r.graph_nodes} nodes, ${r.graph_edges ?? 0} edges.`;
     }
+  } else if (event.state === 'partial') {
+    const r = event.result ?? {};
+    const video = r.video_id ? `${r.video_id}: ` : '';
+    const missing = r.segment_errors ?? [];
+    const named = missing.map((m) => `${m.segment_id} (${m.error_type}: ${m.error})`).join('; ');
+    const noun = missing.length === 1 ? 'segment' : 'segments';
+    text = `${video}partially ingested: ${r.documents_fed ?? 0} documents fed; ${missing.length} ${noun} failed: ${named}`;
+    partial = true;
   } else if (event.state === 'failed') {
     text = `${event.error_type}: ${event.error}`;
     failed = true;
@@ -157,14 +189,15 @@ export function ingestOutcome(event: IngestEvent | undefined, existing: boolean)
     failed = true;
   } else if (event.state === 'retrying') text = `Retrying after ${event.error_type}: ${event.error}`;
   if (event.cleanup_error) text += ` Cleanup failed: ${event.cleanup_error}`;
-  return { text, failed };
+  return { text, failed, partial };
 }
 
 /** The outcome of an ingest followed past the deadline without ending. */
-export function deadlineOutcome(lastState: string | undefined): { text: string; failed: boolean } {
+export function deadlineOutcome(lastState: string | undefined): Outcome {
   return {
     text: `No terminal state within ${INGEST_DEADLINE_MS / 1000} s; the last state was ${lastState ?? 'none'}. Follow it by ID to keep watching.`,
     failed: true,
+    partial: false,
   };
 }
 
@@ -179,15 +212,24 @@ export function unreadableReason(filename: string, profile: UploadProfile): stri
 }
 
 /** A batch's line once every profile of it has ended, or how far it got. */
-export function batchSummary(batch: Batch, outcomes: Record<string, { failed: boolean }>): string {
+export function batchSummary(batch: Batch, outcomes: Record<string, Ended>): string {
   const total = batch.entries.length;
   const ended = batch.entries.filter((entry) => entry.error || (entry.ingestId && outcomes[entry.ingestId]));
   if (ended.length < total) return `${batch.filename}: ${ended.length} of ${total} profiles finished.`;
   const failed = batch.entries
     .filter((entry) => entry.error || (entry.ingestId && outcomes[entry.ingestId].failed))
     .map((entry) => entry.profile);
-  if (!failed.length) return `${batch.filename}: all ${total} profile${total === 1 ? '' : 's'} ingested.`;
-  return `${batch.filename}: ingestion failed for ${failed.join(', ')} (${failed.length} of ${total} profiles).`;
+  const partial = batch.entries
+    .filter((entry) => !entry.error && entry.ingestId && outcomes[entry.ingestId].partial)
+    .map((entry) => entry.profile);
+  if (!failed.length && !partial.length) {
+    return `${batch.filename}: all ${total} profile${total === 1 ? '' : 's'} ingested.`;
+  }
+  const parts = [
+    ...(failed.length ? [`ingestion failed for ${failed.join(', ')}`] : []),
+    ...(partial.length ? [`partially ingested for ${partial.join(', ')}`] : []),
+  ];
+  return `${batch.filename}: ${parts.join('; ')} (${failed.length + partial.length} of ${total} profiles).`;
 }
 
 function sourceName(sourceUrl?: string): string | undefined {
@@ -199,7 +241,7 @@ function IngestRow({
   onOutcome,
 }: {
   ingest: Followed;
-  onOutcome: (ingestId: string, failed: boolean) => void;
+  onOutcome: (ingestId: string, ended: Ended) => void;
 }) {
   const { events, error, timedOut } = useIngestEvents(ingest.ingestId);
   const latest = events[events.length - 1];
@@ -208,9 +250,10 @@ function IngestRow({
   const outcome = timedOut && !ended ? deadlineOutcome(latest?.state) : ingestOutcome(latest, ingest.existing ?? false);
   const settled = ended || timedOut || Boolean(error);
   const failed = outcome.failed || Boolean(error);
+  const partial = outcome.partial && !failed;
   useEffect(() => {
-    if (settled) onOutcome(ingest.ingestId, failed);
-  }, [settled, failed, ingest.ingestId, onOutcome]);
+    if (settled) onOutcome(ingest.ingestId, { failed, partial });
+  }, [settled, failed, partial, ingest.ingestId, onOutcome]);
   return (
     <tr>
       <td>{ingest.ingestId}</td>
@@ -218,7 +261,13 @@ function IngestRow({
       <td>{queued?.profile ?? '—'}</td>
       <td>{latest?.state ?? (error ? '—' : 'connecting…')}</td>
       <td>
-        {outcome.failed ? <Alert>{outcome.text}</Alert> : outcome.text}
+        {outcome.failed ? (
+          <Alert>{outcome.text}</Alert>
+        ) : outcome.partial ? (
+          <Alert tone="warning">{outcome.text}</Alert>
+        ) : (
+          outcome.text
+        )}
         {error && <Alert>{error}</Alert>}
       </td>
     </tr>
@@ -262,7 +311,7 @@ export function IngestionView() {
 /** The active tenant's uploads and the ingests this browser follows for it. */
 function TenantIngestion({ tenant }: { tenant: string }) {
   const [followed, setFollowed] = useState<Remembered>(() => remembered(tenant));
-  const [outcomes, setOutcomes] = useState<Record<string, { failed: boolean }>>({});
+  const [outcomes, setOutcomes] = useState<Record<string, Ended>>({});
   const [notice, setNotice] = useState('');
   const update = (change: (previous: Remembered) => Remembered) =>
     setFollowed((previous) => {
@@ -279,9 +328,11 @@ function TenantIngestion({ tenant }: { tenant: string }) {
       };
     });
   const onOutcome = useCallback(
-    (ingestId: string, failed: boolean) =>
+    (ingestId: string, ended: Ended) =>
       setOutcomes((previous) =>
-        previous[ingestId]?.failed === failed ? previous : { ...previous, [ingestId]: { failed } },
+        previous[ingestId]?.failed === ended.failed && previous[ingestId]?.partial === ended.partial
+          ? previous
+          : { ...previous, [ingestId]: ended },
       ),
     [],
   );

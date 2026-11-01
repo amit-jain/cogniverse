@@ -239,10 +239,22 @@ def _upload_file(
             payload = status.json()
             state = payload.get("state", state)
             latest = payload.get("latest", {}) or {}
-            if state in ("complete", "failed", "cancelled"):
+            if state in ("complete", "partial", "failed", "cancelled"):
                 break
         time.sleep(2)
 
+    if state == "partial":
+        failed = "; ".join(
+            f"{f['segment_id']} ({f['error_type']})"
+            for f in (latest.get("result") or {}).get("segment_errors") or []
+        )
+        return {
+            "error": (
+                f"ingest {ingest_id} was partial, failed segments: {failed}; "
+                f"{latest.get('error')}"
+            ),
+            "status": resp.status_code,
+        }
     if state != "complete":
         return {
             "error": f"ingest {ingest_id} did not complete: state={state!r}",

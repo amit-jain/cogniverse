@@ -328,9 +328,9 @@ class TestAudioProcessor:
         }
         assert raised.value.__cause__ is mock_model.transcribe.side_effect
         assert str(raised.value.__cause__) == "Whisper transcription failed"
-
-        # Should log error
-        processor.logger.error.assert_called()
+        assert processor.logger.error.call_args.args == (
+            "   ❌ Audio transcription failed: Whisper transcription failed",
+        )
 
     def test_cleanup_method(self, processor):
         """Test cleanup method."""

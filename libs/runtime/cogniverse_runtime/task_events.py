@@ -19,7 +19,8 @@ An event's offset is its position among every event the task ever appended,
 so a reader resumes where it left off; a reader behind the retained window
 resumes at the oldest retained event. A workflow ends when its producer
 appends the terminal event; an ingestion job also ends when its stream's
-newest entry is a terminal status (``complete``, ``failed``, ``cancelled``).
+newest entry is a terminal status (``complete``, ``partial``, ``failed``,
+``cancelled``).
 
 Every change is one Redis script, which reads Redis' own clock. A Redis error
 raises ``TaskEventsUnavailable``; nothing falls back to process memory.
@@ -499,6 +500,15 @@ def ingestion_status_event(
             error_type=str(status.get("error_type") or "IngestionFailed"),
             error_message=str(status.get("error") or "ingestion failed"),
             recoverable=False,
+            **common,
+        )
+    elif state == "partial":
+        result = status.get("result") or {}
+        event = ErrorEvent(
+            error_type=str(status.get("error_type") or "PartialIngestion"),
+            error_message=str(status.get("error") or "ingestion was partial"),
+            context={"segment_errors": result.get("segment_errors") or []},
+            recoverable=True,
             **common,
         )
     elif state == "cancelled":
