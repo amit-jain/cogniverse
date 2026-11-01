@@ -162,12 +162,16 @@ class TestValidationSplit:
         mock_train_result = MagicMock()
         mock_train_result.metrics = {"train_loss": 0.5}
         mock_trainer.train.return_value = mock_train_result
-        mock_eval_result = {
-            "eval_loss": 0.3,
-            "rewards/accuracies": 0.7,
-            "rewards/margins": 0.5,
-        }
-        mock_trainer.evaluate.return_value = mock_eval_result
+        # DPOTrainer returns eval_loss from evaluate() and adds its reward
+        # metrics only to the evaluation's log entry.
+        mock_trainer.evaluate.return_value = {"eval_loss": 0.3}
+        mock_trainer.state.log_history = [
+            {
+                "eval_loss": 0.3,
+                "eval_rewards/accuracies": 0.7,
+                "eval_rewards/margins": 0.5,
+            }
+        ]
 
         with (
             patch(
@@ -190,10 +194,15 @@ class TestValidationSplit:
             # No try/except: _train_local must run to completion against these
             # mocks. A swallowed exception here hid the evaluation_strategy
             # TypeError (transformers renamed it) for the whole local-train path.
-            await finetuner._train_local(dataset, config)
+            result = await finetuner._train_local(dataset, config)
 
             # Verify Dataset.from_list was called TWICE (train + val split)
             assert mock_dataset_from_list.call_count == 2
+            assert (
+                result["metrics"]["eval_loss"],
+                result["metrics"]["eval_reward_accuracy"],
+                result["metrics"]["eval_reward_margin"],
+            ) == (0.3, 0.7, 0.5)
 
             # Verify the split: 90% train (135), 10% val (15)
             split_idx = int(150 * 0.9)  # 135
@@ -445,7 +454,7 @@ class TestRealTraining:
         train_loss = result["metrics"].pop("train_loss")
         assert math.isfinite(train_loss)
         assert result["metrics"] == {
-            "train_samples": None,
+            "train_samples": 2,
             "total_pairs": 2,
             "train_pairs": 2,
             "epochs": 1,
@@ -454,4 +463,55 @@ class TestRealTraining:
             "beta": 0.25,
             "max_seq_length": 8,
             "used_validation_split": False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_validation_split_reports_the_rows_each_side_used(
+        self, tiny_causal_lm_dir, tmp_path
+    ):
+        """110 pairs split 99/11; one step covers all 99 training pairs.
+
+        Every pair is identical, so each validation pair has the same reward
+        margin and the reward accuracy is exactly 1.0 when it is positive and
+        0.0 otherwise.
+        """
+        finetuner = DPOFinetuner(
+            base_model=str(tiny_causal_lm_dir), output_dir=str(tmp_path / "adapter")
+        )
+        dataset = [
+            {"prompt": "hello", "chosen": "world", "rejected": "hello"}
+            for _ in range(110)
+        ]
+        config = {
+            "use_lora": True,
+            "fp16": False,
+            "epochs": 1,
+            "batch_size": 99,
+            "gradient_accumulation_steps": 1,
+            "warmup_steps": 0,
+            "logging_steps": 1,
+            "beta": 0.25,
+            "max_seq_length": 8,
+        }
+
+        result = await finetuner._train_local(dataset, config)
+
+        metrics = result["metrics"]
+        assert math.isfinite(metrics.pop("train_loss"))
+        assert math.isfinite(metrics.pop("eval_loss"))
+        margin = metrics.pop("eval_reward_margin")
+        assert math.isfinite(margin)
+        assert metrics.pop("eval_reward_accuracy") == (1.0 if margin > 0 else 0.0)
+        assert metrics == {
+            "train_samples": 99,
+            "total_pairs": 110,
+            "train_pairs": 99,
+            "epochs": 1,
+            "batch_size": 99,
+            "learning_rate": 5e-5,
+            "beta": 0.25,
+            "max_seq_length": 8,
+            "eval_samples": 11,
+            "val_pairs": 11,
+            "used_validation_split": True,
         }

@@ -1,7 +1,7 @@
 """The Modal training functions build the trl trainers the lockfile pins.
 
 The function bodies run in-process through ``Function.local()``; nothing is
-deployed. The image must install the same trl the bodies are written against.
+deployed. The image must install the package versions ``uv.lock`` pins.
 """
 
 import io
@@ -9,6 +9,7 @@ import json
 import math
 import re
 import tarfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -18,12 +19,28 @@ from cogniverse_finetuning.training import modal_app
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _locked_version(package: str) -> str:
-    lock = (_REPO_ROOT / "uv.lock").read_text()
-    match = re.search(
-        rf'^\[\[package\]\]\nname = "{package}"\nversion = "([^"]+)"', lock, re.M
-    )
-    return match.group(1)
+def _pypi_locked_versions() -> dict[str, list[str]]:
+    """Every PyPI-sourced version ``uv.lock`` holds, keyed by package name.
+
+    The PyTorch-index builds of torch (``+cpu``, ``+cu128``, ``+rocm6.4``) are
+    excluded; the Modal image installs from PyPI.
+    """
+    lock = tomllib.loads((_REPO_ROOT / "uv.lock").read_text())
+    versions: dict[str, list[str]] = {}
+    for package in lock["package"]:
+        if package.get("source", {}).get("registry") == "https://pypi.org/simple":
+            versions.setdefault(package["name"], []).append(package["version"])
+    return versions
+
+
+def _image_specs() -> dict[str, tuple[str, str]]:
+    specs = {}
+    for spec in modal_app.IMAGE_PACKAGES:
+        name, operator, version = re.fullmatch(
+            r"([A-Za-z0-9._-]+)(==|>=|<=|~=|!=|>|<)(.+)", spec
+        ).groups()
+        specs[name] = (operator, version)
+    return specs
 
 
 def _adapter_members(adapter_bytes: bytes, extract_to: Path) -> list[str]:
@@ -32,9 +49,17 @@ def _adapter_members(adapter_bytes: bytes, extract_to: Path) -> list[str]:
     return sorted(p.name for p in (extract_to / "adapter").iterdir())
 
 
-def test_image_pins_trl_to_the_locked_version():
-    trl_specs = [p for p in modal_app.IMAGE_PACKAGES if p.startswith("trl")]
-    assert trl_specs == [f"trl=={_locked_version('trl')}"]
+def test_image_pins_every_locked_package_to_the_locked_version():
+    locked = _pypi_locked_versions()
+    specs = _image_specs()
+
+    assert len(specs) == len(modal_app.IMAGE_PACKAGES)
+    assert sorted(name for name in specs if name not in locked) == ["bitsandbytes"]
+    assert {name: [specs[name]] for name in specs if name in locked} == {
+        name: [("==", version) for version in locked[name]]
+        for name in specs
+        if name in locked
+    }
 
 
 @pytest.fixture
@@ -74,7 +99,7 @@ def test_sft_remote_body_trains_one_step(
     )
     metrics = result["metrics"]
     assert math.isfinite(metrics.pop("train_loss"))
-    assert metrics == {"total_examples": 2, "epochs": 1}
+    assert metrics == {"train_samples": 2, "total_examples": 2, "epochs": 1}
 
 
 def test_dpo_remote_body_trains_one_step(
@@ -97,7 +122,12 @@ def test_dpo_remote_body_trains_one_step(
     )
     metrics = result["metrics"]
     assert math.isfinite(metrics.pop("train_loss"))
-    assert metrics == {"total_pairs": 2, "epochs": 1, "beta": 0.25}
+    assert metrics == {
+        "train_samples": 2,
+        "total_pairs": 2,
+        "epochs": 1,
+        "beta": 0.25,
+    }
     assert (
         json.loads((adapter_workspace / "adapter_config.json").read_text())["peft_type"]
         == "LORA"
