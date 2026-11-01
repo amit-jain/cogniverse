@@ -2397,11 +2397,15 @@ client = RemoteInferenceClient(
     api_key="..."
 )
 
-# Process images with retry logic
+# Process images; a transport failure or 5xx is retried twice more
 result = client.process_images(
     images=["image1.jpg", pil_image]
 )
 ```
+
+`process_images(images, *, retried=True, **kwargs)` and `process_images_vllm`
+make three attempts; `retried=False` makes one, for ingestion's chunk and
+time-segment embeds, which the ingestion pipeline retries itself.
 
 **Supported providers:**
 

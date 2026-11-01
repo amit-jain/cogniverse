@@ -4,6 +4,7 @@ Comprehensive unit tests for EmbeddingGeneratorImpl to improve coverage.
 Tests the unified embedding generation logic with proper mocking.
 """
 
+import base64
 import json
 import subprocess
 import threading
@@ -2491,3 +2492,150 @@ class TestFeedRejectionSurfacing:
         errors: list = []
         assert impl._feed_documents([Mock()] * 3, errors=errors) == 3
         assert errors == []
+
+
+@contextmanager
+def _colpali_pooling_server(fail):
+    """A vLLM ColPali ``/pooling`` endpoint. ``fail(n)`` decides whether the
+    n-th request (from 1) gets a 503; every other request gets a 4-token
+    vector. Yields the URL and the request count."""
+    from cogniverse_foundation.inference_specs import get_inference_service_spec
+
+    dim = get_inference_service_spec("vllm_colpali").output_dimension
+    seen = [0]
+    lock = threading.Lock()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            with lock:
+                seen[0] += 1
+                number = seen[0]
+            if fail(number):
+                status, body = 503, json.dumps({"error": "colpali overloaded"})
+            else:
+                values = np.arange(4 * dim, dtype=np.float32) / (4 * dim)
+                encoded = base64.b64encode(values.tobytes()).decode()
+                status, body = 200, json.dumps({"data": [{"data": encoded}]})
+            raw = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _colqwen_generator(url: str, backend) -> EmbeddingGeneratorImpl:
+    return EmbeddingGeneratorImpl(
+        {
+            "schema_name": "video_colqwen_omni_mv_chunk_30s",
+            "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+            "embedding_type": "multi_vector",
+            "model_loader": "colqwen",
+            "storage_mode": "multi_doc",
+            "remote_inference_url": url,
+        },
+        Mock(),
+        backend,
+    )
+
+
+class _RecordingBackend:
+    def __init__(self):
+        self.fed: list = []
+
+    def ingest_documents(self, documents, schema_name):
+        self.fed.extend(documents)
+        return {"success_count": len(documents), "failed_documents": []}
+
+
+def _one_second_chunk(tmp_path: Path) -> Path:
+    chunk = tmp_path / "chunk.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(_SAMPLE_VIDEO), "-t", "1", str(chunk)],
+        check=True,
+        capture_output=True,
+    )
+    return chunk
+
+
+@pytest.mark.requires_ffmpeg
+class TestColPaliSegmentAttempts:
+    """A ColPali-served segment is attempted at most twice; frame batches
+    keep the client's own retry."""
+
+    def test_a_chunk_that_always_fails_is_called_exactly_twice(self, tmp_path):
+        chunk = _one_second_chunk(tmp_path)
+        backend = _RecordingBackend()
+        with _colpali_pooling_server(lambda n: True) as (url, seen):
+            result = _colqwen_generator(url, backend).generate_embeddings(
+                {
+                    "video_id": "clip",
+                    "video_path": str(chunk),
+                    "chunks": [{"chunk_path": str(chunk)}],
+                },
+                tmp_path,
+            )
+
+        # One sampled frame per attempt, two attempts.
+        assert seen == [2]
+        assert backend.fed == []
+        assert [(e["segment_id"], e["error_type"]) for e in result.errors] == [
+            ("clip_seg_0", "HTTPError")
+        ]
+
+    def test_a_time_segment_that_always_fails_is_called_exactly_twice(self, tmp_path):
+        backend = _RecordingBackend()
+        with _colpali_pooling_server(lambda n: True) as (url, seen):
+            result = _colqwen_generator(url, backend).generate_embeddings(
+                {
+                    "video_id": "clip",
+                    "video_path": str(_SAMPLE_VIDEO),
+                    "segments": [{"start_time": 0.0, "end_time": 1.0}],
+                },
+                tmp_path,
+            )
+
+        assert seen == [2]
+        assert backend.fed == []
+        assert [(e["segment_id"], e["error_type"]) for e in result.errors] == [
+            ("clip_seg_0", "HTTPError")
+        ]
+
+    def test_a_frame_batch_keeps_the_client_retry(self, tmp_path):
+        from PIL import Image as PILImage
+
+        frames = []
+        for index in range(3):
+            path = tmp_path / f"frame_{index}.png"
+            PILImage.new("RGB", (4, 4), color=(index, 0, 0)).save(path)
+            frames.append({"frame_path": str(path), "frame_id": index})
+        backend = _RecordingBackend()
+        with _colpali_pooling_server(lambda n: n == 1) as (url, seen):
+            result = _colqwen_generator(url, backend).generate_embeddings(
+                {"video_id": "clip", "video_path": "clip.mp4", "keyframes": frames},
+                tmp_path,
+            )
+
+        # The batch's first attempt posts all three frames, one of which gets
+        # the 503; the client's retry posts all three again.
+        assert seen == [6]
+        assert result.errors == []
+        assert [doc.id for doc in backend.fed] == [
+            "clip_seg_0",
+            "clip_seg_1",
+            "clip_seg_2",
+        ]

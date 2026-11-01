@@ -1035,10 +1035,12 @@ segment named.
 A segment's embedding call gets a second attempt only when the first fails
 transiently (`ingestion.exceptions.is_transient_failure`: a transport error, a
 timeout or an HTTP 5xx anywhere in the cause chain); an HTTP 4xx or malformed
-input fails it at once. EmbeddingGemma 2 segment and audio-window calls make a
-single attempt at the client (`embed_messages(..., retried=False)`), so a
-segment costs at most two service calls. Remote ColPali frames are sent in
-batches, and a failed batch is followed by one call per frame.
+input fails it at once. EmbeddingGemma 2 segment and audio-window calls
+(`embed_messages(..., retried=False)`) and remote ColPali/ColQwen chunk and
+time-segment calls (`process_images(..., retried=False)`) make a single attempt
+at the client, so a segment costs at most two service calls. Remote ColPali
+frames are sent in batches with the client's own retry, and a failed batch is
+followed by one call per frame.
 
 The concrete implementation is `EmbeddingGeneratorImpl` (below), constructed via
 `EmbeddingGeneratorFactory` / `create_embedding_generator`.
