@@ -255,3 +255,18 @@ def dspy_test_lm(ensure_host_ollama):
     dspy.configure(lm=lm)
     yield lm
     dspy.configure(lm=None)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Fail a teacher-role test with the teacher's own resolution error.
+
+    The session's LM fixture provisions the teacher when any test needs it but
+    does not fail the session when it cannot, so only the tests that need the
+    teacher fail: each raises the resolver's recorded failure here, before its
+    fixtures run.
+    """
+    if "teacher" in getattr(item, "_cogniverse_lm_roles", ()):
+        from tests.utils.hermetic_llm import TEACHER_MODEL, ensure_llm
+
+        ensure_llm(model=TEACHER_MODEL)

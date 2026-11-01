@@ -229,7 +229,7 @@ def ensure_deno() -> Path:
 
 @pytest.fixture(scope="session")
 def gemma_inference_endpoint():
-    """The exact production Gemma served on Modal (see tests/utils/hermetic_llm)."""
+    """The exact production Gemma endpoint (see tests/utils/hermetic_llm)."""
 
     from tests.utils.hermetic_llm import MODEL, ensure_llm_endpoint
 

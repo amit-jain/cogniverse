@@ -786,6 +786,7 @@ def ensure_host_ollama(request, cogniverse_test_config):
     from tests.utils.hermetic_llm import (
         MODEL,
         TEACHER_MODEL,
+        LlmUnavailableError,
         activate_llms,
         ensure_llm,
     )
@@ -807,16 +808,21 @@ def ensure_host_ollama(request, cogniverse_test_config):
     if not required_roles:
         required_roles = {"primary", "teacher"}
     primary_api_base = ensure_llm(model=MODEL)
-    teacher_api_base = (
-        ensure_llm(model=TEACHER_MODEL) if "teacher" in required_roles else None
-    )
+    teacher_api_base = None
+    if "teacher" in required_roles:
+        try:
+            teacher_api_base = ensure_llm(model=TEACHER_MODEL)
+        except LlmUnavailableError:
+            # The resolver keeps this failure; tests/fixtures/llm.py raises it
+            # for each test that needs the teacher, and only those.
+            teacher_api_base = None
     session_config = activate_llms(
         primary_api_base,
         teacher_api_base,
         source_config=source_config,
     )
     try:
-        if "teacher" not in required_roles:
+        if teacher_api_base is None:
             _complete_primary_only_lm_config(session_config)
         yield
     finally:

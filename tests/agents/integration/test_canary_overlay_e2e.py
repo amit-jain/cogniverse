@@ -16,7 +16,7 @@ canary prompt forces a unique marker into the served report, so the
 assertion can only pass if the promoted prompt genuinely reaches the model
 and shapes the served output.
 
-The LM is the production Gemma served on Modal (``dspy_lm`` from
+The LM is the production Gemma ``ensure_llm`` resolves (``dspy_lm`` from
 ``tests/agents/integration/conftest.py``); Phoenix is the self-managed
 ``phoenix_container``. Three runs on ONE shared agent
 instance (the dispatcher shares a cached agent across requests):

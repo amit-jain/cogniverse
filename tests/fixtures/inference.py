@@ -36,14 +36,17 @@ from cogniverse_runtime.ingestion.strategy_factory import (
     INFERENCE_SERVICE_PARAM,
     StrategyFactory,
 )
-from tests.utils.hermetic_llm import CHAT_SERVICES, ensure_llm_endpoint
+from tests.utils.hermetic_llm import (
+    CHAT_SERVICES,
+    TEST_INFERENCE_API_KEY,
+    ensure_llm_endpoint,
+)
 from tests.utils.model_resolution import ModelResolution, record
 from tests.utils.vllm_sidecar import _DiscoveredClusterEndpoint
 
 _PROVIDER_ORDER = ("e2e", "dev", "modal")
 _REQUIRED_SERVICES_ATTR = "_cogniverse_required_inference_services"
 _MODAL_SERVICES_ATTR = "_cogniverse_modal_inference_services"
-TEST_INFERENCE_API_KEY = "cogniverse-test-inference"
 _SHIPPED_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "config.json"
 
 
@@ -435,8 +438,9 @@ class DiscoveredEndpointProvider:
 
 
 class ChatModelProvider:
-    """The only provider for the chat services: Modal, or an explicit
-    ``INFERENCE_SERVICE_URLS`` entry, through ``tests.utils.hermetic_llm``."""
+    """The only provider for the chat services: an explicit
+    ``INFERENCE_SERVICE_URLS`` entry, the e2e cluster, then Modal, through
+    ``tests.utils.hermetic_llm``."""
 
     name = "llm"
     services = frozenset(CHAT_SERVICES)

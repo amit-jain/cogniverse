@@ -30,7 +30,6 @@ from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
 from tests.fixtures.inference import (
-    TEST_INFERENCE_API_KEY,
     DiscoveredEndpointProvider,
     EndpointValidator,
     InferenceEndpointEnvironment,
@@ -44,6 +43,7 @@ from tests.fixtures.inference import (
     explicit_endpoints_from_environment,
     publish_inference_endpoints,
 )
+from tests.utils.hermetic_llm import TEST_INFERENCE_API_KEY
 
 pytest_plugins = ["pytester"]
 

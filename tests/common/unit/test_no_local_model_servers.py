@@ -1,8 +1,9 @@
 """No test code may start a model server on this host.
 
-Every model a test needs is served remotely: the chat LLMs on Modal
-(``tests/utils/hermetic_llm.py``) and every other model by the cogniverse-e2e
-cluster (``tests/fixtures/inference.py``). A test that starts a model container
+Every model a test needs is served remotely by the cogniverse-e2e cluster, with
+Modal only for a model the cluster does not serve: the chat LLMs through
+``tests/utils/hermetic_llm.py``, every other model through
+``tests/fixtures/inference.py``. A test that starts a model container
 or process instead holds gigabytes of host memory, and parallel runs that each
 do so kill one another.
 
