@@ -246,28 +246,58 @@ class TestTenantMemoryTypeFilter:
     def test_strategy_type_returns_not_owned(
         self, tenant_api_client, shared_memory_vespa
     ):
-        """Strategies created by system are visible but not owned."""
+        """Strategies live in each configured agent's strategy namespace and
+        are visible but not owned."""
+        from cogniverse_foundation.config.agent_config import (
+            AgentConfig,
+            DSPyModuleType,
+            ModuleConfig,
+        )
+
         client, mm = tenant_api_client
         vespa_url = f"http://localhost:{shared_memory_vespa['http_port']}"
-
-        mm.add_memory(
-            content="For temporal queries use chunk-level video retrieval with 30s windows",
-            tenant_id="test_tenant",
-            agent_name="_strategy_store",
-            infer=False,
+        namespace = "_strategy_store_search_agent"
+        text = "For temporal queries use chunk-level video retrieval with 30s windows"
+        tenant._config_manager.set_agent_config(
+            "test_tenant",
+            "search_agent",
+            AgentConfig(
+                agent_name="search_agent",
+                agent_version="1.0.0",
+                agent_description="search_agent",
+                agent_url="http://localhost:8000/agents/search_agent",
+                capabilities=[],
+                skills=[],
+                module_config=ModuleConfig(
+                    module_type=DSPyModuleType.PREDICT, signature="q -> a"
+                ),
+            ),
         )
+        mm.clear_agent_memory("test_tenant", namespace)
+        try:
+            mm.add_memory(
+                content=text,
+                tenant_id="test_tenant",
+                agent_name=namespace,
+                infer=False,
+            )
 
-        wait_for_vespa_indexing(
-            backend_url=vespa_url, delay=3, description="strategy add"
-        )
+            wait_for_vespa_indexing(
+                backend_url=vespa_url, delay=3, description="strategy add"
+            )
 
-        resp = client.get("/test_tenant/memories?type=strategy")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["count"] >= 1, "Strategy memory should be found"
-        for mem in data["memories"]:
-            assert mem["type"] == "strategy"
-            assert mem["owned"] is False
+            resp = client.get("/test_tenant/memories?type=strategy")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert [(m["memory"], m["type"], m["owned"]) for m in data["memories"]] == [
+                (text, "strategy", False)
+            ]
+            assert data["count"] == 1
+
+            preferences = client.get("/test_tenant/memories?type=preference").json()
+            assert text not in {m["memory"] for m in preferences["memories"]}
+        finally:
+            mm.clear_agent_memory("test_tenant", namespace)
 
 
 @pytest.mark.integration
