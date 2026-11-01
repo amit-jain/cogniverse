@@ -1062,6 +1062,13 @@ is merged, so a config payload cannot override the cache's tenant identity.
 endpoints, so reconfiguring an existing project creates a provider bound to the
 new destinations.
 
+An instance the LRU cache evicts for capacity may still be held by an
+in-flight request, so it is not closed at once: it is queued, and one daemon
+thread per process (`entry-point-evicted-closer`, started on the first
+eviction) closes queued instances oldest first once each has waited
+`_EVICTED_CLOSE_GRACE_S` (60 s). `clear_cache()` and `reset()` close every
+queued instance immediately.
+
 ---
 
 ## Tenant-Scoped Caching
