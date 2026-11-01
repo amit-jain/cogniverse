@@ -292,6 +292,19 @@ class ConfigManager:
         logger.info(f"Set agent config for {tenant_id}:{agent_name}")
         return agent_config
 
+    def list_agent_names(self, tenant_id: str) -> List[str]:
+        """Sorted names of the agents that have an agent config for the tenant.
+
+        Raises when the config store cannot be read.
+        """
+        tenant_id = require_tenant_id(
+            tenant_id, source="ConfigManager.list_agent_names"
+        )
+        entries = self.store.list_configs(tenant_id=tenant_id, scope=ConfigScope.AGENT)
+        return sorted(
+            {entry.service for entry in entries if entry.config_key == "agent_config"}
+        )
+
     def get_agent_config_history(
         self, tenant_id: str, agent_name: str, limit: int = 10
     ) -> List[AgentConfig]:

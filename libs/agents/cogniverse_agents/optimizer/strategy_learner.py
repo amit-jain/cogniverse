@@ -92,6 +92,7 @@ class StrategyLearner:
         tenant_id: str,
         org_id: Optional[str] = None,
         llm_config=None,
+        config_manager=None,
     ):
         """
         Args:
@@ -101,10 +102,13 @@ class StrategyLearner:
                     if not provided (e.g., "acme:alice" → org_id="acme").
             llm_config: LLMEndpointConfig for LLM distillation. If None,
                         only pattern extraction runs.
+            config_manager: ConfigManager whose agent configs name the
+                        tenant's agents; required for a wildcard lookup.
         """
         self.memory_manager = memory_manager
         self.tenant_id = tenant_id
         self.llm_config = llm_config
+        self.config_manager = config_manager
 
         if org_id:
             self.org_id = org_id
@@ -468,23 +472,13 @@ class StrategyLearner:
         # prefix so they're easy to identify, but each agent gets its own suffix.
         agent_namespace = f"{STRATEGY_AGENT_NAME}_{strategy.agent}"
 
-        # Deduplication read. Use get_all_memories (raises on a backend outage)
-        # rather than search_memory (which flattens an outage to []): a blind
-        # fresh write during an outage creates a duplicate whose
-        # confirmation_count resets to 1. On an outage skip the store; on
-        # genuine no-data fall through to the fresh write below.
-        try:
-            existing = self.memory_manager.get_all_memories(
-                tenant_id=strategy.tenant_id,
-                agent_name=agent_namespace,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Strategy dedup read failed (%r); skipping store to avoid a "
-                "duplicate with a reset confirmation_count",
-                exc,
-            )
-            return False
+        # Deduplication read. An outage raises: a blind fresh write would
+        # create a duplicate whose confirmation_count resets to 1, and
+        # returning False would read as "duplicate, not stored".
+        existing = self.memory_manager.get_all_memories(
+            tenant_id=strategy.tenant_id,
+            agent_name=agent_namespace,
+        )
 
         # On hit, bump the existing record's confirmation_count by replacing it
         # with a fresh copy that carries the higher count.
@@ -590,60 +584,62 @@ class StrategyLearner:
     ) -> List[Dict[str, Any]]:
         """Retrieve relevant strategies for an agent and query.
 
-        Two-level retrieval: user strategies + org strategies. Strategies
-        are stored in a single shared namespace (``STRATEGY_AGENT_NAME``)
-        and tagged with ``metadata.agent`` at write time. Retrieval filters
-        by the ``agent`` metadata tag so each agent only sees strategies
-        learned for it.
+        Two-level retrieval: user strategies + org strategies, from the
+        agent's own namespace ``{STRATEGY_AGENT_NAME}_{agent_name}``.
 
         Args:
             query: Free-text query to find relevant strategies for.
-            agent_name: Filter to strategies tagged for this agent. Pass
-                ``None`` or ``"*"`` to return strategies for all agents
-                (used by debugging tools).
-            top_k: Maximum strategies to return after over-fetching and
-                filtering by metadata.
+            agent_name: The agent whose strategies to return. ``None`` or
+                ``"*"`` searches the namespace of every agent the tenant has an
+                agent config for and merges the results by score.
+            top_k: Maximum strategies to return.
+
+        Raises:
+            ValueError: wildcard lookup without a ``config_manager``.
+            Any read error from the agent configs or a namespace search.
         """
         if not self.memory_manager or self.memory_manager.memory is None:
             return []
 
-        all_strategies: List[Dict[str, Any]] = []
-
-        # Strategies are stored under agent-specific Mem0 namespaces:
-        #   "_strategy_store_{agent_name}"
-        # Wildcard ("*") and None fall back to the bare prefix so debugging
-        # tools can retrieve all strategies across agents.
         if agent_name and agent_name != "*":
-            lookup_namespace = f"{STRATEGY_AGENT_NAME}_{agent_name}"
+            agent_names = [agent_name]
         else:
-            lookup_namespace = STRATEGY_AGENT_NAME
+            if self.config_manager is None:
+                raise ValueError(
+                    "A wildcard strategy lookup reads the tenant's agent names "
+                    "from its agent configs and needs a config_manager"
+                )
+            agent_names = self.config_manager.list_agent_names(self.tenant_id)
 
-        user_results = self.memory_manager.search_memory(
-            query=f"strategy for {query}",
-            tenant_id=self.tenant_id,
-            agent_name=lookup_namespace,
-            top_k=top_k,
-        )
-        for r in user_results:
-            r["_level"] = "user"
-            all_strategies.append(r)
-
-        if self.org_id != self.tenant_id:
-            org_results = self.memory_manager.search_memory(
-                query=f"strategy for {query}",
-                tenant_id=self.org_id,
-                agent_name=lookup_namespace,
-                top_k=top_k,
+        all_strategies: List[Dict[str, Any]] = []
+        for name in agent_names:
+            all_strategies.extend(
+                self._search_namespace(query, f"{STRATEGY_AGENT_NAME}_{name}", top_k)
             )
-            for r in org_results:
-                r["_level"] = "org"
-                all_strategies.append(r)
 
-        # apply confirmation-aware decay so low-confirmation old
-        # strategies sink in the result list rather than continuing to
-        # appear at the same rank as high-confirmation ones.
+        # Confirmation-aware decay: low-confirmation old strategies sink.
         ranked = self.rank_strategies_with_decay(all_strategies)
         return ranked[:top_k]
+
+    def _search_namespace(
+        self, query: str, namespace: str, top_k: int
+    ) -> List[Dict[str, Any]]:
+        """User-level then org-level hits from one strategy namespace."""
+        levels = [("user", self.tenant_id)]
+        if self.org_id != self.tenant_id:
+            levels.append(("org", self.org_id))
+
+        hits: List[Dict[str, Any]] = []
+        for level, tenant_id in levels:
+            for r in self.memory_manager.search_memory(
+                query=f"strategy for {query}",
+                tenant_id=tenant_id,
+                agent_name=namespace,
+                top_k=top_k,
+            ):
+                r["_level"] = level
+                hits.append(r)
+        return hits
 
     @staticmethod
     def rank_strategies_with_decay(

@@ -1690,6 +1690,65 @@ def _profile_selection_pairs(
     return pairs
 
 
+async def _distill_strategies(
+    *, tenant_id: str, trigger_df, system_config, llm_endpoint, config_manager
+):
+    """Distill and store strategies from the trigger dataset.
+
+    Returns the number of strategies, or ``{"error": "<Type>: <message>"}``
+    when distillation fails; the failure is non-fatal to the run.
+    """
+    try:
+        from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
+        from cogniverse_core.memory.manager import Mem0MemoryManager
+
+        if not system_config.backend_url:
+            raise ValueError(
+                "SystemConfig.backend_url is required for strategy distillation"
+            )
+        if not system_config.backend_port:
+            raise ValueError(
+                "SystemConfig.backend_port is required for strategy distillation"
+            )
+        if not llm_endpoint.api_base:
+            raise ValueError(
+                "LLMEndpointConfig.api_base is required for strategy distillation"
+            )
+        denseon_url = system_config.inference_service_urls.get("denseon")
+        if not denseon_url:
+            raise ValueError(
+                "Mem0 strategy distillation requires the denseon inference "
+                "service. Available: "
+                f"{sorted(system_config.inference_service_urls)}"
+            )
+
+        mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
+        if mem_manager.memory is None:
+            mem_manager.initialize(
+                backend_host=system_config.backend_url,
+                backend_port=system_config.backend_port,
+                llm_model=llm_endpoint.model,
+                embedding_model="lightonai/DenseOn",
+                llm_base_url=llm_endpoint.api_base,
+                embedder_base_url=denseon_url,
+                config_manager=config_manager,
+                schema_loader=None,
+            )
+
+        learner = StrategyLearner(
+            memory_manager=mem_manager,
+            tenant_id=tenant_id,
+            llm_config=llm_endpoint,
+            config_manager=config_manager,
+        )
+        strategies = await learner.learn_from_trigger_dataset(trigger_df)
+        logger.info(f"Distilled {len(strategies)} strategies from trigger dataset")
+        return len(strategies)
+    except Exception as e:
+        logger.warning(f"Strategy distillation failed (non-fatal): {e!r}")
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
 async def run_triggered_optimization(
     tenant_id: str,
     agents: list[str],
@@ -1805,55 +1864,13 @@ async def run_triggered_optimization(
             logger.error(f"Optimization failed for {agent_name}: {e}")
             results[agent_name] = {"status": "failed", "error": str(e)}
 
-    # Strategy distillation: learn reusable strategies from the trigger dataset
-    try:
-        from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
-        from cogniverse_core.memory.manager import Mem0MemoryManager
-
-        if not system_config.backend_url:
-            raise ValueError(
-                "SystemConfig.backend_url is required for strategy distillation"
-            )
-        if not system_config.backend_port:
-            raise ValueError(
-                "SystemConfig.backend_port is required for strategy distillation"
-            )
-        if not llm_endpoint.api_base:
-            raise ValueError(
-                "LLMEndpointConfig.api_base is required for strategy distillation"
-            )
-        denseon_url = system_config.inference_service_urls.get("denseon")
-        if not denseon_url:
-            raise ValueError(
-                "Mem0 strategy distillation requires the denseon inference "
-                "service. Available: "
-                f"{sorted(system_config.inference_service_urls)}"
-            )
-
-        mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
-        if mem_manager.memory is None:
-            mem_manager.initialize(
-                backend_host=system_config.backend_url,
-                backend_port=system_config.backend_port,
-                llm_model=llm_endpoint.model,
-                embedding_model="lightonai/DenseOn",
-                llm_base_url=llm_endpoint.api_base,
-                embedder_base_url=denseon_url,
-                config_manager=config_manager,
-                schema_loader=None,
-            )
-
-        learner = StrategyLearner(
-            memory_manager=mem_manager,
-            tenant_id=tenant_id,
-            llm_config=llm_endpoint,
-        )
-        strategies = await learner.learn_from_trigger_dataset(trigger_df)
-        results["strategies_distilled"] = len(strategies)
-        logger.info(f"Distilled {len(strategies)} strategies from trigger dataset")
-    except Exception as e:
-        logger.warning(f"Strategy distillation failed (non-fatal): {e}")
-        results["strategies_distilled"] = 0
+    results["strategies_distilled"] = await _distill_strategies(
+        tenant_id=tenant_id,
+        trigger_df=trigger_df,
+        system_config=system_config,
+        llm_endpoint=llm_endpoint,
+        config_manager=config_manager,
+    )
 
     # Post-optimization: run golden eval to verify improvement (best-effort)
     try:

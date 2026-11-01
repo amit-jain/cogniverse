@@ -12720,3 +12720,30 @@ class TestModuleOptimization:
                 "acme:prod",
                 "golden-other:prod",
             )
+
+
+class TestStrategyDistillationResult:
+    @pytest.mark.asyncio
+    async def test_failed_distillation_is_recorded_as_an_error_not_a_count(self):
+        from cogniverse_foundation.config.unified_config import (
+            LLMEndpointConfig,
+            SystemConfig,
+        )
+        from cogniverse_runtime.optimization_cli import _distill_strategies
+
+        result = await _distill_strategies(
+            tenant_id="acme:alice",
+            trigger_df=pd.DataFrame(),
+            system_config=SystemConfig(backend_url="", backend_port=8080),
+            llm_endpoint=LLMEndpointConfig(
+                model="openai/m", api_base="http://127.0.0.1:1/v1"
+            ),
+            config_manager=None,
+        )
+
+        assert result == {
+            "error": (
+                "ValueError: SystemConfig.backend_url is required for strategy "
+                "distillation"
+            )
+        }

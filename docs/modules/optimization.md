@@ -682,7 +682,9 @@ After the per-agent loop, it **also** runs strategy distillation: builds (or reu
 `Mem0MemoryManager` for the tenant (requires `SystemConfig.backend_url`/`backend_port`, an `api_base` on
 the resolved LLM endpoint, and a configured `denseon` inference-service URL — raises `ValueError` if any
 are missing) and calls `StrategyLearner(memory_manager, tenant_id, llm_config).learn_from_trigger_dataset(trigger_df)`.
-Distillation failure is caught and logged as non-fatal (`results["strategies_distilled"] = 0`).
+Distillation failure, including a memory read failing during de-duplication, is logged as non-fatal and
+recorded as `results["strategies_distilled"] = {"error": "<ExceptionType>: <message>"}`; a success records
+the count.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
@@ -741,7 +743,13 @@ Two distillation paths:
 support retrieval-side confidence decay; `format_strategies_for_context` renders retrieved strategies as
 prompt context (used by `MemoryAwareMixin`). `_store_strategy` deduplicates near-identical strategies
 (`DEDUP_SIMILARITY_THRESHOLD = 0.9`) by bumping `confirmation_count` on the existing record instead of
-inserting a duplicate.
+inserting a duplicate; a failed de-duplication read raises and nothing is written.
+
+Strategies live in one Mem0 namespace per agent, `_strategy_store_<agent>`. `get_strategies_for_agent(query,
+agent_name, top_k)` searches that namespace at user and org level. With `agent_name` `None` or `"*"` it reads
+the tenant's agent names from its agent configs (`ConfigManager.list_agent_names`, so the learner needs a
+`config_manager`), searches every agent's namespace, and merges the hits by score up to `top_k`. A failed
+read of the agent configs or of any namespace raises.
 
 ---
 

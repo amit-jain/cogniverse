@@ -247,6 +247,7 @@ its reads carry them without writing to the store.
 | `set_system_config(system_config)` | Set global system configuration |
 | `pin_inference_service_urls(service_urls)` | Serve `service_urls` as `SystemConfig.inference_service_urls` on this manager's reads, without persisting them |
 | `get_agent_config(tenant_id, agent_name)` | Get agent configuration |
+| `list_agent_names(tenant_id)` | Sorted names of the agents with an agent config for the tenant; raises when the store cannot be read |
 | `set_agent_config(tenant_id, agent_name, agent_config)` | Set agent configuration |
 | `get_agent_config_history(tenant_id, agent_name, limit=10)` | Get version history after canonicalizing the tenant identifier |
 | `get_routing_config(tenant_id="your_org:production", service="gateway_agent")` | Get routing configuration |
