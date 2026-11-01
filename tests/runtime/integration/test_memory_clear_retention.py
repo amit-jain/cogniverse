@@ -923,3 +923,142 @@ async def test_admin_strategy_clear_fails_when_a_namespace_read_fails(
     assert len(refused) == 1
     assert _ids(target, "_strategy_store_search_agent") == set()
     assert _ids(target, "_strategy_store_summarizer_agent") == summary
+
+
+def _strategy_rows(target):
+    """One user row and three strategy rows across two agent namespaces."""
+    rows = [
+        (f"{target.tenant_id}-pref", "_user_memories"),
+        (f"{target.tenant_id}-search-a", "_strategy_store_search_agent"),
+        (f"{target.tenant_id}-search-b", "_strategy_store_search_agent"),
+        (f"{target.tenant_id}-summary-a", "_strategy_store_summarizer_agent"),
+    ]
+    _seed_rows(target, rows)
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_tenant_strategy_list_and_stats_see_every_agent_namespace(
+    memory_store, memory_app, strategy_agents
+):
+    managers, _, _ = memory_store
+    target, _peer = managers
+    pref, search_a, search_b, summary_a = (mid for mid, _ in _strategy_rows(target))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=memory_app), base_url="http://runtime"
+    ) as client:
+        by_type = await client.get(
+            f"/{target.tenant_id}/memories", params={"type": "strategy", "limit": 200}
+        )
+        everything = await client.get(
+            f"/{target.tenant_id}/memories", params={"limit": 200}
+        )
+        search_stats = await client.get(
+            f"/{target.tenant_id}/memories/stats",
+            params={"agent_name": "_strategy_store_search_agent"},
+        )
+        summary_stats = await client.get(
+            f"/{target.tenant_id}/memories/stats",
+            params={"agent_name": "_strategy_store_summarizer_agent"},
+        )
+
+    def rows(response):
+        return {
+            (m["id"], m["memory"], m["type"], m["owned"])
+            for m in response.json()["memories"]
+        }
+
+    strategies = {
+        (mid, f"stored content {mid}", "strategy", False)
+        for mid in (search_a, search_b, summary_a)
+    }
+    assert by_type.status_code == 200
+    assert rows(by_type) == strategies
+    assert by_type.json()["count"] == 3
+    assert rows(everything) == strategies | {
+        (pref, f"stored content {pref}", "preference", True)
+    }
+    assert everything.json()["count"] == 4
+    assert search_stats.json() == {
+        "agent_name": "_strategy_store_search_agent",
+        "user_id": target.tenant_id,
+        "total": 2,
+        "archived": 0,
+        "writable": False,
+    }
+    assert summary_stats.json() == {
+        "agent_name": "_strategy_store_summarizer_agent",
+        "user_id": target.tenant_id,
+        "total": 1,
+        "archived": 0,
+        "writable": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_tenant_strategy_list_names_the_namespace_it_could_not_read(
+    memory_store, memory_app, strategy_agents
+):
+    managers, proxy, _ = memory_store
+    target, _peer = managers
+    _strategy_rows(target)
+    refused = []
+
+    def intercept(method, path, body):
+        namespace = "_strategy_store_summarizer_agent"
+        if namespace in unquote(path) or namespace.encode() in (body or b""):
+            refused.append((method, path))
+            return 503, {"message": "injected strategy namespace outage"}
+
+    proxy.intercept = intercept
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=memory_app), base_url="http://runtime"
+    ) as client:
+        response = await client.get(
+            f"/{target.tenant_id}/memories", params={"type": "strategy"}
+        )
+    proxy.intercept = None
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert {key: detail[key] for key in ("error", "message", "tenant_id")} == {
+        "error": "memory_unavailable",
+        "message": "Could not read the memories of _strategy_store_summarizer_agent "
+        f"for tenant {target.tenant_id}.",
+        "tenant_id": target.tenant_id,
+    }
+    assert len(refused) == 1
+
+
+@pytest.mark.asyncio
+async def test_tenant_strategy_list_fails_when_agent_configs_cannot_be_read(
+    memory_store, memory_app, strategy_agents
+):
+    managers, proxy, _ = memory_store
+    target, _peer = managers
+    refused = []
+
+    def intercept(method, path, body):
+        if "config_metadata" in path:
+            refused.append((method, path))
+            return 503, {"message": "injected config store outage"}
+
+    proxy.intercept = intercept
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=memory_app), base_url="http://runtime"
+    ) as client:
+        response = await client.get(
+            f"/{target.tenant_id}/memories", params={"type": "strategy"}
+        )
+    proxy.intercept = None
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert {key: detail[key] for key in ("error", "message", "tenant_id")} == {
+        "error": "agent_configs_unavailable",
+        "message": "Could not read the agent configs that name the strategy "
+        f"namespaces of tenant {target.tenant_id}.",
+        "tenant_id": target.tenant_id,
+    }
+    assert len(refused) == 5

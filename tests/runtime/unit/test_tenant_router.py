@@ -290,7 +290,8 @@ class TestListMemories:
         assert "owned" in mem
 
     def test_search_query_calls_search_memory(self, tenant_client):
-        client, _ = tenant_client
+        client, cm = tenant_client
+        cm.list_agent_names.return_value = ["search_agent", "summarizer_agent"]
         raw = [{"id": "m1", "memory": "strategy A", "metadata": {}}]
         mgr = self._mock_mgr(raw)
 
@@ -300,10 +301,16 @@ class TestListMemories:
             resp = client.get("/acme/memories?q=strategy&limit=10")
 
         assert resp.status_code == 200
-        assert mgr.search_memory.call_count >= 2
+        assert [c.kwargs["agent_name"] for c in mgr.search_memory.call_args_list] == [
+            "_user_memories",
+            "_strategy_store_search_agent",
+            "_strategy_store_summarizer_agent",
+        ]
+        cm.list_agent_names.assert_called_once_with("acme:acme")
 
     def test_no_query_calls_get_all(self, tenant_client):
-        client, _ = tenant_client
+        client, cm = tenant_client
+        cm.list_agent_names.return_value = ["search_agent"]
         mgr = self._mock_mgr([])
 
         with patch(
@@ -312,7 +319,9 @@ class TestListMemories:
             resp = client.get("/acme/memories")
 
         assert resp.status_code == 200
-        assert mgr.get_all_memories.call_count >= 2
+        assert [
+            c.kwargs["agent_name"] for c in mgr.get_all_memories.call_args_list
+        ] == ["_user_memories", "_strategy_store_search_agent"]
 
     def test_agent_name_scopes_list_to_that_agent(self, tenant_client):
         """agent_name filters to one agent's mem0 store (agent_id=agent_name),
@@ -344,7 +353,8 @@ class TestListMemories:
         assert mgr.search_memory.call_args.kwargs["agent_name"] == "search_agent"
 
     def test_type_filter_restricts_namespace(self, tenant_client):
-        client, _ = tenant_client
+        client, cm = tenant_client
+        cm.list_agent_names.return_value = ["search_agent"]
         raw = [{"id": "s1", "memory": "Use chunk retrieval", "metadata": {}}]
         mgr = self._mock_mgr(raw)
 
@@ -358,7 +368,9 @@ class TestListMemories:
         assert data["count"] == 1
         assert data["memories"][0]["type"] == "strategy"
         assert data["memories"][0]["owned"] is False
-        assert mgr.get_all_memories.call_count == 1
+        assert [
+            c.kwargs["agent_name"] for c in mgr.get_all_memories.call_args_list
+        ] == ["_strategy_store_search_agent"]
 
     def test_unknown_type_returns_400(self, tenant_client):
         client, _ = tenant_client

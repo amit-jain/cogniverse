@@ -240,6 +240,7 @@ def test_list_and_clear_category_cover_every_match_past_the_page(wired_routers):
     assert cleared.status_code == 200, cleared.text
     assert cleared.json() == {
         "status": "cleared",
+        "agent_name": _USER_MEMORY_AGENT,
         "category": bulk_cat,
         "deleted": 103,
     }

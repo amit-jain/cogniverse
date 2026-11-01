@@ -251,22 +251,45 @@ def _get_memory_manager(tenant_id: str):
 
 _USER_MEMORY_AGENT = "_user_memories"
 
-_TYPE_TO_NAMESPACE: Dict[str, str] = {
-    "preference": "_user_memories",
-    "strategy": "_strategy_store",
-}
-
-_SYSTEM_NAMESPACES = {"_strategy_store"}
-
-_ALL_NAMESPACES = ["_user_memories", "_strategy_store"]
+_MEMORY_TYPES = ("preference", "strategy")
 
 
 def _namespace_to_type(agent_name: str) -> str:
     """Map internal agent_name to user-facing type."""
-    for type_name, ns in _TYPE_TO_NAMESPACE.items():
-        if ns == agent_name:
-            return type_name
+    from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
+
+    if agent_name == _USER_MEMORY_AGENT:
+        return "preference"
+    if agent_name.startswith(strategy_namespace("")):
+        return "strategy"
     return "interaction"
+
+
+def _type_namespaces(memory_type: Optional[str], tenant_id: str) -> List[str]:
+    """Namespaces a list of ``memory_type`` reads (``None`` reads every type):
+    the user namespace and/or the strategy namespace of every agent the tenant
+    has an agent config for. A failed agent-config read answers 503."""
+    from cogniverse_agents.optimizer.strategy_learner import (
+        tenant_strategy_namespaces,
+    )
+
+    namespaces: List[str] = []
+    if memory_type in (None, "preference"):
+        namespaces.append(_USER_MEMORY_AGENT)
+    if memory_type in (None, "strategy"):
+        config_manager = _require_config_manager()
+        try:
+            namespaces.extend(tenant_strategy_namespaces(config_manager, tenant_id))
+        except Exception as exc:
+            raise failure_response(
+                503,
+                "agent_configs_unavailable",
+                "Could not read the agent configs that name the strategy "
+                f"namespaces of tenant {tenant_id}.",
+                exc,
+                tenant_id=tenant_id,
+            ) from exc
+    return namespaces
 
 
 def _is_owned(agent_name: str) -> bool:
@@ -418,13 +441,10 @@ async def list_memories(
         # Agents store their learned memories under agent_id=agent_name, so
         # scope directly to that store rather than the default namespaces.
         namespaces = [agent_name]
-    elif type:
-        ns = _TYPE_TO_NAMESPACE.get(type)
-        if ns is None:
-            raise HTTPException(status_code=400, detail=f"Unknown memory type: {type}")
-        namespaces = [ns]
+    elif type and type not in _MEMORY_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unknown memory type: {type}")
     else:
-        namespaces = list(_ALL_NAMESPACES)
+        namespaces = await asyncio.to_thread(_type_namespaces, type, tenant_id)
 
     items: List[MemoryItem] = []
     for ns in namespaces:
@@ -449,7 +469,7 @@ async def list_memories(
                     limit=None if category else limit,
                 )
         except Exception as exc:
-            raise _memory_read_failed(exc, tenant_id, namespaces) from exc
+            raise _memory_read_failed(exc, tenant_id, [ns]) from exc
 
         for entry in raw:
             item = _entry_to_item(entry, ns)
