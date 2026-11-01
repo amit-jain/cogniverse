@@ -264,7 +264,7 @@ Record attached to every memory write describing its origin. Fields: `written_by
 Evaluation metric: fraction of top-K results that are relevant.
 
 ### Processor
-Pluggable component in ingestion pipeline. Examples: `KeyframeProcessor`, `AudioTranscriber`, `VLMDescriptor`.
+Pluggable component in ingestion pipeline. Examples: `KeyframeProcessor`, `AudioProcessor`, `VLMProcessor`.
 
 ### Profile
 Named configuration for backend, embedding model, and search strategy. Examples: `video_colpali_mv_frame`.

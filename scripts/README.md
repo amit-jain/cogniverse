@@ -164,8 +164,8 @@ uv run python scripts/ingest_audio.py \
 - Formats: MP3, WAV, M4A, OGG, FLAC
 
 **Imports:**
-- `src.app.ingestion.processors.audio_transcriber` - Whisper transcription
-- `src.app.ingestion.processors.audio_embedding_generator` - Embeddings
+- `cogniverse_core.common.models.audio_transcriber` - Whisper transcription
+- `cogniverse_runtime.ingestion.processors.audio_embedding_generator` - Embeddings
 
 ---
 

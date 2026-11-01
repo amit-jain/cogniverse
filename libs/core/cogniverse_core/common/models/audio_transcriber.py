@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
-Audio Transcription Step
+In-process audio transcription with faster-whisper.
 
-In-process audio transcription using faster-whisper. Lives behind the
-``cogniverse-runtime[whisper-local]`` extra — production deployments
-route audio through the vLLM ASR sidecar (see AudioProcessor /
-AudioAnalysisAgent ``whisper_endpoint``). Useful only for offline dev
-hosts that lack a cluster sidecar.
+faster-whisper is installed by the ``cogniverse-runtime[whisper-local]``
+extra. Production deployments route audio through the vLLM ASR sidecar
+(see AudioProcessor / AudioAnalysisAgent ``whisper_endpoint``); this
+transcriber serves offline dev hosts that lack a cluster sidecar.
 """
 
 import json

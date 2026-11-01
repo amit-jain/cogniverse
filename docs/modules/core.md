@@ -2223,6 +2223,18 @@ encoder) for such a model without `remote_inference_url` raises a clear
 `RuntimeError` directing the operator to serve via vLLM and set
 `inference_service_url` (profile `inference_services.embedding`).
 
+### In-process transcription (audio_transcriber.py)
+
+`AudioTranscriber(model_size="base", device=None)` transcribes a file with
+faster-whisper (installed by the `cogniverse-runtime[whisper-local]` extra),
+loading the model on first use. `transcribe_audio(video_path, output_dir=None)`
+returns `video_id`, `video_path`, `language`, `language_probability`,
+`duration`, `segments`, `full_text`, `processing_time_seconds` and
+`created_at`, and writes the same JSON to `transcripts/<video_id>.json` under
+`output_dir` (the OutputManager's processing dir when unset). A failed
+transcription returns `video_id`, `video_path`, `error` and `created_at`.
+`AudioAnalysisAgent` uses it when no `whisper_endpoint` is configured.
+
 ### Chunked Whisper transcription (whisper_transcription.py)
 
 `transcribe_in_chunks(samples, transcribe_chunk, *, language, source, logger)`
