@@ -588,6 +588,62 @@ def test_vllm_llm_student_allows_keyframe_images():
     assert args[args.index("--limit-mm-per-prompt") + 1] == '{"video":0,"image":4}'
 
 
+@pytest.mark.parametrize(
+    ("values", "serving_args"),
+    [
+        (
+            None,
+            [
+                "--max-model-len",
+                "8192",
+                "--enforce-eager",
+                "--max-num-seqs",
+                "1",
+                "--limit-mm-per-prompt",
+                '{"video":0,"image":4}',
+                "--mm-processor-cache-gb",
+                "0",
+            ],
+        ),
+        (
+            ("values.k3s.yaml", "values.rocm.yaml"),
+            [
+                "--max-model-len",
+                "16384",
+                "--enforce-eager",
+                "--gpu-memory-utilization",
+                "0.22",
+                "--max-num-seqs",
+                "8",
+                "--limit-mm-per-prompt",
+                '{"video":0,"image":4}',
+                "--mm-processor-cache-gb",
+                "0",
+            ],
+        ),
+    ],
+)
+def test_vllm_llm_student_keeps_no_multimodal_processor_cache(values, serving_args):
+    """Every keyframe the student describes is a new image, so vLLM's default
+    processor cache never hits and only grows the pod's memory; the student
+    runs with it off."""
+    docs = _render("inference.vllm_llm_student.enabled=true", values=values)
+    args = _inference_deployments(docs)["vllm_llm_student"]["spec"]["template"]["spec"][
+        "containers"
+    ][0]["args"]
+    assert args == [
+        "serve",
+        "google/gemma-4-e4b-it",
+        "--revision",
+        "ee0ef6023621cff504d758262d4e04895a5af4a2",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        *serving_args,
+    ]
+
+
 def test_vllm_asr_enabled_by_default():
     """vllm_asr ships enabled in base values.yaml because the default
     video-ingestion profiles hard-require transcription. Operators that

@@ -148,6 +148,11 @@ inference:
       - "8"
       - "--limit-mm-per-prompt"
       - '{"video":0,"image":4}'
+      # Every keyframe described is a new image, so the processor cache
+      # (4 GiB in each of the API and engine processes by default) never
+      # hits and only fills the pod's memory.
+      - "--mm-processor-cache-gb"
+      - "0"
     resources:
       limits:
         cpu: "4"

@@ -52,6 +52,7 @@ diverge.
 | NodePort | 29010 |
 | Default state | **`enabled: false`** in base `values.yaml` — turned on by the ROCm overlay (`values.rocm.yaml` sets `enabled: true`, `llm.engine: vllm`, `llm.builtin.enabled: false`) |
 | ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
+| Multimodal processor cache | off (`--mm-processor-cache-gb 0`): every described keyframe is a new image, so the cache never hits |
 
 The **base default LLM engine is Ollama**, not the vLLM student (see
 [Optional: Ollama instead of vLLM](#optional-ollama-instead-of-vllm) below —
@@ -252,7 +253,7 @@ contract.
 | Chart key | `inference.vllm_omni_embed` |
 | Model | `google/embeddinggemma-2` (740M, 768-dim, pinned revision `914f7f89…` passed to `vllm serve --revision`) |
 | Image | `cogniverse/vllm-audio-{cpu,cuda,rocm}`, the image `vllm_asr` runs: vLLM serves `input_audio` parts only with the audio packages installed |
-| Engine | `vllm_embed`, plus `--runner pooling --max-model-len 8192 --limit-mm-per-prompt '{"image":1,"video":1,"audio":1}' --media-io-kwargs '{"video":{"fps":1}}'` |
+| Engine | `vllm_embed`, plus `--runner pooling --max-model-len 8192 --limit-mm-per-prompt '{"image":1,"video":1,"audio":1}' --media-io-kwargs '{"video":{"fps":1}}' --mm-processor-cache-gb 0` |
 | Endpoint | `POST /v1/embeddings` with one chat message whose content is a text part (queries) or `video_url` and `input_audio` parts (documents), and `add_special_tokens: true` |
 | NodePort | 29003 |
 | ROCm GPU memory | `--gpu-memory-utilization 0.08`; TunableOp replays tuned shapes without tuning new ones |
