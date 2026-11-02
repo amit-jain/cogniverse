@@ -591,6 +591,27 @@ class TestStrategyDistillationResult:
         }
         namespace = strategy_namespace("search")
 
+        def clear_namespace():
+            for row in memory_manager_without_lm.get_all_memories(
+                tenant_id="test", agent_name=namespace
+            ):
+                memory_manager_without_lm.delete_memory(
+                    memory_id=row["id"], tenant_id="test", agent_name=namespace
+                )
+
+        # The namespace is shared with every other test on this tenant that
+        # distills search strategies; start from it empty.
+        clear_namespace()
+        assert (
+            _poll(
+                lambda: memory_manager_without_lm.get_all_memories(
+                    tenant_id="test", agent_name=namespace
+                ),
+                lambda rows: rows == [],
+            )
+            == []
+        )
+
         try:
             result = await _distill_strategies(
                 tenant_id=memory_manager_without_lm.tenant_id,
@@ -616,9 +637,4 @@ class TestStrategyDistillationResult:
             )
             assert {row["memory"] for row in stored} == expected
         finally:
-            for row in memory_manager_without_lm.get_all_memories(
-                tenant_id="test", agent_name=namespace
-            ):
-                memory_manager_without_lm.delete_memory(
-                    memory_id=row["id"], tenant_id="test", agent_name=namespace
-                )
+            clear_namespace()
