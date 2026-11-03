@@ -11,10 +11,12 @@ Requires: the configured LM endpoint, openshell CLI, Docker.
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 
 import pytest
 
+from cogniverse_agents.coding_agent import validate_file_name
 from cogniverse_runtime.sandbox_manager import SandboxManager, SandboxPolicy
 from tests.agents.integration.conftest import skip_if_no_lm
 
@@ -123,6 +125,12 @@ class TestCodingAgentUnit:
         gen_fields = set(CodeGenerationSignature.model_fields.keys())
         assert "code" in gen_fields
         assert "test_command" in gen_fields
+        assert CodeGenerationSignature.output_fields.keys() == {
+            "code",
+            "file_name",
+            "test_command",
+        }
+        assert "file_extension" in CodeGenerationSignature.input_fields
 
         eval_fields = set(OutputEvaluationSignature.model_fields.keys())
         assert "is_successful" in eval_fields
@@ -221,7 +229,27 @@ def coding_test_gateway(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def code_search_infra(served_code_colbert, coding_test_gateway, vespa_with_schema):
+def coding_sandbox(coding_test_gateway):
+    """A SandboxManager on this module's gateway, proven by a canary exec."""
+    sandbox = SandboxManager(
+        policy_dir="configs/agent_policies",
+        cluster=CODING_GW_NAME,
+        policy=SandboxPolicy.REQUIRED,
+    )
+    try:
+        canary = _sandbox_exec(sandbox, ["echo", "gateway-ready"], timeout_seconds=60)
+        assert canary == {
+            "stdout": "gateway-ready\n",
+            "stderr": "",
+            "exit_code": 0,
+        }, f"sandbox canary failed: {canary}"
+        yield sandbox
+    finally:
+        sandbox.close()
+
+
+@pytest.fixture(scope="module")
+def code_search_infra(served_code_colbert, coding_sandbox, vespa_with_schema):
     """Deploy code_lateon_mv into the test Vespa, ingest real code, connect the
     sandbox manager to this module's gateway.
 
@@ -330,27 +358,13 @@ def code_search_infra(served_code_colbert, coding_test_gateway, vespa_with_schem
     logger.info(f"Ingested {len(segments_to_ingest)} code segments into Vespa")
     time.sleep(3)
 
-    sandbox = SandboxManager(
-        policy_dir="configs/agent_policies",
-        cluster=CODING_GW_NAME,
-        policy=SandboxPolicy.REQUIRED,
-    )
-    canary = _sandbox_exec(sandbox, ["echo", "gateway-ready"], timeout_seconds=60)
-    assert canary == {
-        "stdout": "gateway-ready\n",
-        "stderr": "",
-        "exit_code": 0,
-    }, f"sandbox canary failed: {canary}"
-
     yield {
-        "sandbox": sandbox,
+        "sandbox": coding_sandbox,
         "vespa_url": base_url,
         "schema_name": schema_name,
         "colbert_model": colbert_model,
         "ingested_ids": [f"seg_{idx}" for idx in range(len(segments_to_ingest))],
     }
-
-    sandbox.close()
 
 
 def _build_vespa_search_fn(vespa_url, schema_name, colbert_model):
@@ -421,7 +435,9 @@ def _assert_single_solution(result, max_iterations: int) -> dict:
     (change,) = result.code_changes
     assert set(change) == {"file_path", "content", "change_type"}
     assert change["change_type"] == "create"
-    assert change["file_path"].endswith("/solution.py")
+    workspace, file_name = os.path.split(change["file_path"])
+    assert os.path.basename(workspace).startswith("coding_")
+    assert validate_file_name(file_name, "python") == file_name
     assert final["command"] == f"python {change['file_path']}"
     assert result.files_modified == [change["file_path"]]
     return change
@@ -605,3 +621,81 @@ class TestCodingAgentWithRealLM:
             f"Expected final line 'PASS: True', got: {verify['stdout']!r}\n"
             f"harness:\n{test_harness}"
         )
+
+    @pytest.mark.asyncio
+    async def test_coding_agent_writes_and_runs_the_file_the_task_names(
+        self, dspy_configured, coding_sandbox
+    ):
+        """The task names reverse.py: the agent writes exactly that file and
+        runs exactly that path, which prints the reversed word."""
+        from cogniverse_agents.coding_agent import (
+            CodingAgent,
+            CodingDeps,
+            CodingInput,
+        )
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id="test", sandbox_manager=coding_sandbox),
+            sandbox_manager=coding_sandbox,
+            config_manager=_memory_config_manager(),
+        )
+        input_data = CodingInput(
+            task=(
+                "Write a Python function that reverses a string, save it as "
+                "reverse.py, and run it on 'walkthrough'"
+            ),
+            language="python",
+            max_iterations=3,
+            tenant_id="test:unit",
+        )
+
+        result = await agent.process(input_data)
+
+        change = _assert_single_solution(result, input_data.max_iterations)
+        assert os.path.basename(change["file_path"]) == "reverse.py"
+        assert [run["command"] for run in result.execution_results] == [
+            f"python {change['file_path']}"
+        ] * result.iterations_used
+        stdout_lines = result.execution_results[-1]["stdout"].splitlines()
+        assert len([line for line in stdout_lines if "hguorhtklaw" in line]) == 1, (
+            f"stdout: {stdout_lines!r}\ncode:\n{change['content']}"
+        )
+
+    @pytest.mark.asyncio
+    async def test_coding_agent_names_the_file_when_the_task_does_not(
+        self, dspy_configured, coding_sandbox
+    ):
+        """With no file named in the task, the model's name passes the file
+        name rules and is the file written and run."""
+        from cogniverse_agents.coding_agent import (
+            CodingAgent,
+            CodingDeps,
+            CodingInput,
+        )
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id="test", sandbox_manager=coding_sandbox),
+            sandbox_manager=coding_sandbox,
+            config_manager=_memory_config_manager(),
+        )
+        input_data = CodingInput(
+            task=(
+                "Write a Python function that returns the factorial of a number. "
+                "Print only the result of factorial(5), nothing else."
+            ),
+            language="python",
+            max_iterations=3,
+            tenant_id="test:unit",
+        )
+
+        result = await agent.process(input_data)
+
+        change = _assert_single_solution(result, input_data.max_iterations)
+        assert [run["command"] for run in result.execution_results] == [
+            f"python {change['file_path']}"
+        ] * result.iterations_used
+        assert result.execution_results[-1]["stdout"].strip() == "120"
+        verify = await _sandbox_exec_async(
+            coding_sandbox, ["python3", "-c", change["content"]], timeout_seconds=30
+        )
+        assert verify == {"stdout": "120\n", "stderr": "", "exit_code": 0}

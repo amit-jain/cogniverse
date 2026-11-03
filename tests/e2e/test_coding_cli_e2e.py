@@ -26,6 +26,7 @@ from cogniverse_cli.streaming import (
     stream_coding_response,
 )
 
+from cogniverse_agents.coding_agent import validate_file_name
 from cogniverse_foundation.config.routed_lm import UpstreamUnavailable
 from cogniverse_runtime.sandbox_pool import SandboxSessionPool
 from tests.e2e.cluster import (
@@ -370,7 +371,8 @@ class TestCodingAgentDispatch:
         change = result["code_changes"][0]
         assert set(change) == {"file_path", "content", "change_type"}, change
         assert change["change_type"] == "create", change
-        assert change["file_path"].endswith("/solution.py"), change
+        file_name = Path(change["file_path"]).name
+        assert validate_file_name(file_name, "python") == file_name, change
         assert change["content"], "generated code must not be empty"
         assert result["files_modified"] == [change["file_path"]], result
         assert result["rlm_synthesis"] is None, result
@@ -526,7 +528,8 @@ FAILING_LM_ANSWERS = {
     "[[ ## previous_error ## ]]": {
         "reasoning": "The task names the program exactly.",
         "code": FAILING_PROGRAM,
-        "test_command": "python solution.py",
+        "file_name": "failing.py",
+        "test_command": "python failing.py",
     },
     "[[ ## stderr ## ]]": {
         "reasoning": "The exit status is nonzero.",
@@ -687,7 +690,7 @@ class TestNonzeroSandboxExitIsAFailure:
 
         assert len(result["files_modified"]) == 1, result
         solution = result["files_modified"][0]
-        assert solution.endswith("/solution.py"), result
+        assert Path(solution).name == "failing.py", result
         assert result["code_changes"] == [
             {"file_path": solution, "content": FAILING_PROGRAM, "change_type": "create"}
         ], result

@@ -164,7 +164,7 @@ flowchart LR
 
 - **REPL loop** sends each turn as a JSON-RPC `message/stream` request to `/a2a/` with `conversation_history` so the agent sees prior plans and code.
 - **Streaming** is done via Server-Sent Events. Each `status` event updates the current phase label (`search`, `plan`, `generate`, `execute`, `evaluate`). The final event carries the `CodingOutput` with plan, code changes, execution results, and summary.
-- **Sandbox execution** happens inside an OpenShell sandbox pod. Code is written to `/tmp/coding_workspace/solution.<ext>`, run with the generated test command, and the stdout/stderr/exit code come back to the agent for evaluation. If the exit code is non-zero, the agent iterates with the error as context.
+- **Sandbox execution** happens inside an OpenShell sandbox pod. Code is written to a staging directory under `/tmp` as the file the task names (or a name the model picks when it names none, e.g. `reverse_string.py`), that exact file is run (`python <path>` for Python), and the stdout/stderr/exit code come back to the agent for evaluation. If the exit code is non-zero, the agent iterates with the error as context.
 
 ## Sandbox Deployment Modes
 

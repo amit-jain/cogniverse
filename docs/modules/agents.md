@@ -2910,6 +2910,17 @@ print(output.enhanced_query, output.expansion_terms)
 
 Iterative code generation agent: searches code semantically via the `code_lateon_mv` Vespa profile (LateOn-Code-edge multi-vector embeddings with tree-sitter AST chunking), plans an implementation with DSPy, generates code, executes it in a sandbox, evaluates the result, and iterates up to `max_iterations` times.
 
+Code generation also yields `file_name`: the file name the task asks for, or a
+name the model picks when the task names none. `validate_file_name(file_name,
+language)` accepts only a bare name (no directory parts or `..`; letters,
+digits, `_`, `-`, `.`; not starting with `.` or `-`; at most 100 characters)
+ending in the language's extension. An invalid name fails that iteration with
+`previous_error = "Invalid file_name: <reason>"` and nothing is written or run;
+the next iteration regenerates. A valid name is written to
+`<staging dir>/<file_name>` in the sandbox, and exactly that path runs
+(`python <path>` for Python); `code_changes`, `files_modified` and each
+execution result's `command` carry it.
+
 Advertised client tools select workspace mode. The agent suspends with
 `pending_tool_calls` and `continuation_state`; replayed observations match calls
 by ID. `WORKSPACE_MAX_ROUNDS` is the shared workspace default and limit (8); an explicit

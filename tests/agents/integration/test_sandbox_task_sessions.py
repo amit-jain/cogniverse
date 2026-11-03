@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -38,7 +40,14 @@ def _config_manager() -> ConfigManager:
 
 
 class _LMHandler(BaseHTTPRequestHandler):
-    """Chat-completions endpoint with fixed answers for each DSPy signature."""
+    """Chat-completions endpoint with fixed answers for each DSPy signature.
+
+    Code generation answers per task: ``Run the program.`` gets the failing
+    program as ``failing.py``; ``Print N, save it as NAME`` gets
+    ``print(N)`` named NAME after every concurrent generation has arrived.
+    """
+
+    generation_barrier: threading.Barrier | None = None
 
     def log_message(self, *_args):
         return
@@ -46,17 +55,35 @@ class _LMHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = json.dumps(body["messages"])
+        named = re.search(r"Print (\d+), save it as (\S+?)\.(?:\\n| |\")", prompt)
         if "is_successful" in prompt:
+            if named:
+                output = {
+                    "reasoning": "It printed the number.",
+                    "is_successful": True,
+                    "feedback": "",
+                }
+            else:
+                output = {
+                    "reasoning": "Nonzero exit.",
+                    "is_successful": False,
+                    "feedback": "Exit 7 is a failure.",
+                }
+        elif "file_name" in prompt and named:
+            if self.generation_barrier is not None:
+                self.generation_barrier.wait()
             output = {
-                "reasoning": "Nonzero exit.",
-                "is_successful": False,
-                "feedback": "Exit 7 is a failure.",
+                "reasoning": "The task names the file.",
+                "code": f"print({named.group(1)})",
+                "file_name": named.group(2),
+                "test_command": f"python {named.group(2)}",
             }
-        elif "test_command" in prompt:
+        elif "file_name" in prompt:
             output = {
                 "reasoning": "Emit the requested failure.",
                 "code": FAILING_CODE,
-                "test_command": "python solution.py",
+                "file_name": "failing.py",
+                "test_command": "python failing.py",
             }
         else:
             output = {"reasoning": "Run it.", "plan": "Run the given program."}
@@ -339,9 +366,104 @@ async def test_failing_coding_task_reports_failure_not_completion(
         "Feedback: Exit 7 is a failure."
     )
     assert output.summary == output.error
+    (written,) = output.files_modified
+    assert os.path.basename(written) == "failing.py"
+    assert os.path.basename(os.path.dirname(written)).startswith("coding_")
+    assert [r["command"] for r in output.execution_results] == [f"python {written}"] * 2
     assert gateway.created == ["sandbox-1"]
     assert gateway.deleted == ["sandbox-1"]
     assert gateway.live == {}
+
+
+@pytest.fixture
+def generation_barrier():
+    _LMHandler.generation_barrier = threading.Barrier(2, timeout=30)
+    try:
+        yield _LMHandler.generation_barrier
+    finally:
+        _LMHandler.generation_barrier = None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_tasks_each_write_and_run_their_named_file(
+    sandbox_manager, gateway, coding_lm, generation_barrier
+):
+    """Two tasks generating at once each write and run the file their own
+    task names."""
+
+    async def run(tenant: str, value: int, name: str):
+        agent = _agent(sandbox_manager, tenant)
+        with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+            return await agent.process(
+                CodingInput(
+                    task=f"Print {value}, save it as {name}.",
+                    tenant_id=tenant,
+                    max_iterations=1,
+                )
+            )
+
+    first, second = await asyncio.gather(
+        run("prodfixagents:alpha", 11, "alpha_eleven.py"),
+        run("prodfixagents:beta", 22, "beta_twenty_two.py"),
+    )
+
+    for output, value, name in (
+        (first, 11, "alpha_eleven.py"),
+        (second, 22, "beta_twenty_two.py"),
+    ):
+        (written,) = output.files_modified
+        assert os.path.basename(written) == name
+        assert output.code_changes == [
+            {
+                "file_path": written,
+                "content": f"print({value})",
+                "change_type": "create",
+            }
+        ]
+        assert output.execution_results == [
+            {
+                "stdout": f"{value}\n",
+                "stderr": "",
+                "exit_code": 0,
+                "command": f"python {written}",
+                "success": True,
+            }
+        ]
+        assert (output.success, output.error) == (True, None)
+    assert generation_barrier.n_waiting == 0
+    assert sorted(gateway.deleted) == ["sandbox-1", "sandbox-2"]
+    assert gateway.live == {}
+
+
+@pytest.mark.asyncio
+async def test_unsafe_file_name_is_regenerated_and_never_written(
+    sandbox_manager, gateway, coding_lm
+):
+    """A generated file name with directory parts fails its iteration with the
+    reason, writes and runs nothing, and never leases a sandbox."""
+    agent = _agent(sandbox_manager, "prodfixagents:escape")
+    with dspy.context(lm=coding_lm, adapter=dspy.JSONAdapter()):
+        output = await agent.process(
+            CodingInput(
+                task="Print 5, save it as ../escape.py.",
+                tenant_id="prodfixagents:escape",
+                max_iterations=2,
+            )
+        )
+
+    assert output.success is False
+    assert output.iterations_used == 2
+    assert output.error == (
+        "Coding task failed after 2 iteration(s): Invalid file_name: "
+        "file name '../escape.py' has directory parts"
+    )
+    assert (output.code_changes, output.files_modified, output.execution_results) == (
+        [],
+        [],
+        [],
+    )
+    assert gateway.created == []
+    assert gateway.execs == []
 
 
 @pytest.mark.asyncio
