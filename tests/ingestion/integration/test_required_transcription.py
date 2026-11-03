@@ -287,7 +287,13 @@ async def run_job(redis, pipeline, video):
         tenant_id=pipeline.tenant_id,
     )
     await queue.ensure_consumer_group(redis, config.consumer_group)
-    jobs = await queue.claim(redis, config.consumer_group, config.consumer_id, count=1)
+    jobs = await queue.claim(
+        redis,
+        config.consumer_group,
+        config.consumer_id,
+        terminal_ttl_seconds=config.idempotency_ttl,
+        count=1,
+    )
     assert [job.ingest_id for job in jobs] == [submitted.ingest_id]
 
     async def process(job):

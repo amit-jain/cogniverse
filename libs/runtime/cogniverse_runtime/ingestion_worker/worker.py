@@ -806,7 +806,9 @@ async def _settle_cancelled(
     event = {"state": "cancelled", "ingest_id": job.ingest_id, "reason": reason}
     if cleanup_errors:
         event["cleanup_error"] = "; ".join(cleanup_errors)
-    await queue.publish_status(redis, job.ingest_id, event)
+    await queue.publish_terminal_status(
+        redis, job.ingest_id, event, record_ttl_seconds=config.idempotency_ttl
+    )
     logger.info("Ingest job %s cancelled before it started", job.ingest_id)
 
 
@@ -1030,7 +1032,12 @@ async def _run_job(
             "; ".join(cleanup_errors)
         )
 
-    await queue.publish_status(redis, job.ingest_id, terminal_event)
+    await queue.publish_terminal_status(
+        redis,
+        job.ingest_id,
+        terminal_event,
+        record_ttl_seconds=config.idempotency_ttl,
+    )
 
 
 def _summarise(pipeline_result: dict) -> dict:
@@ -1104,6 +1111,7 @@ async def _claim_loop(
                 redis,
                 config.consumer_group,
                 config.consumer_id,
+                terminal_ttl_seconds=config.idempotency_ttl,
                 block_ms=config.claim_block_ms,
                 count=1,
             )

@@ -193,7 +193,9 @@ class TestQueue:
         )
         assert message_id
 
-        jobs = await queue.claim(redis, "g1", "consumer_a", block_ms=1000)
+        jobs = await queue.claim(
+            redis, "g1", "consumer_a", terminal_ttl_seconds=3600, block_ms=1000
+        )
         assert len(jobs) == 1
         job = jobs[0]
         assert job.ingest_id == "ingest_1"
@@ -206,7 +208,9 @@ class TestQueue:
     @pytest.mark.asyncio
     async def test_claim_returns_empty_after_block_when_no_work(self, redis):
         await queue.ensure_consumer_group(redis, "g1")
-        jobs = await queue.claim(redis, "g1", "consumer_a", block_ms=200)
+        jobs = await queue.claim(
+            redis, "g1", "consumer_a", terminal_ttl_seconds=3600, block_ms=200
+        )
         assert jobs == []
 
     @pytest.mark.asyncio
@@ -226,8 +230,12 @@ class TestQueue:
                 sha=f"sha_{i}",
             )
 
-        seen_a = await queue.claim(redis, "g1", "consumer_a", block_ms=500, count=4)
-        seen_b = await queue.claim(redis, "g1", "consumer_b", block_ms=500, count=4)
+        seen_a = await queue.claim(
+            redis, "g1", "consumer_a", terminal_ttl_seconds=3600, block_ms=500, count=4
+        )
+        seen_b = await queue.claim(
+            redis, "g1", "consumer_b", terminal_ttl_seconds=3600, block_ms=500, count=4
+        )
         seen_total = seen_a + seen_b
         assert {j.ingest_id for j in seen_total} == {f"ingest_{i}" for i in range(4)}
         # No overlap — each entry delivered to exactly one consumer.
@@ -240,7 +248,9 @@ class TestQueue:
         pending entries list (PEL)."""
         await queue.ensure_consumer_group(redis, "g1")
         await queue.submit(redis, "i1", "s3://b/k", "video", "acme", "sha_1")
-        jobs = await queue.claim(redis, "g1", "consumer_a", block_ms=500)
+        jobs = await queue.claim(
+            redis, "g1", "consumer_a", terminal_ttl_seconds=3600, block_ms=500
+        )
         assert len(jobs) == 1
 
         # PEL has one entry before ack
@@ -261,7 +271,9 @@ class TestQueue:
         over the poison-message dead-letter cap)."""
         await queue.ensure_consumer_group(redis, "g1")
         await queue.submit(redis, "i_hb", "s3://b/hb", "video", "acme", "sha_hb")
-        jobs = await queue.claim(redis, "g1", "consumer_a", block_ms=500)
+        jobs = await queue.claim(
+            redis, "g1", "consumer_a", terminal_ttl_seconds=3600, block_ms=500
+        )
         mid = jobs[0].message_id
 
         await asyncio.sleep(0.3)
@@ -314,7 +326,9 @@ class TestQueue:
             await queue.submit(
                 redis, f"i_{i}", f"s3://b/{i}", "video", "acme", f"sha_{i}"
             )
-            jobs = await queue.claim(redis, "g1", "consumer_a", block_ms=500)
+            jobs = await queue.claim(
+                redis, "g1", "consumer_a", terminal_ttl_seconds=3600, block_ms=500
+            )
             assert len(jobs) == 1
             assert await queue.ack(redis, "g1", jobs[0].message_id) == 1
 
@@ -460,6 +474,38 @@ class TestStatusStream:
         second = await queue.read_status_since(redis, ingest_id, last_id=last_seen)
         assert [e[1]["state"] for e in second] == ["complete"]
 
+    @pytest.mark.asyncio
+    async def test_terminal_publish_keeps_the_event_as_its_record(self, redis):
+        ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
+        event = {"state": "partial", "ingest_id": ingest_id, "result": {"chunks": 2}}
+
+        await queue.publish_terminal_status(
+            redis, ingest_id, event, record_ttl_seconds=0
+        )
+
+        assert [e for _, e in await queue.read_status_since(redis, ingest_id)] == [
+            event
+        ]
+        assert await queue.read_terminal_record(redis, ingest_id) == event
+        assert await redis.pttl(f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}") == -1
+
+    @pytest.mark.asyncio
+    async def test_terminal_publish_refuses_a_nonterminal_state(self, redis):
+        ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
+
+        with pytest.raises(ValueError, match="not a terminal status state: 'retrying'"):
+            await queue.publish_terminal_status(
+                redis, ingest_id, {"state": "retrying"}, record_ttl_seconds=60
+            )
+
+        assert (
+            await redis.exists(
+                f"{queue.STATUS_STREAM_KEY_PREFIX}{ingest_id}",
+                f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}",
+            )
+            == 0
+        )
+
 
 class TestEnqueueCompensation:
     @pytest.mark.asyncio
@@ -507,7 +553,13 @@ class TestEnqueueCompensation:
         )
         assert result.existing is False
         assert result.state == "queued"
-        jobs = await queue.claim(redis, "ingestors", "consumer_retry", block_ms=1000)
+        jobs = await queue.claim(
+            redis,
+            "ingestors",
+            "consumer_retry",
+            terminal_ttl_seconds=3600,
+            block_ms=1000,
+        )
         assert [j.ingest_id for j in jobs] == [result.ingest_id]
 
     @pytest.mark.asyncio
@@ -735,7 +787,13 @@ class TestEnqueueCompensation:
         assert result.existing is False, "phantom returned instead of re-enqueue"
         assert result.ingest_id != "ingest_phantom"
         assert result.state == "queued"
-        jobs = await queue.claim(redis, "ingestors", "consumer_phantom", block_ms=1000)
+        jobs = await queue.claim(
+            redis,
+            "ingestors",
+            "consumer_phantom",
+            terminal_ttl_seconds=3600,
+            block_ms=1000,
+        )
         assert [j.ingest_id for j in jobs] == [result.ingest_id]
 
     @pytest.mark.asyncio
@@ -1157,7 +1215,13 @@ class TestSubmitActiveCounterOrdering:
         monkeypatch.setenv("REDIS_URL", redis_container)
         config = worker.WorkerConfig()
         await queue.ensure_consumer_group(redis, config.consumer_group)
-        jobs = await queue.claim(redis, config.consumer_group, "c1", block_ms=1000)
+        jobs = await queue.claim(
+            redis,
+            config.consumer_group,
+            "c1",
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
+        )
         assert [j.ingest_id for j in jobs] == [result.ingest_id]
 
         async def _trivial(job):
@@ -1179,7 +1243,11 @@ class TestTerminalCleanupBestEffort:
             sha=sha,
         )
         jobs = await queue.claim(
-            redis, config.consumer_group, config.consumer_id, block_ms=1000
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
         )
         assert len(jobs) == 1
         return jobs[0]
@@ -1356,7 +1424,11 @@ class TestCancellation:
     async def _claim(self, redis, config):
         await queue.ensure_consumer_group(redis, config.consumer_group)
         jobs = await queue.claim(
-            redis, config.consumer_group, config.consumer_id, block_ms=1000
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
         )
         assert len(jobs) == 1
         return jobs[0]
@@ -1412,6 +1484,16 @@ class TestCancellation:
             },
             {"state": "cancelled", "ingest_id": job.ingest_id, "reason": "not needed"},
         ]
+        assert await queue.read_terminal_record(redis, job.ingest_id) == {
+            "state": "cancelled",
+            "ingest_id": job.ingest_id,
+            "reason": "not needed",
+        }
+        record_pttl = await redis.pttl(
+            f"{queue.TERMINAL_RECORD_KEY_PREFIX}{job.ingest_id}"
+        )
+        ttl_ms = config.idempotency_ttl * 1000
+        assert ttl_ms - 2_000 <= record_pttl <= ttl_ms, record_pttl
         assert await redis.get(f"{idempotency.INFLIGHT_KEY_PREFIX}{sha}") is None
         assert await redis.get(f"{idempotency.DONE_KEY_PREFIX}{sha}") is None
         assert await queue.get_active(redis, tenant) == 0
@@ -1624,7 +1706,11 @@ class TestJobDeadline:
             sha="sha_hang",
         )
         jobs = await queue.claim(
-            redis, config.consumer_group, config.consumer_id, block_ms=1000
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
         )
 
         async def hung(job):
@@ -1668,7 +1754,11 @@ class TestJobDeadline:
             sha="sha_lease",
         )
         jobs = await queue.claim(
-            redis, config.consumer_group, config.consumer_id, block_ms=1000
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
         )
         store = InMemoryConfigStore()
         peer = SchemaDeployLease(store)
@@ -1711,7 +1801,9 @@ class TestMalformedEntryTolerance:
             sha="s1",
         )
 
-        jobs = await queue.claim(redis, "g1", "c1", block_ms=1000, count=10)
+        jobs = await queue.claim(
+            redis, "g1", "c1", terminal_ttl_seconds=3600, block_ms=1000, count=10
+        )
 
         assert [j.ingest_id for j in jobs] == ["ok1"]
         pending = await redis.xpending(queue.QUEUE_STREAM, "g1")
@@ -1813,7 +1905,13 @@ class TestMalformedEntrySettlement:
             {"ingest_id": "ingest_skew", "tenant_id": "acme:acme", "sha": sha},
         )
 
-        jobs = await queue.claim(redis, "ingestors", "consumer_skew", block_ms=1000)
+        jobs = await queue.claim(
+            redis,
+            "ingestors",
+            "consumer_skew",
+            terminal_ttl_seconds=3600,
+            block_ms=1000,
+        )
         assert jobs == [], "malformed entry must not be returned as a job"
 
         # The client's status resolved to failed.
@@ -1822,6 +1920,16 @@ class TestMalformedEntrySettlement:
         )
         states = [e[1]["state"] for e in events]
         assert "failed" in states, f"no failed terminal published: {states}"
+        failed = {
+            "state": "failed",
+            "ingest_id": "ingest_skew",
+            "error": "malformed queue entry (producer/consumer version skew)",
+            "error_type": "MalformedQueueEntry",
+        }
+        assert [event for _, event in events] == [failed]
+        assert await queue.read_terminal_record(redis, "ingest_skew") == failed
+        record_pttl = await redis.pttl(f"{queue.TERMINAL_RECORD_KEY_PREFIX}ingest_skew")
+        assert 3_598_000 <= record_pttl <= 3_600_000, record_pttl
 
         # The inflight marker was released so a resubmit is not blocked.
         assert await idempotency.get_existing_ingest_id(redis, sha) is None
@@ -1894,6 +2002,7 @@ class TestGraphStageDurability:
             redis,
             config.consumer_group,
             config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
             block_ms=1000,
             count=2,
         )
@@ -2151,6 +2260,7 @@ class TestGraphStageDurability:
             redis,
             config.consumer_group,
             config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
             block_ms=1000,
         )
         processor = functools.partial(

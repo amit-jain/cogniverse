@@ -125,7 +125,9 @@ async def _orphan_a_job(redis_url: str, tenant_id: str) -> str:
             tenant_id,
             f"sha-{ingest_id}",
         )
-        claimed = await queue.claim(redis, "ingestors", "killed-pod", block_ms=1000)
+        claimed = await queue.claim(
+            redis, "ingestors", "killed-pod", terminal_ttl_seconds=3600, block_ms=1000
+        )
         assert [job.ingest_id for job in claimed] == [ingest_id]
         return ingest_id
     finally:

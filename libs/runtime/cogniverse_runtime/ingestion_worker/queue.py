@@ -18,9 +18,14 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 import redis.asyncio as aioredis
-from redis.exceptions import ResponseError
+from redis.exceptions import RedisError, ResponseError
 
 logger = logging.getLogger(__name__)
+
+
+class TerminalStatusUnpublished(Exception):
+    """Redis refused or dropped the write of an ingest's terminal status
+    event and its terminal record."""
 
 
 def _int_env(name: str, default: int) -> int:
@@ -129,6 +134,7 @@ async def claim(
     group: str,
     consumer_id: str,
     *,
+    terminal_ttl_seconds: int,
     block_ms: int = 5000,
     count: int = 1,
 ) -> List[IngestJob]:
@@ -137,7 +143,8 @@ async def claim(
     Returns ``[]`` after ``block_ms`` if no work appears. Each returned
     entry is now exclusively owned by ``consumer_id`` until it's ACKed
     (or the pending entry is reclaimed by another consumer via XCLAIM,
-    handled outside this module by a separate reaper).
+    handled outside this module by a separate reaper). A malformed entry
+    is settled with a failed terminal record kept ``terminal_ttl_seconds``.
     """
     response = await redis.xreadgroup(
         groupname=group,
@@ -153,19 +160,24 @@ async def claim(
         for message_id, fields in entries:
             job = _parse_entry(message_id, fields)
             if job is None:
-                await settle_malformed_entry(redis, fields)
+                await settle_malformed_entry(
+                    redis, fields, terminal_ttl_seconds=terminal_ttl_seconds
+                )
                 await ack(redis, group, message_id)
                 continue
             jobs.append(job)
     return jobs
 
 
-async def settle_malformed_entry(redis: aioredis.Redis, fields: dict) -> None:
+async def settle_malformed_entry(
+    redis: aioredis.Redis, fields: dict, *, terminal_ttl_seconds: int
+) -> None:
     """Best-effort resolve a client whose submission produced a malformed entry.
 
     A version-skew entry can still carry ``ingest_id`` / ``sha`` even when a
-    newer required field is missing. Publish a failed terminal so a client
-    polling status stops waiting for a job that will never run, and release the
+    newer required field is missing. Publish a failed terminal (kept as the
+    ingest's terminal record for ``terminal_ttl_seconds``) so a client polling
+    status stops waiting for a job that will never run, and release the
     inflight idempotency marker so a resubmit is not blocked for the 6h TTL.
     The active counter is intentionally left alone (it self-heals via its TTL,
     and decrementing here could free a slot a different running job holds).
@@ -174,7 +186,7 @@ async def settle_malformed_entry(redis: aioredis.Redis, fields: dict) -> None:
     ingest_id = fields.get("ingest_id")
     if ingest_id:
         try:
-            await publish_status(
+            await publish_terminal_status(
                 redis,
                 ingest_id,
                 {
@@ -183,10 +195,11 @@ async def settle_malformed_entry(redis: aioredis.Redis, fields: dict) -> None:
                     "error": "malformed queue entry (producer/consumer version skew)",
                     "error_type": "MalformedQueueEntry",
                 },
+                record_ttl_seconds=terminal_ttl_seconds,
             )
         except Exception:
             logger.exception(
-                "settle malformed: publish_status failed for %s", ingest_id
+                "settle malformed: terminal status publish failed for %s", ingest_id
             )
     sha = fields.get("sha")
     if sha:
@@ -232,6 +245,7 @@ async def autoclaim(
     consumer_id: str,
     *,
     min_idle_ms: int,
+    terminal_ttl_seconds: int,
     start_id: str = "0-0",
     count: int = 10,
 ) -> tuple:
@@ -239,7 +253,8 @@ async def autoclaim(
     ``consumer_id``. Returns ``(next_cursor, jobs)``; a next_cursor of
     ``"0-0"`` means the scan wrapped and the PEL holds nothing further to
     examine. Entries that were XDEL'd from the stream while still pending
-    are dropped from the PEL by Redis itself and never surface as jobs.
+    are dropped from the PEL by Redis itself and never surface as jobs. A
+    malformed entry is settled as in ``claim``.
     """
     response = await redis.xautoclaim(
         QUEUE_STREAM,
@@ -257,7 +272,9 @@ async def autoclaim(
             continue
         job = _parse_entry(message_id, fields)
         if job is None:
-            await settle_malformed_entry(redis, fields)
+            await settle_malformed_entry(
+                redis, fields, terminal_ttl_seconds=terminal_ttl_seconds
+            )
             await ack(redis, group, message_id)
             continue
         jobs.append(job)
@@ -428,6 +445,9 @@ async def get_active(redis: aioredis.Redis, tenant_id: str) -> int:
 
 
 STATUS_STREAM_KEY_PREFIX = "ingest:status:"
+# An ingest's terminal status event, kept as long as its done marker so its
+# outcome stays readable after the status stream expires.
+TERMINAL_RECORD_KEY_PREFIX = "ingest:terminal:"
 
 # Status states after which a job's stream receives no further events.
 # ``partial``: some segments were indexed and the rest are named as failed.
@@ -436,6 +456,10 @@ TERMINAL_STATUS_STATES = frozenset({"complete", "partial", "failed", "cancelled"
 
 def _status_stream_key(ingest_id: str) -> str:
     return f"{STATUS_STREAM_KEY_PREFIX}{ingest_id}"
+
+
+def _terminal_record_key(ingest_id: str) -> str:
+    return f"{TERMINAL_RECORD_KEY_PREFIX}{ingest_id}"
 
 
 async def publish_status(redis: aioredis.Redis, ingest_id: str, event: dict) -> str:
@@ -458,6 +482,53 @@ async def publish_status(redis: aioredis.Redis, ingest_id: str, event: dict) -> 
     )
     await redis.expire(key, STATUS_STREAM_TTL_SECONDS)
     return msg_id
+
+
+async def publish_terminal_status(
+    redis: aioredis.Redis, ingest_id: str, event: dict, *, record_ttl_seconds: int
+) -> str:
+    """Publish an ingest's terminal status event and keep it as its terminal
+    record for ``record_ttl_seconds`` (0 keeps it forever).
+
+    The XADD and the record SET commit in one MULTI/EXEC, so a reader never
+    finds one without the other. Raises ``TerminalStatusUnpublished`` naming
+    the ingest when Redis refuses or drops the write.
+    """
+    state = event.get("state")
+    if state not in TERMINAL_STATUS_STATES:
+        raise ValueError(f"not a terminal status state: {state!r}")
+    stream_key = _status_stream_key(ingest_id)
+    data = json.dumps(event)
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.xadd(
+                stream_key,
+                {"data": data},
+                maxlen=STATUS_STREAM_MAXLEN,
+                approximate=False,
+            )
+            pipe.expire(stream_key, STATUS_STREAM_TTL_SECONDS)
+            pipe.set(
+                _terminal_record_key(ingest_id),
+                data,
+                ex=record_ttl_seconds if record_ttl_seconds > 0 else None,
+            )
+            results = await pipe.execute()
+    except RedisError as exc:
+        raise TerminalStatusUnpublished(
+            f"terminal status {state!r} for ingest {ingest_id} was not stored"
+        ) from exc
+    return results[0]
+
+
+async def read_terminal_record(redis: aioredis.Redis, ingest_id: str) -> Optional[dict]:
+    """The ingest's terminal status event, or None when none is kept."""
+    raw = await redis.get(_terminal_record_key(ingest_id))
+    return json.loads(raw) if raw is not None else None
+
+
+async def status_stream_exists(redis: aioredis.Redis, ingest_id: str) -> bool:
+    return bool(await redis.exists(_status_stream_key(ingest_id)))
 
 
 # EXISTS and XADD run in one script so N concurrent restores of the same

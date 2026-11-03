@@ -135,7 +135,13 @@ async def _orphan_job(redis, config, *, ingest_id: str, sha: str, tenant: str):
         tenant_id=tenant,
         sha=sha,
     )
-    jobs = await queue.claim(redis, config.consumer_group, "dead-1", block_ms=1000)
+    jobs = await queue.claim(
+        redis,
+        config.consumer_group,
+        "dead-1",
+        terminal_ttl_seconds=config.idempotency_ttl,
+        block_ms=1000,
+    )
     assert [j.ingest_id for j in jobs] == [ingest_id]
     return jobs[0]
 
@@ -325,7 +331,11 @@ class TestReaperRecovery:
             sha=sha,
         )
         jobs = await queue.claim(
-            redis, config.consumer_group, config.consumer_id, block_ms=1000
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
         )
         assert [j.ingest_id for j in jobs] == [ingest_id]
 
@@ -423,6 +433,15 @@ class TestReaperRecovery:
         assert events[-1]["state"] == "failed"
         assert events[-1]["error_type"] == "MaxDeliveriesExceeded"
         assert "abandoned after 4 deliveries" in events[-1]["error"]
+        assert await queue.read_terminal_record(redis, ingest_id) == {
+            "state": "failed",
+            "ingest_id": ingest_id,
+            "error": "abandoned after 4 deliveries without completing",
+            "error_type": "MaxDeliveriesExceeded",
+        }
+        record_pttl = await redis.pttl(f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}")
+        ttl_ms = config.idempotency_ttl * 1000
+        assert ttl_ms - 2_000 <= record_pttl <= ttl_ms, record_pttl
 
     @pytest.mark.asyncio
     async def test_reaper_redrives_marked_graph_stage_past_delivery_cap(
@@ -927,15 +946,15 @@ class TestReaperRecovery:
                 message_ids=[job.message_id],
             )
 
-        real_publish = queue.publish_status
+        real_publish = queue.publish_terminal_status
 
         async def _crash(*args, **kwargs):
             raise ConnectionError("pod killed before terminal publish")
 
-        monkeypatch.setattr(queue, "publish_status", _crash)
+        monkeypatch.setattr(queue, "publish_terminal_status", _crash)
         with pytest.raises(ConnectionError):
             await reaper._dead_letter(redis, config, job, 4)
-        monkeypatch.setattr(queue, "publish_status", real_publish)
+        monkeypatch.setattr(queue, "publish_terminal_status", real_publish)
 
         # Settle committed exactly once; entry still pending (no ack ran).
         assert len(await redis.xrange(reaper.DEAD_STREAM)) == 1
@@ -1111,7 +1130,7 @@ async def _dead_pods(redis, group: str, count: int) -> list[str]:
     incarnation: the group remembers every one of them forever."""
     names = [f"cogniverse-ingestor-{i:02d}" for i in range(count)]
     for name in names:
-        await queue.claim(redis, group, name, block_ms=1)
+        await queue.claim(redis, group, name, terminal_ttl_seconds=3600, block_ms=1)
     return names
 
 
@@ -1126,7 +1145,13 @@ class TestConsumerGroupHygiene:
         await _orphan_job(
             redis, config, ingest_id="ing_held", sha="sha_held", tenant="acme"
         )
-        await queue.claim(redis, group, config.consumer_id, block_ms=1)
+        await queue.claim(
+            redis,
+            group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1,
+        )
         assert len(await _consumer_names(redis, group)) == 67
         await asyncio.sleep(0.3)
 
@@ -1150,7 +1175,13 @@ class TestConsumerGroupHygiene:
         group = config.consumer_group
         await queue.ensure_consumer_group(redis, group)
         await _dead_pods(redis, group, 3)
-        await queue.claim(redis, group, config.consumer_id, block_ms=1)
+        await queue.claim(
+            redis,
+            group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1,
+        )
 
         removed = await queue.prune_consumers(
             redis, group, keep=config.consumer_id, min_idle_ms=60_000
@@ -1211,7 +1242,7 @@ class TestConsumerGroupHygiene:
         async def prune(keep: str) -> list[str]:
             # Each replica's own name was seen just now: idle well under the
             # threshold, so neither replica drops the other.
-            await queue.claim(redis, group, keep, block_ms=1)
+            await queue.claim(redis, group, keep, terminal_ttl_seconds=3600, block_ms=1)
             await barrier.wait()
             return await queue.prune_consumers(redis, group, keep=keep, min_idle_ms=200)
 
@@ -1248,13 +1279,20 @@ class TestConsumerGroupHygiene:
         group = config.consumer_group
         await queue.ensure_consumer_group(redis, group)
         await _dead_pods(redis, group, 65)
-        await queue.claim(redis, group, "live-self", block_ms=1)
+        await queue.claim(
+            redis, group, "live-self", terminal_ttl_seconds=3600, block_ms=1
+        )
 
         async def measure(iterations: int) -> float:
             started = time.perf_counter()
             for _ in range(iterations):
                 await queue.autoclaim(
-                    redis, group, "live-self", min_idle_ms=60_000, count=10
+                    redis,
+                    group,
+                    "live-self",
+                    min_idle_ms=60_000,
+                    terminal_ttl_seconds=3600,
+                    count=10,
                 )
             return (time.perf_counter() - started) * 1000 / iterations
 

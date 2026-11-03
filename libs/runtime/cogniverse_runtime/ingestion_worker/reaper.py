@@ -206,7 +206,7 @@ async def _dead_letter(
         job.sha,
         str(delivered),
     )
-    await queue.publish_status(
+    await queue.publish_terminal_status(
         redis,
         job.ingest_id,
         {
@@ -215,6 +215,7 @@ async def _dead_letter(
             "error": (f"abandoned after {delivered} deliveries without completing"),
             "error_type": "MaxDeliveriesExceeded",
         },
+        record_ttl_seconds=config.idempotency_ttl,
     )
     await queue.ack(redis, config.consumer_group, job.message_id)
 
@@ -256,6 +257,7 @@ async def run_reaper_once(
             config.consumer_group,
             config.consumer_id,
             min_idle_ms=min_idle_ms,
+            terminal_ttl_seconds=config.idempotency_ttl,
             start_id=cursor,
             count=count,
         )

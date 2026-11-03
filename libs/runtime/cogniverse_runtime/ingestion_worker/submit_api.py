@@ -203,16 +203,19 @@ async def _restore_status_trail(
     """Keep a deduped ingest_id pollable.
 
     The done marker outlives the status stream by days, so a resubmit inside
-    that window resolves to an ingest_id whose stream Redis already reclaimed
-    and every read of it 404s. Seed one snapshot carrying the run's state when
-    the stream is gone; a surviving stream keeps its real history.
+    that window resolves to an ingest_id whose stream Redis already reclaimed.
+    Seed one snapshot when the stream is gone: the run's terminal record (its
+    outcome and counts) when one is kept, else the run's ``state``. A
+    surviving stream keeps its real history.
     """
+    if await queue.status_stream_exists(redis, ingest_id):
+        return
+    record = await queue.read_terminal_record(redis, ingest_id)
     await queue.publish_status_if_absent(
         redis,
         ingest_id,
         {
-            "state": state,
-            "ingest_id": ingest_id,
+            **(record or {"state": state, "ingest_id": ingest_id}),
             "source_url": source_url,
             "filename": filename,
             "profile": profile,
