@@ -1730,7 +1730,12 @@ ordered by source id, including at the `top_k` cut-off. Each source carries its
 `source_collapse_oversample` (a profile key, default 4) best segments in
 `matched_segments`, highest score first, equal scores by document id; which of
 several segments tied at that window edge are kept is unspecified.
-`segments_in_window` is the source's number of matched segments. Rank profiles
+`segments_in_window` is the source's number of matched segments. The grouping
+clause and the walk of its response are the module functions
+`source_grouping(field_name, top_k, window)`,
+`source_grouping_rows(top_k, window)` and
+`source_group_hits(root, field_name, correlation_id)` in
+`cogniverse_vespa.search_backend`, which `DocumentAgent` also uses. Rank profiles
 without `nearestNeighbor` group every match. A `nearestNeighbor` rank profile
 uses the candidate budget `max(top_k, min(top_k * source_collapse_oversample,
 256))` as `targetHits`, so only that many segments reach grouping. When fewer

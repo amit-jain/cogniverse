@@ -182,7 +182,7 @@ def _source_collapse_oversample(profile_config: Mapping[str, Any]) -> int:
     return oversample
 
 
-def _source_grouping_rows(top_k: int, window: int) -> int:
+def source_grouping_rows(top_k: int, window: int) -> int:
     """Groups plus summaries a source grouping may return, within the limit."""
     rows = top_k * (1 + window)
     if rows > _SOURCE_GROUPING_MAX_ROWS:
@@ -205,7 +205,7 @@ def _source_collapse_fetch_limit(top_k: int, oversample: int) -> int:
     )
 
 
-def _source_grouping(field_name: str, top_k: int, window: int) -> str:
+def source_grouping(field_name: str, top_k: int, window: int) -> str:
     """Grouping clause keeping the best ``top_k`` sources by best segment.
 
     Equal best scores order by source id, so the ``top_k`` cut-off is
@@ -217,6 +217,62 @@ def _source_grouping(field_name: str, top_k: int, window: int) -> str:
         f"order(-max(relevance()), max({field_name})) "
         f"each(output(count()) max({window}) each(output(summary()))))"
     )
+
+
+def source_group_hits(
+    root: Mapping[str, Any], field_name: str, correlation_id: str
+) -> tuple[int, List[tuple[List[Mapping[str, Any]], int]]]:
+    """Walk a ``source_grouping`` response root into its source groups.
+
+    Returns the matched-segment ``totalCount`` and, per source in Vespa's
+    group order, its raw segment hits and matched-segment count. The caller
+    has already rejected ``root.errors``.
+
+    Raises:
+        VespaError: If the grouping is missing or inconsistent with the
+            matched segment count.
+    """
+    total_count = (root.get("fields") or {}).get("totalCount")
+    if type(total_count) is not int:
+        raise VespaError(f"[{correlation_id}] Vespa grouped response has no totalCount")
+    group_roots = [
+        child
+        for child in root.get("children") or ()
+        if isinstance(child, Mapping)
+        and str(child.get("id", "")).startswith("group:root")
+    ]
+    if len(group_roots) != 1:
+        raise VespaError(f"[{correlation_id}] Vespa response has no grouping root")
+    groups: List[Any] = []
+    for group_list in group_roots[0].get("children") or ():
+        if isinstance(group_list, Mapping) and group_list.get("label") == field_name:
+            groups = group_list.get("children") or []
+    if total_count and not groups:
+        raise VespaError(
+            f"[{correlation_id}] Vespa grouped {total_count} matched segments "
+            "into no source groups"
+        )
+
+    sources: List[tuple[List[Mapping[str, Any]], int]] = []
+    for group in groups:
+        if not isinstance(group, Mapping):
+            raise VespaError(f"[{correlation_id}] Vespa source group is malformed")
+        hits: List[Mapping[str, Any]] = []
+        for hit_list in group.get("children") or ():
+            if isinstance(hit_list, Mapping) and hit_list.get("label") == "hits":
+                hits = list(hit_list.get("children") or ())
+        if not hits:
+            raise VespaError(
+                f"[{correlation_id}] Vespa source group {group.get('id')!r} has no hits"
+            )
+        count = (group.get("fields") or {}).get("count()")
+        if type(count) is not int or count < len(hits):
+            raise VespaError(
+                f"[{correlation_id}] Vespa source group {group.get('id')!r} "
+                f"reports segment count {count!r} for {len(hits)} hits"
+            )
+        sources.append((hits, count))
+    return total_count, sources
 
 
 def _result_source_key(result: SearchResult) -> str:
@@ -1378,7 +1434,7 @@ class VespaSearchBackend(SearchBackend):
         if result_granularity == "source":
             source_window = _source_collapse_oversample(profile_config)
             fetch_limit = _source_collapse_fetch_limit(top_k, source_window)
-            source_grouping_rows = _source_grouping_rows(top_k, source_window)
+            grouping_rows = source_grouping_rows(top_k, source_window)
         if result_granularity == "source" and self._schema_loader is None:
             raise ValueError(
                 f"Profile '{profile_name}' (schema "
@@ -1616,9 +1672,9 @@ class VespaSearchBackend(SearchBackend):
                 grouped_query_params = dict(query_params, hits=0)
                 grouped_query_params["yql"] = (
                     f"{query_params['yql']} | "
-                    f"{_source_grouping(source_identity_field, top_k, source_window)}"
+                    f"{source_grouping(source_identity_field, top_k, source_window)}"
                 )
-                grouped_query_params["grouping.globalMaxGroups"] = source_grouping_rows
+                grouped_query_params["grouping.globalMaxGroups"] = grouping_rows
                 response = _execute_query(grouped_query_params)
                 window_results, total_count, segment_counts = (
                     self._process_grouped_results(
@@ -2098,46 +2154,13 @@ class VespaSearchBackend(SearchBackend):
         if response is None:
             raise VespaError(f"[{correlation_id}] Vespa response is missing")
         root = self._healthy_response_root(response, correlation_id)
-        total_count = (root.get("fields") or {}).get("totalCount")
-        if type(total_count) is not int:
-            raise VespaError(
-                f"[{correlation_id}] Vespa grouped response has no totalCount"
-            )
-        group_roots = [
-            child
-            for child in root.get("children") or ()
-            if isinstance(child, Mapping)
-            and str(child.get("id", "")).startswith("group:root")
-        ]
-        if len(group_roots) != 1:
-            raise VespaError(f"[{correlation_id}] Vespa response has no grouping root")
-        groups: List[Any] = []
-        for group_list in group_roots[0].get("children") or ():
-            if (
-                isinstance(group_list, Mapping)
-                and group_list.get("label") == source_identity_field
-            ):
-                groups = group_list.get("children") or []
-        if total_count and not groups:
-            raise VespaError(
-                f"[{correlation_id}] Vespa grouped {total_count} matched segments "
-                "into no source groups"
-            )
+        total_count, groups = source_group_hits(
+            root, source_identity_field, correlation_id
+        )
 
         sources: List[List[SearchResult]] = []
         segment_counts: Dict[str, int] = {}
-        for group in groups:
-            if not isinstance(group, Mapping):
-                raise VespaError(f"[{correlation_id}] Vespa source group is malformed")
-            hits = []
-            for hit_list in group.get("children") or ():
-                if isinstance(hit_list, Mapping) and hit_list.get("label") == "hits":
-                    hits = hit_list.get("children") or []
-            if not hits:
-                raise VespaError(
-                    f"[{correlation_id}] Vespa source group {group.get('id')!r} "
-                    "has no hits"
-                )
+        for hits, count in groups:
             segments = [
                 self._hit_to_result(
                     hit, content_type, source_identity_field, source_title_field
@@ -2145,12 +2168,6 @@ class VespaSearchBackend(SearchBackend):
                 for hit in hits
             ]
             segments.sort(key=lambda result: (-result.score, result.document.id))
-            count = (group.get("fields") or {}).get("count()")
-            if type(count) is not int or count < len(segments):
-                raise VespaError(
-                    f"[{correlation_id}] Vespa source group {group.get('id')!r} "
-                    f"reports segment count {count!r} for {len(segments)} hits"
-                )
             segment_counts[_result_source_key(segments[0])] = count
             sources.append(segments)
         sources.sort(

@@ -22,10 +22,25 @@ pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 
 class _FakeResp:
+    """Vespa's answer to a document-grouped query that matched nothing."""
+
     status_code = 200
 
     def json(self):
-        return {"root": {"children": []}}
+        return {
+            "root": {
+                "id": "toplevel",
+                "relevance": 1.0,
+                "fields": {"totalCount": 0},
+                "children": [
+                    {
+                        "id": "group:root:0",
+                        "relevance": 1.0,
+                        "continuation": {"this": ""},
+                    }
+                ],
+            }
+        }
 
 
 def _bare_agent() -> DocumentAgent:

@@ -28,6 +28,46 @@ def _memory_config_manager():
     return ConfigManager(store=store)
 
 
+def _grouped_response(*hits: dict) -> dict:
+    """Vespa's answer to a document-grouped query: one group per document,
+    each carrying its best hit, in the shape real Vespa returns."""
+    groups = [
+        {
+            "id": f"group:string:{hit['fields']['document_id']}",
+            "relevance": 1.0,
+            "value": hit["fields"]["document_id"],
+            "fields": {"count()": 1},
+            "children": [
+                {
+                    "id": "hitlist:hits",
+                    "relevance": 1.0,
+                    "label": "hits",
+                    "children": [hit],
+                }
+            ],
+        }
+        for hit in hits
+    ]
+    group_root = {"id": "group:root:0", "relevance": 1.0, "continuation": {"this": ""}}
+    if groups:
+        group_root["children"] = [
+            {
+                "id": "grouplist:document_id",
+                "relevance": 1.0,
+                "label": "document_id",
+                "children": groups,
+            }
+        ]
+    return {
+        "root": {
+            "id": "toplevel",
+            "relevance": 1.0,
+            "fields": {"totalCount": len(hits)},
+            "children": [group_root],
+        }
+    }
+
+
 class TestDocumentAgent:
     """Unit tests for DocumentAgent"""
 
@@ -110,23 +150,20 @@ class TestDocumentAgent:
         # Mock Vespa response
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "root": {
-                "children": [
-                    {
-                        "relevance": 0.95,
-                        "fields": {
-                            "document_id": "doc_001_p1",
-                            "document_path": "s3://example/doc1.pdf",
-                            "document_title": "Machine Learning Basics",
-                            "page_number": 1,
-                            "page_count": 10,
-                            "document_type": "pdf",
-                        },
-                    }
-                ]
+        mock_response.json.return_value = _grouped_response(
+            {
+                "id": "id:t:document_visual_t::c_doc_001_p1",
+                "relevance": 0.95,
+                "fields": {
+                    "document_id": "doc_001",
+                    "document_path": "s3://example/doc1.pdf",
+                    "document_title": "Machine Learning Basics",
+                    "page_number": 1,
+                    "page_count": 10,
+                    "document_type": "pdf",
+                },
             }
-        }
+        )
         mock_post.return_value = mock_response
 
         # Execute visual search
@@ -134,7 +171,7 @@ class TestDocumentAgent:
 
         # Verify results
         assert len(results) == 1
-        assert results[0].document_id == "doc_001_p1"
+        assert results[0].document_id == "doc_001"
         assert results[0].document_url == "s3://example/doc1.pdf"
         assert results[0].title == "Machine Learning Basics"
         assert results[0].page_number == 1
@@ -153,6 +190,14 @@ class TestDocumentAgent:
         # qtb is the packed binary form: 320 dimensions -> 40 bytes per token.
         assert all(len(v) == 40 for v in sent["input.query(qtb)"].values())
         assert "document_visual_" in sent["yql"]
+        # One group per document, carrying its best page, for the top 20.
+        assert sent["yql"] == (
+            "select * from document_visual_test_tenant_test_tenant where true | "
+            "all(group(document_id) max(20) "
+            "order(-max(relevance()), max(document_id)) "
+            "each(output(count()) max(1) each(output(summary()))))"
+        )
+        assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "str(" not in str(sent["input.query(qt)"])
 
     @pytest.mark.asyncio
@@ -171,7 +216,7 @@ class TestDocumentAgent:
 
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"root": {"children": []}}
+        mock_response.json.return_value = _grouped_response()
         mock_post.return_value = mock_response
 
         await self.agent._search_visual("q", limit=5)
@@ -198,7 +243,7 @@ class TestDocumentAgent:
 
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"root": {"children": []}}
+        mock_response.json.return_value = _grouped_response()
         mock_post.return_value = mock_response
 
         await self.agent._search_visual("q", limit=5)
@@ -225,7 +270,7 @@ class TestDocumentAgent:
 
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"root": {"children": []}}
+        mock_response.json.return_value = _grouped_response()
         mock_post.return_value = mock_response
 
         await self.agent._search_text("q", limit=5)
@@ -254,23 +299,20 @@ class TestDocumentAgent:
         # Mock Vespa response
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "root": {
-                "children": [
-                    {
-                        "relevance": 0.88,
-                        "fields": {
-                            "document_id": "doc_002",
-                            "document_path": "s3://example/doc2.pdf",
-                            "document_title": "Deep Learning Theory",
-                            "page_count": 25,
-                            "document_type": "pdf",
-                            "full_text": "Deep learning is a subset of machine learning...",
-                        },
-                    }
-                ]
+        mock_response.json.return_value = _grouped_response(
+            {
+                "id": "id:t:document_text_t::c_doc_002_w0000",
+                "relevance": 0.88,
+                "fields": {
+                    "document_id": "doc_002",
+                    "document_path": "s3://example/doc2.pdf",
+                    "document_title": "Deep Learning Theory",
+                    "page_count": 25,
+                    "document_type": "pdf",
+                    "full_text": "Deep learning is a subset of machine learning...",
+                },
             }
-        }
+        )
         mock_post.return_value = mock_response
 
         # Execute text search
@@ -293,7 +335,42 @@ class TestDocumentAgent:
         assert "input.query(qt)" in sent
         assert isinstance(sent["input.query(qt)"], dict)
         assert "document_text_" in sent["yql"]
+        # One group per document, carrying its best window, for the top 20.
+        assert sent["yql"] == (
+            "select * from document_text_test_tenant_test_tenant where userQuery() | "
+            "all(group(document_id) max(20) "
+            "order(-max(relevance()), max(document_id)) "
+            "each(output(count()) max(1) each(output(summary()))))"
+        )
+        assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "hybrid_bm25_semantic" not in str(mock_post.call_args)
+
+    @pytest.mark.asyncio
+    @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_text_raises_when_grouping_is_missing(
+        self, mock_post, mock_encoder
+    ):
+        """A 200 whose body lost its grouping is a broken answer, never an
+        empty result."""
+        from vespa.exceptions import VespaError
+
+        enc = MagicMock()
+        enc.encode.return_value = np.zeros((2, 128), dtype=np.float32)
+        mock_encoder.return_value = enc
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "root": {"id": "toplevel", "fields": {"totalCount": 3}, "children": []}
+        }
+        mock_post.return_value = mock_response
+
+        with pytest.raises(VespaError) as excinfo:
+            await self.agent._search_text("q", limit=5)
+
+        assert str(excinfo.value) == (
+            "[document_agent:test_tenant] Vespa response has no grouping root"
+        )
 
     @pytest.mark.asyncio
     async def test_search_hybrid(self):

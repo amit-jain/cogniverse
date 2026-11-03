@@ -2410,6 +2410,14 @@ class DocumentAgent(MemoryAwareMixin, A2AAgent[DocumentSearchInput, DocumentSear
 - **Hybrid:** Combines both strategies with fusion
 - **Auto:** Automatically selects best strategy based on query type
 
+Each result is one document. Ingestion stores a text file as several windows
+and a PDF as several pages, all sharing `document_id`; the visual and text
+searches group their Vespa matches by `document_id` with the backend's
+`source_grouping` clause, so each returns up to `limit` distinct documents,
+each carrying its best-scoring window or page (that hit's score, page number
+and text preview), ordered by that score. Hybrid fuses the two per-document
+rankings with Reciprocal Rank Fusion and keeps the top `limit`.
+
 **Input Fields:**
 | Field | Type | Description |
 |-------|------|-------------|

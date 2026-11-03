@@ -32,6 +32,9 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 _STRATEGY_SCHEMAS = {"visual": "document_visual", "text": "document_text"}
+# The document schemas' document_mapping.id: text windows and PDF pages of one
+# source share it.
+DOCUMENT_ID_FIELD = "document_id"
 
 
 class DocumentResult(AgentOutput):
@@ -438,6 +441,55 @@ class DocumentAgent(
         else:
             return "hybrid"
 
+    async def _best_hit_per_document(
+        self, params: Dict[str, Any], limit: int
+    ) -> List[Dict[str, Any]]:
+        """Run ``params`` grouped by document: the best window or page of each
+        of the top ``limit`` documents, ordered by its score then document id.
+
+        Raises:
+            VespaSearchError: Vespa answered with a non-200 status.
+            VespaSearchDegraded: The query carried ``root.errors`` or a hit
+                came back without its document id.
+            VespaError: The grouping is missing or inconsistent.
+        """
+        from cogniverse_agents.search.vespa_query import (
+            vespa_hit_fields,
+            vespa_search_post,
+        )
+        from cogniverse_vespa.search_backend import (
+            source_group_hits,
+            source_grouping,
+            source_grouping_rows,
+        )
+
+        grouped = dict(params)
+        grouped["yql"] = (
+            f"{params['yql']} | {source_grouping(DOCUMENT_ID_FIELD, limit, 1)}"
+        )
+        grouped["hits"] = 0
+        grouped["grouping.globalMaxGroups"] = source_grouping_rows(limit, 1)
+
+        response = await asyncio.to_thread(
+            vespa_search_post, self._vespa_endpoint, grouped, 10
+        )
+        if response.status_code != 200:
+            raise VespaSearchError(
+                f"Vespa search returned {response.status_code}: {response.text[:200]}"
+            )
+
+        correlation_id = f"document_agent:{self._tenant_id}"
+        data = response.json()
+        vespa_search_children(data, correlation_id=correlation_id)
+        _, groups = source_group_hits(
+            data.get("root") or {}, DOCUMENT_ID_FIELD, correlation_id
+        )
+        best = [hits[0] for hits, _ in groups]
+        for hit in best:
+            vespa_hit_fields(hit, (DOCUMENT_ID_FIELD,))
+        best.sort(key=lambda hit: (-hit["relevance"], hit["fields"][DOCUMENT_ID_FIELD]))
+        return best
+
     async def _search_visual(self, query: str, limit: int) -> List[DocumentResult]:
         """
         ColPali visual search - treats pages as images
@@ -486,43 +538,23 @@ class DocumentAgent(
             # profile; sibling tenant schemas share the profile name with a
             # different query-tensor dim, which Vespa otherwise can't resolve.
             "model.restrict": schema,
-            "hits": limit,
             "ranking.profile": "phased",
             "input.query(qt)": qt_value,
             "input.query(qtb)": qtb_value,
         }
 
-        # Execute search — offload the blocking HTTP call so it doesn't stall
-        # the event loop (and every other coroutine on the worker) for the
-        # whole Vespa round-trip.
-        from cogniverse_agents.search.vespa_query import vespa_search_post
-
-        response = await asyncio.to_thread(
-            vespa_search_post, self._vespa_endpoint, params, 10
-        )
-
-        if response.status_code != 200:
-            raise VespaSearchError(
-                f"Vespa search returned {response.status_code}: {response.text[:200]}"
-            )
-
-        # Parse results
         results = []
-        data = response.json()
-
-        for hit in vespa_search_children(
-            data, correlation_id=f"document_agent:{self._tenant_id}"
-        ):
-            fields = hit.get("fields", {})
+        for hit in await self._best_hit_per_document(params, limit):
+            fields = hit["fields"]
             results.append(
                 DocumentResult(
-                    document_id=fields.get("document_id", ""),
+                    document_id=fields[DOCUMENT_ID_FIELD],
                     document_url=fields.get("document_path", ""),
                     title=fields.get("document_title", ""),
                     page_number=fields.get("page_number"),
                     page_count=fields.get("page_count"),
                     document_type=fields.get("document_type", "pdf"),
-                    relevance_score=hit.get("relevance", 0.0),
+                    relevance_score=hit["relevance"],
                     strategy_used="visual",
                 )
             )
@@ -567,40 +599,22 @@ class DocumentAgent(
             # query-tensor dim, which Vespa otherwise can't disambiguate.
             "model.restrict": schema,
             "query": query,
-            "hits": limit,
             "ranking.profile": "hybrid_float_bm25",
             "input.query(qt)": qt_value,
         }
 
-        # Execute search — offload the blocking HTTP call off the event loop.
-        from cogniverse_agents.search.vespa_query import vespa_search_post
-
-        response = await asyncio.to_thread(
-            vespa_search_post, self._vespa_endpoint, params, 10
-        )
-
-        if response.status_code != 200:
-            raise VespaSearchError(
-                f"Vespa search returned {response.status_code}: {response.text[:200]}"
-            )
-
-        # Parse results
         results = []
-        data = response.json()
-
-        for hit in vespa_search_children(
-            data, correlation_id=f"document_agent:{self._tenant_id}"
-        ):
-            fields = hit.get("fields", {})
+        for hit in await self._best_hit_per_document(params, limit):
+            fields = hit["fields"]
             results.append(
                 DocumentResult(
-                    document_id=fields.get("document_id", ""),
+                    document_id=fields[DOCUMENT_ID_FIELD],
                     document_url=fields.get("document_path", ""),
                     title=fields.get("document_title", ""),
                     page_count=fields.get("page_count"),
                     document_type=fields.get("document_type", "pdf"),
                     content_preview=fields.get("full_text", "")[:200],
-                    relevance_score=hit.get("relevance", 0.0),
+                    relevance_score=hit["relevance"],
                     strategy_used="text",
                 )
             )
