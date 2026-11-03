@@ -494,9 +494,7 @@ async def publish_terminal_status(
     finds one without the other. Raises ``TerminalStatusUnpublished`` naming
     the ingest when Redis refuses or drops the write.
     """
-    state = event.get("state")
-    if state not in TERMINAL_STATUS_STATES:
-        raise ValueError(f"not a terminal status state: {state!r}")
+    state = _check_terminal(event)
     stream_key = _status_stream_key(ingest_id)
     data = json.dumps(event)
     try:
@@ -519,6 +517,115 @@ async def publish_terminal_status(
             f"terminal status {state!r} for ingest {ingest_id} was not stored"
         ) from exc
     return results[0]
+
+
+def _check_terminal(event: dict) -> str:
+    state = event.get("state")
+    if state not in TERMINAL_STATUS_STATES:
+        raise ValueError(f"not a terminal status state: {state!r}")
+    return state
+
+
+# A claimed job's terminal event, stored before its cleanup runs: while it
+# exists the job has finished but is not yet settled, and any consumer that
+# holds the entry finishes the settle from it instead of re-running the job.
+SETTLEMENT_KEY_PREFIX = "ingest:settle:"
+
+
+def _settlement_key(message_id: str) -> str:
+    return f"{SETTLEMENT_KEY_PREFIX}{message_id}"
+
+
+async def record_settlement(
+    redis: aioredis.Redis, job: IngestJob, event: dict, *, ttl_seconds: int
+) -> None:
+    """Store ``event`` as the job's pending settlement for ``ttl_seconds``
+    (0 keeps it until settled). Raises ``TerminalStatusUnpublished`` naming
+    the ingest when Redis refuses or drops the write."""
+    state = _check_terminal(event)
+    try:
+        await redis.set(
+            _settlement_key(job.message_id),
+            json.dumps(event),
+            ex=ttl_seconds if ttl_seconds > 0 else None,
+        )
+    except RedisError as exc:
+        raise TerminalStatusUnpublished(
+            f"terminal status {state!r} for ingest {job.ingest_id} was not stored"
+        ) from exc
+
+
+async def read_settlement(redis: aioredis.Redis, message_id: str) -> Optional[dict]:
+    """The terminal event a claimed job finished with but has not settled,
+    or None."""
+    raw = await redis.get(_settlement_key(message_id))
+    return json.loads(raw) if raw is not None else None
+
+
+# Settles a finished job in one step, at most once: the record, the terminal
+# event, the tenant slot release (floored at 0), the ack and the settlement's
+# removal commit together, and only while the settlement exists, so a worker
+# and any number of reapers settling the same entry publish one terminal and
+# release one slot between them.
+# KEYS: settlement, status stream, terminal record, active counter, queue.
+# ARGV: event json, stream maxlen, record ttl, stream ttl, group, message id.
+_SETTLE_TERMINAL_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  return 0
+end
+if tonumber(ARGV[3]) > 0 then
+  redis.call('SET', KEYS[3], ARGV[1], 'EX', ARGV[3])
+else
+  redis.call('SET', KEYS[3], ARGV[1])
+end
+redis.call('XADD', KEYS[2], 'MAXLEN', ARGV[2], '*', 'data', ARGV[1])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+local v = redis.call('DECR', KEYS[4])
+if v < 0 then
+  redis.call('SET', KEYS[4], 0)
+end
+redis.call('XACK', KEYS[5], ARGV[5], ARGV[6])
+redis.call('XDEL', KEYS[5], ARGV[6])
+redis.call('DEL', KEYS[1])
+return 1
+"""
+
+
+async def settle_terminal_status(
+    redis: aioredis.Redis,
+    group: str,
+    job: IngestJob,
+    event: dict,
+    *,
+    record_ttl_seconds: int,
+) -> bool:
+    """Publish ``event`` as the job's terminal status, keep it as its terminal
+    record, release its tenant slot and ack it, in one step. Returns False
+    when the job's settlement was already finished by another consumer.
+    Raises ``TerminalStatusUnpublished`` naming the ingest when Redis refuses
+    or drops the step; the entry then stays pending with its settlement."""
+    state = _check_terminal(event)
+    try:
+        settled = await redis.eval(
+            _SETTLE_TERMINAL_LUA,
+            5,
+            _settlement_key(job.message_id),
+            _status_stream_key(job.ingest_id),
+            _terminal_record_key(job.ingest_id),
+            f"{ACTIVE_KEY_PREFIX}{job.tenant_id}",
+            QUEUE_STREAM,
+            json.dumps(event),
+            STATUS_STREAM_MAXLEN,
+            record_ttl_seconds,
+            STATUS_STREAM_TTL_SECONDS,
+            group,
+            job.message_id,
+        )
+    except RedisError as exc:
+        raise TerminalStatusUnpublished(
+            f"terminal status {state!r} for ingest {job.ingest_id} was not stored"
+        ) from exc
+    return bool(settled)
 
 
 async def read_terminal_record(redis: aioredis.Redis, ingest_id: str) -> Optional[dict]:

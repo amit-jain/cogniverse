@@ -1261,38 +1261,84 @@ class TestTerminalCleanupBestEffort:
         return terminal[-1]
 
     @pytest.mark.asyncio
-    async def test_ack_failure_flags_cleanup_error_and_leaves_entry_pending(
+    async def test_a_failed_settle_leaves_the_job_pending_for_the_reaper(
         self, redis, redis_container, monkeypatch
     ):
-        """When ack fails, the earlier steps still ran, the terminal event
-        carries a cleanup-error signal (not a fully-clean complete), and the
-        entry stays in the PEL so the reaper can recover it."""
-        from cogniverse_runtime.ingestion_worker import worker
+        """The terminal publish, the slot release and the ack are one step.
+        When Redis drops that step the worker raises naming the ingest, no
+        terminal is published, the slot stays held and the entry pending with
+        its terminal event stored; the reaper then settles it exactly once
+        from that event, without re-running the job."""
+        from redis.exceptions import ConnectionError as RedisConnectionError
+
+        from cogniverse_runtime.ingestion_worker import reaper, worker
 
         monkeypatch.setenv("REDIS_URL", redis_container)
         config = worker.WorkerConfig()
         tenant, sha, ingest_id = "acme:acme", "sha_ack", "ing_ack"
         await queue.increment_active(redis, tenant)
         job = await self._submit_and_claim(redis, config, tenant, sha, ingest_id)
+        real_eval = redis.eval
 
-        async def _ack_boom(*args, **kwargs):
-            raise ConnectionError("ack reset")
-
-        monkeypatch.setattr(queue, "ack", _ack_boom)
+        async def _settle_reset(script, *args):
+            if script == queue._SETTLE_TERMINAL_LUA:
+                raise RedisConnectionError("settle reset")
+            return await real_eval(script, *args)
 
         async def _trivial(job):
             return {}
 
-        await worker._process_job(redis, job, config, processor=_trivial)
+        with monkeypatch.context() as m:
+            m.setattr(redis, "eval", _settle_reset)
+            with pytest.raises(queue.TerminalStatusUnpublished) as caught:
+                await worker._process_job(redis, job, config, processor=_trivial)
 
+        terminal = {
+            "state": "complete",
+            "ingest_id": ingest_id,
+            "result": {"keyframes": 0, "documents_fed": 0, "chunks": 0},
+        }
+        assert str(caught.value) == (
+            f"terminal status 'complete' for ingest {ingest_id} was not stored"
+        )
+        assert type(caught.value.__cause__) is RedisConnectionError
         assert await redis.get(f"{idempotency.DONE_KEY_PREFIX}{sha}") == ingest_id
         assert await redis.get(f"{idempotency.INFLIGHT_KEY_PREFIX}{sha}") is None
+        assert await queue.get_active(redis, tenant) == 1
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 1
+        assert [
+            event["state"]
+            for _, event in await queue.read_status_since(redis, ingest_id)
+        ] == ["running"]
+        assert await queue.read_terminal_record(redis, ingest_id) is None
+        assert await queue.read_settlement(redis, job.message_id) == terminal
+
+        reran: list = []
+
+        async def _must_not_rerun(job):
+            reran.append(job.ingest_id)
+            return {}
+
+        recovered = await reaper.run_reaper_once(
+            redis, config, min_idle_ms=0, processor=_must_not_rerun
+        )
+
+        assert (recovered, reran) == (1, [])
+        assert [
+            event["state"]
+            for _, event in await queue.read_status_since(redis, ingest_id)
+        ] == ["running", "complete"]
+        assert (
+            self._terminal_event(await queue.read_status_since(redis, ingest_id))
+            == terminal
+        )
+        assert await queue.read_terminal_record(redis, ingest_id) == terminal
+        assert await queue.read_settlement(redis, job.message_id) is None
         assert await queue.get_active(redis, tenant) == 0
         pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
-        assert pending["pending"] == 1  # ack never landed -> reaper can recover
-        terminal = self._terminal_event(await queue.read_status_since(redis, ingest_id))
-        assert terminal["state"] == "complete"
-        assert "ack" in terminal["cleanup_error"]
+        assert pending["pending"] == 0
+        assert await queue.queue_depth(redis) == 0
 
     @pytest.mark.asyncio
     async def test_early_cleanup_failure_does_not_skip_decrement_or_ack(

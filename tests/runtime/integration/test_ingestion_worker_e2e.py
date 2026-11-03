@@ -1203,18 +1203,19 @@ async def _create_acl_user(admin, user: str, key_patterns: list[str]) -> None:
 
 class TestTerminalRecordFaults:
     """A Redis that refuses the terminal record surfaces the refusal: the
-    worker's terminal write raises naming the ingest and writes neither the
-    record nor the terminal event, and the status routes answer 503 rather
-    than reading a refused record as no record."""
+    worker's terminal write raises naming the ingest, writes neither the
+    record nor the terminal event and leaves the job for the reaper to
+    settle, and the status routes answer 503 rather than reading a refused
+    record as no record."""
 
     @pytest.mark.asyncio
-    async def test_a_refused_terminal_record_raises_and_writes_neither_half(
+    async def test_a_refused_terminal_record_leaves_the_job_for_the_reaper(
         self, env_redis, redis_container
     ):
         import redis.asyncio as aioredis
         from redis.exceptions import NoPermissionError
 
-        from cogniverse_runtime.ingestion_worker import idempotency, worker
+        from cogniverse_runtime.ingestion_worker import idempotency, reaper, worker
 
         user = "worker_without_terminal_records"
         await _create_acl_user(
@@ -1224,6 +1225,7 @@ class TestTerminalRecordFaults:
                 f"~{queue.QUEUE_STREAM}",
                 f"~{queue.STATUS_STREAM_KEY_PREFIX}*",
                 f"~{queue.ACTIVE_KEY_PREFIX}*",
+                f"~{queue.SETTLEMENT_KEY_PREFIX}*",
                 f"~{idempotency.DONE_KEY_PREFIX}*",
                 f"~{idempotency.INFLIGHT_KEY_PREFIX}*",
                 f"~{idempotency.SUBMITTED_KEY_PREFIX}*",
@@ -1271,6 +1273,51 @@ class TestTerminalRecordFaults:
             event["state"]
             for _, event in await queue.read_status_since(env_redis, ingest_id)
         ] == ["queued", "running"]
+        terminal = {
+            "state": "complete",
+            "ingest_id": ingest_id,
+            "result": {
+                "video_id": ingest_id,
+                "keyframes": 3,
+                "documents_fed": 7,
+                "chunks": 7,
+            },
+        }
+        # Refused, the job is finished but unsettled: its slot is held, its
+        # entry pending, its terminal event stored for whoever settles it.
+        assert await queue.read_settlement(env_redis, job.message_id) == terminal
+        assert await queue.get_active(env_redis, "acme") == 1
+        pending = await env_redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 1
+        assert await env_redis.get(f"ingest:done:{submission.sha}") == ingest_id
+
+        reran: list = []
+
+        async def _must_not_rerun(job):
+            reran.append(job.ingest_id)
+            return {}
+
+        recovered = await reaper.run_reaper_once(
+            env_redis, config, min_idle_ms=0, processor=_must_not_rerun
+        )
+
+        assert (recovered, reran) == (1, [])
+        assert [
+            event for _, event in await queue.read_status_since(env_redis, ingest_id)
+        ][1:] == [
+            {
+                "state": "running",
+                "ingest_id": ingest_id,
+                "consumer_id": config.consumer_id,
+            },
+            terminal,
+        ]
+        assert await queue.read_terminal_record(env_redis, ingest_id) == terminal
+        assert await queue.read_settlement(env_redis, job.message_id) is None
+        assert await queue.get_active(env_redis, "acme") == 0
+        pending = await env_redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+        assert await queue.queue_depth(env_redis) == 0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("route", ["status", "events"])

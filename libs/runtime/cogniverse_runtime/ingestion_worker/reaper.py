@@ -8,11 +8,17 @@ every submit. The reaper XAUTOCLAIMs entries idle beyond a threshold back
 to a live consumer and re-drives them through the normal processing path,
 idempotently:
 
-  - sha already marked done — the dead worker finished but never acked:
-    settle the leftovers (clear the stale in-flight marker, ack) without
-    re-running the pipeline or touching the active counter (the finished
-    run already decremented it; a second decrement would free a slot a
-    DIFFERENT still-running job of the same tenant holds).
+  - a settlement stored — the worker finished the job and died or lost
+    Redis before settling it: finish the settle from the stored terminal
+    event (``worker._finish_settlement``) without re-running the pipeline.
+    The settle releases the tenant slot at most once however many
+    consumers attempt it.
+  - sha already marked done with no settlement — a completed run already
+    ingested this content: clear the stale in-flight marker, publish a
+    ``complete`` terminal with that run's result when its record is kept,
+    and ack, without re-running the pipeline or touching the active counter
+    (the run that completed released its slot; a second decrement would
+    free a slot a DIFFERENT still-running job of the same tenant holds).
   - graph stage marked pending — never dead-lettered, whatever the
     delivery count, because acking would strand content whose graph
     transaction has not completed. Re-driven once the hold since its last
@@ -48,6 +54,7 @@ from cogniverse_runtime.ingestion_worker.worker import (
     WorkerConfig,
     _clear_graph_pending,
     _default_processor,
+    _finish_settlement,
     _is_graph_pending,
     _mark_graph_pending,
     _process_job,
@@ -220,6 +227,34 @@ async def _dead_letter(
     await queue.ack(redis, config.consumer_group, job.message_id)
 
 
+async def _settle_completed_elsewhere(
+    redis: aioredis.Redis, config: WorkerConfig, job, done_id: str
+) -> None:
+    """Settle an entry whose content a completed run (``done_id``) already
+    ingested, without re-running it or releasing a tenant slot: the run that
+    completed released its own.
+
+    The job's terminal event is ``complete`` and carries the ``result`` of
+    that run's terminal record when one is kept, and no ``result`` when
+    none is; ``completed_as`` names the run when it is a different ingest.
+    It publishes before the ack, so a failure leaves the entry pending and
+    the next sweep publishes it again.
+    """
+    logger.info("Reaper settling ingest %s as completed by %s", job.ingest_id, done_id)
+    event: dict = {"state": "complete", "ingest_id": job.ingest_id}
+    if done_id != job.ingest_id:
+        event["completed_as"] = done_id
+    completed = await queue.read_terminal_record(redis, done_id)
+    if completed is not None and "result" in completed:
+        event["result"] = completed["result"]
+    await idempotency.clear_inflight(redis, job.sha)
+    await _clear_graph_pending(redis, job.message_id)
+    await queue.publish_terminal_status(
+        redis, job.ingest_id, event, record_ttl_seconds=config.idempotency_ttl
+    )
+    await queue.ack(redis, config.consumer_group, job.message_id)
+
+
 async def run_reaper_once(
     redis: aioredis.Redis,
     config: WorkerConfig,
@@ -262,16 +297,21 @@ async def run_reaper_once(
             count=count,
         )
         for job in jobs:
-            done_id = await idempotency.get_done_ingest_id(redis, job.sha)
-            if done_id:
+            settlement = await queue.read_settlement(redis, job.message_id)
+            done_id = (
+                None
+                if settlement is not None
+                else await idempotency.get_done_ingest_id(redis, job.sha)
+            )
+            if settlement is not None:
                 logger.info(
-                    "Reaper settling finished-but-unacked ingest %s (completed as %s)",
+                    "Reaper finishing the settle of ingest %s (%s)",
                     job.ingest_id,
-                    done_id,
+                    settlement["state"],
                 )
-                await idempotency.clear_inflight(redis, job.sha)
-                await _clear_graph_pending(redis, job.message_id)
-                await queue.ack(redis, config.consumer_group, job.message_id)
+                await _finish_settlement(redis, job, config, settlement)
+            elif done_id:
+                await _settle_completed_elsewhere(redis, config, job, done_id)
             else:
                 delivered = await queue.times_delivered(
                     redis, config.consumer_group, job.message_id

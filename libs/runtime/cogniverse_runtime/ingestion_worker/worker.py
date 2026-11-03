@@ -784,30 +784,82 @@ async def _attach_task(job: IngestJob) -> Optional[RedisTaskEventQueue]:
         return None
 
 
+async def _settle(
+    redis: aioredis.Redis, job: IngestJob, config: WorkerConfig, event: dict
+) -> None:
+    """End a claimed job with its terminal ``event``.
+
+    The event is stored as the job's settlement before any cleanup runs, so a
+    worker that dies or loses Redis anywhere after this point leaves an entry
+    the reaper settles from that event without re-running the job.
+    """
+    await queue.record_settlement(redis, job, event, ttl_seconds=config.idempotency_ttl)
+    await _finish_settlement(redis, job, config, event)
+
+
+async def _finish_settlement(
+    redis: aioredis.Redis, job: IngestJob, config: WorkerConfig, event: dict
+) -> bool:
+    """Run the job's idempotent cleanup, then publish ``event`` with its
+    record, release the tenant slot and ack in one step
+    (``queue.settle_terminal_status``).
+
+    Cleanup steps are each best-effort and safe to repeat; a failed one is
+    named on the event's ``cleanup_error``. Returns False when another
+    consumer settled the job first.
+    """
+    steps = []
+    if event["state"] == "complete":
+        steps.append(
+            (
+                "mark_done",
+                lambda: idempotency.mark_done(
+                    redis, job.sha, job.ingest_id, ttl_seconds=config.idempotency_ttl
+                ),
+            )
+        )
+    steps.append(("clear_inflight", lambda: idempotency.clear_inflight(redis, job.sha)))
+    steps.append(
+        ("clear_graph_pending", lambda: _clear_graph_pending(redis, job.message_id))
+    )
+    cleanup_errors: list = []
+    for name, step in steps:
+        try:
+            await step()
+        except Exception as exc:
+            logger.exception(
+                "Cleanup step %s failed for %s; continuing with remaining steps",
+                name,
+                job.ingest_id,
+            )
+            cleanup_errors.append(f"{name}: {exc}")
+    if cleanup_errors:
+        event = {
+            **event,
+            "cleanup_error": _without_local_paths("; ".join(cleanup_errors)),
+        }
+    settled = await queue.settle_terminal_status(
+        redis,
+        config.consumer_group,
+        job,
+        event,
+        record_ttl_seconds=config.idempotency_ttl,
+    )
+    if not settled:
+        logger.info("Ingest job %s was already settled", job.ingest_id)
+    return settled
+
+
 async def _settle_cancelled(
     redis: aioredis.Redis, job: IngestJob, config: WorkerConfig, reason: str | None
 ) -> None:
-    """End a job cancelled before it started: release what its submit held,
-    then publish its ``cancelled`` terminal event."""
-    cleanup_errors: list = []
-    for name, step in (
-        ("clear_inflight", idempotency.clear_inflight(redis, job.sha)),
-        ("clear_graph_pending", _clear_graph_pending(redis, job.message_id)),
-        ("decrement_active", queue.decrement_active(redis, job.tenant_id)),
-        ("ack", queue.ack(redis, config.consumer_group, job.message_id)),
-    ):
-        try:
-            await step
-        except Exception as exc:
-            logger.exception(
-                "Cleanup step %s failed for cancelled %s", name, job.ingest_id
-            )
-            cleanup_errors.append(f"{name}: {exc}")
-    event = {"state": "cancelled", "ingest_id": job.ingest_id, "reason": reason}
-    if cleanup_errors:
-        event["cleanup_error"] = "; ".join(cleanup_errors)
-    await queue.publish_terminal_status(
-        redis, job.ingest_id, event, record_ttl_seconds=config.idempotency_ttl
+    """End a job cancelled before it started with its ``cancelled`` terminal
+    event, releasing what its submit held."""
+    await _settle(
+        redis,
+        job,
+        config,
+        {"state": "cancelled", "ingest_id": job.ingest_id, "reason": reason},
     )
     logger.info("Ingest job %s cancelled before it started", job.ingest_id)
 
@@ -852,25 +904,20 @@ async def _run_job(
     telemetry_otlp_endpoint: str | None = None,
 ) -> None:
     """Run one job end-to-end and publish events for every state
-    change. ACKs terminal success or pre-content failure. A graph-stage
+    change. A terminal outcome settles through ``_settle``; a graph-stage
     failure is nonterminal and retains the PEL entry for an idempotent
-    re-drive. Cleanup steps are each best-effort; a step that
-    fails (including the ack) is named on the terminal event's
-    ``cleanup_error`` and whatever it left behind is recovered by the
-    reaper (``reaper.py``).
+    re-drive.
 
     ``processor`` is injectable for tests that don't need the full
     Vespa+ColPali stack — production uses ``_default_processor``.
 
-    Event ordering matters: cleanup (clear_inflight, mark_done,
-    decrement_active, ack) runs BEFORE the terminal event publishes,
-    so when an SSE watcher observes ``state=complete|partial|failed`` all
-    invariants (active counter accurate, idempotency record settled,
-    queue PEL drained) are guaranteed consistent.
+    The terminal event publishes in the same step that releases the tenant
+    slot and acks, after mark_done and clear_inflight, so when an SSE watcher
+    observes ``state=complete|partial|failed`` the active counter, the
+    idempotency record and the queue PEL are already settled.
     """
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
-    success = False
     retrying = False
     terminal_event: dict
     # The heartbeat starts before ANY other work: telemetry cold init and
@@ -937,7 +984,6 @@ async def _run_job(
                     }
                     job_span.set_attribute("job.outcome", "partial")
                 else:
-                    success = True
                     terminal_event = {
                         "state": "complete",
                         "ingest_id": job.ingest_id,
@@ -992,52 +1038,7 @@ async def _run_job(
         await queue.publish_status(redis, job.ingest_id, terminal_event)
         return
 
-    # Each cleanup step is independently best-effort: a failure in one must
-    # not skip the others (a clear_inflight blip would otherwise leave the
-    # tenant slot occupied and the message stuck in the PEL). Failed steps
-    # are named on the terminal event so a watcher can distinguish a fully
-    # clean terminal from one needing reaper recovery, and the reaper can
-    # pick up whatever an unacked entry left behind.
-    cleanup_errors: list = []
-
-    async def _cleanup_step(name: str, coro) -> None:
-        try:
-            await coro
-        except Exception as exc:
-            logger.exception(
-                "Cleanup step %s failed for %s; continuing with remaining steps",
-                name,
-                job.ingest_id,
-            )
-            cleanup_errors.append(f"{name}: {exc}")
-
-    if success:
-        await _cleanup_step(
-            "mark_done",
-            idempotency.mark_done(
-                redis, job.sha, job.ingest_id, ttl_seconds=config.idempotency_ttl
-            ),
-        )
-    await _cleanup_step("clear_inflight", idempotency.clear_inflight(redis, job.sha))
-    await _cleanup_step(
-        "clear_graph_pending",
-        _clear_graph_pending(redis, job.message_id),
-    )
-    await _cleanup_step(
-        "decrement_active", queue.decrement_active(redis, job.tenant_id)
-    )
-    await _cleanup_step("ack", queue.ack(redis, config.consumer_group, job.message_id))
-    if cleanup_errors:
-        terminal_event["cleanup_error"] = _without_local_paths(
-            "; ".join(cleanup_errors)
-        )
-
-    await queue.publish_terminal_status(
-        redis,
-        job.ingest_id,
-        terminal_event,
-        record_ttl_seconds=config.idempotency_ttl,
-    )
+    await _settle(redis, job, config, terminal_event)
 
 
 def _summarise(pipeline_result: dict) -> dict:
