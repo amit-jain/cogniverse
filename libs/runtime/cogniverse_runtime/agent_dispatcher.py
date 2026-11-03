@@ -3626,12 +3626,16 @@ class AgentDispatcher:
     async def _rewrite_query_with_history(
         self, query: str, conversation_history: List[Dict[str, str]]
     ) -> str:
-        """Rewrite a query that may contain anaphoric references using conversation history.
+        """Resolve a query's references to the conversation history.
 
-        Uses a DSPy ChainOfThought module to resolve references like 'that',
-        'those', 'more' etc. Raises on failure — callers must handle explicitly.
+        ``ConversationalQueryRewriteModule`` first decides whether the query
+        refers back to the conversation. A self-contained query is returned
+        verbatim; only a ``refers_back`` decision returns the rewritten query.
+        Raises on LM failure and on a ``refers_back`` decision with no
+        rewritten query — callers must handle explicitly.
         """
         from cogniverse_agents.search_agent import (
+            SELF_CONTAINED,
             ConversationalQueryRewriteModule,
         )
 
@@ -3648,10 +3652,15 @@ class AgentDispatcher:
         result = await self._query_rewriter.acall(
             query=query, conversation_history=history_text
         )
-        # DSPy may return None for the output field when the LM response fails
-        # to parse — fall back to the original query in that case.
+        if result.refers_to_history == SELF_CONTAINED:
+            return query
         rewritten = (result.rewritten_query or "").strip()
-        return rewritten if rewritten else query
+        if not rewritten:
+            raise ValueError(
+                f"Conversational rewrite decided {query!r} refers back to the "
+                "conversation but returned no rewritten query"
+            )
+        return rewritten
 
     def _get_rail_chains(self, tenant_id: str):
         """Build and cache the (input, output) content-rail chains per tenant.

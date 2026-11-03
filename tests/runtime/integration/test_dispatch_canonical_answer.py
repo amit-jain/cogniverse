@@ -817,8 +817,9 @@ class TestHistoryRewriteAcceptsAReplayedToolCallTurn:
                 seen["history"] = conversation_history
                 seen["query"] = query
                 return dataclasses.make_dataclass(
-                    "_Prediction", [("rewritten_query", str)]
-                )("where is the blue bike")
+                    "_Prediction",
+                    [("refers_to_history", str), ("rewritten_query", str)],
+                )("refers_back", "where is the blue bike")
 
         dispatcher._query_rewriter = _RecordingRewriter()
 

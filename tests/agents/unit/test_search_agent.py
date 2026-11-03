@@ -2005,62 +2005,85 @@ class TestEnsembleVsFusionPaths:
         )
 
 
+class _DecidingRewriter:
+    """Stand-in for the dispatcher's rewrite module returning a fixed decision."""
+
+    def __init__(self, refers_to_history, rewritten_query):
+        self.prediction = dspy.Prediction(
+            refers_to_history=refers_to_history, rewritten_query=rewritten_query
+        )
+        self.calls = []
+
+    async def acall(self, query, conversation_history):
+        self.calls.append((query, conversation_history))
+        return self.prediction
+
+
+def _rewrite_dispatcher(rewriter):
+    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+
+    dispatcher = AgentDispatcher(
+        agent_registry=Mock(),
+        config_manager=Mock(),
+        schema_loader=Mock(),
+    )
+    dispatcher._query_rewriter = rewriter
+    return dispatcher
+
+
+_HISTORY = [
+    {"role": "user", "content": "catching"},
+    {"role": "assistant", "content": "Found 10 results for 'catching'"},
+]
+
+
 @pytest.mark.unit
 class TestConversationalQueryRewrite:
     """Test conversational query rewriting for multi-turn search."""
 
     @pytest.mark.ci_fast
     def test_rewrite_signature_has_correct_fields(self):
-        """ConversationalQueryRewriteSignature has the expected input/output fields."""
-        from cogniverse_agents.search_agent import ConversationalQueryRewriteSignature
+        """The decision reads the query alone and is bound to its two-value
+        vocabulary; the rewrite reads the query and the history."""
+        from typing import Literal
 
-        input_fields = ConversationalQueryRewriteSignature.input_fields
-        output_fields = ConversationalQueryRewriteSignature.output_fields
+        from cogniverse_agents.search_agent import (
+            ConversationalQueryRewriteSignature,
+            HistoryReferenceSignature,
+        )
 
-        assert "query" in input_fields
-        assert "conversation_history" in input_fields
-        assert "rewritten_query" in output_fields
+        assert list(HistoryReferenceSignature.input_fields) == ["query"]
+        assert list(HistoryReferenceSignature.output_fields) == ["refers_to_history"]
+        assert (
+            HistoryReferenceSignature.output_fields["refers_to_history"].annotation
+            == Literal["self_contained", "refers_back"]
+        )
+        assert list(ConversationalQueryRewriteSignature.input_fields) == [
+            "query",
+            "conversation_history",
+        ]
+        assert list(ConversationalQueryRewriteSignature.output_fields) == [
+            "rewritten_query"
+        ]
 
     @pytest.mark.ci_fast
-    def test_no_rewrite_without_history(self):
-        """Dispatcher skips rewrite entirely when conversation_history is empty."""
-        from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    @pytest.mark.asyncio
+    async def test_no_rewrite_without_history(self):
+        """Without history the query is returned and the rewriter never runs."""
+        rewriter = _DecidingRewriter("refers_back", "a different query")
+        dispatcher = _rewrite_dispatcher(rewriter)
 
-        dispatcher = AgentDispatcher(
-            agent_registry=Mock(),
-            config_manager=Mock(),
-            schema_loader=Mock(),
-        )
-
-        # _execute_search_task guards with `if conversation_history:` so
-        # _rewrite_query_with_history is never called for empty history.
-        # Verify the guard logic directly:
-        assert not []  # empty list is falsy → guard prevents call
-        assert not None  # None is falsy → guard prevents call
-
-        # Verify _rewrite_query_with_history is NOT called on the dispatcher
-        # when conversation_history is empty (it would fail without DSPy LM)
-        dispatcher._rewrite_query_with_history = Mock(
-            side_effect=AssertionError("Should not be called")
-        )
-        # No call happens — the guard in _execute_search_task prevents it
+        assert await dispatcher._resolve_history_query("catching", []) == "catching"
+        assert await dispatcher._resolve_history_query("catching", None) == "catching"
+        assert rewriter.calls == []
 
     @pytest.mark.ci_fast
     @pytest.mark.asyncio
     async def test_rewrite_failure_raises(self):
         """When rewrite module raises, error propagates (no silent fallback)."""
-        from cogniverse_runtime.agent_dispatcher import AgentDispatcher
-
-        dispatcher = AgentDispatcher(
-            agent_registry=Mock(),
-            config_manager=Mock(),
-            schema_loader=Mock(),
-        )
-
-        # Inject a broken rewriter whose acall raises
         broken_module = Mock()
         broken_module.acall = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
-        dispatcher._query_rewriter = broken_module
+        dispatcher = _rewrite_dispatcher(broken_module)
 
         with pytest.raises(RuntimeError, match="LLM unavailable"):
             await dispatcher._rewrite_query_with_history(
@@ -2070,49 +2093,98 @@ class TestConversationalQueryRewrite:
 
     @pytest.mark.ci_fast
     def test_conversational_query_rewrite_resolves_references(self):
-        """Rewrite module resolves anaphoric references using history."""
+        """A refers_back decision hands the query and history to the rewrite."""
         from cogniverse_agents.search_agent import ConversationalQueryRewriteModule
 
-        with patch("dspy.ChainOfThought"):
-            module = ConversationalQueryRewriteModule()
+        module = ConversationalQueryRewriteModule()
+        module.decide = Mock(
+            return_value=dspy.Prediction(refers_to_history="refers_back")
+        )
+        module.rewriter = Mock(
+            return_value=dspy.Prediction(rewritten_query="longer cat videos")
+        )
 
-            # Mock the rewriter to return a resolved query
-            module.rewriter = Mock(
-                return_value=dspy.Prediction(rewritten_query="longer cat videos")
-            )
+        result = module.forward(
+            query="show me longer ones",
+            conversation_history="user: search for cat videos\nagent: Found 5 results",
+        )
 
-            result = module.forward(
-                query="show me longer ones",
-                conversation_history="user: search for cat videos\nagent: Found 5 results",
-            )
-
-            assert result.rewritten_query == "longer cat videos"
-            module.rewriter.assert_called_once_with(
-                query="show me longer ones",
-                conversation_history="user: search for cat videos\nagent: Found 5 results",
-            )
+        assert (result.refers_to_history, result.rewritten_query) == (
+            "refers_back",
+            "longer cat videos",
+        )
+        module.decide.assert_called_once_with(query="show me longer ones")
+        module.rewriter.assert_called_once_with(
+            query="show me longer ones",
+            conversation_history="user: search for cat videos\nagent: Found 5 results",
+        )
 
     @pytest.mark.ci_fast
-    def test_standalone_query_unchanged_with_history(self):
-        """A self-contained query with history is returned unchanged by the module."""
+    def test_self_contained_decision_skips_the_rewrite(self):
+        """A self_contained decision returns the query verbatim; the history
+        never reaches an LM call."""
         from cogniverse_agents.search_agent import ConversationalQueryRewriteModule
 
-        with patch("dspy.ChainOfThought"):
-            module = ConversationalQueryRewriteModule()
+        module = ConversationalQueryRewriteModule()
+        module.decide = Mock(
+            return_value=dspy.Prediction(refers_to_history="self_contained")
+        )
+        module.rewriter = Mock(side_effect=AssertionError("must not rewrite"))
 
-            # Mock rewriter to return original (no references to resolve)
-            module.rewriter = Mock(
-                return_value=dspy.Prediction(
-                    rewritten_query="machine learning tutorials"
-                )
-            )
+        result = module.forward(
+            query="catching",
+            conversation_history="user: a snow shovel\nassistant: Found 10 results",
+        )
 
-            result = module.forward(
-                query="machine learning tutorials",
-                conversation_history="user: search for cat videos",
-            )
+        assert (result.refers_to_history, result.rewritten_query) == (
+            "self_contained",
+            "catching",
+        )
+        module.decide.assert_called_once_with(query="catching")
 
-            assert result.rewritten_query == "machine learning tutorials"
+    @pytest.mark.ci_fast
+    @pytest.mark.asyncio
+    async def test_standalone_query_unchanged_with_history(self):
+        """A self_contained decision returns the original query verbatim, even
+        when the predictor's text added content from earlier turns."""
+        rewriter = _DecidingRewriter(
+            "self_contained", "What is the man doing in the snowy setting?"
+        )
+        dispatcher = _rewrite_dispatcher(rewriter)
+
+        resolved = await dispatcher._rewrite_query_with_history("catching", _HISTORY)
+
+        assert resolved == "catching"
+        assert rewriter.calls == [
+            ("catching", "user: catching\nassistant: Found 10 results for 'catching'")
+        ]
+
+    @pytest.mark.ci_fast
+    @pytest.mark.asyncio
+    async def test_refers_back_decision_returns_the_rewritten_query(self):
+        rewriter = _DecidingRewriter("refers_back", "  more catching clips  ")
+        dispatcher = _rewrite_dispatcher(rewriter)
+
+        resolved = await dispatcher._rewrite_query_with_history(
+            "more like those", _HISTORY
+        )
+
+        assert resolved == "more catching clips"
+
+    @pytest.mark.ci_fast
+    @pytest.mark.asyncio
+    async def test_refers_back_decision_without_a_rewrite_raises(self):
+        """A refers_back decision with no text is a malformed prediction; the
+        unresolved query is not searched in its place."""
+        dispatcher = _rewrite_dispatcher(_DecidingRewriter("refers_back", "  "))
+
+        with pytest.raises(ValueError) as raised:
+            await dispatcher._rewrite_query_with_history("more like those", _HISTORY)
+
+        assert str(raised.value) == (
+            "Conversational rewrite decided 'more like those' refers back to the "
+            "conversation but returned no rewritten query"
+        )
 
 
 @pytest.mark.unit

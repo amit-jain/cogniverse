@@ -84,38 +84,95 @@ class EncoderCapabilityError(Exception):
     """
 
 
-class ConversationalQueryRewriteSignature(dspy.Signature):
-    """Rewrite a query that contains anaphoric references using conversation history."""
+HistoryReference = Literal["self_contained", "refers_back"]
+SELF_CONTAINED: HistoryReference = "self_contained"
+REFERS_BACK: HistoryReference = "refers_back"
 
-    query: str = dspy.InputField(
-        desc="Current query, may contain references like 'that', 'those', 'more', 'longer'"
+
+class HistoryReferenceSignature(dspy.Signature):
+    """Decide whether a search query refers back to an earlier turn of a conversation.
+
+    The query refers back only when it contains one of these, pointing at
+    something the query itself does not name:
+    - a pronoun: it, its, they, them, their, he, him, she, her;
+    - a demonstrative or selector: that, those, this one, these, the first one, the second one, the last one;
+    - a comparison or continuation: more, another, others, similar, longer, shorter, like that, the same;
+    - an ellipsis: a query that starts with "and", "what about" or "how about".
+
+    A pronoun whose noun is in the query itself does not refer back: in "What
+    is the man doing and what is he wearing?" he is the man, and in "Who is
+    standing there and what are they holding?" they is who.
+
+    A definite noun phrase does not refer back: "the man", "the people", "the
+    car", "the platform", "the video" describe what to look for in any video.
+
+    Every other query is self_contained, however short: a full question, a
+    keyword phrase, a single word, or a cut-off fragment like "a yellow t".
+    """
+
+    query: str = dspy.InputField(desc="The current search query")
+    refers_to_history: HistoryReference = dspy.OutputField(
+        desc="refers_back only if the query contains a reference listed above that points outside the query; otherwise self_contained"
     )
+
+
+class ConversationalQueryRewriteSignature(dspy.Signature):
+    """Resolve the references of a search query that refers back to the conversation.
+
+    Replace every reference with what it points at and keep the rest of the
+    query word for word.
+    - A reference to earlier results (those, them, these, that, more like
+      that, ones, others) stands for the subject the user was searching for:
+      the thing looked for, without command words such as "search for" or
+      "find", and with an earlier follow-up resolved through the turns before
+      it. After a search for "dog training clips", "shorter ones" becomes
+      "shorter dog training clips". Never use a result's filename or
+      description for it.
+    - A selector of one result (the first one, the second one, the last one)
+      stands for that result: replace it with the result's filename.
+    """
+
+    query: str = dspy.InputField(desc="The current search query")
     conversation_history: str = dspy.InputField(
-        desc="Recent conversation turns formatted as 'role: content' lines"
+        desc="Earlier conversation turns formatted as 'role: content' lines"
     )
     rewritten_query: str = dspy.OutputField(
-        desc="Self-contained query with references resolved. Return original query unchanged if no references to resolve."
+        desc="The query with each reference replaced by what it points at"
     )
 
 
 class ConversationalQueryRewriteModule(dspy.Module):
-    """DSPy module that rewrites queries containing anaphoric references.
-
-    Uses conversation history to resolve pronouns and references like
-    'that', 'those', 'more like it', 'longer ones' etc. into
-    self-contained search queries.
-    """
+    """Decides from the query alone whether it refers back to the
+    conversation; resolves the references against the history only when it
+    does. A self-contained query comes back verbatim."""
 
     def __init__(self):
         super().__init__()
+        self.decide = dspy.Predict(HistoryReferenceSignature)
         self.rewriter = dspy.ChainOfThought(ConversationalQueryRewriteSignature)
 
     def forward(self, query: str, conversation_history: str) -> dspy.Prediction:
-        return self.rewriter(query=query, conversation_history=conversation_history)
+        decision = self.decide(query=query)
+        if decision.refers_to_history == SELF_CONTAINED:
+            return dspy.Prediction(
+                refers_to_history=SELF_CONTAINED, rewritten_query=query
+            )
+        rewrite = self.rewriter(query=query, conversation_history=conversation_history)
+        return dspy.Prediction(
+            refers_to_history=REFERS_BACK, rewritten_query=rewrite.rewritten_query
+        )
 
     async def aforward(self, query: str, conversation_history: str) -> dspy.Prediction:
-        return await self.rewriter.acall(
+        decision = await self.decide.acall(query=query)
+        if decision.refers_to_history == SELF_CONTAINED:
+            return dspy.Prediction(
+                refers_to_history=SELF_CONTAINED, rewritten_query=query
+            )
+        rewrite = await self.rewriter.acall(
             query=query, conversation_history=conversation_history
+        )
+        return dspy.Prediction(
+            refers_to_history=REFERS_BACK, rewritten_query=rewrite.rewritten_query
         )
 
 
