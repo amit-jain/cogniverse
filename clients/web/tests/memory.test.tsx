@@ -32,6 +32,7 @@ async function clientOver(
     host: '127.0.0.1',
     clientDir: '/nonexistent',
     harnessKeyTtlS: 3600,
+    runtimeBodyTimeoutS: 300,
   };
   const app = createApp(config, realFetch);
   vi.stubGlobal('fetch', (input: string, init?: RequestInit) => app.request(input, init));

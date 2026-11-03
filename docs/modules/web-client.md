@@ -46,6 +46,7 @@ runtime's `/api` ingress prefix.
 | `PORT` | Port the server listens on (default `4000`) |
 | `HOST` | Interface the server binds (default `127.0.0.1`; the image sets `0.0.0.0`) |
 | `COGNIVERSE_WEB_HARNESS_KEY_TTL_S` | Lifetime in seconds of each harness key the server mints, 1–604800 (default `3600`) |
+| `COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S` | Seconds a runtime response may send nothing before the server fails it, 1–3600 (default `300`); the runtime's keep-alives during a silent run (every 15 s) reset it |
 
 The server holds no key of its own. For a tenant's first run it mints a harness
 key for that tenant through the runtime's `POST /admin/harness/keys` with
@@ -53,6 +54,12 @@ key for that tenant through the runtime's `POST /admin/harness/keys` with
 it, minting a replacement once less than half the ttl remains. It revokes its
 unexpired keys when it stops; a server killed without stopping leaves them to
 expire.
+
+A run whose runtime stream fails mid-run (the connection dropped, or the body
+timeout passed) ends on `RUN_ERROR` with code `runtime_stream_ended` and the
+message `The Cogniverse runtime stream ended before the run finished
+(<reason>).`; the server keeps serving every other request
+(`untilRunError` in `src/server/runtime.ts`).
 
 ## Deployment
 

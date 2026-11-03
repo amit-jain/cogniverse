@@ -1304,6 +1304,156 @@ class TestConcurrentDispatchRuns:
         assert openai_compat.in_flight_count() == 0
 
 
+KEEPALIVE = "keep-alive"
+# Test-scale keep-alive interval: long beside a gated run's own latency
+# (milliseconds), so every keep-alive falls in the silence the test holds.
+TEST_KEEPALIVE_INTERVAL_S = 1.0
+
+
+def _gated_tokens(live_server: str, key: str, run_id: str, seen_keepalives) -> list:
+    """A gated run's stream as its events and ``KEEPALIVE`` markers, in
+    arrival order, read to its end; ``seen_keepalives`` is called with the
+    count of keep-alives so far as each arrives."""
+    tokens: List[Any] = []
+    with httpx.stream(
+        "POST",
+        f"{live_server}/ag-ui/gated_agent",
+        json=_run([_user(QUERY)], runId=run_id),
+        headers=_auth(key),
+        timeout=30.0,
+    ) as response:
+        raw = ""
+        for text in response.iter_text():
+            raw += text
+            *frames, raw = raw.split("\n\n")
+            for frame in frames:
+                if frame == ag_ui.KEEPALIVE_FRAME.rstrip("\n"):
+                    tokens.append(KEEPALIVE)
+                    seen_keepalives(tokens.count(KEEPALIVE))
+                else:
+                    tokens.append(json.loads(frame.removeprefix("data: ")))
+    assert raw == ""
+    return tokens
+
+
+def _gated_run(tenant: str, run_id: str, keepalives: int) -> list:
+    """A gated run's tokens when it was silent for ``keepalives`` intervals
+    between its ranking phase and its reply."""
+    return [
+        {"type": "RUN_STARTED", "threadId": THREAD_ID, "runId": run_id},
+        *_opening_step("gated_agent"),
+        {"type": "STEP_STARTED", "stepName": STATUS_PHASE},
+        {
+            "type": "CUSTOM",
+            "name": ag_ui.STATUS_EVENT,
+            "value": {"phase": STATUS_PHASE, "message": f"{tenant} searching"},
+        },
+        {"type": "STEP_FINISHED", "stepName": STATUS_PHASE},
+        {"type": "STEP_STARTED", "stepName": RANK_PHASE},
+        {
+            "type": "CUSTOM",
+            "name": ag_ui.STATUS_EVENT,
+            "value": {"phase": RANK_PHASE, "message": f"{tenant} ranking"},
+        },
+        *[KEEPALIVE] * keepalives,
+        "TEXT_MESSAGE_START",
+        {"type": "TEXT_MESSAGE_CONTENT", "delta": "released=True"},
+        "TEXT_MESSAGE_END",
+        {"type": "STATE_SNAPSHOT", "agent": "gated_agent", "tenant_id": tenant},
+        {"type": "STEP_FINISHED", "stepName": RANK_PHASE},
+        {
+            "type": "RUN_FINISHED",
+            "threadId": THREAD_ID,
+            "runId": run_id,
+            "outcome": {"type": "success"},
+        },
+    ]
+
+
+def _comparable(tokens: list) -> list:
+    """Tokens with the per-run message id and the result payload left out."""
+    shown: List[Any] = []
+    for token in tokens:
+        if token == KEEPALIVE or token["type"] in (
+            "TEXT_MESSAGE_START",
+            "TEXT_MESSAGE_END",
+        ):
+            shown.append(token if token == KEEPALIVE else token["type"])
+        elif token["type"] == "TEXT_MESSAGE_CONTENT":
+            shown.append({"type": token["type"], "delta": token["delta"]})
+        elif token["type"] == "STATE_SNAPSHOT":
+            snapshot = token["snapshot"]
+            shown.append(
+                {
+                    "type": token["type"],
+                    "agent": snapshot["agent"],
+                    "tenant_id": snapshot["tenant_id"],
+                }
+            )
+        else:
+            shown.append(token)
+    return shown
+
+
+class TestKeepAlive:
+    """A silent run sends keep-alive comments until its last event."""
+
+    def test_a_silent_run_sends_keep_alives_then_its_events_and_ends(
+        self, live_server, monkeypatch
+    ):
+        """The agent holds its turn until the client has read two keep-alives;
+        the stream then carries the reply and ends on ``RUN_FINISHED`` with
+        nothing after it."""
+        monkeypatch.setattr(ag_ui, "KEEPALIVE_INTERVAL_S", TEST_KEEPALIVE_INTERVAL_S)
+
+        def release_after_two(count: int) -> None:
+            if count == 2:
+                gated_release.set()
+
+        tokens = _gated_tokens(live_server, KEY_A, RUN_ID, release_after_two)
+
+        assert _comparable(tokens) == _gated_run(TENANT_A, RUN_ID, keepalives=2)
+        assert openai_compat.in_flight_count() == 0
+
+    def test_concurrent_silent_runs_each_keep_their_own_stream(
+        self, live_server, monkeypatch
+    ):
+        """Two runs for two tenants are silent at once; the gate opens only
+        once both have read two keep-alives. Each stream carries only its own
+        events, its keep-alives fall only in its silence, and it ends on its
+        own ``RUN_FINISHED``."""
+        monkeypatch.setattr(ag_ui, "KEEPALIVE_INTERVAL_S", TEST_KEEPALIVE_INTERVAL_S)
+        both_silent = threading.Barrier(2, action=gated_release.set)
+        runs = {KEY_A: (TENANT_A, "run-a"), KEY_B: (TENANT_B, "run-b")}
+        results: Dict[str, list] = {}
+        failures: List[BaseException] = []
+
+        def stream(key: str) -> None:
+            def wait_for_the_other(count: int) -> None:
+                if count == 2:
+                    both_silent.wait(timeout=GATE_SECONDS)
+
+            try:
+                results[key] = _gated_tokens(
+                    live_server, key, runs[key][1], wait_for_the_other
+                )
+            except BaseException as exc:  # surfaced on the test thread below
+                failures.append(exc)
+
+        threads = [threading.Thread(target=stream, args=(key,)) for key in runs]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert failures == []
+        for key, (tenant, run_id) in runs.items():
+            shown = _comparable(results[key])
+            assert shown == _gated_run(tenant, run_id, shown.count(KEEPALIVE))
+            assert shown.count(KEEPALIVE) in (2, 3)
+        assert openai_compat.in_flight_count() == 0
+
+
 class TestDisconnect:
     """A client that hangs up cancels the turn behind its run."""
 

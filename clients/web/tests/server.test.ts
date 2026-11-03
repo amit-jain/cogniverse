@@ -2,15 +2,24 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { lastValueFrom, toArray } from 'rxjs';
+import { Agent } from 'undici';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/app';
 import { ConfigError, loadConfig, type ServerConfig } from '../src/server/config';
-import { RuntimeUnavailableError, agentsStatus, cogniverseAgents, listAgents } from '../src/server/runtime';
+import {
+  RuntimeUnavailableError,
+  STREAM_ENDED_CODE,
+  agentsStatus,
+  cogniverseAgents,
+  listAgents,
+  untilRunError,
+} from '../src/server/runtime';
 import { TENANT_HEADER, TenantAuthUnavailableError, TenantKeys, UnknownTenantError } from '../src/server/tenants';
 import { deadUrl, json, runtimeServer, withAdmin } from './fakeRuntime';
 
 function config(runtimeUrl: string): ServerConfig {
-  return { runtimeUrl, port: 4000, host: '127.0.0.1', clientDir: '/nonexistent', harnessKeyTtlS: 3600 };
+  return { runtimeUrl, port: 4000, host: '127.0.0.1', clientDir: '/nonexistent', harnessKeyTtlS: 3600, runtimeBodyTimeoutS: 300 };
 }
 
 describe('loadConfig', () => {
@@ -26,11 +35,26 @@ describe('loadConfig', () => {
       host: '127.0.0.1',
       clientDir: '/srv/client',
       harnessKeyTtlS: 3600,
+      runtimeBodyTimeoutS: 300,
     });
     expect(
       loadConfig({ COGNIVERSE_RUNTIME_URL: 'http://rt', COGNIVERSE_WEB_HARNESS_KEY_TTL_S: '120' }, '/c')
         .harnessKeyTtlS,
     ).toBe(120);
+    expect(
+      loadConfig({ COGNIVERSE_RUNTIME_URL: 'http://rt', COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S: '2' }, '/c')
+        .runtimeBodyTimeoutS,
+    ).toBe(2);
+  });
+
+  it('rejects a runtime body timeout that is not a whole number of seconds within an hour', () => {
+    const env = { COGNIVERSE_RUNTIME_URL: 'http://rt' };
+    for (const timeout of ['0', '-5', '3601', '1.5', 'minute', ''])
+      expect(() => loadConfig({ ...env, COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S: timeout }, '/c')).toThrow(
+        new ConfigError(
+          `COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S must be a whole number of seconds from 1 to 3600, got ${timeout}.`,
+        ),
+      );
   });
 
   it('rejects a harness key ttl that is not a whole number of seconds within a week', () => {
@@ -125,6 +149,147 @@ describe('cogniverseAgents', () => {
     expect(await response.json()).toEqual({ error: 'Choose a tenant before talking to an agent.' });
     expect(agents.search_agent.headers).toEqual({});
     expect(admin.calls).toEqual([]);
+  });
+});
+
+describe('a run over the runtime stream', () => {
+  const frame = (event: object) => `data: ${JSON.stringify(event)}\n\n`;
+  const input = {
+    threadId: 'thread-1',
+    runId: 'run-1',
+    state: {},
+    messages: [{ id: 'u1', role: 'user' as const, content: 'hi' }],
+    tools: [],
+    context: [],
+    forwardedProps: {},
+  };
+
+  /** The run's events as the server's ``HttpAgent`` parses them, against a
+   * runtime whose ``/ag-ui`` route is ``stream``. */
+  async function runEvents(
+    stream: (req: IncomingMessage, res: ServerResponse) => void,
+    options: { fetchFn?: typeof fetch; abort?: AbortController } = {},
+  ): Promise<unknown[]> {
+    const [route] = withAdmin(['acme:prod'], (req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      stream(req, res);
+    });
+    const url = await runtimeServer(route);
+    const fetchFn = options.fetchFn ?? fetch;
+    const agent = cogniverseAgents(config(url), ['search_agent'], new TenantKeys(config(url), fetchFn), 'acme:prod', fetchFn)
+      .search_agent;
+    if (options.abort) agent.abortController = options.abort;
+    const events = await lastValueFrom(agent.run(input).pipe(toArray()));
+    return events.map((event) => {
+      const { rawEvent: _raw, ...rest } = event as { rawEvent?: unknown };
+      return rest;
+    });
+  }
+
+  const started = { type: 'RUN_STARTED', threadId: 'thread-1', runId: 'run-1' };
+  const finished = { type: 'RUN_FINISHED', threadId: 'thread-1', runId: 'run-1' };
+
+  it('skips the keep-alive comments the runtime sends while a run is silent', async () => {
+    const events = await runEvents((_req, res) => {
+      res.write(frame(started));
+      res.write(': keep-alive\n\n');
+      res.write(': keep-alive\n\n');
+      res.end(frame(finished));
+    });
+    expect(events).toEqual([started, finished]);
+  });
+
+  it('ends a run whose connection the runtime drops with RUN_ERROR, dropping the cut frame', async () => {
+    const events = await runEvents((req, res) => {
+      res.write(frame(started));
+      res.write('data: {"type":"TEXT_MESSAGE_ST');
+      setTimeout(() => req.socket.destroy(), 50);
+    });
+    expect(events).toEqual([
+      started,
+      {
+        type: 'RUN_ERROR',
+        message: 'The Cogniverse runtime stream ended before the run finished (other side closed).',
+        code: STREAM_ENDED_CODE,
+      },
+    ]);
+  });
+
+  it('ends a run whose runtime goes silent past the body timeout with RUN_ERROR', async () => {
+    const dispatcher = new Agent({ bodyTimeout: 300 });
+    const fetchFn = ((url: string, init?: RequestInit) => fetch(url, { ...init, dispatcher } as RequestInit)) as typeof fetch;
+    const silent: ServerResponse[] = [];
+    const events = await runEvents(
+      (_req, res) => {
+        res.write(frame(started));
+        silent.push(res);
+      },
+      { fetchFn },
+    );
+    silent.forEach((res) => res.destroy());
+    await dispatcher.close();
+    expect(events).toEqual([
+      started,
+      {
+        type: 'RUN_ERROR',
+        message: 'The Cogniverse runtime stream ended before the run finished (Body Timeout Error).',
+        code: STREAM_ENDED_CODE,
+      },
+    ]);
+  });
+
+  it("reports the run's own abort as its abort", async () => {
+    const abort = new AbortController();
+    const events = await runEvents(
+      (_req, res) => {
+        res.write(frame(started));
+        setTimeout(() => abort.abort(), 50);
+      },
+      { abort },
+    );
+    expect(events).toEqual([started, { type: 'RUN_ERROR', message: 'This operation was aborted', code: 'abort' }]);
+  });
+});
+
+describe('untilRunError', () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  /** Each chunk ``stream`` hands on, decoded. */
+  const chunksOf = async (stream: ReadableStream<Uint8Array>) => {
+    const reader = stream.getReader();
+    const chunks: string[] = [];
+    for (let read = await reader.read(); !read.done; read = await reader.read())
+      chunks.push(new TextDecoder().decode(read.value));
+    return chunks;
+  };
+
+  it('hands on whole frames however the transport split them', async () => {
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of ['data: {"a"', ':1}\n', '\ndata: {"b":2}\n\n: keep', '-alive\n\n'])
+          controller.enqueue(bytes(part));
+        controller.close();
+      },
+    });
+    expect(await chunksOf(untilRunError(source))).toEqual(['data: {"a":1}\n\ndata: {"b":2}\n\n', ': keep-alive\n\n']);
+  });
+
+  it('cancels a failed source without rejecting', async () => {
+    const failure = new TypeError('terminated');
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(failure);
+      },
+    });
+    const stream = untilRunError(source);
+    expect(await chunksOf(stream)).toEqual([
+      `data: ${JSON.stringify({
+        type: 'RUN_ERROR',
+        message: 'The Cogniverse runtime stream ended before the run finished (terminated).',
+        code: STREAM_ENDED_CODE,
+      })}\n\n`,
+    ]);
+    const errored = new ReadableStream<Uint8Array>({ start: (controller) => controller.error(failure) });
+    await expect(untilRunError(errored).cancel('done')).resolves.toBeUndefined();
   });
 });
 

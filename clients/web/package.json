@@ -21,7 +21,8 @@
     "plotly.js-dist-min": "4.1.2",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "rxjs": "7.8.1"
+    "rxjs": "7.8.1",
+    "undici": "6.29.0"
   },
   "devDependencies": {
     "@types/node": "26.6.4",

@@ -22,8 +22,10 @@ for the new tenant, and a run's results show only while the tenant they were
 produced for is active. Runs stream over the runtime's AG-UI
 surface (`POST /ag-ui/{agent}`): the reply streams token by token and status
 phases show above the chat, with the themes and draft summary an agent reports
-while it works. A run that fails says why in the conversation, and one that is
-stopped says it was cancelled; the runtime saves a cancelled run's message with
+while it works. A run that fails says why in the conversation (a run whose
+runtime stream drops or goes silent past the body timeout ends with "The
+Cogniverse runtime stream ended before the run finished (<reason>).", and the
+server keeps serving), and one that is stopped says it was cancelled; the runtime saves a cancelled run's message with
 a cancelled marker, so after a reload the conversation shows the message and
 "The run was cancelled.". An empty message cannot be sent. A search reply names
 each hit by its title (and a video segment's time range), never by its backend
@@ -131,6 +133,7 @@ Use Node.js 22. Copy `.env.example` to `.env` and set:
 | `PORT` | Port the server listens on (default `4000`) |
 | `HOST` | Interface the server binds (default `127.0.0.1`) |
 | `COGNIVERSE_WEB_HARNESS_KEY_TTL_S` | Lifetime in seconds of each harness key the server mints, 1–604800 (default `3600`); a server that stops without revoking its keys leaves them valid at most this long |
+| `COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S` | Seconds a runtime response may send nothing before the server fails it, 1–3600 (default `300`); the runtime sends a keep-alive every 15 s while a run is silent |
 
 The Analytics view's trace links and the Evaluation view's dataset links point
 at the runtime's `PHOENIX_UI_URL` (chart value `phoenix.uiUrl`, the Phoenix UI
@@ -175,7 +178,9 @@ export and settings, the summarize stream, the default agent, the run notices,
 error, route, JSON-field and event-stream parsing, the active tenant and its
 registration check, the Analytics view's figures and exports, the server's
 configuration, agent listing and status, per-tenant keys, thread restore
-(a cancelled run's marker as its notice) and ownership, and the runtime proxy against local HTTP sockets.
+(a cancelled run's marker as its notice) and ownership, a run's stream
+(keep-alive comments skipped, a dropped or timed-out runtime stream ending on
+`RUN_ERROR`), and the runtime proxy against local HTTP sockets.
 `tests/runtime/integration/test_web_client_ag_ui.py` installs this lockfile,
 runs the server from source against the runtime's routers and drives it with
 the published `@ag-ui/client`. `tests/runtime/integration/test_web_agent_workspace.py`

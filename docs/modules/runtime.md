@@ -1724,6 +1724,10 @@ The response is SSE, one AG-UI event per `data:` line:
 | `RUN_FINISHED` | last; `outcome.pendingToolCallIds` lists a suspended run's calls |
 | `RUN_ERROR` | last, in place of `RUN_FINISHED`, when the turn failed or its reply could not be saved to the thread |
 
+While a run sends no event for `KEEPALIVE_INTERVAL_S` (15 s) it sends a
+`: keep-alive` SSE comment, which clients skip, so no idle timeout between the
+runtime and a client cuts a run on a slow step; none follows the last event.
+
 Token streaming, the answer-field filter and the reconciliation with the final
 payload are the `/v1` live-token path (`openai_compat.answer_token_events`); an
 agent without `streams_answer_tokens`, or a run resuming a tool exchange, runs
