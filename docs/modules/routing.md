@@ -517,7 +517,10 @@ through `pending -> assigned -> completed` states in Redis, so every runtime pro
 queue. Every request belongs to one tenant: `for_tenant(tenant_id)` (simple or `org:tenant` form,
 `ValueError` when malformed) gives the tenant's `TenantAnnotationQueue`, which reads and moves only
 that tenant's requests — a span of another tenant is not found — and `delete_tenant(tenant_id)`
-removes every request of a tenant, returning how many. Each tenant's requests live under keys of
+marks a tenant deleted and removes every request of it, returning how many. The mark
+(`<key_prefix>:deleted-tenant:<tenant>`) is set in the script that removes the first batch and read in
+the enqueue script, so from then on `enqueue_batch` raises `AnnotationTenantDeletedError` and writes
+nothing; `clear_tenant_deleted(tenant_id)` removes it (False when the tenant was not marked). Each tenant's requests live under keys of
 their own (`<key_prefix>:tenant:<tenant>:...`): each request is a hash, one sorted set per status
 indexes them, and every transition runs in one Lua script that checks the current status first, so a
 tenant's reads never touch another tenant's entries. The tenant queue's methods are coroutines:

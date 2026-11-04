@@ -51,6 +51,7 @@ from cogniverse_core.common.tenant_utils import (
     mark_tenant_deleted,
     parse_tenant_id,
     tenant_delete_pending,
+    tenant_is_deleted,
 )
 from cogniverse_core.memory.manager import (
     MEMORY_BASE_SCHEMA,
@@ -811,6 +812,22 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                         detail=f"Tenant {tenant_full_id} already exists",
                     )
 
+                # A tenant id deleted earlier is free again once created: its
+                # deletion marks would refuse the schema deploys below and the
+                # tenant's annotation requests.
+                try:
+                    await _free_deleted_tenant_id(config_manager.store, tenant_full_id)
+                except AnnotationQueueUnavailableError as exc:
+                    raise failure_response(
+                        503,
+                        "annotation_queue_unavailable",
+                        f"Tenant {tenant_full_id} was not created: the annotation "
+                        "queue did not answer while clearing the tenant's deletion "
+                        "mark; retry.",
+                        exc,
+                        tenant_id=tenant_full_id,
+                    ) from exc
+
                 # Auto-create org if doesn't exist
                 org_created = False
                 org = await get_organization_internal(org_id)
@@ -845,12 +862,6 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                             detail=f"Failed to auto-create organization {org.org_id} in backend",
                         )
                     org_created = True
-
-                # A tenant id deleted earlier is free again once created: its
-                # deletion marker would refuse the schema deploys below.
-                await asyncio.to_thread(
-                    clear_tenant_deleted, config_manager.store, tenant_full_id
-                )
 
                 # Deploy schemas for tenant via Backend.
                 base_schemas = request.base_schemas or list(TENANT_BASE_SCHEMAS)
@@ -1640,6 +1651,25 @@ async def _delete_tenant_objects(config_manager, tenant_id: str) -> tuple[int, b
     return removed, not refused
 
 
+async def _free_deleted_tenant_id(store, tenant_id: str) -> None:
+    """Clear the deletion marks of ``tenant_id``, when it is marked: the
+    annotation queue's first, then the config store's, so a failure between
+    them leaves the tenant marked and a retry clears both.
+
+    Raises:
+        AnnotationQueueUnavailableError: The queue did not answer; the
+            tenant stays marked deleted.
+    """
+    if not await asyncio.to_thread(tenant_is_deleted, store, tenant_id):
+        return
+    if _annotation_queue is None:
+        raise RuntimeError(
+            "Freeing a deleted tenant id needs the annotation queue wired"
+        )
+    await _annotation_queue.clear_tenant_deleted(tenant_id)
+    await asyncio.to_thread(clear_tenant_deleted, store, tenant_id)
+
+
 async def _delete_tenant_annotations(tenant_id: str) -> tuple[int, bool]:
     """Remove the tenant's queued annotation requests. Returns how many were
     removed and whether none is left. Nothing raises: a queue that does not
@@ -1872,7 +1902,17 @@ async def _delete_tenant(
             and annotations_deleted
         ):
             # Nothing existed to delete: the tenant id stays free to use.
-            await asyncio.to_thread(clear_tenant_deleted, store, canonical_tid)
+            try:
+                await _free_deleted_tenant_id(store, canonical_tid)
+            except AnnotationQueueUnavailableError as exc:
+                raise failed(
+                    503,
+                    "annotation_queue_unavailable",
+                    f"Tenant {canonical_tid} had nothing to delete but stays "
+                    "marked deleted: the annotation queue did not answer while "
+                    "clearing its deletion mark; retry the delete.",
+                    exc,
+                ) from exc
             return None
 
         try:

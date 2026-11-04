@@ -17,6 +17,12 @@ processes completing the same request at once exactly one writes the label.
 Completed and expired requests are removed ``retention_seconds`` after they
 finished; open requests stay until they finish, at most ``max_open`` of them
 per tenant.
+
+:meth:`AnnotationQueue.delete_tenant` marks the tenant deleted in the script
+that removes its first requests, and the enqueue script refuses a marked
+tenant, so no enqueue lands after a tenant's delete began clearing its queue.
+The mark stays until :meth:`AnnotationQueue.clear_tenant_deleted`, which a
+create of the tenant calls.
 """
 
 from __future__ import annotations
@@ -89,6 +95,18 @@ class AnnotationCompletionInProgressError(RuntimeError):
     """Raised when another completion holds or took the request's claim."""
 
 
+class AnnotationTenantDeletedError(RuntimeError):
+    """Raised for an enqueue of a tenant whose delete has begun clearing its
+    queue; nothing of the batch is added."""
+
+    def __init__(self, tenant_id: str):
+        super().__init__(
+            f"Tenant '{tenant_id}' has been deleted; its annotation requests are "
+            "not queued until the tenant is created again"
+        )
+        self.tenant_id = tenant_id
+
+
 @dataclass(frozen=True)
 class CompletionClaim:
     """A held right to complete one request."""
@@ -144,15 +162,18 @@ end
     % _SWEEP_BATCH
 )
 
-# ARGV: prefix, max_open, sweep cutoff ms, count, then per request: span id,
-# pending score, priority, field count, fields and values.
+# ARGV: prefix, deletion mark key, max_open, sweep cutoff ms, count, then per
+# request: span id, pending score, priority, field count, fields and values.
 _ENQUEUE_SCRIPT = (
     _LUA_HELPERS
     + """
-sweep(ARGV[3])
+if redis.call('EXISTS', ARGV[2]) == 1 then
+  return {-2, 0}
+end
+sweep(ARGV[4])
 local open = redis.call('ZCARD', p .. ':pending') + redis.call('ZCARD', p .. ':assigned')
-local fresh, seen, pos = {}, {}, 5
-for _ = 1, tonumber(ARGV[4]) do
+local fresh, seen, pos = {}, {}, 6
+for _ = 1, tonumber(ARGV[5]) do
   local span, count = ARGV[pos], tonumber(ARGV[pos + 3])
   if not seen[span] and redis.call('EXISTS', item(span)) == 0 then
     fresh[#fresh + 1] = pos
@@ -160,7 +181,7 @@ for _ = 1, tonumber(ARGV[4]) do
   seen[span] = true
   pos = pos + 4 + 2 * count
 end
-if open + #fresh > tonumber(ARGV[2]) then
+if open + #fresh > tonumber(ARGV[3]) then
   return {-1, open}
 end
 for _, at in ipairs(fresh) do
@@ -280,11 +301,13 @@ return {
     % _SWEEP_BATCH
 )
 
-# ARGV: prefix. Removes up to one batch of requests of each status; returns
-# how many it removed and how many remain.
+# ARGV: prefix, deletion mark key. Marks the tenant deleted, then removes up
+# to one batch of requests of each status; returns how many it removed and
+# how many remain.
 _DELETE_SCRIPT = (
     _LUA_HELPERS
     + """
+redis.call('SET', ARGV[2], '1')
 local removed = 0
 for _, status in ipairs({'pending', 'assigned', 'completed', 'expired'}) do
   local index = p .. ':' .. status
@@ -401,18 +424,35 @@ class AnnotationQueue:
         validate_tenant_id(tenant)
         return TenantAnnotationQueue(self, tenant)
 
+    def _deletion_mark(self, tenant_id: str) -> str:
+        return f"{self._prefix}:deleted-tenant:{tenant_id}"
+
     async def delete_tenant(self, tenant_id: str) -> int:
-        """Remove every request of ``tenant_id``; returns how many."""
+        """Mark ``tenant_id`` deleted and remove every request of it;
+        returns how many. From its first batch on, every enqueue of the
+        tenant raises :class:`AnnotationTenantDeletedError`."""
         queue = self.for_tenant(tenant_id)
         removed = 0
         while True:
             batch, remaining = await queue._run(
                 self._delete_script,
                 f"delete the requests of tenant {queue.tenant_id}",
+                queue._deletion_mark,
             )
             removed += batch
             if remaining == 0:
                 return removed
+
+    async def clear_tenant_deleted(self, tenant_id: str) -> bool:
+        """Remove the deletion mark of ``tenant_id`` so it enqueues again;
+        False when it was not marked."""
+        queue = self.for_tenant(tenant_id)
+        try:
+            return bool(await self._redis.delete(queue._deletion_mark))
+        except RedisError as exc:
+            raise AnnotationQueueUnavailableError(
+                f"{_UNAVAILABLE}: clear the deletion mark of tenant {queue.tenant_id}"
+            ) from exc
 
 
 class TenantAnnotationQueue:
@@ -423,6 +463,7 @@ class TenantAnnotationQueue:
         self._queue = queue
         self.tenant_id = tenant_id
         self._prefix = f"{queue._prefix}:tenant:{tenant_id}"
+        self._deletion_mark = queue._deletion_mark(tenant_id)
 
     async def _run(self, script, operation: str, *args):
         try:
@@ -445,10 +486,13 @@ class TenantAnnotationQueue:
                 of the requests is added.
             AnnotationQueueFullError: If the new requests would take the
                 tenant's open requests past ``max_open``; none is added.
+            AnnotationTenantDeletedError: If the tenant's delete has begun
+                clearing its queue; none is added.
         """
         queue = self._queue
         now = queue._clock()
         args: List[str] = [
+            self._deletion_mark,
             str(queue._max_open),
             str(_ms(now) - queue._retention_ms),
             str(len(requests)),
@@ -473,6 +517,8 @@ class TenantAnnotationQueue:
         enqueued, count = await self._run(
             queue._enqueue_script, "enqueue requests", *args
         )
+        if enqueued == -2:
+            raise AnnotationTenantDeletedError(self.tenant_id)
         if enqueued < 0:
             raise AnnotationQueueFullError(
                 f"annotation queue of tenant {self.tenant_id} holds {count} open "

@@ -45,7 +45,10 @@ from cogniverse_agents.routing.annotation_agent import (
     AnnotationRequest,
     AnnotationStatus,
 )
-from cogniverse_agents.routing.annotation_queue import AnnotationQueue
+from cogniverse_agents.routing.annotation_queue import (
+    AnnotationQueue,
+    AnnotationTenantDeletedError,
+)
 from cogniverse_core.common.tenant_utils import TenantDeletedError, tenant_is_deleted
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_runtime.admin import tenant_manager as tm
@@ -110,11 +113,14 @@ async def task_events(shared_state_redis):
 
 
 @pytest.fixture
-async def annotation_queue(shared_state_redis):
+def annotation_queue_prefix():
+    return f"test:annotation-queue:{uuid.uuid4().hex}"
+
+
+@pytest.fixture
+async def annotation_queue(shared_state_redis, annotation_queue_prefix):
     """The annotation queue tenant deletes empty, under keys of its own."""
-    return AnnotationQueue(
-        shared_state_redis, key_prefix=f"test:annotation-queue:{uuid.uuid4().hex}"
-    )
+    return AnnotationQueue(shared_state_redis, key_prefix=annotation_queue_prefix)
 
 
 @pytest.fixture
@@ -4290,3 +4296,119 @@ async def test_an_unreachable_annotation_queue_leaves_the_delete_pending_until_i
     assert after == (_NONE_QUEUED, _THREE_QUEUED)
     assert _error_lines(caplog) == []
     assert tenant_delete_pending(store, tenant_id) is False
+
+
+async def _tenant_queue_keys(redis, prefix: str, tenant_id: str) -> list:
+    return sorted(
+        [key async for key in redis.scan_iter(f"{prefix}:tenant:{tenant_id}:*")]
+    )
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_a_deleted_tenants_queue_refuses_enqueues_until_it_is_created_again(
+    wired_tenant_manager, annotation_queue, annotation_queue_prefix, shared_state_redis
+):
+    """An annotation cycle enqueueing after the delete cleared the tenant's
+    queue is refused and writes nothing; the tenant created again enqueues
+    into an empty queue."""
+    tenant_id = _unique_tenant()
+    spans = await _queue_requests(annotation_queue, tenant_id)
+    await _create_bare_tenant(tenant_id)
+    tenant_queue = annotation_queue.for_tenant(tenant_id)
+
+    await tm.delete_tenant_internal(tenant_id)
+    with pytest.raises(AnnotationTenantDeletedError) as refused:
+        await tenant_queue.enqueue(_annotation_request("late", tenant_id))
+    left = await _tenant_queue_keys(
+        shared_state_redis, annotation_queue_prefix, tenant_id
+    )
+    await _create_bare_tenant(tenant_id)
+    try:
+        landed = await tenant_queue.enqueue(_annotation_request("fresh", tenant_id))
+        recreated = await _queued(annotation_queue, tenant_id, [*spans, "fresh"])
+    finally:
+        await tm.delete_tenant_internal(tenant_id)
+
+    assert str(refused.value) == (
+        f"Tenant '{tenant_id}' has been deleted; its annotation requests are not "
+        "queued until the tenant is created again"
+    )
+    assert left == []
+    assert landed is True
+    assert recreated == (
+        {"total": 1, "by_status": {"pending": 1}, "by_priority": {"high": 1}},
+        [None, None, None, AnnotationStatus.PENDING],
+    )
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_a_delete_of_nothing_leaves_the_tenant_id_free_to_enqueue(
+    wired_tenant_manager, annotation_queue
+):
+    """A delete that found nothing clears the queue's deletion mark with the
+    config store's, so the id enqueues as any other."""
+    tenant_id = _unique_tenant()
+
+    with pytest.raises(HTTPException) as missing:
+        await tm.delete_tenant_internal(tenant_id)
+    landed = await annotation_queue.for_tenant(tenant_id).enqueue(
+        _annotation_request("first", tenant_id)
+    )
+
+    assert missing.value.status_code == 404
+    assert landed is True
+    assert tenant_is_deleted(tm._config_manager.store, tenant_id) is False
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_a_create_whose_annotation_queue_does_not_answer_leaves_the_tenant_deleted(
+    wired_tenant_manager, own_redis
+):
+    """Creating a deleted tenant again clears the queue's deletion mark
+    before the config store's. With the queue's Redis paused the create
+    answers 503 and creates nothing: the tenant stays marked deleted in the
+    config store. Once Redis answers, the create succeeds and the tenant
+    enqueues again."""
+    from cogniverse_runtime.shared_state import connect_shared_state_redis
+
+    url, pause, resume = own_redis
+    redis = await connect_shared_state_redis(url, timeout_seconds=1.0)
+    queue = AnnotationQueue(redis, key_prefix="test:annotation-queue")
+    tm.set_annotation_queue(queue)
+    store = tm._config_manager.store
+    tenant_id = _unique_tenant()
+    try:
+        await _create_bare_tenant(tenant_id)
+        await tm.delete_tenant_internal(tenant_id)
+        pause()
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await _create_bare_tenant(tenant_id)
+        finally:
+            resume()
+        marked = tenant_is_deleted(store, tenant_id)
+        record = await tm.get_tenant_internal(tenant_id)
+
+        await _create_bare_tenant(tenant_id)
+        landed = await queue.for_tenant(tenant_id).enqueue(
+            _annotation_request("after", tenant_id)
+        )
+        await tm.delete_tenant_internal(tenant_id)
+    finally:
+        await redis.aclose()
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        503,
+        {
+            "error": "annotation_queue_unavailable",
+            "message": f"Tenant {tenant_id} was not created: the annotation queue "
+            "did not answer while clearing the tenant's deletion mark; retry.",
+            "failure": "AnnotationQueueUnavailableError",
+            "tenant_id": tenant_id,
+        },
+    )
+    assert (marked, record) == (True, None)
+    assert landed is True

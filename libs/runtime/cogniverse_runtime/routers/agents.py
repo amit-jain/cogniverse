@@ -15,6 +15,7 @@ from cogniverse_agents.routing.annotation_queue import (
     AnnotationQueue,
     AnnotationQueueFullError,
     AnnotationQueueUnavailableError,
+    AnnotationTenantDeletedError,
     TenantAnnotationQueue,
 )
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
@@ -487,7 +488,8 @@ async def enqueue_annotations(
     request naming none or another tenant refuses the batch with 400.
     Duplicated span_ids (already in the tenant's queue) are skipped. A batch
     that would take the tenant's open requests past the queue's limit is
-    refused whole with 429.
+    refused whole with 429, and a batch of a tenant whose delete has begun
+    clearing its queue with 410 ``tenant_deleted``.
     """
     from cogniverse_agents.routing.annotation_agent import AnnotationRequest
 
@@ -508,6 +510,15 @@ async def enqueue_annotations(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AnnotationQueueFullError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except AnnotationTenantDeletedError as exc:
+        raise failure_response(
+            410,
+            "tenant_deleted",
+            f"Tenant {queue.tenant_id} has been deleted; its annotation requests "
+            "are not queued until it is created again.",
+            exc,
+            tenant_id=queue.tenant_id,
+        ) from exc
     except AnnotationQueueUnavailableError as exc:
         raise _queue_unavailable(exc, queue) from exc
     return {

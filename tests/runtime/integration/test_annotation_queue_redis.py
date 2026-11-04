@@ -32,6 +32,7 @@ from cogniverse_agents.routing.annotation_queue import (
     AnnotationQueue,
     AnnotationQueueFullError,
     AnnotationQueueUnavailableError,
+    AnnotationTenantDeletedError,
     EnqueueOutcome,
 )
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
@@ -908,6 +909,9 @@ class TestRedisFailures:
             "delete the requests of tenant acme:acme": lambda: store.delete_tenant(
                 TENANT
             ),
+            "clear the deletion mark of tenant acme:acme": lambda: (
+                store.clear_tenant_deleted(TENANT)
+            ),
         }
         try:
             for operation, call in operations.items():
@@ -1181,7 +1185,9 @@ class TestTenantScope:
         assert removed == 1201
         assert await queue.statistics() == EMPTY_STATISTICS
         assert (await queue.get("shared"), await queue.get("a-0000")) == (None, None)
-        assert await _keys(shared_state_redis, prefix) == others_keys
+        assert await _keys(shared_state_redis, prefix) == sorted(
+            [*others_keys, f"{prefix}:deleted-tenant:{TENANT}"]
+        )
         assert await other.statistics() == {
             "total": 2,
             "by_status": {"pending": 1, "assigned": 1},
@@ -1273,6 +1279,150 @@ class TestConcurrentTenants:
         assert [r.to_dict() for r in stored] == [r.to_dict() for r in labelled]
         done = {"total": 1, "by_status": {"completed": 1}, "by_priority": {"medium": 1}}
         assert statistics == [done, done, EMPTY_STATISTICS]
+
+
+DELETED = (
+    "Tenant 'acme:acme' has been deleted; its annotation requests are not "
+    "queued until the tenant is created again"
+)
+
+
+def _tenant_keys(redis, prefix: str, tenant: str):
+    return _keys(redis, f"{prefix}:tenant:{tenant}")
+
+
+class TestDeletedTenant:
+    """Once a tenant's delete has begun clearing its queue, every enqueue of
+    the tenant is refused in the script that would write it, until the
+    tenant is created again."""
+
+    async def test_an_enqueue_after_the_delete_began_is_refused_and_writes_nothing(
+        self, shared_state_redis, store, queue, other, prefix
+    ):
+        await queue.enqueue(_request("a-1"))
+        await other.enqueue(_request("b-1", tenant_id=OTHER))
+
+        removed = await store.delete_tenant(TENANT)
+        with pytest.raises(AnnotationTenantDeletedError) as refused:
+            await queue.enqueue_batch([_request("a-2"), _request("a-3")])
+        landed = await other.enqueue(_request("b-2", tenant_id=OTHER))
+
+        assert removed == 1
+        assert (str(refused.value), refused.value.tenant_id) == (DELETED, TENANT)
+        assert await _tenant_keys(shared_state_redis, prefix, TENANT) == []
+        assert await _keys(shared_state_redis, prefix) == sorted(
+            [
+                f"{prefix}:deleted-tenant:{TENANT}",
+                f"{prefix}:tenant:{OTHER}:item:b-1",
+                f"{prefix}:tenant:{OTHER}:item:b-2",
+                f"{prefix}:tenant:{OTHER}:pending",
+                f"{prefix}:tenant:{OTHER}:priority",
+            ]
+        )
+        assert landed is True
+        assert await queue.statistics() == EMPTY_STATISTICS
+
+    async def test_a_tenant_created_again_enqueues_into_an_empty_queue(
+        self, shared_state_redis, store, queue, prefix
+    ):
+        await queue.enqueue_batch([_request("a-1"), _request("a-2")])
+        await store.delete_tenant(TENANT)
+
+        cleared = await store.clear_tenant_deleted(TENANT)
+        cleared_again = await store.clear_tenant_deleted(TENANT)
+        landed = await queue.enqueue_batch([_request("a-3")])
+
+        assert (cleared, cleared_again) == (True, False)
+        assert landed == EnqueueOutcome(enqueued=1, total=1)
+        assert await queue.statistics() == {
+            "total": 1,
+            "by_status": {"pending": 1},
+            "by_priority": {"medium": 1},
+        }
+        assert [r.span_id for r in (await queue.snapshot()).pending] == ["a-3"]
+        assert await _keys(shared_state_redis, prefix) == sorted(
+            [
+                f"{prefix}:tenant:{TENANT}:item:a-3",
+                f"{prefix}:tenant:{TENANT}:pending",
+                f"{prefix}:tenant:{TENANT}:priority",
+            ]
+        )
+
+    async def test_a_simple_tenant_id_marks_and_clears_its_canonical_queue(
+        self, store, queue
+    ):
+        await store.delete_tenant("acme")
+
+        with pytest.raises(AnnotationTenantDeletedError) as refused:
+            await queue.enqueue(_request("a-1"))
+        cleared = await store.clear_tenant_deleted("acme")
+
+        assert str(refused.value) == DELETED
+        assert cleared is True
+        assert await queue.enqueue(_request("a-1")) is True
+
+    async def test_enqueues_racing_a_delete_leave_the_tenant_nothing(
+        self, shared_state_redis_url, shared_state_redis, prefix, clock
+    ):
+        """Twelve clients enqueue the tenant's requests, three another
+        tenant's, and one deletes the tenant, released together while the
+        tenant holds 1,200 requests, so the delete runs in three batches.
+        Whatever the order, each of the tenant's enqueues lands before the
+        delete's first batch (and is removed by it) or is refused; the
+        tenant's keys end empty and every other tenant's request lands."""
+        clients = [await connect_shared_state_redis(shared_state_redis_url)]
+        seed = AnnotationQueue(clients[0], key_prefix=prefix, clock=clock)
+        await seed.for_tenant(TENANT).enqueue_batch(
+            [_request(f"seed-{i:04d}") for i in range(1200)]
+        )
+        clients += [
+            await connect_shared_state_redis(shared_state_redis_url) for _ in range(15)
+        ]
+        stores = [
+            AnnotationQueue(client, key_prefix=prefix, clock=clock)
+            for client in clients
+        ]
+        barrier = asyncio.Barrier(len(stores))
+
+        async def enqueue(index, tenant):
+            queue = stores[index].for_tenant(tenant)
+            await barrier.wait()
+            try:
+                return await queue.enqueue(_request(f"r-{index}", tenant_id=tenant))
+            except AnnotationTenantDeletedError as refused:
+                return str(refused)
+
+        async def delete():
+            await barrier.wait()
+            return await stores[0].delete_tenant(TENANT)
+
+        try:
+            removed, *results = await asyncio.gather(
+                delete(),
+                *(enqueue(i, TENANT) for i in range(1, 13)),
+                *(enqueue(i, OTHER) for i in range(13, 16)),
+            )
+            mine = stores[0].for_tenant(TENANT)
+            after = (
+                await _tenant_keys(shared_state_redis, prefix, TENANT),
+                await mine.statistics(),
+                await stores[0].for_tenant(OTHER).statistics(),
+            )
+            with pytest.raises(AnnotationTenantDeletedError):
+                await mine.enqueue(_request("late"))
+        finally:
+            for client in clients:
+                await client.aclose()
+
+        landed = results[:12].count(True)
+        assert [r for r in results[:12] if r is not True and r != DELETED] == []
+        assert removed == 1200 + landed
+        assert results[12:] == [True, True, True]
+        assert after == (
+            [],
+            EMPTY_STATISTICS,
+            {"total": 3, "by_status": {"pending": 3}, "by_priority": {"medium": 3}},
+        )
 
 
 def _payload(span_id: str, tenant_id=TENANT, **fields) -> dict:
@@ -1478,6 +1628,96 @@ class TestTenantRoutes:
             EMPTY_STATISTICS,
             EMPTY_STATISTICS,
         )
+
+    async def test_enqueue_for_a_deleted_tenant_answers_410_and_writes_nothing(
+        self, shared_state_redis, store, prefix, route
+    ):
+        async def enqueue(client, tenant, span):
+            answer = await client.post(
+                "/agents/annotations/queue/enqueue",
+                params={"tenant_id": tenant},
+                json={"requests": [_payload(span, tenant_id=tenant)]},
+            )
+            return answer.status_code, answer.json()
+
+        async with route(store) as client:
+            before = await enqueue(client, TENANT, "a-1")
+            await store.delete_tenant(TENANT)
+            refused = await enqueue(client, TENANT, "a-2")
+            others = await enqueue(client, OTHER, "b-1")
+            listed = await client.get(
+                "/agents/annotations/queue", params={"tenant_id": TENANT}
+            )
+            await store.clear_tenant_deleted(TENANT)
+            recreated = await enqueue(client, TENANT, "a-3")
+
+        assert before == (200, {"enqueued": 1, "skipped": 0, "queue_total": 1})
+        assert refused == (
+            410,
+            {
+                "detail": {
+                    "error": "tenant_deleted",
+                    "message": "Tenant acme:acme has been deleted; its annotation "
+                    "requests are not queued until it is created again.",
+                    "failure": "AnnotationTenantDeletedError",
+                    "tenant_id": TENANT,
+                }
+            },
+        )
+        assert others == (200, {"enqueued": 1, "skipped": 0, "queue_total": 1})
+        assert (listed.status_code, listed.json()["statistics"]) == (
+            200,
+            EMPTY_STATISTICS,
+        )
+        assert recreated == (200, {"enqueued": 1, "skipped": 0, "queue_total": 1})
+        assert await _tenant_keys(shared_state_redis, prefix, TENANT) == sorted(
+            [
+                f"{prefix}:tenant:{TENANT}:item:a-3",
+                f"{prefix}:tenant:{TENANT}:pending",
+                f"{prefix}:tenant:{TENANT}:priority",
+            ]
+        )
+
+    async def test_a_paused_redis_refuses_a_deleted_tenants_enqueue_with_503(
+        self, own_redis, prefix, route
+    ):
+        """The deletion mark is read in the script that would write, so a
+        Redis that does not answer refuses the enqueue as unavailable and,
+        once it answers again, holds nothing of the tenant but its mark."""
+        url, pause, resume = own_redis
+        client = await connect_shared_state_redis(url, timeout_seconds=1.5)
+        store = AnnotationQueue(client, key_prefix=prefix)
+        await store.for_tenant(TENANT).enqueue(_request("a-1"))
+        await store.delete_tenant(TENANT)
+        pause()
+        try:
+            async with route(store) as http:
+                answer = await http.post(
+                    "/agents/annotations/queue/enqueue",
+                    params={"tenant_id": TENANT},
+                    json={"requests": [_payload("a-2")]},
+                )
+        finally:
+            resume()
+        try:
+            keys = await _keys(client, prefix)
+            with pytest.raises(AnnotationTenantDeletedError):
+                await store.for_tenant(TENANT).enqueue(_request("a-2"))
+        finally:
+            await client.aclose()
+
+        assert (answer.status_code, answer.json()) == (
+            503,
+            {
+                "detail": {
+                    "error": "annotation_queue_unavailable",
+                    "message": "The annotation queue did not answer; retry.",
+                    "failure": "AnnotationQueueUnavailableError",
+                    "tenant_id": TENANT,
+                }
+            },
+        )
+        assert keys == [f"{prefix}:deleted-tenant:{TENANT}"]
 
     async def test_duplicates_skip_and_a_full_tenant_answers_429(
         self, shared_state_redis, prefix, clock, route
