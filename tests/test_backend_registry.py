@@ -122,6 +122,11 @@ class MockSearchBackend(SearchBackend):
     def health_check(self) -> bool:
         return True
 
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ):
+        return iter([])
+
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True
     ):
@@ -216,6 +221,11 @@ class MockFullBackend(Backend):
 
     def health_check(self) -> bool:
         return True
+
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ):
+        return iter([])
 
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True

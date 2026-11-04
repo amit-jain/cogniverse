@@ -47,6 +47,11 @@ class MockSearchBackend(SearchBackend):
     def get_statistics(self) -> dict:
         return {}
 
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ):
+        return iter([])
+
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True
     ):
@@ -109,6 +114,7 @@ def test_the_search_interface_declares_no_profile_mutation():
         "get_statistics",
         "health_check",
         "initialize",
+        "iter_documents",
         "search",
     ]
 
@@ -352,6 +358,11 @@ class TestBackendRegistryIngestionTenantIsolation:
 
             def get_statistics(self) -> dict:
                 return {}
+
+            def iter_documents(
+                self, schema=None, fields=None, filters=None, max_documents=None
+            ):
+                return iter([])
 
             def export_embeddings(
                 self,

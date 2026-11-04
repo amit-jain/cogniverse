@@ -1755,10 +1755,17 @@ must be between 1 and 64, and a source search whose
 `ValueError` without querying Vespa. A response with errors, degraded coverage
 or missing grouping raises `VespaError`.
 
-`export_embeddings()` defaults to the backend's configured schema; an explicit
-`schema` argument overrides it for that call. It walks Vespa's Document v1
-continuation pages. Every page must return HTTP 200; an initial or continuation
-failure raises with the visit route instead of returning an empty or partial export.
+`iter_documents()` and `export_embeddings()` default to the backend's
+configured schema; an explicit `schema` argument overrides it for that call.
+`iter_documents()` walks Vespa's Document v1 continuation pages of
+`VISIT_PAGE_DOCUMENTS` (16) documents, reading only `fields` when given (the
+visit's `fieldSet`), and parses each page as it streams in (ijson), so it holds
+the document being parsed and the one last yielded however many documents Vespa
+puts in a page; a page with no documents and a continuation is walked past.
+Every page must return HTTP 200 and parse in full; a failed or cut-short page
+raises `RuntimeError` naming the visit route and continuation instead of ending
+the read early. `export_embeddings()` collects `iter_documents()` into a list,
+leaving out tensor fields when `include_embeddings` is False.
 
 Search retries use the `RetryConfig` supplied to the constructor, including
 after `initialize()` is called. Reconstructed results retain the query content

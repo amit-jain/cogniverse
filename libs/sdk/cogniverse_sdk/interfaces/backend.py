@@ -7,7 +7,7 @@ to integrate with the Cogniverse system.
 
 from abc import ABC, abstractmethod
 from threading import Lock
-from typing import Any, ContextManager, Dict, Iterator, List, Optional
+from typing import Any, ContextManager, Dict, Iterator, List, Optional, Sequence
 
 from cogniverse_sdk.document import Document, SearchResult
 
@@ -244,6 +244,35 @@ class SearchBackend(ABC):
         pass
 
     @abstractmethod
+    def iter_documents(
+        self,
+        schema: Optional[str] = None,
+        fields: Optional[Sequence[str]] = None,
+        filters: Optional[Dict[str, Any]] = None,
+        max_documents: Optional[int] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """
+        Yield up to ``max_documents`` documents of a deployed schema one at
+        a time, holding only the documents in hand rather than the whole
+        read, so a caller that keeps a summary of each document reads a
+        schema of any size in bounded memory.
+
+        Args:
+            schema: Deployed schema name; the backend's own schema when None
+            fields: The only stored fields to read; every field when None
+            filters: Field equality filters
+            max_documents: Most documents to yield
+
+        Yields:
+            One dict per document: its ``id`` and the fields it holds
+
+        Raises:
+            RuntimeError: The backend could not be read in full; documents
+                already yielded are not the whole read
+        """
+        pass
+
+    @abstractmethod
     def export_embeddings(
         self,
         schema: Optional[str] = None,
@@ -254,7 +283,8 @@ class SearchBackend(ABC):
         """
         Read up to ``max_documents`` documents of a deployed schema with all
         their stored fields, embeddings included unless
-        ``include_embeddings`` is False.
+        ``include_embeddings`` is False. The whole read is held in memory;
+        ``iter_documents`` reads one document at a time.
 
         Args:
             schema: Deployed schema name; the backend's own schema when None

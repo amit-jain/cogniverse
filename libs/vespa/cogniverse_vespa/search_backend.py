@@ -21,8 +21,9 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Deque, Dict, List, Optional, Union
+from typing import Any, Deque, Dict, Iterator, List, Optional, Sequence, Union
 
+import ijson
 import numpy as np
 import requests
 from vespa.exceptions import VespaError
@@ -80,6 +81,10 @@ _SOURCE_COLLAPSE_FETCH_LIMIT_CEILING = 256
 _SOURCE_COLLAPSE_OVERSAMPLE_MAX = 64
 # Vespa's default grouping.globalMaxGroups: groups plus summaries per query.
 _SOURCE_GROUPING_MAX_ROWS = 10000
+# Documents asked of each document/v1 visit response.
+VISIT_PAGE_DOCUMENTS = 16
+# Bytes of a visit response read off the stream at a time.
+_VISIT_READ_BYTES = 64 * 1024
 
 
 def _schema_source_identity_field(
@@ -438,6 +443,53 @@ def _validate_filter_field_name(field_name: object) -> str:
             "Vespa field identifiers ([A-Za-z_][A-Za-z0-9_]*)"
         )
     return field_name
+
+
+def _visit_page(
+    visit_url: str, params: Dict[str, Any], continuation: List[str]
+) -> Iterator[Dict[str, Any]]:
+    """Yield each document of one document/v1 visit response as it is
+    parsed off the stream, as its ``id`` and fields; the page's continuation
+    token, when it has one, is appended to ``continuation``. Raises
+    RuntimeError naming the page when it cannot be read in full."""
+    documents: List[Dict[str, Any]] = ijson.sendable_list()
+    tokens: List[str] = ijson.sendable_list()
+    parse_documents = ijson.items_coro(documents, "documents.item", use_float=True)
+    parse_continuation = ijson.items_coro(tokens, "continuation", use_float=True)
+    try:
+        with requests.get(
+            visit_url, params=params, timeout=30, stream=True
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    "Vespa embedding export returned "
+                    f"HTTP {response.status_code} from {visit_url}"
+                )
+            for chunk in response.iter_content(_VISIT_READ_BYTES):
+                parse_documents.send(chunk)
+                parse_continuation.send(chunk)
+                while documents:
+                    yield _visited(documents.pop(0))
+            parse_documents.close()
+            parse_continuation.close()
+    except (requests.RequestException, ijson.JSONError) as exc:
+        raise RuntimeError(
+            f"Vespa embedding export could not read the page of {visit_url} "
+            f"after continuation {params.get('continuation')!r}: {exc}"
+        ) from exc
+    while documents:
+        yield _visited(documents.pop(0))
+    continuation.extend(tokens)
+
+
+def _visited(document: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": document.get("id", ""), **document.get("fields", {})}
+
+
+def _is_tensor(value: Any) -> bool:
+    """Whether a document/v1 field value is a tensor, which Vespa renders
+    as an object naming its tensor type."""
+    return isinstance(value, dict) and str(value.get("type", "")).startswith("tensor")
 
 
 def _yql_scalar(value: object, field: str) -> str:
@@ -2343,6 +2395,73 @@ class VespaSearchBackend(SearchBackend):
         )
         return results[0] if results else None
 
+    def iter_documents(
+        self,
+        schema: Optional[str] = None,
+        fields: Optional[Sequence[str]] = None,
+        filters: Optional[Dict[str, Any]] = None,
+        max_documents: Optional[int] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """
+        Yield the documents of a schema one at a time, in visit order.
+
+        The schema is visited in pages of ``VISIT_PAGE_DOCUMENTS`` documents
+        and each page is parsed as it streams in, so the reader holds the
+        document being parsed and the one last yielded, however many
+        documents Vespa puts in a page.
+
+        Args:
+            schema: Schema to read; defaults to the backend schema
+            fields: The only fields to read; every field when None
+            filters: Field equality filters, e.g. {'video_id': 'xyz'}
+            max_documents: Most documents to yield
+
+        Yields:
+            One dict per document: its ``id`` and its fields
+
+        Raises:
+            RuntimeError: A page could not be read in full
+        """
+        target_schema = schema or self.schema_name
+        visit_url = (
+            f"{self.backend_url}:{self.backend_port}"
+            f"/document/v1/content/{target_schema}/docid"
+        )
+        # Each filter value is escaped via _yql_scalar (yql_quote for strings,
+        # a finite-checked literal for numbers), so a value with an embedded
+        # quote can't break the selection expression or inject into it.
+        params = {
+            "selection": " and ".join(
+                f"{target_schema}.{key} == {_yql_scalar(value, key)}"
+                for key, value in filters.items()
+            )
+            if filters
+            else "true"
+        }
+        if fields:
+            params["fieldSet"] = f"{target_schema}:{','.join(fields)}"
+        remaining = max_documents
+        continuation = None
+        while remaining is None or remaining > 0:
+            page = {
+                **params,
+                "wantedDocumentCount": min(
+                    VISIT_PAGE_DOCUMENTS, remaining or VISIT_PAGE_DOCUMENTS
+                ),
+            }
+            if continuation:
+                page["continuation"] = continuation
+            tokens: List[str] = []
+            for document in _visit_page(visit_url, page, tokens):
+                yield document
+                if remaining is not None:
+                    remaining -= 1
+                    if remaining == 0:
+                        return
+            if not tokens:
+                return
+            continuation = tokens[0]
+
     def export_embeddings(
         self,
         schema: Optional[str] = None,
@@ -2351,115 +2470,26 @@ class VespaSearchBackend(SearchBackend):
         include_embeddings: bool = True,
     ) -> List[Dict[str, Any]]:
         """
-        Export documents with embeddings from Vespa.
+        Read the documents of a schema with their stored fields.
 
         Args:
             schema: Schema to export from; defaults to the backend schema
             max_documents: Maximum number of documents to export
             filters: Optional filters (e.g., {'source_id': 'xyz'})
-            include_embeddings: Whether to include embedding vectors
+            include_embeddings: Whether tensor fields are returned
 
         Returns:
-            List of document dictionaries with embeddings and metadata
+            One dict per document: its ``id`` and its fields
         """
-        documents = []
-
-        # Use visit API for bulk export
-        namespace = "content"
-        target_schema = schema or self.schema_name
-        visit_url = f"{self.backend_url}:{self.backend_port}/document/v1/{namespace}/{target_schema}/docid"
-
-        def require_success(response) -> None:
-            if response.status_code != 200:
-                raise RuntimeError(
-                    "Vespa embedding export returned "
-                    f"HTTP {response.status_code} from {visit_url}"
-                )
-
-        # Document v1 visit selection. Each value is escaped via _yql_scalar
-        # (yql_quote for strings, finite-checked literal for numbers) so a
-        # value with an embedded quote can't break the expression or inject.
-        if filters:
-            selection = " and ".join(
-                f"{target_schema}.{key} == {_yql_scalar(value, key)}"
-                for key, value in filters.items()
-            )
-        else:
-            selection = "true"
-
-        try:
-            response = requests.get(
-                visit_url,
-                params={
-                    "selection": selection,
-                    "continuation": None,
-                    "wantedDocumentCount": max_documents or 1000,
-                },
-                timeout=30,
-            )
-            require_success(response)
-
-            data = response.json()
-
-            for doc in data.get("documents", []):
-                fields = doc.get("fields", {})
-                doc_data = {"id": doc.get("id", ""), **fields}
-
-                if include_embeddings:
-                    for emb_field in [
-                        "embedding",
-                        "frame_embedding",
-                        "video_embedding",
-                        "text_embedding",
-                        "colpali_embedding",
-                    ]:
-                        if emb_field in fields:
-                            doc_data[emb_field] = fields[emb_field]
-
-                documents.append(doc_data)
-
-            continuation = data.get("continuation")
-            while continuation and len(documents) < (max_documents or float("inf")):
-                response = requests.get(
-                    visit_url,
-                    params={
-                        "selection": selection,
-                        "continuation": continuation,
-                        "wantedDocumentCount": min(
-                            1000, (max_documents or 1000) - len(documents)
-                        ),
-                    },
-                    timeout=30,
-                )
-                require_success(response)
-
-                data = response.json()
-                for doc in data.get("documents", []):
-                    fields = doc.get("fields", {})
-                    doc_data = {"id": doc.get("id", ""), **fields}
-
-                    if include_embeddings:
-                        for emb_field in [
-                            "embedding",
-                            "frame_embedding",
-                            "video_embedding",
-                            "text_embedding",
-                            "colpali_embedding",
-                        ]:
-                            if emb_field in fields:
-                                doc_data[emb_field] = fields[emb_field]
-
-                    documents.append(doc_data)
-
-                continuation = data.get("continuation")
-                if not data.get("documents"):
-                    break
-
-        except Exception as e:
-            logger.error(f"Failed to export embeddings: {e}")
-            raise
-
-        return documents[:max_documents] if max_documents else documents
+        documents = self.iter_documents(
+            schema=schema, filters=filters, max_documents=max_documents
+        )
+        if include_embeddings:
+            return list(documents)
+        return [
+            {name: value for name, value in document.items() if not _is_tensor(value)}
+            for document in documents
+        ]
 
     def close(self):
         """Release the connection pool and refuse further searches."""

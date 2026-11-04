@@ -68,33 +68,25 @@ class BackendEmbeddingExporter:
         """
         logger.info(f"Starting embedding export from {schema}...")
 
-        # Get documents from backend
-        documents = self.backend.export_embeddings(
-            schema=schema,
-            max_documents=max_documents,
-            filters=filters,
-            include_embeddings=True,
-        )
-
-        if not documents:
-            logger.error("No documents found")
-            return None
-
-        logger.info(f"Retrieved {len(documents)} documents")
-
-        # Process documents and extract embeddings
+        # Each document's embedding is pooled as it is read, so the export
+        # never holds every document's stored tensor at once.
         processed_docs = []
         embeddings = []
-
-        for doc in documents:
-            # Extract embedding
+        retrieved = 0
+        for doc in self.backend.iter_documents(
+            schema=schema, filters=filters, max_documents=max_documents
+        ):
+            retrieved += 1
             embedding = self._extract_embedding(doc)
             if embedding is not None:
                 embeddings.append(embedding)
+                processed_docs.append(self._extract_fields(doc, schema))
 
-                # Create processed document
-                processed_doc = self._extract_fields(doc, schema)
-                processed_docs.append(processed_doc)
+        if not retrieved:
+            logger.error("No documents found")
+            return None
+
+        logger.info(f"Retrieved {retrieved} documents")
 
         if not processed_docs:
             logger.error("No documents with embeddings found")

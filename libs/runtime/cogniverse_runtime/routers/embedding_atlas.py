@@ -260,21 +260,28 @@ def _read_documents(
                 f"for tenant '{tenant}'"
             ),
         )
-    fields = embedding_fields(schema_loader.load_schema(base_schema))
+    schema = schema_loader.load_schema(base_schema)
+    fields = embedding_fields(schema)
     if not fields:
         raise HTTPException(
             status_code=422,
             detail=f"Schema '{base_schema}' has no float embedding field",
         )
     field = fields[0]
+    declared = {item["name"] for item in schema.get("document", {}).get("fields", [])}
+    wanted = [field] + [name for name in TITLE_FIELDS + TEXT_FIELDS if name in declared]
     schema_name = ingestion.get_tenant_schema_name(tenant, base_schema)
-    read = ingestion.export_embeddings(schema=schema_name, max_documents=limit)[:limit]
 
-    kept, vectors = [], []
-    for document in read:
+    # Each document's tensor is pooled as it arrives and dropped, so the read
+    # holds one pooled vector per document rather than every tensor.
+    kept, vectors, read = [], [], 0
+    for document in ingestion.iter_documents(
+        schema=schema_name, fields=wanted, max_documents=limit
+    ):
+        read += 1
         if field not in document:
             continue
-        vectors.append(pooled_vector(document[field]))
+        vectors.append(pooled_vector(document.pop(field)))
         text = _first(document, TEXT_FIELDS)
         kept.append(
             {
@@ -291,7 +298,7 @@ def _read_documents(
         embedding_field=field,
         documents=kept,
         vectors=np.vstack(vectors) if vectors else np.zeros((0, 0), dtype=np.float64),
-        without_embedding=len(read) - len(kept),
+        without_embedding=read - len(kept),
     )
 
 

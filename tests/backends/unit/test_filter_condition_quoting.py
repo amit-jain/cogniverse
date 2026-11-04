@@ -10,13 +10,15 @@ input shape Vespa expects. Three bugs in one site:
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import patch
+import json
+from contextlib import contextmanager
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import pytest
 
 from cogniverse_vespa.search_backend import VespaSearchBackend, _yql_scalar
+from tests.utils.http_fault_proxy import InterceptFaultProxy
 
 
 @pytest.fixture
@@ -132,97 +134,116 @@ def test_non_finite_numpy_float_raises(backend: VespaSearchBackend) -> None:
         backend._build_filter_conditions({"score": np.float64("nan")})
 
 
-@pytest.fixture
-def export_backend() -> VespaSearchBackend:
-    b = object.__new__(VespaSearchBackend)
-    b.backend_url = "http://vespa"
-    b.backend_port = 8080
-    b.schema_name = "video_frame"
-    return b
+@contextmanager
+def _visit_endpoint(*pages):
+    """A real HTTP endpoint answering the n-th visit request with
+    ``pages[n]`` (status, body), recording every request; the backend is
+    pointed at it."""
+    answers = list(pages)
+    with InterceptFaultProxy(
+        "http://127.0.0.1:9", lambda _method, _path, _body: answers.pop(0)
+    ) as endpoint:
+        backend = object.__new__(VespaSearchBackend)
+        backend.backend_url = "http://127.0.0.1"
+        backend.backend_port = endpoint.port
+        backend.schema_name = "video_frame"
+        yield backend, endpoint
 
 
-def _capture_get():
-    """Patched requests.get that records params and returns an empty page."""
-    calls: list[dict] = []
-
-    def fake_get(url, params=None, timeout=None):
-        calls.append({"url": url, "params": params})
-        return SimpleNamespace(
-            status_code=200, json=lambda: {"documents": [], "continuation": None}
-        )
-
-    return calls, fake_get
+def _visit_params(endpoint) -> list[dict[str, str]]:
+    return [
+        {name: values[0] for name, values in parse_qs(urlsplit(path).query).items()}
+        for _method, path, _body in endpoint.requests
+    ]
 
 
-def test_export_embeddings_escapes_filter_values_in_selection(
-    export_backend: VespaSearchBackend,
-) -> None:
+def test_export_embeddings_escapes_filter_values_in_selection() -> None:
     """The visit ``selection`` carries the filter and escapes quotes in values."""
-    calls, fake_get = _capture_get()
-    with patch("cogniverse_vespa.search_backend.requests.get", fake_get):
-        export_backend.export_embeddings(
+    with _visit_endpoint((200, {"documents": []})) as (backend, endpoint):
+        backend.export_embeddings(
             schema="code_lateon_mv",
             filters={"video_id": 'a"b', "count": 5},
             include_embeddings=False,
         )
 
-    assert calls, "export must issue a visit request"
-    assert calls[0]["params"]["selection"] == (
+    assert [params["selection"] for params in _visit_params(endpoint)] == [
         'code_lateon_mv.video_id == "a\\"b" and code_lateon_mv.count == 5'
-    )
+    ]
 
 
-def test_export_embeddings_no_filters_selects_true(
-    export_backend: VespaSearchBackend,
-) -> None:
-    calls, fake_get = _capture_get()
-    with patch("cogniverse_vespa.search_backend.requests.get", fake_get):
-        export_backend.export_embeddings(schema="video_frame", include_embeddings=False)
+def test_export_embeddings_no_filters_selects_true() -> None:
+    with _visit_endpoint((200, {"documents": []})) as (backend, endpoint):
+        backend.export_embeddings(schema="video_frame", include_embeddings=False)
 
-    assert calls[0]["params"]["selection"] == "true"
+    assert [params["selection"] for params in _visit_params(endpoint)] == ["true"]
 
 
-def test_export_embeddings_raises_on_initial_visit_failure(
-    export_backend: VespaSearchBackend,
-) -> None:
-    response = SimpleNamespace(status_code=503)
-
+def test_export_embeddings_raises_on_initial_visit_failure() -> None:
     with (
-        patch(
-            "cogniverse_vespa.search_backend.requests.get", return_value=response
-        ) as get,
+        _visit_endpoint((503, {"message": "overloaded"})) as (backend, endpoint),
         pytest.raises(RuntimeError, match="HTTP 503.*video_frame/docid"),
     ):
-        export_backend.export_embeddings(schema="video_frame")
+        backend.export_embeddings(schema="video_frame")
 
-    assert get.call_count == 1
+    assert len(endpoint.requests) == 1
 
 
-def test_export_embeddings_raises_instead_of_returning_partial_prefix(
-    export_backend: VespaSearchBackend,
-) -> None:
-    first_page = SimpleNamespace(
-        status_code=200,
-        json=lambda: {
+def test_export_embeddings_raises_instead_of_returning_partial_prefix() -> None:
+    first_page = {
+        "documents": [{"id": "id:content:video_frame::first", "fields": {"value": 1}}],
+        "continuation": "next-page",
+    }
+    with (
+        _visit_endpoint((200, first_page), (504, {})) as (backend, endpoint),
+        pytest.raises(RuntimeError, match="HTTP 504.*video_frame/docid"),
+    ):
+        backend.export_embeddings(schema="video_frame")
+
+    assert [params.get("continuation") for params in _visit_params(endpoint)] == [
+        None,
+        "next-page",
+    ]
+
+
+def test_export_embeddings_reads_past_a_page_with_no_matching_documents() -> None:
+    """A filtered visit answers pages with no documents and a continuation
+    while it walks buckets holding no match; the visit goes on."""
+    matched = {"id": "id:content:video_frame::later", "fields": {"value": 2}}
+    with _visit_endpoint(
+        (200, {"documents": [], "continuation": "bucket-2"}),
+        (200, {"documents": [matched]}),
+    ) as (backend, endpoint):
+        documents = backend.export_embeddings(
+            schema="video_frame", filters={"value": 2}
+        )
+
+    assert documents == [{"id": "id:content:video_frame::later", "value": 2}]
+    assert [params.get("continuation") for params in _visit_params(endpoint)] == [
+        None,
+        "bucket-2",
+    ]
+
+
+def test_a_page_cut_short_raises_naming_the_page() -> None:
+    page = json.dumps(
+        {
             "documents": [
                 {"id": "id:content:video_frame::first", "fields": {"value": 1}}
             ],
             "continuation": "next-page",
-        },
-    )
-    failed_page = SimpleNamespace(status_code=504)
-
+        }
+    ).encode()
     with (
-        patch(
-            "cogniverse_vespa.search_backend.requests.get",
-            side_effect=[first_page, failed_page],
-        ) as get,
-        pytest.raises(RuntimeError, match="HTTP 504.*video_frame/docid"),
+        _visit_endpoint((200, page[: len(page) - 30])) as (backend, _endpoint),
+        pytest.raises(RuntimeError) as raised,
     ):
-        export_backend.export_embeddings(schema="video_frame")
+        list(backend.iter_documents(schema="video_frame"))
 
-    assert get.call_count == 2
-    assert get.call_args_list[1].kwargs["params"]["continuation"] == "next-page"
+    assert str(raised.value).startswith(
+        f"Vespa embedding export could not read the page of "
+        f"http://127.0.0.1:{backend.backend_port}/document/v1/content/"
+        "video_frame/docid after continuation None: "
+    )
 
 
 @pytest.mark.parametrize(

@@ -82,6 +82,7 @@ def test_search_backends_hold_no_profiles_a_profile_write_must_update():
         "get_statistics",
         "health_check",
         "initialize",
+        "iter_documents",
         "search",
     ]
     assert _profile_mutation(SearchBackend) == []

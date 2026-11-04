@@ -8,7 +8,7 @@ and SearchBackend interfaces, with self-registration to the backend registry.
 import logging
 import re
 import threading
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from cogniverse_core.common.tenant_utils import TenantDeletedError
 from cogniverse_core.registries.backend_registry import BackendRegistry
@@ -822,6 +822,24 @@ class VespaBackend(Backend):
         # Caller MUST set tenant_id in query_dict — VespaSearchBackend raises
         # ValueError if missing.
         return self._initialize_search_backend().search(query_dict)
+
+    def iter_documents(
+        self,
+        schema: Optional[str] = None,
+        fields: Optional[Sequence[str]] = None,
+        filters: Optional[Dict[str, Any]] = None,
+        max_documents: Optional[int] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """Delegates to VespaSearchBackend with this instance checked out
+        until the iteration ends or is closed."""
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            yield from self._initialize_search_backend().iter_documents(
+                schema=schema,
+                fields=fields,
+                filters=filters,
+                max_documents=max_documents,
+            )
 
     def export_embeddings(
         self,
