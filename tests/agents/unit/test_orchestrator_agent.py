@@ -260,6 +260,7 @@ def _video_payload(searched: str) -> Dict[str, Any]:
         "message": message,
         "results_count": 2,
         "profile": "video_colpali_smol500_mv_frame",
+        "modality": "video",
         "results": [
             {
                 "document_id": "v_-pkfcMUIEMo_seg_38",
@@ -341,7 +342,7 @@ _ENHANCEMENT_PAYLOAD = {
 # The fused answer's document section: the document step's hits under the
 # question as asked.
 _DOCUMENT_SECTION = (
-    "**Document** (document, confidence 0.50)\n\n"
+    "**Document** (document)\n\n"
     f"Found 2 results for '{_BOTH_QUERY}'\n"
     "- evaluation_dataset.pdf\n"
     "- testset__evaluation__processed__descriptions__v_-pkfcMUIEMo.txt: "
@@ -473,7 +474,7 @@ class TestDetectedModalityCoverage:
         ]
         assert output.final_output["status"] == "success"
         assert output.final_output["fusion_quality"]["modalities"] == [
-            "text",
+            "video",
             "document",
         ]
         assert output.final_output["aggregated_content"].endswith(
@@ -1761,19 +1762,30 @@ class TestOrchestratorFusion:
         assert strategy == FusionStrategy.TEMPORAL
 
     def test_fuse_by_score(self, orchestrator_agent):
-        """Each step's answer under its agent, highest confidence first."""
+        """Each step's answer under its agent and the modality it searched,
+        highest confidence first, labelled with the confidence the step
+        reported; a step that reported none is labelled without one."""
         task_results = {
             "image_search_agent": {
                 "agent": "image_search_agent",
                 "modality": "image",
                 "text": "Found 1 images for 'dogs'\n- img_7 · score 0.810: a dog",
                 "confidence": 0.3,
+                "reported_confidence": 0.3,
             },
             "video_search_agent": {
                 "agent": "video_search_agent",
                 "modality": "video",
                 "text": "Found 1 results for 'dogs'\n- v_2 · score 0.920: a dog runs",
                 "confidence": 0.9,
+                "reported_confidence": 0.9,
+            },
+            "document_agent": {
+                "agent": "document_agent",
+                "modality": "document",
+                "text": "Found 1 documents for 'dogs'\n- dogs.pdf",
+                "confidence": 0.5,
+                "reported_confidence": None,
             },
         }
 
@@ -1781,13 +1793,99 @@ class TestOrchestratorFusion:
 
         assert fused == {
             "content": (
-                "**Video search** (video, confidence 0.75)\n\n"
+                "**Video search** (video, confidence 0.90)\n\n"
                 "Found 1 results for 'dogs'\n- v_2 · score 0.920: a dog runs\n\n"
-                "**Image search** (image, confidence 0.25)\n\n"
+                "**Document** (document)\n\n"
+                "Found 1 documents for 'dogs'\n- dogs.pdf\n\n"
+                "**Image search** (image, confidence 0.30)\n\n"
                 "Found 1 images for 'dogs'\n- img_7 · score 0.810: a dog"
             ),
-            "confidence": pytest.approx(0.75),
+            "confidence": pytest.approx((0.81 + 0.25 + 0.09) / 1.7),
         }
+
+    def test_a_video_search_and_a_document_search_are_labelled_by_what_they_searched(
+        self, orchestrator_agent
+    ):
+        """The live plan for "Find videos and documents about people
+        shoveling": the search step searched videos and the document step
+        documents; neither reported a confidence, so neither label claims
+        one."""
+        output = orchestrator_agent._aggregate_results(
+            _BOTH_QUERY,
+            {
+                "search_agent": _video_payload(_ENHANCED_QUERY),
+                "document_agent": _DOCUMENT_PAYLOAD,
+            },
+        )
+
+        assert output["fusion_strategy"] == "score"
+        assert output["fusion_quality"] == {
+            "strategy": "score",
+            "modality_count": 2,
+            "modalities": ["video", "document"],
+            "confidence": pytest.approx(0.5),
+        }
+        assert output["aggregated_content"] == (
+            "**Search** (video)\n\n"
+            f"Found 2 results for '{_BOTH_QUERY}'\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy "
+            "environment.\n\n" + _DOCUMENT_SECTION
+        )
+
+    def test_a_step_is_labelled_with_the_confidence_it_reported(
+        self, orchestrator_agent
+    ):
+        """Two steps reporting 0.9 and 0.3 are labelled 0.90 and 0.30, not
+        with their 0.75 / 0.25 shares of the total."""
+        output = orchestrator_agent._aggregate_results(
+            _BOTH_QUERY,
+            {
+                "search_agent": {**_video_payload(_BOTH_QUERY), "confidence": 0.3},
+                "document_agent": {**_DOCUMENT_PAYLOAD, "confidence": 0.9},
+            },
+        )
+
+        assert output["aggregated_content"] == (
+            "**Document** (document, confidence 0.90)\n\n"
+            f"Found 2 results for '{_BOTH_QUERY}'\n"
+            "- evaluation_dataset.pdf\n"
+            "- testset__evaluation__processed__descriptions__v_-pkfcMUIEMo.txt: "
+            "seen from behind, is wearing a black and white outfit\n\n"
+            "**Search** (video, confidence 0.30)\n\n"
+            f"Found 2 results for '{_BOTH_QUERY}'\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy "
+            "environment."
+        )
+
+    def test_a_comparison_files_a_video_search_under_video(self, orchestrator_agent):
+        """Hierarchical fusion groups each step under the modality it
+        searched: the search step's video hits under "Video results", the
+        summary under "Text results"."""
+        output = orchestrator_agent._aggregate_results(
+            "Compare the videos and the summary of people shoveling",
+            {
+                "search_agent": _video_payload(_BOTH_QUERY),
+                "summarizer_agent": {
+                    "status": "success",
+                    "agent": "summarizer_agent",
+                    "result": {"summary": "Two clips show snow being cleared."},
+                    "answer": "Two clips show snow being cleared.",
+                },
+            },
+        )
+
+        assert output["fusion_strategy"] == "hierarchical"
+        assert output["aggregated_content"] == (
+            "## Video results\n\n**Search**\n\n"
+            "Found 2 results for 'Compare the videos and the summary of people "
+            "shoveling'\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy "
+            "environment.\n\n"
+            "## Text results\n\n**Summarizer**\n\nTwo clips show snow being cleared."
+        )
 
     def test_fuse_hierarchically(self, orchestrator_agent):
         """Answers grouped under a heading per modality, video before text."""
@@ -1894,6 +1992,7 @@ class TestOrchestratorFusion:
                 "agent": "search_agent",
                 "message": f"Found 1 results for '{rewrite}'",
                 "results": [{"id": "57985f49_seg_3", "score": 14.826}],
+                "modality": "video",
                 "answer": f"Found 1 results for '{rewrite}'\n{hit_lines}",
             },
             "summarizer_agent": {
@@ -1915,6 +2014,14 @@ class TestOrchestratorFusion:
             "summarize what they show'\n"
             f"{hit_lines}"
         )
+        # A summary of the searched videos adds no modality to fuse across.
+        assert output["fusion_strategy"] == "simple"
+        assert output["fusion_quality"] == {
+            "strategy": "simple",
+            "modality_count": 1,
+            "modalities": ["video"],
+            "confidence": pytest.approx(0.5),
+        }
 
     def test_a_search_that_found_nothing_names_the_question_asked(
         self, orchestrator_agent

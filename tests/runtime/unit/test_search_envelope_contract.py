@@ -66,6 +66,7 @@ _SEARCH_ENVELOPE_KEYS = {
     "degraded_profiles",
     "query_rewrite",
     "search_mode",
+    "modality",
     "span_id",
 }
 
@@ -146,6 +147,7 @@ class TestTheSearchEnvelopeReportsTheRewriteUnderItsOwnKey:
         assert response["profiles"] == []
         assert response["degraded_profiles"] == []
         assert response["search_mode"] == "single_profile"
+        assert response["modality"] == "video"
         assert response["span_id"] == _SEARCH_SPAN_ID
 
     async def test_a_rewrite_with_no_lm_to_call_names_itself_in_the_same_block(self):
@@ -247,4 +249,5 @@ class TestTheGatewayResponseDoesNotSpreadTheRewrite:
             "gliner_threshold": routed.gliner_threshold,
         }
         assert final["results"] == [_HIT]
+        assert final["modality"] == "video"
         assert final["message"] == f"Found 1 results for '{_ORIGINAL_QUERY}'"

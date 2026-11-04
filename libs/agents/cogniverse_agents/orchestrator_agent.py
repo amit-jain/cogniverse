@@ -249,6 +249,10 @@ def _merge_enrichment(
 # Steps whose output enriches the steps after them rather than answering.
 _ENRICHMENT_AGENTS = frozenset(_ENRICHMENT_FIELD_MAP) | {"profile_selection_agent"}
 
+# The modalities fused answers are grouped by, in the order hierarchical
+# fusion lists them.
+_FUSION_MODALITIES = ("video", "image", "audio", "document", "text")
+
 
 def _canonical_agent_name(agent_name: str) -> str:
     return agent_name if agent_name.endswith("_agent") else f"{agent_name}_agent"
@@ -3128,15 +3132,16 @@ class OrchestratorAgent(
             if status == PARTIAL_STATUS:
                 degraded.append(agent_name)
 
-            modality = self._detect_agent_modality(agent_name)
+            modality = self._step_modality(agent_name, result_data)
             agent_modalities[agent_name] = modality
 
-            confidence = parse_confidence(
+            reported = parse_confidence(
                 result_data.get("confidence")
                 if isinstance(result_data, dict)
                 else None,
-                default=0.5,
+                default=math.nan,
             )
+            reported_confidence = None if math.isnan(reported) else reported
 
             retrieval = _is_retrieval_step(result_data)
             task_results[agent_name] = {
@@ -3149,7 +3154,10 @@ class OrchestratorAgent(
                     else _step_answer_text(result_data)
                 ),
                 "retrieval": retrieval,
-                "confidence": confidence,
+                "confidence": (
+                    0.5 if reported_confidence is None else reported_confidence
+                ),
+                "reported_confidence": reported_confidence,
             }
 
         if not task_results:
@@ -3174,9 +3182,15 @@ class OrchestratorAgent(
         }
         fused_steps = answering or task_results
         fused_modalities = {name: agent_modalities[name] for name in fused_steps}
+        # A summary or report of the searched content adds no modality of its
+        # own, so the strategy is chosen on what the plan searched.
+        searched_modalities = {
+            name: modality
+            for name, modality in fused_modalities.items()
+            if fused_steps[name]["retrieval"]
+        } or fused_modalities
 
-        # Select fusion strategy
-        fusion_strategy = self._select_fusion_strategy(query, fused_modalities)
+        fusion_strategy = self._select_fusion_strategy(query, searched_modalities)
 
         # Dispatch to fusion method
         if fusion_strategy == FusionStrategy.SCORE_BASED:
@@ -3186,8 +3200,7 @@ class OrchestratorAgent(
         else:
             fused = self._fuse_simple(fused_steps)
 
-        # Calculate fusion quality
-        modalities = list(dict.fromkeys(fused_modalities.values()))
+        modalities = list(dict.fromkeys(searched_modalities.values()))
         fusion_quality = {
             "strategy": fusion_strategy.value,
             "modality_count": len(modalities),
@@ -3208,6 +3221,15 @@ class OrchestratorAgent(
                 "Some orchestration steps did not complete successfully"
             )
         return aggregated
+
+    def _step_modality(self, agent_name: str, result: Any) -> str:
+        """The modality a step searched, as its payload reports it (a search
+        step's ``modality``); a step that reports none is classified by its
+        agent's name."""
+        reported = result.get("modality") if isinstance(result, dict) else None
+        if reported in _FUSION_MODALITIES:
+            return reported
+        return self._detect_agent_modality(agent_name)
 
     def _detect_agent_modality(self, agent_name: str) -> str:
         """Detect modality from agent name."""
@@ -3252,8 +3274,9 @@ class OrchestratorAgent(
         return FusionStrategy.SIMPLE
 
     def _fuse_by_score(self, task_results: Dict[str, Dict]) -> Dict[str, Any]:
-        """Score-based fusion: each step's answer under its agent, highest
-        confidence first, with its share of the total confidence."""
+        """Score-based fusion: each step's answer under its agent and the
+        modality it searched, highest confidence first, with the confidence
+        the step reported when it reported one."""
         if not task_results:
             return {"content": "", "confidence": 0.0}
 
@@ -3267,9 +3290,17 @@ class OrchestratorAgent(
                 for tid, tr in task_results.items()
             }
 
+        def heading(tr: Dict[str, Any]) -> str:
+            own = tr["reported_confidence"]
+            facts = (
+                tr["modality"]
+                if own is None
+                else f"{tr['modality']}, confidence {own:.2f}"
+            )
+            return f"**{_agent_label(tr['agent'])}** ({facts})"
+
         content_parts = [
-            f"**{_agent_label(tr['agent'])}** ({tr['modality']}, confidence "
-            f"{weights[tid]:.2f})\n\n{tr['text']}"
+            f"{heading(tr)}\n\n{tr['text']}"
             for tid, tr in sorted(
                 task_results.items(), key=lambda x: weights[x[0]], reverse=True
             )
@@ -3301,7 +3332,7 @@ class OrchestratorAgent(
         total_confidence = 0.0
         modality_count = 0
 
-        for modality in ["video", "image", "audio", "document", "text"]:
+        for modality in _FUSION_MODALITIES:
             if modality not in modality_groups:
                 continue
             modality_count += 1

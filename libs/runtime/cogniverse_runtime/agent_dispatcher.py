@@ -3156,6 +3156,9 @@ class AgentDispatcher:
                 "degraded": output.degraded_query_rewrite,
             },
             "search_mode": output.search_mode,
+            # The content type the search ran over (video, image, audio,
+            # document or text).
+            "modality": output.modality,
             # The search's telemetry span, which a client annotates to rate
             # the results (None when telemetry is off).
             "span_id": output.span_id,

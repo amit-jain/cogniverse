@@ -438,7 +438,7 @@ flowchart TD
 
 | Strategy | When Selected | How It's Actually Fused |
 |---|---|---|
-| **Score-Based** | 2+ modalities present, no comparison/temporal keywords matched | `_fuse_by_score` — weights each result by `confidence / total_confidence`; higher-confidence results are listed first and dominate the aggregated confidence |
+| **Score-Based** | 2+ modalities searched, no comparison/temporal keywords matched | `_fuse_by_score` — weights each result by `confidence / total_confidence` (0.5 for a step that reports none); higher-confidence results are listed first and dominate the aggregated confidence; each is headed by its agent, the modality it searched and the confidence it reported, if any |
 | **Hierarchical** | Query contains a comparison keyword (`compare`, `contrast`, `difference`, `versus`, `vs`) | `_fuse_hierarchically` — builds a structured, per-modality sectioned response |
 | **Temporal** | Query contains a timeline keyword (`timeline`, `sequence`, `chronological`, `when`, `duration`) AND 2+ modalities | Selected by `_select_fusion_strategy`, but the fusion dispatch has no `TEMPORAL` branch — it falls through to `_fuse_simple` (plain concatenation), not a time-aligned merge |
 | **Semantic** | Never returned by `_select_fusion_strategy` today | Dead enum value (`FusionStrategy.SEMANTIC`); no selection path or dedicated fusion method exists |

@@ -942,6 +942,8 @@ class TestSearchWorkspace:
         expect(metrics.nth(2).locator("dd")).to_have_text(payload["profile"])
         expect(metrics.nth(3).locator("dd")).to_have_text(payload["search_mode"])
         expect(search.locator(".result-title")).to_have_text(["Tower at night"])
+        assert payload["modality"] == "video"
+        expect(search.locator(".result-meta")).to_have_text(["video"])
         expect(
             search.get_by_text("Showing 1 of 2; the rest score below 0.7.")
         ).to_be_visible()

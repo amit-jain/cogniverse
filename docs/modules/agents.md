@@ -1748,12 +1748,17 @@ never a step's payload. A search step's line naming the query it searched (the
 plan's rewrite) is replaced by one naming `query`, the question as asked.
 Enrichment steps (`query_enhancement_agent`, `entity_extraction_agent`,
 `profile_selection_agent`) feed later steps and are fused only when the plan
-produced nothing else. The fusion strategy (SCORE_BASED, TEMPORAL,
-HIERARCHICAL, or SIMPLE) is selected from the query and the fused steps'
-modalities: SIMPLE leads with the synthesized answers (a summary, a report)
-and follows with the search steps' hits, each group in execution order; SCORE_BASED puts each
-under `**<Agent>** (<modality>, confidence <share>)`, highest first;
-HIERARCHICAL groups them under `## <Modality> results` headings.
+produced nothing else. A step's modality is the one its payload reports (a
+search step's `modality`: the content type it searched), else the one its
+agent's name names, else `text`. The fusion strategy (SCORE_BASED, TEMPORAL,
+HIERARCHICAL, or SIMPLE) is selected from the query and the modalities the
+plan searched (every fused step's when none searched), which
+`fusion_quality.modalities` lists: SIMPLE leads with the synthesized answers
+(a summary, a report) and follows with the search steps' hits, each group in
+execution order; SCORE_BASED puts each under `**<Agent>** (<modality>)`, or
+`**<Agent>** (<modality>, confidence <c>)` when the step reported a
+confidence, highest confidence first; HIERARCHICAL groups them under
+`## <Modality> results` headings.
 
 `status` is the orchestration's outcome and the one every consumer reads:
 `failed` when no step produced an answer, `partial` when a step failed or

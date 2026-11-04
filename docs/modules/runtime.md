@@ -1180,7 +1180,8 @@ and is never treated as a failed retrieval.
 
 A dispatched search's envelope carries `status`, `agent`, `message`,
 `results_count`, `results`, `profile`, `profiles`, `degraded_profiles`,
-`search_mode` and `query_rewrite`. The rewrite reports under `query_rewrite`
+`search_mode`, `modality` (the content type searched), `span_id` and
+`query_rewrite`. The rewrite reports under `query_rewrite`
 and nowhere else: `enhanced_query` is the query the search ran (`null` when no
 rewrite applied) and `degraded` names why one did not (`query_rewrite_failed` /
 `query_rewrite_timed_out` / `query_rewrite_lm_not_serving`, `null` otherwise). The gateway surfaces the
