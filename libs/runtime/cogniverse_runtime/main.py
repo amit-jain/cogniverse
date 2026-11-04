@@ -43,6 +43,11 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping, TypeVar
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import (
+    get_redoc_html,
+    get_swagger_ui_html,
+    get_swagger_ui_oauth2_redirect_html,
+)
 from fastapi.responses import JSONResponse
 from fastapi.routing import iter_route_contexts
 
@@ -2030,13 +2035,51 @@ class PublicPrefix:
         await self.app(scope, receive, send)
 
 
+# Exact versions of the API pages' assets: swagger-ui-dist 5.33.0 onward
+# renders only the first two tags of this runtime's document.
+SWAGGER_UI_VERSION = "5.32.15"
+REDOC_VERSION = "2.5.4"
+
+_CDN = "https://cdn.jsdelivr.net/npm"
+_DOCS_OAUTH2_REDIRECT = "/docs/oauth2-redirect"
+
 # Create FastAPI app
 app = FastAPI(
     title="Cogniverse Runtime",
     description="Multi-agent AI platform for content intelligence",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
 )
+
+
+@app.get("/docs", include_in_schema=False)
+async def swagger_ui_page(request: Request):
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=root_path + app.openapi_url,
+        title=f"{app.title} - Swagger UI",
+        oauth2_redirect_url=root_path + _DOCS_OAUTH2_REDIRECT,
+        swagger_js_url=f"{_CDN}/swagger-ui-dist@{SWAGGER_UI_VERSION}/swagger-ui-bundle.js",
+        swagger_css_url=f"{_CDN}/swagger-ui-dist@{SWAGGER_UI_VERSION}/swagger-ui.css",
+    )
+
+
+@app.get(_DOCS_OAUTH2_REDIRECT, include_in_schema=False)
+async def swagger_ui_oauth2_redirect():
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+@app.get("/redoc", include_in_schema=False)
+async def redoc_page(request: Request):
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_redoc_html(
+        openapi_url=root_path + app.openapi_url,
+        title=f"{app.title} - ReDoc",
+        redoc_js_url=f"{_CDN}/redoc@{REDOC_VERSION}/bundles/redoc.standalone.js",
+    )
+
 
 # Add CORS middleware
 app.add_middleware(
