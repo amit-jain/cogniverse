@@ -577,7 +577,15 @@ def _stamp_stage_timings_on_span() -> None:
 
 
 class SearchOptimizationSignature(dspy.Signature):
-    """Rewrite a search query into the terms that retrieve the content.
+    """Rewrite a search query into the words a matching item's description, transcript or text would contain.
+
+    Keep every content word the query uses, in the form the query uses it.
+    Remove only the question's framing: question words, requests such as "can you describe", and
+    references to the medium such as "in the video". Add no word the query
+    does not state: no medium or genre words such as video, clip, footage or
+    tutorial, and no guessed objects, places, people or activities. The
+    rewritten query is never empty: when removing the framing would leave
+    nothing, return the query exactly as given.
 
     Emit the rewritten query only: no explanation, no reasoning, no
     alternatives, no surrounding prose. One line.

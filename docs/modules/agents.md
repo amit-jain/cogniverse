@@ -1980,7 +1980,9 @@ Both search paths rewrite the query once. `_rewrite_query_for_search` runs the
 DSPy rewrite (`SearchOptimizationSignature`) before the mode branch, so a
 one-profile search and an ensemble of the same question reach the backend with
 the same query, and an ensemble fans that single rewrite out to every leg
-instead of rewriting per leg. A rewrite the orchestrator already made
+instead of rewriting per leg. The rewrite keeps the query's words in the form
+the query uses them, removes only question framing, adds no word the query
+does not state, and is never empty. A rewrite the orchestrator already made
 (`SearchInput.enhanced_query`) is used as it stands.
 `SearchInput.query_rewrite_timeout_s` bounds the whole rewrite step and is the
 deadline its LM call carries, so no request reaches the router after the search
