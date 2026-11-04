@@ -62,9 +62,11 @@ complexity, reasoning and the runners-up with their scores. Each search says wha
 the question ("Found 2 results for 'q'." or "No results for 'q'."), its result
 count, the run's latency, the profile or ensemble profiles searched and the
 search mode, and warns about each ensemble profile that did not run. A card
-shows the hit's video and document IDs. When a search recorded a telemetry
-span, each of its cards can be rated Highly Relevant, Somewhat Relevant or Not
-Relevant; the rating is stored on the search's span
+leads with the hit's title (the file name for a video) and score, then its
+time range and the modality searched, then its description; its segment,
+video and document IDs sit behind an "Ids" toggle, closed by default. When a
+search recorded a telemetry span, each of its cards can be rated Highly
+Relevant, Somewhat Relevant or Not Relevant; the rating is stored on the search's span
 (`POST /ag-ui/results/relevance`), where the embedding triplet miner reads it,
 and a rating that was not stored shows its reason on the card.
 

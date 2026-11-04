@@ -46,6 +46,7 @@ const SEARCH = {
     profile: null,
     profiles: ['video_colpali_smol500_mv_frame', 'video_videoprism_base_mv_chunk_30s'],
     search_mode: 'ensemble',
+    modality: 'video',
     degraded_profiles: [{ profile: 'video_videoprism_base_mv_chunk_30s', reason: 'encoder unavailable' }],
   },
 };
@@ -78,8 +79,8 @@ describe('ResultPanel: a search', () => {
         '<p class="muted">Showing 1 of 2; the rest score below 0.5.</p>' +
         '<ol class="result-list"><li class="result-card">' +
         '<div class="result-head"><span class="result-title">Tower at night</span><span class="result-score">0.910</span></div>' +
-        '<div class="result-id">v1_seg_0</div>' +
-        '<div class="result-id">Video v1 · Document id:video:video::v1_seg_0</div>' +
+        '<div class="result-meta">video</div>' +
+        '<div class="result-ids"><button type="button" aria-expanded="false">Ids</button></div>' +
         '<div class="relevance" role="group" aria-label="Relevance of id:video:video::v1_seg_0">' +
         '<button type="button" aria-pressed="false">Highly Relevant</button>' +
         '<button type="button" aria-pressed="false">Somewhat Relevant</button>' +

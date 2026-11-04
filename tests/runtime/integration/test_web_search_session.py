@@ -945,8 +945,16 @@ class TestSearchWorkspace:
         expect(
             search.get_by_text("Showing 1 of 2; the rest score below 0.7.")
         ).to_be_visible()
-        expect(search.locator(".result-id").nth(1)).to_have_text(
-            "Video tower_night · Document id:video:video::tower_night"
+        ids = search.locator(".result-card .result-ids")
+        toggle = ids.get_by_role("button", name="Ids")
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(ids.locator("dl")).to_have_count(0)
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        expect(ids.get_by_label("Ids of Tower at night")).to_be_visible()
+        expect(ids.locator("dt")).to_have_text(["Id", "Document"])
+        expect(ids.locator("dd")).to_have_text(
+            ["tower_night", "id:video:video::tower_night"]
         )
         expect(session).to_contain_text(f"Session {thread[:8]}1 turn")
         assert backend_top_ks == [2, 2]

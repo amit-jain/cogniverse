@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { agentLabel } from './api';
 import { messageOf } from './ops/common';
 import { runtimeJson } from './ops/http';
@@ -110,6 +110,8 @@ export interface SearchFacts {
   /** The profiles an ensemble searched. */
   profiles: string[];
   searchMode?: string;
+  /** The modality searched: video, document, image or audio. */
+  modality?: string;
   /** Ensemble legs that did not run, each with its reason. */
   degraded: { profile: string; reason: string }[];
 }
@@ -133,7 +135,13 @@ function searchFactsOf(payload: Record<string, unknown>): SearchFacts {
         return profile ? [{ profile, reason: text(leg?.reason) ?? 'no reason given' }] : [];
       })
     : [];
-  return { profile: text(payload.profile), profiles, searchMode: text(payload.search_mode), degraded };
+  return {
+    profile: text(payload.profile),
+    profiles,
+    searchMode: text(payload.search_mode),
+    modality: text(payload.modality),
+    degraded,
+  };
 }
 
 /** The searches of a run's final state, one per agent that searched, in
@@ -497,7 +505,13 @@ function SearchGroup({
       {shown.length < group.items.length && (
         <p className="muted">{`Showing ${shown.length} of ${group.items.length}; the rest score below ${minScore}.`}</p>
       )}
-      <ResultCards results={shown} spanId={group.spanId} tenant={tenant} onRated={onRated} />
+      <ResultCards
+        results={shown}
+        modality={facts.modality}
+        spanId={group.spanId}
+        tenant={tenant}
+        onRated={onRated}
+      />
     </section>
   );
 }
@@ -624,48 +638,81 @@ function CodePanel({ code }: { code: CodingResult }) {
   );
 }
 
+/** A hit's ids, each named once: the segment (or result) id, the video it
+ * belongs to and its backend document. */
+function idsOf(item: ResultItem): [string, string][] {
+  const named: [string, string | undefined][] = [
+    [item.start !== undefined ? 'Segment' : 'Id', item.id],
+    ['Video', item.videoId],
+    ['Document', item.documentId],
+  ];
+  const seen = new Set<string>();
+  return named.flatMap(([term, value]): [string, string][] => {
+    if (value === undefined || seen.has(value)) return [];
+    seen.add(value);
+    return [[term, value]];
+  });
+}
+
+/** A hit's ids behind an "Ids" toggle, closed until asked for. */
+function ResultIds({ item, title }: { item: ResultItem; title: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="result-ids">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Ids
+      </button>
+      {open && (
+        <dl className="facts" aria-label={`Ids of ${title}`}>
+          {idsOf(item).map(([term, value]) => (
+            <Fragment key={term}>
+              <dt>{term}</dt>
+              <dd>{value}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** Each hit as its title and score, then its time range and the modality
+ * searched, then what it shows; its ids sit behind a closed toggle. */
 export function ResultCards({
   results,
+  modality,
   spanId,
   tenant,
   onRated,
 }: {
   results: ResultItem[];
+  modality?: string;
   spanId?: string;
   tenant: string;
   onRated?: (rating: Rating) => void;
 }) {
   return (
     <ol className="result-list">
-      {results.map((item, index) => (
-        <li key={`${item.id}-${index}`} className="result-card">
-          <div className="result-head">
-            <span className="result-title">{item.title ?? item.id}</span>
-            {item.score !== undefined && (
-              <span className="result-score">{item.score.toFixed(3)}</span>
+      {results.map((item, index) => {
+        const title = item.title ?? item.id;
+        const span =
+          item.start !== undefined && item.end !== undefined ? `${clock(item.start)}–${clock(item.end)}` : undefined;
+        const meta = [span, modality].filter(Boolean).join(' · ');
+        return (
+          <li key={`${item.id}-${index}`} className="result-card">
+            <div className="result-head">
+              <span className="result-title">{title}</span>
+              {item.score !== undefined && <span className="result-score">{item.score.toFixed(3)}</span>}
+            </div>
+            {meta && <div className="result-meta">{meta}</div>}
+            {item.snippet && <p className="result-snippet">{item.snippet}</p>}
+            <ResultIds item={item} title={title} />
+            {spanId && item.ratingId && (
+              <Relevance spanId={spanId} resultId={item.ratingId} tenant={tenant} onRated={onRated} />
             )}
-          </div>
-          {(item.title || item.start !== undefined) && (
-            <div className="result-id">
-              {item.title && item.id}
-              {item.start !== undefined && item.end !== undefined && (
-                <span className="result-time">{` ${clock(item.start)}–${clock(item.end)}`}</span>
-              )}
-            </div>
-          )}
-          {(item.videoId || item.documentId) && (
-            <div className="result-id">
-              {[item.videoId && `Video ${item.videoId}`, item.documentId && `Document ${item.documentId}`]
-                .filter(Boolean)
-                .join(' · ')}
-            </div>
-          )}
-          {item.snippet && <p className="result-snippet">{item.snippet}</p>}
-          {spanId && item.ratingId && (
-            <Relevance spanId={spanId} resultId={item.ratingId} tenant={tenant} onRated={onRated} />
-          )}
-        </li>
-      ))}
+          </li>
+        );
+      })}
     </ol>
   );
 }
