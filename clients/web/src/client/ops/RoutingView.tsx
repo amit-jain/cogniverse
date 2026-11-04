@@ -5,6 +5,7 @@ import { runtimeJson, seg } from './http';
 import { LookbackSelect, percent } from './metrics';
 import { Plot } from './Plot';
 import {
+  annotationRequest,
   approvable,
   LABEL_FILTERS,
   MAX_LOOKBACK_HOURS,
@@ -16,6 +17,7 @@ import {
   labelState,
   labelledBy,
   lookbackHours,
+  queuePath,
   scoreColor,
   shownCandidates,
   successRatePerHour,
@@ -440,6 +442,7 @@ function Labelling({
   );
   const annotate = useAction();
   const find = useAction();
+  const queueing = useAction();
   const [threshold, setThreshold] = useState('0.6');
   const [limit, setLimit] = useState('20');
   const [candidates, setCandidates] = useState<AnnotationCandidate[] | null>(null);
@@ -606,9 +609,26 @@ function Labelling({
                         <LabelCell label={decision.label} />
                       </td>
                       <td>
-                        <button aria-label={`Label ${candidate.span_id} for review`} onClick={() => onRelabel(decision)}>
-                          Label
-                        </button>
+                        <span className="confirm">
+                          <button
+                            aria-label={`Label ${candidate.span_id} for review`}
+                            onClick={() => onRelabel(decision)}
+                          >
+                            Label
+                          </button>
+                          <button
+                            aria-label={`Add ${candidate.span_id} to the annotation queue`}
+                            disabled={queueing.pending}
+                            onClick={() =>
+                              queueing.run(async () => {
+                                onNotice('');
+                                onNotice(await enqueueCandidate(tenant, candidate));
+                              })
+                            }
+                          >
+                            Add to queue
+                          </button>
+                        </span>
                       </td>
                     </tr>
                   );
@@ -616,10 +636,23 @@ function Labelling({
               </tbody>
             </table>
           )}
+          {queueing.error && <Alert>{queueing.error}</Alert>}
         </>
       )}
     </Panel>
   );
+}
+
+/** Adds ``candidate`` to ``tenant``'s annotation queue; says whether it was
+ * added or already queued. */
+async function enqueueCandidate(tenant: string, candidate: AnnotationCandidate): Promise<string> {
+  const outcome = await runtimeJson<{ enqueued: number; skipped: number; queue_total: number }>(
+    queuePath(tenant, 'enqueue'),
+    { method: 'POST', body: { requests: [annotationRequest(tenant, candidate)] } },
+  );
+  return outcome.enqueued === 1
+    ? `Added ${candidate.span_id} to the annotation queue of ${tenant}.`
+    : `${candidate.span_id} is already in the annotation queue of ${tenant}.`;
 }
 
 function Decisions({

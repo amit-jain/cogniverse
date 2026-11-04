@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { queuePath, queueSummary } from '../src/client/ops/AnnotationsView';
+import { queueSummary } from '../src/client/ops/AnnotationsView';
+import { queuePath } from '../src/client/ops/routing';
 import {
   changedCorrections,
   confidenceBars,

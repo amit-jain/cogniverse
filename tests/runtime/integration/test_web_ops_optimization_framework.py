@@ -23,6 +23,10 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 import cogniverse_foundation.telemetry.manager as telemetry_manager_module
 from cogniverse_agents.approval.approval_storage import ApprovalStorageImpl
+from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+from cogniverse_agents.optimizer.golden_set_ground_truth import (
+    load_golden_set_ground_truth_rows,
+)
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.unified_config import ApprovalConfig
 from cogniverse_foundation.telemetry.config import BatchExportConfig, TelemetryConfig
@@ -30,6 +34,7 @@ from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.registry import get_telemetry_registry
 from cogniverse_runtime.config_loader import WorkflowSettings, get_workflow_settings
 from cogniverse_runtime.optimization_cli import submit_synthetic_outcome
+from cogniverse_runtime.routers import admin
 from cogniverse_sdk.document import source_title_key
 from cogniverse_synthetic.registry import APPROVED_TRAINING_AGENT_BY_OPTIMIZER
 from cogniverse_synthetic.schemas import SAMPLING_STRATEGIES, SyntheticDataResponse
@@ -218,9 +223,18 @@ def _fetch_until(page: Page, want: int, timeout=90.0) -> None:
         page.wait_for_timeout(2000)
 
 
+@pytest.fixture()
+def golden_store(phoenix_container, monkeypatch):
+    """The runtime keeps golden sets in the tenant artifact store on Phoenix."""
+    monkeypatch.setattr(admin, "_phoenix_endpoints", {})
+    admin.set_phoenix_endpoints(
+        phoenix_container["http_endpoint"], phoenix_container["grpc_endpoint"]
+    )
+
+
 class TestSearchAnnotationsAndGoldenDataset:
-    def test_a_reviewer_rates_searches_builds_and_exports_a_golden_dataset(
-        self, page, web_url, telemetry
+    def test_a_reviewer_rates_searches_builds_exports_and_saves_a_golden_dataset(
+        self, page, web_url, telemetry, golden_store
     ):
         tenant = _tenant("webannotate")
         record_search(tenant, SUNSET, "video_colpali", "hybrid", SUNSET_TITLES)
@@ -296,6 +310,20 @@ class TestSearchAnnotationsAndGoldenDataset:
             1.0,
             "video_colpali",
         )
+
+        golden_set = page.get_by_role("region", name="Golden set", exact=True)
+        expect(golden_set.locator("p.muted")).to_have_text(
+            f"Saving replaces the golden set of {tenant} the Evaluation view "
+            "scores searches against."
+        )
+        golden_set.get_by_role("button", name="Save as golden set").click()
+        expect(golden_set.get_by_role("status")).to_have_text(
+            f"Saved 1 row as version 1 of the golden set of {tenant}."
+        )
+        artifacts = ArtifactManager(telemetry.get_provider(tenant_id=tenant), tenant)
+        assert run_in_own_loop(load_golden_set_ground_truth_rows(artifacts)) == [
+            {"query": SUNSET, "expected_videos": keys}
+        ]
 
         page.get_by_role("navigation", name="Optimization sections").get_by_role(
             "button", name="Overview"

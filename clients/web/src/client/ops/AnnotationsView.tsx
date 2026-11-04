@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Alert, Panel, useAction, useLoad } from './common';
 import { ViewErrorBoundary } from './ErrorBoundary';
-import { runtimeJson, seg } from './http';
+import { runtimeJson } from './http';
+import { queuePath } from './routing';
 import { TenantChooser } from './tenants';
 
 interface AnnotationRequest {
@@ -27,13 +28,6 @@ interface QueueSnapshot {
   expired: AnnotationRequest[];
 }
 
-const QUEUE = '/agents/annotations/queue';
-
-/** The runtime path of ``tenant``'s queue, or of one of its requests and an
- * action on it. */
-export function queuePath(tenant: string, ...rest: string[]): string {
-  return `${[QUEUE, ...rest.map(seg)].join('/')}?tenant_id=${seg(tenant)}`;
-}
 /** The most requests of each list the queue route returns. */
 const LIST_LIMIT = 50;
 const STATUSES = ['pending', 'assigned', 'expired', 'completed'] as const;

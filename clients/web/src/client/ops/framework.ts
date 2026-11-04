@@ -72,6 +72,12 @@ export function goldenSample(dataset: Record<string, GoldenEntry>, limit = 10) {
     }));
 }
 
+/** The golden set rows of a built golden dataset: each query with its
+ * expected videos, in the dataset's order. */
+export function goldenSetFromDataset(dataset: Record<string, GoldenEntry>) {
+  return Object.entries(dataset).map(([query, entry]) => ({ query, expected_videos: entry.expected_videos }));
+}
+
 /** ``YYYYMMDD`` of ``date`` in UTC. */
 export function compactDate(date: Date): string {
   return date.toISOString().slice(0, 10).replaceAll('-', '');

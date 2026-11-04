@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  annotationRequest,
   approvable,
   calibrationPoints,
   decisionsPerHourByAgent,
@@ -7,6 +8,7 @@ import {
   labelState,
   labelledBy,
   lookbackHours,
+  queuePath,
   scoreColor,
   shownCandidates,
   successRatePerHour,
@@ -263,5 +265,39 @@ describe('withReviews', () => {
       reviewed,
       unidentified,
     ]);
+  });
+});
+
+describe('annotationRequest', () => {
+  it("is the queue's request for a decision needing review, owned by the tenant", () => {
+    const candidate: AnnotationCandidate = {
+      span_id: '0123456789abcdef',
+      start_time: '2026-10-05T10:15:00+00:00',
+      query: 'play something relaxing',
+      chosen_agent: 'search_agent',
+      confidence: 0.3,
+      outcome: 'failure',
+      priority: 'high',
+      reason: 'Failure with low confidence (0.30)',
+    };
+    expect(annotationRequest('acme:prod', candidate)).toEqual({
+      span_id: '0123456789abcdef',
+      timestamp: '2026-10-05T10:15:00+00:00',
+      query: 'play something relaxing',
+      chosen_agent: 'search_agent',
+      routing_confidence: 0.3,
+      outcome: 'failure',
+      priority: 'high',
+      reason: 'Failure with low confidence (0.30)',
+      context: {},
+      agent_type: 'routing',
+      tenant_id: 'acme:prod',
+    });
+  });
+});
+
+describe('queuePath', () => {
+  it('names the tenant on the enqueue route', () => {
+    expect(queuePath('acme:prod', 'enqueue')).toBe('/agents/annotations/queue/enqueue?tenant_id=acme%3Aprod');
   });
 });

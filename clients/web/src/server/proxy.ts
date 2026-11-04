@@ -5,7 +5,7 @@ import { jsonError, requestTenant, tenantFetch, type TenantKeys } from './tenant
 const ALLOWED = [
   /^\/admin\/organizations(\/[^/]+)?$/,
   /^\/admin\/organizations\/[^/]+\/tenants$/,
-  /^\/admin\/tenants(\/[^/]+(\/tier)?)?$/,
+  /^\/admin\/tenants(\/[^/]+(\/tier|\/golden_set_ground_truth)?)?$/,
   /^\/admin\/router-tiers$/,
   /^\/admin\/base-schemas$/,
   /^\/admin\/profiles(\/[^/]+(\/deploy)?)?$/,
@@ -31,7 +31,7 @@ const ALLOWED = [
   /^\/ag-ui\/threads\/[^/]+\/evaluation$/,
   /^\/agents\/$/,
   /^\/agents\/annotations\/labels$/,
-  /^\/agents\/annotations\/queue(\/[^/]+\/(assign|complete))?$/,
+  /^\/agents\/annotations\/queue(\/enqueue|\/[^/]+\/(assign|complete))?$/,
   /^\/ingestion\/(upload|profiles)$/,
   /^\/ingestion\/[^/]+\/(events|status)$/,
 ];

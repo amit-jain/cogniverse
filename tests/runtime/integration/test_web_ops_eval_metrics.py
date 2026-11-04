@@ -9,6 +9,7 @@ a read.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from uuid import uuid4
@@ -20,6 +21,10 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 import cogniverse_foundation.telemetry.manager as telemetry_manager_module
 from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+from cogniverse_agents.optimizer.golden_set_ground_truth import (
+    GoldenSetGroundTruthMissingError,
+    load_golden_set_ground_truth_rows,
+)
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from cogniverse_evaluation.data.datasets import INPUT_KEYS, OUTPUT_KEYS
 from cogniverse_foundation.telemetry.config import (
@@ -411,12 +416,16 @@ class TestPhoenixDatasets:
 
 
 @pytest.fixture()
-def upload_golden(runtime_url, phoenix_container, monkeypatch):
+def golden_store(phoenix_container, monkeypatch):
+    """The runtime keeps golden sets in the tenant artifact store on Phoenix."""
     monkeypatch.setattr(admin, "_phoenix_endpoints", {})
     admin.set_phoenix_endpoints(
         phoenix_container["http_endpoint"], phoenix_container["grpc_endpoint"]
     )
 
+
+@pytest.fixture()
+def upload_golden(runtime_url, golden_store):
     def upload(tenant):
         response = httpx.put(
             f"{runtime_url}/admin/tenants/{tenant}/golden_set_ground_truth",
@@ -466,6 +475,126 @@ class TestGoldenSet:
         expect(panel.locator("p.muted")).to_be_visible()
         page.wait_for_timeout(500)
         assert [p.replace("%3A", ":") for p in runtime_reads].count(golden) == 2
+
+
+def _stored_golden_set(telemetry, tenant):
+    """The tenant's active golden set as the runtime's loader reads it."""
+    artifacts = ArtifactManager(telemetry.get_provider(tenant_id=tenant), tenant)
+    return run_in_own_loop(load_golden_set_ground_truth_rows(artifacts))
+
+
+def _golden_file(tmp_path, name, rows):
+    path = tmp_path / name
+    path.write_text(json.dumps(rows))
+    return str(path)
+
+
+UNSEARCHED = (
+    "No searches of the golden queries were recorded for tenant {tenant} in the "
+    "last 168 hours."
+)
+
+
+class TestGoldenSetUpload:
+    def test_an_uploaded_file_becomes_the_golden_set_the_evaluation_reads(
+        self, page, web_url, golden_store, telemetry, tmp_path
+    ):
+        tenant = _tenant("webgoldenupload")
+        uploaded = [
+            {
+                "query": f"  {SUNSET} ",
+                "expected_videos": "sunset, beach",
+                "source": "qa.json",
+            },
+            {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
+            {"query": DOG, "expected_videos": ["dog"]},
+        ]
+        _show(page, web_url, "evaluation", "Evaluation", "Evaluate", tenant)
+        panel = _region(page, f"Golden set evaluation of {tenant}")
+        expect(panel.get_by_role("alert")).to_have_text(
+            f"Tenant {tenant} has no golden set. Upload one with "
+            f"PUT /admin/tenants/{tenant}/golden_set_ground_truth."
+        )
+        upload = _region(page, "Upload golden set")
+        save = upload.get_by_role("button", name="Save golden set")
+        expect(save).to_be_disabled()
+
+        upload.get_by_label("Golden set file").set_input_files(
+            _golden_file(tmp_path, "missing.json", [uploaded[0], {"query": RED_CAR}])
+        )
+        expect(upload.locator("p.muted").nth(1)).to_have_text(
+            f"missing.json holds 2 rows; saving makes them the golden set of {tenant}."
+        )
+        save.click()
+        expect(upload.get_by_role("alert")).to_have_text(
+            "golden_set_ground_truth row 2 missing expected_videos"
+        )
+        with pytest.raises(GoldenSetGroundTruthMissingError):
+            _stored_golden_set(telemetry, tenant)
+
+        upload.get_by_label("Golden set file").set_input_files(
+            _golden_file(tmp_path, "golden.json", uploaded)
+        )
+        expect(upload.locator("p.muted").nth(1)).to_have_text(
+            f"golden.json holds 3 rows; saving makes them the golden set of {tenant}."
+        )
+        expect(upload.get_by_role("alert")).to_have_count(0)
+        save.click()
+        expect(upload.get_by_role("status")).to_have_text(
+            f"Saved 3 rows as version 1 of the golden set of {tenant}."
+        )
+        assert _stored_golden_set(telemetry, tenant) == [
+            {
+                "query": SUNSET,
+                "expected_videos": ["sunset", "beach"],
+                "source": "qa.json",
+            },
+            {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
+            {"query": DOG, "expected_videos": ["dog"]},
+        ]
+        expect(panel.locator("p.muted")).to_have_text(UNSEARCHED.format(tenant=tenant))
+        expect(panel.get_by_role("alert")).to_have_count(0)
+        assert _facts(panel.locator('dl[aria-label="Evaluation summary"]')) == {
+            "Golden queries": "3",
+            "Searched": "0",
+            "Not searched": "3",
+            "Failed searches": "0",
+            "Unscored searches": "0",
+        }
+
+        upload.get_by_label("Golden set file").set_input_files(
+            _golden_file(
+                tmp_path, "smaller.json", [{"query": DOG, "expected_videos": ["dog"]}]
+            )
+        )
+        save.click()
+        expect(upload.get_by_role("status")).to_have_text(
+            f"Saved 1 row as version 2 of the golden set of {tenant}."
+        )
+        assert _stored_golden_set(telemetry, tenant) == [
+            {"query": DOG, "expected_videos": ["dog"]}
+        ]
+        expect(
+            panel.locator('dl[aria-label="Evaluation summary"] dd').first
+        ).to_have_text("1")
+
+    def test_a_store_that_does_not_answer_is_named_and_nothing_is_saved(
+        self, page, web_url, golden_store, telemetry, tmp_path
+    ):
+        tenant = _tenant("webgoldenstoredown")
+        _show(page, web_url, "evaluation", "Evaluation", "Evaluate", tenant)
+        upload = _region(page, "Upload golden set")
+        upload.get_by_label("Golden set file").set_input_files(
+            _golden_file(tmp_path, "golden.json", QUERIES)
+        )
+        admin.set_phoenix_endpoints("http://127.0.0.1:9", "127.0.0.1:9")
+        upload.get_by_role("button", name="Save golden set").click()
+        expect(upload.get_by_role("alert")).to_have_text(
+            "The golden_set_ground_truth store did not answer; retry."
+        )
+        expect(upload.get_by_role("status")).to_have_count(0)
+        with pytest.raises(GoldenSetGroundTruthMissingError):
+            _stored_golden_set(telemetry, tenant)
 
 
 class TestProfileMetrics:
