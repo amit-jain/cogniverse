@@ -147,7 +147,7 @@
         "entity_extraction",
         "ner"
       ],
-      "timeout": 15
+      "timeout": 25
     },
     "query_enhancement_agent": {
       "enabled": true,
@@ -156,7 +156,7 @@
         "query_enhancement",
         "expansion"
       ],
-      "timeout": 15
+      "timeout": 25
     },
     "profile_selection_agent": {
       "enabled": true,
@@ -164,7 +164,7 @@
       "capabilities": [
         "profile_selection"
       ],
-      "timeout": 15
+      "timeout": 30
     },
     "orchestrator_agent": {
       "enabled": true,

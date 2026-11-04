@@ -200,6 +200,34 @@ def test_shared_agents_declare_identical_modalities_across_shipped_configs():
 
 
 @pytest.mark.unit
+def test_shared_agents_declare_identical_call_timeouts_across_shipped_configs():
+    """The orchestrator cuts a step off at the timeout the pod's config
+    declares, so a budget re-derived in the repo copy alone never reaches it."""
+    shipped_agents = load_shipped_config(SHIPPED)["agents"]
+    chart_agents = load_shipped_config(CHART)["agents"]
+    declared = {
+        name: (shipped_agents[name].get("timeout"), chart_agents[name].get("timeout"))
+        for name in sorted(set(shipped_agents) & set(chart_agents))
+    }
+
+    assert {name: pair for name, pair in declared.items() if pair[0] != pair[1]} == {}
+    assert {
+        name: pair[0]
+        for name, pair in declared.items()
+        if name
+        in (
+            "entity_extraction_agent",
+            "query_enhancement_agent",
+            "profile_selection_agent",
+        )
+    } == {
+        "entity_extraction_agent": 25,
+        "query_enhancement_agent": 25,
+        "profile_selection_agent": 30,
+    }
+
+
+@pytest.mark.unit
 def test_shared_agents_declare_identical_token_streaming_across_shipped_configs():
     """The chart config is what a pod runs, so a streaming declaration made in
     the repo copy alone leaves the deployed agent answering in whole chunks."""
