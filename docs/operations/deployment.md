@@ -309,6 +309,13 @@ Runtime `:28000`, Web client `:28400`, Phoenix `:26006`, LLM `:11434`, Argo
 Re-sync cluster Secrets later with `cogniverse secrets sync`
 (`--required` fails instead of warning).
 
+The k3d cluster is a single node whose memory the release reserves almost
+fully, so nothing rolls with a surge pod: the model, runtime and storage
+Deployments use `Recreate`, and `values.k3s.yaml` sets
+`global.rollingUpdate` to `maxSurge: 0, maxUnavailable: 1` for the two that
+roll pod by pod (web, ingestor). Elsewhere `global.rollingUpdate` is empty
+and they keep the Kubernetes default.
+
 #### Strategy B — local cluster + Modal-hosted inference
 
 Modal credentials stay on the control plane — they are never synced to the

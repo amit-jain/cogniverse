@@ -7,6 +7,9 @@ global:
   imageRegistry: ""
   imagePullSecrets: []
   storageClass: ""
+  # rollingUpdate for the Deployments that roll pod by pod (web, ingestor).
+  # Empty keeps the Kubernetes default (25% surge).
+  rollingUpdate: {}
 
 # Development mode: mount host source code into containers.
 # Requires k3d cluster created with: --volume "$(pwd):/cogniverse-src@server:0"

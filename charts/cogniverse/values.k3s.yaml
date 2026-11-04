@@ -2,6 +2,11 @@
 # Requires Docker Desktop memory ≥ 48Gi (Settings → Resources → Memory)
 global:
   storageClass: "local-path"
+  # The overlay reserves the single node almost fully, so a surge pod would
+  # sit Pending and the rollout would never finish.
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
 
 # Mount the workspace libs into runtime/quality-monitor so code edits take
 # effect on pod restart without rebuilding the Docker image. The k3d
@@ -223,15 +228,17 @@ runtime:
   # Guaranteed QoS (request == limit) — Burstable invites kernel OOMKill
   # under cumulative vLLM + Vespa + Phoenix pressure. Pairs with the
   # Recreate deployment strategy so the request doesn't block rollout.
+  # 8Gi holds the four uvicorn workers at their measured peak (7.46Gi) and
+  # leaves the node room for a workflow step (2 CPU, 4Gi).
   resources:
     requests:
-      cpu: "4"
+      cpu: "2"
       # Inference runs in dedicated pods, so runtime holds only FastAPI,
       # DSPy, the agent registry, Phoenix span batchers and the mem0 LRU.
-      memory: "12Gi"
+      memory: "8Gi"
     limits:
       cpu: "16"
-      memory: "12Gi"
+      memory: "8Gi"
   # Turn on POST /admin/debug/memsnap for the dev cluster. Off in prod.
   env:
     COGNIVERSE_DEBUG_MEM: "1"

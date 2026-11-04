@@ -283,6 +283,73 @@ def _scheduled_memory_gib(documents: list[dict]) -> float:
     return total
 
 
+def _rollouts(documents: list[dict]) -> dict[str, dict | None]:
+    return {
+        document["metadata"]["name"]: document["spec"].get("strategy")
+        for document in documents
+        if document.get("kind") == "Deployment"
+    }
+
+
+def _surging(rollouts: dict[str, dict | None]) -> list[str]:
+    """Deployments whose rollout starts a new pod before stopping an old one.
+
+    Kubernetes defaults an absent strategy to RollingUpdate with a 25% surge,
+    which rounds up to one extra pod at any replica count.
+    """
+    offenders = []
+    for name, strategy in rollouts.items():
+        if strategy is not None and strategy.get("type") == "Recreate":
+            continue
+        surge = ((strategy or {}).get("rollingUpdate") or {}).get("maxSurge", "25%")
+        if surge != 0:
+            offenders.append(f"{name}: maxSurge={surge!r}")
+    return sorted(offenders)
+
+
+def test_single_node_rollouts_need_no_room_beyond_the_release():
+    """On the single-node overlay every Deployment rolls without a surge pod.
+
+    The overlay reserves the node to within a few GiB, so a surge pod sits
+    Pending and the rollout never completes while the old pod keeps serving
+    the previous image. Derived from the render, so a new Deployment that
+    keeps the Kubernetes default fails here.
+    """
+    rollouts = _rollouts(_render_as_deployed())
+
+    assert _surging(rollouts) == []
+    assert {name: s for name, s in rollouts.items() if s["type"] != "Recreate"} == {
+        "cogniverse-ingestor": {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+        },
+        "cogniverse-web": {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+        },
+    }
+
+
+def test_surging_rollouts_are_caught():
+    """The detector fires on the Kubernetes default and on an explicit surge."""
+    assert _surging(
+        {
+            "a": None,
+            "b": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1}},
+            "c": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1}},
+            "d": {"type": "Recreate"},
+            "e": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0}},
+        }
+    ) == ["a: maxSurge='25%'", "b: maxSurge=1", "c: maxSurge='25%'"]
+
+
+def test_multi_node_rollouts_keep_the_kubernetes_default():
+    """Without the single-node overlay, web and the ingestor surge as usual."""
+    rollouts = _rollouts(_render())
+
+    assert (rollouts["cogniverse-web"], rollouts["cogniverse-ingestor"]) == (None, None)
+
+
 def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """The deployed release must fit the node, or nothing schedules.
 
@@ -294,9 +361,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(total, 2) == 108.00, (
+    assert round(total, 2) == 104.00, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 108.00Gi"
+        "not the pinned 104.00Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -317,9 +384,9 @@ def test_local_chat_serving_overcommits_this_host_by_the_overlay_delta():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 44Gi its "
         "own header claims"
     )
-    assert round(local, 2) == 152.00, (
+    assert round(local, 2) == 148.00, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 152.00Gi"
+        "not the pinned 148.00Gi"
     )
     assert local > SYSTEM_RAM_GIB, (
         f"local chat serving now fits in {SYSTEM_RAM_GIB}Gi ({local:.2f}Gi); "
@@ -366,7 +433,7 @@ def _runtime_memory_needed_gib(workers: int) -> float:
     "stack, render, expected",
     [
         ("base", lambda: _render(), (1, 3.0)),
-        ("k3s", lambda: _render_as_deployed(), (4, 12.0)),
+        ("k3s", lambda: _render_as_deployed(), (4, 8.0)),
         (
             "prod",
             lambda: _render("-f", str(CHART_PATH / "values.prod.yaml"), *PROD_SECRETS),
