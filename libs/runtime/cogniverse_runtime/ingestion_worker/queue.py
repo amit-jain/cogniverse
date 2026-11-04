@@ -10,11 +10,13 @@ Producer-consumer split:
 
 A tenant's delete marks it deleted (``ingest:deleted-tenant:<tenant>``) before
 it removes the tenant's ingest state. Every write that creates tenant state —
-a submit, the active counter, a terminal record, a done marker — checks the
-mark in the script that writes, and a marked tenant's write is refused, so no
-state of the tenant lands after its delete began. Each ingest id is listed in
-its tenant's index (``ingest:tenant-ingests:<tenant>``) as it is claimed, so
-the delete finds the tenant's status streams and terminal records.
+a submit, the active counter, a status event, a terminal record, a done
+marker — checks the mark in the script that writes, and a marked tenant's
+write is refused, so no state of the tenant lands after its delete began.
+Each ingest id is listed in its tenant's index
+(``ingest:tenant-ingests:<tenant>``) in the script that claims it and in every
+script that writes its status stream, so the delete finds the tenant's status
+streams and terminal records.
 """
 
 from __future__ import annotations
@@ -36,6 +38,10 @@ logger = logging.getLogger(__name__)
 class TerminalStatusUnpublished(Exception):
     """Redis refused or dropped the write of an ingest's terminal status
     event and its terminal record."""
+
+
+class StatusUnpublished(Exception):
+    """Redis refused or dropped the write of an ingest's status event."""
 
 
 class IngestTenantDeletedError(RuntimeError):
@@ -554,8 +560,24 @@ def _terminal_record_key(ingest_id: str) -> str:
     return f"{TERMINAL_RECORD_KEY_PREFIX}{ingest_id}"
 
 
-async def publish_status(redis: aioredis.Redis, ingest_id: str, event: dict) -> str:
-    """Worker call: append one status event to the job's stream.
+# KEYS: deletion mark, status stream, tenant ingest index. ARGV: event json,
+# stream maxlen, stream ttl, ingest id. Returns the stream entry id, or false
+# for a deleted tenant, whose stream is not written.
+_PUBLISH_STATUS_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return false
+end
+local id = redis.call('XADD', KEYS[2], 'MAXLEN', ARGV[2], '*', 'data', ARGV[1])
+redis.call('EXPIRE', KEYS[2], ARGV[3])
+redis.call('SADD', KEYS[3], ARGV[4])
+return id
+"""
+
+
+async def publish_status(
+    redis: aioredis.Redis, ingest_id: str, event: dict, *, tenant_id: str
+) -> Optional[str]:
+    """Append one status event to the job's stream; returns its entry id.
 
     Events are JSON-serialised into a single ``data`` field so any
     nested structure (progress dicts, artifact lists) round-trips
@@ -563,17 +585,31 @@ async def publish_status(redis: aioredis.Redis, ingest_id: str, event: dict) -> 
 
     The stream is capped (``MAXLEN``) and given a sliding TTL so it can't grow
     unbounded and is reclaimed after the job goes quiet, instead of leaking one
-    immortal stream per ingest.
+    immortal stream per ingest. The append, the TTL and the ingest's entry in
+    its tenant's index commit in one script, which writes nothing and returns
+    None once the tenant's delete has begun.
+
+    Raises:
+        StatusUnpublished: Redis refused or dropped the write; names the
+            state, the ingest and its tenant.
     """
-    key = _status_stream_key(ingest_id)
-    msg_id = await redis.xadd(
-        key,
-        {"data": json.dumps(event)},
-        maxlen=STATUS_STREAM_MAXLEN,
-        approximate=False,
-    )
-    await redis.expire(key, STATUS_STREAM_TTL_SECONDS)
-    return msg_id
+    try:
+        return await redis.eval(
+            _PUBLISH_STATUS_LUA,
+            3,
+            tenant_deleted_key(tenant_id),
+            _status_stream_key(ingest_id),
+            tenant_ingests_key(tenant_id),
+            json.dumps(event),
+            STATUS_STREAM_MAXLEN,
+            STATUS_STREAM_TTL_SECONDS,
+            ingest_id,
+        )
+    except RedisError as exc:
+        raise StatusUnpublished(
+            f"status {event.get('state')!r} for ingest {ingest_id} of tenant "
+            f"{canonical_tenant_id(tenant_id)} was not stored"
+        ) from exc
 
 
 # KEYS: deletion mark (or a key never set), status stream, terminal record,
@@ -767,31 +803,38 @@ async def status_stream_exists(redis: aioredis.Redis, ingest_id: str) -> bool:
 # EXISTS and XADD run in one script so N concurrent restores of the same
 # reclaimed stream append exactly one event; a check-then-publish pair would
 # let every racing caller past the empty check and stack duplicate snapshots.
+# KEYS: status stream, deletion mark, tenant ingest index.
+# ARGV: event json, stream maxlen, stream ttl, ingest id.
 _PUBLISH_IF_ABSENT_LUA = """
-if redis.call('EXISTS', KEYS[1]) == 1 then
+if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
 redis.call('XADD', KEYS[1], 'MAXLEN', ARGV[2], '*', 'data', ARGV[1])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
+redis.call('SADD', KEYS[3], ARGV[4])
 return 1
 """
 
 
 async def publish_status_if_absent(
-    redis: aioredis.Redis, ingest_id: str, event: dict
+    redis: aioredis.Redis, ingest_id: str, event: dict, *, tenant_id: str
 ) -> bool:
     """Seed a status stream that no longer exists; leave a live one untouched.
 
-    Returns True when the event was written. Callers use this to make an
-    ingest_id pollable again without writing over surviving real history.
+    Returns True when the event was written, False when the stream exists or
+    the tenant's delete has begun. Callers use this to make an ingest_id
+    pollable again without writing over surviving real history.
     """
     written = await redis.eval(
         _PUBLISH_IF_ABSENT_LUA,
-        1,
+        3,
         _status_stream_key(ingest_id),
+        tenant_deleted_key(tenant_id),
+        tenant_ingests_key(tenant_id),
         json.dumps(event),
         STATUS_STREAM_MAXLEN,
         STATUS_STREAM_TTL_SECONDS,
+        ingest_id,
     )
     return bool(written)
 

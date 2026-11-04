@@ -544,7 +544,9 @@ class TestIngestionEvents:
                 "error_type": "IngestPipelineError",
             },
         ):
-            await ingest_queue.publish_status(shared_state_redis, job, status)
+            await ingest_queue.publish_status(
+                shared_state_redis, job, status, tenant_id=TENANT
+            )
 
         try:
             read = await store.read(job, kind=INGESTION)
@@ -552,6 +554,7 @@ class TestIngestionEvents:
             listed = await store.list_active(TENANT)
         finally:
             await shared_state_redis.delete(ingest_queue._status_stream_key(job))
+            await shared_state_redis.srem(ingest_queue.tenant_ingests_key(TENANT), job)
         events = [
             stream_event(INGESTION, job, TENANT, entry, data)
             for _, entry, data in read.events
@@ -604,7 +607,9 @@ class TestIngestionEvents:
                 "result": {"documents_fed": 3, "segment_errors": [failure]},
             },
         ):
-            await ingest_queue.publish_status(shared_state_redis, job, status)
+            await ingest_queue.publish_status(
+                shared_state_redis, job, status, tenant_id=TENANT
+            )
 
         try:
             read = await store.read(job, kind=INGESTION)
@@ -612,6 +617,7 @@ class TestIngestionEvents:
             listed = await store.list_active(TENANT)
         finally:
             await shared_state_redis.delete(ingest_queue._status_stream_key(job))
+            await shared_state_redis.srem(ingest_queue.tenant_ingests_key(TENANT), job)
         events = [
             stream_event(INGESTION, job, TENANT, entry, data)
             for _, entry, data in read.events

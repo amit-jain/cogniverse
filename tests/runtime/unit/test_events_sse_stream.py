@@ -146,11 +146,14 @@ async def test_ingestion_stream_reports_the_job_statuses_as_task_events(
             {"state": "running", "ingest_id": job},
             {"state": "complete", "ingest_id": job, "result": {"keyframes": 3}},
         ):
-            await ingest_queue.publish_status(shared_state_redis, job, status)
+            await ingest_queue.publish_status(
+                shared_state_redis, job, status, tenant_id=TENANT
+            )
         response = await client.get(f"/events/ingestion/{job}")
         wrong_kind = await client.get(f"/events/workflows/{job}")
     finally:
         await shared_state_redis.delete(ingest_queue._status_stream_key(job))
+        await shared_state_redis.srem(ingest_queue.tenant_ingests_key(TENANT), job)
     events = _parse_sse(response.text)
 
     assert events[0]["type"] == "connected"

@@ -4439,7 +4439,9 @@ async def _seed_ingest_state(redis, tenant_id: str) -> dict:
             )
             is None
         )
-        await queue.publish_status(redis, ingest_id, {"state": "queued"})
+        await queue.publish_status(
+            redis, ingest_id, {"state": "queued"}, tenant_id=tenant_id
+        )
     await queue.increment_active(redis, tenant_id)
     assert await queue.publish_terminal_status(
         redis,

@@ -657,13 +657,20 @@ class TestSseEndpoints:
         self, client, env_redis
     ):
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
-        await queue.publish_status(env_redis, ingest_id, {"state": "running"})
+        await queue.publish_status(
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis, ingest_id, {"state": "running"}, tenant_id="acme:acme"
+        )
 
         async def emit_complete():
             await asyncio.sleep(0.2)
             await queue.publish_status(
-                env_redis, ingest_id, {"state": "complete", "result": {"ok": True}}
+                env_redis,
+                ingest_id,
+                {"state": "complete", "result": {"ok": True}},
+                tenant_id="acme:acme",
             )
 
         emitter = asyncio.create_task(emit_complete())
@@ -689,9 +696,14 @@ class TestSseEndpoints:
     async def test_sse_ends_by_itself_at_a_cancelled_job(self, client, env_redis):
         """``cancelled`` is terminal: the server closes the stream there."""
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
         await queue.publish_status(
-            env_redis, ingest_id, {"state": "cancelled", "reason": "operator stop"}
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis,
+            ingest_id,
+            {"state": "cancelled", "reason": "operator stop"},
+            tenant_id="acme:acme",
         )
 
         started = time.monotonic()
@@ -715,9 +727,14 @@ class TestSseEndpoints:
     @pytest.mark.asyncio
     async def test_status_endpoint_returns_history_snapshot(self, client, env_redis):
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
         await queue.publish_status(
-            env_redis, ingest_id, {"state": "complete", "result": {"x": 1}}
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis,
+            ingest_id,
+            {"state": "complete", "result": {"x": 1}},
+            tenant_id="acme:acme",
         )
 
         r = await client.get(f"/ingestion/{ingest_id}/status")
@@ -928,8 +945,12 @@ class TestWaitTimeoutRendering:
 
         ingest_id = f"ingest_{uuid.uuid4().hex}"
         cancelled = {"state": "cancelled", "ingest_id": ingest_id, "reason": "stop"}
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
-        await queue.publish_status(env_redis, ingest_id, cancelled)
+        await queue.publish_status(
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis, ingest_id, cancelled, tenant_id="acme:acme"
+        )
 
         outcome = await _wait_for_terminal(env_redis, ingest_id, 30)
 

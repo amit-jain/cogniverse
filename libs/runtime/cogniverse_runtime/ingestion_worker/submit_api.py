@@ -133,11 +133,11 @@ async def _existing_run_is_real(redis: aioredis.Redis, sha: str) -> bool:
 
 
 async def _submit_committed(redis: aioredis.Redis, sha: str) -> bool:
-    """Whether the submit MULTI/EXEC actually committed, read fresh.
+    """Whether the submit script actually committed, read fresh.
 
-    A connection dropped after the server commits the submit transaction but
-    before the client reads the reply raises from ``pipe.execute()`` even though
-    the XADD and committed marker landed. The committed marker, read on a healthy
+    A connection dropped after the server runs the submit script but before
+    the client reads the reply raises from ``queue.submit`` even though the
+    XADD and committed marker landed. The committed marker, read on a healthy
     pooled connection, distinguishes that from a genuine submit failure. Returns
     False when the probe itself errors so a genuinely failed submit still
     compensates.
@@ -222,6 +222,7 @@ async def _restore_status_trail(
             "tenant_id": tenant_id,
             "existing": True,
         },
+        tenant_id=tenant_id,
     )
 
 
@@ -388,6 +389,7 @@ async def enqueue_ingestion(
                 "profile": profile,
                 "tenant_id": tenant_id,
             },
+            tenant_id=tenant_id,
         )
         # XADD and the committed marker commit in one transaction, so a crash
         # cannot leave the job on the work stream without the marker a resubmit
@@ -403,8 +405,8 @@ async def enqueue_ingestion(
             committed_ttl_seconds=_inflight_ttl_seconds(),
         )
     except Exception:
-        # The XADD + committed marker commit in one MULTI/EXEC. A connection
-        # dropped AFTER the server commits EXEC but before the client reads the
+        # The XADD + committed marker commit in one script. A connection
+        # dropped AFTER the server runs the script but before the client reads the
         # reply raises here even though the job is durably enqueued with its
         # markers set. A fresh read of the committed marker tells that apart from
         # a genuine failure: if it landed the submit succeeded, and clearing the

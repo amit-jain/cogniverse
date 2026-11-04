@@ -965,6 +965,7 @@ async def _run_job(
                 "ingest_id": job.ingest_id,
                 "consumer_id": config.consumer_id,
             },
+            tenant_id=job.tenant_id,
         )
         with tm.span(
             "pipeline.worker.process_job",
@@ -1059,7 +1060,9 @@ async def _run_job(
         # machine and closes the exception-to-status-publish crash window.
         await _mark_graph_pending(redis, job)
         await _note_graph_failure(redis, job, terminal_event["error"])
-        await queue.publish_status(redis, job.ingest_id, terminal_event)
+        await queue.publish_status(
+            redis, job.ingest_id, terminal_event, tenant_id=job.tenant_id
+        )
         return
 
     await _settle(redis, job, config, terminal_event)

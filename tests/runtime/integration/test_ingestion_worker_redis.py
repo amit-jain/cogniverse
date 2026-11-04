@@ -430,11 +430,18 @@ class TestStatusStream:
     @pytest.mark.asyncio
     async def test_publish_then_read_returns_events_in_order(self, redis):
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(redis, ingest_id, {"state": "queued"})
         await queue.publish_status(
-            redis, ingest_id, {"state": "running", "progress": 0.5}
+            redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
         )
-        await queue.publish_status(redis, ingest_id, {"state": "complete"})
+        await queue.publish_status(
+            redis,
+            ingest_id,
+            {"state": "running", "progress": 0.5},
+            tenant_id="acme:acme",
+        )
+        await queue.publish_status(
+            redis, ingest_id, {"state": "complete"}, tenant_id="acme:acme"
+        )
 
         events = await queue.read_status_since(redis, ingest_id)
         assert [e[1]["state"] for e in events] == ["queued", "running", "complete"]
@@ -449,7 +456,9 @@ class TestStatusStream:
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
         key = queue._status_stream_key(ingest_id)
         for i in range(queue.STATUS_STREAM_MAXLEN + 25):
-            await queue.publish_status(redis, ingest_id, {"state": "running", "i": i})
+            await queue.publish_status(
+                redis, ingest_id, {"state": "running", "i": i}, tenant_id="acme:acme"
+            )
 
         # XADD MAXLEN trims the oldest, so the count is capped and the newest
         # events (current state) are the ones retained.
@@ -467,17 +476,69 @@ class TestStatusStream:
         """Late-connecting SSE clients must be able to replay only the
         events they haven't seen — not the whole history every poll."""
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(redis, ingest_id, {"state": "queued"})
-        await queue.publish_status(redis, ingest_id, {"state": "running"})
+        await queue.publish_status(
+            redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            redis, ingest_id, {"state": "running"}, tenant_id="acme:acme"
+        )
 
         first = await queue.read_status_since(redis, ingest_id)
         assert len(first) == 2
         last_seen = first[-1][0]
 
-        await queue.publish_status(redis, ingest_id, {"state": "complete"})
+        await queue.publish_status(
+            redis, ingest_id, {"state": "complete"}, tenant_id="acme:acme"
+        )
 
         second = await queue.read_status_since(redis, ingest_id, last_id=last_seen)
         assert [e[1]["state"] for e in second] == ["complete"]
+
+    @pytest.mark.asyncio
+    async def test_a_publish_against_a_paused_redis_raises_and_is_never_torn(
+        self, redis, redis_container
+    ):
+        """Redis stops answering mid-publish: the publish raises naming the
+        ingest, its tenant and the state, and once Redis resumes the event is
+        stored whole, with the stream's TTL and its entry in the tenant's
+        index, never a stream that outlives its TTL or one the tenant's delete
+        cannot find."""
+        import redis.asyncio as aioredis
+
+        ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
+        key = queue._status_stream_key(ingest_id)
+        stalled = aioredis.from_url(
+            redis_container, decode_responses=True, socket_timeout=1
+        )
+        await stalled.ping()
+        subprocess.run(["docker", "pause", CONTAINER_NAME], check=True)
+        try:
+            with pytest.raises(queue.StatusUnpublished) as raised:
+                await queue.publish_status(
+                    stalled,
+                    ingest_id,
+                    {"state": "running", "ingest_id": ingest_id},
+                    tenant_id="acme:acme",
+                )
+        finally:
+            subprocess.run(["docker", "unpause", CONTAINER_NAME], check=True)
+            await stalled.aclose()
+
+        assert str(raised.value) == (
+            f"status 'running' for ingest {ingest_id} of tenant acme:acme "
+            "was not stored"
+        )
+        assert type(raised.value.__cause__).__name__ == "TimeoutError"
+        deadline = time.monotonic() + 10
+        while not await redis.exists(key) and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        assert [e for _, e in await queue.read_status_since(redis, ingest_id)] == [
+            {"state": "running", "ingest_id": ingest_id}
+        ]
+        assert 0 < await redis.ttl(key) <= queue.STATUS_STREAM_TTL_SECONDS
+        assert await redis.smembers(queue.tenant_ingests_key("acme:acme")) == {
+            ingest_id
+        }
 
     @pytest.mark.asyncio
     async def test_terminal_publish_keeps_the_event_as_its_record(self, redis):
@@ -1875,10 +1936,10 @@ class TestClaimLoopSurvivesPublishFault:
 
         real_publish = queue.publish_status
 
-        async def flaky_publish(r, ingest_id, event):
+        async def flaky_publish(r, ingest_id, event, *, tenant_id):
             if ingest_id == "ing_blip" and event.get("state") == "running":
                 raise ConnectionError("redis blip during status publish")
-            return await real_publish(r, ingest_id, event)
+            return await real_publish(r, ingest_id, event, tenant_id=tenant_id)
 
         monkeypatch.setattr(queue, "publish_status", flaky_publish)
 
@@ -2434,6 +2495,7 @@ class TestEnqueueDedupWait:
                 "ingest_id": first.ingest_id,
                 "result": {"video_id": "vid", "chunks": 10, "documents_fed": 10},
             },
+            tenant_id="acme:acme",
         )
         await idempotency.mark_done(
             redis, sha, first.ingest_id, ttl_seconds=60, tenant_id="acme"
@@ -2729,6 +2791,128 @@ class TestTenantDelete:
             s.ingest_id for s in theirs
         ]
         assert await queue.get_active(redis, SIBLING_TENANT) == 0
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+
+    @pytest.mark.asyncio
+    async def test_status_writes_after_the_delete_write_nothing(self, redis):
+        """A status event of a deleted tenant's ingest, published or seeded,
+        is refused in the script that writes it: nothing of the tenant is
+        left behind for the status stream's TTL."""
+        submitted = await self._submit(redis, DELETED_TENANT, "late")
+        await idempotency.delete_tenant_state(redis, DELETED_TENANT)
+
+        published = await queue.publish_status(
+            redis,
+            submitted[0],
+            {"state": "running", "ingest_id": submitted[0]},
+            tenant_id=DELETED_TENANT,
+        )
+        seeded = await queue.publish_status_if_absent(
+            redis,
+            submitted[0],
+            {"state": "queued", "ingest_id": submitted[0]},
+            tenant_id=DELETED_TENANT,
+        )
+
+        assert (published, seeded) == (None, False)
+        assert await _ingest_keys(redis) == {queue.tenant_deleted_key(DELETED_TENANT)}
+
+    @pytest.mark.asyncio
+    async def test_running_jobs_racing_the_delete_leave_it_nothing(
+        self, redis, redis_container, monkeypatch
+    ):
+        """Twelve claimed jobs run through the worker on their own clients:
+        four of the tenant and four of another start together with the
+        tenant's delete, and four more of the tenant start only once the
+        delete has returned, so a job's running status written after the
+        delete removed everything is executed every run. The deleted tenant
+        ends with no key at all but its deletion mark; the other tenant's
+        jobs complete with their streams, records and done markers."""
+        import redis.asyncio as aioredis
+
+        from cogniverse_runtime.ingestion_worker import worker
+        from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
+
+        monkeypatch.setenv("REDIS_URL", redis_container)
+        monkeypatch.setenv("INGEST_PER_TENANT_CONCURRENCY", "8")
+        config = worker.WorkerConfig()
+        await queue.ensure_consumer_group(redis, config.consumer_group)
+        submitted = []
+        for tenant, count in ((DELETED_TENANT, 8), (SIBLING_TENANT, 4)):
+            for index in range(count):
+                submitted.append(
+                    await enqueue_ingestion(
+                        redis,
+                        task_events=TaskEventStore(redis),
+                        source_url=f"s3://cogniverse-ingest/{tenant}/{index}.mp4",
+                        filename=UPLOAD_NAME,
+                        profile="video",
+                        tenant_id=tenant,
+                    )
+                )
+        jobs = await queue.claim(
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
+            count=12,
+        )
+        clients = [
+            aioredis.from_url(redis_container, decode_responses=True)
+            for _ in range(len(jobs) + 1)
+        ]
+        mine_jobs = [job for job in jobs if job.tenant_id == DELETED_TENANT]
+        racing = mine_jobs[:4] + [j for j in jobs if j.tenant_id == SIBLING_TENANT]
+        late = mine_jobs[4:]
+        barrier = asyncio.Barrier(len(racing) + 1)
+        deleted = asyncio.Event()
+
+        async def _processor(job):
+            return {}
+
+        async def _run(client, job):
+            if job in late:
+                await deleted.wait()
+            else:
+                await barrier.wait()
+            await worker._process_job(client, job, config, processor=_processor)
+
+        async def _delete(client):
+            await barrier.wait()
+            try:
+                return await idempotency.delete_tenant_state(client, DELETED_TENANT)
+            finally:
+                deleted.set()
+
+        try:
+            await asyncio.gather(
+                _delete(clients[0]),
+                *(_run(c, job) for c, job in zip(clients[1:], racing + late)),
+            )
+        finally:
+            for client in clients:
+                await client.aclose()
+
+        theirs = [s for s in submitted if s.sha.startswith(f"{SIBLING_TENANT}:")]
+        theirs_keys = {
+            queue.tenant_ingests_key(SIBLING_TENANT),
+            queue.active_key(SIBLING_TENANT),
+            *(f"{idempotency.DONE_KEY_PREFIX}{s.sha}" for s in theirs),
+            *(f"{queue.STATUS_STREAM_KEY_PREFIX}{s.ingest_id}" for s in theirs),
+            *(f"{queue.TERMINAL_RECORD_KEY_PREFIX}{s.ingest_id}" for s in theirs),
+        }
+        left = await _ingest_keys(redis)
+        assert sorted(job.ingest_id for job in jobs) == sorted(
+            s.ingest_id for s in submitted
+        )
+        assert left - theirs_keys - {queue.tenant_deleted_key(DELETED_TENANT)} == set()
+        assert left == theirs_keys | {queue.tenant_deleted_key(DELETED_TENANT)}
+        assert [
+            [e["state"] for _, e in await queue.read_status_since(redis, s.ingest_id)]
+            for s in theirs
+        ] == [["queued", "running", "complete"]] * 4
         pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
         assert pending["pending"] == 0
 
