@@ -94,10 +94,11 @@ def in_process_config_events(monkeypatch):
 
 @pytest.fixture
 async def tenant_task_events(monkeypatch, shared_state_redis):
-    """Wire tenant deletes to a task event store on the test Redis, under
-    keys of their own."""
+    """Wire tenant deletes to a task event store and an annotation queue on
+    the test Redis, under keys of their own."""
     import uuid
 
+    from cogniverse_agents.routing.annotation_queue import AnnotationQueue
     from cogniverse_runtime.admin import tenant_manager
     from cogniverse_runtime.task_events import TaskEventStore
 
@@ -108,4 +109,9 @@ async def tenant_task_events(monkeypatch, shared_state_redis):
         ingestion_stream_prefix=f"{prefix}:ingest:",
     )
     monkeypatch.setattr(tenant_manager, "_task_events", store)
+    monkeypatch.setattr(
+        tenant_manager,
+        "_annotation_queue",
+        AnnotationQueue(shared_state_redis, key_prefix=f"{prefix}:annotations"),
+    )
     return store
