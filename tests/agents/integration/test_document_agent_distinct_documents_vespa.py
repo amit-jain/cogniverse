@@ -1,22 +1,31 @@
 """DocumentAgent returns up to ``limit`` distinct documents from real Vespa.
 
 Ingestion stores a text file as several windows and a PDF as several pages,
-each its own Vespa document sharing ``document_id``. The corpus below puts
-the top ``limit`` windows (and pages) in fewer than ``limit`` documents, so a
-search that asked Vespa for ``limit`` hits and then keyed by ``document_id``
-returns fewer documents than asked. Each strategy must instead return the
-best ``limit`` documents, each carried by its best window or page.
+each its own Vespa document sharing ``document_id``. The corpus is verbatim
+keyframe descriptions from ``data/testset``: text files ingested through the
+production segmentation and embedding path (LateOn windows from the cluster's
+PyLate service) and PDFs whose pages print one description each, rendered and
+embedded by Tomoro ColQwen3 on the cluster's vLLM. The agent is built as the
+runtime builds it, its query encoders resolved from the shipped profiles
+through the configured inference services. The top ``limit`` windows (and
+pages) sit in fewer than ``limit`` documents, so a search that asked Vespa
+for ``limit`` hits and then keyed by ``document_id`` returns fewer documents
+than asked. Each strategy must instead return the best ``limit`` documents,
+each carried by its best window or page.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import textwrap
 import threading
 import uuid
+from pathlib import Path
 
+import numpy as np
 import pytest
 import requests
-from vespa.application import Vespa
 
 import cogniverse_agents.search.vespa_query as vespa_query_module
 from cogniverse_agents.document_agent import (
@@ -24,119 +33,192 @@ from cogniverse_agents.document_agent import (
     DocumentAgent,
     DocumentAgentDeps,
 )
+from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import (
+    SystemConfig,
+    profile_embedding_service,
+)
+from cogniverse_foundation.config.utils import get_config
+from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
+from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
+    EmbeddingGeneratorImpl,
+)
+from cogniverse_runtime.ingestion.strategies import (
+    DocumentSegmentationStrategy,
+    DocumentTextEmbeddingStrategy,
+    DocumentVisualEmbeddingStrategy,
+    DocumentVisualSegmentationStrategy,
+    NoDescriptionStrategy,
+    NoTranscriptionStrategy,
+)
+from cogniverse_vespa.ingestion_client import VespaPyClient
+from tests.utils.memory_store import InMemoryConfigStore
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
     load_raw_schema_json,
-    schema_tensor_dim,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_docker,
+    pytest.mark.requires_models,
+]
 
 TENANT = "docdistinct_rt"
 CONTENT_ID = "corpus7"
-TEXT_DIM = schema_tensor_dim("document_text", "embedding")
-VISUAL_DIM = schema_tensor_dim("document_visual", "colpali_embedding")
-VISUAL_BIN_DIM = schema_tensor_dim("document_visual", "colpali_embedding_binary")
-QUERY = "alpha"
-QUERY_SCALE = 0.1
+QUERY = "a person shoveling snow"
+SCHEMAS_DIR = Path("configs/schemas")
+DESCRIPTIONS_DIR = Path("data/testset/evaluation/processed/descriptions")
+PROFILES = json.loads(Path("configs/config.json").read_text())["backend"]["profiles"]
+TEXT_PROFILE = DocumentAgentDeps.model_fields["text_profile"].default
+VISUAL_PROFILE = DocumentAgentDeps.model_fields["visual_profile"].default
 
-# document_id -> per-window embedding scale, in window order. A window's
-# score rises with its scale; text is equal across windows so the scale
-# alone orders them.
-TEXT_WINDOWS = {
-    "alpha_doc": [0.30, 0.95, 0.90],
-    "bravo_doc": [0.88, 0.20],
-    "charlie_doc": [0.50, 0.70],
-    "delta_doc": [0.60],
-    "echo_doc": [0.10, 0.15],
+# document_id -> (video, keyframes): a text file of those keyframes'
+# descriptions, one paragraph each.
+TEXT_DOCUMENTS = {
+    "stonewall": ("v_-pkfcMUIEMo", ("0", "1", "2", "3", "4", "5")),
+    "driveway": ("v_-IMXSEIabMM", ("4", "5", "6", "7")),
+    "campfire": ("v_-D1gdv_gQyw", ("1", "2", "3", "4")),
+    "gym": ("v_-HpCLXdtcas", ("0", "1", "2")),
+    "kitchen": ("v_-nl4G-00PtA", ("0", "1")),
 }
-# document_id -> per-page embedding scale, pages numbered from 1.
-VISUAL_PAGES = {
-    "charlie_doc": [0.93, 0.97, 0.96],
-    "alpha_doc": [0.80, 0.40],
-    "foxtrot_doc": [0.75],
-    "golf_doc": [0.30],
+# document_id -> (video, keyframes): a PDF printing one description per page.
+VISUAL_DOCUMENTS = {
+    "stonewall": ("v_-pkfcMUIEMo", ("0", "1", "3")),
+    "yard": ("v_-pkfcMUIEMo", ("2", "6")),
+    "driveway": ("v_-IMXSEIabMM", ("5", "7")),
+    "campfire": ("v_-D1gdv_gQyw", ("1",)),
+    "gym": ("v_-HpCLXdtcas", ("0",)),
 }
 
-TEXT_ORDER = ["alpha_doc", "bravo_doc", "charlie_doc", "delta_doc", "echo_doc"]
-VISUAL_ORDER = ["charlie_doc", "alpha_doc", "foxtrot_doc", "golf_doc"]
-BEST_WINDOW = {
-    "alpha_doc": 1,
-    "bravo_doc": 0,
-    "charlie_doc": 1,
-    "delta_doc": 0,
-    "echo_doc": 1,
-}
-BEST_PAGE = {"charlie_doc": 2, "alpha_doc": 1, "foxtrot_doc": 1, "golf_doc": 1}
+# The ungrouped query's ranking of this corpus for QUERY, per document: its
+# order by best window (page) and which window (page) that is.
+TEXT_ORDER = ["stonewall", "driveway", "campfire", "kitchen", "gym"]
+BEST_WINDOW = {"stonewall": 0, "driveway": 0, "campfire": 1, "kitchen": 0, "gym": 0}
+VISUAL_ORDER = ["driveway", "yard", "stonewall", "campfire", "gym"]
+BEST_PAGE = {"driveway": 1, "yard": 1, "stonewall": 3, "campfire": 1, "gym": 1}
 
 
-def _window_text(document_id: str, window_index: int) -> str:
-    return f"alpha passage {document_id[0]} window {window_index}"
+def _descriptions(video: str, keyframes: tuple[str, ...]) -> list[str]:
+    described = json.loads((DESCRIPTIONS_DIR / f"{video}.json").read_text())
+    return [described[keyframe] for keyframe in keyframes]
 
 
-def _window_id(document_id: str, window_index: int) -> str:
-    return f"{CONTENT_ID}_{document_id}_w{window_index:04d}"
+def _write_text_documents(directory: Path) -> None:
+    for document_id, (video, keyframes) in TEXT_DOCUMENTS.items():
+        (directory / f"{document_id}.txt").write_text(
+            "\n\n".join(_descriptions(video, keyframes))
+        )
 
 
-def _page_id(document_id: str, page_number: int) -> str:
-    return f"{CONTENT_ID}_{document_id}_p{page_number}"
+def _write_pdfs(directory: Path) -> None:
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=30)
+    for document_id, (video, keyframes) in VISUAL_DOCUMENTS.items():
+        pages = []
+        for description in _descriptions(video, keyframes):
+            page = Image.new("RGB", (1240, 1754), "white")
+            draw = ImageDraw.Draw(page)
+            y = 90
+            for paragraph in description.split("\n"):
+                for line in textwrap.wrap(paragraph, width=70) or [""]:
+                    draw.text((90, y), line, fill="black", font=font)
+                    y += 40
+            pages.append(page)
+        pages[0].save(
+            directory / f"{document_id}.pdf",
+            format="PDF",
+            resolution=150,
+            save_all=True,
+            append_images=pages[1:],
+        )
 
 
-def _text_feed():
-    for document_id, scales in TEXT_WINDOWS.items():
-        start = 0
-        for window_index, scale in enumerate(scales):
-            text = _window_text(document_id, window_index)
-            yield {
-                "id": _window_id(document_id, window_index),
-                "fields": {
-                    "document_id": document_id,
-                    "document_title": f"{document_id} notes",
-                    "document_type": "txt",
-                    "document_path": f"/{CONTENT_ID}/{document_id}.txt",
-                    "page_count": 1,
-                    "full_text": text,
-                    "chunk_index": window_index,
-                    "chunk_count": len(scales),
-                    "chunk_start": start,
-                    "chunk_end": start + len(text),
-                    "embedding": {"blocks": {"0": [scale] * TEXT_DIM}},
-                },
-            }
-            start += len(text)
+class _Context:
+    def __init__(self, output_dir: Path):
+        self.profile_output_dir = output_dir
+        self.logger = type(
+            "Log",
+            (),
+            {
+                "info": staticmethod(lambda message: None),
+                "warning": staticmethod(lambda message: None),
+                "error": staticmethod(lambda message: None),
+            },
+        )()
 
 
-def _visual_feed():
-    for document_id, scales in VISUAL_PAGES.items():
-        for page_index, scale in enumerate(scales):
-            page_number = page_index + 1
-            yield {
-                "id": _page_id(document_id, page_number),
-                "fields": {
-                    "document_id": document_id,
-                    "document_title": f"{document_id} slides",
-                    "document_type": "pdf",
-                    "document_path": f"/{CONTENT_ID}/{document_id}.pdf",
-                    "page_number": page_number,
-                    "page_count": len(scales),
-                    "colpali_embedding": {"blocks": {"0": [scale] * VISUAL_DIM}},
-                    # packbits of an all-positive vector: every byte 0xFF.
-                    "colpali_embedding_binary": {
-                        "blocks": {"0": [-1] * VISUAL_BIN_DIM}
-                    },
-                },
-            }
+class _BackendAdapter:
+    """The ``ingest_documents`` interface the generator feeds through."""
+
+    def __init__(self, client: VespaPyClient):
+        self._client = client
+
+    def ingest_documents(self, documents, schema_name):
+        prepared = [self._client.process(doc) for doc in documents]
+        success, failed = self._client._feed_prepared_batch(prepared)
+        return {
+            "success_count": success,
+            "failed_count": len(failed),
+            "failed_documents": failed,
+            "total_documents": len(documents),
+        }
 
 
-def _feed(app: Vespa, schema: str, docs: list[dict]) -> None:
-    failures: list[str] = []
-
-    def _callback(response, doc_id):
-        if not response.is_successful():
-            failures.append(f"{doc_id}: {response.get_json()}")
-
-    app.feed_iterable(docs, schema=schema, namespace=TENANT, callback=_callback)
-    assert failures == []
+def _ingest(
+    http_port: int,
+    schema: str,
+    base_schema: str,
+    profile: str,
+    service_url: str,
+    segmentation,
+    embedding,
+    source: Path,
+    output_dir: Path,
+    segments_key: str,
+):
+    """Segment ``source`` and embed and feed it as the profile's pipeline does."""
+    strategies = ProcessingStrategySet(
+        segmentation=segmentation,
+        transcription=NoTranscriptionStrategy(),
+        description=NoDescriptionStrategy(),
+        embedding=embedding,
+    )
+    segmented = asyncio.run(
+        strategies._process_segmentation(
+            segmentation, source, None, _Context(output_dir)
+        )
+    )
+    client = VespaPyClient(
+        config={
+            "schema_name": schema,
+            "base_schema_name": base_schema,
+            "url": "http://localhost",
+            "port": http_port,
+            "schema_loader": FilesystemSchemaLoader(SCHEMAS_DIR),
+        }
+    )
+    client.connect()
+    settings = PROFILES[profile]
+    generator = EmbeddingGeneratorImpl(
+        config={
+            "embedding_model": settings["embedding_model"],
+            "embedding_type": settings["embedding_type"],
+            "model_loader": settings["model_loader"],
+            "schema_name": schema,
+            "remote_inference_url": service_url,
+        },
+        backend_client=_BackendAdapter(client),
+    )
+    result = generator.generate_embeddings(
+        {"video_id": CONTENT_ID, segments_key: segmented[segments_key]},
+        output_dir=output_dir,
+    )
+    assert result.errors == []
+    return result
 
 
 def _visible_ids(http_port: int, schema: str) -> list[str]:
@@ -145,7 +227,7 @@ def _visible_ids(http_port: int, schema: str) -> list[str]:
         json={
             "yql": f"select * from {schema} where true",
             "model.restrict": schema,
-            "hits": 100,
+            "hits": 400,
         },
         timeout=15,
     )
@@ -157,7 +239,39 @@ def _visible_ids(http_port: int, schema: str) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def corpus(shared_vespa):
+def service_urls(remote_inference) -> dict[str, str]:
+    """The cluster endpoints of the services the two profiles embed with."""
+    return {
+        service: remote_inference.resolve(service).base_url
+        for service in (
+            profile_embedding_service(PROFILES[TEXT_PROFILE]),
+            profile_embedding_service(PROFILES[VISUAL_PROFILE]),
+        )
+    }
+
+
+@pytest.fixture(scope="module")
+def encoder_config(service_urls):
+    """The merged config the runtime hands the agent: shipped profiles and
+    the system's inference service URLs."""
+    store = InMemoryConfigStore()
+    store.initialize()
+    manager = ConfigManager(store=store)
+    manager.set_system_config(SystemConfig(inference_service_urls=service_urls))
+    return get_config(SYSTEM_TENANT_ID, manager)
+
+
+@pytest.fixture(scope="module")
+def corpus(shared_vespa, service_urls, tmp_path_factory):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        extract_all_ranking_strategies,
+        save_ranking_strategies,
+    )
+
+    save_ranking_strategies(
+        extract_all_ranking_strategies(SCHEMAS_DIR),
+        SCHEMAS_DIR / "ranking_strategies.json",
+    )
     text_schema = deploy_tenant_schema(
         shared_vespa, tenant_id=TENANT, base_schema_name="document_text"
     )
@@ -165,97 +279,138 @@ def corpus(shared_vespa):
         shared_vespa, tenant_id=TENANT, base_schema_name="document_visual"
     )
     http_port = shared_vespa["http_port"]
-    app = Vespa(url="http://localhost", port=http_port)
-    text_docs = list(_text_feed())
-    visual_docs = list(_visual_feed())
-    _feed(app, text_schema, text_docs)
-    _feed(app, visual_schema, visual_docs)
+    text_dir = tmp_path_factory.mktemp("document_text")
+    pdf_dir = tmp_path_factory.mktemp("document_pdfs")
+    _write_text_documents(text_dir)
+    _write_pdfs(pdf_dir)
 
-    expected_text = sorted(doc["id"] for doc in text_docs)
-    expected_visual = sorted(doc["id"] for doc in visual_docs)
+    text = _ingest(
+        http_port,
+        text_schema,
+        "document_text",
+        TEXT_PROFILE,
+        service_urls[profile_embedding_service(PROFILES[TEXT_PROFILE])],
+        DocumentSegmentationStrategy(),
+        DocumentTextEmbeddingStrategy(),
+        text_dir,
+        tmp_path_factory.mktemp("document_text_out"),
+        "document_files",
+    )
+    visual = _ingest(
+        http_port,
+        visual_schema,
+        "document_visual",
+        VISUAL_PROFILE,
+        service_urls[profile_embedding_service(PROFILES[VISUAL_PROFILE])],
+        DocumentVisualSegmentationStrategy(),
+        DocumentVisualEmbeddingStrategy(),
+        pdf_dir,
+        tmp_path_factory.mktemp("document_visual_out"),
+        "document_pages",
+    )
+    expected_pages = sorted(
+        f"{CONTENT_ID}_{document_id}_p{page}"
+        for document_id, (_, keyframes) in VISUAL_DOCUMENTS.items()
+        for page in range(1, len(keyframes) + 1)
+    )
     for _ in range(60):
+        text_ids = _visible_ids(http_port, text_schema)
         if (
-            _visible_ids(http_port, text_schema) == expected_text
-            and _visible_ids(http_port, visual_schema) == expected_visual
+            len(text_ids) == text.documents_fed
+            and _visible_ids(http_port, visual_schema) == expected_pages
         ):
             break
         threading.Event().wait(0.5)
-    assert _visible_ids(http_port, text_schema) == expected_text
-    assert _visible_ids(http_port, visual_schema) == expected_visual
+    assert len(_visible_ids(http_port, text_schema)) == text.documents_fed
+    assert _visible_ids(http_port, visual_schema) == expected_pages
+    assert visual.documents_fed == len(expected_pages)
 
     yield {
         "http_port": http_port,
         "text_schema": text_schema,
         "visual_schema": visual_schema,
+        "text_dir": text_dir,
+        "pdf_dir": pdf_dir,
+        "text_ids": _visible_ids(http_port, text_schema),
     }
 
-    for doc in text_docs:
-        app.delete_data(schema=text_schema, data_id=doc["id"], namespace=TENANT)
-    for doc in visual_docs:
-        app.delete_data(schema=visual_schema, data_id=doc["id"], namespace=TENANT)
+    from vespa.application import Vespa
+
+    app = Vespa(url="http://localhost", port=http_port)
+    for schema in (text_schema, visual_schema):
+        for doc_id in _visible_ids(http_port, schema):
+            app.delete_data(schema=schema, data_id=doc_id, namespace=TENANT)
 
 
-class _FixedQueryEncoder:
-    """One query token of ``QUERY_SCALE`` in every dimension of ``dim``."""
-
-    def __init__(self, dim: int):
-        self._dim = dim
-
-    def encode(self, query: str):
-        import numpy as np
-
-        return np.full((1, self._dim), QUERY_SCALE, dtype=np.float32)
-
-
-def _agent(http_port: int) -> DocumentAgent:
-    agent = DocumentAgent(
+def _agent(http_port: int, encoder_config, tenant: str = TENANT) -> DocumentAgent:
+    return DocumentAgent(
         deps=DocumentAgentDeps(
-            tenant_id=TENANT,
+            tenant_id=tenant,
             vespa_endpoint=f"http://localhost:{http_port}",
+            encoder_config=encoder_config,
             deployed_document_schemas=("document_text", "document_visual"),
         )
     )
-    agent._text_query_encoder = _FixedQueryEncoder(TEXT_DIM)
-    agent._query_encoder = _FixedQueryEncoder(VISUAL_DIM)
-    return agent
 
 
 @pytest.fixture
-def agent(corpus) -> DocumentAgent:
-    return _agent(corpus["http_port"])
+def agent(corpus, encoder_config) -> DocumentAgent:
+    return _agent(corpus["http_port"], encoder_config)
 
 
-def _ungrouped_scores(corpus, strategy: str) -> dict[str, float]:
-    """Every window's (or page's) score from a plain, ungrouped query."""
+def _query_tensor(embedding: np.ndarray) -> dict[str, list]:
+    return {str(i): row.tolist() for i, row in enumerate(embedding)}
+
+
+def _ungrouped_hits(corpus, agent, strategy: str) -> list[dict]:
+    """Every window (or page) from a plain, ungrouped query with the agent's
+    own query encoder, best first."""
     schema = corpus[f"{strategy}_schema"]
-    dim = TEXT_DIM if strategy == "text" else VISUAL_DIM
-    params = {
-        "model.restrict": schema,
-        "hits": 100,
-        "input.query(qt)": {"0": [QUERY_SCALE] * dim},
-    }
+    params = {"model.restrict": schema, "hits": 400}
     if strategy == "text":
+        embedding = np.asarray(agent.text_query_encoder.encode(QUERY))
         params.update(
             yql=f"select * from {schema} where userQuery()",
             query=QUERY,
-            **{"ranking.profile": "hybrid_float_bm25"},
+            **{
+                "ranking.profile": "hybrid_float_bm25",
+                "input.query(qt)": _query_tensor(embedding),
+            },
         )
     else:
+        embedding = np.asarray(agent.query_encoder.encode(QUERY))
+        binary = np.packbits(
+            np.where(embedding > 0, 1, 0).astype(np.uint8), axis=-1
+        ).astype(np.int8)
         params.update(
             yql=f"select * from {schema} where true",
             **{
                 "ranking.profile": "phased",
-                "input.query(qtb)": {"0": [-1] * VISUAL_BIN_DIM},
+                "input.query(qt)": _query_tensor(embedding),
+                "input.query(qtb)": _query_tensor(binary),
             },
         )
     response = requests.post(
-        f"http://localhost:{corpus['http_port']}/search/", json=params, timeout=15
+        f"http://localhost:{corpus['http_port']}/search/", json=params, timeout=30
     )
     assert response.status_code == 200, response.text[:300]
+    return response.json()["root"]["children"]
+
+
+def _ungrouped(corpus, agent, strategy: str) -> dict[str, dict]:
+    """Every window (or page) by id, from the ungrouped query."""
     return {
-        hit["id"].rsplit("::", 1)[1]: hit["relevance"]
-        for hit in response.json()["root"]["children"]
+        hit["id"].rsplit("::", 1)[1]: hit
+        for hit in _ungrouped_hits(corpus, agent, strategy)
     }
+
+
+def _window_id(document_id: str, window_index: int) -> str:
+    return f"{CONTENT_ID}_{document_id}_w{window_index:04d}"
+
+
+def _page_id(document_id: str, page_number: int) -> str:
+    return f"{CONTENT_ID}_{document_id}_p{page_number}"
 
 
 def test_agent_groups_by_each_document_schema_identity_field():
@@ -265,20 +420,25 @@ def test_agent_groups_by_each_document_schema_identity_field():
         )
 
 
-def test_corpus_puts_top_windows_and_pages_in_fewer_documents(corpus):
-    text_scores = _ungrouped_scores(corpus, "text")
-    top_windows = sorted(text_scores, key=lambda doc_id: -text_scores[doc_id])[:3]
-    assert top_windows == [
-        _window_id("alpha_doc", 1),
-        _window_id("alpha_doc", 2),
-        _window_id("bravo_doc", 0),
+def test_corpus_puts_top_windows_and_pages_in_fewer_documents(agent, corpus):
+    top_windows = [
+        hit["id"].rsplit("::", 1)[1]
+        for hit in _ungrouped_hits(corpus, agent, "text")[:3]
     ]
-    visual_scores = _ungrouped_scores(corpus, "visual")
-    top_pages = sorted(visual_scores, key=lambda doc_id: -visual_scores[doc_id])[:3]
+    assert top_windows == [
+        _window_id("stonewall", 0),
+        _window_id("stonewall", 1),
+        _window_id("driveway", 0),
+    ]
+    top_pages = [
+        hit["id"].rsplit("::", 1)[1]
+        for hit in _ungrouped_hits(corpus, agent, "visual")[:4]
+    ]
     assert top_pages == [
-        _page_id("charlie_doc", 2),
-        _page_id("charlie_doc", 3),
-        _page_id("charlie_doc", 1),
+        _page_id("driveway", 1),
+        _page_id("yard", 1),
+        _page_id("driveway", 2),
+        _page_id("yard", 2),
     ]
 
 
@@ -287,44 +447,47 @@ def test_corpus_puts_top_windows_and_pages_in_fewer_documents(corpus):
 async def test_text_returns_limit_distinct_documents_by_best_window(
     agent, corpus, limit
 ):
-    scores = _ungrouped_scores(corpus, "text")
+    windows = _ungrouped(corpus, agent, "text")
+    best = [windows[_window_id(doc, BEST_WINDOW[doc])] for doc in TEXT_ORDER[:limit]]
+    sources = {
+        doc: (corpus["text_dir"] / f"{doc}.txt").read_text() for doc in TEXT_ORDER
+    }
     results = await agent.search_documents(QUERY, strategy="text", limit=limit)
 
     assert [r.document_id for r in results] == TEXT_ORDER[:limit]
-    assert [r.relevance_score for r in results] == [
-        scores[_window_id(doc, BEST_WINDOW[doc])] for doc in TEXT_ORDER[:limit]
-    ]
+    assert [r.relevance_score for r in results] == [hit["relevance"] for hit in best]
     assert [r.content_preview for r in results] == [
-        _window_text(doc, BEST_WINDOW[doc]) for doc in TEXT_ORDER[:limit]
+        sources[doc][hit["fields"]["chunk_start"] : hit["fields"]["chunk_end"]][:200]
+        for doc, hit in zip(TEXT_ORDER, best)
     ]
     assert [
         (r.document_url, r.title, r.document_type, r.strategy_used) for r in results
     ] == [
-        (f"/{CONTENT_ID}/{doc}.txt", f"{doc} notes", "txt", "text")
+        (str(corpus["text_dir"] / f"{doc}.txt"), f"{doc}.txt", "txt", "text")
         for doc in TEXT_ORDER[:limit]
     ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit", [1, 2, 3, 4, 10])
+@pytest.mark.parametrize("limit", [1, 2, 3, 4, 5, 10])
 async def test_visual_returns_limit_distinct_documents_by_best_page(
     agent, corpus, limit
 ):
-    scores = _ungrouped_scores(corpus, "visual")
+    pages = _ungrouped(corpus, agent, "visual")
     results = await agent.search_documents(QUERY, strategy="visual", limit=limit)
 
     assert [r.document_id for r in results] == VISUAL_ORDER[:limit]
     assert [(r.page_number, r.relevance_score) for r in results] == [
-        (BEST_PAGE[doc], scores[_page_id(doc, BEST_PAGE[doc])])
+        (BEST_PAGE[doc], pages[_page_id(doc, BEST_PAGE[doc])]["relevance"])
         for doc in VISUAL_ORDER[:limit]
     ]
     assert [
         (r.document_url, r.title, r.page_count, r.strategy_used) for r in results
     ] == [
         (
-            f"/{CONTENT_ID}/{doc}.pdf",
-            f"{doc} slides",
-            len(VISUAL_PAGES[doc]),
+            str(corpus["pdf_dir"] / f"{doc}.pdf"),
+            f"{doc}.pdf",
+            len(VISUAL_DOCUMENTS[doc][1]),
             "visual",
         )
         for doc in VISUAL_ORDER[:limit]
@@ -335,16 +498,16 @@ async def test_visual_returns_limit_distinct_documents_by_best_page(
 async def test_hybrid_fuses_per_document_rankings(agent):
     results = await agent.search_documents(QUERY, strategy="hybrid", limit=3)
 
-    # visual [charlie, alpha, foxtrot] and text [alpha, bravo, charlie]
+    # visual [driveway, yard, stonewall] and text [stonewall, driveway, campfire]
     assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("alpha_doc", 1 / 62 + 1 / 61),
-        ("charlie_doc", 1 / 61 + 1 / 63),
-        ("bravo_doc", 1 / 62),
+        ("driveway", 1 / 61 + 1 / 62),
+        ("stonewall", 1 / 63 + 1 / 61),
+        ("yard", 1 / 62),
     ]
     assert [(r.strategy_used, r.page_number) for r in results] == [
         ("hybrid", 1),
-        ("hybrid", 2),
-        ("hybrid", None),
+        ("hybrid", 3),
+        ("hybrid", 1),
     ]
 
 
@@ -357,19 +520,21 @@ async def test_text_query_matching_no_window_returns_no_documents(agent):
 async def test_hybrid_with_limit_two_keeps_two_documents(agent):
     results = await agent.search_documents(QUERY, strategy="hybrid", limit=2)
 
-    # visual [charlie, alpha] and text [alpha, bravo]
+    # visual [driveway, yard] and text [stonewall, driveway]
     assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("alpha_doc", 1 / 62 + 1 / 61),
-        ("charlie_doc", 1 / 61),
+        ("driveway", 1 / 61 + 1 / 62),
+        ("stonewall", 1 / 61),
     ]
 
 
 @pytest.mark.asyncio
-async def test_concurrent_searches_each_get_their_own_documents(corpus, monkeypatch):
+async def test_concurrent_searches_each_get_their_own_documents(
+    corpus, encoder_config, monkeypatch
+):
     """Twelve searches in flight on one agent at once each get exactly the
     documents their own strategy and limit select."""
     requests_in_flight = 14  # 10 single-strategy + 2 hybrid (two posts each)
-    barrier = threading.Barrier(requests_in_flight, timeout=60)
+    barrier = threading.Barrier(requests_in_flight, timeout=120)
     real_post = vespa_query_module.vespa_search_post
 
     def _post_after_all_arrive(endpoint, params, timeout=10.0):
@@ -377,7 +542,7 @@ async def test_concurrent_searches_each_get_their_own_documents(corpus, monkeypa
         return real_post(endpoint, params, timeout)
 
     monkeypatch.setattr(vespa_query_module, "vespa_search_post", _post_after_all_arrive)
-    agent = _agent(corpus["http_port"])
+    agent = _agent(corpus["http_port"], encoder_config)
     calls = [("text", limit) for limit in (1, 2, 3, 4, 5)]
     calls += [("visual", limit) for limit in (1, 2, 3, 4, 2)]
     calls += [("hybrid", 3), ("hybrid", 2)]
@@ -397,8 +562,8 @@ async def test_concurrent_searches_each_get_their_own_documents(corpus, monkeypa
         expected[strategy][:limit]
         if strategy != "hybrid"
         else {
-            3: ["alpha_doc", "charlie_doc", "bravo_doc"],
-            2: ["alpha_doc", "charlie_doc"],
+            3: ["driveway", "stonewall", "yard"],
+            2: ["driveway", "stonewall"],
         }[limit]
         for strategy, limit in calls
     ]
@@ -406,9 +571,9 @@ async def test_concurrent_searches_each_get_their_own_documents(corpus, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strategy", ["text", "visual", "hybrid"])
-async def test_vespa_down_raises_with_the_endpoint(strategy):
+async def test_vespa_down_raises_with_the_endpoint(strategy, encoder_config):
     dead_port = 29071
-    agent = _agent(dead_port)
+    agent = _agent(dead_port, encoder_config)
 
     with pytest.raises(requests.ConnectionError) as excinfo:
         await agent.search_documents(QUERY, strategy=strategy, limit=3)
@@ -417,15 +582,15 @@ async def test_vespa_down_raises_with_the_endpoint(strategy):
 
 
 @pytest.mark.asyncio
-async def test_undeployed_tenant_schema_raises_the_vespa_error(corpus):
+async def test_undeployed_tenant_schema_raises_the_vespa_error(corpus, encoder_config):
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
             tenant_id=f"docdistinct_missing{uuid.uuid4().hex[:6]}",
             vespa_endpoint=f"http://localhost:{corpus['http_port']}",
+            encoder_config=encoder_config,
             deployed_document_schemas=("document_text",),
         )
     )
-    agent._text_query_encoder = _FixedQueryEncoder(TEXT_DIM)
 
     with pytest.raises(vespa_query_module.VespaSearchError) as excinfo:
         await agent.search_documents(QUERY, strategy="text", limit=3)
