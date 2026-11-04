@@ -16,7 +16,7 @@ only; the browser talks only to the web server.
   and renders its results beside the conversation: search hits as result cards
   with relevance rating, the coding agent's files and run output, and an
   orchestration's per-agent hits. Conversations are threads the runtime stores,
-  restored on reload.
+  restored on reload; the chat takes no message until a thread is restored.
 - **Operations views** — tenants, backend profiles, configuration (versions,
   export and import), ingestion with live progress, optimization runs, memory,
   approvals, the annotation queue, workflow reviews, profile metrics, RLM A/B,
@@ -47,6 +47,7 @@ runtime's `/api` ingress prefix.
 | `HOST` | Interface the server binds (default `127.0.0.1`; the image sets `0.0.0.0`) |
 | `COGNIVERSE_WEB_HARNESS_KEY_TTL_S` | Lifetime in seconds of each harness key the server mints, 1–604800 (default `3600`) |
 | `COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S` | Seconds a runtime response may send nothing before the server fails it, 1–3600 (default `300`); the runtime's keep-alives during a silent run (every 15 s) reset it |
+| `COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S` | Seconds the server waits for the runtime to read a thread it restores, 1–300 (default `30`) |
 
 The server holds no key of its own. For a tenant's first run it mints a harness
 key for that tenant through the runtime's `POST /admin/harness/keys` with

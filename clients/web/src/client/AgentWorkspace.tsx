@@ -1,4 +1,4 @@
-import type { ActivityMessage } from '@ag-ui/client';
+import type { AbstractAgent, ActivityMessage } from '@ag-ui/client';
 import { CopilotChat, useAgent, useCopilotKit } from '@copilotkit/react-core/v2';
 import { useEffect, useRef, useState } from 'react';
 import { agentLabel } from './api';
@@ -77,6 +77,10 @@ interface Progress {
 
 const NO_PROGRESS: Progress = { message: '', themes: [], draft: '' };
 
+/** The chat input while a conversation's history loads: it sends nothing,
+ * since a message sent then is answered before the history lands. */
+const LOADING_INPUT = { onSubmitMessage: undefined, textArea: { disabled: true } };
+
 export function AgentWorkspace({
   tenant,
   agentName,
@@ -106,14 +110,21 @@ export function AgentWorkspace({
   const startedAt = useRef(0);
   const snapshot = useRef<unknown>(undefined);
   const restoring = useRef(false);
+  /** The agent and thread whose history is loaded. */
+  const [loaded, setLoaded] = useState<{ agent: AbstractAgent; threadId: string }>();
+  const loading = loaded?.agent !== agent || loaded.threadId !== threadId;
 
   useEffect(() => {
+    // A connect detached before its run ended finalizes too; only an ended
+    // run has loaded the thread.
+    let ended = false;
     const subscription = agent.subscribe({
       onRunStartedEvent: ({ event }) => {
         setProgress(NO_PROGRESS);
         restoring.current = event.runId.startsWith('restore-');
       },
       onRunInitialized: () => {
+        ended = false;
         failure.current = undefined;
         stopped.current = false;
         snapshot.current = undefined;
@@ -135,14 +146,20 @@ export function AgentWorkspace({
       onStateSnapshotEvent: ({ event }) => {
         snapshot.current = event.snapshot;
       },
+      onRunFinishedEvent: () => {
+        ended = true;
+      },
       onRunErrorEvent: ({ event }) => {
+        ended = true;
         failure.current = { message: event.message, code: event.code };
       },
       onRunFailed: ({ error }) => {
+        ended = true;
         failure.current ??= { message: error.message };
       },
       onRunFinalized: ({ messages }) => {
         setProgress(NO_PROGRESS);
+        if (ended) setLoaded({ agent, threadId });
         // A restored conversation is not a run of this page.
         if (!restoring.current) {
           setLatencyMs(performance.now() - startedAt.current);
@@ -190,7 +207,7 @@ export function AgentWorkspace({
       <header className="workspace-header">
         <h1>{agentLabel(agentName)}</h1>
         <p className="workspace-facts" aria-label="Conversation">
-          {tenant} · {messageCount(agent.messages)}
+          {tenant} · {loading ? 'loading conversation' : messageCount(agent.messages)}
         </p>
         {progress.message && (
           <p className="status" role="status">
@@ -214,6 +231,7 @@ export function AgentWorkspace({
             agentId={agentName}
             threadId={threadId}
             onStop={agent.isRunning ? stop : undefined}
+            input={loading ? LOADING_INPUT : undefined}
             labels={{ chatInputPlaceholder: `Ask ${agentLabel(agentName)}…` }}
           />
         </section>

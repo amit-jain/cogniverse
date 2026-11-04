@@ -9,6 +9,8 @@ export interface ServerConfig {
   harnessKeyTtlS: number;
   /** How long a runtime response may send no bytes before the server fails it. */
   runtimeBodyTimeoutS: number;
+  /** How long the server waits for the runtime to read a thread it restores. */
+  threadRestoreTimeoutS: number;
 }
 
 /** The longest harness key lifetime the runtime issues. */
@@ -16,6 +18,8 @@ const MAX_HARNESS_KEY_TTL_S = 7 * 24 * 3600;
 /** The runtime sends a keep-alive every 15 s while a run is silent. */
 const DEFAULT_RUNTIME_BODY_TIMEOUT_S = 300;
 const MAX_RUNTIME_BODY_TIMEOUT_S = 3600;
+const DEFAULT_THREAD_RESTORE_TIMEOUT_S = 30;
+const MAX_THREAD_RESTORE_TIMEOUT_S = 300;
 
 export class ConfigError extends Error {}
 
@@ -40,6 +44,12 @@ export function loadConfig(
     throw new ConfigError(
       `COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S must be a whole number of seconds from 1 to ${MAX_RUNTIME_BODY_TIMEOUT_S}, got ${bodyTimeout}.`,
     );
+  const restoreTimeout = env.COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S ?? String(DEFAULT_THREAD_RESTORE_TIMEOUT_S);
+  const threadRestoreTimeoutS = /^\d+$/.test(restoreTimeout) ? Number(restoreTimeout) : NaN;
+  if (!(threadRestoreTimeoutS >= 1 && threadRestoreTimeoutS <= MAX_THREAD_RESTORE_TIMEOUT_S))
+    throw new ConfigError(
+      `COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S must be a whole number of seconds from 1 to ${MAX_THREAD_RESTORE_TIMEOUT_S}, got ${restoreTimeout}.`,
+    );
   return {
     runtimeUrl: env.COGNIVERSE_RUNTIME_URL.trim().replace(/\/+$/, ''),
     port,
@@ -47,5 +57,6 @@ export function loadConfig(
     clientDir,
     harnessKeyTtlS,
     runtimeBodyTimeoutS,
+    threadRestoreTimeoutS,
   };
 }

@@ -42,8 +42,11 @@ The runtime saves every run's turn under its thread, and opening a thread
 restores its turns from the runtime (`GET /ag-ui/threads/{thread}`), so a
 conversation survives a reload, a server restart and switching agents: the
 browser remembers each agent's last thread, and "New conversation" starts
-another. A thread the runtime cannot read shows the reason instead of an empty
-conversation.
+another. Until a thread's turns are restored the header reads
+`{tenant} · loading conversation` and the chat input takes no message; then it
+counts the conversation's messages. A thread the runtime cannot read, or does
+not read within `COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S`, shows the reason
+instead of an empty conversation.
 
 The run's final state renders beside the chat: search hits as result cards
 (video segments with their description and time, documents with their
@@ -134,6 +137,7 @@ Use Node.js 22. Copy `.env.example` to `.env` and set:
 | `HOST` | Interface the server binds (default `127.0.0.1`) |
 | `COGNIVERSE_WEB_HARNESS_KEY_TTL_S` | Lifetime in seconds of each harness key the server mints, 1–604800 (default `3600`); a server that stops without revoking its keys leaves them valid at most this long |
 | `COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S` | Seconds a runtime response may send nothing before the server fails it, 1–3600 (default `300`); the runtime sends a keep-alive every 15 s while a run is silent |
+| `COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S` | Seconds the server waits for the runtime to read a thread it restores, 1–300 (default `30`) |
 
 The Analytics view's trace links and the Evaluation view's dataset links point
 at the runtime's `PHOENIX_UI_URL` (chart value `phoenix.uiUrl`, the Phoenix UI
@@ -180,7 +184,10 @@ registration check, the Analytics view's figures and exports, the server's
 configuration, agent listing and status, per-tenant keys, thread restore
 (a cancelled run's marker as its notice) and ownership, a run's stream
 (keep-alive comments skipped, a dropped or timed-out runtime stream ending on
-`RUN_ERROR`), and the runtime proxy against local HTTP sockets.
+`RUN_ERROR`), and the runtime proxy against local HTTP sockets. The workspace
+itself renders in jsdom against the server and a local runtime socket: the
+header and input while a thread is restored, failed or timed out, and while
+switching threads.
 `tests/runtime/integration/test_web_client_ag_ui.py` installs this lockfile,
 runs the server from source against the runtime's routers and drives it with
 the published `@ag-ui/client`. `tests/runtime/integration/test_web_agent_workspace.py`

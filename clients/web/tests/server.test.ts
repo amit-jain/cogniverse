@@ -19,7 +19,7 @@ import { TENANT_HEADER, TenantAuthUnavailableError, TenantKeys, UnknownTenantErr
 import { deadUrl, json, runtimeServer, withAdmin } from './fakeRuntime';
 
 function config(runtimeUrl: string): ServerConfig {
-  return { runtimeUrl, port: 4000, host: '127.0.0.1', clientDir: '/nonexistent', harnessKeyTtlS: 3600, runtimeBodyTimeoutS: 300 };
+  return { runtimeUrl, port: 4000, host: '127.0.0.1', clientDir: '/nonexistent', harnessKeyTtlS: 3600, runtimeBodyTimeoutS: 300, threadRestoreTimeoutS: 30 };
 }
 
 describe('loadConfig', () => {
@@ -36,6 +36,7 @@ describe('loadConfig', () => {
       clientDir: '/srv/client',
       harnessKeyTtlS: 3600,
       runtimeBodyTimeoutS: 300,
+      threadRestoreTimeoutS: 30,
     });
     expect(
       loadConfig({ COGNIVERSE_RUNTIME_URL: 'http://rt', COGNIVERSE_WEB_HARNESS_KEY_TTL_S: '120' }, '/c')
@@ -45,6 +46,20 @@ describe('loadConfig', () => {
       loadConfig({ COGNIVERSE_RUNTIME_URL: 'http://rt', COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S: '2' }, '/c')
         .runtimeBodyTimeoutS,
     ).toBe(2);
+    expect(
+      loadConfig({ COGNIVERSE_RUNTIME_URL: 'http://rt', COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S: '7' }, '/c')
+        .threadRestoreTimeoutS,
+    ).toBe(7);
+  });
+
+  it('rejects a thread restore timeout that is not a whole number of seconds within five minutes', () => {
+    const env = { COGNIVERSE_RUNTIME_URL: 'http://rt' };
+    for (const timeout of ['0', '-5', '301', '1.5', 'minute', ''])
+      expect(() => loadConfig({ ...env, COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S: timeout }, '/c')).toThrow(
+        new ConfigError(
+          `COGNIVERSE_WEB_THREAD_RESTORE_TIMEOUT_S must be a whole number of seconds from 1 to 300, got ${timeout}.`,
+        ),
+      );
   });
 
   it('rejects a runtime body timeout that is not a whole number of seconds within an hour', () => {
