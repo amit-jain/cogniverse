@@ -257,7 +257,9 @@ class TestReaperRecovery:
         await _orphan_job(redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant)
         # Dead worker's completed run: mark_done + clear_inflight +
         # decrement ran; only the ack failed.
-        await idempotency.mark_done(redis, sha, ingest_id, ttl_seconds=600)
+        await idempotency.mark_done(
+            redis, sha, ingest_id, ttl_seconds=600, tenant_id=tenant
+        )
         await idempotency.clear_inflight(redis, sha)
         await queue.decrement_active(redis, tenant)
         # A DIFFERENT job of the same tenant is still running and holds
@@ -313,9 +315,15 @@ class TestReaperRecovery:
             },
         }
         await queue.publish_terminal_status(
-            redis, "ing_first", completed, record_ttl_seconds=600
+            redis,
+            "ing_first",
+            completed,
+            tenant_id=tenant,
+            record_ttl_seconds=600,
         )
-        await idempotency.mark_done(redis, sha, "ing_first", ttl_seconds=600)
+        await idempotency.mark_done(
+            redis, sha, "ing_first", ttl_seconds=600, tenant_id=tenant
+        )
 
         processed: list = []
 

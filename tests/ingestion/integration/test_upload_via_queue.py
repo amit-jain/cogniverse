@@ -86,22 +86,36 @@ def _set_test_vespa_disk_limit(app_package) -> None:
     app_package.services_config = services_config
 
 
+def _with_test_vespa_disk_limit(build_package):
+    """The zero-argument package builder ``VespaSchemaManager._deploy_package``
+    takes, with the disk limit set on every package it builds."""
+
+    def build():
+        app_package = build_package()
+        _set_test_vespa_disk_limit(app_package)
+        return app_package
+
+    return build
+
+
 def _install_test_vespa_disk_limit(monkeypatch) -> None:
     from cogniverse_vespa.backend import VespaBackend
     from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
 
-    for deployer_type in (VespaBackend, VespaSchemaManager):
-        original_deploy = deployer_type._deploy_package
+    original_backend_deploy = VespaBackend._deploy_package
+    original_manager_deploy = VespaSchemaManager._deploy_package
 
-        def deploy_with_test_disk_limit(
-            self, app_package, *args, _deploy=original_deploy, **kwargs
-        ):
-            _set_test_vespa_disk_limit(app_package)
-            return _deploy(self, app_package, *args, **kwargs)
+    def backend_deploy(self, app_package, *args, **kwargs):
+        _set_test_vespa_disk_limit(app_package)
+        return original_backend_deploy(self, app_package, *args, **kwargs)
 
-        monkeypatch.setattr(
-            deployer_type, "_deploy_package", deploy_with_test_disk_limit
+    def manager_deploy(self, build_package, *args, **kwargs):
+        return original_manager_deploy(
+            self, _with_test_vespa_disk_limit(build_package), *args, **kwargs
         )
+
+    monkeypatch.setattr(VespaBackend, "_deploy_package", backend_deploy)
+    monkeypatch.setattr(VespaSchemaManager, "_deploy_package", manager_deploy)
 
 
 def test_test_owned_vespa_package_raises_disk_write_limit():
@@ -121,6 +135,38 @@ def test_test_owned_vespa_package_raises_disk_write_limit():
         "      </resource-limits>\n    </tuning>"
     ) in services_xml
     assert '<document type="tenant_metadata" mode="index">' in services_xml
+
+
+def test_the_schema_manager_deploy_builds_packages_with_the_disk_write_limit():
+    """The schema manager deploys from a package builder (schema drops on a
+    tenant delete); every package the wrapped builder returns carries the
+    limit."""
+    from vespa.package import ApplicationPackage
+
+    from cogniverse_vespa.metadata_schemas import create_tenant_metadata_schema
+
+    built = []
+
+    def build_package():
+        built.append(
+            ApplicationPackage(
+                name="cogniverse", schema=[create_tenant_metadata_schema()]
+            )
+        )
+        return built[-1]
+
+    build = _with_test_vespa_disk_limit(build_package)
+    packages = [build(), build()]
+
+    assert packages == built
+    disk_limit = (
+        "<tuning>\n      <resource-limits>\n        <disk>0.95</disk>\n"
+        "      </resource-limits>\n    </tuning>"
+    )
+    assert [disk_limit in package.services_to_text for package in packages] == [
+        True,
+        True,
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -1566,9 +1612,12 @@ class TestUploadRealStack:
         canonical_tenant = f"{TENANT_ID}:{TENANT_ID}"
         bucket = real_stack["bucket"]
         expected_source_url = f"s3://{bucket}/{canonical_tenant}/{content_digest}.mp4"
-        expected_sha = hashlib.sha256(
-            f"{expected_source_url}|{PROFILE}|{canonical_tenant}".encode()
-        ).hexdigest()[:16]
+        expected_sha = (
+            f"{canonical_tenant}:"
+            + hashlib.sha256(
+                f"{expected_source_url}|{PROFILE}|{canonical_tenant}".encode()
+            ).hexdigest()[:16]
+        )
 
         async def _queued_fields_while_pending() -> list[dict]:
             while True:
@@ -1867,6 +1916,187 @@ class TestUploadRealStack:
         )
         assert result.ingest_id == first_id
         # No new ingest_id was minted, no new pipeline run.
+
+    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_asr")
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.asyncio
+    async def test_a_recreated_tenant_ingests_the_same_upload_afresh(
+        self,
+        real_stack,
+        worker_task,
+        http_client,
+        upload_video_path,
+        process_task_events,
+        redis_container,
+    ):
+        """Upload a file, delete the tenant, create it again and upload the
+        same bytes: the second upload is a new ingest that runs the pipeline
+        and lands the file's documents in the recreated tenant's schema,
+        instead of answering the deleted tenant's completed run."""
+        import redis.asyncio as aioredis
+
+        from cogniverse_agents.routing.annotation_queue import AnnotationQueue
+        from cogniverse_runtime.admin import tenant_manager
+        from cogniverse_runtime.admin.models import CreateTenantRequest
+        from cogniverse_runtime.cluster_events import ClusterEvents
+        from cogniverse_runtime.ingestion_worker import idempotency, queue
+
+        canonical_tenant = f"{TENANT_ID}:{TENANT_ID}"
+        video_bytes = upload_video_path.read_bytes()
+        content_digest = hashlib.sha256(video_bytes).hexdigest()
+        expected_ids = {
+            f"{content_digest}_seg_{index}" for index in range(EXPECTED_CHUNKS)
+        }
+
+        async def _upload():
+            response = await http_client.post(
+                "/ingestion/upload",
+                params={"wait": "true", "wait_timeout": 600},
+                files={
+                    "file": (
+                        upload_video_path.name,
+                        io.BytesIO(video_bytes),
+                        "video/mp4",
+                    )
+                },
+                data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        async def _tenant_ingest_keys() -> list:
+            redis = real_stack["redis"]
+            keys = []
+            for prefix in (
+                idempotency.DONE_KEY_PREFIX,
+                idempotency.INFLIGHT_KEY_PREFIX,
+                idempotency.SUBMITTED_KEY_PREFIX,
+            ):
+                keys += [
+                    key
+                    async for key in redis.scan_iter(
+                        match=f"{prefix}{canonical_tenant}:*"
+                    )
+                ]
+            for key in (
+                queue.tenant_ingests_key(canonical_tenant),
+                queue.active_key(canonical_tenant),
+            ):
+                if await redis.exists(key):
+                    keys.append(key)
+            return sorted(keys)
+
+        first = await _upload()
+        first_documents = _vespa_document_ids(
+            real_stack["vespa_http_port"], PROFILE, TENANT_ID
+        )
+        first_record = await queue.read_terminal_record(
+            real_stack["redis"], first["ingest_id"]
+        )
+
+        events_client = aioredis.from_url(redis_container, decode_responses=True)
+        events = ClusterEvents(
+            redis_container,
+            "upload-test-worker",
+            {"tenant_deleted": tenant_manager.release_deleted_tenant},
+            channel=f"cogniverse:test-events:{os.getpid()}",
+        )
+        await events.start()
+        previous = (
+            tenant_manager._cluster_events,
+            tenant_manager._task_events,
+            tenant_manager._annotation_queue,
+            tenant_manager._ingestion_redis,
+        )
+        tenant_manager.set_cluster_events(events)
+        tenant_manager.set_task_event_store(process_task_events)
+        tenant_manager.set_annotation_queue(AnnotationQueue(events_client))
+        tenant_manager.set_ingestion_redis(real_stack["redis"])
+        try:
+            deleted = await tenant_manager.delete_tenant_internal(canonical_tenant)
+            after_delete = await _tenant_ingest_keys()
+            terminal_after_delete = await queue.read_terminal_record(
+                real_stack["redis"], first["ingest_id"]
+            )
+            await tenant_manager.create_tenant(
+                CreateTenantRequest(tenant_id=TENANT_ID, created_by="test")
+            )
+            second = await _upload()
+        finally:
+            tenant_manager.set_cluster_events(previous[0])
+            tenant_manager.set_task_event_store(previous[1])
+            tenant_manager.set_annotation_queue(previous[2])
+            tenant_manager.set_ingestion_redis(previous[3])
+            await events.close()
+            await events_client.aclose()
+
+        assert (first["state"], first["chunks_created"]) == ("complete", 3)
+        assert first_documents == expected_ids
+        assert first_record["state"] == "complete"
+        assert deleted["status"] == "deleted"
+        assert (after_delete, terminal_after_delete) == ([], None)
+        assert (
+            second["existing"],
+            second["state"],
+            second["status"],
+            second["chunks_created"],
+            second["documents_fed"],
+            second["video_id"],
+        ) == (False, "complete", "success", 3, 3, content_digest)
+        assert second["ingest_id"] != first["ingest_id"]
+        assert second["sha"] == first["sha"]
+        assert (
+            _vespa_document_ids(real_stack["vespa_http_port"], PROFILE, TENANT_ID)
+            == expected_ids
+        )
+        assert (
+            _vespa_visit_count(real_stack["vespa_http_port"], PROFILE, TENANT_ID) == 3
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_upload_of_a_tenant_being_deleted_answers_410(
+        self, real_stack, http_client, upload_video_path
+    ):
+        """Once a tenant's delete has begun clearing its ingest state, an
+        upload naming it is refused with 410 and queues nothing."""
+        from cogniverse_runtime.ingestion_worker import idempotency, queue
+
+        canonical_tenant = f"{TENANT_ID}:{TENANT_ID}"
+        redis = real_stack["redis"]
+        await idempotency.delete_tenant_state(redis, canonical_tenant)
+        depth = await queue.queue_depth(redis)
+        try:
+            response = await http_client.post(
+                "/ingestion/upload",
+                files={
+                    "file": (
+                        upload_video_path.name,
+                        io.BytesIO(upload_video_path.read_bytes()),
+                        "video/mp4",
+                    )
+                },
+                data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
+            )
+            queued = await queue.queue_depth(redis)
+            index = await redis.exists(queue.tenant_ingests_key(canonical_tenant))
+        finally:
+            await idempotency.clear_tenant_deleted(redis, canonical_tenant)
+
+        assert (response.status_code, response.json()) == (
+            410,
+            {
+                "detail": {
+                    "error": "tenant_deleted",
+                    "message": f"Tenant {canonical_tenant} has been deleted; its "
+                    "uploads are not ingested until it is created again.",
+                    "failure": "IngestTenantDeletedError",
+                    "tenant_id": canonical_tenant,
+                }
+            },
+        )
+        assert (queued, index) == (depth, 0)
 
     @staticmethod
     def _blank_system_config_field(monkeypatch, **overrides):

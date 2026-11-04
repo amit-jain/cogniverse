@@ -1891,6 +1891,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tenant_manager.set_cluster_events(cluster_events)
     tenant_manager.set_task_event_store(task_events)
     tenant_manager.set_annotation_queue(annotation_queue)
+    tenant_manager.set_ingestion_redis(shared_state_redis)
     admin.set_cluster_events(cluster_events)
     app.state.cluster_events = cluster_events
     logger.info("Cluster events subscribed as %s", replica_id)
@@ -1969,6 +1970,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tenant_manager.set_cluster_events(None)
     tenant_manager.set_task_event_store(None)
     tenant_manager.set_annotation_queue(None)
+    tenant_manager.set_ingestion_redis(None)
     admin.set_cluster_events(None)
     await cluster_events.close()
     config_entries.set_config_events(None)

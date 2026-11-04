@@ -191,12 +191,14 @@ class TestTenantManagerAPI:
             tenant_manager.set_annotation_queue(
                 AnnotationQueue(redis, key_prefix=f"{prefix}:annotations")
             )
+            tenant_manager.set_ingestion_redis(redis)
             try:
                 yield client
             finally:
                 tenant_manager.set_cluster_events(None)
                 tenant_manager.set_task_event_store(None)
                 tenant_manager.set_annotation_queue(None)
+                tenant_manager.set_ingestion_redis(None)
                 client.portal.call(events.close)
                 client.portal.call(redis.aclose)
 

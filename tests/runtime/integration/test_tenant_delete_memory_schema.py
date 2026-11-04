@@ -130,27 +130,31 @@ def wired_tenant_manager(
     cluster_events,
     task_events,
     annotation_queue,
+    shared_state_redis,
     telemetry_manager_with_phoenix,
 ):
     """tenant_manager wired to the test Vespa, this process's cluster-events
-    channel, a task event store, an annotation queue and a Phoenix of this
-    module's own, module seams restored after."""
+    channel, a task event store, an annotation queue, the ingestion Redis and
+    a Phoenix of this module's own, module seams restored after."""
     previous_config_manager = tm._config_manager
     previous_schema_loader = tm._schema_loader
     previous_cluster_events = tm._cluster_events
     previous_task_events = tm._task_events
     previous_annotation_queue = tm._annotation_queue
+    previous_ingestion_redis = tm._ingestion_redis
     tm.set_config_manager(config_manager)
     tm.set_schema_loader(schema_loader)
     tm.set_cluster_events(cluster_events)
     tm.set_task_event_store(task_events)
     tm.set_annotation_queue(annotation_queue)
+    tm.set_ingestion_redis(shared_state_redis)
     yield tm
     tm.set_config_manager(previous_config_manager)
     tm.set_schema_loader(previous_schema_loader)
     tm.set_cluster_events(previous_cluster_events)
     tm.set_task_event_store(previous_task_events)
     tm.set_annotation_queue(previous_annotation_queue)
+    tm.set_ingestion_redis(previous_ingestion_redis)
     BackendRegistry.get_instance().clear_instances()
 
 
@@ -2404,6 +2408,7 @@ def _deleting_peer(
         tenant_manager.set_annotation_queue(
             AnnotationQueue(redis, key_prefix=f"{task_prefix}:annotations")
         )
+        tenant_manager.set_ingestion_redis(redis)
         try:
             report.put(await tenant_manager.delete_tenant_internal(tenant_id))
         finally:
@@ -4412,3 +4417,233 @@ async def test_a_create_whose_annotation_queue_does_not_answer_leaves_the_tenant
     )
     assert (marked, record) == (True, None)
     assert landed is True
+
+
+async def _seed_ingest_state(redis, tenant_id: str) -> dict:
+    """One completed and one in-flight ingest of the tenant, recorded through
+    the ingestion queue's own writers; returns the keys they hold and the
+    completed run's idempotency key."""
+    from cogniverse_runtime.ingestion_worker import idempotency, queue
+
+    done_sha = idempotency.compute_sha(
+        f"s3://cogniverse-ingest/{tenant_id}/done.mp4", "video", tenant_id
+    )
+    queued_sha = idempotency.compute_sha(
+        f"s3://cogniverse-ingest/{tenant_id}/queued.mp4", "video", tenant_id
+    )
+    done_id, queued_id = (f"ingest_{uuid.uuid4().hex}" for _ in range(2))
+    for sha, ingest_id in ((done_sha, done_id), (queued_sha, queued_id)):
+        assert (
+            await idempotency.claim_inflight(
+                redis, sha, ingest_id, 3600, tenant_id=tenant_id
+            )
+            is None
+        )
+        await queue.publish_status(redis, ingest_id, {"state": "queued"})
+    await queue.increment_active(redis, tenant_id)
+    assert await queue.publish_terminal_status(
+        redis,
+        done_id,
+        {"state": "complete", "ingest_id": done_id, "result": {"chunks": 3}},
+        tenant_id=tenant_id,
+        record_ttl_seconds=3600,
+    )
+    assert await idempotency.mark_done(
+        redis, done_sha, done_id, 3600, tenant_id=tenant_id
+    )
+    await idempotency.clear_inflight(redis, done_sha)
+    keys = {
+        f"{idempotency.DONE_KEY_PREFIX}{done_sha}",
+        f"{idempotency.INFLIGHT_KEY_PREFIX}{queued_sha}",
+        f"{queue.STATUS_STREAM_KEY_PREFIX}{done_id}",
+        f"{queue.STATUS_STREAM_KEY_PREFIX}{queued_id}",
+        f"{queue.TERMINAL_RECORD_KEY_PREFIX}{done_id}",
+        queue.tenant_ingests_key(tenant_id),
+        queue.active_key(tenant_id),
+    }
+    return {"keys": keys, "done_sha": done_sha}
+
+
+async def _present(redis, keys) -> set:
+    return {key for key in keys if await redis.exists(key)}
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_a_delete_removes_the_tenants_ingest_state_and_a_create_ingests_afresh(
+    wired_tenant_manager, shared_state_redis, caplog
+):
+    """The tenant's idempotency markers, terminal records, status streams,
+    ingest index and active counter go; those of a tenant whose id its own id
+    begins, and of a tenant in its organization, stay. Created again, the
+    tenant claims the same file as a new ingest instead of finding it
+    done."""
+    from cogniverse_core.common.tenant_utils import tenant_delete_pending
+    from cogniverse_runtime.ingestion_worker import idempotency, queue
+
+    tenant_id = _unique_tenant()
+    neighbour = f"{tenant_id}0"
+    sibling = f"{tenant_id.split(':')[0]}:t2"
+    seeded = {
+        owner: await _seed_ingest_state(shared_state_redis, owner)
+        for owner in (tenant_id, neighbour, sibling)
+    }
+    await _create_bare_tenant(tenant_id)
+    caplog.set_level(logging.INFO, logger=tm.logger.name)
+
+    result = await tm.delete_tenant_internal(tenant_id)
+    left = {
+        owner: await _present(shared_state_redis, state["keys"])
+        for owner, state in seeded.items()
+    }
+    marked = await shared_state_redis.exists(queue.tenant_deleted_key(tenant_id))
+    await _create_bare_tenant(tenant_id)
+    try:
+        reclaimed = await idempotency.claim_inflight(
+            shared_state_redis,
+            seeded[tenant_id]["done_sha"],
+            "ingest_again",
+            3600,
+            tenant_id=tenant_id,
+        )
+        existing = await idempotency.get_done_ingest_id(
+            shared_state_redis, seeded[tenant_id]["done_sha"]
+        )
+    finally:
+        await tm.delete_tenant_internal(tenant_id)
+        for owner in (neighbour, sibling):
+            await idempotency.delete_tenant_state(shared_state_redis, owner)
+            await idempotency.clear_tenant_deleted(shared_state_redis, owner)
+
+    assert result["status"] == "deleted"
+    assert left == {
+        tenant_id: set(),
+        neighbour: seeded[neighbour]["keys"],
+        sibling: seeded[sibling]["keys"],
+    }
+    assert marked == 1
+    assert (reclaimed, existing) == (None, None)
+    assert (f"Deleted 7 ingest state key(s) of deleted tenant {tenant_id}") in [
+        record.getMessage() for record in caplog.records
+    ]
+    assert _error_lines(caplog) == []
+    assert tenant_delete_pending(tm._config_manager.store, tenant_id) is False
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_an_unreachable_ingestion_redis_leaves_the_delete_pending_until_its_retry(
+    wired_tenant_manager, cluster_events, own_redis, caplog
+):
+    """The ingestion Redis is paused while the delete runs. The delete still
+    drops the tenant, logs at ERROR that its ingest state was not removed,
+    and stays pending; its retry, once Redis answers, removes the state and
+    completes the delete."""
+    from cogniverse_core.common.tenant_utils import tenant_delete_pending
+    from cogniverse_runtime.shared_state import connect_shared_state_redis
+
+    url, pause, resume = own_redis
+    redis = await connect_shared_state_redis(url, timeout_seconds=1.0)
+    tm.set_ingestion_redis(redis)
+    store = tm._config_manager.store
+    tenant_id = _unique_tenant()
+    neighbour = f"{tenant_id}0"
+    try:
+        seeded = await _seed_ingest_state(redis, tenant_id)
+        neighbour_seeded = await _seed_ingest_state(redis, neighbour)
+        await _create_bare_tenant(tenant_id)
+        caplog.set_level(logging.ERROR, logger=tm.logger.name)
+        pause()
+        try:
+            result = await tm.delete_tenant_internal(tenant_id)
+        finally:
+            resume()
+        logged = _error_lines(caplog)
+        pending = tenant_delete_pending(store, tenant_id)
+        left = await _present(redis, seeded["keys"])
+        caplog.clear()
+
+        retried = await tm.delete_tenant_internal(tenant_id)
+
+        after = (
+            await _present(redis, seeded["keys"]),
+            await _present(redis, neighbour_seeded["keys"]),
+        )
+    finally:
+        await redis.aclose()
+
+    assert (result["status"], result["deleted_schemas"]) == (
+        "deleted",
+        [_schema_names(tenant_id)[1]],
+    )
+    assert [message.split(" (", 1)[0] for message in logged] == [
+        f"Cannot remove the ingest state of deleted tenant {tenant_id}"
+    ]
+    assert logged[0].endswith(
+        "; the delete stays pending and its retry, or the next create of the "
+        "tenant, deletes it"
+    ), logged
+    assert (pending, left) == (True, seeded["keys"])
+    assert retried == {
+        "status": "deleted",
+        "tenant_full_id": tenant_id,
+        "schemas_deleted": 0,
+        "deleted_schemas": [],
+        "organization_deleted": False,
+        "workers_released": [cluster_events.worker_id],
+    }
+    assert after == (set(), neighbour_seeded["keys"])
+    assert _error_lines(caplog) == []
+    assert tenant_delete_pending(store, tenant_id) is False
+
+
+@pytest.mark.asyncio
+async def test_the_worker_graph_store_of_a_recreated_tenant_deploys_its_schema_again(
+    wired_tenant_manager, monkeypatch
+):
+    """The ingestion worker keeps a graph manager per tenant and does not
+    receive tenant deletes. After the tenant is deleted, which drops its
+    knowledge_graph schema from Vespa, and created again, the worker's next
+    graph write deploys the schema again instead of feeding a schema that no
+    longer exists. The ColBERT model load is replaced: building a manager
+    loads it, and only the Vespa schema is under test here."""
+    from types import SimpleNamespace
+
+    from cogniverse_core.common.models.model_loaders import RemoteColBERTLoader
+    from cogniverse_runtime.ingestion_worker import worker
+
+    monkeypatch.setattr(
+        RemoteColBERTLoader, "load_model", lambda self: (object(), None)
+    )
+    tenant_id = _unique_tenant()
+    graph_schema = f"knowledge_graph_{tenant_id.replace(':', '_')}"
+    factory = worker._build_worker_graph_factory(
+        tm.get_backend,
+        SimpleNamespace(
+            get_system_config=lambda: SimpleNamespace(
+                inference_service_urls={
+                    "colbert_pylate": "http://127.0.0.1:29071",
+                    "gliner": "http://127.0.0.1:29071",
+                }
+            )
+        ),
+    )
+    await _create_bare_tenant(tenant_id)
+    try:
+        first = await asyncio.to_thread(factory, tenant_id)
+        before = _deployed_for(tenant_id)
+        await tm.delete_tenant_internal(tenant_id)
+        dropped = _deployed_for(tenant_id)
+        await _create_bare_tenant(tenant_id)
+        second = await asyncio.to_thread(factory, tenant_id)
+        after = _deployed_for(tenant_id)
+        again = await asyncio.to_thread(factory, tenant_id)
+    finally:
+        await tm.delete_tenant_internal(tenant_id)
+
+    provenance = _schema_names(tenant_id)[1]
+    assert before == sorted([graph_schema, provenance])
+    assert dropped == []
+    assert after == sorted([graph_schema, provenance])
+    assert (second is not first, again is second) == (True, True)
+    assert second._schema_name == graph_schema

@@ -274,12 +274,26 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
     Same single-cold-build contract as ``main._build_graph_manager_factory``:
     ``get_or_set`` holds the cache lock across the build, so concurrent
     first-touches for a fresh tenant deploy + construct exactly once.
+
+    The worker does not receive tenant deletes, so a writer reuses a cached
+    manager only while the tenant's stored registry row says its
+    ``knowledge_graph`` schema is deployed; once a delete dropped it, the
+    next writer rebuilds the manager, deploying the schema again.
     """
     from cogniverse_agents.graph.graph_manager import GraphManager
     from cogniverse_core.common.tenant_utils import canonical_tenant_id
     from cogniverse_foundation.caching import TenantLRUCache
 
     _graph_managers: TenantLRUCache[GraphManager] = TenantLRUCache(capacity=64)
+    # Serializes the deployed check and the rebuild of a dropped tenant's
+    # manager, so concurrent writers rebuild it once.
+    _refresh_lock = threading.Lock()
+
+    def _schema_deployed(tenant_id: str) -> bool:
+        with leased_backend(resolve_graph_backend) as graph_backend:
+            return graph_backend.schema_registry.schema_exists(
+                tenant_id, "knowledge_graph"
+            )
 
     def _factory(tenant_id: str, deploy: bool = True) -> GraphManager:
         # ``deploy`` MUST be False on read-only paths: deploy_schema
@@ -339,7 +353,13 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
             # get_or_set holds the cache lock across the build, so N
             # concurrent first-touches for a fresh tenant run deploy_schema
             # + the manager construction exactly once.
-            return _graph_managers.get_or_set(tenant_id, _build)
+            with _refresh_lock:
+                cached = _graph_managers.get(tenant_id)
+                if cached is not None:
+                    if _schema_deployed(tenant_id):
+                        return cached
+                    _graph_managers.pop(tenant_id)
+                return _graph_managers.get_or_set(tenant_id, _build)
         cached = _graph_managers.get(tenant_id)
         if cached is not None:
             return cached
@@ -814,7 +834,11 @@ async def _finish_settlement(
             (
                 "mark_done",
                 lambda: idempotency.mark_done(
-                    redis, job.sha, job.ingest_id, ttl_seconds=config.idempotency_ttl
+                    redis,
+                    job.sha,
+                    job.ingest_id,
+                    ttl_seconds=config.idempotency_ttl,
+                    tenant_id=job.tenant_id,
                 ),
             )
         )

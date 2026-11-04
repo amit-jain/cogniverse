@@ -1225,6 +1225,8 @@ class TestTerminalRecordFaults:
                 f"~{queue.QUEUE_STREAM}",
                 f"~{queue.STATUS_STREAM_KEY_PREFIX}*",
                 f"~{queue.ACTIVE_KEY_PREFIX}*",
+                f"~{queue.TENANT_DELETED_KEY_PREFIX}*",
+                f"~{queue.TENANT_INGESTS_KEY_PREFIX}*",
                 f"~{queue.SETTLEMENT_KEY_PREFIX}*",
                 f"~{idempotency.DONE_KEY_PREFIX}*",
                 f"~{idempotency.INFLIGHT_KEY_PREFIX}*",
@@ -1329,6 +1331,7 @@ class TestTerminalRecordFaults:
             env_redis,
             ingest_id,
             {"state": "complete", "ingest_id": ingest_id, "result": {"chunks": 1}},
+            tenant_id="acme:acme",
             record_ttl_seconds=60,
         )
         stream_key = f"{queue.STATUS_STREAM_KEY_PREFIX}{ingest_id}"

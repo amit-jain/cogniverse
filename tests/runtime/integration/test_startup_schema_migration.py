@@ -1490,6 +1490,7 @@ async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
         tm._cluster_events,
         tm._task_events,
         tm._annotation_queue,
+        tm._ingestion_redis,
     )
 
     def wire(config_manager, schema_loader):
@@ -1500,6 +1501,7 @@ async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
         tm.set_cluster_events(events)
         tm.set_task_event_store(task_events)
         tm.set_annotation_queue(annotation_queue)
+        tm.set_ingestion_redis(shared_state_redis)
         return events.worker_id
 
     yield wire
@@ -1508,6 +1510,7 @@ async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
     tm.set_cluster_events(previous[2])
     tm.set_task_event_store(previous[3])
     tm.set_annotation_queue(previous[4])
+    tm.set_ingestion_redis(previous[5])
     BackendRegistry.get_instance().clear_instances()
     await events.close()
 

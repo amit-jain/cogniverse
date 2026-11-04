@@ -35,8 +35,10 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, AsyncIterator, Callable, Dict, Iterator, List, Optional
 
+import redis.asyncio as aioredis
 import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException, Query
+from redis.exceptions import RedisError
 from requests import exceptions as requests_exceptions
 
 from cogniverse_agents.routing.annotation_queue import (
@@ -77,6 +79,7 @@ from cogniverse_runtime.admin.models import (
 from cogniverse_runtime.cluster_events import ClusterEventError, ClusterEvents
 from cogniverse_runtime.harness_keys import HarnessKeyStore
 from cogniverse_runtime.http_errors import canonical_tenant_or_400, failure_response
+from cogniverse_runtime.ingestion_worker import idempotency
 from cogniverse_runtime.task_events import TaskEventStore, TaskEventsUnavailable
 from cogniverse_sdk.interfaces.backend import Backend
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
@@ -106,6 +109,10 @@ _task_events: TaskEventStore | None = None
 # Where a tenant delete removes the tenant's queued annotation requests; wired
 # at startup.
 _annotation_queue: AnnotationQueue | None = None
+# The Redis holding the ingestion queue's per-tenant state (idempotency
+# markers, terminal records, status streams, active counters); wired at
+# startup.
+_ingestion_redis: aioredis.Redis | None = None
 
 # How long a tenant delete waits for every worker to release the tenant.
 TENANT_DELETE_ACK_TIMEOUT_S = 15.0
@@ -149,6 +156,12 @@ def set_annotation_queue(annotation_queue: AnnotationQueue | None) -> None:
     requests from."""
     global _annotation_queue
     _annotation_queue = annotation_queue
+
+
+def set_ingestion_redis(redis: aioredis.Redis | None) -> None:
+    """Wire the Redis whose ingestion state a tenant delete removes."""
+    global _ingestion_redis
+    _ingestion_redis = redis
 
 
 def release_deleted_tenant(payload: Dict) -> Dict:
@@ -813,18 +826,18 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                     )
 
                 # A tenant id deleted earlier is free again once created: its
-                # deletion marks would refuse the schema deploys below and the
-                # tenant's annotation requests.
+                # deletion marks would refuse the schema deploys below, the
+                # tenant's annotation requests and its ingests.
                 try:
                     await _free_deleted_tenant_id(config_manager.store, tenant_full_id)
-                except AnnotationQueueUnavailableError as exc:
+                except DeletionMarkUnavailable as exc:
                     raise failure_response(
                         503,
-                        "annotation_queue_unavailable",
-                        f"Tenant {tenant_full_id} was not created: the annotation "
-                        "queue did not answer while clearing the tenant's deletion "
-                        "mark; retry.",
-                        exc,
+                        exc.error,
+                        f"Tenant {tenant_full_id} was not created: the "
+                        f"{exc.store} did not answer while clearing the tenant's "
+                        "deletion mark; retry.",
+                        exc.__cause__,
                         tenant_id=tenant_full_id,
                     ) from exc
 
@@ -1651,22 +1664,45 @@ async def _delete_tenant_objects(config_manager, tenant_id: str) -> tuple[int, b
     return removed, not refused
 
 
+class DeletionMarkUnavailable(RuntimeError):
+    """A store holding one of a tenant's deletion marks did not answer
+    while the mark was cleared; the cause is chained."""
+
+    def __init__(self, store: str, error: str):
+        super().__init__(f"the {store} did not answer")
+        self.store = store
+        self.error = error
+
+
 async def _free_deleted_tenant_id(store, tenant_id: str) -> None:
     """Clear the deletion marks of ``tenant_id``, when it is marked: the
-    annotation queue's first, then the config store's, so a failure between
-    them leaves the tenant marked and a retry clears both.
+    annotation queue's, then the ingestion state's, then the config store's,
+    so a failure between them leaves the tenant marked and a retry clears
+    them all.
 
     Raises:
-        AnnotationQueueUnavailableError: The queue did not answer; the
-            tenant stays marked deleted.
+        DeletionMarkUnavailable: The annotation queue or the ingestion Redis
+            did not answer; the tenant stays marked deleted.
     """
     if not await asyncio.to_thread(tenant_is_deleted, store, tenant_id):
         return
-    if _annotation_queue is None:
+    if _annotation_queue is None or _ingestion_redis is None:
         raise RuntimeError(
-            "Freeing a deleted tenant id needs the annotation queue wired"
+            "Freeing a deleted tenant id needs the annotation queue and the "
+            "ingestion Redis wired"
         )
-    await _annotation_queue.clear_tenant_deleted(tenant_id)
+    try:
+        await _annotation_queue.clear_tenant_deleted(tenant_id)
+    except AnnotationQueueUnavailableError as exc:
+        raise DeletionMarkUnavailable(
+            "annotation queue", "annotation_queue_unavailable"
+        ) from exc
+    try:
+        await idempotency.clear_tenant_deleted(_ingestion_redis, tenant_id)
+    except RedisError as exc:
+        raise DeletionMarkUnavailable(
+            "ingestion state store", "ingest_state_unavailable"
+        ) from exc
     await asyncio.to_thread(clear_tenant_deleted, store, tenant_id)
 
 
@@ -1683,6 +1719,23 @@ async def _delete_tenant_annotations(tenant_id: str) -> tuple[int, bool]:
         logger.info(
             f"Deleted {removed} queued annotation request(s) of deleted tenant "
             f"{tenant_id}"
+        )
+    return removed, True
+
+
+async def _delete_tenant_ingest_state(tenant_id: str) -> tuple[int, bool]:
+    """Remove the tenant's ingestion state from Redis: its idempotency
+    markers, terminal records, status streams and active counter. Returns
+    how many keys were removed and whether none is left. Nothing raises: a
+    Redis that does not answer is logged at ERROR naming the tenant."""
+    try:
+        removed = await idempotency.delete_tenant_state(_ingestion_redis, tenant_id)
+    except RedisError as exc:
+        _left_pending("remove the ingest state", tenant_id, exc, "it")
+        return 0, False
+    if removed:
+        logger.info(
+            f"Deleted {removed} ingest state key(s) of deleted tenant {tenant_id}"
         )
     return removed, True
 
@@ -1807,6 +1860,8 @@ async def _delete_tenant(
         raise RuntimeError("Tenant deletes need the task event store wired")
     if _annotation_queue is None:
         raise RuntimeError("Tenant deletes need the annotation queue wired")
+    if _ingestion_redis is None:
+        raise RuntimeError("Tenant deletes need the ingestion Redis wired")
     store = config_manager.store
 
     # Mark first: from here every process refuses the tenant's memory writes
@@ -1875,6 +1930,9 @@ async def _delete_tenant(
         annotations, annotations_deleted = await _delete_tenant_annotations(
             canonical_tid
         )
+        # Its tasks are cancelled; a run still finishing has its done marker,
+        # terminal record and counter refused by the mark this sets first.
+        ingest_keys, ingest_deleted = await _delete_tenant_ingest_state(canonical_tid)
         # Its tasks are cancelled and its schedules and workflows gone, so
         # nothing uploads for it while its objects are removed.
         objects, objects_deleted = await _delete_tenant_objects(
@@ -1893,6 +1951,7 @@ async def _delete_tenant(
             and not workflows
             and not objects
             and not annotations
+            and not ingest_keys
             and not tasks_cancelled
             and tasks_settled
             and projects_deleted
@@ -1900,18 +1959,19 @@ async def _delete_tenant(
             and workflows_deleted
             and objects_deleted
             and annotations_deleted
+            and ingest_deleted
         ):
             # Nothing existed to delete: the tenant id stays free to use.
             try:
                 await _free_deleted_tenant_id(store, canonical_tid)
-            except AnnotationQueueUnavailableError as exc:
+            except DeletionMarkUnavailable as exc:
                 raise failed(
                     503,
-                    "annotation_queue_unavailable",
+                    exc.error,
                     f"Tenant {canonical_tid} had nothing to delete but stays "
-                    "marked deleted: the annotation queue did not answer while "
+                    f"marked deleted: the {exc.store} did not answer while "
                     "clearing its deletion mark; retry the delete.",
-                    exc,
+                    exc.__cause__,
                 ) from exc
             return None
 
@@ -1989,8 +2049,9 @@ async def _delete_tenant(
                 )
 
         # Every step has completed, unless some of the tenant's state, telemetry
-        # projects, schedules, workflows, ingest objects or queued annotation
-        # requests could not be deleted or its tasks not cancelled: the delete
+        # projects, schedules, workflows, ingest objects, queued annotation
+        # requests or ingest state could not be deleted or its tasks not
+        # cancelled: the delete
         # then stays pending, and its retry or the next create of the tenant
         # finishes it. A failure to record completion leaves it pending too,
         # so the next create runs its steps again.
@@ -2003,6 +2064,7 @@ async def _delete_tenant(
                 and workflows_deleted
                 and objects_deleted
                 and annotations_deleted
+                and ingest_deleted
             ):
                 await asyncio.to_thread(complete_tenant_delete, store, canonical_tid)
         except Exception as exc:

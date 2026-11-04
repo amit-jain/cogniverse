@@ -275,7 +275,9 @@ async def enqueue_ingestion(
     following the ingest by id shows that name rather than the object key.
 
     Raises ``BackpressureError`` when either backpressure axis is
-    exceeded. Caller (the HTTP route) maps it to 429.
+    exceeded. Caller (the HTTP route) maps it to 429. Raises
+    ``queue.IngestTenantDeletedError`` when the tenant's delete has begun,
+    with nothing of the submission left behind.
     """
     sha = idempotency.compute_sha(source_url, profile, tenant_id)
 
@@ -342,7 +344,11 @@ async def enqueue_ingestion(
         redis, os.environ.get("INGEST_CONSUMER_GROUP", "ingestors")
     )
     holder = await idempotency.claim_inflight(
-        redis, sha, ingest_id, ttl_seconds=_inflight_ttl_seconds()
+        redis,
+        sha,
+        ingest_id,
+        ttl_seconds=_inflight_ttl_seconds(),
+        tenant_id=tenant_id,
     )
     if holder is not None:
         # A concurrent identical submission won the claim between the

@@ -146,6 +146,7 @@ def runtime(config_manager, schema_loader, vespa_instance, workflow_state_redis_
         tm.set_annotation_queue(
             AnnotationQueue(redis, key_prefix=f"{prefix}:annotations")
         )
+        tm.set_ingestion_redis(redis)
         openai_compat.set_continuation_store(
             ContinuationStore(redis, key_prefix=prefix)
         )
@@ -163,6 +164,7 @@ def runtime(config_manager, schema_loader, vespa_instance, workflow_state_redis_
             tm.set_cluster_events(None)
             tm.set_task_event_store(None)
             tm.set_annotation_queue(None)
+            tm.set_ingestion_redis(None)
             await task_events.close()
             await events.close()
             dispatcher.set_conversation_ledger(None)

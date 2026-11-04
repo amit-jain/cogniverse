@@ -649,6 +649,7 @@ async def upload_video(
 
     from cogniverse_core.redis_client import get_redis
     from cogniverse_runtime.ingestion_worker import minio_client
+    from cogniverse_runtime.ingestion_worker.queue import IngestTenantDeletedError
     from cogniverse_runtime.ingestion_worker.submit_api import (
         BackpressureError,
         StatusStreamUnavailable,
@@ -714,6 +715,15 @@ async def upload_video(
                 "message": exc.rejection.message,
             },
         )
+    except IngestTenantDeletedError as exc:
+        raise failure_response(
+            410,
+            "tenant_deleted",
+            f"Tenant {upload_tenant_id} has been deleted; its uploads are not "
+            "ingested until it is created again.",
+            exc,
+            tenant_id=upload_tenant_id,
+        ) from exc
     except RedisError as exc:
         # Redis unreachable while enqueueing — the object is already uploaded;
         # a retry re-enqueues idempotently (content-addressed key). 503, not 500.

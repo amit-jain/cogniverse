@@ -1,14 +1,20 @@
 """Idempotency keys for ingestion submissions.
 
-Same ``(source_url, profile, tenant_id)`` produces the same SHA, which
-keys two records:
-  - ``ingest:done:<sha>`` — the ``ingest_id`` of the completed run.
+Same ``(source_url, profile, tenant_id)`` produces the same key,
+``<org:tenant>:<16 hex>``, which keys three records:
+  - ``ingest:done:<key>`` — the ``ingest_id`` of the completed run.
     Set by the worker on successful completion. TTL is configurable
     (default 7 days from chart values).
-  - ``ingest:by_sha:<sha>`` — the ``ingest_id`` of the in-flight run
+  - ``ingest:by_sha:<key>`` — the ``ingest_id`` of the in-flight run
     (set by the submitter, deleted by the worker on terminal state).
     Lets a re-submission while a job is in flight return the same id
     rather than enqueue a duplicate.
+  - ``ingest:submitted:<key>`` — set with the job's XADD, so a resubmit
+    tells a run that reached the work stream from a phantom.
+
+The tenant leads the key, so :func:`delete_tenant_state` finds every record
+of a tenant. A claim and a done marker are refused once the tenant's delete
+has begun (see ``queue.tenant_deleted_key``).
 """
 
 from __future__ import annotations
@@ -18,13 +24,30 @@ from typing import Optional
 
 import redis.asyncio as aioredis
 
+from cogniverse_core.common.tenant_utils import (
+    canonical_tenant_id,
+    validate_tenant_id,
+)
+from cogniverse_runtime.ingestion_worker.queue import (
+    STATUS_STREAM_KEY_PREFIX,
+    TERMINAL_RECORD_KEY_PREFIX,
+    IngestTenantDeletedError,
+    active_key,
+    tenant_deleted_key,
+    tenant_ingests_key,
+)
+
 DONE_KEY_PREFIX = "ingest:done:"
 INFLIGHT_KEY_PREFIX = "ingest:by_sha:"
 SUBMITTED_KEY_PREFIX = "ingest:submitted:"
+# Keys one delete step removes at most.
+_PURGE_BATCH = 500
 
 
 def compute_sha(source_url: str, profile: str, tenant_id: str) -> str:
-    """16-hex-char SHA256 prefix of ``source_url + profile + tenant_id``.
+    """The idempotency key of ``(source_url, profile, tenant_id)``: the
+    canonical tenant, then the 16-hex-char SHA256 prefix of
+    ``source_url|profile|tenant_id``.
 
     Truncating to 16 hex chars (64 bits) keeps Redis keys short while
     keeping collision probability negligible at the volumes in scope
@@ -36,7 +59,7 @@ def compute_sha(source_url: str, profile: str, tenant_id: str) -> str:
             f"got {source_url!r}, {profile!r}, {tenant_id!r}"
         )
     h = hashlib.sha256(f"{source_url}|{profile}|{tenant_id}".encode())
-    return h.hexdigest()[:16]
+    return f"{canonical_tenant_id(tenant_id)}:{h.hexdigest()[:16]}"
 
 
 async def get_existing_ingest_id(redis: aioredis.Redis, sha: str) -> Optional[str]:
@@ -85,33 +108,59 @@ async def mark_inflight(
         await redis.set(f"{INFLIGHT_KEY_PREFIX}{sha}", ingest_id)
 
 
+# KEYS: in-flight marker, deletion mark, tenant ingest index.
+# ARGV: ingest id, ttl seconds (0 keeps it).
+_CLAIM_INFLIGHT_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return {'deleted'}
+end
+local holder = redis.call('GET', KEYS[1])
+if holder then
+  return {'held', holder}
+end
+if tonumber(ARGV[2]) > 0 then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+else
+  redis.call('SET', KEYS[1], ARGV[1])
+end
+redis.call('SADD', KEYS[3], ARGV[1])
+return {'won'}
+"""
+
+
 async def claim_inflight(
-    redis: aioredis.Redis, sha: str, ingest_id: str, ttl_seconds: int
+    redis: aioredis.Redis,
+    sha: str,
+    ingest_id: str,
+    ttl_seconds: int,
+    *,
+    tenant_id: str,
 ) -> Optional[str]:
     """Atomically claim the in-flight slot for ``sha``.
 
-    Returns None when this call WON the claim (``ingest_id`` recorded), or
-    the ingest_id already holding the slot when a concurrent or earlier
-    submission owns it — the caller returns that id instead of enqueuing a
-    duplicate. SET NX makes check-and-claim one step; the separate
-    get-then-mark it replaces had an await between check and write, so two
-    identical submissions racing through the gap both enqueued (double
-    ingest, and enough duplicates exhausted the tenant's concurrency
-    budget and 429'd a different legitimate upload).
+    Returns None when this call WON the claim (``ingest_id`` recorded and
+    listed in the tenant's ingest index), or the ingest_id already holding
+    the slot when a concurrent or earlier submission owns it — the caller
+    returns that id instead of enqueuing a duplicate. The check and the
+    claim run in one script, so two identical submissions racing each other
+    enqueue once.
+
+    Raises:
+        IngestTenantDeletedError: The tenant's delete has begun; nothing is
+            written.
     """
-    key = f"{INFLIGHT_KEY_PREFIX}{sha}"
-    ex = ttl_seconds if ttl_seconds > 0 else None
-    for _ in range(2):
-        won = await redis.set(key, ingest_id, ex=ex, nx=True)
-        if won:
-            return None
-        holder = await redis.get(key)
-        if holder:
-            return holder
-        # The holder's key expired between our NX loss and the read —
-        # retry the claim once; second failure falls through to claiming.
-    await redis.set(key, ingest_id, ex=ex)
-    return None
+    reply = await redis.eval(
+        _CLAIM_INFLIGHT_LUA,
+        3,
+        f"{INFLIGHT_KEY_PREFIX}{sha}",
+        tenant_deleted_key(tenant_id),
+        tenant_ingests_key(tenant_id),
+        ingest_id,
+        max(ttl_seconds, 0),
+    )
+    if reply[0] == "deleted":
+        raise IngestTenantDeletedError(canonical_tenant_id(tenant_id))
+    return reply[1] if reply[0] == "held" else None
 
 
 async def clear_inflight(redis: aioredis.Redis, sha: str) -> None:
@@ -146,17 +195,91 @@ async def inflight_claim_age_seconds(
     return ttl_seconds - (pttl / 1000.0)
 
 
+# KEYS: done marker, deletion mark. ARGV: ingest id, ttl seconds (0 keeps it).
+_MARK_DONE_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
+if tonumber(ARGV[2]) > 0 then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+else
+  redis.call('SET', KEYS[1], ARGV[1])
+end
+return 1
+"""
+
+
 async def mark_done(
-    redis: aioredis.Redis, sha: str, ingest_id: str, ttl_seconds: int
-) -> None:
-    """Record successful completion. ``ttl_seconds=0`` keeps forever."""
-    if ttl_seconds > 0:
-        await redis.set(f"{DONE_KEY_PREFIX}{sha}", ingest_id, ex=ttl_seconds)
-    else:
-        await redis.set(f"{DONE_KEY_PREFIX}{sha}", ingest_id)
+    redis: aioredis.Redis,
+    sha: str,
+    ingest_id: str,
+    ttl_seconds: int,
+    *,
+    tenant_id: str,
+) -> bool:
+    """Record successful completion. ``ttl_seconds=0`` keeps forever.
+
+    Returns False, writing nothing, when the tenant's delete has begun: a
+    run finishing as its tenant is deleted leaves no done marker behind.
+    """
+    return bool(
+        await redis.eval(
+            _MARK_DONE_LUA,
+            2,
+            f"{DONE_KEY_PREFIX}{sha}",
+            tenant_deleted_key(tenant_id),
+            ingest_id,
+            max(ttl_seconds, 0),
+        )
+    )
 
 
 async def clear_done(redis: aioredis.Redis, sha: str) -> None:
     """Force re-ingest for ``sha`` — drops both the done and inflight
     records so the next submission re-enqueues."""
     await redis.delete(f"{DONE_KEY_PREFIX}{sha}", f"{INFLIGHT_KEY_PREFIX}{sha}")
+
+
+async def delete_tenant_state(redis: aioredis.Redis, tenant_id: str) -> int:
+    """Mark ``tenant_id`` deleted, then remove its ingest state: the status
+    stream and terminal record of every ingest in its index, the index, its
+    done, in-flight and submitted markers and its active counter. Returns
+    how many keys were removed.
+
+    From the mark on, the tenant's claims, submits, done markers, terminal
+    records and active-counter writes are refused, so nothing removed here is
+    written again. Safe to repeat; a Redis failure raises and a repeat
+    finishes the removal.
+    """
+    tenant = canonical_tenant_id(tenant_id)
+    validate_tenant_id(tenant)
+    await redis.set(tenant_deleted_key(tenant), "1")
+    index = tenant_ingests_key(tenant)
+    # The index goes with its last member.
+    removed = await redis.exists(index)
+    while True:
+        ingest_ids = await redis.srandmember(index, _PURGE_BATCH)
+        if not ingest_ids:
+            break
+        removed += await redis.delete(
+            *[f"{STATUS_STREAM_KEY_PREFIX}{i}" for i in ingest_ids],
+            *[f"{TERMINAL_RECORD_KEY_PREFIX}{i}" for i in ingest_ids],
+        )
+        await redis.srem(index, *ingest_ids)
+    for prefix in (DONE_KEY_PREFIX, INFLIGHT_KEY_PREFIX, SUBMITTED_KEY_PREFIX):
+        batch: list = []
+        async for key in redis.scan_iter(match=f"{prefix}{tenant}:*", count=500):
+            batch.append(key)
+            if len(batch) == _PURGE_BATCH:
+                removed += await redis.delete(*batch)
+                batch = []
+        if batch:
+            removed += await redis.delete(*batch)
+    removed += await redis.delete(active_key(tenant))
+    return removed
+
+
+async def clear_tenant_deleted(redis: aioredis.Redis, tenant_id: str) -> bool:
+    """Remove the deletion mark of ``tenant_id`` so it ingests again; False
+    when it was not marked."""
+    return bool(await redis.delete(tenant_deleted_key(tenant_id)))

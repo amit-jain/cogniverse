@@ -139,6 +139,7 @@ def serve_ops_runtime(
         )
         agents.set_annotation_queue(annotation_queue)
         tm.set_annotation_queue(annotation_queue)
+        tm.set_ingestion_redis(shared_state)
         stop = asyncio.Event()
         worker = None
         if ingest_processor is not None:
@@ -163,6 +164,7 @@ def serve_ops_runtime(
             await close_redis()
             agents.set_annotation_queue(None)
             tm.set_annotation_queue(None)
+            tm.set_ingestion_redis(None)
             tm.set_cluster_events(None)
             tm.set_task_event_store(None)
             admin.set_cluster_events(None)

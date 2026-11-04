@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import logging
 import os
 import platform
@@ -121,8 +122,8 @@ class TestIdempotency:
     def test_compute_sha_is_deterministic(self):
         a = idempotency.compute_sha("s3://b/k", "video", "acme")
         b = idempotency.compute_sha("s3://b/k", "video", "acme")
-        assert a == b
-        assert len(a) == 16
+        digest = hashlib.sha256(b"s3://b/k|video|acme").hexdigest()[:16]
+        assert a == b == f"acme:acme:{digest}"
 
     def test_compute_sha_changes_with_inputs(self):
         base = idempotency.compute_sha("s3://b/k", "video", "acme")
@@ -143,7 +144,9 @@ class TestIdempotency:
         sha = idempotency.compute_sha("s3://b/k", "video", "acme")
         assert await idempotency.get_existing_ingest_id(redis, sha) is None
 
-        await idempotency.mark_done(redis, sha, "ingest_42", ttl_seconds=60)
+        await idempotency.mark_done(
+            redis, sha, "ingest_42", ttl_seconds=60, tenant_id="acme"
+        )
         assert await idempotency.get_existing_ingest_id(redis, sha) == "ingest_42"
 
         await idempotency.clear_done(redis, sha)
@@ -155,7 +158,9 @@ class TestIdempotency:
         newly-inflight ingest_id — the running job's id is the right
         answer for re-submitters polling status."""
         sha = idempotency.compute_sha("s3://b/k", "video", "acme")
-        await idempotency.mark_done(redis, sha, "old_done_id", ttl_seconds=60)
+        await idempotency.mark_done(
+            redis, sha, "old_done_id", ttl_seconds=60, tenant_id="acme"
+        )
         await idempotency.mark_inflight(redis, sha, "new_inflight_id", ttl_seconds=60)
         assert await idempotency.get_existing_ingest_id(redis, sha) == "new_inflight_id"
 
@@ -412,7 +417,7 @@ class TestActiveCounter:
     async def test_increment_sets_self_healing_ttl(self, redis):
         """A leaked counter (incremented but never decremented) must expire so
         backpressure self-heals instead of wedging the tenant forever."""
-        key = f"{queue.ACTIVE_KEY_PREFIX}acme"
+        key = queue.active_key("acme")
         await queue.increment_active(redis, "acme")
         # A TTL is set (not -1 = no-expiry), bounded by the configured ceiling.
         assert 0 < await redis.ttl(key) <= queue.ACTIVE_TTL_SECONDS
@@ -480,7 +485,7 @@ class TestStatusStream:
         event = {"state": "partial", "ingest_id": ingest_id, "result": {"chunks": 2}}
 
         await queue.publish_terminal_status(
-            redis, ingest_id, event, record_ttl_seconds=0
+            redis, ingest_id, event, tenant_id="acme:acme", record_ttl_seconds=0
         )
 
         assert [e for _, e in await queue.read_status_since(redis, ingest_id)] == [
@@ -495,7 +500,11 @@ class TestStatusStream:
 
         with pytest.raises(ValueError, match="not a terminal status state: 'retrying'"):
             await queue.publish_terminal_status(
-                redis, ingest_id, {"state": "retrying"}, record_ttl_seconds=60
+                redis,
+                ingest_id,
+                {"state": "retrying"},
+                tenant_id="acme:acme",
+                record_ttl_seconds=60,
             )
 
         assert (
@@ -566,31 +575,26 @@ class TestEnqueueCompensation:
     async def test_submit_reply_lost_after_commit_is_treated_as_success(
         self, redis, monkeypatch
     ):
-        """A connection dropped AFTER the submit MULTI/EXEC commits — but before
+        """A connection dropped AFTER the submit script commits — but before
         the client reads the reply — must NOT trigger compensation. The job is
         durably enqueued with its markers set; clearing them lets a resubmit
         duplicate the job and makes the worker's terminal decrement undercount.
-        Injected at the lowest seam: the submit pipeline's execute runs the real
-        EXEC (committing the XADD + committed marker) and then raises."""
+        Injected at the lowest seam: the submit script runs for real
+        (committing the XADD + committed marker) and then the reply is lost."""
         from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
 
         src, profile, tenant = "s3://bucket/lost-reply.mp4", "video", "acme:acme"
         sha = idempotency.compute_sha(src, profile, tenant)
 
-        real_pipeline = redis.pipeline
+        real_eval = redis.eval
 
-        def _pipeline_dropping_reply(*args, **kwargs):
-            pipe = real_pipeline(*args, **kwargs)
-            real_execute = pipe.execute
+        async def _eval_dropping_submit_reply(script, *args):
+            reply = await real_eval(script, *args)
+            if script == queue._SUBMIT_LUA:
+                raise ConnectionError("connection reset after the submit committed")
+            return reply
 
-            async def _execute_then_drop(*a, **k):
-                await real_execute(*a, **k)  # real EXEC commits both writes
-                raise ConnectionError("connection reset after EXEC committed")
-
-            pipe.execute = _execute_then_drop
-            return pipe
-
-        monkeypatch.setattr(redis, "pipeline", _pipeline_dropping_reply)
+        monkeypatch.setattr(redis, "eval", _eval_dropping_submit_reply)
         result = await enqueue_ingestion(
             redis,
             task_events=TaskEventStore(redis),
@@ -599,7 +603,7 @@ class TestEnqueueCompensation:
             profile=profile,
             tenant_id=tenant,
         )
-        monkeypatch.setattr(redis, "pipeline", real_pipeline)
+        monkeypatch.setattr(redis, "eval", real_eval)
 
         # Submit is reported successful — the job is durably queued.
         assert result.existing is False
@@ -633,29 +637,25 @@ class TestEnqueueCompensation:
     async def test_submit_failure_before_commit_compensates_fully(
         self, redis, monkeypatch
     ):
-        """The genuine-failure companion at the same seam: the submit pipeline's
-        execute raises BEFORE the real EXEC, so nothing commits. The committed
-        marker is absent, so compensation must run fully — clear the inflight
-        marker, restore the active counter, and re-raise — and a retry must
-        re-enqueue a real job."""
+        """The genuine-failure companion at the same seam: the submit script
+        fails BEFORE it runs, so nothing commits. The committed marker is
+        absent, so compensation must run fully — clear the inflight marker,
+        restore the active counter, and re-raise — and a retry must re-enqueue
+        a real job."""
         from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
 
         src, profile, tenant = "s3://bucket/precommit-fail.mp4", "video", "acme:acme"
         sha = idempotency.compute_sha(src, profile, tenant)
 
-        real_pipeline = redis.pipeline
+        real_eval = redis.eval
 
-        def _pipeline_never_commits(*args, **kwargs):
-            pipe = real_pipeline(*args, **kwargs)
+        async def _eval_refusing_submit(script, *args):
+            if script == queue._SUBMIT_LUA:
+                raise ConnectionError("connection reset before the submit ran")
+            return await real_eval(script, *args)
 
-            async def _execute_raises(*a, **k):
-                raise ConnectionError("connection reset before EXEC")
-
-            pipe.execute = _execute_raises
-            return pipe
-
-        monkeypatch.setattr(redis, "pipeline", _pipeline_never_commits)
-        with pytest.raises(ConnectionError, match="before EXEC"):
+        monkeypatch.setattr(redis, "eval", _eval_refusing_submit)
+        with pytest.raises(ConnectionError, match="before the submit ran"):
             await enqueue_ingestion(
                 redis,
                 task_events=TaskEventStore(redis),
@@ -664,7 +664,7 @@ class TestEnqueueCompensation:
                 profile=profile,
                 tenant_id=tenant,
             )
-        monkeypatch.setattr(redis, "pipeline", real_pipeline)
+        monkeypatch.setattr(redis, "eval", real_eval)
 
         # Nothing committed: no marker, no stream entry, counter restored.
         assert await idempotency.is_submitted(redis, sha) is False
@@ -944,7 +944,7 @@ class TestDedupeStatusSurface:
         depth_after_first = await queue.queue_depth(redis)
 
         await idempotency.mark_done(
-            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600
+            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600, tenant_id=tenant
         )
         await idempotency.clear_inflight(redis, sha)
         assert await redis.delete(f"ingest:status:{first.ingest_id}") == 1
@@ -996,7 +996,7 @@ class TestDedupeStatusSurface:
             tenant_id=tenant,
         )
         await idempotency.mark_done(
-            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600
+            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600, tenant_id=tenant
         )
         await idempotency.clear_inflight(redis, sha)
 
@@ -1046,7 +1046,7 @@ class TestDedupeStatusSurface:
         )
         depth_after_first = await queue.queue_depth(redis)
         await idempotency.mark_done(
-            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600
+            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600, tenant_id=tenant
         )
         await idempotency.clear_inflight(redis, sha)
         assert await redis.delete(f"ingest:status:{first.ingest_id}") == 1
@@ -1107,7 +1107,7 @@ class TestDedupeStatusSurface:
             tenant_id=tenant,
         )
         await idempotency.mark_done(
-            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600
+            redis, sha, first.ingest_id, ttl_seconds=7 * 24 * 3600, tenant_id=tenant
         )
         await idempotency.clear_inflight(redis, sha)
         assert await redis.delete(f"ingest:status:{first.ingest_id}") == 1
@@ -2435,7 +2435,9 @@ class TestEnqueueDedupWait:
                 "result": {"video_id": "vid", "chunks": 10, "documents_fed": 10},
             },
         )
-        await idempotency.mark_done(redis, sha, first.ingest_id, ttl_seconds=60)
+        await idempotency.mark_done(
+            redis, sha, first.ingest_id, ttl_seconds=60, tenant_id="acme"
+        )
         await idempotency.clear_inflight(redis, sha)
 
         second = await enqueue_ingestion(
@@ -2472,7 +2474,9 @@ class TestEnqueueDedupWait:
             tenant_id="acme",
         )
         sha = idempotency.compute_sha("s3://b/fast.mp4", "video", "acme")
-        await idempotency.mark_done(redis, sha, first.ingest_id, ttl_seconds=60)
+        await idempotency.mark_done(
+            redis, sha, first.ingest_id, ttl_seconds=60, tenant_id="acme"
+        )
         await idempotency.clear_inflight(redis, sha)
 
         second = await enqueue_ingestion(
@@ -2486,3 +2490,285 @@ class TestEnqueueDedupWait:
         assert second.existing is True
         assert second.state == "complete"
         assert second.final_event is None
+
+
+DELETED_TENANT = "acme:prod"
+NEIGHBOUR_TENANT = "acme:prod0"
+SIBLING_TENANT = "acme:dev"
+
+
+async def _ingest_keys(redis) -> set:
+    return {key async for key in redis.scan_iter(match="ingest:*")} - {
+        queue.QUEUE_STREAM
+    }
+
+
+class TestTenantDelete:
+    """A tenant's delete removes every ingest record of the tenant from Redis
+    and refuses the tenant's writes from then on, so a recreated tenant
+    uploading the same file ingests it afresh."""
+
+    @staticmethod
+    async def _submit(redis, tenant, name):
+        from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
+
+        submitted = await enqueue_ingestion(
+            redis,
+            task_events=TaskEventStore(redis),
+            source_url=f"s3://cogniverse-ingest/{tenant}/{name}.mp4",
+            filename=UPLOAD_NAME,
+            profile="video",
+            tenant_id=tenant,
+        )
+        return submitted.ingest_id, submitted.sha
+
+    async def _complete(self, redis, config, tenant):
+        """One ingest of ``tenant`` run to completion by the worker."""
+        from cogniverse_runtime.ingestion_worker import worker
+
+        async def _processor(job):
+            return {}
+
+        done = await self._submit(redis, tenant, "done")
+        await queue.ensure_consumer_group(redis, config.consumer_group)
+        (job,) = await queue.claim(
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
+        )
+        assert job.ingest_id == done[0]
+        await worker._process_job(redis, job, config, processor=_processor)
+        return done
+
+    @staticmethod
+    def _keys_of(tenant, done, queued) -> set:
+        (done_id, done_sha), (queued_id, queued_sha) = done, queued
+        return {
+            f"{idempotency.DONE_KEY_PREFIX}{done_sha}",
+            f"{idempotency.INFLIGHT_KEY_PREFIX}{queued_sha}",
+            f"{idempotency.SUBMITTED_KEY_PREFIX}{queued_sha}",
+            f"{queue.STATUS_STREAM_KEY_PREFIX}{done_id}",
+            f"{queue.STATUS_STREAM_KEY_PREFIX}{queued_id}",
+            f"{queue.TERMINAL_RECORD_KEY_PREFIX}{done_id}",
+            queue.tenant_ingests_key(tenant),
+            queue.active_key(tenant),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_delete_removes_the_tenants_ingest_state_and_no_others(
+        self, redis, redis_container, monkeypatch
+    ):
+        from cogniverse_runtime.ingestion_worker import worker
+
+        monkeypatch.setenv("REDIS_URL", redis_container)
+        config = worker.WorkerConfig()
+        tenants = (DELETED_TENANT, NEIGHBOUR_TENANT, SIBLING_TENANT)
+        done = {
+            tenant: await self._complete(redis, config, tenant) for tenant in tenants
+        }
+        owned = {
+            tenant: self._keys_of(
+                tenant, done[tenant], await self._submit(redis, tenant, "queued")
+            )
+            for tenant in tenants
+        }
+        before = await _ingest_keys(redis)
+
+        removed = await idempotency.delete_tenant_state(redis, DELETED_TENANT)
+        after = await _ingest_keys(redis)
+
+        assert (
+            before
+            == owned[DELETED_TENANT] | owned[NEIGHBOUR_TENANT] | owned[SIBLING_TENANT]
+        )
+        assert removed == 8
+        assert after == owned[NEIGHBOUR_TENANT] | owned[SIBLING_TENANT] | {
+            queue.tenant_deleted_key(DELETED_TENANT)
+        }
+        assert (
+            await queue.get_active(redis, NEIGHBOUR_TENANT),
+            await queue.get_active(redis, SIBLING_TENANT),
+        ) == (1, 1)
+        assert await idempotency.delete_tenant_state(redis, DELETED_TENANT) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_tenants_submit_is_refused_until_it_is_created_again(
+        self, redis
+    ):
+        """After the delete, a submit of the tenant raises and writes nothing;
+        once the mark is cleared the same file enqueues afresh."""
+        from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
+
+        async def _submit():
+            return await enqueue_ingestion(
+                redis,
+                task_events=TaskEventStore(redis),
+                source_url=f"s3://cogniverse-ingest/{DELETED_TENANT}/same.mp4",
+                filename=UPLOAD_NAME,
+                profile="video",
+                tenant_id=DELETED_TENANT,
+            )
+
+        first = await _submit()
+        await idempotency.delete_tenant_state(redis, DELETED_TENANT)
+        depth = await queue.queue_depth(redis)
+        with pytest.raises(queue.IngestTenantDeletedError) as refused:
+            await _submit()
+        left = await _ingest_keys(redis)
+        cleared = await idempotency.clear_tenant_deleted(redis, DELETED_TENANT)
+        again = await _submit()
+
+        assert str(refused.value) == (
+            "Tenant 'acme:prod' has been deleted; its ingests are not queued "
+            "until the tenant is created again"
+        )
+        assert left == {queue.tenant_deleted_key(DELETED_TENANT)}
+        assert await queue.queue_depth(redis) == depth + 1
+        assert cleared is True
+        assert (again.existing, again.state, again.sha) == (False, "queued", first.sha)
+        assert again.ingest_id != first.ingest_id
+
+    @pytest.mark.asyncio
+    async def test_workers_settling_while_the_tenant_is_deleted_leave_it_nothing(
+        self, redis, redis_container, monkeypatch
+    ):
+        """Twelve claimed jobs settle complete on their own clients: four of
+        the tenant and four of another are released together with the
+        tenant's delete, and four more of the tenant only once the delete has
+        returned, so a settle landing after the delete removed everything is
+        executed every run. The deleted tenant ends with no done marker,
+        terminal record, status stream, index or counter; every job is acked;
+        the other tenant's four complete and are recorded."""
+        import redis.asyncio as aioredis
+
+        from cogniverse_runtime.ingestion_worker import worker
+        from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
+
+        monkeypatch.setenv("REDIS_URL", redis_container)
+        monkeypatch.setenv("INGEST_PER_TENANT_CONCURRENCY", "8")
+        config = worker.WorkerConfig()
+        await queue.ensure_consumer_group(redis, config.consumer_group)
+        submitted = []
+        for tenant, count in ((DELETED_TENANT, 8), (SIBLING_TENANT, 4)):
+            for index in range(count):
+                submitted.append(
+                    await enqueue_ingestion(
+                        redis,
+                        task_events=TaskEventStore(redis),
+                        source_url=f"s3://cogniverse-ingest/{tenant}/{index}.mp4",
+                        filename=UPLOAD_NAME,
+                        profile="video",
+                        tenant_id=tenant,
+                    )
+                )
+        jobs = await queue.claim(
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
+            count=12,
+        )
+        clients = [
+            aioredis.from_url(redis_container, decode_responses=True)
+            for _ in range(len(jobs) + 1)
+        ]
+        mine_jobs = [job for job in jobs if job.tenant_id == DELETED_TENANT]
+        racing = mine_jobs[:4] + [j for j in jobs if j.tenant_id == SIBLING_TENANT]
+        late = mine_jobs[4:]
+        barrier = asyncio.Barrier(len(racing) + 1)
+        deleted = asyncio.Event()
+
+        async def _settle(client, job):
+            if job in late:
+                await deleted.wait()
+            else:
+                await barrier.wait()
+            await worker._settle(
+                client,
+                job,
+                config,
+                {"state": "complete", "ingest_id": job.ingest_id, "result": {}},
+            )
+
+        async def _delete(client):
+            await barrier.wait()
+            try:
+                return await idempotency.delete_tenant_state(client, DELETED_TENANT)
+            finally:
+                deleted.set()
+
+        try:
+            await asyncio.gather(
+                _delete(clients[0]),
+                *(_settle(c, job) for c, job in zip(clients[1:], racing + late)),
+            )
+        finally:
+            for client in clients:
+                await client.aclose()
+
+        mine = [s for s in submitted if s.sha.startswith(f"{DELETED_TENANT}:")]
+        theirs = [s for s in submitted if s.sha.startswith(f"{SIBLING_TENANT}:")]
+        assert sorted(job.ingest_id for job in jobs) == sorted(
+            s.ingest_id for s in submitted
+        )
+        assert await _ingest_keys(redis) == {
+            queue.tenant_deleted_key(DELETED_TENANT),
+            queue.tenant_ingests_key(SIBLING_TENANT),
+            queue.active_key(SIBLING_TENANT),
+            *(f"{idempotency.DONE_KEY_PREFIX}{s.sha}" for s in theirs),
+            *(f"{queue.STATUS_STREAM_KEY_PREFIX}{s.ingest_id}" for s in theirs),
+            *(f"{queue.TERMINAL_RECORD_KEY_PREFIX}{s.ingest_id}" for s in theirs),
+        }
+        assert [await idempotency.get_done_ingest_id(redis, s.sha) for s in mine] == [
+            None
+        ] * 8
+        assert [await idempotency.get_done_ingest_id(redis, s.sha) for s in theirs] == [
+            s.ingest_id for s in theirs
+        ]
+        assert await queue.get_active(redis, SIBLING_TENANT) == 0
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_delete_against_a_dead_redis_raises_and_removes_nothing(
+        self, redis
+    ):
+        """The delete raises on an unreachable Redis instead of reporting
+        nothing to remove; the live Redis keeps the tenant's state for the
+        delete's retry."""
+        import redis.asyncio as aioredis
+        from redis.exceptions import ConnectionError as RedisConnectionError
+
+        from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
+
+        submitted = await enqueue_ingestion(
+            redis,
+            task_events=TaskEventStore(redis),
+            source_url=f"s3://cogniverse-ingest/{DELETED_TENANT}/kept.mp4",
+            filename=UPLOAD_NAME,
+            profile="video",
+            tenant_id=DELETED_TENANT,
+        )
+        before = await _ingest_keys(redis)
+        dead = aioredis.from_url(
+            f"redis://127.0.0.1:{_free_port()}/0",
+            decode_responses=True,
+            socket_connect_timeout=1,
+        )
+        try:
+            with pytest.raises(RedisConnectionError):
+                await idempotency.delete_tenant_state(dead, DELETED_TENANT)
+        finally:
+            await dead.aclose()
+
+        assert before == {
+            f"{idempotency.INFLIGHT_KEY_PREFIX}{submitted.sha}",
+            f"{idempotency.SUBMITTED_KEY_PREFIX}{submitted.sha}",
+            f"{queue.STATUS_STREAM_KEY_PREFIX}{submitted.ingest_id}",
+            queue.tenant_ingests_key(DELETED_TENANT),
+            queue.active_key(DELETED_TENANT),
+        }
+        assert await _ingest_keys(redis) == before

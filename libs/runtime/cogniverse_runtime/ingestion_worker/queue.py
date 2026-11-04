@@ -7,6 +7,14 @@ Producer-consumer split:
              another consumer (handled outside this module).
   ack()    — worker on terminal state, XACKs then XDELs the message id
              so completed jobs leave the stream (XLEN = live backlog).
+
+A tenant's delete marks it deleted (``ingest:deleted-tenant:<tenant>``) before
+it removes the tenant's ingest state. Every write that creates tenant state —
+a submit, the active counter, a terminal record, a done marker — checks the
+mark in the script that writes, and a marked tenant's write is refused, so no
+state of the tenant lands after its delete began. Each ingest id is listed in
+its tenant's index (``ingest:tenant-ingests:<tenant>``) as it is claimed, so
+the delete finds the tenant's status streams and terminal records.
 """
 
 from __future__ import annotations
@@ -20,12 +28,26 @@ from typing import List, Optional
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError, ResponseError
 
+from cogniverse_core.common.tenant_utils import canonical_tenant_id
+
 logger = logging.getLogger(__name__)
 
 
 class TerminalStatusUnpublished(Exception):
     """Redis refused or dropped the write of an ingest's terminal status
     event and its terminal record."""
+
+
+class IngestTenantDeletedError(RuntimeError):
+    """A submit of a tenant whose delete has begun; nothing of it is
+    written."""
+
+    def __init__(self, tenant_id: str):
+        super().__init__(
+            f"Tenant '{tenant_id}' has been deleted; its ingests are not queued "
+            "until the tenant is created again"
+        )
+        self.tenant_id = tenant_id
 
 
 def _int_env(name: str, default: int) -> int:
@@ -46,6 +68,23 @@ def _int_env(name: str, default: int) -> int:
 
 QUEUE_STREAM = "ingest:queue"
 ACTIVE_KEY_PREFIX = "ingest:active:"
+TENANT_DELETED_KEY_PREFIX = "ingest:deleted-tenant:"
+TENANT_INGESTS_KEY_PREFIX = "ingest:tenant-ingests:"
+
+
+def tenant_deleted_key(tenant_id: str) -> str:
+    """The mark a delete of ``tenant_id`` sets before removing its state."""
+    return f"{TENANT_DELETED_KEY_PREFIX}{canonical_tenant_id(tenant_id)}"
+
+
+def tenant_ingests_key(tenant_id: str) -> str:
+    """The set of ``tenant_id``'s ingest ids."""
+    return f"{TENANT_INGESTS_KEY_PREFIX}{canonical_tenant_id(tenant_id)}"
+
+
+def active_key(tenant_id: str) -> str:
+    return f"{ACTIVE_KEY_PREFIX}{canonical_tenant_id(tenant_id)}"
+
 
 # Self-healing TTL on the per-tenant active counter. The counter is decremented
 # in the worker's terminal cleanup; a job that's incremented but never reaches
@@ -91,6 +130,28 @@ async def ensure_consumer_group(redis: aioredis.Redis, group: str) -> None:
             raise
 
 
+# KEYS: deletion mark, queue stream, tenant ingest index, committed marker
+# (or a key never set). ARGV: committed ttl, ingest id, then the entry's
+# fields and values.
+_SUBMIT_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return false
+end
+local fields = {}
+for i = 3, #ARGV do fields[#fields + 1] = ARGV[i] end
+local id = redis.call('XADD', KEYS[2], '*', unpack(fields))
+redis.call('SADD', KEYS[3], ARGV[2])
+if KEYS[4] ~= '' then
+  if tonumber(ARGV[1]) > 0 then
+    redis.call('SET', KEYS[4], '1', 'EX', ARGV[1])
+  else
+    redis.call('SET', KEYS[4], '1')
+  end
+end
+return id
+"""
+
+
 async def submit(
     redis: aioredis.Redis,
     ingest_id: str,
@@ -103,12 +164,15 @@ async def submit(
 ) -> str:
     """XADD a new ingestion request. Returns the Redis message id.
 
-    When ``committed_key`` is given, the XADD and a SET of that marker run in
-    one MULTI/EXEC transaction, so a crash can never leave the job on the work
-    stream without its committed marker. A resubmit reads that marker to tell a
-    genuine in-flight run from a phantom; a two-step submit-then-mark left a
-    window where a crash between them orphaned the job and let a resubmit
-    enqueue a duplicate.
+    The XADD, the ingest's entry in its tenant's index and, when
+    ``committed_key`` is given, a SET of that marker run in one script, so a
+    crash can never leave the job on the work stream without its committed
+    marker. A resubmit reads that marker to tell a genuine in-flight run from
+    a phantom.
+
+    Raises:
+        IngestTenantDeletedError: The tenant's delete has begun; nothing is
+            written.
     """
     fields = {
         "ingest_id": ingest_id,
@@ -117,16 +181,20 @@ async def submit(
         "tenant_id": tenant_id,
         "sha": sha,
     }
-    if committed_key is None:
-        return await redis.xadd(QUEUE_STREAM, fields)
-    async with redis.pipeline(transaction=True) as pipe:
-        pipe.xadd(QUEUE_STREAM, fields)
-        if committed_ttl_seconds > 0:
-            pipe.set(committed_key, "1", ex=committed_ttl_seconds)
-        else:
-            pipe.set(committed_key, "1")
-        results = await pipe.execute()
-    return results[0]
+    message_id = await redis.eval(
+        _SUBMIT_LUA,
+        4,
+        tenant_deleted_key(tenant_id),
+        QUEUE_STREAM,
+        tenant_ingests_key(tenant_id),
+        committed_key or "",
+        committed_ttl_seconds,
+        ingest_id,
+        *[item for pair in fields.items() for item in pair],
+    )
+    if message_id is None:
+        raise IngestTenantDeletedError(canonical_tenant_id(tenant_id))
+    return message_id
 
 
 async def claim(
@@ -195,6 +263,7 @@ async def settle_malformed_entry(
                     "error": "malformed queue entry (producer/consumer version skew)",
                     "error_type": "MalformedQueueEntry",
                 },
+                tenant_id=fields.get("tenant_id"),
                 record_ttl_seconds=terminal_ttl_seconds,
             )
         except Exception:
@@ -387,8 +456,12 @@ async def queue_depth(redis: aioredis.Redis) -> int:
 # drop after the INCR leaked a +1 with NO TTL, and the submit-side
 # compensation (which never saw the increment succeed) couldn't decrement
 # it — wedging the tenant's backpressure until a later increment happened
-# to re-arm the TTL.
+# to re-arm the TTL. A deleted tenant's counter is not created again.
+# KEYS: counter, deletion mark.
 _INCR_WITH_TTL_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return -1
+end
 local v = redis.call('INCR', KEYS[1])
 redis.call('EXPIRE', KEYS[1], ARGV[1])
 return v
@@ -400,17 +473,34 @@ async def increment_active(redis: aioredis.Redis, tenant_id: str) -> int:
 
     The TTL self-heals a leaked counter (incremented but never
     decremented) instead of wedging backpressure forever.
+
+    Raises:
+        IngestTenantDeletedError: The tenant's delete has begun; the counter
+            is not written.
     """
-    key = f"{ACTIVE_KEY_PREFIX}{tenant_id}"
-    new_val = await redis.eval(_INCR_WITH_TTL_LUA, 1, key, ACTIVE_TTL_SECONDS)
-    return int(new_val)
+    new_val = int(
+        await redis.eval(
+            _INCR_WITH_TTL_LUA,
+            2,
+            active_key(tenant_id),
+            tenant_deleted_key(tenant_id),
+            ACTIVE_TTL_SECONDS,
+        )
+    )
+    if new_val < 0:
+        raise IngestTenantDeletedError(canonical_tenant_id(tenant_id))
+    return new_val
 
 
 # DECR and clamp-at-zero in one atomic script: with two round-trips, a
 # concurrent increment landing between the DECR (which saw <= 0) and the
 # trailing SET 0 was clobbered — the counter undercounted an in-flight job,
-# weakening per-tenant backpressure until the next increment.
+# weakening per-tenant backpressure until the next increment. A deleted
+# tenant's counter is left absent. KEYS: counter, deletion mark.
 _DECR_FLOOR_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
 local v = redis.call('DECR', KEYS[1])
 if v < 0 then
     redis.call('SET', KEYS[1], 0)
@@ -426,16 +516,18 @@ async def decrement_active(redis: aioredis.Redis, tenant_id: str) -> int:
     Worker calls this on terminal state. The atomic floor keeps a stray
     double-decrement (e.g. duplicate terminal-event flush) from leaving the
     counter negative and underflowing the backpressure check, without a
-    two-round-trip window a concurrent increment could be lost in.
+    two-round-trip window a concurrent increment could be lost in. A deleted
+    tenant's counter is not written.
     """
-    key = f"{ACTIVE_KEY_PREFIX}{tenant_id}"
-    new_val = await redis.eval(_DECR_FLOOR_LUA, 1, key)
+    new_val = await redis.eval(
+        _DECR_FLOOR_LUA, 2, active_key(tenant_id), tenant_deleted_key(tenant_id)
+    )
     return int(new_val)
 
 
 async def get_active(redis: aioredis.Redis, tenant_id: str) -> int:
     """Read the current per-tenant active counter."""
-    raw = await redis.get(f"{ACTIVE_KEY_PREFIX}{tenant_id}")
+    raw = await redis.get(active_key(tenant_id))
     return int(raw) if raw else 0
 
 
@@ -484,39 +576,64 @@ async def publish_status(redis: aioredis.Redis, ingest_id: str, event: dict) -> 
     return msg_id
 
 
+# KEYS: deletion mark (or a key never set), status stream, terminal record,
+# tenant ingest index (or a key never set). ARGV: event json, stream maxlen,
+# record ttl, stream ttl, ingest id. Returns the stream entry id, or false for
+# a deleted tenant, whose stream and record are not written.
+_PUBLISH_TERMINAL_LUA = """
+if KEYS[1] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
+  return false
+end
+local id = redis.call('XADD', KEYS[2], 'MAXLEN', ARGV[2], '*', 'data', ARGV[1])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+if tonumber(ARGV[3]) > 0 then
+  redis.call('SET', KEYS[3], ARGV[1], 'EX', ARGV[3])
+else
+  redis.call('SET', KEYS[3], ARGV[1])
+end
+if KEYS[4] ~= '' then
+  redis.call('SADD', KEYS[4], ARGV[5])
+end
+return id
+"""
+
+
 async def publish_terminal_status(
-    redis: aioredis.Redis, ingest_id: str, event: dict, *, record_ttl_seconds: int
-) -> str:
+    redis: aioredis.Redis,
+    ingest_id: str,
+    event: dict,
+    *,
+    tenant_id: Optional[str],
+    record_ttl_seconds: int,
+) -> Optional[str]:
     """Publish an ingest's terminal status event and keep it as its terminal
     record for ``record_ttl_seconds`` (0 keeps it forever).
 
-    The XADD and the record SET commit in one MULTI/EXEC, so a reader never
-    finds one without the other. Raises ``TerminalStatusUnpublished`` naming
-    the ingest when Redis refuses or drops the write.
+    The XADD and the record SET commit in one script, so a reader never finds
+    one without the other. ``tenant_id`` is the ingest's tenant, or None for
+    an entry that names none. A deleted tenant's event is not written, and
+    None is returned. Raises ``TerminalStatusUnpublished`` naming the ingest
+    when Redis refuses or drops the write.
     """
     state = _check_terminal(event)
-    stream_key = _status_stream_key(ingest_id)
-    data = json.dumps(event)
     try:
-        async with redis.pipeline(transaction=True) as pipe:
-            pipe.xadd(
-                stream_key,
-                {"data": data},
-                maxlen=STATUS_STREAM_MAXLEN,
-                approximate=False,
-            )
-            pipe.expire(stream_key, STATUS_STREAM_TTL_SECONDS)
-            pipe.set(
-                _terminal_record_key(ingest_id),
-                data,
-                ex=record_ttl_seconds if record_ttl_seconds > 0 else None,
-            )
-            results = await pipe.execute()
+        return await redis.eval(
+            _PUBLISH_TERMINAL_LUA,
+            4,
+            tenant_deleted_key(tenant_id) if tenant_id else "",
+            _status_stream_key(ingest_id),
+            _terminal_record_key(ingest_id),
+            tenant_ingests_key(tenant_id) if tenant_id else "",
+            json.dumps(event),
+            STATUS_STREAM_MAXLEN,
+            record_ttl_seconds,
+            STATUS_STREAM_TTL_SECONDS,
+            ingest_id,
+        )
     except RedisError as exc:
         raise TerminalStatusUnpublished(
             f"terminal status {state!r} for ingest {ingest_id} was not stored"
         ) from exc
-    return results[0]
 
 
 def _check_terminal(event: dict) -> str:
@@ -566,23 +683,29 @@ async def read_settlement(redis: aioredis.Redis, message_id: str) -> Optional[di
 # event, the tenant slot release (floored at 0), the ack and the settlement's
 # removal commit together, and only while the settlement exists, so a worker
 # and any number of reapers settling the same entry publish one terminal and
-# release one slot between them.
-# KEYS: settlement, status stream, terminal record, active counter, queue.
-# ARGV: event json, stream maxlen, record ttl, stream ttl, group, message id.
+# release one slot between them. A deleted tenant's job is acked with nothing
+# of the tenant written.
+# KEYS: settlement, status stream, terminal record, active counter, queue,
+# deletion mark, tenant ingest index.
+# ARGV: event json, stream maxlen, record ttl, stream ttl, group, message id,
+# ingest id.
 _SETTLE_TERMINAL_LUA = """
 if redis.call('EXISTS', KEYS[1]) == 0 then
   return 0
 end
-if tonumber(ARGV[3]) > 0 then
-  redis.call('SET', KEYS[3], ARGV[1], 'EX', ARGV[3])
-else
-  redis.call('SET', KEYS[3], ARGV[1])
-end
-redis.call('XADD', KEYS[2], 'MAXLEN', ARGV[2], '*', 'data', ARGV[1])
-redis.call('EXPIRE', KEYS[2], ARGV[4])
-local v = redis.call('DECR', KEYS[4])
-if v < 0 then
-  redis.call('SET', KEYS[4], 0)
+if redis.call('EXISTS', KEYS[6]) == 0 then
+  if tonumber(ARGV[3]) > 0 then
+    redis.call('SET', KEYS[3], ARGV[1], 'EX', ARGV[3])
+  else
+    redis.call('SET', KEYS[3], ARGV[1])
+  end
+  redis.call('XADD', KEYS[2], 'MAXLEN', ARGV[2], '*', 'data', ARGV[1])
+  redis.call('EXPIRE', KEYS[2], ARGV[4])
+  redis.call('SADD', KEYS[7], ARGV[7])
+  local v = redis.call('DECR', KEYS[4])
+  if v < 0 then
+    redis.call('SET', KEYS[4], 0)
+  end
 end
 redis.call('XACK', KEYS[5], ARGV[5], ARGV[6])
 redis.call('XDEL', KEYS[5], ARGV[6])
@@ -608,18 +731,21 @@ async def settle_terminal_status(
     try:
         settled = await redis.eval(
             _SETTLE_TERMINAL_LUA,
-            5,
+            7,
             _settlement_key(job.message_id),
             _status_stream_key(job.ingest_id),
             _terminal_record_key(job.ingest_id),
-            f"{ACTIVE_KEY_PREFIX}{job.tenant_id}",
+            active_key(job.tenant_id),
             QUEUE_STREAM,
+            tenant_deleted_key(job.tenant_id),
+            tenant_ingests_key(job.tenant_id),
             json.dumps(event),
             STATUS_STREAM_MAXLEN,
             record_ttl_seconds,
             STATUS_STREAM_TTL_SECONDS,
             group,
             job.message_id,
+            job.ingest_id,
         )
     except RedisError as exc:
         raise TerminalStatusUnpublished(

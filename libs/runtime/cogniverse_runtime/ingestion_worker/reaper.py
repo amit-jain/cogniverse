@@ -89,8 +89,10 @@ redis.call('XADD', KEYS[2], '*',
   'ingest_id', ARGV[1], 'source_url', ARGV[3], 'profile', ARGV[4],
   'tenant_id', ARGV[5], 'sha', ARGV[6], 'times_delivered', ARGV[7])
 redis.call('DEL', KEYS[3])
-local v = redis.call('DECR', KEYS[4])
-if v < 0 then redis.call('SET', KEYS[4], '0') end
+if redis.call('EXISTS', KEYS[5]) == 0 then
+  local v = redis.call('DECR', KEYS[4])
+  if v < 0 then redis.call('SET', KEYS[4], '0') end
+end
 return 1
 """
 
@@ -200,11 +202,12 @@ async def _dead_letter(
     )
     await redis.eval(
         _SETTLE_LUA,
-        4,
+        5,
         f"{DEAD_MARKER_PREFIX}{job.message_id}",
         DEAD_STREAM,
         f"{idempotency.INFLIGHT_KEY_PREFIX}{job.sha}",
-        f"{queue.ACTIVE_KEY_PREFIX}{job.tenant_id}",
+        queue.active_key(job.tenant_id),
+        queue.tenant_deleted_key(job.tenant_id),
         job.ingest_id,
         str(DEAD_MARKER_TTL_SECONDS),
         job.source_url,
@@ -222,6 +225,7 @@ async def _dead_letter(
             "error": (f"abandoned after {delivered} deliveries without completing"),
             "error_type": "MaxDeliveriesExceeded",
         },
+        tenant_id=job.tenant_id,
         record_ttl_seconds=config.idempotency_ttl,
     )
     await queue.ack(redis, config.consumer_group, job.message_id)
@@ -250,7 +254,11 @@ async def _settle_completed_elsewhere(
     await idempotency.clear_inflight(redis, job.sha)
     await _clear_graph_pending(redis, job.message_id)
     await queue.publish_terminal_status(
-        redis, job.ingest_id, event, record_ttl_seconds=config.idempotency_ttl
+        redis,
+        job.ingest_id,
+        event,
+        tenant_id=job.tenant_id,
+        record_ttl_seconds=config.idempotency_ttl,
     )
     await queue.ack(redis, config.consumer_group, job.message_id)
 
