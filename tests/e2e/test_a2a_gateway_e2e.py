@@ -416,6 +416,59 @@ class TestGatewaySeededSearchContract:
             assert "orchestration_result" in document_data
             assert "gateway_context" in document_data
 
+    def test_video_and_document_request_returns_both_result_groups(
+        self, seeded_search_tenant
+    ):
+        """A request naming videos and documents returns the tenant's
+        document hits as their own result group beside its video hits,
+        whichever agents the planner chose."""
+        tenant_id, seeded_documents = seeded_search_tenant
+        query = "find videos and documents about washing dishes"
+        with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
+            response = client.post(
+                "/agents/gateway_agent/process",
+                json={
+                    "agent_name": "gateway_agent",
+                    "query": query,
+                    "context": {"tenant_id": tenant_id},
+                    "top_k": 5,
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        gw = data["gateway"]
+        assert gw["modality"] == "both", gw
+        assert (gw["complexity"], gw["routed_to"]) == ("complex", "orchestrator_agent")
+        orchestration = data["orchestration_result"]
+        legs = {
+            leg["modality"]: (leg["agent"], leg["status"])
+            for leg in orchestration["metadata"]["modality_coverage"]
+        }
+        assert {modality: legs[modality] for modality in ("video", "document")} == {
+            "video": ("search_agent", "success"),
+            "document": ("document_agent", "success"),
+        }, orchestration["metadata"]["modality_coverage"]
+
+        agent_results = orchestration["agent_results"]
+        documents = agent_results["document_agent"]
+        assert documents["status"] == "success", documents
+        assert sorted(hit["document_id"] for hit in documents["results"]) == sorted(
+            seeded_documents.values()
+        ), documents["results"]
+        scores = [hit["relevance_score"] for hit in documents["results"]]
+        assert scores == sorted(scores, reverse=True), scores
+
+        videos = agent_results["search_agent"]
+        assert videos["status"] == "success", videos
+        assert {hit["metadata"]["video_id"] for hit in videos["results"]} == {
+            sample_video_id()
+        }, videos["results"]
+
+        answer = data["answer"]
+        for title in seeded_documents:
+            assert f"\n- {title}" in answer, answer
+
 
 # ---------------------------------------------------------------------------
 # 2. Gateway complex routing
@@ -567,9 +620,14 @@ class TestGatewayComplexRouting:
         ]
         assert plan_agents != [], data["orchestration_result"]
         assert plan_agents == list(dict.fromkeys(plan_agents)), plan_agents
-        assert set(data["orchestration_result"]["agent_results"]) == set(plan_agents), (
-            data["orchestration_result"]["agent_results"]
-        )
+        coverage_agents = {
+            leg["agent"]
+            for leg in data["orchestration_result"]["metadata"]["modality_coverage"]
+        }
+        assert (
+            set(data["orchestration_result"]["agent_results"])
+            == set(plan_agents) | coverage_agents
+        ), data["orchestration_result"]["agent_results"]
         n = len(plan_agents)
         assert data["orchestration_result"]["execution_summary"].startswith(
             f"Executed {n}/{n} steps ({n} successful). Plan: "

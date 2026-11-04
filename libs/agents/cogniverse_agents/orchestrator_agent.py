@@ -32,6 +32,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -534,6 +535,22 @@ SUFFICIENCY_GATE_FIELDS = (
     "rationale",
     "sufficient",
 )
+
+
+@dataclass
+class ModalityCoverage:
+    """One retrieval per detected modality, run before the plan.
+
+    ``evidence`` seeds the retrieval loop's gate. ``agent_results`` holds each
+    retrieval agent's answer under its name (or, for a leg that failed, an
+    ``error`` entry naming the modality and the cause), recorded as a step of
+    the run beside the plan's own steps. ``legs`` is one
+    ``{modality, agent, status}`` entry per detected modality, in order.
+    """
+
+    evidence: List[Dict[str, Any]] = field(default_factory=list)
+    agent_results: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    legs: List[Dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -1303,9 +1320,9 @@ class OrchestratorAgent(
         self.active_workflows[workflow_id] = plan
 
         try:
-            coverage_evidence: List[Dict[str, Any]] = []
+            coverage = ModalityCoverage()
             if input.detected_modalities:
-                coverage_evidence = await self._collect_detected_modality_evidence(
+                coverage = await self._collect_detected_modality_evidence(
                     query=query,
                     tenant_id=tenant_id,
                     detected_modalities=input.detected_modalities,
@@ -1332,7 +1349,7 @@ class OrchestratorAgent(
                 inbound_queue=inbound_queue,
                 execution_order_sink=telemetry_state.execution_order,
                 agent_observations_sink=telemetry_state.agent_observations,
-                seed_evidence=coverage_evidence,
+                seed_evidence=coverage.evidence,
             )
 
             # Record error entries for agents the LLM proposed but aren't registered
@@ -1352,6 +1369,16 @@ class OrchestratorAgent(
                         "message": "Required orchestration step did not execute",
                     },
                 )
+
+            # A detected modality's retrieval agent the plan did not run
+            # answers through its coverage leg.
+            coverage_steps = [
+                agent_name
+                for agent_name in coverage.agent_results
+                if agent_name not in agent_results
+            ]
+            for agent_name in coverage_steps:
+                agent_results[agent_name] = coverage.agent_results[agent_name]
 
             await self.report_phase("aggregating", "Merging results from all agents")
             final_output = self._aggregate_results(query, agent_results)
@@ -1392,7 +1419,15 @@ class OrchestratorAgent(
                 "accumulated_evidence": list(loop_result.evidence),
             }
             final_output["iterative_loop"] = iterative_loop
-            execution_summary = self._generate_summary(plan, agent_results)
+            execution_summary = self._generate_summary(
+                plan,
+                {
+                    name: result
+                    for name, result in agent_results.items()
+                    if name not in coverage_steps
+                },
+                coverage_legs=coverage.legs,
+            )
             # Only a plan every step of which answered is a success worth
             # recalling.
             if final_output["status"] == "success":
@@ -1459,7 +1494,10 @@ class OrchestratorAgent(
                 agent_results=agent_results,
                 final_output=final_output,
                 execution_summary=execution_summary,
-                metadata={"iterative_loop": iterative_loop},
+                metadata={
+                    "iterative_loop": iterative_loop,
+                    "modality_coverage": list(coverage.legs),
+                },
             )
         finally:
             self.active_workflows.pop(workflow_id, None)
@@ -2279,9 +2317,17 @@ class OrchestratorAgent(
         tenant_id: str,
         detected_modalities: List[str],
         top_k: int = 10,
-    ) -> List[Dict[str, Any]]:
-        """Run one retrieval per detected modality and return evidence."""
-        modality_evidence: List[Dict[str, Any]] = []
+    ) -> ModalityCoverage:
+        """Run one retrieval per detected modality.
+
+        Each leg's answer is recorded under its agent's name; a leg that
+        fails (transport error, error status, unusable payload) is recorded
+        as an ``error`` entry naming the modality and the cause, and the
+        remaining legs still run. When two modalities resolve to one agent,
+        its first successful answer is kept. A modality with no retrieval
+        agent, or an unreadable agents config, raises.
+        """
+        coverage = ModalityCoverage()
         from cogniverse_foundation.config.utils import get_config
 
         agents_config = (
@@ -2303,44 +2349,77 @@ class OrchestratorAgent(
                 "top_k": top_k,
                 "limit": top_k,
             }
-            client = (
-                self._http_client_override
-                if self._http_client_override is not None
-                else await _get_http_client()
-            )
-            response = await client.post(
-                f"{endpoint.url}{endpoint.process_endpoint}",
-                json=payload,
-                headers=trace_headers(),
-                timeout=httpx.Timeout(endpoint.timeout, connect=10.0),
-            )
-            response.raise_for_status()
-            result = response.json()
-            if not isinstance(result, dict):
-                raise RuntimeError(
-                    f"Coverage retrieval for modality '{modality}' returned "
-                    f"unexpected payload type {type(result).__name__}"
+            failure: Optional[str] = None
+            result: Any = None
+            try:
+                client = (
+                    self._http_client_override
+                    if self._http_client_override is not None
+                    else await _get_http_client()
                 )
+                response = await client.post(
+                    f"{endpoint.url}{endpoint.process_endpoint}",
+                    json=payload,
+                    headers=trace_headers(),
+                    timeout=httpx.Timeout(endpoint.timeout, connect=10.0),
+                )
+                response.raise_for_status()
+                result = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                failure = f"{type(exc).__name__}: {exc}" if str(exc) else repr(exc)
 
-            status = str(result.get("status", "")).lower()
-            if status in {"error", "failed"}:
-                raise RuntimeError(
-                    f"Coverage retrieval for modality '{modality}' via "
-                    f"{endpoint.name} failed with status '{result.get('status')}'"
+            snippets: List[Dict[str, Any]] = []
+            if failure is None and not isinstance(result, dict):
+                failure = f"unexpected payload type {type(result).__name__}"
+            if failure is None and result.get("status") in FAILED_STEP_STATUSES:
+                failure = (
+                    f"status '{result['status']}': "
+                    f"{result.get('message') or result.get('error') or 'no detail'}"
                 )
+            if failure is None:
+                snippets = self._extract_evidence_from_results({endpoint.name: result})
+                if result.get("results") and not snippets:
+                    failure = "returned results but none could be coerced into evidence"
 
-            snippets = self._extract_evidence_from_results({endpoint.name: result})
-            if result.get("results") and not snippets:
-                raise RuntimeError(
-                    f"Coverage retrieval for modality '{modality}' via "
-                    f"{endpoint.name} returned results but none could be "
-                    "coerced into evidence"
+            if failure is not None:
+                logger.error(
+                    "Coverage retrieval for modality '%s' via %s failed: %s",
+                    modality,
+                    endpoint.name,
+                    failure,
                 )
+                coverage.legs.append(
+                    {"modality": modality, "agent": endpoint.name, "status": "error"}
+                )
+                coverage.agent_results.setdefault(
+                    endpoint.name,
+                    {
+                        "status": "error",
+                        "agent": endpoint.name,
+                        "modality": modality,
+                        "message": (
+                            f"Coverage retrieval for modality '{modality}' via "
+                            f"{endpoint.name} failed: {failure}"
+                        ),
+                    },
+                )
+                continue
+
             for snippet in snippets:
                 snippet.setdefault("modality", modality)
-            modality_evidence.extend(snippets)
+            coverage.evidence.extend(snippets)
+            coverage.legs.append(
+                {
+                    "modality": modality,
+                    "agent": endpoint.name,
+                    "status": str(result.get("status") or "success"),
+                }
+            )
+            recorded = coverage.agent_results.get(endpoint.name)
+            if recorded is None or recorded.get("status") in FAILED_STEP_STATUSES:
+                coverage.agent_results[endpoint.name] = result
 
-        return modality_evidence
+        return coverage
 
     @staticmethod
     def _rank_evidence_for_metadata(
@@ -3108,11 +3187,11 @@ class OrchestratorAgent(
             fused = self._fuse_simple(fused_steps)
 
         # Calculate fusion quality
-        modalities = set(fused_modalities.values())
+        modalities = list(dict.fromkeys(fused_modalities.values()))
         fusion_quality = {
             "strategy": fusion_strategy.value,
             "modality_count": len(modalities),
-            "modalities": list(modalities),
+            "modalities": modalities,
             "confidence": fused["confidence"],
         }
 
@@ -3514,9 +3593,13 @@ class OrchestratorAgent(
         return summary[:512]
 
     def _generate_summary(
-        self, plan: OrchestrationPlan, agent_results: Dict[str, Any]
+        self,
+        plan: OrchestrationPlan,
+        agent_results: Dict[str, Any],
+        coverage_legs: Sequence[Mapping[str, str]] = (),
     ) -> str:
-        """Generate execution summary"""
+        """The plan's executed and successful step counts and its reasoning,
+        then one ``modality via agent (status)`` entry per coverage leg."""
         executed_steps = len(agent_results)
         successful_steps = sum(
             1
@@ -3525,11 +3608,18 @@ class OrchestratorAgent(
         )
         total_steps = len(plan.steps)
 
-        return (
+        summary = (
             f"Executed {executed_steps}/{total_steps} steps "
             f"({successful_steps} successful). "
             f"Plan: {plan.reasoning}"
         )
+        if coverage_legs:
+            entries = ", ".join(
+                f"{leg['modality']} via {leg['agent']} ({leg['status']})"
+                for leg in coverage_legs
+            )
+            summary += f"\nCoverage: {entries}."
+        return summary
 
     def _dspy_to_a2a_output(self, result: OrchestrationResult) -> Dict[str, Any]:
         """Convert OrchestrationResult to A2A output format."""

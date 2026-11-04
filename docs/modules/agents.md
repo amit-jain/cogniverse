@@ -1555,14 +1555,28 @@ async def _process_impl(
         requested_modalities=[*input.detected_modalities, input.modality],
     )
 
-    # Action
+    # One retrieval per detected modality, before the plan runs
+    coverage = await self._collect_detected_modality_evidence(
+        query=query,
+        tenant_id=tenant_id,
+        detected_modalities=input.detected_modalities,
+    )
+
+    # Action: the retrieval loop runs the plan, its gate seeded with the
+    # coverage evidence
     agent_results = await self._execute_plan(plan)
+
+    # A coverage agent the plan did not run is a step of the run
+    for name, result in coverage.agent_results.items():
+        agent_results.setdefault(name, result)
 
     # Aggregate results
     final_output = self._aggregate_results(query, agent_results)
 
-    # Generate summary
-    execution_summary = self._generate_summary(plan, agent_results)
+    # Generate summary: the plan's steps, then the coverage legs
+    execution_summary = self._generate_summary(
+        plan, planned_step_results, coverage_legs=coverage.legs
+    )
 
     return OrchestratorOutput(
         query=query,
@@ -1641,6 +1655,33 @@ async def _create_plan(
         unavailable_agents=unavailable_agents,
     )
 ```
+
+**`_collect_detected_modality_evidence(*, query, tenant_id, detected_modalities, top_k=10) -> ModalityCoverage`**
+
+Modality coverage: for each modality the gateway detected (`video`,
+`document`, `text` resolving to the document family, `audio`, `image`), one
+retrieval through the tenant's agent for that modality
+(`_resolve_detected_modality_endpoint`), whatever the planner chose. The
+returned `ModalityCoverage` carries:
+
+- `evidence` — the hits as gate evidence, each tagged with its modality; it
+  seeds the retrieval loop.
+- `agent_results` — each coverage agent's answer under its name. An agent the
+  plan did not run is added to the run's `agent_results`, so its hits are
+  fused into the answer and form their own result group (a request for
+  "videos and documents" planned as video search alone still returns
+  `document_agent`'s hits). A planned step's own result is kept over its
+  coverage leg's.
+- `legs` — `{modality, agent, status}` per detected modality, returned as
+  `OrchestratorOutput.metadata["modality_coverage"]` and listed after the plan
+  in `execution_summary` (`Coverage: document via document_agent (success).`).
+
+A leg that fails — transport error, timeout, non-2xx, an error status, or
+hits that cannot be read as evidence — does not stop the others. It is
+recorded as
+`{"status": "error", "agent", "modality", "message": "Coverage retrieval for modality '<m>' via <agent> failed: <cause>"}`,
+which makes the orchestration `partial`. A modality with no retrieval agent
+registered, or an unreadable agents config, raises.
 
 **`_execute_plan(plan: OrchestrationPlan) -> Dict[str, Any]`**
 
