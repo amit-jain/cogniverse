@@ -374,9 +374,56 @@ def sync_gateway_certs_to_cluster(*, kube_context: Optional[str] = None) -> bool
     return True
 
 
+GATEWAY_RESTART_POLICY = "unless-stopped"
+
+
+def gateway_container(gateway_name: str) -> str:
+    """The Docker container ``openshell gateway start`` runs ``gateway_name`` in."""
+    return f"openshell-cluster-{gateway_name}"
+
+
+def restart_gateway_on_boot(container: str) -> None:
+    """Give the gateway container a restart policy so Docker starts it again
+    after a host reboot or a crash of its process.
+
+    ``openshell gateway start`` creates the container with no restart
+    policy. A restarted container keeps its K3s volume, its mTLS certs and
+    its port mapping, so the certs already synced into the cluster stay
+    valid and nothing has to be re-synced. ``unless-stopped`` keeps a
+    gateway someone stopped on purpose stopped.
+
+    Raises:
+        RuntimeError: Docker did not apply the policy; names the container
+            and Docker's error.
+    """
+    try:
+        result = subprocess.run(
+            ["docker", "update", "--restart", GATEWAY_RESTART_POLICY, container],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        raise RuntimeError(
+            f"could not set restart policy {GATEWAY_RESTART_POLICY} on "
+            f"{container}: {exc}"
+        ) from exc
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"could not set restart policy {GATEWAY_RESTART_POLICY} on "
+            f"{container}: {result.stderr.strip()}"
+        )
+
+
 def ensure_host_gateway() -> bool:
-    """Install the openshell CLI if missing and start the host gateway if it
-    is not running. Returns True when a gateway is healthy on the host."""
+    """Install the openshell CLI if missing, start the host gateway if it is
+    not running, and make Docker restart it after a reboot. Returns True
+    when a gateway is healthy on the host.
+
+    Raises:
+        RuntimeError: The restart policy could not be applied.
+    """
     if not openshell_installed():
         if not install_openshell():
             return False
@@ -387,6 +434,7 @@ def ensure_host_gateway() -> bool:
         # the retry builds clean because the first attempt cleared it.
         if not start_gateway() and not start_gateway():
             return False
+    restart_gateway_on_boot(gateway_container(active_gateway_metadata()["name"]))
     return True
 
 

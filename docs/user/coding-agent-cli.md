@@ -172,17 +172,14 @@ The coding agent requires an OpenShell sandbox gateway for code execution. The g
 
 ### Host Mode (local dev with k3d)
 
-`cogniverse up` auto-installs the OpenShell CLI if missing, starts the gateway on the host, and syncs its mTLS certs into the cluster as k8s Secrets.
-
-```bash
-cogniverse up
-```
+`cogniverse_cli.sandbox.ensure_sandbox_ready()` installs the OpenShell CLI if missing, starts the gateway on the host, makes Docker restart it after a reboot, and syncs its mTLS certs into the cluster as k8s Secrets (the e2e harness runs it before deploying).
 
 What happens under the hood:
 
 1. The `openshell` CLI is downloaded to `~/.local/bin` if not already installed.
 2. `openshell gateway start --port $OPENSHELL_GATEWAY_HOST_PORT` launches the `ghcr.io/nvidia/openshell/cluster:0.0.13` Docker container on the host. This image bundles a mini-k3s cluster that in turn runs the gateway as a pod inside itself. `OPENSHELL_GATEWAY_HOST_PORT` defaults to `28080` (openshell's own default of `8080` collides with k3d's serverlb container). Step 4 below reads the port back from the gateway's own `metadata.json` (`gateway_port`) when it rewrites the pod-facing endpoint, so the two can never drift.
 3. The gateway generates mTLS certs at `~/.config/openshell/gateways/<name>/mtls/`.
+   `openshell gateway start` creates its container (`openshell-cluster-<name>`) with no restart policy, so `ensure_host_gateway()` sets `unless-stopped` on it (`restart_gateway_on_boot`) every time it starts or reuses the gateway. Docker then starts the same container again after a host reboot or a crash of its process; the restarted container keeps its K3s volume, its certs and its port mapping, so the certs already synced in step 4 stay valid and nothing has to be re-synced or rolled. A gateway stopped on purpose (`openshell gateway stop`) stays stopped. A policy Docker does not apply raises `RuntimeError` naming the container.
 4. `cogniverse_cli.sandbox.sync_gateway_certs_to_cluster()` reads those certs and creates k8s resources in the `cogniverse` namespace:
    - Secret `openshell-mtls` — contains `ca.crt`, `tls.crt`, `tls.key`
    - ConfigMap `openshell-metadata` — the gateway's `metadata.json` with the endpoint rewritten to `https://host.docker.internal:<gateway_port>` (taken from the same `metadata.json`) so the pod can reach the host gateway on the port it actually listens on; the runtime pod also needs `runtime.sandbox.hostGatewayIP` so `host.docker.internal` resolves inside k3d
@@ -192,9 +189,9 @@ What happens under the hood:
 
 Host mode is a single-machine setup — one host, one gateway, one developer. The sandboxes run inside the inner k3s cluster that the openshell image bundles.
 
-If the `openshell` CLI can't be installed or the gateway fails to start, `cogniverse up` doesn't abort — it logs a warning and continues without the coding agent's execution sandbox.
+If the `openshell` CLI can't be installed or the gateway fails to start, `ensure_sandbox_ready()` returns `False`.
 
-**Cert rotation:** OpenShell regenerates certs if the gateway is destroyed and restarted. Run `cogniverse sandbox sync` to copy the new certs into the cluster, then restart the runtime pod.
+**Cert rotation:** OpenShell regenerates certs only when the gateway is destroyed and created again (`openshell gateway start --recreate`, which `start_gateway()` runs for a registered gateway whose port is closed). Run `cogniverse sandbox sync` to copy the new certs into the cluster, then restart the runtime pod. A reboot or a restarted container keeps the certs.
 
 ### Sandbox task sessions
 

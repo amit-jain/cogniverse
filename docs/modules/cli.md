@@ -310,6 +310,8 @@ One test module per source module: `test_main.py` (`up`/`down`/`status`/`logs`/`
 
 `tests/cli/integration/test_installed_assets.py` builds the wheel from the checkout and from an unpacked sdist, installs it into a clean Python 3.12 environment, resolves every path helper from an unrelated directory against the tracked source files' hashes, and renders the packaged chart with `helm template`.
 
+`tests/cli/integration/test_gateway_reboot_survival.py` starts its own OpenShell gateway through `ensure_host_gateway()` (`cogniverse_cli/sandbox.py`) in a private config root, terminates the container's init, and asserts Docker restarts the same container with the same certs, the same certificate served on the same port, and that the next bootstrap reuses it.
+
 `tests/e2e/test_coding_cli_e2e.py` and `tests/e2e/test_graph_cli_e2e.py` exercise the `index`, `code`, and `graph` commands against a real running runtime (upload → ingest → graph upsert round-trip).
 
 ---
