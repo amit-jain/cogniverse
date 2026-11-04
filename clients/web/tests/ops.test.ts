@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { queueSummary } from '../src/client/ops/AnnotationsView';
+import { queuePath, queueSummary } from '../src/client/ops/AnnotationsView';
 import {
   changedCorrections,
   confidenceBars,
@@ -146,6 +146,18 @@ describe('changedCorrections', () => {
 describe('queueSummary', () => {
   it('counts every status in a fixed order, zero for one the queue does not report', () => {
     expect(queueSummary({ expired: 2, pending: 7 })).toBe('7 pending, 0 assigned, 2 expired, 0 completed.');
+  });
+});
+
+describe('queuePath', () => {
+  it("names the tenant on the queue and on every action on one of its requests", () => {
+    expect(queuePath('acme:prod')).toBe('/agents/annotations/queue?tenant_id=acme%3Aprod');
+    expect(queuePath('acme:prod', 'span/1', 'assign')).toBe(
+      '/agents/annotations/queue/span%2F1/assign?tenant_id=acme%3Aprod',
+    );
+    expect(queuePath('a&b:c', 'span-1', 'complete')).toBe(
+      '/agents/annotations/queue/span-1/complete?tenant_id=a%26b%3Ac',
+    );
   });
 });
 

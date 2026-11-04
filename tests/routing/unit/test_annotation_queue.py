@@ -2,7 +2,7 @@
 Tests for AnnotationQueue — the shared queue with reviewer assignment and SLA.
 
 The queue keeps its requests in Redis; each test gets its own key prefix on
-the test-owned Redis and a fixed clock.
+the test-owned Redis, a fixed clock and the queue of tenant acme:acme.
 
 Tests:
 1. Queue state transitions: PENDING → ASSIGNED → COMPLETED
@@ -51,7 +51,7 @@ def queue(shared_state_redis, clock):
         shared_state_redis,
         key_prefix=f"test:annotation-queue:{uuid.uuid4().hex}",
         clock=clock,
-    )
+    ).for_tenant("acme:acme")
 
 
 def _make_request(
@@ -70,6 +70,7 @@ def _make_request(
         priority=priority,
         reason="test reason",
         context={},
+        tenant_id="acme:acme",
     )
 
 

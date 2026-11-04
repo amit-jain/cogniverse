@@ -23,7 +23,10 @@ from cogniverse_agents.routing.annotation_agent import (
     AnnotationRequest,
     AnnotationStatus,
 )
-from cogniverse_agents.routing.annotation_queue import AnnotationQueue
+from cogniverse_agents.routing.annotation_queue import (
+    AnnotationQueue,
+    TenantAnnotationQueue,
+)
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher, _GatewayAgentEntry
@@ -1280,6 +1283,9 @@ class TestStreamingAgentConstruction:
 # ── Annotation Queue HTTP endpoints ──────────────────────────────────────
 
 
+_TENANT = {"tenant_id": "acme:acme"}
+
+
 def _make_annotation_request(
     span_id: str = "span-http-1",
     priority: AnnotationPriority = AnnotationPriority.MEDIUM,
@@ -1294,13 +1300,14 @@ def _make_annotation_request(
         priority=priority,
         reason="http test",
         context={},
+        tenant_id="acme:acme",
     )
 
 
 class _QueueInAppLoop:
     """The queue's methods, run to completion on the app's event loop."""
 
-    def __init__(self, portal, queue: AnnotationQueue):
+    def __init__(self, portal, queue: TenantAnnotationQueue):
         self._portal = portal
         self._queue = queue
 
@@ -1314,7 +1321,8 @@ class _QueueInAppLoop:
 @pytest.fixture
 def annotation_client(shared_state_redis_url):
     """
-    TestClient with agents router mounted and a fresh AnnotationQueue injected.
+    TestClient with agents router mounted and a fresh AnnotationQueue injected,
+    with tenant acme:acme's queue for the test's direct calls.
 
     The queue lives on the test-owned Redis under a key prefix of its own,
     so each test gets an isolated queue — no cross-test state leakage. Its
@@ -1334,7 +1342,10 @@ def annotation_client(shared_state_redis_url):
     agents_router.set_annotation_queue(fresh_queue)
     try:
         with TestClient(test_app) as client:
-            yield client, _QueueInAppLoop(client.portal, fresh_queue)
+            yield (
+                client,
+                _QueueInAppLoop(client.portal, fresh_queue.for_tenant("acme:acme")),
+            )
             client.portal.call(redis.aclose)
     finally:
         agents_router._annotation_queue = original
@@ -1348,7 +1359,7 @@ class TestAnnotationQueueEndpoints:
     def test_get_empty_queue(self, annotation_client):
         """GET /agents/annotations/queue on empty queue returns zero statistics."""
         client, _ = annotation_client
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         assert resp.status_code == 200
         data = resp.json()
         assert data["statistics"]["total"] == 0
@@ -1362,7 +1373,7 @@ class TestAnnotationQueueEndpoints:
         queue.enqueue(_make_annotation_request("span-a"))
         queue.enqueue(_make_annotation_request("span-b", AnnotationPriority.HIGH))
 
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         assert resp.status_code == 200
         data = resp.json()
         assert data["statistics"]["total"] == 2
@@ -1378,6 +1389,7 @@ class TestAnnotationQueueEndpoints:
 
         resp = client.post(
             "/agents/annotations/queue/span-assign/assign",
+            params=_TENANT,
             json={"reviewer": "alice", "sla_hours": 8},
         )
         assert resp.status_code == 200
@@ -1398,6 +1410,7 @@ class TestAnnotationQueueEndpoints:
         client, _ = annotation_client
         resp = client.post(
             "/agents/annotations/queue/nonexistent/assign",
+            params=_TENANT,
             json={"reviewer": "bob"},
         )
         assert resp.status_code == 404
@@ -1410,18 +1423,25 @@ class TestAnnotationQueueEndpoints:
 
         resp = client.post(
             "/agents/annotations/queue/span-dup/assign",
+            params=_TENANT,
             json={"reviewer": "bob"},
         )
         assert resp.status_code == 400
 
-    def test_complete_endpoint_round_trip(self, annotation_client):
+    def test_complete_endpoint_round_trip(self, annotation_client, monkeypatch):
         """POST complete transitions ASSIGNED→COMPLETED and persists label."""
         client, queue = annotation_client
+        _StubAnnotationStorage.instances = []
+        monkeypatch.setattr(
+            "cogniverse_agents.routing.annotation_storage.AnnotationStorage",
+            _StubAnnotationStorage,
+        )
         queue.enqueue(_make_annotation_request("span-complete"))
         queue.assign("span-complete", reviewer="alice")
 
         resp = client.post(
             "/agents/annotations/queue/span-complete/complete",
+            params=_TENANT,
             json={"label": "correct_routing"},
         )
         assert resp.status_code == 200
@@ -1433,12 +1453,21 @@ class TestAnnotationQueueEndpoints:
 
         # Verify queue state is actually updated
         assert queue.get("span-complete").status == AnnotationStatus.COMPLETED
+        assert data["persisted"] is True
+        assert [
+            (
+                storage.tenant_id,
+                [(span, label.value) for span, label, _, _ in storage.stored],
+            )
+            for storage in _StubAnnotationStorage.instances
+        ] == [("acme:acme", [("span-complete", "correct_routing")])]
 
     def test_complete_missing_span_returns_404(self, annotation_client):
         """POST complete on unknown span_id returns 404."""
         client, _ = annotation_client
         resp = client.post(
             "/agents/annotations/queue/ghost/complete",
+            params=_TENANT,
             json={},
         )
         assert resp.status_code == 404
@@ -1451,32 +1480,38 @@ class TestAnnotationQueueEndpoints:
 
         resp = client.post(
             "/agents/annotations/queue/span-done/complete",
+            params=_TENANT,
             json={},
         )
         assert resp.status_code == 400
 
-    def test_full_lifecycle_via_http(self, annotation_client):
+    def test_full_lifecycle_via_http(self, annotation_client, monkeypatch):
         """Full PENDING→ASSIGNED→COMPLETED lifecycle exercised through HTTP."""
         client, queue = annotation_client
+        monkeypatch.setattr(
+            "cogniverse_agents.routing.annotation_storage.AnnotationStorage",
+            _StubAnnotationStorage,
+        )
         queue.enqueue(
             _make_annotation_request("span-lifecycle", AnnotationPriority.HIGH)
         )
 
         # Step 1: Verify appears in queue as PENDING
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         assert resp.status_code == 200
         assert len(resp.json()["pending"]) == 1
 
         # Step 2: Assign via HTTP
         resp = client.post(
             "/agents/annotations/queue/span-lifecycle/assign",
+            params=_TENANT,
             json={"reviewer": "reviewer1"},
         )
         assert resp.status_code == 200
         assert resp.json()["annotation"]["status"] == "assigned"
 
         # Step 3: Verify moved to assigned in GET response
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         data = resp.json()
         assert len(data["pending"]) == 0
         assert len(data["assigned"]) == 1
@@ -1484,13 +1519,14 @@ class TestAnnotationQueueEndpoints:
         # Step 4: Complete via HTTP
         resp = client.post(
             "/agents/annotations/queue/span-lifecycle/complete",
+            params=_TENANT,
             json={"label": "correct"},
         )
         assert resp.status_code == 200
         assert resp.json()["annotation"]["status"] == "completed"
 
         # Step 5: Verify no longer in pending/assigned
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         data = resp.json()
         assert len(data["pending"]) == 0
         assert len(data["assigned"]) == 0
@@ -1548,6 +1584,7 @@ class TestAnnotationEnqueueAndPersist:
         client, queue = annotation_client
         resp = client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={
                 "requests": [
                     self._payload("span-e1"),
@@ -1575,10 +1612,12 @@ class TestAnnotationEnqueueAndPersist:
 
         client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [self._payload("span-p1", agent_type="summary")]},
         )
         resp = client.post(
             "/agents/annotations/queue/span-p1/complete",
+            params=_TENANT,
             json={"label": "correct", "reasoning": "matches the meeting notes"},
         )
 
@@ -1597,19 +1636,25 @@ class TestAnnotationEnqueueAndPersist:
         assert label.value == "correct"
         assert reasoning == "matches the meeting notes"
 
-    def test_complete_without_tenant_completes_but_flags_unpersisted(
+    def test_enqueue_of_a_request_without_tenant_is_400_and_queues_nothing(
         self, annotation_client
     ):
         client, queue = annotation_client
-        queue.enqueue(_make_annotation_request("span-nt"))
+        unowned = self._payload("span-nt")
+        del unowned["tenant_id"]
 
         resp = client.post(
-            "/agents/annotations/queue/span-nt/complete",
-            json={"label": "correct_routing"},
+            "/agents/annotations/queue/enqueue",
+            params=_TENANT,
+            json={"requests": [self._payload("span-ok"), unowned]},
         )
-        assert resp.status_code == 200
-        assert resp.json()["persisted"] is False
-        assert queue.get("span-nt").status == AnnotationStatus.COMPLETED
+
+        assert (resp.status_code, resp.json()) == (
+            400,
+            {"detail": "requests[1] (span span-nt) names no tenant_id"},
+        )
+        assert (queue.get("span-ok"), queue.get("span-nt")) == (None, None)
+        assert queue.statistics() == {"total": 0, "by_status": {}, "by_priority": {}}
 
     def test_complete_persist_failure_is_502_and_item_retryable(
         self, annotation_client, monkeypatch
@@ -1621,11 +1666,13 @@ class TestAnnotationEnqueueAndPersist:
         )
         client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [self._payload("span-f1")]},
         )
 
         resp = client.post(
             "/agents/annotations/queue/span-f1/complete",
+            params=_TENANT,
             json={"label": "correct"},
         )
         assert resp.status_code == 502
@@ -1636,10 +1683,12 @@ class TestAnnotationEnqueueAndPersist:
         client, queue = annotation_client
         client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [self._payload("span-b1")]},
         )
         resp = client.post(
             "/agents/annotations/queue/span-b1/complete",
+            params=_TENANT,
             json={"label": "bogus_label"},
         )
         assert resp.status_code == 400
@@ -2035,10 +2084,12 @@ class TestAnnotationQueueItemRoute:
         client, _queue = annotation_client
         payload = self._payload("span-item")
         resp = client.post(
-            "/agents/annotations/queue/enqueue", json={"requests": [payload]}
+            "/agents/annotations/queue/enqueue",
+            params=_TENANT,
+            json={"requests": [payload]},
         )
         assert resp.status_code == 200, resp.text
-        resp = client.get("/agents/annotations/queue/span-item")
+        resp = client.get("/agents/annotations/queue/span-item", params=_TENANT)
         assert resp.status_code == 200, resp.text
         assert resp.json() == self._expected(payload)
 
@@ -2051,29 +2102,35 @@ class TestAnnotationQueueItemRoute:
         target = self._payload("span-last")
         resp = client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [*fillers, target]},
         )
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"enqueued": 51, "skipped": 0, "queue_total": 51}
-        page = client.get("/agents/annotations/queue").json()
+        page = client.get("/agents/annotations/queue", params=_TENANT).json()
         assert page["statistics"]["total"] == 51
         assert [r["span_id"] for r in page["pending"]] == [
             f["span_id"] for f in fillers
         ]
-        resp = client.get("/agents/annotations/queue/span-last")
+        resp = client.get("/agents/annotations/queue/span-last", params=_TENANT)
         assert resp.status_code == 200, resp.text
         assert resp.json() == self._expected(target)
 
     def test_get_item_reflects_assignment(self, annotation_client):
         client, _queue = annotation_client
         payload = self._payload("span-assigned")
-        client.post("/agents/annotations/queue/enqueue", json={"requests": [payload]})
+        client.post(
+            "/agents/annotations/queue/enqueue",
+            params=_TENANT,
+            json={"requests": [payload]},
+        )
         assign = client.post(
             "/agents/annotations/queue/span-assigned/assign",
+            params=_TENANT,
             json={"reviewer": "alice", "sla_hours": 4},
         )
         assert assign.status_code == 200, assign.text
-        resp = client.get("/agents/annotations/queue/span-assigned")
+        resp = client.get("/agents/annotations/queue/span-assigned", params=_TENANT)
         assert resp.status_code == 200, resp.text
         assert resp.json() == assign.json()["annotation"]
         assert resp.json() == self._expected(
@@ -2086,7 +2143,7 @@ class TestAnnotationQueueItemRoute:
 
     def test_get_missing_item_returns_404(self, annotation_client):
         client, _queue = annotation_client
-        resp = client.get("/agents/annotations/queue/nope")
+        resp = client.get("/agents/annotations/queue/nope", params=_TENANT)
         assert resp.status_code == 404
         assert resp.json() == {"detail": "Span nope not in queue"}
 

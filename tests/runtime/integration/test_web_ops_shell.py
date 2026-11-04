@@ -25,6 +25,7 @@ import pytest
 from fastapi import FastAPI
 from playwright.sync_api import Page, expect, sync_playwright
 
+from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.agents.base import AgentBase, AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -129,7 +130,8 @@ def runtime(config_manager, schema_loader, vespa_instance, workflow_state_redis_
         redis = await connect_shared_state_redis(workflow_state_redis_url)
         prefix = f"test:shell:{uuid.uuid4().hex}"
         # A tenant delete releases the tenant on every worker over the
-        # cluster events channel and cancels its tasks.
+        # cluster events channel, cancels its tasks and removes its queued
+        # annotation requests.
         events = ClusterEvents(
             workflow_state_redis_url,
             f"web-shell-test-{uuid.uuid4().hex[:8]}",
@@ -141,6 +143,9 @@ def runtime(config_manager, schema_loader, vespa_instance, workflow_state_redis_
         task_events.start()
         tm.set_cluster_events(events)
         tm.set_task_event_store(task_events)
+        tm.set_annotation_queue(
+            AnnotationQueue(redis, key_prefix=f"{prefix}:annotations")
+        )
         openai_compat.set_continuation_store(
             ContinuationStore(redis, key_prefix=prefix)
         )
@@ -157,6 +162,7 @@ def runtime(config_manager, schema_loader, vespa_instance, workflow_state_redis_
         finally:
             tm.set_cluster_events(None)
             tm.set_task_event_store(None)
+            tm.set_annotation_queue(None)
             await task_events.close()
             await events.close()
             dispatcher.set_conversation_ledger(None)

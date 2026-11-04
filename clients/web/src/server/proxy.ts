@@ -48,7 +48,7 @@ export function isAllowedRuntimePath(path: string): boolean {
  * Forwards ``request`` (whose path starts with ``mount``) to the same path on
  * the runtime, streaming both bodies, so server-sent event routes stay live.
  * An ``/ag-ui`` route goes with the harness key of the tenant the request
- * names; the runtime takes every other route's tenant from its path.
+ * names; the runtime takes every other route's tenant from its path or query.
  */
 export async function forwardToRuntime(
   config: ServerConfig,

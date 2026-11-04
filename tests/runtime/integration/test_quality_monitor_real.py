@@ -766,11 +766,17 @@ class TestQualityMonitorTenantOwnership:
                 first_release = await next_monitor_release()
 
                 deadline = time.monotonic() + 30
-                queued = await agents_router.get_annotation_queue().get(routing_span_id)
+                queued = (
+                    await agents_router.get_annotation_queue()
+                    .for_tenant(qm_tenant)
+                    .get(routing_span_id)
+                )
                 while queued is None and time.monotonic() < deadline:
                     await real_sleep(0.1)
-                    queued = await agents_router.get_annotation_queue().get(
-                        routing_span_id
+                    queued = (
+                        await agents_router.get_annotation_queue()
+                        .for_tenant(qm_tenant)
+                        .get(routing_span_id)
                     )
 
                 assert lifecycle_task.done() is False
@@ -798,7 +804,11 @@ class TestQualityMonitorTenantOwnership:
                         "metadata": {},
                     }
                 ]
-                queued = await agents_router.get_annotation_queue().get(routing_span_id)
+                queued = (
+                    await agents_router.get_annotation_queue()
+                    .for_tenant(qm_tenant)
+                    .get(routing_span_id)
+                )
                 assert queued.to_dict() == {
                     "span_id": routing_span_id,
                     "timestamp": queued.timestamp.isoformat(),

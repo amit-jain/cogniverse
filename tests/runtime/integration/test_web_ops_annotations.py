@@ -2,9 +2,10 @@
 runtime's annotation queue on real Redis and real Phoenix.
 
 Each test emits real routing spans for a fresh tenant, enqueues review
-requests for them through the runtime's enqueue route, takes every review
-action through the page, and reads the outcome back: the queue the route
-serves and the human annotations Phoenix stores on the spans.
+requests for them through the runtime's enqueue route, chooses the tenant on
+the page, takes every review action through the page, and reads the outcome
+back: the tenant's queue the route serves and the human annotations Phoenix
+stores on the spans.
 """
 
 from __future__ import annotations
@@ -98,8 +99,8 @@ def queue_cleared(workflow_state_redis_url, runtime_url):
 
 @pytest.fixture()
 def tenant_spans(real_telemetry, queue_cleared):
-    """A fresh tenant and a factory emitting one of its routing spans,
-    returning the span ID once Phoenix serves it."""
+    """A fresh tenant and a factory emitting one of its routing
+    spans, returning the span ID once Phoenix serves it."""
     tenant = f"webann{uuid4().hex[:8]}:main"
     storage = AnnotationStorage(tenant_id=tenant)
 
@@ -133,9 +134,10 @@ def _request(span_id, tenant, query, agent, confidence, priority, reason):
     )
 
 
-def _enqueue(runtime_url, requests):
+def _enqueue(runtime_url, tenant, requests):
     response = httpx.post(
         f"{runtime_url}/agents/annotations/queue/enqueue",
+        params={"tenant_id": tenant},
         json={"requests": [request.to_dict() for request in requests]},
         timeout=30,
     )
@@ -145,8 +147,12 @@ def _enqueue(runtime_url, requests):
     )
 
 
-def _served(runtime_url):
-    response = httpx.get(f"{runtime_url}/agents/annotations/queue", timeout=30)
+def _served(runtime_url, tenant):
+    response = httpx.get(
+        f"{runtime_url}/agents/annotations/queue",
+        params={"tenant_id": tenant},
+        timeout=30,
+    )
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -173,29 +179,40 @@ def _labels_until(storage, span_ids, timeout=60.0):
         time.sleep(2)
 
 
-def _open(page: Page, web_url: str):
+def _open(page: Page, web_url: str, tenant: str):
     page.goto(f"{web_url}/#/ops/annotations")
     expect(
         page.get_by_role("heading", name="Annotation queue", level=1)
     ).to_be_visible()
+    _choose(page, tenant)
 
 
-def _summary(page: Page):
-    return page.get_by_role("region", name="Annotation queue").locator("p.muted")
+def _choose(page: Page, tenant: str):
+    chooser = page.get_by_role("form", name="Choose tenant")
+    chooser.get_by_label("Tenant ID").fill(tenant)
+    chooser.get_by_role("button", name="Show queue").click()
+    expect(_queue(page, tenant)).to_be_visible()
+
+
+def _queue(page: Page, tenant: str):
+    return page.get_by_role("region", name=f"Annotation queue of {tenant}", exact=True)
+
+
+def _summary(page: Page, tenant: str):
+    return _queue(page, tenant).locator("p.muted")
 
 
 def _cells(page: Page, title: str):
     return page.get_by_role("table", name=f"{title} requests").locator("tbody td")
 
 
-def _row(page: Page, request, tenant, assignee=None, due=None, actions=None):
+def _row(page: Page, request, assignee=None, due=None, actions=None):
     cells = [
         # When the request was made, in the browser's locale and time zone.
         page.evaluate(
             "iso => new Date(iso).toLocaleString()", request.timestamp.isoformat()
         ),
         request.span_id,
-        tenant,
         request.query,
         request.chosen_agent,
         f"{request.routing_confidence:.2f}",
@@ -243,25 +260,26 @@ class TestAnnotationsView:
             "ambiguous outcome",
         )
         # Enqueued low priority first: the queue serves by priority.
-        _enqueue(runtime_url, [low, high, overdue])
+        _enqueue(runtime_url, tenant, [low, high, overdue])
         assigned = httpx.post(
             f"{runtime_url}/agents/annotations/queue/{overdue.span_id}/assign",
+            params={"tenant_id": tenant},
             json={"reviewer": "away@example.com", "sla_hours": 0},
             timeout=30,
         )
         assert assigned.status_code == 200, assigned.text
         due = assigned.json()["annotation"]["sla_deadline"]
 
-        _open(page, web_url)
-        expect(_summary(page)).to_have_text(
+        _open(page, web_url, tenant)
+        expect(_summary(page, tenant)).to_have_text(
             "2 pending, 0 assigned, 1 expired, 0 completed."
         )
         expect(_cells(page, "Pending")).to_have_text(
-            _row(page, high, tenant, actions="Assign to meAnnotate")
-            + _row(page, low, tenant, actions="Assign to meAnnotate")
+            _row(page, high, actions="Assign to meAnnotate")
+            + _row(page, low, actions="Assign to meAnnotate")
         )
         expect(_cells(page, "Expired")).to_have_text(
-            _row(page, overdue, tenant, "away@example.com", due)
+            _row(page, overdue, "away@example.com", due)
         )
         expect(
             page.get_by_role("region", name="Assigned").get_by_text(
@@ -279,19 +297,18 @@ class TestAnnotationsView:
         expect(page.get_by_role("status")).to_have_text(
             f"Assigned {high.span_id} to reviewer@example.com."
         )
-        served = _served(runtime_url)
+        served = _served(runtime_url, tenant)
         assert [
             (request["span_id"], request["assigned_to"])
             for request in served["assigned"]
         ] == [(high.span_id, "reviewer@example.com")]
-        expect(_summary(page)).to_have_text(
+        expect(_summary(page, tenant)).to_have_text(
             "1 pending, 1 assigned, 1 expired, 0 completed."
         )
         expect(_cells(page, "Assigned")).to_have_text(
             _row(
                 page,
                 high,
-                tenant,
                 "reviewer@example.com",
                 served["assigned"][0]["sla_deadline"],
                 actions="Annotate",
@@ -310,11 +327,11 @@ class TestAnnotationsView:
         expect(page.get_by_role("status")).to_have_text(
             f"Labelled {high.span_id} wrong."
         )
-        expect(_summary(page)).to_have_text(
+        expect(_summary(page, tenant)).to_have_text(
             "1 pending, 0 assigned, 1 expired, 1 completed."
         )
         expect(_cells(page, "Pending")).to_have_text(
-            _row(page, low, tenant, actions="Assign to meAnnotate")
+            _row(page, low, actions="Assign to meAnnotate")
         )
 
         pending = page.get_by_role("region", name="Pending")
@@ -325,7 +342,7 @@ class TestAnnotationsView:
         expect(page.get_by_role("status")).to_have_text(
             f"Labelled {low.span_id} correct."
         )
-        expect(_summary(page)).to_have_text(
+        expect(_summary(page, tenant)).to_have_text(
             "0 pending, 0 assigned, 1 expired, 2 completed."
         )
 
@@ -333,6 +350,56 @@ class TestAnnotationsView:
             high.span_id: ("wrong", "should have gone to the music agent"),
             low.span_id: ("correct", ""),
         }
+
+
+class TestTenantScope:
+    def test_the_page_lists_and_counts_only_the_chosen_tenants_requests(
+        self, page, web_url, runtime_url, tenant_spans
+    ):
+        tenant, _, emit = tenant_spans
+        other = f"webannother{uuid4().hex[:8]}:main"
+        mine = _request(
+            emit("play the keynote", "search_agent", 0.3),
+            tenant,
+            "play the keynote",
+            "search_agent",
+            0.3,
+            AnnotationPriority.HIGH,
+            "low routing confidence",
+        )
+        theirs = [
+            _request(
+                f"{other}-span-{index}",
+                other,
+                f"another tenant's query {index}",
+                "summarizer_agent",
+                0.4,
+                AnnotationPriority.HIGH,
+                "low routing confidence",
+            )
+            for index in range(2)
+        ]
+        _enqueue(runtime_url, tenant, [mine])
+        _enqueue(runtime_url, other, theirs)
+
+        _open(page, web_url, tenant)
+        expect(_summary(page, tenant)).to_have_text(
+            "1 pending, 0 assigned, 0 expired, 0 completed."
+        )
+        expect(_cells(page, "Pending")).to_have_text(
+            _row(page, mine, actions="Assign to meAnnotate")
+        )
+        _choose(page, other)
+        expect(_summary(page, other)).to_have_text(
+            "2 pending, 0 assigned, 0 expired, 0 completed."
+        )
+        expect(_cells(page, "Pending")).to_have_text(
+            [
+                cell
+                for request in sorted(theirs, key=lambda r: r.span_id)
+                for cell in _row(page, request, actions="Assign to meAnnotate")
+            ]
+        )
 
 
 class TestConcurrency:
@@ -349,7 +416,7 @@ class TestConcurrency:
             AnnotationPriority.HIGH,
             "low routing confidence",
         )
-        _enqueue(runtime_url, [request])
+        _enqueue(runtime_url, tenant, [request])
         contexts = [browser.new_context() for _ in range(2)]
         first, second = (context.new_page() for context in contexts)
         try:
@@ -357,7 +424,7 @@ class TestConcurrency:
                 (first, "first@example.com"),
                 (second, "second@example.com"),
             ):
-                _open(page, web_url)
+                _open(page, web_url, tenant)
                 page.get_by_label("Reviewer").fill(reviewer)
                 page.get_by_role("region", name="Pending").get_by_role(
                     "button", name=f"Annotate {request.span_id}"
@@ -381,7 +448,9 @@ class TestConcurrency:
         finally:
             for context in contexts:
                 context.close()
-        assert _served(runtime_url)["statistics"]["by_status"] == {"completed": 1}
+        assert _served(runtime_url, tenant)["statistics"]["by_status"] == {
+            "completed": 1
+        }
         assert _labels_until(storage, {request.span_id}) == {
             request.span_id: ("correct", "")
         }
@@ -391,6 +460,7 @@ class TestFaults:
     def test_an_unreachable_queue_shows_an_outage_not_an_empty_queue(
         self, page, web_url, queue_cleared
     ):
+        tenant = f"webannout{uuid4().hex[:8]}:main"
         working = agents._annotation_queue
         agents.set_annotation_queue(
             AnnotationQueue(
@@ -401,12 +471,11 @@ class TestFaults:
             )
         )
         try:
-            _open(page, web_url)
-            queue = page.get_by_role("region", name="Annotation queue")
-            expect(queue.get_by_role("alert")).to_have_text(
+            _open(page, web_url, tenant)
+            expect(_queue(page, tenant).get_by_role("alert")).to_have_text(
                 "The annotation queue did not answer; retry."
             )
-            expect(_summary(page)).to_have_count(0)
+            expect(_summary(page, tenant)).to_have_count(0)
             expect(page.get_by_role("region", name="Pending")).to_have_count(0)
         finally:
             agents.set_annotation_queue(working)

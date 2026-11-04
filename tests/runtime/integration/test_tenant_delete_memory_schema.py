@@ -40,6 +40,12 @@ from requests.exceptions import ConnectionError
 from vespa.application import Vespa
 from vespa.exceptions import VespaError
 
+from cogniverse_agents.routing.annotation_agent import (
+    AnnotationPriority,
+    AnnotationRequest,
+    AnnotationStatus,
+)
+from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.tenant_utils import TenantDeletedError, tenant_is_deleted
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_runtime.admin import tenant_manager as tm
@@ -104,29 +110,41 @@ async def task_events(shared_state_redis):
 
 
 @pytest.fixture
+async def annotation_queue(shared_state_redis):
+    """The annotation queue tenant deletes empty, under keys of its own."""
+    return AnnotationQueue(
+        shared_state_redis, key_prefix=f"test:annotation-queue:{uuid.uuid4().hex}"
+    )
+
+
+@pytest.fixture
 def wired_tenant_manager(
     config_manager,
     schema_loader,
     cluster_events,
     task_events,
+    annotation_queue,
     telemetry_manager_with_phoenix,
 ):
     """tenant_manager wired to the test Vespa, this process's cluster-events
-    channel, a task event store and a Phoenix of this module's own, module
-    seams restored after."""
+    channel, a task event store, an annotation queue and a Phoenix of this
+    module's own, module seams restored after."""
     previous_config_manager = tm._config_manager
     previous_schema_loader = tm._schema_loader
     previous_cluster_events = tm._cluster_events
     previous_task_events = tm._task_events
+    previous_annotation_queue = tm._annotation_queue
     tm.set_config_manager(config_manager)
     tm.set_schema_loader(schema_loader)
     tm.set_cluster_events(cluster_events)
     tm.set_task_event_store(task_events)
+    tm.set_annotation_queue(annotation_queue)
     yield tm
     tm.set_config_manager(previous_config_manager)
     tm.set_schema_loader(previous_schema_loader)
     tm.set_cluster_events(previous_cluster_events)
     tm.set_task_event_store(previous_task_events)
+    tm.set_annotation_queue(previous_annotation_queue)
     BackendRegistry.get_instance().clear_instances()
 
 
@@ -2377,6 +2395,9 @@ def _deleting_peer(
         tenant_manager.set_cluster_events(events)
         redis = await connect_shared_state_redis(redis_url)
         tenant_manager.set_task_event_store(_task_event_store(redis, task_prefix))
+        tenant_manager.set_annotation_queue(
+            AnnotationQueue(redis, key_prefix=f"{task_prefix}:annotations")
+        )
         try:
             report.put(await tenant_manager.delete_tenant_internal(tenant_id))
         finally:
@@ -4091,3 +4112,181 @@ async def test_two_tenants_deleted_together_each_remove_only_their_objects(
         tenant_delete_pending(store, first),
         tenant_delete_pending(store, second),
     ) == (False, False)
+
+
+def _annotation_request(span_id: str, tenant_id: str) -> AnnotationRequest:
+    from datetime import datetime, timezone
+
+    from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
+
+    return AnnotationRequest(
+        span_id=span_id,
+        timestamp=datetime(2026, 9, 1, 11, tzinfo=timezone.utc),
+        query=f"what did {tenant_id} ask",
+        chosen_agent="search_agent",
+        routing_confidence=0.3,
+        outcome=RoutingOutcome.AMBIGUOUS,
+        priority=AnnotationPriority.HIGH,
+        reason="low routing confidence",
+        context={},
+        tenant_id=tenant_id,
+    )
+
+
+async def _queue_requests(queue: AnnotationQueue, tenant_id: str) -> list:
+    """Three requests of the tenant: one pending, one assigned, one
+    completed; returns their span ids."""
+    tenant_queue = queue.for_tenant(tenant_id)
+    spans = [f"{tenant_id}-pending", f"{tenant_id}-assigned", f"{tenant_id}-done"]
+    await tenant_queue.enqueue_batch(
+        [_annotation_request(span, tenant_id) for span in spans]
+    )
+    await tenant_queue.assign(spans[1], reviewer="alice")
+    await tenant_queue.complete(spans[2], label="correct")
+    return spans
+
+
+async def _queued(queue: AnnotationQueue, tenant_id: str, spans: list) -> tuple:
+    """The tenant's queue statistics and each span's status, or None."""
+    tenant_queue = queue.for_tenant(tenant_id)
+    requests = [await tenant_queue.get(span) for span in spans]
+    return (
+        await tenant_queue.statistics(),
+        [None if request is None else request.status for request in requests],
+    )
+
+
+_THREE_QUEUED = (
+    {
+        "total": 3,
+        "by_status": {"pending": 1, "assigned": 1, "completed": 1},
+        "by_priority": {"high": 3},
+    },
+    [AnnotationStatus.PENDING, AnnotationStatus.ASSIGNED, AnnotationStatus.COMPLETED],
+)
+_NONE_QUEUED = ({"total": 0, "by_status": {}, "by_priority": {}}, [None] * 3)
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_a_delete_removes_the_tenants_queued_annotations_and_no_others(
+    wired_tenant_manager, annotation_queue, caplog
+):
+    """The tenant's queued annotation requests go, whatever their status;
+    those of a tenant whose id its own id begins, and of a tenant in its
+    organization, stay."""
+    from cogniverse_core.common.tenant_utils import tenant_delete_pending
+
+    tenant_id = _unique_tenant()
+    neighbour = f"{tenant_id}0"
+    sibling = f"{tenant_id.split(':')[0]}:t2"
+    queued = {
+        owner: await _queue_requests(annotation_queue, owner)
+        for owner in (tenant_id, neighbour, sibling)
+    }
+    await _create_bare_tenant(tenant_id)
+    caplog.set_level(logging.INFO, logger=tm.logger.name)
+
+    result = await tm.delete_tenant_internal(tenant_id)
+
+    assert result["status"] == "deleted"
+    assert {
+        owner: await _queued(annotation_queue, owner, spans)
+        for owner, spans in queued.items()
+    } == {
+        tenant_id: _NONE_QUEUED,
+        neighbour: _THREE_QUEUED,
+        sibling: _THREE_QUEUED,
+    }
+    assert (
+        f"Deleted 3 queued annotation request(s) of deleted tenant {tenant_id}"
+    ) in [record.getMessage() for record in caplog.records]
+    assert _error_lines(caplog) == []
+    assert (
+        tenant_is_deleted(tm._config_manager.store, tenant_id),
+        tenant_delete_pending(tm._config_manager.store, tenant_id),
+    ) == (True, False)
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_a_delete_of_a_tenant_with_only_queued_annotations_removes_them(
+    wired_tenant_manager, annotation_queue
+):
+    """A tenant id with no record, schemas or state, but with queued
+    annotation requests, is deleted rather than answered 404."""
+    tenant_id = _unique_tenant()
+    spans = await _queue_requests(annotation_queue, tenant_id)
+
+    result = await tm.delete_tenant_internal(tenant_id)
+
+    assert (result["status"], result["schemas_deleted"]) == ("deleted", 0)
+    assert await _queued(annotation_queue, tenant_id, spans) == _NONE_QUEUED
+
+
+@pytest.mark.ci_fast
+@pytest.mark.asyncio
+async def test_an_unreachable_annotation_queue_leaves_the_delete_pending_until_its_retry(
+    wired_tenant_manager, cluster_events, own_redis, caplog
+):
+    """The annotation queue's Redis is paused while the delete runs. The
+    delete still drops the tenant, logs at ERROR that its queued requests
+    were not removed, and stays pending; its retry, once Redis answers,
+    removes them and completes it."""
+    from cogniverse_core.common.tenant_utils import tenant_delete_pending
+    from cogniverse_runtime.shared_state import connect_shared_state_redis
+
+    url, pause, resume = own_redis
+    redis = await connect_shared_state_redis(url, timeout_seconds=1.0)
+    queue = AnnotationQueue(redis, key_prefix="test:annotation-queue")
+    tm.set_annotation_queue(queue)
+    store = tm._config_manager.store
+    tenant_id = _unique_tenant()
+    neighbour = f"{tenant_id}0"
+    try:
+        spans = await _queue_requests(queue, tenant_id)
+        neighbour_spans = await _queue_requests(queue, neighbour)
+        await _create_bare_tenant(tenant_id)
+        caplog.set_level(logging.ERROR, logger=tm.logger.name)
+        pause()
+        try:
+            result = await tm.delete_tenant_internal(tenant_id)
+        finally:
+            resume()
+        logged = _error_lines(caplog)
+        pending = tenant_delete_pending(store, tenant_id)
+        left = await _queued(queue, tenant_id, spans)
+        caplog.clear()
+
+        retried = await tm.delete_tenant_internal(tenant_id)
+
+        after = (
+            await _queued(queue, tenant_id, spans),
+            await _queued(queue, neighbour, neighbour_spans),
+        )
+    finally:
+        await redis.aclose()
+
+    assert (result["status"], result["deleted_schemas"]) == (
+        "deleted",
+        [_schema_names(tenant_id)[1]],
+    )
+    assert [message.split(" (", 1)[0] for message in logged] == [
+        f"Cannot remove the queued annotation requests of deleted tenant {tenant_id}"
+    ]
+    assert logged[0].endswith(
+        "; the delete stays pending and its retry, or the next create of the "
+        "tenant, deletes them"
+    ), logged
+    assert (pending, left) == (True, _THREE_QUEUED)
+    assert retried == {
+        "status": "deleted",
+        "tenant_full_id": tenant_id,
+        "schemas_deleted": 0,
+        "deleted_schemas": [],
+        "organization_deleted": False,
+        "workers_released": [cluster_events.worker_id],
+    }
+    assert after == (_NONE_QUEUED, _THREE_QUEUED)
+    assert _error_lines(caplog) == []
+    assert tenant_delete_pending(store, tenant_id) is False

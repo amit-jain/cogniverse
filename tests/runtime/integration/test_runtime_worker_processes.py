@@ -1154,6 +1154,11 @@ def _at_once(port: int, workers: list[int], clients: int, method, path, body):
     return list(zip(answers, owners))
 
 
+ANNOTATION_TENANT = "mpworkers:queue"
+QUEUE = "/agents/annotations/queue"
+TENANT_QUERY = f"?tenant_id={ANNOTATION_TENANT}"
+
+
 def _annotation(span_id: str) -> dict:
     return {
         "span_id": span_id,
@@ -1172,7 +1177,7 @@ def _annotation(span_id: str) -> dict:
         "completed_at": None,
         "label": None,
         "agent_type": "routing",
-        "tenant_id": None,
+        "tenant_id": ANNOTATION_TENANT,
     }
 
 
@@ -1248,24 +1253,24 @@ class TestSharedStateAcrossWorkers:
         _, _, (first, second), _ = two_workers
         span_id = f"mp-span-{uuid.uuid4().hex}"
         request = _annotation(span_id)
-        total = first("GET", "/agents/annotations/queue")[1]["statistics"]["total"]
+        total = first("GET", f"{QUEUE}{TENANT_QUERY}")[1]["statistics"]["total"]
 
         enqueued = first(
-            "POST", "/agents/annotations/queue/enqueue", {"requests": [request]}
+            "POST", f"{QUEUE}/enqueue{TENANT_QUERY}", {"requests": [request]}
         )
-        stored = second("GET", f"/agents/annotations/queue/{span_id}")
+        stored = second("GET", f"{QUEUE}/{span_id}{TENANT_QUERY}")
         assigned = second(
             "POST",
-            f"/agents/annotations/queue/{span_id}/assign",
+            f"{QUEUE}/{span_id}/assign{TENANT_QUERY}",
             {"reviewer": "mp-reviewer", "sla_hours": 1},
         )
-        seen_assigned = first("GET", f"/agents/annotations/queue/{span_id}")
+        seen_assigned = first("GET", f"{QUEUE}/{span_id}{TENANT_QUERY}")
         completed = first(
             "POST",
-            f"/agents/annotations/queue/{span_id}/complete",
+            f"{QUEUE}/{span_id}/complete{TENANT_QUERY}",
             {"reasoning": "two workers"},
         )
-        again = second("POST", f"/agents/annotations/queue/{span_id}/complete", {})
+        again = second("POST", f"{QUEUE}/{span_id}/complete{TENANT_QUERY}", {})
 
         assert enqueued == (
             200,
@@ -1286,14 +1291,14 @@ class TestSharedStateAcrossWorkers:
     def test_concurrent_enqueues_on_both_workers_add_each_span_once(self, two_workers):
         port, workers, (first, _), _ = two_workers
         spans = [f"mp-batch-{uuid.uuid4().hex}" for _ in range(8)]
-        total = first("GET", "/agents/annotations/queue")[1]["statistics"]["total"]
+        total = first("GET", f"{QUEUE}{TENANT_QUERY}")[1]["statistics"]["total"]
 
         answers = _at_once(
             port,
             workers,
             32,
             "POST",
-            "/agents/annotations/queue/enqueue",
+            f"{QUEUE}/enqueue{TENANT_QUERY}",
             {"requests": [_annotation(span) for span in spans]},
         )
 
@@ -1301,7 +1306,7 @@ class TestSharedStateAcrossWorkers:
         assert [status for (status, _), _ in answers] == [200] * 32
         assert sum(body["enqueued"] for (_, body), _ in answers) == 8
         assert (
-            first("GET", "/agents/annotations/queue")[1]["statistics"]["total"]
+            first("GET", f"{QUEUE}{TENANT_QUERY}")[1]["statistics"]["total"]
             == total + 8
         )
 
@@ -1310,7 +1315,7 @@ class TestSharedStateAcrossWorkers:
         span_id = f"mp-contended-{uuid.uuid4().hex}"
         first(
             "POST",
-            "/agents/annotations/queue/enqueue",
+            f"{QUEUE}/enqueue{TENANT_QUERY}",
             {"requests": [_annotation(span_id)]},
         )
 
@@ -1319,7 +1324,7 @@ class TestSharedStateAcrossWorkers:
             workers,
             32,
             "POST",
-            f"/agents/annotations/queue/{span_id}/assign",
+            f"{QUEUE}/{span_id}/assign{TENANT_QUERY}",
             {"reviewer": "contender"},
         )
 
@@ -1336,7 +1341,7 @@ class TestSharedStateAcrossWorkers:
         span_id = f"mp-complete-{uuid.uuid4().hex}"
         first(
             "POST",
-            "/agents/annotations/queue/enqueue",
+            f"{QUEUE}/enqueue{TENANT_QUERY}",
             {"requests": [_annotation(span_id)]},
         )
 
@@ -1345,8 +1350,8 @@ class TestSharedStateAcrossWorkers:
             workers,
             32,
             "POST",
-            f"/agents/annotations/queue/{span_id}/complete",
-            {"label": "correct_routing"},
+            f"{QUEUE}/{span_id}/complete{TENANT_QUERY}",
+            {"reasoning": "contended"},
         )
         winners = [body for (status, body), _ in answers if status == 200]
         refusals = {
@@ -1359,7 +1364,7 @@ class TestSharedStateAcrossWorkers:
             (400, f"Cannot complete span {span_id}: status is completed"),
             (409, f"Span {span_id} is being completed by another request"),
         }
-        assert second("GET", f"/agents/annotations/queue/{span_id}") == (
+        assert second("GET", f"{QUEUE}/{span_id}{TENANT_QUERY}") == (
             200,
             winners[0]["annotation"],
         )
@@ -1506,14 +1511,14 @@ class TestSharedStateOutage:
             down = [
                 (
                     send("GET", "/agents/"),
-                    send("GET", "/agents/annotations/queue"),
+                    send("GET", f"{QUEUE}{TENANT_QUERY}"),
                     send("GET", "/ingestion/status/any-job"),
                 )
                 for send in senders
             ]
             elapsed = time.monotonic() - started
             resume()
-            up = [send("GET", "/agents/annotations/queue")[0] for send in senders]
+            up = [send("GET", f"{QUEUE}{TENANT_QUERY}")[0] for send in senders]
 
         unavailable = (
             (
@@ -1533,6 +1538,7 @@ class TestSharedStateOutage:
                         "error": "annotation_queue_unavailable",
                         "message": "The annotation queue did not answer; retry.",
                         "failure": "AnnotationQueueUnavailableError",
+                        "tenant_id": ANNOTATION_TENANT,
                     }
                 },
             ),

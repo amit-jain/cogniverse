@@ -461,6 +461,7 @@ def _annotation(span_id: str) -> AnnotationRequest:
         priority=AnnotationPriority.MEDIUM,
         reason="one client",
         context={},
+        tenant_id=TENANT,
     )
 
 
@@ -468,7 +469,9 @@ def _state_stores(redis) -> dict:
     """Every store the runtime hands its one shared-state client."""
     return {
         "registry": RedisAgentRegistryStore(redis, key_prefix=_prefix("registry")),
-        "annotations": AnnotationQueue(redis, key_prefix=_prefix("annotations")),
+        "annotations": AnnotationQueue(
+            redis, key_prefix=_prefix("annotations")
+        ).for_tenant(TENANT),
         "jobs": IngestionJobStore(redis, owner="owner", key_prefix=_prefix("jobs")),
         "ledger": _ledger(redis, _prefix("conversation")),
         "continuations": ContinuationStore(redis, key_prefix=_prefix("continuation")),

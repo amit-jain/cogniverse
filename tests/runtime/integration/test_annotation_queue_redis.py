@@ -2,7 +2,8 @@
 
 Each queue under test gets its own key prefix. A second ``AnnotationQueue``
 on its own client stands in for another runtime process: it shares nothing
-with the first but Redis.
+with the first but Redis. Every request belongs to one tenant; ``queue`` is
+tenant ``TENANT``'s view of the queue and ``other`` tenant ``OTHER``'s.
 """
 
 from __future__ import annotations
@@ -44,6 +45,8 @@ pytestmark = [
 ]
 
 T0 = datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)
+TENANT = "acme:acme"
+OTHER = "globex:globex"
 
 
 class Clock:
@@ -73,6 +76,7 @@ def _request(
         priority=priority,
         reason="low confidence",
         context=fields.pop("context", {}),
+        tenant_id=fields.pop("tenant_id", TENANT),
         **fields,
     )
 
@@ -88,8 +92,18 @@ def clock():
 
 
 @pytest.fixture
-def queue(shared_state_redis, prefix, clock):
+def store(shared_state_redis, prefix, clock):
     return AnnotationQueue(shared_state_redis, key_prefix=prefix, clock=clock)
+
+
+@pytest.fixture
+def queue(store):
+    return store.for_tenant(TENANT)
+
+
+@pytest.fixture
+def other(store):
+    return store.for_tenant(OTHER)
 
 
 @pytest.fixture
@@ -101,8 +115,10 @@ async def peer_redis(shared_state_redis_url):
 
 @pytest.fixture
 def peer(peer_redis, prefix, clock):
-    """The same queue as another process sees it."""
-    return AnnotationQueue(peer_redis, key_prefix=prefix, clock=clock)
+    """The same tenant's queue as another process sees it."""
+    return AnnotationQueue(peer_redis, key_prefix=prefix, clock=clock).for_tenant(
+        TENANT
+    )
 
 
 class TestEnqueue:
@@ -219,15 +235,15 @@ class TestEnqueue:
     ):
         queue = AnnotationQueue(
             shared_state_redis, key_prefix=prefix, clock=clock, max_open=3
-        )
+        ).for_tenant(TENANT)
         await queue.enqueue_batch([_request("open-1"), _request("open-2")])
 
         with pytest.raises(AnnotationQueueFullError) as refused:
             await queue.enqueue_batch([_request("new-1"), _request("new-2")])
 
         assert str(refused.value) == (
-            "annotation queue holds 2 open requests; adding this batch would "
-            "pass the limit of 3"
+            "annotation queue of tenant acme:acme holds 2 open requests; adding "
+            "this batch would pass the limit of 3"
         )
         assert await queue.get("new-1") is None
         assert (await queue.statistics())["total"] == 2
@@ -351,10 +367,10 @@ class TestComplete:
     ):
         first = AnnotationQueue(
             shared_state_redis, key_prefix=prefix, clock=clock, claim_seconds=60
-        )
+        ).for_tenant(TENANT)
         second = AnnotationQueue(
             peer_redis, key_prefix=prefix, clock=clock, claim_seconds=60
-        )
+        ).for_tenant(TENANT)
         await first.enqueue(_request("span-1"))
         stale = await first.begin_completion("span-1")
         clock.advance(seconds=61)
@@ -393,7 +409,7 @@ class TestTimeRules:
     ):
         queue = AnnotationQueue(
             shared_state_redis, key_prefix=prefix, clock=clock, claim_seconds=3 * 3600
-        )
+        ).for_tenant(TENANT)
         await queue.enqueue(_request("span-1"))
         await queue.assign("span-1", reviewer="alice", sla_hours=1)
         claim = await queue.begin_completion("span-1")
@@ -411,7 +427,7 @@ class TestTimeRules:
     ):
         queue = AnnotationQueue(
             shared_state_redis, key_prefix=prefix, clock=clock, retention_seconds=86400
-        )
+        ).for_tenant(TENANT)
         await queue.enqueue_batch(
             [
                 _request("done", AnnotationPriority.HIGH),
@@ -441,7 +457,7 @@ class TestConcurrentProcesses:
     async def _queues(self, url, prefix, clock):
         clients = [await connect_shared_state_redis(url) for _ in range(self.CLIENTS)]
         return clients, [
-            AnnotationQueue(client, key_prefix=prefix, clock=clock)
+            AnnotationQueue(client, key_prefix=prefix, clock=clock).for_tenant(TENANT)
             for client in clients
         ]
 
@@ -586,7 +602,7 @@ def storage(monkeypatch):
 
 @pytest.fixture
 def route():
-    """The runtime's agents router; ``route(queue)`` serves ``queue``."""
+    """The runtime's agents router; ``route(store)`` serves ``store``."""
     import httpx
     from fastapi import FastAPI
 
@@ -596,8 +612,8 @@ def route():
     app.include_router(agents_router.router, prefix="/agents")
     previous = agents_router._annotation_queue
 
-    def serve(queue: AnnotationQueue) -> httpx.AsyncClient:
-        agents_router.set_annotation_queue(queue)
+    def serve(store: AnnotationQueue) -> httpx.AsyncClient:
+        agents_router.set_annotation_queue(store)
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://runtime"
         )
@@ -606,15 +622,15 @@ def route():
     agents_router._annotation_queue = previous
 
 
-def _owned(span_id: str) -> AnnotationRequest:
-    return _request(span_id, tenant_id="acme:acme")
+COMPLETE_SPAN_1 = f"/agents/annotations/queue/span-1/complete?tenant_id={TENANT}"
 
 
 # Run in a fresh interpreter, where the label types have never been imported:
 # completes one request with a label while a ticker measures the longest gap
-# between turns of the event loop.
+# between turns of the event loop. The label store the route loads is swapped,
+# as it loads, for one recording each write.
 _FIRST_LABEL_PROBE = """
-import asyncio, json, sys, time
+import asyncio, importlib.abc, importlib.util, json, sys, time
 from datetime import datetime, timezone
 
 import httpx
@@ -629,12 +645,42 @@ from cogniverse_runtime.routers import agents
 from cogniverse_runtime.shared_state import connect_shared_state_redis
 
 LABEL_TYPES = "cogniverse_agents.routing.llm_auto_annotator"
+LABEL_STORE = "cogniverse_agents.routing.annotation_storage"
+WRITES = []
+
+
+class RecordingStorage:
+    def __init__(self, tenant_id, agent_type="routing"):
+        self.tenant_id = tenant_id
+
+    async def store_human_annotation(self, span_id, label, reasoning, **_):
+        WRITES.append([self.tenant_id, span_id, label.value])
+        return True
+
+
+class SwapLabelStore(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != LABEL_STORE:
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        load = spec.loader.exec_module
+
+        def exec_module(module):
+            load(module)
+            module.AnnotationStorage = RecordingStorage
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+sys.meta_path.insert(0, SwapLabelStore())
 
 
 async def main(url, prefix):
     redis = await connect_shared_state_redis(url)
-    queue = AnnotationQueue(redis, key_prefix=prefix)
-    await queue.enqueue(AnnotationRequest(
+    store = AnnotationQueue(redis, key_prefix=prefix)
+    await store.for_tenant("acme:acme").enqueue(AnnotationRequest(
         span_id="span-1",
         timestamp=datetime(2026, 9, 1, 11, tzinfo=timezone.utc),
         query="find clips of animals",
@@ -644,8 +690,9 @@ async def main(url, prefix):
         priority=AnnotationPriority.MEDIUM,
         reason="low confidence",
         context={},
+        tenant_id="acme:acme",
     ))
-    agents.set_annotation_queue(queue)
+    agents.set_annotation_queue(store)
     app = FastAPI()
     app.include_router(agents.router, prefix="/agents")
     loaded_before = LABEL_TYPES in sys.modules
@@ -665,7 +712,9 @@ async def main(url, prefix):
         transport=httpx.ASGITransport(app=app), base_url="http://runtime"
     ) as client:
         answer = await client.post(
-            "/agents/annotations/queue/span-1/complete", json={"label": "correct"}
+            "/agents/annotations/queue/span-1/complete",
+            params={"tenant_id": "acme:acme"},
+            json={"label": "correct"},
         )
     ticker.cancel()
     await redis.delete(*[key async for key in redis.scan_iter(prefix + ":*")])
@@ -675,6 +724,7 @@ async def main(url, prefix):
         "loaded_after": LABEL_TYPES in sys.modules,
         "status": answer.status_code,
         "persisted": answer.json()["persisted"],
+        "writes": WRITES,
         "longest_gap_s": round(max(gaps), 3),
     }))
 
@@ -722,23 +772,22 @@ class TestCompleteRoute:
             "loaded_before": False,
             "loaded_after": True,
             "status": 200,
-            "persisted": False,
+            "persisted": True,
+            "writes": [["acme:acme", "span-1", "correct"]],
         }
 
-    async def test_concurrent_completions_write_one_label(self, queue, route, storage):
-        await queue.enqueue(_owned("span-1"))
+    async def test_concurrent_completions_write_one_label(
+        self, store, queue, route, storage
+    ):
+        await queue.enqueue(_request("span-1"))
         storage.hold = True
         body = {"label": "correct", "annotator": "reviewer"}
 
-        async with route(queue) as client:
-            winner = asyncio.create_task(
-                client.post("/agents/annotations/queue/span-1/complete", json=body)
-            )
+        async with route(store) as client:
+            winner = asyncio.create_task(client.post(COMPLETE_SPAN_1, json=body))
             await storage.entered.wait()
             contenders = [
-                asyncio.create_task(
-                    client.post("/agents/annotations/queue/span-1/complete", json=body)
-                )
+                asyncio.create_task(client.post(COMPLETE_SPAN_1, json=body))
                 for _ in range(15)
             ]
             # Each contender answers while the winner still holds the request.
@@ -760,20 +809,16 @@ class TestCompleteRoute:
         assert (await queue.get("span-1")).status == AnnotationStatus.COMPLETED
 
     async def test_a_failed_label_write_frees_the_request_for_a_retry(
-        self, queue, route, storage
+        self, store, queue, route, storage
     ):
-        await queue.enqueue(_owned("span-1"))
+        await queue.enqueue(_request("span-1"))
         storage.fail = True
 
-        async with route(queue) as client:
-            failed = await client.post(
-                "/agents/annotations/queue/span-1/complete", json={"label": "wrong"}
-            )
+        async with route(store) as client:
+            failed = await client.post(COMPLETE_SPAN_1, json={"label": "wrong"})
             status_after_failure = (await queue.get("span-1")).status
             storage.fail = False
-            retried = await client.post(
-                "/agents/annotations/queue/span-1/complete", json={"label": "wrong"}
-            )
+            retried = await client.post(COMPLETE_SPAN_1, json={"label": "wrong"})
 
         assert (failed.status_code, failed.json()) == (
             502,
@@ -797,27 +842,22 @@ class TestCompleteRoute:
         url, pause, resume = own_redis
         claim_seconds = 10
         client = await connect_shared_state_redis(url, timeout_seconds=1.5)
-        queue = AnnotationQueue(client, key_prefix=prefix, claim_seconds=claim_seconds)
-        await queue.enqueue(_owned("span-1"))
+        store = AnnotationQueue(client, key_prefix=prefix, claim_seconds=claim_seconds)
+        queue = store.for_tenant(TENANT)
+        await queue.enqueue(_request("span-1"))
         storage.during = pause
         body = {"label": "correct"}
 
         try:
-            async with route(queue) as http:
+            async with route(store) as http:
                 claimed_by = time.monotonic()
-                down = await http.post(
-                    "/agents/annotations/queue/span-1/complete", json=body
-                )
+                down = await http.post(COMPLETE_SPAN_1, json=body)
                 storage.during = None
                 resume()
-                held = await http.post(
-                    "/agents/annotations/queue/span-1/complete", json=body
-                )
+                held = await http.post(COMPLETE_SPAN_1, json=body)
                 held_after = time.monotonic() - claimed_by
                 await asyncio.sleep(claimed_by + claim_seconds + 2 - time.monotonic())
-                retried = await http.post(
-                    "/agents/annotations/queue/span-1/complete", json=body
-                )
+                retried = await http.post(COMPLETE_SPAN_1, json=body)
         finally:
             await client.aclose()
 
@@ -828,6 +868,7 @@ class TestCompleteRoute:
                     "error": "annotation_queue_unavailable",
                     "message": "The annotation queue did not answer; retry.",
                     "failure": "AnnotationQueueUnavailableError",
+                    "tenant_id": TENANT,
                     "span_id": "span-1",
                 }
             },
@@ -857,12 +898,16 @@ class TestRedisFailures:
         client = Redis.from_url(
             dead_redis_url, decode_responses=True, socket_connect_timeout=1
         )
-        queue = AnnotationQueue(client, key_prefix=prefix)
+        store = AnnotationQueue(client, key_prefix=prefix)
+        queue = store.for_tenant(TENANT)
         operations = {
             "enqueue requests": lambda: queue.enqueue_batch([_request("span-1")]),
             "get span span-1": lambda: queue.get("span-1"),
             "claim span span-1": lambda: queue.begin_completion("span-1"),
             "read queue": lambda: queue.snapshot(),
+            "delete the requests of tenant acme:acme": lambda: store.delete_tenant(
+                TENANT
+            ),
         }
         try:
             for operation, call in operations.items():
@@ -880,7 +925,7 @@ class TestRedisFailures:
     ):
         url, pause, _ = own_redis
         client = await connect_shared_state_redis(url, timeout_seconds=1.5)
-        queue = AnnotationQueue(client, key_prefix=prefix)
+        queue = AnnotationQueue(client, key_prefix=prefix).for_tenant(TENANT)
         await queue.enqueue(_request("span-1"))
         pause()
         started = time.monotonic()
@@ -893,3 +938,610 @@ class TestRedisFailures:
 
         assert str(failed.value) == "annotation queue unavailable: read queue"
         assert 1.5 <= elapsed < 4.0, elapsed
+
+
+STRANGER = "initech:initech"
+EMPTY_STATISTICS = {"total": 0, "by_status": {}, "by_priority": {}}
+
+
+async def _keys(redis, prefix: str) -> list:
+    return sorted([key async for key in redis.scan_iter(f"{prefix}:*")])
+
+
+async def _hgetall_calls(redis) -> int:
+    stats = await redis.info("commandstats")
+    return stats.get("cmdstat_hgetall", {}).get("calls", 0)
+
+
+class TestTenantScope:
+    async def test_each_tenant_reads_only_its_own_requests(self, queue, other):
+        await queue.enqueue_batch(
+            [
+                _request("a-high", AnnotationPriority.HIGH),
+                _request("a-low", AnnotationPriority.LOW),
+                _request("shared", AnnotationPriority.MEDIUM),
+            ]
+        )
+        await other.enqueue_batch(
+            [
+                _request(
+                    "b-high",
+                    AnnotationPriority.HIGH,
+                    T0 - timedelta(hours=5),
+                    tenant_id=OTHER,
+                ),
+                _request(
+                    "shared",
+                    AnnotationPriority.LOW,
+                    tenant_id=OTHER,
+                    query="globex query",
+                ),
+            ]
+        )
+        await queue.assign("shared", reviewer="alice")
+        await other.complete("b-high")
+
+        mine, theirs = await queue.snapshot(), await other.snapshot()
+
+        assert mine.statistics == {
+            "total": 3,
+            "by_status": {"pending": 2, "assigned": 1},
+            "by_priority": {"high": 1, "medium": 1, "low": 1},
+        }
+        assert (
+            [(r.span_id, r.tenant_id) for r in mine.pending],
+            [(r.span_id, r.tenant_id, r.assigned_to) for r in mine.assigned],
+            mine.expired,
+        ) == (
+            [("a-high", TENANT), ("a-low", TENANT)],
+            [("shared", TENANT, "alice")],
+            [],
+        )
+        assert theirs.statistics == {
+            "total": 2,
+            "by_status": {"pending": 1, "completed": 1},
+            "by_priority": {"high": 1, "low": 1},
+        }
+        assert (
+            [(r.span_id, r.tenant_id, r.query) for r in theirs.pending],
+            theirs.assigned,
+            theirs.expired,
+        ) == ([("shared", OTHER, "globex query")], [], [])
+        assert await queue.get("b-high") is None
+        assert (await other.get("b-high")).status == AnnotationStatus.COMPLETED
+
+    async def test_another_tenants_request_is_unknown_and_untouched(self, queue, other):
+        await other.enqueue(_request("b-1", tenant_id=OTHER))
+        before = (await other.get("b-1")).to_dict()
+
+        refusals = {}
+        for span in ("b-1", "never-queued"):
+            for action, call in (
+                ("assign", lambda s=span: queue.assign(s, reviewer="mallory")),
+                ("claim", lambda s=span: queue.begin_completion(s)),
+                ("complete", lambda s=span: queue.complete(s, label="wrong")),
+            ):
+                with pytest.raises(KeyError) as missing:
+                    await call()
+                refusals[(span, action)] = missing.value.args
+
+        assert refusals == {
+            (span, action): (f"Span {span} not found in annotation queue",)
+            for span in ("b-1", "never-queued")
+            for action in ("assign", "claim", "complete")
+        }
+        assert await queue.get("b-1") is None
+        assert (await other.get("b-1")).to_dict() == before
+        assert await other.statistics() == {
+            "total": 1,
+            "by_status": {"pending": 1},
+            "by_priority": {"medium": 1},
+        }
+        assert await queue.statistics() == EMPTY_STATISTICS
+
+    async def test_a_tenant_snapshot_is_exact_among_thousands_of_other_requests(
+        self, own_redis, prefix, clock
+    ):
+        """Another tenant's 3000 requests all sort before this tenant's: older
+        and of higher priority. This tenant's snapshot still lists exactly its
+        own three, reading only those three requests and its priority counts."""
+        url, _, _ = own_redis
+        redis = await connect_shared_state_redis(url)
+        store = AnnotationQueue(redis, key_prefix=prefix, clock=clock)
+        mine, theirs = store.for_tenant(TENANT), store.for_tenant(OTHER)
+        crowd = [
+            _request(
+                f"b-{i:04d}",
+                AnnotationPriority.HIGH,
+                T0 - timedelta(days=30, seconds=i),
+                tenant_id=OTHER,
+            )
+            for i in range(3000)
+        ]
+        try:
+            for start in range(0, len(crowd), 500):
+                await theirs.enqueue_batch(crowd[start : start + 500])
+            await mine.enqueue_batch(
+                [
+                    _request("a-2", AnnotationPriority.LOW, T0 - timedelta(hours=2)),
+                    _request("a-1", AnnotationPriority.LOW, T0 - timedelta(hours=3)),
+                    _request("a-3", AnnotationPriority.MEDIUM),
+                ]
+            )
+            reads_before = await _hgetall_calls(redis)
+            snapshot = await mine.snapshot(limit=50)
+            reads = await _hgetall_calls(redis) - reads_before
+            crowded = await theirs.snapshot(limit=50)
+        finally:
+            await redis.aclose()
+
+        assert snapshot.statistics == {
+            "total": 3,
+            "by_status": {"pending": 3},
+            "by_priority": {"medium": 1, "low": 2},
+        }
+        assert [r.span_id for r in snapshot.pending] == ["a-3", "a-1", "a-2"]
+        assert reads == 4
+        assert crowded.statistics == {
+            "total": 3000,
+            "by_status": {"pending": 3000},
+            "by_priority": {"high": 3000},
+        }
+        assert [r.span_id for r in crowded.pending] == [
+            f"b-{i:04d}" for i in range(2999, 2949, -1)
+        ]
+
+    async def test_the_open_cap_holds_per_tenant(
+        self, shared_state_redis, prefix, clock
+    ):
+        store = AnnotationQueue(
+            shared_state_redis, key_prefix=prefix, clock=clock, max_open=2
+        )
+        mine, theirs = store.for_tenant(TENANT), store.for_tenant(OTHER)
+
+        filled = await mine.enqueue_batch([_request("a-1"), _request("a-2")])
+        with pytest.raises(AnnotationQueueFullError) as refused:
+            await mine.enqueue(_request("a-3"))
+        admitted = await theirs.enqueue_batch(
+            [_request("b-1", tenant_id=OTHER), _request("b-2", tenant_id=OTHER)]
+        )
+
+        assert filled == EnqueueOutcome(enqueued=2, total=2)
+        assert str(refused.value) == (
+            "annotation queue of tenant acme:acme holds 2 open requests; adding "
+            "this batch would pass the limit of 2"
+        )
+        assert admitted == EnqueueOutcome(enqueued=2, total=2)
+        assert await mine.get("a-3") is None
+
+    async def test_a_request_of_no_tenant_or_another_refuses_the_batch(
+        self, queue, other
+    ):
+        with pytest.raises(ValueError) as unnamed:
+            await queue.enqueue_batch(
+                [_request("a-1"), _request("a-2", tenant_id=None)]
+            )
+        with pytest.raises(ValueError) as foreign:
+            await queue.enqueue_batch([_request("b-1", tenant_id=OTHER)])
+
+        assert str(unnamed.value) == "requests[1] (span a-2) names no tenant_id"
+        assert str(foreign.value) == (
+            "requests[0] (span b-1) belongs to tenant globex:globex, not acme:acme"
+        )
+        assert (await queue.statistics(), await other.statistics()) == (
+            EMPTY_STATISTICS,
+            EMPTY_STATISTICS,
+        )
+
+    async def test_a_simple_tenant_id_names_its_canonical_queue(self, store, queue):
+        await store.for_tenant("acme").enqueue(_request("a-1", tenant_id="acme"))
+
+        stored = await queue.get("a-1")
+
+        assert (stored.span_id, stored.tenant_id) == ("a-1", TENANT)
+        with pytest.raises(ValueError) as malformed:
+            store.for_tenant("acme:prod:extra")
+        assert str(malformed.value) == (
+            "Invalid tenant_id format: acme:prod:extra. Expected 'org:tenant' "
+            "with single colon"
+        )
+        with pytest.raises(ValueError) as empty:
+            store.for_tenant("")
+        assert str(empty.value) == "tenant_id cannot be empty"
+
+    async def test_deleting_a_tenant_removes_its_requests_and_no_others(
+        self, shared_state_redis, store, queue, other, prefix, clock
+    ):
+        await other.enqueue_batch(
+            [_request("b-1", tenant_id=OTHER), _request("shared", tenant_id=OTHER)]
+        )
+        await other.assign("b-1", reviewer="bob")
+        others_keys = await _keys(shared_state_redis, prefix)
+        await queue.enqueue_batch(
+            [_request(f"a-{i:04d}") for i in range(1200)] + [_request("shared")]
+        )
+        await queue.assign("a-0000", reviewer="alice")
+        await queue.complete("a-0001")
+        await queue.assign("a-0002", reviewer="alice", sla_hours=0)
+        clock.advance(minutes=1)
+        before = (await queue.snapshot()).statistics
+
+        removed = await store.delete_tenant(TENANT)
+
+        assert before == {
+            "total": 1201,
+            "by_status": {
+                "pending": 1198,
+                "assigned": 1,
+                "completed": 1,
+                "expired": 1,
+            },
+            "by_priority": {"medium": 1201},
+        }
+        assert removed == 1201
+        assert await queue.statistics() == EMPTY_STATISTICS
+        assert (await queue.get("shared"), await queue.get("a-0000")) == (None, None)
+        assert await _keys(shared_state_redis, prefix) == others_keys
+        assert await other.statistics() == {
+            "total": 2,
+            "by_status": {"pending": 1, "assigned": 1},
+            "by_priority": {"medium": 2},
+        }
+        assert (await other.get("shared")).tenant_id == OTHER
+        assert await store.delete_tenant(TENANT) == 0
+
+
+class TestConcurrentTenants:
+    """Sixteen clients, each with its own connection pool, act at once on the
+    same span id: six as one tenant, six as another, four as a tenant that
+    never queued it."""
+
+    CLIENTS = 16
+
+    @staticmethod
+    def _tenant(index: int) -> str:
+        return TENANT if index < 6 else OTHER if index < 12 else STRANGER
+
+    async def test_assigns_and_completions_stay_within_their_tenant(
+        self, shared_state_redis_url, prefix, clock
+    ):
+        clients = [
+            await connect_shared_state_redis(shared_state_redis_url)
+            for _ in range(self.CLIENTS)
+        ]
+        queues = [
+            AnnotationQueue(client, key_prefix=prefix, clock=clock).for_tenant(
+                self._tenant(i)
+            )
+            for i, client in enumerate(clients)
+        ]
+        await queues[0].enqueue(_request("span-1"))
+        await queues[6].enqueue(_request("span-1", tenant_id=OTHER))
+
+        async def assign(index, queue, barrier):
+            await barrier.wait()
+            try:
+                return (await queue.assign("span-1", reviewer=f"r{index}")).assigned_to
+            except (KeyError, ValueError) as refused:
+                return str(refused)
+
+        async def begin(queue, barrier):
+            await barrier.wait()
+            try:
+                return await queue.begin_completion("span-1")
+            except (KeyError, AnnotationCompletionInProgressError) as refused:
+                return str(refused)
+
+        try:
+            barrier = asyncio.Barrier(self.CLIENTS)
+            assigned = await asyncio.gather(
+                *(assign(i, q, barrier) for i, q in enumerate(queues))
+            )
+            barrier = asyncio.Barrier(self.CLIENTS)
+            claimed = await asyncio.gather(*(begin(q, barrier) for q in queues))
+            mine = [c for c in claimed[:6] if not isinstance(c, str)]
+            theirs = [c for c in claimed[6:12] if not isinstance(c, str)]
+            labelled = (
+                await queues[0].finish_completion(mine[0], "correct_routing"),
+                await queues[6].finish_completion(theirs[0], "wrong_routing"),
+            )
+            stored = (await queues[0].get("span-1"), await queues[6].get("span-1"))
+            statistics = [await queues[i].statistics() for i in (0, 6, 12)]
+        finally:
+            for client in clients:
+                await client.aclose()
+
+        refused = "Cannot assign span span-1: status is assigned"
+        missing = "'Span span-1 not found in annotation queue'"
+        winners = (
+            [a for a in assigned[:6] if a != refused],
+            [a for a in assigned[6:12] if a != refused],
+        )
+        assert (len(winners[0]), len(winners[1])) == (1, 1)
+        assert winners[0][0] in {f"r{i}" for i in range(6)}
+        assert winners[1][0] in {f"r{i}" for i in range(6, 12)}
+        assert assigned[12:] == [missing] * 4
+        assert (len(mine), len(theirs)) == (1, 1)
+        assert claimed[12:] == [missing] * 4
+        assert [c for c in claimed[:12] if isinstance(c, str)] == [
+            "Span span-1 is being completed by another request"
+        ] * 10
+        assert [(r.tenant_id, r.status, r.assigned_to, r.label) for r in labelled] == [
+            (TENANT, AnnotationStatus.COMPLETED, winners[0][0], "correct_routing"),
+            (OTHER, AnnotationStatus.COMPLETED, winners[1][0], "wrong_routing"),
+        ]
+        assert [r.to_dict() for r in stored] == [r.to_dict() for r in labelled]
+        done = {"total": 1, "by_status": {"completed": 1}, "by_priority": {"medium": 1}}
+        assert statistics == [done, done, EMPTY_STATISTICS]
+
+
+def _payload(span_id: str, tenant_id=TENANT, **fields) -> dict:
+    return _request(span_id, tenant_id=tenant_id, **fields).to_dict()
+
+
+class TestTenantRoutes:
+    """Every queue route reads and acts on the tenant its ``tenant_id``
+    query parameter names, and on no other."""
+
+    async def test_the_queue_route_serves_only_the_named_tenant(self, store, route):
+        async with route(store) as client:
+            mine = await client.post(
+                "/agents/annotations/queue/enqueue",
+                params={"tenant_id": TENANT},
+                json={
+                    "requests": [
+                        _payload("a-1", priority=AnnotationPriority.HIGH),
+                        _payload("a-2", priority=AnnotationPriority.LOW),
+                    ]
+                },
+            )
+            theirs = await client.post(
+                "/agents/annotations/queue/enqueue",
+                params={"tenant_id": OTHER},
+                json={"requests": [_payload("b-1", tenant_id=OTHER)]},
+            )
+            assigned = await client.post(
+                "/agents/annotations/queue/a-2/assign",
+                params={"tenant_id": TENANT},
+                json={"reviewer": "alice"},
+            )
+            served = {
+                tenant: (
+                    await client.get(
+                        "/agents/annotations/queue", params={"tenant_id": tenant}
+                    )
+                ).json()
+                for tenant in (TENANT, OTHER, "acme")
+            }
+
+        assert (mine.status_code, mine.json()) == (
+            200,
+            {"enqueued": 2, "skipped": 0, "queue_total": 2},
+        )
+        assert (theirs.status_code, theirs.json()) == (
+            200,
+            {"enqueued": 1, "skipped": 0, "queue_total": 1},
+        )
+        assert assigned.status_code == 200, assigned.text
+        lists = {
+            tenant: {
+                status: [(r["span_id"], r["tenant_id"]) for r in body[status]]
+                for status in ("pending", "assigned", "expired")
+            }
+            for tenant, body in served.items()
+        }
+        assert lists == {
+            TENANT: {
+                "pending": [("a-1", TENANT)],
+                "assigned": [("a-2", TENANT)],
+                "expired": [],
+            },
+            OTHER: {"pending": [("b-1", OTHER)], "assigned": [], "expired": []},
+            "acme": {
+                "pending": [("a-1", TENANT)],
+                "assigned": [("a-2", TENANT)],
+                "expired": [],
+            },
+        }
+        assert {tenant: body["statistics"] for tenant, body in served.items()} == {
+            TENANT: {
+                "total": 2,
+                "by_status": {"pending": 1, "assigned": 1},
+                "by_priority": {"high": 1, "low": 1},
+            },
+            OTHER: {
+                "total": 1,
+                "by_status": {"pending": 1},
+                "by_priority": {"medium": 1},
+            },
+            "acme": {
+                "total": 2,
+                "by_status": {"pending": 1, "assigned": 1},
+                "by_priority": {"high": 1, "low": 1},
+            },
+        }
+
+    async def test_another_tenants_span_answers_as_an_unknown_span(
+        self, store, other, route, storage
+    ):
+        await other.enqueue(_request("b-1", tenant_id=OTHER))
+        before = (await other.get("b-1")).to_dict()
+
+        answers = {}
+        async with route(store) as client:
+            for span in ("b-1", "never-queued"):
+                path = f"/agents/annotations/queue/{span}"
+                params = {"tenant_id": TENANT}
+                for action, send in (
+                    ("get", lambda p=path: client.get(p, params=params)),
+                    (
+                        "assign",
+                        lambda p=path: client.post(
+                            f"{p}/assign", params=params, json={"reviewer": "mallory"}
+                        ),
+                    ),
+                    (
+                        "complete",
+                        lambda p=path: client.post(
+                            f"{p}/complete", params=params, json={"label": "wrong"}
+                        ),
+                    ),
+                ):
+                    answer = await send()
+                    answers[(span, action)] = (answer.status_code, answer.json())
+
+        assert answers == {
+            (span, action): (404, {"detail": f"Span {span} not in queue"})
+            for span in ("b-1", "never-queued")
+            for action in ("get", "assign", "complete")
+        }
+        assert (await other.get("b-1")).to_dict() == before
+        assert storage.writes == []
+
+    async def test_a_route_naming_no_tenant_is_refused_and_reads_nothing(
+        self, store, queue, route
+    ):
+        await queue.enqueue(_request("a-1"))
+        missing = [
+            {
+                "type": "missing",
+                "loc": ["query", "tenant_id"],
+                "msg": "Field required",
+                "input": None,
+            }
+        ]
+        async with route(store) as client:
+            unnamed = [
+                await client.get("/agents/annotations/queue"),
+                await client.get("/agents/annotations/queue/a-1"),
+                await client.post(
+                    "/agents/annotations/queue/a-1/assign", json={"reviewer": "x"}
+                ),
+                await client.post(
+                    "/agents/annotations/queue/a-1/complete", json={"label": "wrong"}
+                ),
+                await client.post(
+                    "/agents/annotations/queue/enqueue",
+                    json={"requests": [_payload("a-2")]},
+                ),
+            ]
+            malformed = await client.get(
+                "/agents/annotations/queue", params={"tenant_id": "acme:prod:extra"}
+            )
+
+        assert [(r.status_code, r.json()["detail"]) for r in unnamed] == [
+            (422, missing)
+        ] * 5
+        assert (malformed.status_code, malformed.json()) == (
+            400,
+            {
+                "detail": "Invalid tenant_id format: acme:prod:extra. Expected "
+                "'org:tenant' with single colon"
+            },
+        )
+        assert (await queue.get("a-1")).status == AnnotationStatus.PENDING
+        assert await queue.statistics() == {
+            "total": 1,
+            "by_status": {"pending": 1},
+            "by_priority": {"medium": 1},
+        }
+
+    async def test_enqueue_refuses_a_request_of_no_tenant_or_another(
+        self, store, queue, other, route
+    ):
+        no_tenant = _payload("a-2")
+        del no_tenant["tenant_id"]
+        async with route(store) as client:
+            unnamed = await client.post(
+                "/agents/annotations/queue/enqueue",
+                params={"tenant_id": TENANT},
+                json={"requests": [_payload("a-1"), no_tenant]},
+            )
+            foreign = await client.post(
+                "/agents/annotations/queue/enqueue",
+                params={"tenant_id": TENANT},
+                json={"requests": [_payload("b-1", tenant_id=OTHER)]},
+            )
+
+        assert (unnamed.status_code, unnamed.json()) == (
+            400,
+            {"detail": "requests[1] (span a-2) names no tenant_id"},
+        )
+        assert (foreign.status_code, foreign.json()) == (
+            400,
+            {
+                "detail": "requests[0] (span b-1) belongs to tenant globex:globex, "
+                "not acme:acme"
+            },
+        )
+        assert (await queue.statistics(), await other.statistics()) == (
+            EMPTY_STATISTICS,
+            EMPTY_STATISTICS,
+        )
+
+    async def test_duplicates_skip_and_a_full_tenant_answers_429(
+        self, shared_state_redis, prefix, clock, route
+    ):
+        store = AnnotationQueue(
+            shared_state_redis, key_prefix=prefix, clock=clock, max_open=2
+        )
+
+        async def enqueue(client, tenant, *spans):
+            answer = await client.post(
+                "/agents/annotations/queue/enqueue",
+                params={"tenant_id": tenant},
+                json={"requests": [_payload(span, tenant_id=tenant) for span in spans]},
+            )
+            return answer.status_code, answer.json()
+
+        async with route(store) as client:
+            filled = await enqueue(client, TENANT, "a-1", "a-2")
+            repeated = await enqueue(client, TENANT, "a-1")
+            full = await enqueue(client, TENANT, "a-1", "a-3")
+            others = await enqueue(client, OTHER, "b-1", "b-2")
+
+        assert filled == (200, {"enqueued": 2, "skipped": 0, "queue_total": 2})
+        assert repeated == (200, {"enqueued": 0, "skipped": 1, "queue_total": 2})
+        assert full == (
+            429,
+            {
+                "detail": "annotation queue of tenant acme:acme holds 2 open "
+                "requests; adding this batch would pass the limit of 2"
+            },
+        )
+        assert others == (200, {"enqueued": 2, "skipped": 0, "queue_total": 2})
+
+    async def test_a_paused_redis_answers_503_not_an_empty_queue(
+        self, own_redis, prefix, route
+    ):
+        url, pause, resume = own_redis
+        client = await connect_shared_state_redis(url, timeout_seconds=1.5)
+        store = AnnotationQueue(client, key_prefix=prefix)
+        await store.for_tenant(TENANT).enqueue(_request("a-1"))
+        pause()
+        try:
+            async with route(store) as http:
+                listed = await http.get(
+                    "/agents/annotations/queue", params={"tenant_id": TENANT}
+                )
+                read = await http.get(
+                    "/agents/annotations/queue/a-1", params={"tenant_id": TENANT}
+                )
+        finally:
+            resume()
+            await client.aclose()
+
+        unavailable = {
+            "error": "annotation_queue_unavailable",
+            "message": "The annotation queue did not answer; retry.",
+            "failure": "AnnotationQueueUnavailableError",
+            "tenant_id": TENANT,
+        }
+        assert (listed.status_code, listed.json()) == (
+            503,
+            {"detail": unavailable},
+        )
+        assert (read.status_code, read.json()) == (
+            503,
+            {"detail": {**unavailable, "span_id": "a-1"}},
+        )

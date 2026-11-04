@@ -1462,7 +1462,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_url, client_name=f"{SHARED_STATE_REDIS_CLIENT_NAME}:{replica_id}"
     )
     agent_registry.set_store(RedisAgentRegistryStore(shared_state_redis))
-    agents.set_annotation_queue(AnnotationQueue(shared_state_redis))
+    annotation_queue = AnnotationQueue(shared_state_redis)
+    agents.set_annotation_queue(annotation_queue)
     ingestion.set_job_store(IngestionJobStore(shared_state_redis, owner=replica_id))
     agents.set_conversation_ledger(
         ConversationLedger(
@@ -1889,6 +1890,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await cluster_events.start()
     tenant_manager.set_cluster_events(cluster_events)
     tenant_manager.set_task_event_store(task_events)
+    tenant_manager.set_annotation_queue(annotation_queue)
     admin.set_cluster_events(cluster_events)
     app.state.cluster_events = cluster_events
     logger.info("Cluster events subscribed as %s", replica_id)
@@ -1966,12 +1968,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await a2a_protocol.close()
     tenant_manager.set_cluster_events(None)
     tenant_manager.set_task_event_store(None)
+    tenant_manager.set_annotation_queue(None)
     admin.set_cluster_events(None)
     await cluster_events.close()
     config_entries.set_config_events(None)
     admin.set_config_events(None)
     await config_events.close()
     agents.set_conversation_ledger(None)
+    agents.set_annotation_queue(None)
     openai_compat.set_continuation_store(None)
     events.set_task_event_store(None)
     agents.set_task_event_store(None)

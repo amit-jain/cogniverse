@@ -2,7 +2,7 @@
 
 ``run_annotation_cycle`` walks each agent type, identifies spans needing
 human review, drops spans that already carry an annotation, caps the batch,
-and POSTs the remainder to the runtime's queue-enqueue endpoint (exercised
+and POSTs the remainder to the tenant's queue-enqueue endpoint (exercised
 here through the real mounted router, not a stub).
 """
 
@@ -36,7 +36,7 @@ def annotation_queue(shared_state_redis):
     )
 
 
-def _request(span_id, agent_type="routing"):
+def _request(span_id, agent_type="routing", tenant_id="acme:acme"):
     return AnnotationRequest(
         span_id=span_id,
         timestamp=datetime(2026, 7, 17, 10, 0, tzinfo=timezone.utc),
@@ -48,11 +48,12 @@ def _request(span_id, agent_type="routing"):
         reason="low confidence",
         context={},
         agent_type=agent_type,
+        tenant_id=tenant_id,
     )
 
 
 class _StubAnnotationAgent:
-    """Identifies a fixed set of spans per agent type."""
+    """Identifies a fixed set of the tenant's spans per agent type."""
 
     by_type = {
         "routing": ["r1", "r2"],
@@ -65,7 +66,10 @@ class _StubAnnotationAgent:
     async def identify_spans_needing_annotation(
         self, lookback_hours=None, agent_type="routing"
     ):
-        return [_request(sid, agent_type) for sid in self.by_type.get(agent_type, [])]
+        return [
+            _request(sid, agent_type, self.tenant_id)
+            for sid in self.by_type.get(agent_type, [])
+        ]
 
 
 class _StubStorage:
@@ -114,7 +118,7 @@ async def test_cycle_enqueues_unannotated_spans_with_tenant(annotation_queue):
                 http_client=client,
             )
 
-        queue = agents_router.get_annotation_queue()
+        queue = annotation_queue.for_tenant("acme:acme")
         # r2 was already annotated → only r1 + q1 enqueued.
         assert result["identified"] == 3
         assert result["already_annotated"] == 1
@@ -125,6 +129,12 @@ async def test_cycle_enqueues_unannotated_spans_with_tenant(annotation_queue):
         # Requests carry the tenant so completion can persist durably.
         assert (await queue.get("r1")).tenant_id == "acme:acme"
         assert (await queue.get("q1")).agent_type == "query_enhancement"
+        assert [r.span_id for r in (await queue.snapshot()).pending] == ["q1", "r1"]
+        assert await annotation_queue.for_tenant("globex:globex").statistics() == {
+            "total": 0,
+            "by_status": {},
+            "by_priority": {},
+        }
 
 
 @pytest.mark.asyncio
@@ -163,7 +173,11 @@ async def test_cycle_caps_total_at_max_annotations_per_cycle(annotation_queue):
             )
 
         assert result["enqueued"] == 1
-        assert (await agents_router.get_annotation_queue().statistics())["total"] == 1
+        assert (await annotation_queue.for_tenant("acme:acme").statistics()) == {
+            "total": 1,
+            "by_status": {"pending": 1},
+            "by_priority": {"high": 1},
+        }
 
 
 class _CountingTraceStore:

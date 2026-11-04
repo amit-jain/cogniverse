@@ -633,7 +633,7 @@ and `AnnotationStorage` — plus two scheduled cycles in
   a loop inside the quality-monitor Deployment): identifies spans needing review per agent
   type, drops already-annotated spans, caps at
   `optimization_triggers.max_annotations_per_cycle`, and POSTs the worklist to the
-  runtime's `POST /agents/annotations/queue/enqueue`. The "already-annotated" check
+  tenant's queue, `POST /agents/annotations/queue/enqueue?tenant_id=<tenant>`. The "already-annotated" check
   (`AnnotationStorage.query_annotated_spans`) needs the tenant project's spans
   regardless of agent type, so `run_annotation_cycle` fetches that window once via
   `AnnotationStorage.fetch_project_spans` and passes the shared frame into every
@@ -644,7 +644,8 @@ and `AnnotationStorage` — plus two scheduled cycles in
   spans alone, by id in batches of 200. Enqueue timestamps must include an
   ISO-8601 timezone offset; the queue normalizes them to UTC and records assignment,
   deadline, and completion timestamps in UTC.
-- Reviewers work the queue over REST (`assign` / `complete`) or the web client;
+- Reviewers work a tenant's queue over REST (`assign` / `complete`, each naming the
+  tenant) or the web client;
   completion claims the request, persists the label durably, and only then marks it
   completed, so a telemetry outage leaves the item open for retry instead of losing the
   label, and of concurrent completions exactly one writes a label.
@@ -670,7 +671,7 @@ sequenceDiagram
     AA->>AA: _classify_routing_outcome + _needs_annotation<br/>(confidence_threshold=0.6, very_low_confidence=0.3,<br/>boundary 0.6-0.75)
     Note over AA: Priority: HIGH (very low confidence /<br/>failure), MEDIUM (ambiguous),<br/>LOW (edge cases)
 
-    AA->>Q: enqueue_batch(requests)
+    AA->>Q: for_tenant(tenant).enqueue_batch(requests)
     Note over Q: SLA deadline by priority:<br/>HIGH=4h, MEDIUM=24h, LOW=72h
 
     AA->>LLM: annotate(request)  [temperature=0.3]

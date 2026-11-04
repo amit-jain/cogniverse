@@ -39,6 +39,10 @@ import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 from requests import exceptions as requests_exceptions
 
+from cogniverse_agents.routing.annotation_queue import (
+    AnnotationQueue,
+    AnnotationQueueUnavailableError,
+)
 from cogniverse_core.common.tenant_utils import (
     SYSTEM_TENANT_ID,
     canonical_tenant_id,
@@ -98,6 +102,9 @@ _cluster_events: ClusterEvents | None = None
 # Where a tenant delete cancels the tenant's running and queued tasks; wired
 # at startup.
 _task_events: TaskEventStore | None = None
+# Where a tenant delete removes the tenant's queued annotation requests; wired
+# at startup.
+_annotation_queue: AnnotationQueue | None = None
 
 # How long a tenant delete waits for every worker to release the tenant.
 TENANT_DELETE_ACK_TIMEOUT_S = 15.0
@@ -134,6 +141,13 @@ def set_task_event_store(task_events: TaskEventStore | None) -> None:
     running and queued tasks through."""
     global _task_events
     _task_events = task_events
+
+
+def set_annotation_queue(annotation_queue: AnnotationQueue | None) -> None:
+    """Wire the annotation queue a tenant delete removes the tenant's queued
+    requests from."""
+    global _annotation_queue
+    _annotation_queue = annotation_queue
 
 
 def release_deleted_tenant(payload: Dict) -> Dict:
@@ -1626,6 +1640,23 @@ async def _delete_tenant_objects(config_manager, tenant_id: str) -> tuple[int, b
     return removed, not refused
 
 
+async def _delete_tenant_annotations(tenant_id: str) -> tuple[int, bool]:
+    """Remove the tenant's queued annotation requests. Returns how many were
+    removed and whether none is left. Nothing raises: a queue that does not
+    answer is logged at ERROR naming the tenant."""
+    try:
+        removed = await _annotation_queue.delete_tenant(tenant_id)
+    except AnnotationQueueUnavailableError as exc:
+        _left_pending("remove the queued annotation requests", tenant_id, exc, "them")
+        return 0, False
+    if removed:
+        logger.info(
+            f"Deleted {removed} queued annotation request(s) of deleted tenant "
+            f"{tenant_id}"
+        )
+    return removed, True
+
+
 class TenantRecordRetained(RuntimeError):
     """The ``tenant_metadata`` delete did not confirm and the record is
     still present."""
@@ -1744,6 +1775,8 @@ async def _delete_tenant(
         raise RuntimeError("Tenant deletes need the cluster events channel wired")
     if _task_events is None:
         raise RuntimeError("Tenant deletes need the task event store wired")
+    if _annotation_queue is None:
+        raise RuntimeError("Tenant deletes need the annotation queue wired")
     store = config_manager.store
 
     # Mark first: from here every process refuses the tenant's memory writes
@@ -1796,9 +1829,9 @@ async def _delete_tenant(
             await asyncio.to_thread(schema_manager.delete_tenant_schemas, canonical_tid)
         )
         # Its schemas are gone, so is everything the config store holds for it,
-        # its telemetry projects, its schedules, its workflows and its uploads. Schedules
-        # go before workflows are listed, so a run one spawns meanwhile is
-        # listed and stopped too.
+        # its telemetry projects, its schedules, its workflows, its queued
+        # annotation requests and its uploads. Schedules go before workflows
+        # are listed, so a run one spawns meanwhile is listed and stopped too.
         state_rows, state_deleted = await asyncio.to_thread(
             _delete_tenant_state, config_manager, schema_manager, canonical_tid
         )
@@ -1807,6 +1840,11 @@ async def _delete_tenant(
             canonical_tid
         )
         workflows, workflows_deleted = await _delete_tenant_workflows(canonical_tid)
+        # Its schedules and workflows are gone, so no annotation cycle queues
+        # requests for it while they are removed.
+        annotations, annotations_deleted = await _delete_tenant_annotations(
+            canonical_tid
+        )
         # Its tasks are cancelled and its schedules and workflows gone, so
         # nothing uploads for it while its objects are removed.
         objects, objects_deleted = await _delete_tenant_objects(
@@ -1824,12 +1862,14 @@ async def _delete_tenant(
             and not schedules
             and not workflows
             and not objects
+            and not annotations
             and not tasks_cancelled
             and tasks_settled
             and projects_deleted
             and schedules_deleted
             and workflows_deleted
             and objects_deleted
+            and annotations_deleted
         ):
             # Nothing existed to delete: the tenant id stays free to use.
             await asyncio.to_thread(clear_tenant_deleted, store, canonical_tid)
@@ -1909,10 +1949,11 @@ async def _delete_tenant(
                 )
 
         # Every step has completed, unless some of the tenant's state, telemetry
-        # projects, schedules, workflows or ingest objects could not be deleted
-        # or its tasks not cancelled: the delete then stays pending, and its retry or the
-        # next create of the tenant finishes it. A failure to record completion
-        # leaves it pending too, so the next create runs its steps again.
+        # projects, schedules, workflows, ingest objects or queued annotation
+        # requests could not be deleted or its tasks not cancelled: the delete
+        # then stays pending, and its retry or the next create of the tenant
+        # finishes it. A failure to record completion leaves it pending too,
+        # so the next create runs its steps again.
         try:
             if (
                 state_deleted
@@ -1921,6 +1962,7 @@ async def _delete_tenant(
                 and schedules_deleted
                 and workflows_deleted
                 and objects_deleted
+                and annotations_deleted
             ):
                 await asyncio.to_thread(complete_tenant_delete, store, canonical_tid)
         except Exception as exc:

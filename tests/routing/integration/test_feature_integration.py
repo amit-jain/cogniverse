@@ -260,7 +260,8 @@ class TestAnnotationQueueIntegration:
             shared_state_redis,
             key_prefix=f"test:annotation-queue:{uuid.uuid4().hex}",
             clock=lambda: reviewed_at,
-        )
+        ).for_tenant(test_tenant_id)
+        assert {request.tenant_id for request in requests} == {queue.tenant_id}
         added = (await queue.enqueue_batch(requests)).enqueued
         assert added == len(requests)
         assert (await queue.statistics())["total"] == len(requests)

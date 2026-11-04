@@ -514,14 +514,21 @@ can override the individual threshold kwargs.
 
 `routing/annotation_queue.py`'s `AnnotationQueue(redis, key_prefix=..., clock=...)` tracks requests
 through `pending -> assigned -> completed` states in Redis, so every runtime process serves the same
-queue: each request is a hash, one sorted set per status indexes them, and every transition runs in
-one Lua script that checks the current status first. Its methods are coroutines: `enqueue`,
-`enqueue_batch` (all or none; `AnnotationQueueFullError` past `max_open` pending plus assigned
-requests), `get`, `assign`, `begin_completion` / `finish_completion` / `abandon_completion` (a claim
-that lets exactly one of concurrent completions persist a label; `complete` runs both steps),
-`snapshot(limit)` (statistics and the first `limit` pending, assigned and expired requests, read in one
+queue. Every request belongs to one tenant: `for_tenant(tenant_id)` (simple or `org:tenant` form,
+`ValueError` when malformed) gives the tenant's `TenantAnnotationQueue`, which reads and moves only
+that tenant's requests — a span of another tenant is not found — and `delete_tenant(tenant_id)`
+removes every request of a tenant, returning how many. Each tenant's requests live under keys of
+their own (`<key_prefix>:tenant:<tenant>:...`): each request is a hash, one sorted set per status
+indexes them, and every transition runs in one Lua script that checks the current status first, so a
+tenant's reads never touch another tenant's entries. The tenant queue's methods are coroutines:
+`enqueue`, `enqueue_batch` (all or none; `ValueError` for a request naming no tenant or another
+tenant, `AnnotationQueueFullError` past `max_open` pending plus assigned requests of the tenant),
+`get`, `assign`, `begin_completion` / `finish_completion` / `abandon_completion` (a claim that lets
+exactly one of concurrent completions persist a label; `complete` runs both steps), `snapshot(limit)`
+(the tenant's statistics and its first `limit` pending, assigned and expired requests, read in one
 script that first expires assigned requests past their deadline and removes finished requests past
 `retention_seconds`) and `statistics`. A Redis failure raises `AnnotationQueueUnavailableError`.
+`AnnotationAgent` stamps its tenant on every request it identifies.
 Enqueued timestamps must include a timezone offset and are normalized to UTC;
 assignment, deadline, and completion timestamps are also stored in UTC. `assign(..., sla_hours=None)`
 uses the priority default, while an explicit value, including `0`, is honored.

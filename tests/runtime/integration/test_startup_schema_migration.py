@@ -1460,8 +1460,9 @@ async def test_a_refusal_that_cannot_be_removed_is_left_for_the_next_run(
 async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
     """``wire(config_manager, schema_loader)``: tenant_manager deleting through
     that store and loader, with this process as the one runtime worker on its
-    own cluster-events channel and a task event store of its own. Returns the
-    worker id; module seams restored after."""
+    own cluster-events channel, a task event store and an annotation queue of
+    its own. Returns the worker id; module seams restored after."""
+    from cogniverse_agents.routing.annotation_queue import AnnotationQueue
     from cogniverse_core.registries.backend_registry import BackendRegistry
     from cogniverse_runtime.admin import tenant_manager as tm
     from cogniverse_runtime.cluster_events import ClusterEvents
@@ -1480,11 +1481,15 @@ async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
         key_prefix=prefix,
         ingestion_stream_prefix=f"{prefix}:ingest:",
     )
+    annotation_queue = AnnotationQueue(
+        shared_state_redis, key_prefix=f"{prefix}:annotations"
+    )
     previous = (
         tm._config_manager,
         tm._schema_loader,
         tm._cluster_events,
         tm._task_events,
+        tm._annotation_queue,
     )
 
     def wire(config_manager, schema_loader):
@@ -1494,6 +1499,7 @@ async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
         tm.set_schema_loader(schema_loader)
         tm.set_cluster_events(events)
         tm.set_task_event_store(task_events)
+        tm.set_annotation_queue(annotation_queue)
         return events.worker_id
 
     yield wire
@@ -1501,6 +1507,7 @@ async def wire_tenant_manager(workflow_state_redis_url, shared_state_redis):
     tm.set_schema_loader(previous[1])
     tm.set_cluster_events(previous[2])
     tm.set_task_event_store(previous[3])
+    tm.set_annotation_queue(previous[4])
     BackendRegistry.get_instance().clear_instances()
     await events.close()
 

@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from cogniverse_agents.routing.annotation_queue import (
@@ -15,6 +15,7 @@ from cogniverse_agents.routing.annotation_queue import (
     AnnotationQueue,
     AnnotationQueueFullError,
     AnnotationQueueUnavailableError,
+    TenantAnnotationQueue,
 )
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
 from cogniverse_core.messaging import InboundMessage, QueueClosedError
@@ -358,6 +359,18 @@ def get_annotation_queue() -> AnnotationQueue:
     return _annotation_queue
 
 
+_QUEUE_TENANT = Query(..., description="Tenant whose annotation queue to use")
+
+
+def _tenant_queue(tenant_id: str) -> TenantAnnotationQueue:
+    """The named tenant's annotation queue; 400 for a malformed tenant id."""
+    queue = get_annotation_queue()
+    try:
+        return queue.for_tenant(tenant_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 class AssignRequest(BaseModel):
     reviewer: str
     sla_hours: Optional[int] = None
@@ -376,7 +389,7 @@ class EnqueueBatchRequest(BaseModel):
 
 
 def _queue_unavailable(
-    exc: AnnotationQueueUnavailableError, **fields: Any
+    exc: AnnotationQueueUnavailableError, queue: TenantAnnotationQueue, **fields: Any
 ) -> HTTPException:
     """503 for an annotation queue operation that did not complete."""
     return failure_response(
@@ -384,8 +397,14 @@ def _queue_unavailable(
         "annotation_queue_unavailable",
         "The annotation queue did not answer; retry.",
         exc,
+        tenant_id=queue.tenant_id,
         **fields,
     )
+
+
+def _not_queued(span_id: str) -> HTTPException:
+    # A span of another tenant answers exactly as one never queued.
+    return HTTPException(status_code=404, detail=f"Span {span_id} not in queue")
 
 
 def _review_label_values() -> List[str]:
@@ -402,16 +421,19 @@ async def list_review_labels() -> Dict[str, List[str]]:
 
 
 @router.get("/annotations/queue")
-async def get_annotation_queue_status() -> Dict[str, Any]:
-    """Get annotation queue statistics and the first 50 requests of each list.
+async def get_annotation_queue_status(
+    tenant_id: str = _QUEUE_TENANT,
+) -> Dict[str, Any]:
+    """The tenant's annotation queue statistics and the first 50 requests of
+    each list.
 
     Assigned requests past their SLA deadline turn expired on this read.
     """
-    queue = get_annotation_queue()
+    queue = _tenant_queue(tenant_id)
     try:
         snapshot = await queue.snapshot(limit=50)
     except AnnotationQueueUnavailableError as exc:
-        raise _queue_unavailable(exc) from exc
+        raise _queue_unavailable(exc, queue) from exc
     return {
         "statistics": snapshot.statistics,
         "pending": [r.to_dict() for r in snapshot.pending],
@@ -421,57 +443,73 @@ async def get_annotation_queue_status() -> Dict[str, Any]:
 
 
 @router.get("/annotations/queue/{span_id}")
-async def get_annotation_request(span_id: str) -> Dict[str, Any]:
-    """Return one annotation request by span id."""
+async def get_annotation_request(
+    span_id: str, tenant_id: str = _QUEUE_TENANT
+) -> Dict[str, Any]:
+    """Return one of the tenant's annotation requests by span id."""
+    queue = _tenant_queue(tenant_id)
     try:
-        request = await get_annotation_queue().get(span_id)
+        request = await queue.get(span_id)
     except AnnotationQueueUnavailableError as exc:
-        raise _queue_unavailable(exc, span_id=span_id) from exc
+        raise _queue_unavailable(exc, queue, span_id=span_id) from exc
     if request is None:
-        raise HTTPException(status_code=404, detail=f"Span {span_id} not in queue")
+        raise _not_queued(span_id)
     return request.to_dict()
 
 
 @router.post("/annotations/queue/{span_id}/assign")
-async def assign_annotation(span_id: str, body: AssignRequest) -> Dict[str, Any]:
-    """Assign a pending annotation to a reviewer."""
-    queue = get_annotation_queue()
+async def assign_annotation(
+    span_id: str, body: AssignRequest, tenant_id: str = _QUEUE_TENANT
+) -> Dict[str, Any]:
+    """Assign one of the tenant's pending annotations to a reviewer."""
+    queue = _tenant_queue(tenant_id)
     try:
         request = await queue.assign(
             span_id=span_id, reviewer=body.reviewer, sla_hours=body.sla_hours
         )
         return {"status": "assigned", "annotation": request.to_dict()}
     except KeyError:
-        raise HTTPException(status_code=404, detail=f"Span {span_id} not in queue")
+        raise _not_queued(span_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except AnnotationQueueUnavailableError as exc:
-        raise _queue_unavailable(exc, span_id=span_id) from exc
+        raise _queue_unavailable(exc, queue, span_id=span_id) from exc
 
 
 @router.post("/annotations/queue/enqueue")
-async def enqueue_annotations(body: EnqueueBatchRequest) -> Dict[str, Any]:
-    """Enqueue a batch of annotation requests (worklist ingress).
+async def enqueue_annotations(
+    body: EnqueueBatchRequest, tenant_id: str = _QUEUE_TENANT
+) -> Dict[str, Any]:
+    """Enqueue a batch of the tenant's annotation requests (worklist ingress).
 
     Called by the scheduled annotation-identification cycle; also usable by
-    external systems. Duplicated span_ids (already in the queue) are skipped.
-    A batch that would take the open requests past the queue's limit is
+    external systems. Every request names the tenant in its ``tenant_id``; a
+    request naming none or another tenant refuses the batch with 400.
+    Duplicated span_ids (already in the tenant's queue) are skipped. A batch
+    that would take the tenant's open requests past the queue's limit is
     refused whole with 429.
     """
     from cogniverse_agents.routing.annotation_agent import AnnotationRequest
 
-    queue = get_annotation_queue()
-    try:
-        requests = [AnnotationRequest.from_dict(item) for item in body.requests]
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"Invalid request payload: {e}")
+    queue = _tenant_queue(tenant_id)
+    requests = []
+    for index, item in enumerate(body.requests):
+        try:
+            requests.append(AnnotationRequest.from_dict(item))
+        except (KeyError, ValueError, TypeError) as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid request payload: requests[{index}]: {e}",
+            )
 
     try:
         outcome = await queue.enqueue_batch(requests)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AnnotationQueueFullError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except AnnotationQueueUnavailableError as exc:
-        raise _queue_unavailable(exc) from exc
+        raise _queue_unavailable(exc, queue) from exc
     return {
         "enqueued": outcome.enqueued,
         "skipped": len(requests) - outcome.enqueued,
@@ -480,28 +518,30 @@ async def enqueue_annotations(body: EnqueueBatchRequest) -> Dict[str, Any]:
 
 
 @router.post("/annotations/queue/{span_id}/complete")
-async def complete_annotation(span_id: str, body: CompleteRequest) -> Dict[str, Any]:
-    """Mark an annotation as completed, persisting the label durably.
+async def complete_annotation(
+    span_id: str, body: CompleteRequest, tenant_id: str = _QUEUE_TENANT
+) -> Dict[str, Any]:
+    """Mark one of the tenant's annotations completed, persisting the label
+    durably.
 
     The request is claimed first, so of concurrent completions on any
     processes exactly one persists a label (the others get 409). The label is
     the whole value of the review — persistence happens BEFORE the
     completion, so a telemetry outage releases the claim and leaves the item
     open for retry (502) instead of silently discarding the reviewer's work.
-    Items enqueued without a tenant_id can't be persisted; they complete with
-    ``persisted: false``.
+    ``persisted`` is false only for a completion without a label.
     """
-    queue = get_annotation_queue()
+    queue = _tenant_queue(tenant_id)
     try:
         claim = await queue.begin_completion(span_id)
     except KeyError:
-        raise HTTPException(status_code=404, detail=f"Span {span_id} not in queue")
+        raise _not_queued(span_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except AnnotationCompletionInProgressError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AnnotationQueueUnavailableError as exc:
-        raise _queue_unavailable(exc, span_id=span_id) from exc
+        raise _queue_unavailable(exc, queue, span_id=span_id) from exc
 
     try:
         persisted = await _persist_label(claim.request, span_id, body)
@@ -514,7 +554,7 @@ async def complete_annotation(span_id: str, body: CompleteRequest) -> Dict[str, 
     except AnnotationCompletionInProgressError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AnnotationQueueUnavailableError as exc:
-        raise _queue_unavailable(exc, span_id=span_id) from exc
+        raise _queue_unavailable(exc, queue, span_id=span_id) from exc
     return {
         "status": "completed",
         "persisted": persisted,
@@ -553,13 +593,6 @@ async def _persist_label(request, span_id: str, body: CompleteRequest) -> bool:
                 f"{sorted(m.value for m in AnnotationLabel)}"
             ),
         )
-    if not request.tenant_id:
-        logger.warning(
-            "Annotation for span %s completed without tenant_id — label kept "
-            "in the queue only",
-            span_id,
-        )
-        return False
     storage = annotation_storage_mod.AnnotationStorage(
         tenant_id=request.tenant_id, agent_type=request.agent_type
     )
@@ -582,7 +615,7 @@ async def _persist_label(request, span_id: str, body: CompleteRequest) -> bool:
     return True
 
 
-async def _release_claim(queue: AnnotationQueue, claim) -> None:
+async def _release_claim(queue: TenantAnnotationQueue, claim) -> None:
     try:
         await queue.abandon_completion(claim)
     except AnnotationQueueUnavailableError as exc:

@@ -132,13 +132,13 @@ def serve_ops_runtime(
         tm.set_cluster_events(events)
         tm.set_task_event_store(task_events)
         admin.set_cluster_events(events)
-        agents.set_annotation_queue(
-            AnnotationQueue(
-                shared_state,
-                key_prefix=annotation_queue_prefix
-                or f"web-ops-test:annotation-queue:{uuid.uuid4().hex[:8]}",
-            )
+        annotation_queue = AnnotationQueue(
+            shared_state,
+            key_prefix=annotation_queue_prefix
+            or f"web-ops-test:annotation-queue:{uuid.uuid4().hex[:8]}",
         )
+        agents.set_annotation_queue(annotation_queue)
+        tm.set_annotation_queue(annotation_queue)
         stop = asyncio.Event()
         worker = None
         if ingest_processor is not None:
@@ -162,6 +162,7 @@ def serve_ops_runtime(
                 ingest_worker._task_events = None
             await close_redis()
             agents.set_annotation_queue(None)
+            tm.set_annotation_queue(None)
             tm.set_cluster_events(None)
             tm.set_task_event_store(None)
             admin.set_cluster_events(None)

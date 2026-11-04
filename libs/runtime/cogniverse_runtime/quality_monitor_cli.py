@@ -305,7 +305,7 @@ async def run_annotation_cycle(
     per the annotation thresholds, spans already carrying an annotation are
     dropped, the batch is capped at
     ``optimization_triggers.max_annotations_per_cycle``, and the remainder is
-    POSTed to the runtime's ``/agents/annotations/queue/enqueue`` worklist,
+    POSTed to the tenant's ``/agents/annotations/queue/enqueue`` worklist,
     which every runtime process shares and which skips spans already queued.
     """
     import httpx
@@ -361,7 +361,6 @@ async def run_annotation_cycle(
             if request.span_id in annotated_ids:
                 already_annotated += 1
                 continue
-            request.tenant_id = tenant_id
             to_enqueue.append(request)
 
     if len(to_enqueue) > triggers.max_annotations_per_cycle:
@@ -380,6 +379,7 @@ async def run_annotation_cycle(
         try:
             response = await client.post(
                 f"{runtime_url.rstrip('/')}/agents/annotations/queue/enqueue",
+                params={"tenant_id": tenant_id},
                 json=payload,
             )
             response.raise_for_status()

@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from cogniverse_core.agents.rlm_options import RLMOptions
+from cogniverse_core.common.tenant_utils import canonical_tenant_id
 from tests.e2e.cluster import RUNTIME, TENANT_ID
 from tests.e2e.conftest import GATEWAY_VIDEO_QUERIES, expected_gateway_routing
 from tests.e2e.loop_probe import LoopProbe, assert_loop_served
@@ -168,20 +169,23 @@ class TestAnnotationQueueE2E:
             "completed_at": None,
             "label": None,
             "agent_type": "routing",
-            "tenant_id": None,
+            "tenant_id": canonical_tenant_id(TENANT_ID),
         }
+        owner = {"tenant_id": TENANT_ID}
         with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
-            resp = client.get("/agents/annotations/queue")
+            resp = client.get("/agents/annotations/queue", params=owner)
             assert resp.status_code == 200
             initial = resp.json()
             assert set(initial) == {"statistics", "pending", "assigned", "expired"}
             assert set(initial["statistics"]) == {"total", "by_status", "by_priority"}
             initial_total = initial["statistics"]["total"]
-            absent = client.get(f"/agents/annotations/queue/{span_id}")
+            absent = client.get(f"/agents/annotations/queue/{span_id}", params=owner)
             assert absent.status_code == 404, absent.text[:300]
 
             enqueue = client.post(
-                "/agents/annotations/queue/enqueue", json={"requests": [request]}
+                "/agents/annotations/queue/enqueue",
+                params=owner,
+                json={"requests": [request]},
             )
             assert enqueue.status_code == 200, enqueue.text[:300]
             assert enqueue.json() == {
@@ -190,16 +194,25 @@ class TestAnnotationQueueE2E:
                 "queue_total": initial_total + 1,
             }
 
-            resp = client.get("/agents/annotations/queue")
+            resp = client.get("/agents/annotations/queue", params=owner)
             assert resp.status_code == 200
             data = resp.json()
             assert data["statistics"]["total"] == initial_total + 1
-            item = client.get(f"/agents/annotations/queue/{span_id}")
+            item = client.get(f"/agents/annotations/queue/{span_id}", params=owner)
             assert item.status_code == 200, item.text[:300]
             assert item.json() == request, item.json()
+            foreign = client.get(
+                f"/agents/annotations/queue/{span_id}",
+                params={"tenant_id": f"e2eother{uuid.uuid4().hex[:8]}:main"},
+            )
+            assert (foreign.status_code, foreign.json()) == (
+                404,
+                {"detail": f"Span {span_id} not in queue"},
+            )
 
             assign = client.post(
                 f"/agents/annotations/queue/{span_id}/assign",
+                params=owner,
                 json={"reviewer": "e2e-reviewer", "sla_hours": 1},
             )
             assert assign.status_code == 200, assign.text[:300]
@@ -214,6 +227,7 @@ class TestAnnotationQueueE2E:
 
             complete = client.post(
                 f"/agents/annotations/queue/{span_id}/complete",
+                params=owner,
                 json={"reasoning": "e2e lifecycle", "annotator": "e2e"},
             )
             assert complete.status_code == 200, complete.text[:300]
@@ -225,28 +239,32 @@ class TestAnnotationQueueE2E:
             assert completed["annotation"]["status"] == "completed"
             assert completed["annotation"]["label"] is None
             assert datetime.fromisoformat(completed["annotation"]["completed_at"])
-            item = client.get(f"/agents/annotations/queue/{span_id}")
+            item = client.get(f"/agents/annotations/queue/{span_id}", params=owner)
             assert item.status_code == 200, item.text[:300]
             assert item.json() == completed["annotation"], item.json()
 
-            resp = client.get("/agents/annotations/queue")
+            resp = client.get("/agents/annotations/queue", params=owner)
             assert resp.status_code == 200
             final = resp.json()
             assert span_id not in {r["span_id"] for r in final["pending"]}
             assert span_id not in {r["span_id"] for r in final["assigned"]}
 
     def test_assign_nonexistent_returns_404(self):
+        owner = {"tenant_id": TENANT_ID}
         with httpx.Client(base_url=RUNTIME, timeout=10.0) as client:
             resp = client.post(
                 "/agents/annotations/queue/nonexistent-span-id/assign",
+                params=owner,
                 json={"reviewer": "test"},
             )
             assert resp.status_code == 404
 
     def test_complete_nonexistent_returns_404(self):
+        owner = {"tenant_id": TENANT_ID}
         with httpx.Client(base_url=RUNTIME, timeout=10.0) as client:
             resp = client.post(
                 "/agents/annotations/queue/nonexistent-span-id/complete",
+                params=owner,
                 json={"label": "correct_routing"},
             )
             assert resp.status_code == 404
