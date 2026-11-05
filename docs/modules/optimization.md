@@ -29,7 +29,8 @@ libs/runtime/cogniverse_runtime/
 │                                    # cleanup | triggered | simba | workflow | gateway-thresholds |
 │                                    # online-routing-eval | llm-annotate | online-eval | profile | entity-extraction |
 │                                    # synthetic |
-│                                    # rollback | ab-compare | egress-netpol | monthly-reports
+│                                    # rollback | ab-compare | egress-netpol | monthly-reports |
+│                                    # pause-serving | resume-serving
 ├── quality_monitor_cli.py          # QualityMonitor driver — submits `--mode triggered` Argo Workflows
 │                                    #   on quality drops; `--once` forces a distillation pass
 └── routers/tenant.py               # POST /admin/tenant/{id}/optimize (on-demand submit) + status/cancel/retry
@@ -1172,9 +1173,9 @@ curl -X POST http://localhost:8000/admin/tenant/acme:production/optimize \
 curl http://localhost:8000/admin/tenant/acme:production/optimize/runs/opt-gateway-acme-...
 # Returns: {"phase": "Succeeded", "started_at": "...", "finished_at": "...", "message": ""}
 
-# Terminate a running Workflow:
+# Stop a running Workflow (Argo's stop: its exit handler, e.g. a teacher run's restore, still runs):
 curl -X POST http://localhost:8000/admin/tenant/acme:production/optimize/runs/opt-gateway-acme-.../cancel
-# Returns the run as Argo holds it right after the terminate, e.g. {"phase": "Running", ...};
+# Returns the run as Argo holds it right after the stop, e.g. {"phase": "Running", ...};
 # once Argo finishes it, status and the run list report it as {"phase": "Cancelled", ...}
 
 # Retry a failed Workflow (restarts only the failed nodes, reuses successful ones):
@@ -1189,7 +1190,7 @@ ends a run cancelled while it waited on the tenant mutex `Succeeded` (its step
 retried; start a new one.
 
 The status, cancel, and retry endpoints scope each action to the path
-tenant. Before returning status or issuing the terminate/retry, the runtime
+tenant. Before returning status or issuing the stop/retry, the runtime
 reads the Workflow's `tenant-id` argument (falling back to the
 `cogniverse.ai/tenant` label) and compares its canonical form to the path
 tenant. A Workflow owned by another tenant — or carrying no tenant tag —

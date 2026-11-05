@@ -233,7 +233,9 @@ Run DSPy/optimizer modes (see [Optimization Modes Reference](#optimization-modes
 
 ### Workflow Steps
 
-The `{release}-optimization-runner` `WorkflowTemplate` is a single step, `run-optimizer`: it launches one runtime-image pod running `python -m cogniverse_runtime.optimization_cli --mode <mode> --tenant-id <tenant-id> --lookback-hours <lookback-hours>` under a per-tenant Argo mutex (`optimize-<tenant-id>`) so concurrent submits for the same tenant queue instead of racing. Multi-step pipelines (e.g. running several modes then restarting the runtime) are composed by CronWorkflows that call this template repeatedly with `templateRef` — see [Weekly Agent Optimization](#weekly-agent-optimization-release-agent-optimization-default-sunday-3-am-utc) for the concrete example.
+The `{release}-optimization-runner` `WorkflowTemplate`'s entrypoint `optimize` runs the step `run-optimizer`: one runtime-image pod running `python -m cogniverse_runtime.optimization_cli --mode <mode> --tenant-id <tenant-id> --lookback-hours <lookback-hours>` under a per-tenant Argo mutex (`optimize-<tenant-id>`) so concurrent submits for the same tenant queue instead of racing.
+
+When the teacher is on demand (`inference.vllm_llm_teacher` enabled at `replicaCount: 0`, as `values.rocm.yaml` ships it), a mode in `argo.optimization.teacherRun.modes` (`entity-extraction`, `profile`, `routing`, `simba`, `triggered`, `unified`: the modes whose optimizer calls the teacher) runs as `teacher-run` instead, holding the `optimization-teacher` mutex: `make-room-for-teacher` records the pause (`optimization_cli --mode pause-serving`), scales each deployment in `argo.optimization.teacherRun.pauses` (`vllm_omni_embed`, `vllm_asr`, `ingestor`) to 0 and the teacher to 1, then `run-optimizer` runs; the optimizer waits for the teacher to answer within its boot deadline. The workflow's exit handler `restore-after-optimize` runs `restore-serving` on success, failure and stop alike: under the same mutex it scales the teacher to 0, the paused deployments back to their chart replica counts, and clears the pause (`--mode resume-serving`). Holding the mutex for the restore means one run's restore never stops the teacher under another run. The steps scale with `argo.kubectlImage`; the workflow service account may `get`/`patch` `deployments/scale` on exactly those deployments. While a run holds the teacher, uploads queue until the ingestors return, and a search on a profile whose encoder is paused answers that it is paused (see `degraded_profiles` in [runtime.md](../modules/runtime.md)). The weekly agent optimization holds the same mutex around its whole pipeline and restores on exit. Multi-step pipelines (e.g. running several modes then restarting the runtime) are composed by CronWorkflows that call this template repeatedly with `templateRef` — see [Weekly Agent Optimization](#weekly-agent-optimization-release-agent-optimization-default-sunday-3-am-utc) for the concrete example.
 
 ### Submit Workflow
 
@@ -251,7 +253,8 @@ argo submit -n cogniverse \
 # (see libs/runtime/cogniverse_runtime/optimization_cli.py build_parser()):
 #   cleanup, triggered, simba, workflow, gateway-thresholds,
 #   online-routing-eval, profile, entity-extraction, synthetic, routing,
-#   unified, rollback, ab-compare, egress-netpol, monthly-reports
+#   unified, rollback, ab-compare, egress-netpol, monthly-reports,
+#   pause-serving, resume-serving
 #
 # The runtime's POST /admin/tenant/{id}/optimize endpoint only allows the
 # subset it considers safe for on-demand, per-tenant triggering:
@@ -556,6 +559,8 @@ All scheduled and on-demand optimization ultimately runs one `--mode` of `cogniv
 | `rollback` | Restores a tenant's active prompts/demos artifacts to a prior snapshotted version (self-reversible — snapshots the current version first) | `ArtifactManager` version history |
 | `ab-compare` | Runs `RLMABRunner` over a Phoenix queries dataset to compare two RLM configurations ("arms"), emitting an `rlm.ab_compare` span per row | a saved Phoenix dataset (`query`/`context` columns) |
 | `egress-netpol` | Emits Kubernetes `NetworkPolicy` YAMLs from each agent's `network_policies.deny_all_other` policy config | policy YAMLs on disk, not spans |
+| `pause-serving` | Records that run `--run` stops the inference services `--services` (comma-separated), so a search on a stopped encoder answers that it is paused | config store (`serving_pause`) |
+| `resume-serving` | Clears that record | config store (`serving_pause`) |
 | `cleanup` | Memory/log/temp/config housekeeping (no tenant) — see [Daily Cleanup](#daily-cleanup-cogniverse-daily-cleanup-4-am-utc) | DB/filesystem state |
 | `monthly-reports` | Usage + performance JSON reports (no tenant) — see [Monthly Reports](#monthly-reports-cogniverse-monthly-reports-1st-of-month-5-am-utc) | Phoenix spans |
 

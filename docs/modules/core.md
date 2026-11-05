@@ -124,7 +124,8 @@ cogniverse_core/
 ├── ingestion/                   # Ingestion failure contract (see Ingestion Exceptions section)
 │   └── exceptions.py            # PipelineException hierarchy, segment failure records, is_transient_failure
 ├── query/                       # Query encoding utilities (see Query Encoding section)
-│   └── encoders.py              # QueryEncoder implementations + QueryEncoderFactory
+│   ├── encoders.py              # QueryEncoder implementations + QueryEncoderFactory
+│   └── serving_pause.py         # Services an optimization run has stopped
 ├── factories/                   # Factory classes
 │   └── backend_factory.py       # BackendFactory for creating backend instances
 ├── interfaces/                  # Protocol interfaces (re-exports, no local classes)
@@ -1163,6 +1164,17 @@ as the `/search` path does.
   its inference service did not serve the request. Carries `profile`,
   `service` (the name the profile configures) and `endpoint` (the resolved
   sidecar URL), and chains the underlying failure.
+
+`query/serving_pause.py` records which inference services an optimization run
+has stopped to make room for the on-demand teacher, in the config store
+(system tenant, scope `SYSTEM`, service `serving_pause`, key `optimization`):
+`record_serving_pause(store, run, services)` and `clear_serving_pause(store)`
+are called by `optimization_cli --mode pause-serving | resume-serving`;
+`current_serving_pause(store)` returns a `ServingPause(run, services)` or
+`None` and raises when the store cannot be read. The search agent turns an
+`EncoderUnavailableError` whose service is paused into `ServingPausedError`
+(`profile`, `service`, `run`), whose message says the profile is paused for
+that run.
 
 `VespaSearchBackend.search` raises these when it builds or calls the encoder a
 profile declares, so a sidecar outage is never reported as a missing

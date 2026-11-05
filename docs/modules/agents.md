@@ -1968,8 +1968,13 @@ SearchAgent was enhanced to support ensemble mode, allowing it to query multiple
 `_search_ensemble` returns an `EnsembleOutcome`: the fused hits, `searched`
 (the profiles whose search ran) and `degraded` (`(profile, reason)` for a leg
 that could not encode its query or whose search raised, with `reason` in
-`encode_failed` / `search_failed`; a leg is `encode_failed` when its search
-raised a typed encoder fault). Each leg's encoder is the one its profile
+`encode_failed` / `search_failed` / `paused_for_optimization`; a leg is
+`encode_failed` when its search raised a typed encoder fault, and
+`paused_for_optimization` when that fault's service is in the pause an
+optimization run recorded (`current_serving_pause`). A single-profile text
+search on a paused encoder raises `ServingPausedError`, whose message names the
+profile, the run and the service; a pause record that cannot be read raises
+the store's error). Each leg's encoder is the one its profile
 declares (`build_query_encoder`, the resolution `POST /search` uses); profiles
 with the same `query_encoder_identity` share one `SharedQueryEncoder`, so one
 encode, and a leg encodes only when its ranking strategy needs embeddings. `SearchOutput.profiles` names the legs that ran and

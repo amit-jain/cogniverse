@@ -75,13 +75,16 @@ is determined by `api_base`, not the prefix.
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | NodePort | 29011 |
-| Default state | **`enabled: false`, `replicaCount: 0`** — scale-to-zero |
+| Default state | **`enabled: true`, `replicaCount: 0`** — on demand |
 | `--max-model-len` | 262144 |
 
-The teacher is **scaled to zero by default** because it's only needed
-when `cogniverse_runtime.optimization_cli` runs prompt optimization with
-a teacher configured (the larger model proposes few-shot demos for the
-optimizer to evaluate). Bring it up before optimization runs:
+The teacher is **on demand**: it is needed only while
+`cogniverse_runtime.optimization_cli` runs a mode that calls it (the larger
+model proposes few-shot demos for the optimizer to evaluate), and each such
+run scales it up and back down itself (see the optimization runner in
+[argo-workflows.md](argo-workflows.md#workflow-steps)). An on-demand service is
+left out of `INFERENCE_SERVICE_URLS` and the startup sequence, and the router
+serves the pro tier from the student. To bring it up by hand:
 
 ```bash
 kubectl scale deployment/cogniverse-vllm-llm-teacher -n cogniverse --replicas=1
