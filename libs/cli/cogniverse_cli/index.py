@@ -162,12 +162,14 @@ def collect_files(root: Path, content_type: str) -> List[Path]:
 
     - ``code``: only files with known code extensions
     - ``docs``: everything else except obviously-binary / junk extensions
+
+    Empty files are skipped: there is nothing in them to index.
     """
     files: List[Path] = []
     gitignore_patterns = _load_gitignore(root)
 
     for path in root.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or path.stat().st_size == 0:
             continue
         if _should_ignore(path):
             continue

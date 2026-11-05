@@ -158,7 +158,7 @@ def test_terminal_ingest_with_invalid_document_count_is_not_reported_as_indexed(
     documents_fed,
     error_fragment: str,
 ) -> None:
-    (tmp_path / "empty.py").write_text("")
+    (tmp_path / "empty.py").write_text("x = 1\n")
     _mount_httpx(monkeypatch, _invalid_document_count_handler(documents_fed))
 
     summary = index_cli.index_files(

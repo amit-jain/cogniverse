@@ -2098,6 +2098,34 @@ class TestUploadRealStack:
         )
         assert (queued, index) == (depth, 0)
 
+    @pytest.mark.asyncio
+    async def test_an_empty_file_is_refused_and_queues_nothing(
+        self, real_stack, http_client
+    ):
+        """An empty file has nothing to index: the upload answers 400 naming
+        it and nothing reaches the queue, rather than a job that fails in
+        segmentation."""
+        from cogniverse_runtime.ingestion_worker import queue
+
+        canonical_tenant = f"{TENANT_ID}:{TENANT_ID}"
+        redis = real_stack["redis"]
+        depth = await queue.queue_depth(redis)
+
+        response = await http_client.post(
+            "/ingestion/upload",
+            files={"file": ("empty.mp4", io.BytesIO(b""), "video/mp4")},
+            data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
+        )
+
+        assert (response.status_code, response.json()) == (
+            400,
+            {"detail": "Upload empty.mp4 is empty; there is nothing to index."},
+        )
+        assert (
+            await queue.queue_depth(redis),
+            await redis.exists(queue.tenant_ingests_key(canonical_tenant)),
+        ) == (depth, 0)
+
     @staticmethod
     def _blank_system_config_field(monkeypatch, **overrides):
         """Route infra checks read SystemConfig (the authoritative source),

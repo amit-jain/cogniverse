@@ -657,6 +657,11 @@ async def upload_video(
     )
 
     content = await _read_capped(file, MAX_UPLOAD_BYTES)
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Upload {file.filename} is empty; there is nothing to index.",
+        )
     try:
         # Sync boto3 put_object (up to 5 GiB) — run off the event loop so the
         # whole MinIO transfer doesn't freeze the runtime.
