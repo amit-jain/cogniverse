@@ -1036,8 +1036,14 @@ to catch.
   is a dotted `cogniverse_*` module path, optionally `:attribute`). An import
   inside `try/except ImportError` may instead be declared in an
   optional-dependency extra. A declared package nothing imports fails too, and
-  the declared graph, extras included, has no cycle. Runs in the unit
-  selection and in `test-integrity.yml`.
+  the declared graph, extras included, has no cycle. Every third-party
+  module a package imports, at any level or as a string handed to
+  `importlib.import_module`, must be provided (per
+  `importlib.metadata.packages_distributions()`) by a distribution in the
+  transitive closure of its `dependencies`, or of an extra when the import
+  sits inside `try/except ImportError`; the imports no package declares are
+  pinned exactly in `UNDECLARED_THIRD_PARTY`. Runs in the unit selection and
+  in `test-integrity.yml`.
 - `tests/common/isolated_install/test_isolated_install.py` (marker
   `isolated_install`, job `isolated-install` in `test-integrity.yml`) — per
   package, a fresh virtualenv holding exactly `uv export --package <name>`'s

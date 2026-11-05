@@ -16,6 +16,7 @@ dependencies = [
     "pillow==12.2.0",
     "tabulate==0.10.0",
     "opentelemetry-exporter-otlp-proto-http==1.41.0",
+    "arize-phoenix-client==3.5.0",
 ]
 
 [project.scripts]
