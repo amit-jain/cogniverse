@@ -116,18 +116,15 @@ def _refused_listing(live_backend, query_dict: dict) -> list:
     return ast.literal_eval(message[len(prefix) :])
 
 
-def _route_search(client, tenant: str, profile: str, query: str):
-    """Search ``tenant`` through POST /search/: (status, body)."""
-    response = client.post(
-        "/search/",
-        json={
-            "query": query,
-            "profile": profile,
-            "strategy": "semantic_search",
-            "tenant_id": tenant,
-            "top_k": 5,
-        },
-    )
+def _route_search(
+    client, tenant: str, profile: str, query: str, strategy="semantic_search"
+):
+    """Search ``tenant`` through POST /search/: (status, body). ``strategy``
+    None leaves the rank profile to the profile's own default."""
+    request = {"query": query, "profile": profile, "tenant_id": tenant, "top_k": 5}
+    if strategy is not None:
+        request["strategy"] = strategy
+    response = client.post("/search/", json=request)
     return response.status_code, response.json()
 
 
@@ -273,6 +270,13 @@ def test_admin_profile_post_makes_search_route_return_ingested_doc(
         f"POST /search/ for profile {profile_name!r} on schema "
         f"{tenant_schema!r} did not return exactly the ingested document."
     )
+    # Naming no strategy searches with the schema's own: agent_memories has
+    # no "default" rank profile, so the backend resolves "hybrid".
+    status, unnamed = _route_search(
+        wired_app, tenant_id, profile_name, unique_token, strategy=None
+    )
+    assert (status, unnamed["strategy"]) == (200, "hybrid"), unnamed
+    assert [hit["document_id"] for hit in unnamed["results"]] == [doc_id]
 
     # --- Another tenant neither resolves nor sees it -----------------
     visible_to_other = list(

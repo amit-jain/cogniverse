@@ -767,9 +767,12 @@ class SearchResultBatch(list):
         num_collapsed_documents: int = 0,
         total_count: Optional[int] = None,
         source_search_incomplete: bool = False,
+        ranking_strategy: Optional[str] = None,
     ):
         super().__init__(results or [])
         self.result_granularity = result_granularity
         self.num_collapsed_documents = num_collapsed_documents
         self.total_count = total_count
         self.source_search_incomplete = source_search_incomplete
+        # The rank profile the backend searched with, named or resolved.
+        self.ranking_strategy = ranking_strategy

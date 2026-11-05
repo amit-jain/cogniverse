@@ -288,6 +288,9 @@ class SearchService:
                 }
                 with self._leased_backend(profile, profile_config) as search_backend:
                     results = search_backend.search(query_dict)
+                for span_ctx in (backend_span_ctx, search_span_ctx):
+                    # The rank profile the backend resolved, named or not.
+                    span_ctx.set_attribute("strategy", results.ranking_strategy)
 
                 # Serialize the result rows once and record the same payload on
                 # both the RETRIEVER (backend) and CHAIN (search) spans.

@@ -854,6 +854,11 @@ the streamed `final` event's `data`, carry `source_search_incomplete`.
 `source`; other profiles keep `segment` unless their config opts into a
 different default.
 
+An omitted `strategy` searches with the profile's own default rank profile:
+the content type's `default_profiles` strategy, else the profile's
+`default_ranking`, else the schema's `default`, `hybrid` or first rank profile.
+The response's `strategy` names the rank profile the search ran with; an error
+body's `strategy` is the one requested (`null` when none was).
 The profile's query encoder is built only when the resolved strategy needs
 query embeddings, so a text-only strategy (`bm25_only`) answers whether or not
 the profile's encoder service is configured or reachable. An encoder failure

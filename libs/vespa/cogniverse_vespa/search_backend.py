@@ -1780,6 +1780,7 @@ class VespaSearchBackend(SearchBackend):
                 f"query={query_text!r}"
             )
 
+            results.ranking_strategy = strategy_name
             return results
 
         except Exception as e:

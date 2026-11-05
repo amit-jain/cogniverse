@@ -131,7 +131,8 @@ class SearchRequest(BaseModel):
 
     query: str = Field(..., min_length=1)
     profile: Optional[str] = None
-    strategy: Optional[str] = "default"
+    # None searches with the profile's own default rank profile.
+    strategy: Optional[str] = None
     result_granularity: Optional[Literal["source", "segment"]] = None
     # Bounded like the graph search route: a negative value reached Vespa as
     # hits=<0 (backend 400 -> customer 500) and an unbounded one is a
@@ -305,7 +306,7 @@ async def search(
                             "data": {
                                 "query": request.query,
                                 "profile": profile,
-                                "strategy": request.strategy,
+                                "strategy": results.ranking_strategy,
                                 "results_count": len(results),
                                 "results": [r.to_dict() for r in results],
                                 "source_search_incomplete": (
@@ -352,7 +353,7 @@ async def search(
                 return SearchResponse(
                     query=request.query,
                     profile=profile,
-                    strategy=request.strategy,
+                    strategy=results.ranking_strategy,
                     results_count=len(results),
                     results=[r.to_dict() for r in results],
                     source_search_incomplete=results.source_search_incomplete,
