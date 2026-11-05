@@ -40,15 +40,15 @@ RESERVED_GIB = {
     "desktop and daemons": 10.0,
     "test containers": 12.0,
     # Pool-allocating pods that declare no fraction, reserved at their
-    # memory limits (2 x 4Gi). See test_pool_pods_declare_a_fraction_or_limit.
-    "pylate pods": 8.0,
+    # memory limits (4Gi + 2Gi). See test_pool_pods_declare_a_fraction_or_limit.
+    "pylate pods": 6.0,
     # CPU-only, but reserved at its limit rather than its request because the
     # limit is what it may actually take.
-    "gliner": 8.0,
+    "gliner": 6.0,
     "page cache slack": 8.0,
 }
 # Bounded by what is left of system RAM after RESERVED_GIB, not by the nominal
-# pool: 123.46 - 77.5 = 45.96 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
+# pool: 123.46 - 73.5 = 49.96 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
 MAX_UTILIZATION_SUM = 0.47
 
 pytestmark = pytest.mark.skipif(
@@ -118,8 +118,8 @@ def _rocm_utilizations(*extra: str) -> dict[str, float]:
 def test_reserved_ram_leaves_the_expected_pool_share_for_models():
     reserved = sum(RESERVED_GIB.values())
 
-    assert reserved == 77.5
-    assert round(SYSTEM_RAM_GIB - reserved, 2) == 45.96
+    assert reserved == 73.5
+    assert round(SYSTEM_RAM_GIB - reserved, 2) == 49.96
     # The ceiling has to be buyable out of what is left after the reservations
     # above, not merely out of the nominal pool.
     assert round(MAX_UTILIZATION_SUM * POOL_GIB, 2) == 45.12
@@ -227,7 +227,7 @@ def test_pool_pods_declare_a_fraction_or_limit():
         # PyTorch services: the caching allocator has no fraction knob, so
         # their declared bound is the memory limit, reserved above.
         "colbert_pylate": {"fraction": None, "limit_gib": 4.0},
-        "code_colbert_pylate": {"fraction": None, "limit_gib": 4.0},
+        "code_colbert_pylate": {"fraction": None, "limit_gib": 2.0},
     }
 
     unbounded = {
@@ -246,10 +246,10 @@ def test_fraction_free_pool_pods_are_reserved_at_their_limits():
     )
 
     assert limit_bounded == ["code_colbert_pylate", "colbert_pylate"]
-    assert sum(pods[name]["limit_gib"] for name in limit_bounded) == 8.0
+    assert sum(pods[name]["limit_gib"] for name in limit_bounded) == 6.0
     # The reserve above must cover them, or they are consuming pool the
     # budget already promised to something else.
-    assert RESERVED_GIB["pylate pods"] == 8.0
+    assert RESERVED_GIB["pylate pods"] == 6.0
 
 
 def test_budget_guard_rejects_an_unbounded_pool_pod():
@@ -329,3 +329,21 @@ def test_request_bounds_render_as_plain_integers():
     for service, bounds in _pylate_request_limits().items():
         for name, value in bounds.items():
             assert str(int(value)) == value, f"{service}.{name} is not an integer"
+
+
+def test_a_teacher_run_keeps_the_pool_within_the_budget():
+    """While a teacher run holds the teacher, the services it pauses
+    (argo.optimization.teacherRun.pauses) are stopped; what stays resident,
+    teacher included, must fit the same cap as serving."""
+    values = yaml.safe_load((CHART_PATH / "values.yaml").read_text())
+    pauses = set(values["argo"]["optimization"]["teacherRun"]["pauses"])
+    utilizations = _rocm_utilizations()
+
+    running = {k: v for k, v in utilizations.items() if k not in pauses}
+
+    assert running == {
+        "vllm_llm_student": 0.22,
+        "vllm_llm_teacher": 0.2,
+        "denseon": 0.05,
+    }
+    assert round(sum(running.values()), 4) <= MAX_UTILIZATION_SUM

@@ -68,8 +68,8 @@ def test_the_quality_monitor_limit_covers_its_measured_peak():
     flywheel tenant's 24 h window of 10,000 spans with every attribute: that
     pull raised a 118 MiB process to 1617 MiB. Pulling span ids, then only the
     annotated spans' rows, the cycle peaks at 355 MiB; the running pod sits at
-    588 MiB between cycles."""
+    588 MiB between cycles, so 1 GiB covers it with 0.4 GiB to spare."""
     assert _resources("cogniverse-quality-monitor") == {
-        "limits": {"cpu": "1", "memory": "3Gi"},
-        "requests": {"cpu": "250m", "memory": "3Gi"},
+        "limits": {"cpu": "1", "memory": "1Gi"},
+        "requests": {"cpu": "250m", "memory": "1Gi"},
     }

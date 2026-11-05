@@ -263,7 +263,8 @@ def _scheduled_memory_gib(documents: list[dict]) -> float:
         if document.get("kind") not in RESIDENT_KINDS:
             continue
         spec = document["spec"]["template"]["spec"]
-        replicas = document["spec"].get("replicas", 1) or 1
+        # An on-demand deployment (replicas 0) holds nothing while idle.
+        replicas = document["spec"].get("replicas", 1)
         running = sum(
             _quantity_gib(
                 ((c.get("resources") or {}).get("requests") or {}).get("memory")
@@ -361,9 +362,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(total, 2) == 104.00, (
+    assert round(total, 2) == 90.00, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 104.00Gi"
+        "not the pinned 90.00Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -371,28 +372,24 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     )
 
 
-def test_local_chat_serving_overcommits_this_host_by_the_overlay_delta():
-    """Serving both chat models locally exceeds this host by the overlay's 44Gi.
-
-    values.modal-llm.yaml states that figure in prose; this checks it against
-    the render.
+def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
+    """Serving the chat models locally fits this host; the Modal overlay
+    returns the student's 24Gi (the teacher is on demand and holds nothing
+    while idle). values.modal-llm.yaml states that figure in prose; this
+    checks it against the render.
     """
     local = _scheduled_memory_gib(_render_as_deployed())
     modal = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(local - modal, 2) == 44.00, (
-        f"the Modal overlay returns {local - modal:.2f}Gi, not the 44Gi its "
+    assert round(local - modal, 2) == 24.00, (
+        f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert round(local, 2) == 148.00, (
+    assert round(local, 2) == 114.00, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 148.00Gi"
+        "not the pinned 114.00Gi"
     )
-    assert local > SYSTEM_RAM_GIB, (
-        f"local chat serving now fits in {SYSTEM_RAM_GIB}Gi ({local:.2f}Gi); "
-        "the Modal overlay is no longer required on this host and the deploy "
-        "path's serving default should be revisited"
-    )
+    assert local <= SYSTEM_RAM_GIB
 
 
 # One runtime process at its measured peak: the dev cluster runtime pod's
@@ -460,3 +457,73 @@ def test_more_workers_than_the_limit_holds_are_caught():
     assert (workers, limit) == (2, 3.0)
     assert round(_runtime_memory_needed_gib(workers), 2) == 3.78
     assert _runtime_memory_needed_gib(workers) > limit
+
+
+# The e2e cluster's own additions on top of the shipped k3s + rocm values:
+# the face service its corpus needs (2Gi under values.rocm.yaml).
+E2E_ADDED_GIB = 2.0
+# One optimization workflow step (run-optimizer's request).
+WORKFLOW_STEP_GIB = 4.0
+# What a teacher run stops for room (argo.optimization.teacherRun.pauses at
+# their rocm requests: vllm_colpali 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
+# two 2Gi ingestors) and what it starts (the teacher, 20Gi).
+TEACHER_RUN_FREES_GIB = 38.0
+TEACHER_GIB = 20.0
+
+
+def _render_overlays(*files: str) -> list[dict]:
+    command = ["helm", "template", "cogniverse", str(CHART_PATH)]
+    for name in files:
+        command += ["-f", str(name)]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    return [d for d in yaml.safe_load_all(result.stdout) if d]
+
+
+def _host_budget(total: float) -> dict:
+    return {
+        "serving": total + E2E_ADDED_GIB + WORKFLOW_STEP_GIB,
+        "teacher run": total
+        + E2E_ADDED_GIB
+        - TEACHER_RUN_FREES_GIB
+        + TEACHER_GIB
+        + WORKFLOW_STEP_GIB,
+    }
+
+
+def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
+    total = _scheduled_memory_gib(
+        _render_overlays(
+            CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml"
+        )
+    )
+    budget = _host_budget(total)
+
+    assert total == 114.0
+    assert budget == {"serving": 120.0, "teacher run": 102.0}
+    assert max(budget.values()) <= SYSTEM_RAM_GIB
+
+
+def test_an_overlay_past_the_host_is_caught(tmp_path):
+    grown = tmp_path / "grown.yaml"
+    grown.write_text(
+        yaml.safe_dump(
+            {
+                "vespa": {
+                    "resources": {
+                        "limits": {"memory": "24Gi"},
+                        "requests": {"memory": "24Gi"},
+                    }
+                }
+            }
+        )
+    )
+    total = _scheduled_memory_gib(
+        _render_overlays(
+            CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
+        )
+    )
+
+    assert total == 126.0
+    assert _host_budget(total) == {"serving": 132.0, "teacher run": 114.0}
+    assert max(_host_budget(total).values()) > SYSTEM_RAM_GIB

@@ -59,7 +59,9 @@ argo:
     # the teacher, and restores both when it exits.
     teacherRun:
       modes: [entity-extraction, profile, routing, simba, triggered, unified]
-      pauses: [vllm_omni_embed, vllm_asr, ingestor]
+      # On a unified-memory host the teacher's GPU share must come out of
+      # these; see test_gpu_memory_budget.
+      pauses: [vllm_colpali, vllm_omni_embed, vllm_asr, ingestor]
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC

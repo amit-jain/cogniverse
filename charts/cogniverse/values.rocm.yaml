@@ -205,6 +205,7 @@ inference:
         cpu: "1"
         memory: "4Gi"
 
+  # Kernel memory peak 1.70 GiB over a day of serving; reserved with margin.
   code_colbert_pylate:
     enabled: true
     device: rocm
@@ -212,10 +213,34 @@ inference:
     resources:
       limits:
         cpu: "4"
-        memory: "4Gi"
+        memory: "2Gi"
       requests:
         cpu: "1"
-        memory: "4Gi"
+        memory: "2Gi"
+
+  # Peaks measured on this host (cgroup memory.peak) through the 2026-11-04
+  # walkthrough and the audio ingests after it: gliner 3.87 GiB, CLAP
+  # 1.17 GiB, face 1.25 GiB. Each reservation is its peak plus margin.
+  gliner:
+    resources:
+      limits:
+        memory: "6Gi"
+      requests:
+        memory: "6Gi"
+
+  clap_embed:
+    resources:
+      limits:
+        memory: "2Gi"
+      requests:
+        memory: "2Gi"
+
+  face_embed:
+    resources:
+      limits:
+        memory: "2Gi"
+      requests:
+        memory: "2Gi"
 
   denseon:
     enabled: true
@@ -271,6 +296,23 @@ inference:
 runtime:
   backend: rocm
   tunableOp: true
+  # Peak 355 MiB in an annotation cycle, 588 MiB between cycles
+  # (test_runtime_process_memory); 0.30 GiB through the walkthrough.
+  qualityMonitor:
+    resources:
+      limits:
+        memory: "1Gi"
+      requests:
+        memory: "1Gi"
+
+# Peak 5.85 GiB through the 2026-11-04 walkthrough's 44 ingests. 12Gi keeps
+# twice that and leaves this host room for a teacher run.
+vespa:
+  resources:
+    limits:
+      memory: "12Gi"
+    requests:
+      memory: "12Gi"
 
 llm:
   engine: vllm

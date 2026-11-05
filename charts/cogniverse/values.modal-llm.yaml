@@ -13,8 +13,8 @@
 #
 # Measured on gemma-4-e4b-it, 200-token completions: the local gfx1151 APU
 # serves ~18 tok/s; Modal on an H100 serves ~97 tok/s sequentially and ~687
-# tok/s aggregate across 8 concurrent requests. Disabling both pods also returns
-# 44Gi of node memory requests and roughly 40 GiB of GTT.
+# tok/s aggregate across 8 concurrent requests. Disabling the student returns
+# 24Gi of node memory requests; the teacher is on demand and holds none idle.
 inference:
   vllm_llm_student:
     # No externalUrl: the chart fails the render if this service has one,

@@ -2063,10 +2063,12 @@ def test_k3s_rocm_clap_embed_pod_is_cpu_only():
 
     resources = container["resources"]
     assert resources == {
-        "limits": {"cpu": "2", "memory": "6Gi"},
-        # Memory request equals the limit so the scheduler reserves what the
-        # pod may take; cpu stays burstable because exceeding it throttles.
-        "requests": {"cpu": "500m", "memory": "6Gi"},
+        # 2Gi: its cgroup peak was 1.17 GiB over the walkthrough's and seven
+        # more clips. Memory request equals the limit so the scheduler
+        # reserves what the pod may take; cpu stays burstable because
+        # exceeding it throttles.
+        "limits": {"cpu": "2", "memory": "2Gi"},
+        "requests": {"cpu": "500m", "memory": "2Gi"},
     }
     assert {e["name"]: e["value"] for e in container["env"]} == {
         "CLAP_EMBED_MODEL": "laion/clap-htsat-unfused",

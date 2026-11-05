@@ -30,6 +30,7 @@ TEACHER_MODES = [
 RUNNER = "cogniverse-optimization-runner"
 TEACHER = "cogniverse-vllm-llm-teacher"
 PAUSED = [
+    ("cogniverse-vllm-colpali", "1"),
     ("cogniverse-vllm-omni-embed", "1"),
     ("cogniverse-vllm-asr", "1"),
     ("cogniverse-ingestor", "2"),
@@ -251,7 +252,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_omni_embed,vllm_asr",
+            "vllm_colpali,vllm_omni_embed,vllm_asr",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -271,6 +272,7 @@ def test_the_restore_counts_follow_the_chart_replica_counts():
     docs = _render("ingestor.replicaCount=3", "inference.vllm_omni_embed.enabled=false")
     templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
     assert templates["restore-serving"]["steps"][1] == [
+        _scale("start-cogniverse-vllm-colpali", "cogniverse-vllm-colpali", "1"),
         _scale("start-cogniverse-vllm-asr", "cogniverse-vllm-asr", "1"),
         _scale("start-cogniverse-ingestor", "cogniverse-ingestor", "3"),
     ]
