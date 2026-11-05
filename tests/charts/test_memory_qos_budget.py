@@ -21,6 +21,8 @@ import pytest
 import yaml
 
 from tests.charts.test_gpu_memory_budget import RESERVED_GIB, SYSTEM_RAM_GIB
+from tests.utils.release_memory import quantity_gib as _quantity_gib
+from tests.utils.release_memory import scheduled_memory_gib as _scheduled_memory_gib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -53,23 +55,6 @@ def _render(*extra: str) -> list[dict]:
         f"helm template failed (exit {result.returncode}):\n{result.stderr}"
     )
     return [d for d in yaml.safe_load_all(result.stdout) if d]
-
-
-def _quantity_gib(value: str | None) -> float:
-    """Parse a Kubernetes memory quantity into GiB."""
-    if value is None:
-        return 0.0
-    text = str(value)
-    for suffix, scale in (
-        ("Gi", 1.0),
-        ("Mi", 1 / 1024),
-        ("Ki", 1 / 1024**2),
-        ("G", 1e9 / 1024**3),
-        ("M", 1e6 / 1024**3),
-    ):
-        if text.endswith(suffix):
-            return float(text[: -len(suffix)]) * scale
-    return float(text) / 1024**3
 
 
 def _resident_containers(documents: list[dict]) -> list[tuple[str, str, dict]]:
@@ -247,41 +232,6 @@ def _render_as_deployed(*extra: str) -> list[dict]:
         f"helm template failed (exit {result.returncode}):\n{result.stderr}"
     )
     return [d for d in yaml.safe_load_all(result.stdout) if d]
-
-
-def _scheduled_memory_gib(documents: list[dict]) -> float:
-    """Memory the scheduler must find for one copy of the release.
-
-    A pod's request is ``max(largest init container, sum of the run
-    containers)`` -- init containers run before the others, so their
-    reservations do not add. Summing all containers flat overstates any
-    workload with a heavy init container and understates nothing, so the
-    distinction has to be kept or the budget is measuring the wrong number.
-    """
-    total = 0.0
-    for document in documents:
-        if document.get("kind") not in RESIDENT_KINDS:
-            continue
-        spec = document["spec"]["template"]["spec"]
-        # An on-demand deployment (replicas 0) holds nothing while idle.
-        replicas = document["spec"].get("replicas", 1)
-        running = sum(
-            _quantity_gib(
-                ((c.get("resources") or {}).get("requests") or {}).get("memory")
-            )
-            for c in spec.get("containers", [])
-        )
-        init = max(
-            [
-                _quantity_gib(
-                    ((c.get("resources") or {}).get("requests") or {}).get("memory")
-                )
-                for c in spec.get("initContainers", [])
-            ]
-            or [0.0]
-        )
-        total += max(running, init) * replicas
-    return total
 
 
 def _rollouts(documents: list[dict]) -> dict[str, dict | None]:

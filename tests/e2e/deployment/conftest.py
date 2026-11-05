@@ -461,39 +461,10 @@ def _refuse_release_larger_than_the_node(documents: list[dict]) -> None:
     """
     import re as _re
 
-    def _gib(value):
-        if not value:
-            return 0.0
-        text = str(value)
-        for suffix, scale in (("Gi", 1.0), ("Mi", 1 / 1024), ("Ki", 1 / 1024**2)):
-            if text.endswith(suffix):
-                return float(text[: -len(suffix)]) * scale
-        return float(text) / 1024**3
+    from tests.utils.release_memory import workload_requests_gib
 
-    requested = 0.0
-    for document in documents:
-        if not document or document.get("kind") not in {
-            "Deployment",
-            "StatefulSet",
-            "DaemonSet",
-        }:
-            continue
-        spec = document["spec"]["template"]["spec"]
-        replicas = document["spec"].get("replicas", 1) or 1
-        running = sum(
-            _gib(((c.get("resources") or {}).get("requests") or {}).get("memory"))
-            for c in spec.get("containers", [])
-        )
-        # A pod reserves max(largest init container, sum of run containers):
-        # init containers finish before the others start.
-        init = max(
-            [
-                _gib(((c.get("resources") or {}).get("requests") or {}).get("memory"))
-                for c in spec.get("initContainers", [])
-            ]
-            or [0.0]
-        )
-        requested += max(running, init) * replicas
+    by_workload = workload_requests_gib(documents)
+    requested = sum(by_workload.values())
 
     meminfo = Path("/proc/meminfo").read_text()
     total_kb = int(_re.search(r"MemTotal:\s+(\d+) kB", meminfo).group(1))
@@ -501,9 +472,11 @@ def _refuse_release_larger_than_the_node(documents: list[dict]) -> None:
     if requested > node_gib:
         raise RuntimeError(
             f"this release requests {requested:.2f}Gi of memory but the node has "
-            f"{node_gib:.2f}Gi, so it cannot schedule. Serving the chat models "
-            "from Modal returns 44Gi and is how this host fits: rerun with "
-            "COGNIVERSE_LLM_SERVING=modal."
+            f"{node_gib:.2f}Gi, so it cannot schedule. Largest requests: "
+            + ", ".join(
+                f"{name} {gib:g}Gi"
+                for name, gib in sorted(by_workload.items(), key=lambda kv: -kv[1])[:5]
+            )
         )
 
 
