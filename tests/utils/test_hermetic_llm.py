@@ -328,6 +328,46 @@ class TestModalResolution:
         )
         assert modal.lookups == []
 
+    def test_an_unserved_on_demand_teacher_names_the_session_lease(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("COGNIVERSE_INFERENCE_API_KEY", raising=False)
+        monkeypatch.delenv("INFERENCE_SERVICE_URLS", raising=False)
+        modal = _ModalServing(TEACHER.model_id, TEACHER.model_revision)
+        dead = _dead_url()
+
+        with pytest.raises(LlmNotServedError) as caught:
+            modal.resolver(dead).resolve(TEACHER_MODEL)
+
+        assert str(caught.value) == (
+            f"vllm_llm_teacher ({TEACHER_MODEL}): cogniverse-e2e cluster serves "
+            f"nothing at {dead} (refused a connection); "
+            "COGNIVERSE_INFERENCE_API_KEY is not set, so no Modal endpoint can "
+            "be authenticated. Tests never start a model on this host; "
+            "inference.vllm_llm_teacher runs on demand at replicaCount 0 on the "
+            "cogniverse-e2e cluster: mark the test requires_teacher_model (or "
+            "consume a teacher_lm fixture) and the session brings it up through "
+            "tests/utils/teacher_lease.py, which runs the deployed "
+            "cogniverse-optimization-runner WorkflowTemplate's "
+            "make-room-for-teacher steps and restores serving when the session "
+            "ends."
+        )
+
+    def test_the_on_demand_remedy_follows_the_charts_replica_count(
+        self, tmp_path
+    ) -> None:
+        values = yaml.safe_load(hermetic_llm.CHART_VALUES.read_text())
+        values["inference"]["vllm_llm_teacher"]["replicaCount"] = 1
+        always_on = tmp_path / "values.yaml"
+        always_on.write_text(yaml.safe_dump(values))
+
+        assert hermetic_llm._cluster_remedy(
+            "vllm_llm_teacher", values_path=always_on
+        ) == (
+            "enable inference.vllm_llm_teacher.enabled with replicaCount >= 1 on "
+            "the cogniverse-e2e cluster"
+        )
+
 
 class TestClusterResolution:
     """The e2e cluster's host port for the service, before Modal."""

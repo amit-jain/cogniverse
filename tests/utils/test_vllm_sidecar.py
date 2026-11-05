@@ -791,6 +791,52 @@ def test_teacher_marker_requests_distinct_primary_and_teacher_roles(
     assert item._cogniverse_lm_roles == frozenset({"primary", "teacher"})
 
 
+def test_a_test_owning_the_teacher_lease_requests_no_lm_and_runs_first(
+    monkeypatch,
+    tmp_path,
+):
+    """A test that scales the teacher itself must not get the session lease,
+    and must run before an LM test sets that lease up."""
+    import tests.conftest as root_conftest
+
+    class FixtureInfo:
+        initialnames = ()
+
+    def make_item(name: str, *markers):
+        class Item:
+            path = tmp_path / "tests" / "utils" / f"{name}.py"
+            nodeid = name
+            fixturenames: list[str] = []
+            own_markers = [marker.mark for marker in markers]
+            _fixtureinfo = FixtureInfo()
+
+            def get_closest_marker(self, marker_name):
+                return next(
+                    (m for m in self.own_markers if m.name == marker_name),
+                    None,
+                )
+
+            def add_marker(self, marker):
+                self.own_markers.append(marker.mark)
+
+        return Item()
+
+    monkeypatch.setattr(root_conftest, "_whisper_local_installed", lambda: True)
+    plain = make_item("plain")
+    lm = make_item("lm", pytest.mark.requires_lm)
+    teacher = make_item("teacher", pytest.mark.requires_teacher_model)
+    owner = make_item("owner", pytest.mark.requires_teacher_model(owns_lease=True))
+    items = [plain, lm, teacher, owner]
+
+    root_conftest.pytest_collection_modifyitems(items)
+
+    assert [item.nodeid for item in items] == ["owner", "plain", "lm", "teacher"]
+    assert owner.fixturenames == []
+    assert getattr(owner, "_cogniverse_lm_roles", None) is None
+    assert teacher._cogniverse_lm_roles == frozenset({"primary", "teacher"})
+    assert lm._cogniverse_lm_roles == frozenset({"primary"})
+
+
 def test_requires_lm_provisioning_precedes_local_lm_fixture(monkeypatch, tmp_path):
     import tests.conftest as root_conftest
 
@@ -1197,13 +1243,27 @@ def test_root_lm_fixture_uses_exact_gemma_provisioner(monkeypatch, tmp_path):
     class Session:
         items = [Item()]
 
+    finalizers: list = []
+
     class Request:
         session = Session()
 
+        def addfinalizer(self, finalizer):
+            finalizers.append(finalizer)
+
+    events: list[str] = []
+
     def provision(model=GEMMA, deadline_s=900.0):
         provision_calls.append((model, deadline_s))
+        events.append(f"resolve {model}")
         port = 29110 if model == GEMMA else 29111
         return f"http://127.0.0.1:{port}/v1"
+
+    import tests.utils.teacher_lease as teacher_lease
+
+    monkeypatch.setattr(
+        teacher_lease, "lease_teacher_for_session", lambda: events.append("lease")
+    )
 
     def activate(primary_api_base, teacher_api_base, *, source_config):
         activation_calls.append((primary_api_base, teacher_api_base, source_config))
@@ -1238,6 +1298,8 @@ def test_root_lm_fixture_uses_exact_gemma_provisioner(monkeypatch, tmp_path):
             )
         ]
         assert process_commands == []
+        assert events == [f"resolve {GEMMA}", "lease", f"resolve {TEACHER_GEMMA}"]
+        assert finalizers == [teacher_lease.release_session_teacher]
         assert root_conftest.os.environ["TEST_LLM_MODEL"] == GEMMA
         assert (
             root_conftest.os.environ["TEST_LLM_API_BASE"] == "http://127.0.0.1:29110/v1"

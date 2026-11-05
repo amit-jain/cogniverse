@@ -169,7 +169,8 @@ def pytest_collection_modifyitems(items):
             roles.add("primary")
         if item.get_closest_marker("requires_lm") is not None:
             roles.add("primary")
-        if item.get_closest_marker("requires_teacher_model") is not None:
+        teacher_marker = item.get_closest_marker("requires_teacher_model")
+        if teacher_marker is not None and not teacher_marker.kwargs.get("owns_lease"):
             roles.update(("primary", "teacher"))
         if _requests_teacher_lm(item):
             roles.update(("primary", "teacher"))
@@ -188,6 +189,17 @@ def pytest_collection_modifyitems(items):
     for node, marker in stale_stack_markers:
         if marker in node.own_markers:
             node.own_markers.remove(marker)
+
+    # A test that scales the teacher itself runs before any LM test can set up
+    # the session's teacher lease.
+    owns_lease = [
+        item
+        for item in items
+        if (marker := item.get_closest_marker("requires_teacher_model")) is not None
+        and marker.kwargs.get("owns_lease")
+    ]
+    if owns_lease:
+        items[:] = owns_lease + [item for item in items if item not in owns_lease]
 
     # Auto-skip ``requires_whisper`` tests when the whisper-local extra isn't
     # installed, mirroring the runtime image's opt-in boundary.
@@ -216,6 +228,13 @@ def pytest_runtest_setup(item):
     from tests.fixtures.markers import enforce_lm_gate
 
     enforce_lm_gate(item)
+
+
+def pytest_sessionfinish(session):
+    """Restore serving if this session leased the on-demand teacher."""
+    from tests.utils.teacher_lease import release_session_teacher
+
+    release_session_teacher()
 
 
 def pytest_collection_finish(session):
@@ -846,6 +865,11 @@ def ensure_host_ollama(request, cogniverse_test_config):
         activate_llms,
         ensure_llm,
     )
+    from tests.utils.teacher_lease import (
+        TeacherLeaseError,
+        lease_teacher_for_session,
+        release_session_teacher,
+    )
 
     original_config = os.environ.get("COGNIVERSE_CONFIG")
     original_api_base = os.environ.get("TEST_LLM_API_BASE")
@@ -861,16 +885,21 @@ def ensure_host_ollama(request, cogniverse_test_config):
         for item in request.session.items
         for role in getattr(item, "_cogniverse_lm_roles", ())
     }
+    teacher_tests = "teacher" in required_roles
     if not required_roles:
         required_roles = {"primary", "teacher"}
     primary_api_base = ensure_llm(model=MODEL)
     teacher_api_base = None
     if "teacher" in required_roles:
         try:
+            if teacher_tests:
+                request.addfinalizer(release_session_teacher)
+                lease_teacher_for_session()
             teacher_api_base = ensure_llm(model=TEACHER_MODEL)
-        except LlmUnavailableError:
-            # The resolver keeps this failure; tests/fixtures/llm.py raises it
-            # for each test that needs the teacher, and only those.
+        except (LlmUnavailableError, TeacherLeaseError):
+            # The lease and the resolver keep their failure;
+            # tests/fixtures/llm.py raises it for each test that needs the
+            # teacher, and only those.
             teacher_api_base = None
     session_config = activate_llms(
         primary_api_base,

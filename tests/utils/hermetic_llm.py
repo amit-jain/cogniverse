@@ -111,7 +111,18 @@ def _deploy_remedy(service: str) -> str:
     )
 
 
-def _cluster_remedy(service: str) -> str:
+def _cluster_remedy(service: str, *, values_path: Path = CHART_VALUES) -> str:
+    chart = yaml.safe_load(values_path.read_text())["inference"][service]
+    if chart.get("enabled") and chart.get("replicaCount") == 0:
+        return (
+            f"inference.{service} runs on demand at replicaCount 0 on the "
+            f"{E2E_CLUSTER_NAME} cluster: mark the test requires_teacher_model "
+            "(or consume a teacher_lm fixture) and the session brings it up "
+            "through tests/utils/teacher_lease.py, which runs the deployed "
+            "cogniverse-optimization-runner WorkflowTemplate's "
+            "make-room-for-teacher steps and restores serving when the session "
+            "ends"
+        )
     return (
         f"enable inference.{service}.enabled with replicaCount >= 1 on the "
         f"{E2E_CLUSTER_NAME} cluster"
