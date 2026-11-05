@@ -7,6 +7,7 @@ Tests actual document ingestion with various video processing profiles.
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -279,17 +280,15 @@ class TestVespaBackendIngestion:
     @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.asyncio
-    async def test_omni_video_profile_feeds_one_document_per_chunk(
+    async def test_omni_video_search_finds_each_video_and_its_chunks(
         self, vespa_backend, vespa_test_videos
     ):
-        """Each chunk the segmenter cuts lands as its own document carrying
-        the vector EmbeddingGemma 2 serves for that chunk."""
+        """Both tracked videos through the EmbeddingGemma 2 chunk profile: the
+        pipeline feeds one document per chunk the segmenter cuts, and the
+        search agent, given words from each video's human caption, ranks that
+        video first."""
         import logging
 
-        import numpy as np
-        import requests
-
-        from cogniverse_core.common.models.model_loaders import ModelLoaderFactory
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
         from cogniverse_runtime.ingestion.pipeline import (
             PipelineConfig,
@@ -300,12 +299,11 @@ class TestVespaBackendIngestion:
         )
 
         profile_name = "video_embeddinggemma2_sv_chunk_6s"
-        video = vespa_test_videos[0]
         config_manager = create_default_config_manager()
         config = PipelineConfig.from_config(
             tenant_id="test:unit", config_manager=config_manager
         )
-        config.video_dir = video.parent
+        config.video_dir = vespa_test_videos[0].parent
         config.search_backend = "vespa"
         pipeline = VideoIngestionPipeline(
             tenant_id="test_tenant",
@@ -314,10 +312,11 @@ class TestVespaBackendIngestion:
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
             schema_name=profile_name,
         )
-
-        result = await pipeline.process_video_async(video)
-
-        assert "error" not in result, result
+        fed = {}
+        for video in vespa_test_videos:
+            result = await pipeline.process_video_async(video)
+            assert "error" not in result, result
+            fed[video.stem] = result["results"]["embeddings"]["documents_fed"]
         profile = json.loads(Path("configs/config.json").read_text())["backend"][
             "profiles"
         ][profile_name]
@@ -325,170 +324,99 @@ class TestVespaBackendIngestion:
             logging.getLogger("test"),
             **profile["strategies"]["segmentation"]["params"],
         )
-        boundaries = segmenter._calculate_segment_boundaries(
-            segmenter._get_video_info(video)["duration"]
-        )
-        hits = requests.post(
-            f"http://localhost:{vespa_backend.http_port}/search/",
-            json={
-                "yql": "select * from sources * where true",
-                "hits": 100,
-                "presentation.format.tensors": "short-value",
-            },
-            timeout=30,
-        ).json()["root"]["children"]
-        stored = sorted(
-            (
-                hit["fields"]["segment_id"],
-                round(hit["fields"]["start_time"], 3),
-                round(hit["fields"]["end_time"], 3),
-                hit["fields"]["video_id"],
-            )
-            for hit in hits
-            if hit["fields"]["sddocname"].startswith(profile_name)
-        )
-        assert stored == [
-            (i, round(start, 3), round(end, 3), video.stem)
-            for i, (start, end) in enumerate(boundaries)
-        ]
+        agent = _search_agent(profile_name, vespa_backend)
 
-        omni = ModelLoaderFactory.create_loader(
-            "google/embeddinggemma-2",
-            {
-                "model_loader": "embeddinggemma2",
-                "remote_inference_url": json.loads(
-                    os.environ["INFERENCE_SERVICE_URLS"]
-                )["vllm_omni_embed"],
-                "modalities": ["video", "audio"],
-            },
-        ).load_model()[0]
-        first = next(
-            hit
-            for hit in hits
-            if hit["fields"]["sddocname"].startswith(profile_name)
-            and hit["fields"]["segment_id"] == 0
-        )
-        _, namespace, doctype, _, docid = first["id"].split(":", 4)
-        stored_fields = requests.get(
-            f"http://localhost:{vespa_backend.http_port}/document/v1/"
-            f"{namespace}/{doctype}/docid/{docid}",
-            params={"format.tensors": "short-value"},
-            timeout=30,
-        ).json()["fields"]
-        served = omni.process_video_segment(video, *boundaries[0])["embeddings_np"]
-        stored_vector = np.asarray(stored_fields["embedding"], dtype=np.float32)
-        cosine = float(served @ stored_vector / np.linalg.norm(stored_vector))
-        assert cosine >= 0.99, cosine
+        found = {
+            stem: agent.search_by_text(
+                query, tenant_id="test_tenant", modality="video", top_k=100
+            )
+            for stem, query in CAPTION_QUERIES.items()
+        }
+
+        assert {stem: _video_order(hits) for stem, hits in found.items()} == {
+            "v_-6dz6tBH77I": ["v_-6dz6tBH77I", "v_-D1gdv_gQyw"],
+            "v_-D1gdv_gQyw": ["v_-D1gdv_gQyw", "v_-6dz6tBH77I"],
+        }
+        assert fed == {
+            video.stem: len(
+                segmenter._calculate_segment_boundaries(
+                    segmenter._get_video_info(video)["duration"]
+                )
+            )
+            for video in vespa_test_videos
+        }
 
     @pytest.mark.slow
     @pytest.mark.requires_inference("vllm_omni_embed")
     @pytest.mark.requires_inference("vllm_asr")
     @pytest.mark.asyncio
-    async def test_omni_audio_profile_feeds_one_document_per_window(
+    async def test_omni_audio_search_finds_each_clip_by_its_sound(
         self, vespa_backend, vespa_test_videos, tmp_path
     ):
-        """An uploaded audio file lands as one document per window of at most
-        10 s, each carrying the vector EmbeddingGemma 2 serves for it."""
-        import subprocess
+        """Both tracked clips through the EmbeddingGemma 2 audio profile land
+        as one document per window of at most 10 s, and the audio agent's
+        search by sound, given four seconds of either clip, ranks that clip
+        first."""
 
-        import numpy as np
-        import requests
-
-        from cogniverse_core.common.models.model_loaders import ModelLoaderFactory
-        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-        from cogniverse_runtime.ingestion.pipeline import (
-            PipelineConfig,
-            VideoIngestionPipeline,
+        crops = await _ingest_two_audio_clips(
+            "audio_embeddinggemma2", vespa_backend, vespa_test_videos, tmp_path
         )
+        agent = _audio_agent("audio_embeddinggemma2", "vllm_omni_embed", vespa_backend)
 
-        profile_name = "audio_embeddinggemma2"
-        source = next(v for v in vespa_test_videos if v.stem == "v_-D1gdv_gQyw")
-        audio_dir = tmp_path / "audio"
-        audio_dir.mkdir()
-        wav = audio_dir / "v_-D1gdv_gQyw.wav"
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-i",
-                str(source),
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                str(wav),
-            ],
-            check=True,
-        )
-        config_manager = create_default_config_manager()
-        config = PipelineConfig.from_config(
-            tenant_id="test:unit", config_manager=config_manager
-        )
-        config.video_dir = audio_dir
-        config.search_backend = "vespa"
-        pipeline = VideoIngestionPipeline(
-            tenant_id="test_tenant",
-            config=config,
-            config_manager=config_manager,
-            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
-            schema_name=profile_name,
-        )
-
-        result = await pipeline.process_video_async(wav)
-
-        assert "error" not in result, result
-        hits = requests.post(
-            f"http://localhost:{vespa_backend.http_port}/search/",
-            json={
-                "yql": "select * from sources * where true",
-                "hits": 100,
-                "presentation.format.tensors": "short-value",
-            },
-            timeout=30,
-        ).json()["root"]["children"]
-        stored = sorted(
-            (
-                hit["fields"]["chunk_index"],
-                round(hit["fields"]["chunk_start"], 2),
-                round(hit["fields"]["chunk_end"], 2),
-                hit["fields"]["chunk_count"],
+        found = {
+            stem: await agent.find_similar_audio(
+                str(crop), similarity_type="acoustic", limit=10
             )
-            for hit in hits
-            if hit["fields"]["sddocname"].startswith(profile_name)
-        )
-        assert stored == [(0, 0.0, 10.0, 2), (1, 10.0, 18.07, 2)]
+            for stem, crop in crops.items()
+        }
 
-        omni = ModelLoaderFactory.create_loader(
-            "google/embeddinggemma-2",
-            {
-                "model_loader": "embeddinggemma2",
-                "remote_inference_url": json.loads(
-                    os.environ["INFERENCE_SERVICE_URLS"]
-                )["vllm_omni_embed"],
-                "modalities": ["audio"],
-            },
-        ).load_model()[0]
-        first = next(
-            hit
-            for hit in hits
-            if hit["fields"]["sddocname"].startswith(profile_name)
-            and hit["fields"]["chunk_index"] == 0
+        assert {stem: _clip_order(r) for stem, r in found.items()} == {
+            "v_-6dz6tBH77I": ["v_-6dz6tBH77I", "v_-D1gdv_gQyw"],
+            "v_-D1gdv_gQyw": ["v_-D1gdv_gQyw", "v_-6dz6tBH77I"],
+        }
+        assert [
+            sorted(Counter(r.audio_id for r in results).items())
+            for results in found.values()
+        ] == [[("v_-6dz6tBH77I", 1), ("v_-D1gdv_gQyw", 2)]] * 2
+
+    @pytest.mark.slow
+    @pytest.mark.requires_inference("clap_embed")
+    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.requires_inference("vllm_asr")
+    @pytest.mark.asyncio
+    async def test_audio_search_finds_a_clip_by_its_sound_with_or_without_speech(
+        self, vespa_backend, vespa_test_videos, tmp_path
+    ):
+        """Two clips through the CLAP profile: v_-6dz6tBH77I, in which Whisper
+        finds no speech, and v_-D1gdv_gQyw, which has speech. The audio agent's
+        search by sound, given four seconds of either clip, ranks that clip
+        first; its default search, given words of the spoken clip, ranks the
+        spoken clip first; the clip without speech carries no transcript."""
+        crops = await _ingest_two_audio_clips(
+            "audio_clap_semantic", vespa_backend, vespa_test_videos, tmp_path
         )
-        _, namespace, doctype, _, docid = first["id"].split(":", 4)
-        stored_fields = requests.get(
-            f"http://localhost:{vespa_backend.http_port}/document/v1/"
-            f"{namespace}/{doctype}/docid/{docid}",
-            params={"format.tensors": "short-value"},
-            timeout=30,
-        ).json()["fields"]
-        served = omni.embed_audio_window(wav, 0.0, 10.0)
-        stored_vector = np.asarray(
-            stored_fields["acoustic_embedding"], dtype=np.float32
-        )
-        cosine = float(served @ stored_vector / np.linalg.norm(stored_vector))
-        assert cosine >= 0.99, cosine
+        agent = _audio_agent("audio_clap_semantic", "clap_embed", vespa_backend)
+
+        by_sound = {
+            stem: await agent.find_similar_audio(
+                str(crop), similarity_type="acoustic", limit=10
+            )
+            for stem, crop in crops.items()
+        }
+        transcripts = {
+            (r.audio_id, r.transcript) for results in by_sound.values() for r in results
+        }
+        silent = {t for clip, t in transcripts if clip == "v_-6dz6tBH77I"}
+        [spoken] = [t for clip, t in transcripts if clip == "v_-D1gdv_gQyw"][:1]
+        by_words = await agent.search_audio(" ".join(spoken.split()[:8]), limit=10)
+
+        assert silent == {""}
+        assert len(spoken.split()) >= 8, spoken
+        assert {stem: _clip_order(r) for stem, r in by_sound.items()} == {
+            "v_-6dz6tBH77I": ["v_-6dz6tBH77I", "v_-D1gdv_gQyw"],
+            "v_-D1gdv_gQyw": ["v_-D1gdv_gQyw", "v_-6dz6tBH77I"],
+        }
+        assert _clip_order(by_words) == ["v_-D1gdv_gQyw", "v_-6dz6tBH77I"]
 
     @pytest.mark.local_only
     @pytest.mark.requires_inference("vllm_omni_embed")
@@ -509,7 +437,6 @@ class TestVespaBackendIngestion:
         documents were fed under the sibling's source_url. This drives the real
         concurrent path and reads the persisted documents back out of Vespa.
         """
-        import requests
 
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
         from cogniverse_runtime.ingestion.pipeline import (
@@ -539,19 +466,14 @@ class TestVespaBackendIngestion:
 
         await pipeline.process_videos_concurrent([v0, v1], max_concurrent=2)
 
-        # Read the persisted (video_id, source_url) pairs back out of Vespa.
-        time.sleep(2)
-        http_port = vespa_backend.http_port
-        resp = requests.get(
-            f"http://localhost:{http_port}/search/",
-            params={
-                "yql": "select video_id, source_url from sources * where true",
-                "hits": 400,
-            },
-            timeout=30,
-        )
-        resp.raise_for_status()
-        children = resp.json().get("root", {}).get("children", []) or []
+        agent = _search_agent("video_embeddinggemma2_sv_chunk_6s", vespa_backend)
+        children = [
+            {"fields": hit}
+            for query in CAPTION_QUERIES.values()
+            for hit in agent.search_by_text(
+                query, tenant_id="test_tenant", modality="video", top_k=100
+            )
+        ]
 
         stems = {v0.stem, v1.stem}
         by_video: dict[str, set] = {}
@@ -936,3 +858,152 @@ class TestProfileConfigPropagation:
             f"model_loader lost after tenant merge: got {merged.get('model_loader')!r}. "
             f"ConfigUtils._ensure_backend_config must merge, not replace profiles."
         )
+
+
+async def _ingest_two_audio_clips(profile_name, vespa_backend, videos, tmp_path):
+    """The two tracked clips' sound uploaded to ``profile_name`` through the
+    production pipeline; a four-second crop of each to search with."""
+    import subprocess
+
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_runtime.ingestion.pipeline import (
+        PipelineConfig,
+        VideoIngestionPipeline,
+    )
+
+    audio_dir = tmp_path / "audio"
+    crop_dir = tmp_path / "crops"
+    audio_dir.mkdir()
+    crop_dir.mkdir()
+    crops = {}
+    for video in videos:
+        wav = audio_dir / f"{video.stem}.wav"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(video),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "48000",
+                str(wav),
+            ],
+            check=True,
+        )
+        crops[video.stem] = crop_dir / f"{video.stem}.wav"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(wav),
+                "-t",
+                "4",
+                str(crops[video.stem]),
+            ],
+            check=True,
+        )
+    config_manager = create_default_config_manager()
+    config = PipelineConfig.from_config(
+        tenant_id="test:unit", config_manager=config_manager
+    )
+    config.video_dir = audio_dir
+    config.search_backend = "vespa"
+    pipeline = VideoIngestionPipeline(
+        tenant_id="test_tenant",
+        config=config,
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        schema_name=profile_name,
+    )
+    for wav in sorted(audio_dir.glob("*.wav")):
+        result = await pipeline.process_video_async(wav)
+        assert "error" not in result, result
+    return crops
+
+
+def _audio_agent(profile, acoustic_service, vespa_backend):
+    """The audio agent production builds for ``profile``, on the test Vespa."""
+    from cogniverse_agents.audio_analysis_agent import (
+        AudioAnalysisAgent,
+        AudioAnalysisDeps,
+    )
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_foundation.config.utils import get_config
+
+    config_manager = create_default_config_manager()
+    schema = json.loads(Path("configs/config.json").read_text())["backend"]["profiles"][
+        profile
+    ]["schema_name"]
+    return AudioAnalysisAgent(
+        deps=AudioAnalysisDeps(
+            tenant_id="test_tenant",
+            vespa_endpoint=f"http://localhost:{vespa_backend.http_port}",
+            audio_profile=profile,
+            audio_schema=schema,
+            acoustic_service=acoustic_service,
+            acoustic_endpoint=json.loads(os.environ["INFERENCE_SERVICE_URLS"])[
+                acoustic_service
+            ],
+            deployed_audio_schema=True,
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            backend_config={
+                "url": "http://localhost",
+                "port": vespa_backend.http_port,
+                "config_port": vespa_backend.config_port,
+                "schema_name": schema,
+                "backend": get_config("test_tenant", config_manager).get("backend"),
+            },
+        )
+    )
+
+
+def _clip_order(results) -> list:
+    """The clips of ``results`` in the order each first appears."""
+    order = []
+    for result in results:
+        if result.audio_id not in order:
+            order.append(result.audio_id)
+    return order
+
+
+# Words from each tracked video's human caption
+# (data/testset/Test_Human_Annotated_Captions).
+CAPTION_QUERIES = {
+    "v_-6dz6tBH77I": "a man in athletic clothes spinning in a net and throwing a disk",
+    "v_-D1gdv_gQyw": "a man in a yellow t-shirt starting a fire with a knife in the woods",
+}
+
+
+def _search_agent(profile, vespa_backend):
+    """The search agent production builds for ``profile``, on the test Vespa."""
+    from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+    return SearchAgent(
+        deps=SearchAgentDeps(
+            profile=profile,
+            tenant_id="test_tenant",
+            backend_url="http://localhost",
+            backend_port=vespa_backend.http_port,
+            backend_config_port=vespa_backend.config_port,
+            auto_create_memory_schema=False,
+        ),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        config_manager=create_default_config_manager(),
+    )
+
+
+def _video_order(hits) -> list:
+    """The videos of ``hits`` in the order each first appears."""
+    order = []
+    for hit in hits:
+        if hit["video_id"] not in order:
+            order.append(hit["video_id"])
+    return order

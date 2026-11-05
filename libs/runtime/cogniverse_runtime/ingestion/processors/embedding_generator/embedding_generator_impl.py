@@ -946,15 +946,19 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     label=str(audio_info.get("filename", idx)),
                 )
 
-                if not transcript_text.strip():
+                if transcript_text.strip():
+                    spans = self._text_windows(transcript_text)
+                    windows = [transcript_text[start:end] for start, end in spans]
+                    encoded = self.colbert_model.encode(windows, is_query=False)
+                elif acoustic_emb is not None:
+                    # No speech: the clip is indexed by its sound alone.
+                    spans, windows, encoded = [(0, 0)], [""], [None]
+                else:
                     raise ValueError(
-                        f"Audio file {audio_path.name!r} has no transcript text. "
-                        "Transcription must run before audio embedding."
+                        f"Audio file {audio_path.name!r} has no transcript text "
+                        "and no acoustic embedding: nothing to index it by."
                     )
-                spans = self._text_windows(transcript_text)
                 total_documents += len(spans)
-                windows = [transcript_text[start:end] for start, end in spans]
-                encoded = self.colbert_model.encode(windows, is_query=False)
 
                 acoustic_shape = None if acoustic_emb is None else acoustic_emb.shape
                 self.logger.info(
@@ -966,8 +970,6 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 for window_index, ((start, end), semantic_tokens) in enumerate(
                     zip(spans, encoded)
                 ):
-                    semantic_np = np.array(semantic_tokens, dtype=np.float32)
-
                     # Create Document with dual embeddings
                     doc = Document(
                         id=(
@@ -979,10 +981,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         status=ProcessingStatus.COMPLETED,
                     )
 
-                    # Semantic ColBERT embedding goes through standard embedding path
-                    doc.add_embedding(
-                        "embedding", semantic_np, {"type": "float", "raw": True}
-                    )
+                    if semantic_tokens is not None:
+                        doc.add_embedding(
+                            "embedding",
+                            np.array(semantic_tokens, dtype=np.float32),
+                            {"type": "float", "raw": True},
+                        )
 
                     # Acoustic CLAP embedding stored as pre-formatted Vespa field in
                     # metadata. The ingestion client's generic metadata→field mapping

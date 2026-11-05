@@ -19,6 +19,7 @@ from pydantic import Field
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    vespa_error_detail,
     vespa_search_children,
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
@@ -475,7 +476,8 @@ class DocumentAgent(
         )
         if response.status_code != 200:
             raise VespaSearchError(
-                f"Vespa search returned {response.status_code}: {response.text[:200]}"
+                f"Vespa search returned {response.status_code}: "
+                f"{vespa_error_detail(response)}"
             )
 
         correlation_id = f"document_agent:{self._tenant_id}"

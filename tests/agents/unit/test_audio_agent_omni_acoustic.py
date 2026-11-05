@@ -107,6 +107,7 @@ def _acoustic_search(limit: int) -> dict:
         "hits": limit,
         "ranking.profile": "acoustic_similarity",
         "input.query(acoustic_query)": expected.tolist(),
+        "model.restrict": "audio_embeddinggemma2_acme_prod",
     }
 
 

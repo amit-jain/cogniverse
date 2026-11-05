@@ -2740,7 +2740,7 @@ class AudioAnalysisAgent(A2AAgent[AudioSearchInput, AudioSearchOutput, AudioAnal
 - `semantic` - ColBERT (`phased_semantic`) over transcript text
 - `transcript` - Lexical BM25 (`transcript_search`) over `audio_title` and `audio_transcript`
 - `hybrid` - Every clip ranked by ColBERT binary MaxSim plus `nativeRank` of `audio_title` and `audio_transcript` (`hybrid_semantic_bm25`)
-- `acoustic` - Text-to-audio similarity over `acoustic_embedding` (`acoustic_similarity`), embedded by the profile's `acoustic_service`
+- `acoustic` - Text-to-audio similarity over `acoustic_embedding` (`acoustic_similarity`), embedded by the profile's `acoustic_service`; the query is restricted (`model.restrict`) to the profile's schema, since another audio schema of the tenant may declare `acoustic_query` at another width
 
 A search that names no mode takes the first of `semantic` and `acoustic` whose
 rank profile the audio profile's schema declares (`DEFAULT_SEARCH_MODES`):

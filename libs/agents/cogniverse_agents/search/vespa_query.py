@@ -12,6 +12,7 @@ handle.
 from __future__ import annotations
 
 import logging
+import re
 
 import requests
 
@@ -33,6 +34,26 @@ class VespaSearchError(RuntimeError):
     5xx; a 4xx (a malformed query — schema/dim drift) comes back for the caller
     to surface. Returning [] instead read a hard query error as "no results".
     """
+
+
+_LONG_VECTOR = re.compile(r"\[(-?[0-9.eE+-]+(?:,\s*-?[0-9.eE+-]+){15,})\]")
+
+
+def vespa_error_detail(response) -> str:
+    """Vespa's own error text for a failed ``/search/`` response, with each
+    long vector it echoes back shortened so the reason after it survives."""
+
+    def shorten(match: re.Match) -> str:
+        return f"[{match.group(1).count(',') + 1} values]"
+
+    try:
+        errors = response.json()["root"]["errors"]
+        text = "; ".join(
+            f"{e.get('summary', '')}: {e.get('message', '')}" for e in errors
+        )
+    except (ValueError, KeyError, TypeError):
+        text = response.text
+    return _LONG_VECTOR.sub(shorten, text)[:1000]
 
 
 def vespa_search_children(data: dict, correlation_id: str = "") -> list:

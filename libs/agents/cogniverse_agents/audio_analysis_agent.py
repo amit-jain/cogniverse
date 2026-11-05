@@ -20,6 +20,7 @@ from pydantic import PrivateAttr, field_validator, model_validator
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    vespa_error_detail,
     vespa_search_children,
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
@@ -885,6 +886,8 @@ class AudioAnalysisAgent(
             "hits": limit,
             "ranking.profile": SEARCH_MODE_STRATEGIES["acoustic"],
             "input.query(acoustic_query)": query_embedding.tolist(),
+            # Another audio schema may declare acoustic_query at another width.
+            "model.restrict": self._schema_name,
         }
 
         try:
@@ -896,7 +899,8 @@ class AudioAnalysisAgent(
 
             if response.status_code != 200:
                 raise VespaSearchError(
-                    f"Vespa search returned {response.status_code}: {response.text[:200]}"
+                    f"Vespa search returned {response.status_code}: "
+                    f"{vespa_error_detail(response)}"
                 )
 
             # Parse results

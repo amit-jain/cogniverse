@@ -16,6 +16,7 @@ from pydantic import Field
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    vespa_error_detail,
     vespa_search_children,
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
@@ -398,7 +399,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
         if response.status_code != 200:
             raise VespaSearchError(
-                f"Vespa search returned {response.status_code}: {response.text[:200]}"
+                f"Vespa search returned {response.status_code}: "
+                f"{vespa_error_detail(response)}"
             )
 
         # Parse results
