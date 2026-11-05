@@ -5,6 +5,7 @@
        runtime's imagesByBackend so the workflow always matches the
        runtime's torch wheel variant. Falls back to the legacy
        runtime.image block when imagesByBackend isn't populated. */}}
+{{- $teacherOnDemand := include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
 {{- $workflowBackend := default "cuda" .Values.runtime.backend }}
 {{- $workflowImage := .Values.runtime.image }}
 {{- if .Values.runtime.imagesByBackend }}
@@ -121,6 +122,9 @@ spec:
   failedJobsHistoryLimit: 3
   workflowSpec:
     entrypoint: optimize-all-agents
+    {{- if $teacherOnDemand }}
+    onExit: restore-serving
+    {{- end }}
     arguments:
       parameters:
       - name: tenant-id
@@ -146,7 +150,20 @@ spec:
     {{- end }}
     templates:
     - name: optimize-all-agents
+      {{- if $teacherOnDemand }}
+      # entity-extraction, simba and profile call the teacher: the run holds
+      # it from making room until its restore.
+      synchronization:
+        mutex:
+          name: {{ include "cogniverse.teacherMutexName" . }}
+      {{- end }}
       steps:
+      {{- if $teacherOnDemand }}
+      - - name: make-room
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: make-room-for-teacher
+      {{- end }}
       # Step 1: Run all DSPy-based optimizers in parallel
       - - name: gateway-thresholds
           templateRef:
@@ -230,13 +247,17 @@ spec:
       - - name: restart-runtime
           template: restart-deployment
 
+    {{- if $teacherOnDemand }}
+    - name: restore-serving
+      steps:
+      - - name: restore-serving
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: restore-serving
+    {{- end }}
     - name: restart-deployment
-      # bitnami/kubectl stopped publishing versioned tags on Docker Hub
-      # (only :latest + manifest signatures remain), so the previous
-      # :1.33 image never pulled. rancher/kubectl publishes stable
-      # v1.33.x tags — keep us on the same kubectl minor as the cluster.
       container:
-        image: rancher/kubectl:v1.33.9
+        image: {{ .Values.argo.kubectlImage | quote }}
         command: ["kubectl"]
         args:
           - "rollout"
@@ -872,6 +893,21 @@ rules:
 - apiGroups: ["apps"]
   resources: ["deployments"]
   verbs: ["get", "patch"]
+{{- $teacherRunScales := list }}
+{{- if include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
+{{- $teacherRunScales = append $teacherRunScales (printf "%s-vllm-llm-teacher" $fullName) }}
+{{- range (include "cogniverse.teacherRunPauses" . | fromJsonArray) }}
+{{- $teacherRunScales = append $teacherRunScales .deployment }}
+{{- end }}
+{{- end }}
+{{- if $teacherRunScales }}
+# A teacher run scales the on-demand teacher and the services it stops for
+# room, and nothing else.
+- apiGroups: ["apps"]
+  resources: ["deployments/scale"]
+  resourceNames: {{ toJson $teacherRunScales }}
+  verbs: ["get", "patch"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

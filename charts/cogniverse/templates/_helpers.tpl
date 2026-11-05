@@ -271,6 +271,42 @@ reference it by this name, so it is resolved in one place.
 {{ include "cogniverse.fullname" . }}-optimization-runner
 {{- end -}}
 
+{{/* The mutex a run holds from bringing the on-demand teacher up until its restore. */}}
+{{- define "cogniverse.teacherMutexName" -}}
+optimization-teacher
+{{- end -}}
+
+{{/*
+The deployments a teacher run stops for room, as a JSON list of
+{deployment, replicas}, replicas being the chart's count to restore.
+Disabled entries are skipped.
+*/}}
+{{- define "cogniverse.teacherRunPauses" -}}
+{{- $fullName := include "cogniverse.fullname" . -}}
+{{- $out := list -}}
+{{- range .Values.argo.optimization.teacherRun.pauses -}}
+{{- if eq . "ingestor" -}}
+{{- if $.Values.ingestor.enabled -}}
+{{- $out = append $out (dict "deployment" (printf "%s-ingestor" $fullName) "replicas" (int $.Values.ingestor.replicaCount)) -}}
+{{- end -}}
+{{- else -}}
+{{- $cfg := required (printf "argo.optimization.teacherRun.pauses names %s, which is not an inference service" .) (index $.Values.inference .) -}}
+{{- if and $cfg.enabled (not $cfg.externalUrl) -}}
+{{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/* The run-optimizer arguments, passed through from the workflow's own. */}}
+{{- define "cogniverse.optimizerWorkflowArguments" -}}
+{{- range list "mode" "tenant-id" "lookback-hours" "agents" "trigger-dataset" "options" }}
+- name: {{ . }}
+  value: "{{ printf "{{workflow.parameters.%s}}" . }}"
+{{- end }}
+{{- end -}}
+
 {{/*
 Env for a pod that submits optimization Workflows: the name of the shared
 WorkflowTemplate the submitted Workflow references. That template owns the
@@ -438,16 +474,21 @@ endpoint. */}}
 {{- include "cogniverse.srEndpointProtocol" (include "cogniverse.primaryLLMEndpoint" .) -}}
 {{- end -}}
 
-{{/* A missing teacher serves pro decisions on the student and names why. */}}
+{{/* A teacher that is not serving serves pro decisions on the student and names why. */}}
 {{- define "cogniverse.srTierDegraded" -}}
-{{- if and .Values.semanticRouter.enabled (not .Values.inference.vllm_llm_teacher.enabled) (not .Values.inference.vllm_llm_teacher.externalUrl) -}}
+{{- $teacher := .Values.inference.vllm_llm_teacher -}}
+{{- if and .Values.semanticRouter.enabled (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)) -}}
 pro_model_unavailable
 {{- end -}}
 {{- end -}}
 
 {{- define "cogniverse.srTierWarning" -}}
 {{- if include "cogniverse.srTierDegraded" . -}}
+{{- if .Values.inference.vllm_llm_teacher.enabled -}}
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher runs only during optimization (replicaCount=0) and inference.vllm_llm_teacher.externalUrl is empty.
+{{- else -}}
 WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -577,6 +618,17 @@ LLM services use their own helpers: the student is overridden via
 ``runtime.primaryLLM``, while the teacher keeps its key in this map and can
 point at Modal.
 */}}
+{{/*
+An in-cluster inference service shipped at replicaCount 0 is on demand: it
+runs only while a workflow scales it up, so nothing routes to it and it is
+left out of the inference service URLs.
+*/}}
+{{- define "cogniverse.inferenceOnDemand" -}}
+{{- if and .enabled (not .externalUrl) (hasKey . "replicaCount") (eq (int .replicaCount) 0) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "cogniverse.inferenceServiceUrls" -}}
 {{- $fullName := include "cogniverse.fullname" . -}}
 {{- range $name, $cfg := .Values.inference -}}
@@ -592,7 +644,7 @@ point at Modal.
 {
 {{- $first := true -}}
 {{- range $name, $cfg := .Values.inference -}}
-{{- if or $cfg.enabled $cfg.externalUrl }}
+{{- if or (and $cfg.enabled (not (include "cogniverse.inferenceOnDemand" $cfg))) $cfg.externalUrl }}
 {{- if not $first }},{{ end -}}
 {{- $first = false }}
   "{{ $name }}": "{{ if $cfg.externalUrl }}{{ $cfg.externalUrl }}{{ else }}http://{{ $fullName }}-{{ $name | kebabcase }}:{{ $cfg.service.port }}{{ end }}"

@@ -11,6 +11,8 @@
 {{- if .Values.runtime.imagesByBackend }}
 {{- $workflowImage = (index .Values.runtime.imagesByBackend $workflowBackend) | default .Values.runtime.image }}
 {{- end }}
+{{- $teacherOnDemand := include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
+{{- $teacherModes := printf "^(%s)$" (join "|" .Values.argo.optimization.teacherRun.modes) }}
 ---
 # Shared Argo WorkflowTemplate for running ``optimization_cli --mode <mode>``
 # in a runtime-image pod. Referenced via workflowTemplateRef / templateRef by:
@@ -31,7 +33,10 @@ metadata:
     app.kubernetes.io/component: optimization
 spec:
   serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
-  entrypoint: run-optimizer
+  entrypoint: optimize
+  {{- if $teacherOnDemand }}
+  onExit: restore-after-optimize
+  {{- end }}
   # Per-tenant mutex — Argo serialises Workflows that hold the same mutex
   # name, so two concurrent optimize submits for the same tenant queue
   # rather than stack pods. Different tenants optimize independently.
@@ -78,6 +83,113 @@ spec:
       type: Directory
   {{- end }}
   templates:
+  - name: optimize
+    steps:
+    {{- if $teacherOnDemand }}
+    # A mode that calls the teacher brings the on-demand teacher up first.
+    - - name: with-teacher
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
+        template: teacher-run
+      - name: run-optimizer
+        when: "'{{`{{workflow.parameters.mode}}`}}' !~ '{{ $teacherModes }}'"
+        template: run-optimizer
+        arguments:
+          parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+    {{- else }}
+    - - name: run-optimizer
+        template: run-optimizer
+        arguments:
+          parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+    {{- end }}
+  {{- if $teacherOnDemand }}
+  # Holds the teacher from making room until the optimizer exits. The
+  # restore takes the same mutex, so one run's restore never stops the
+  # teacher under another run.
+  - name: teacher-run
+    synchronization:
+      mutex:
+        name: {{ include "cogniverse.teacherMutexName" . }}
+    steps:
+    - - name: make-room
+        templateRef:
+          name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+          template: make-room-for-teacher
+    - - name: run-optimizer
+        template: run-optimizer
+        arguments:
+          parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+  - name: restore-after-optimize
+    steps:
+    - - name: restore-serving
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
+        templateRef:
+          name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+          template: restore-serving
+  {{- end }}
+  {{- if $teacherOnDemand }}
+  {{- $teacher := printf "%s-vllm-llm-teacher" $fullName }}
+  {{- $pauses := include "cogniverse.teacherRunPauses" . | fromJsonArray }}
+  # Stops the services the teacher needs room from, then starts the teacher.
+  - name: make-room-for-teacher
+    steps:
+    - {{- range $pauses }}
+      - name: stop-{{ .deployment }}
+        template: scale-deployment
+        arguments:
+          parameters:
+          - name: deployment
+            value: {{ .deployment }}
+          - name: replicas
+            value: "0"
+      {{- end }}
+    - - name: start-teacher
+        template: scale-deployment
+        arguments:
+          parameters:
+          - name: deployment
+            value: {{ $teacher }}
+          - name: replicas
+            value: "1"
+  # Stops the teacher, then starts the paused services at their chart
+  # replica counts. Runs on success, failure and stop alike.
+  - name: restore-serving
+    synchronization:
+      mutex:
+        name: {{ include "cogniverse.teacherMutexName" . }}
+    steps:
+    - - name: stop-teacher
+        template: scale-deployment
+        arguments:
+          parameters:
+          - name: deployment
+            value: {{ $teacher }}
+          - name: replicas
+            value: "0"
+    - {{- range $pauses }}
+      - name: start-{{ .deployment }}
+        template: scale-deployment
+        arguments:
+          parameters:
+          - name: deployment
+            value: {{ .deployment }}
+          - name: replicas
+            value: {{ .replicas | quote }}
+      {{- end }}
+  - name: scale-deployment
+    inputs:
+      parameters:
+      - name: deployment
+      - name: replicas
+    container:
+      image: {{ .Values.argo.kubectlImage | quote }}
+      command: ["kubectl"]
+      args:
+        - "scale"
+        - "deployment/{{`{{inputs.parameters.deployment}}`}}"
+        - "--replicas={{`{{inputs.parameters.replicas}}`}}"
+        - "-n"
+        - {{ .Release.Namespace | quote }}
+  {{- end }}
   # Presence check for the profile step's ground truth. Prints "present" or
   # "absent" on stdout, which Argo captures as outputs.result; a store that
   # cannot answer exits 1 so the run fails rather than silently skipping.

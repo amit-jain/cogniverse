@@ -49,8 +49,17 @@ argo:
       # without presenting a user token.
       authModes:
         - server
+  # Image for the workflow steps that run kubectl (scale, rollout restart).
+  kubectlImage: rancher/kubectl:v1.33.9
   # Optimization schedule configuration
   optimization:
+    # A run in one of ``modes`` calls the DSPy teacher. When the teacher is on
+    # demand (inference.vllm_llm_teacher at replicaCount 0) such a run stops
+    # ``pauses`` (inference service keys, or ``ingestor``) for room, starts
+    # the teacher, and restores both when it exits.
+    teacherRun:
+      modes: [entity-extraction, profile, simba, triggered]
+      pauses: [vllm_omni_embed, vllm_asr, ingestor]
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC

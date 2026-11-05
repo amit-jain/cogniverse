@@ -162,12 +162,11 @@ inference:
         memory: "24Gi"
 
   # Qwen3 14B at AWQ-INT4 needs ~9.29 GiB of weights before any KV cache.
-  # Resident alongside the serving set: the enabled fractions sum to 0.66 of
-  # the pool with it. Required by the DSPy compile path, which builds
-  # teacher_settings for every optimization job.
+  # On demand: a teacher run (argo.optimization.teacherRun) stops the
+  # paused services for room and starts it for the run's duration.
   vllm_llm_teacher:
     enabled: true
-    replicaCount: 1
+    replicaCount: 0
     device: rocm
     gpuCount: 1
     imagesByDevice: *vllmRocmImage

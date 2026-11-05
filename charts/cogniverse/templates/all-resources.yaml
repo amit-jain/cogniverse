@@ -1306,8 +1306,8 @@ spec:
      inference keys; a pod holds its model load until the nearest earlier
      entry that runs a pod in this release answers /health, so GPU memory is
      reserved one model at a time instead of by every pod at once. Entries
-     that are disabled or served from an externalUrl are skipped, since their
-     Service never gets an endpoint. The first running entry and any key
+     that are disabled, on demand or served from an externalUrl are skipped,
+     since their Service has no endpoint while the release starts. The first running entry and any key
      absent from the list are ungated.
 */ -}}
 {{- $startup := $.Values.inferenceStartup | default dict }}
@@ -1318,7 +1318,7 @@ spec:
 {{- if eq $svc $name }}{{ $seqIndex = $i }}{{ end }}
 {{- if lt $seqIndex 0 }}
 {{- $candidate := (index $.Values.inference $svc) | default dict }}
-{{- if and $candidate.enabled (not $candidate.externalUrl) }}{{ $predecessor = $svc }}{{ end }}
+{{- if and $candidate.enabled (not $candidate.externalUrl) (not (include "cogniverse.inferenceOnDemand" $candidate)) }}{{ $predecessor = $svc }}{{ end }}
 {{- end }}
 {{- end }}
 {{- if lt $seqIndex 0 }}{{ $predecessor = "" }}{{ end }}

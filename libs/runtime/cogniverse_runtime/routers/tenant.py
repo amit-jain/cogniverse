@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 import weakref
 from datetime import datetime, timezone
@@ -1413,6 +1414,52 @@ def _run_phase(data: Dict[str, Any]) -> Optional[str]:
     return phase
 
 
+# How long a tenant delete waits for the Workflows it stopped to finish their
+# exit handlers before deleting them. A teacher run's restore scales a few
+# deployments; one still waiting on the teacher mutex outlasts this and is
+# deleted by the delete's retry.
+WORKFLOW_STOP_WAIT_S = 120.0
+_WORKFLOW_STOP_POLL_S = 1.0
+
+
+async def _await_finished(names: List[str]) -> Dict[str, str]:
+    """Wait up to ``WORKFLOW_STOP_WAIT_S`` for each of ``names`` to finish or
+    be gone; returns why each one that did not cannot be deleted yet."""
+    settings = get_workflow_settings()
+    client = await _shared_argo_client()
+    waiting = set(names)
+    reasons: Dict[str, str] = {}
+    deadline = time.monotonic() + WORKFLOW_STOP_WAIT_S
+    while waiting:
+        for name in sorted(waiting):
+            url = f"{settings.api_url}/api/v1/workflows/{settings.namespace}/{name}"
+            try:
+                response = await client.get(url, headers=_argo_auth_headers())
+            except httpx.HTTPError as exc:
+                reasons[name] = f"{type(exc).__name__}: {exc}"
+                continue
+            if response.status_code == 404:
+                waiting.discard(name)
+                reasons.pop(name, None)
+                continue
+            if response.status_code != 200:
+                reasons[name] = f"HTTP {response.status_code}: {response.text[:200]}"
+                continue
+            phase = (response.json().get("status") or {}).get("phase")
+            if phase in _FINISHED_WORKFLOW_PHASES:
+                waiting.discard(name)
+                reasons.pop(name, None)
+            else:
+                reasons[name] = (
+                    f"still {phase or 'unstarted'} {WORKFLOW_STOP_WAIT_S:g} s "
+                    "after its stop, running its exit handler"
+                )
+        if not waiting or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(_WORKFLOW_STOP_POLL_S)
+    return {name: reasons[name] for name in waiting}
+
+
 async def _argo_delete(resource: str, name: str) -> Optional[str]:
     """Delete one Argo object; None when it is gone (a 404 counts), else why
     Argo did not delete it."""
@@ -1430,23 +1477,23 @@ async def _argo_delete(resource: str, name: str) -> Optional[str]:
     return f"HTTP {response.status_code}: {response.text[:200]}"
 
 
-async def _argo_terminate(name: str) -> Optional[str]:
-    """Terminate one Workflow as the cancel route does; None when it no
-    longer runs (terminated, finished meanwhile, or gone), else why Argo
-    did not stop it."""
+async def _argo_stop(name: str) -> Optional[str]:
+    """Stop one Workflow as the cancel route does; None when Argo stops it or
+    it no longer runs (finished meanwhile, or gone), else why Argo did not
+    stop it."""
     settings = get_workflow_settings()
     client = await _shared_argo_client()
     url = f"{settings.api_url}/api/v1/workflows/{settings.namespace}/{name}"
     try:
         response = await client.put(
-            f"{url}/terminate", json={"name": name}, headers=_argo_auth_headers()
+            f"{url}/stop", json={"name": name}, headers=_argo_auth_headers()
         )
     except httpx.HTTPError as exc:
         return f"{type(exc).__name__}: {exc}"
     if response.status_code in (200, 201, 404):
         return None
     refusal = f"HTTP {response.status_code}: {response.text[:200]}"
-    # Argo refuses to terminate a Workflow that finished after it was listed.
+    # Argo refuses to stop a Workflow that finished after it was listed.
     try:
         current = await client.get(url, headers=_argo_auth_headers())
     except httpx.HTTPError:
@@ -1522,9 +1569,11 @@ async def delete_tenant_workflows(
 
     Found as ``list_optimization_runs`` finds a tenant's runs: by the tenant
     label and, for scheduled runs, the cron-workflow label, owned by the raw
-    ``tenant-id`` argument. Each one not finished is terminated, as the
-    cancel route does, then every one is deleted; one Argo would not
-    terminate is not deleted. A deployment without Argo has none. Returns
+    ``tenant-id`` argument. Each one not finished is stopped, as the cancel
+    route does, which runs its exit handler, and every one is deleted once
+    finished. One Argo would not stop, or that has not finished
+    ``WORKFLOW_STOP_WAIT_S`` after its stop, is not deleted. A deployment
+    without Argo has none. Returns
     the names deleted (one already gone counts) and, for each one Argo did
     not stop or delete, the action (``stop`` or ``delete``) and why.
 
@@ -1543,12 +1592,17 @@ async def delete_tenant_workflows(
         if name and _workflow_belongs_to_tenant(item, tenant_id):
             owned[name] = item
     failed: Dict[str, tuple[str, str]] = {}
+    stopped: List[str] = []
     for name in sorted(owned):
         if (owned[name].get("status") or {}).get("phase") in _FINISHED_WORKFLOW_PHASES:
             continue
-        reason = await _argo_terminate(name)
+        reason = await _argo_stop(name)
         if reason is not None:
             failed[name] = ("stop", reason)
+        else:
+            stopped.append(name)
+    for name, reason in (await _await_finished(stopped)).items():
+        failed[name] = ("delete", reason)
     deleted: List[str] = []
     for name in sorted(set(owned) - set(failed)):
         reason = await _argo_delete("workflows", name)
@@ -1693,7 +1747,7 @@ async def get_manual_optimization_status(tenant_id: str, workflow_name: str):
 async def _argo_workflow_action(
     verb: str, workflow_name: str, action_path: str
 ) -> dict:
-    """Proxy an Argo ``/<action>`` request (``terminate`` / ``retry``) and
+    """Proxy an Argo ``/<action>`` request (``stop`` / ``retry``) and
     unwrap the response body. Centralised so cancel and retry share the
     same error-handling shape: 404 if the Workflow doesn't exist, 502 on
     any other Argo error, raw JSON on success."""
@@ -1743,13 +1797,14 @@ async def _argo_workflow_action(
 async def cancel_manual_optimization(tenant_id: str, workflow_name: str):
     """Terminate an in-flight optimize Workflow.
 
-    Argo's ``terminate`` verb stops the main container immediately; TTL
-    still applies so the Workflow resource auto-deletes after the
-    configured grace window. Returns the post-terminate status block so
-    the web client can surface the ``Failed`` phase without polling again.
+    Argo's ``stop`` verb stops the running steps and runs the exit handler,
+    which restores what a teacher run stopped; TTL still applies so the
+    Workflow resource auto-deletes after the configured grace window.
+    Returns the post-stop status block so the web client can surface the
+    phase without polling again.
     """
     await _argo_get_workflow_data(workflow_name, tenant_id)
-    data = await _argo_workflow_action("cancel", workflow_name, "terminate")
+    data = await _argo_workflow_action("cancel", workflow_name, "stop")
     status_block = data.get("status", {}) or {}
     return OptimizeRunStatus(
         workflow_name=workflow_name,
