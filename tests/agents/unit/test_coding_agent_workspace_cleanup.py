@@ -58,7 +58,7 @@ async def test_workspace_removed_after_run():
         patch.object(
             agent,
             "_generate_code",
-            AsyncMock(return_value=("print(1)", "one.py", "python x")),
+            AsyncMock(return_value=("print(1)", "one.py")),
         ),
         patch.object(
             agent,
@@ -99,7 +99,7 @@ async def test_sandbox_exhaustion_preserves_failed_execution(
     monkeypatch.setattr(
         agent,
         "_generate_code",
-        AsyncMock(return_value=("raise SystemExit(7)", "exit_seven.py", "")),
+        AsyncMock(return_value=("raise SystemExit(7)", "exit_seven.py")),
     )
     monkeypatch.setattr(
         agent, "_evaluate_output", AsyncMock(return_value=(accepted, "rejected"))

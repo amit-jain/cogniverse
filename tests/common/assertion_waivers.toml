@@ -153,3 +153,11 @@ removed_symbols = [
     "scripts/version_bump.py:bump_version",
 ]
 reason = "Semantic-version parsing and bumping tests, removed with scripts/version_bump.py: package versions come from git tags (hatch-vcs), released with make release."
+
+[[waiver]]
+file = "tests/agents/integration/test_coding_agent_integration.py"
+max_net_loss = 1
+removed_symbols = [
+    "libs/agents/cogniverse_agents/coding_agent.py:CodeGenerationSignature.test_command",
+]
+reason = "The membership check on the code generator's test_command output field, removed: the agent runs the file it wrote, never the command the model named."

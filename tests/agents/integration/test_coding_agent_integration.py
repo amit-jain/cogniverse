@@ -124,11 +124,9 @@ class TestCodingAgentUnit:
 
         gen_fields = set(CodeGenerationSignature.model_fields.keys())
         assert "code" in gen_fields
-        assert "test_command" in gen_fields
         assert CodeGenerationSignature.output_fields.keys() == {
             "code",
             "file_name",
-            "test_command",
         }
         assert "file_extension" in CodeGenerationSignature.input_fields
 

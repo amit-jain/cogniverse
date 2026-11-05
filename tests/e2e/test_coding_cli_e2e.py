@@ -529,7 +529,6 @@ FAILING_LM_ANSWERS = {
         "reasoning": "The task names the program exactly.",
         "code": FAILING_PROGRAM,
         "file_name": "failing.py",
-        "test_command": "python failing.py",
     },
     "[[ ## stderr ## ]]": {
         "reasoning": "The exit status is nonzero.",

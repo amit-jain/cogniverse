@@ -150,7 +150,6 @@ class CodeGenerationSignature(dspy.Signature):
         "name. Only letters, digits, '_', '-' and '.'; no directory, quotes or "
         "backticks; ends with file_extension. Example: reverse_string.py"
     )
-    test_command: str = dspy.OutputField(desc="Command to test/run the generated code")
 
 
 _FILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
@@ -378,7 +377,7 @@ class CodingAgent(
                         f"Iteration {iteration}: generating code...",
                     )
 
-                    code, file_name, test_command = await self._generate_code(
+                    code, file_name = await self._generate_code(
                         input.task, plan, code_context, input.language, previous_error
                     )
                     try:
@@ -422,7 +421,7 @@ class CodingAgent(
                             )
                         )
                     exec_result = await self._execute_in_sandbox(
-                        file_path, code, test_command, input.language, session
+                        file_path, code, input.language, session
                     )
                     all_exec_results.append(exec_result)
 
@@ -658,8 +657,8 @@ class CodingAgent(
         code_context: str,
         language: str,
         previous_error: str,
-    ) -> tuple[str, str, str]:
-        """Generate code, the file name it is saved as, and a test command."""
+    ) -> tuple[str, str]:
+        """Generate code and the file name it is saved as."""
         result = await self.call_dspy(
             self._generator,
             output_field="code",
@@ -672,20 +671,16 @@ class CodingAgent(
         )
         code = self._strip_markdown_fences(str(result.code))
         file_name = str(result.file_name).strip()
-        test_command = str(getattr(result, "test_command", ""))
-        return code, file_name, test_command
+        return code, file_name
 
     async def _execute_in_sandbox(
         self,
         file_path: str,
         code: str,
-        test_command: str,
         language: str,
         session: Any,
     ) -> Dict[str, Any]:
         """Write and execute within the task's exclusive sandbox session."""
-        # Run exactly the file written here; the LM's ``test_command`` can name
-        # a path that was never written.
         quoted_path = shlex.quote(file_path)
         run_cmd = self._default_run_command(quoted_path, language)
 

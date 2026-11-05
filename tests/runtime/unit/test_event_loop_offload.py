@@ -414,7 +414,6 @@ async def test_coding_sandbox_exec_offloaded():
         lambda: agent._execute_in_sandbox(
             file_path="/workspace/solution.py",
             code="print('hi')",
-            test_command="python solution.py",
             language="python",
             session=session,
         )

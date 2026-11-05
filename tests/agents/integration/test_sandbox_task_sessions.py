@@ -76,14 +76,12 @@ class _LMHandler(BaseHTTPRequestHandler):
                 "reasoning": "The task names the file.",
                 "code": f"print({named.group(1)})",
                 "file_name": named.group(2),
-                "test_command": f"python {named.group(2)}",
             }
         elif "file_name" in prompt:
             output = {
                 "reasoning": "Emit the requested failure.",
                 "code": FAILING_CODE,
                 "file_name": "failing.py",
-                "test_command": "python failing.py",
             }
         else:
             output = {"reasoning": "Run it.", "plan": "Run the given program."}
@@ -187,7 +185,6 @@ async def test_concurrent_tasks_run_the_file_they_wrote(sandbox_manager, gateway
             result = await agent._execute_in_sandbox(
                 "/tmp/coding_shared/solution.py",
                 f"print({value})",
-                "",
                 "python",
                 session,
             )
@@ -274,7 +271,6 @@ async def test_write_failure_stops_the_run(sandbox_manager, gateway):
         result = await agent._execute_in_sandbox(
             "/tmp/coding_blocked/solution.py",
             "print('must not run')",
-            "",
             "python",
             session,
         )
