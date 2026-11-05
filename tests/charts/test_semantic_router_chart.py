@@ -27,8 +27,13 @@ pytestmark = pytest.mark.skipif(
 
 
 # The router serves pro-reasoning from the teacher, so a render with the
-# router on needs a served teacher; the in-cluster one is the plain case.
-TEACHER_SERVED = "inference.vllm_llm_teacher.enabled=true"
+# router on needs a served teacher; the resident in-cluster one is the plain
+# case. At the shipped replicaCount 0 the teacher is on demand and serves
+# nothing outside optimization runs.
+TEACHER_SERVED = (
+    "inference.vllm_llm_teacher.enabled=true",
+    "inference.vllm_llm_teacher.replicaCount=1",
+)
 
 
 def _helm_template(*set_args: str) -> subprocess.CompletedProcess:
@@ -48,7 +53,7 @@ def _helm_template(*set_args: str) -> subprocess.CompletedProcess:
 
 
 def _render(*set_args: str) -> list[dict]:
-    result = _helm_template(TEACHER_SERVED, *set_args)
+    result = _helm_template(*TEACHER_SERVED, *set_args)
     if result.returncode != 0:
         raise AssertionError(
             f"helm template failed (exit {result.returncode}):\n{result.stderr}"
@@ -341,6 +346,11 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         "inference.vllm_llm_teacher.enabled=false and "
         "inference.vllm_llm_teacher.externalUrl is empty."
     )
+    ON_DEMAND_WARNING = (
+        "WARNING: pro_model_unavailable: pro-reasoning uses the student because "
+        "inference.vllm_llm_teacher runs only during optimization (replicaCount=0) "
+        "and inference.vllm_llm_teacher.externalUrl is empty."
+    )
 
     def test_an_unserved_teacher_names_the_student_substitution(self):
         result = _helm_template(*self.UNSERVED)
@@ -378,15 +388,42 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             if "tier_degraded" in decision
         ] == []
 
+    def test_an_on_demand_teacher_names_the_student_substitution(self):
+        """The shipped teacher is enabled at replicaCount 0: it runs only while
+        an optimization run scales it up, so the router serves pro decisions
+        from the student and names why."""
+        result = _helm_template()
+        assert result.returncode == 0, result.stderr
+        docs = list(filter(None, yaml.safe_load_all(result.stdout)))
+        cfg = _sr_config(docs)
+        assert [route["route"]["cluster"] for route in _envoy_routes(docs)] == [
+            "llm_upstream",
+            "llm_upstream",
+        ]
+        assert _backend_endpoints(cfg) == {
+            "basic-chat": "cogniverse-llm:11434",
+            "pro-reasoning": "cogniverse-llm:11434",
+        }
+        assert _provider_model_ids(cfg) == {
+            "basic-chat": "gemma3:4b",
+            "pro-reasoning": "gemma3:4b",
+        }
+        assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == [
+            "# " + self.ON_DEMAND_WARNING
+        ]
+
     @pytest.mark.parametrize(
         "teacher",
         [
             TEACHER_SERVED,
-            "inference.vllm_llm_teacher.externalUrl=https://teacher.example.modal.run",
+            (
+                "inference.vllm_llm_teacher.externalUrl=https://teacher.example.modal.run",
+            ),
         ],
+        ids=["resident", "external"],
     )
     def test_a_served_teacher_has_no_degradation(self, teacher):
-        result = _helm_template(teacher)
+        result = _helm_template(*teacher)
         assert result.returncode == 0, result.stderr
         docs = list(filter(None, yaml.safe_load_all(result.stdout)))
         assert _envoy_routes(docs)[0]["route"]["cluster"] == "llm_teacher"

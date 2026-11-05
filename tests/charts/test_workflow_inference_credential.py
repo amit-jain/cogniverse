@@ -48,6 +48,16 @@ EXPECTED_WORKFLOW_CONTAINERS = frozenset(
     }
 )
 
+# A render whose teacher is on demand adds the teacher-run pods: serving-pause
+# runs app code and carries the credential, scale-deployment runs kubectl only
+# and carries none.
+TEACHER_RUN_CREDENTIAL_CONTAINERS = frozenset(
+    {"cogniverse-optimization-runner/serving-pause"}
+)
+TEACHER_RUN_KUBECTL_CONTAINERS = frozenset(
+    {"cogniverse-optimization-runner/scale-deployment"}
+)
+
 # Pods that submit workflows of their own; each names the shared
 # WorkflowTemplate whose container carries the credential.
 EXPECTED_SUBMITTERS = frozenset(
@@ -173,7 +183,38 @@ def test_in_cluster_workflows_share_the_runtime_credential_entry():
         name: _credential_source(container)
         for name, container in _workflow_containers(manifests).items()
     }
-    assert found == dict.fromkeys(EXPECTED_WORKFLOW_CONTAINERS, runtime_source)
+    assert found == {
+        **dict.fromkeys(
+            EXPECTED_WORKFLOW_CONTAINERS | TEACHER_RUN_CREDENTIAL_CONTAINERS,
+            runtime_source,
+        ),
+        **dict.fromkeys(TEACHER_RUN_KUBECTL_CONTAINERS, {}),
+    }
+
+
+def test_teacher_run_pods_share_the_runtime_secret_reference():
+    """An external embedder puts the runtime on the synced Secret while the
+    teacher stays on demand: the teacher run's serving-pause pod switches with
+    the runtime, and its kubectl pod carries no credential."""
+    manifests = _render(
+        BACKUPS_ON, "inference.denseon.externalUrl=https://denseon.example.modal.run"
+    )
+    runtime_source = _credential_source(_runtime_container(manifests))
+
+    assert set(runtime_source) == {"valueFrom"}
+    assert runtime_source["valueFrom"]["secretKeyRef"]["key"] == CREDENTIAL
+
+    found = {
+        name: _credential_source(container)
+        for name, container in _workflow_containers(manifests).items()
+    }
+    assert found == {
+        **dict.fromkeys(
+            EXPECTED_WORKFLOW_CONTAINERS | TEACHER_RUN_CREDENTIAL_CONTAINERS,
+            runtime_source,
+        ),
+        **dict.fromkeys(TEACHER_RUN_KUBECTL_CONTAINERS, {}),
+    }
 
 
 def test_external_inference_workflows_share_the_runtime_secret_reference():

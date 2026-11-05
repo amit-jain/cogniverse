@@ -170,8 +170,11 @@ def test_gating_leaves_the_readiness_contract_untouched():
 def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
     """A disabled entry has no Service to wait on, so its successor waits on
     the nearest earlier entry that runs a pod instead of starting at once
-    and reserving GPU memory alongside it."""
+    and reserving GPU memory alongside it. The teacher is resident here so
+    the disabled entry has a running predecessor."""
     deployments = _inference_deployments(
+        "--set",
+        "inference.vllm_llm_teacher.replicaCount=1",
         "--set",
         "inference.vllm_colpali.enabled=false",
         "--set",
@@ -194,6 +197,35 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
         "code_colbert_pylate": "http://cogniverse-colbert-pylate:8000/health",
     }
     assert _gate(deployments["vllm_llm_teacher"]) is None
+
+
+def test_a_resident_teacher_holds_the_chain_head_and_an_on_demand_one_is_skipped():
+    """The teacher heads the rocm sequence. Resident, the next model waits on
+    it; at replicaCount 0 it has no endpoint while the release starts, so the
+    next running entry heads the chain."""
+
+    def head_gates(*extra: str) -> dict[str, tuple[int, str | None]]:
+        deployments = _inference_deployments(*extra)
+        return {
+            name: (
+                deployments[name]["spec"]["replicas"],
+                _gate_env(deployments[name])["GATE_URL"]
+                if _gate(deployments[name]) is not None
+                else None,
+            )
+            for name in ("vllm_llm_teacher", "vllm_colpali", "vllm_llm_student")
+        }
+
+    assert head_gates("--set", "inference.vllm_llm_teacher.replicaCount=1") == {
+        "vllm_llm_teacher": (1, None),
+        "vllm_colpali": (1, "http://cogniverse-vllm-llm-teacher:8000/health"),
+        "vllm_llm_student": (1, "http://cogniverse-vllm-colpali:8000/health"),
+    }
+    assert head_gates() == {
+        "vllm_llm_teacher": (0, None),
+        "vllm_colpali": (1, None),
+        "vllm_llm_student": (1, "http://cogniverse-vllm-colpali:8000/health"),
+    }
 
 
 def test_consecutive_disabled_entries_are_all_skipped():
@@ -333,7 +365,6 @@ def test_the_release_check_covers_gated_model_pods():
             "colbert_pylate",
             "denseon",
             "vllm_asr",
-            "vllm_colpali",
             "vllm_llm_student",
             "vllm_omni_embed",
         ],
@@ -342,7 +373,6 @@ def test_the_release_check_covers_gated_model_pods():
             "colbert_pylate",
             "denseon",
             "vllm_asr",
-            "vllm_colpali",
             "vllm_llm_student",
             "vllm_omni_embed",
         ],
@@ -372,9 +402,14 @@ def test_every_running_sequenced_pod_after_the_first_waits_on_the_previous_one(
     stack,
 ):
     """No sequenced pod starts ungated just because the entry before it in the
-    list runs no pod: the running entries form one chain, in list order."""
+    list runs no pod: the running entries form one chain, in list order. A
+    Deployment at zero replicas (an on-demand service) runs no pod."""
     deployments = _inference_deployments(*STACKS[stack])
-    running = [name for name in _merged_sequence(STACKS[stack]) if name in deployments]
+    running = [
+        name
+        for name in _merged_sequence(STACKS[stack])
+        if name in deployments and deployments[name]["spec"]["replicas"] != 0
+    ]
 
     waits_on = {
         name: (

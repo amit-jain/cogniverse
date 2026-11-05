@@ -1539,9 +1539,9 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 8
 
-  # Served by default at scale-to-zero (replicaCount: 0 below): the semantic
-  # router serves pro-reasoning from it, and a render with the router on and
-  # no teacher (enabled or externalUrl) fails.
+  # On demand (replicaCount: 0 below): an optimization run in a teacher mode
+  # starts it for the run (argo.optimization.teacherRun). Outside a run the
+  # semantic router serves pro-reasoning from the student, with a warning.
   vllm_llm_teacher:
     enabled: true
     externalUrl: ""

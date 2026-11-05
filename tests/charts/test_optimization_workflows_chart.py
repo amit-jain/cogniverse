@@ -24,7 +24,6 @@ EXPECTED_INFERENCE_SERVICE_URLS = {
     "denseon": "http://cogniverse-denseon:8000",
     "gliner": "http://cogniverse-gliner:8080",
     "vllm_asr": "http://cogniverse-vllm-asr:8000",
-    "vllm_llm_teacher": "http://cogniverse-vllm-llm-teacher:8000",
 }
 
 pytestmark = pytest.mark.skipif(
@@ -139,15 +138,40 @@ def _find_cron_workflow(docs: list, name_suffix: str) -> dict:
     raise AssertionError(f"No CronWorkflow ending in {name_suffix!r} rendered")
 
 
-def _container_env(workload: dict) -> dict[str, str]:
-    """Env of the workload's entrypoint pod, by name — a WorkflowTemplate can
-    carry helper templates alongside the one its entrypoint runs."""
+def _entrypoint_container(templates: list[dict], entrypoint: str) -> dict:
+    """The one container template the entrypoint runs, following its steps'
+    own ``template`` references; ``templateRef`` calls into helper templates
+    are not the entrypoint's pod."""
+    by_name = {template["name"]: template for template in templates}
+    reached: list[str] = []
+    pending, seen = [entrypoint], set()
+    while pending:
+        name = pending.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        template = by_name[name]
+        if "container" in template:
+            reached.append(name)
+        for group in template.get("steps", []):
+            pending.extend(step["template"] for step in group if "template" in step)
+    if len(reached) != 1:
+        raise AssertionError(
+            f"entrypoint {entrypoint!r} runs containers {reached}, expected one"
+        )
+    return by_name[reached[0]]["container"]
+
+
+def _container_env(workload: dict, template: str | None = None) -> dict[str, str]:
+    """Env of the workload's entrypoint pod (or of the named container
+    template), by name — a WorkflowTemplate can carry helper templates
+    alongside the one its entrypoint runs."""
     if workload.get("kind") == "WorkflowTemplate":
-        entrypoint = workload["spec"]["entrypoint"]
-        container = next(
-            template["container"]
-            for template in workload["spec"]["templates"]
-            if template["name"] == entrypoint
+        templates = workload["spec"]["templates"]
+        container = (
+            _entrypoint_container(templates, workload["spec"]["entrypoint"])
+            if template is None
+            else next(t["container"] for t in templates if t["name"] == template)
         )
     elif workload.get("kind") == "CronWorkflow":
         templates = workload["spec"]["workflowSpec"]["templates"]
@@ -301,6 +325,30 @@ def test_optimizer_workloads_carry_inference_service_urls(kind: str, name_suffix
     env = _container_env(workload)
 
     assert json.loads(env["INFERENCE_SERVICE_URLS"]) == EXPECTED_INFERENCE_SERVICE_URLS
+
+
+def test_the_serving_pause_pod_carries_the_optimizers_backend_and_inference_env():
+    """serving-pause records the pause through the same stores and inference
+    map the optimizer pod uses; it calls no LLM."""
+    runner = _find_workflow_template(_render(), "-optimization-runner")
+    optimizer = _container_env(runner)
+    pause = _container_env(runner, template="serving-pause")
+
+    assert (
+        json.loads(pause["INFERENCE_SERVICE_URLS"]) == EXPECTED_INFERENCE_SERVICE_URLS
+    )
+    assert pause == {
+        name: optimizer[name]
+        for name in (
+            "BACKEND_URL",
+            "BACKEND_PORT",
+            "TELEMETRY_HTTP_ENDPOINT",
+            "TELEMETRY_OTLP_ENDPOINT",
+            "INFERENCE_SERVICE_URLS",
+            "COGNIVERSE_INFERENCE_API_KEY",
+        )
+    }
+    assert set(optimizer) - set(pause) == {"LLM_ENDPOINT", "LLM_ENGINE", "LLM_MODEL"}
 
 
 def test_job_workflow_template_carries_inference_service_urls():

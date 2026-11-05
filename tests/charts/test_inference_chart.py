@@ -421,7 +421,6 @@ def test_default_inference_service_urls_contains_colbert_pylate_and_denseon():
         "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
-        "vllm_llm_teacher": "http://cogniverse-vllm-llm-teacher:8000",
     }
 
 
@@ -452,7 +451,6 @@ def test_enabling_code_adds_to_url_map():
         "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
-        "vllm_llm_teacher": "http://cogniverse-vllm-llm-teacher:8000",
     }
 
 
@@ -691,15 +689,18 @@ def test_denseon_uses_vllm_embed_engine():
 
 
 def test_service_keys_in_url_map_match_deployment_names():
-    """Every deployed service has a matching URL entry."""
+    """Every deployed service that runs a pod has a matching URL entry; the
+    on-demand teacher (replicaCount 0) is deployed but has none."""
     docs = _render(
         "inference.code_colbert_pylate.enabled=true",
         "inference.vllm_colpali.enabled=true",
     )
     deps = _inference_deployments(docs)
     urls = _service_urls(docs)
-    assert set(deps.keys()) == set(urls.keys())
-    for key in deps:
+    on_demand = {key for key, d in deps.items() if d["spec"]["replicas"] == 0}
+    assert on_demand == {"vllm_llm_teacher"}
+    assert set(deps.keys()) - on_demand == set(urls.keys())
+    for key in urls:
         # cogniverse-<key-kebabcased>
         kebab = key.replace("_", "-")
         assert urls[key].startswith(f"http://cogniverse-{kebab}")
@@ -2102,7 +2103,6 @@ def test_external_url_replaces_the_cluster_internal_url_in_both_url_maps():
         "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
-        "vllm_llm_teacher": "http://cogniverse-vllm-llm-teacher:8000",
     }
     assert _service_urls(docs) == expected
     assert json.loads(_ingestor_env(docs)["INFERENCE_SERVICE_URLS"]) == expected
@@ -2133,8 +2133,7 @@ def test_no_external_url_renders_the_default_env_byte_identical():
         '  "colbert_pylate": "http://cogniverse-colbert-pylate:8000",\n'
         '  "denseon": "http://cogniverse-denseon:8000",\n'
         '  "gliner": "http://cogniverse-gliner:8080",\n'
-        '  "vllm_asr": "http://cogniverse-vllm-asr:8000",\n'
-        '  "vllm_llm_teacher": "http://cogniverse-vllm-llm-teacher:8000"}'
+        '  "vllm_asr": "http://cogniverse-vllm-asr:8000"}'
     )
     assert _runtime_env(docs)["INFERENCE_SERVICE_URLS"] == expected
     assert _ingestor_env(docs)["INFERENCE_SERVICE_URLS"] == expected
@@ -2179,11 +2178,26 @@ def test_external_url_on_denseon_redirects_the_semantic_embed_url():
 
 
 def test_teacher_endpoint_uses_the_in_cluster_url_when_not_external():
-    docs = _render("inference.vllm_llm_teacher.enabled=true")
+    docs = _render(
+        "inference.vllm_llm_teacher.enabled=true",
+        "inference.vllm_llm_teacher.replicaCount=1",
+    )
 
     assert _service_urls(docs)["vllm_llm_teacher"] == (
         "http://cogniverse-vllm-llm-teacher:8000"
     )
+    assert _teacher_api_base(docs) == ("http://cogniverse-vllm-llm-teacher:8000/v1")
+
+
+def test_an_on_demand_teacher_has_no_url_entry_but_keeps_its_api_base():
+    """At replicaCount 0 the teacher runs only while an optimization run
+    scales it up: nothing routes to it, but the optimizer's teacher LM still
+    names the in-cluster service it is scaled up behind."""
+    docs = _render("inference.vllm_llm_teacher.enabled=true")
+    deps = _inference_deployments(docs)
+
+    assert deps["vllm_llm_teacher"]["spec"]["replicas"] == 0
+    assert "vllm_llm_teacher" not in _service_urls(docs)
     assert _teacher_api_base(docs) == ("http://cogniverse-vllm-llm-teacher:8000/v1")
 
 
