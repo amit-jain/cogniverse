@@ -3,10 +3,11 @@
 Each worker is its own process running the runtime's real startup
 (``cogniverse_runtime.main.lifespan``) with its own config manager, backend
 registry and shared search backend. Profiles are written through the admin
-routes of one worker and searched through the shared search backend of each
-worker, against the test Vespa with a document fed through the tenant's
-ingestion backend. A worker reads another worker's profile write within the
-config manager's documented staleness bound.
+routes of one worker and searched through ``POST /search/`` of each worker,
+against the test Vespa with a document fed through the tenant's ingestion
+backend. A worker reads another worker's profile write within the config
+manager's documented staleness bound, and its shared search backend's "not
+found" refusal lists exactly the profiles the searching tenant can use.
 """
 
 from __future__ import annotations
@@ -43,8 +44,9 @@ MEMORY_SCHEMA = "agent_memories"
 EMBEDDING_DIMS = 768
 
 
-def _search(tenant_id: str, profile: str, vector: list) -> tuple:
-    """Search this worker's shared search backend as ``tenant_id``."""
+def _backend_search(tenant_id: str, profile: str, vector: list) -> tuple:
+    """Search this worker's shared search backend as ``tenant_id``; its
+    refusal names the profiles the tenant can use."""
     from cogniverse_core.registries.backend_registry import BackendRegistry
     from cogniverse_runtime.routers import admin
 
@@ -126,8 +128,10 @@ async def _serve(conn) -> None:
                             method, path, json=body, params=params
                         )
                         conn.send(("ok", (response.status_code, response.json())))
-                    elif command == "search":
-                        conn.send(("ok", await asyncio.to_thread(_search, *args)))
+                    elif command == "backend_search":
+                        conn.send(
+                            ("ok", await asyncio.to_thread(_backend_search, *args))
+                        )
                     elif command == "ingest":
                         conn.send(("ok", await asyncio.to_thread(_ingest, *args)))
                     else:
@@ -175,8 +179,26 @@ class _Worker:
     def request(self, method: str, path: str, body=None, params=None):
         return self._call("request", method, path, body, params)
 
-    def search(self, tenant_id: str, profile: str, vector: list) -> tuple:
-        return self._call("search", tenant_id, profile, vector)
+    def search(self, tenant_id: str, profile: str, query: str) -> tuple:
+        """Search through this worker's ``POST /search/``: the sorted hit ids,
+        or the status and body it refused with."""
+        status, body = self.request(
+            "POST",
+            "/search/",
+            {
+                "query": query,
+                "profile": profile,
+                "strategy": "semantic_search",
+                "tenant_id": tenant_id,
+                "top_k": 5,
+            },
+        )
+        if status == 200:
+            return ("hits", sorted(hit["document_id"] for hit in body["results"]))
+        return ("refused", status, body)
+
+    def backend_search(self, tenant_id: str, profile: str, vector: list) -> tuple:
+        return self._call("backend_search", tenant_id, profile, vector)
 
     def ingest(self, tenant_id, profile, doc_id, text, vector) -> dict:
         return self._call("ingest", tenant_id, profile, doc_id, text, vector)
@@ -227,8 +249,47 @@ def _profile_body(tenant_id: str, profile_name: str, *, deploy_schema: bool) -> 
         "embedding_type": "single_vector",
         "model_loader": "embeddinggemma2",
         "schema_config": {"embedding_dims": EMBEDDING_DIMS},
+        "extra_config": {"encoder": "denseon"},
         "deploy_schema": deploy_schema,
     }
+
+
+def _register_tenant(worker, tenant_id: str) -> None:
+    status, body = worker.request(
+        "POST",
+        "/admin/tenants",
+        {
+            "tenant_id": tenant_id,
+            "created_by": "visibility",
+            "base_schemas": [MEMORY_SCHEMA],
+        },
+    )
+    assert (status, body["tenant_full_id"], body["schemas_deployed"]) == (
+        200,
+        tenant_id,
+        [MEMORY_SCHEMA],
+    ), body
+
+
+def _route_refusal(profile_name: str) -> tuple:
+    """What POST /search/ answers for a profile the tenant cannot search."""
+    return (
+        "refused",
+        400,
+        {
+            "detail": {
+                "error": "invalid_search_request",
+                "message": (
+                    f"Search with profile '{profile_name}' and strategy "
+                    "'semantic_search' was rejected; GET /search/profiles and "
+                    "GET /search/strategies list what this tenant accepts."
+                ),
+                "failure": "ValueError",
+                "profile": profile_name,
+                "strategy": "semantic_search",
+            }
+        },
+    )
 
 
 def _not_found(profile_name: str, outcome: tuple) -> list:
@@ -239,14 +300,14 @@ def _not_found(profile_name: str, outcome: tuple) -> list:
     return ast.literal_eval(outcome[2][len(prefix) :])
 
 
-def _poll(worker, tenant_id, profile, vector, accept, since: float) -> tuple:
+def _poll(worker, tenant_id, profile, query, accept, since: float) -> tuple:
     """Search until ``accept(outcome)``; the outcome and seconds since ``since``.
 
     Stops at twice the visibility bound, so a worker that never converges
     reports its last outcome and an elapsed time past the bound.
     """
     while True:
-        outcome = worker.search(tenant_id, profile, vector)
+        outcome = worker.search(tenant_id, profile, query)
         elapsed = time.monotonic() - since
         if accept(outcome) or elapsed > 2 * VISIBILITY_BOUND_S:
             return outcome, elapsed
@@ -280,6 +341,7 @@ def corpus(workers, vespa_instance):
     vector = np.random.default_rng(7).random(EMBEDDING_DIMS).astype(np.float32)
     doc_id = f"pvis_doc_{uuid.uuid4().hex[:8]}"
     text = f"runtime profile visibility {doc_id}"
+    _register_tenant(workers.one, tenant)
     created = workers.one.request(
         "POST", "/admin/profiles", _profile_body(tenant, profile, deploy_schema=True)
     )
@@ -331,14 +393,15 @@ def test_a_document_fed_into_a_runtime_added_profile_is_stored_embedded_and_sear
         np.asarray(fields["embedding"]["values"], dtype=np.float32), corpus.vector
     )
 
-    assert workers.one.search(
-        corpus.tenant, corpus.profile, corpus.vector.tolist()
-    ) == ("hits", [corpus.doc_id])
+    assert workers.one.search(corpus.tenant, corpus.profile, corpus.text) == (
+        "hits",
+        [corpus.doc_id],
+    )
     outcome, _ = _poll(
         workers.two,
         corpus.tenant,
         corpus.profile,
-        corpus.vector.tolist(),
+        corpus.text,
         lambda found: found == ("hits", [corpus.doc_id]),
         since=time.monotonic(),
     )
@@ -363,16 +426,21 @@ def test_another_tenant_cannot_resolve_or_see_a_runtime_added_profile(
     finally:
         reader.store.close()
     assert corpus.profile not in visible_to_other
+    _register_tenant(workers.two, other)
 
     for worker in (workers.one, workers.two):
+        assert worker.search(other, corpus.profile, corpus.text) == _route_refusal(
+            corpus.profile
+        )
         listed = _not_found(
             corpus.profile,
-            worker.search(other, corpus.profile, corpus.vector.tolist()),
+            worker.backend_search(other, corpus.profile, corpus.vector.tolist()),
         )
         assert sorted(listed) == visible_to_other
         absent = f"pvis_absent_{uuid.uuid4().hex[:8]}"
+        assert worker.search(other, absent, corpus.text) == _route_refusal(absent)
         listed = _not_found(
-            absent, worker.search(other, absent, corpus.vector.tolist())
+            absent, worker.backend_search(other, absent, corpus.vector.tolist())
         )
         assert sorted(listed) == visible_to_other
 
@@ -383,8 +451,11 @@ def test_a_profile_added_on_one_worker_resolves_there_at_once_and_on_another_wit
     profile = f"pvis_added_{uuid.uuid4().hex[:8]}"
     vector = corpus.vector.tolist()
     # Worker 2 holds the tenant's profiles from before the add.
+    assert workers.two.search(corpus.tenant, profile, corpus.text) == (
+        _route_refusal(profile)
+    )
     assert profile not in _not_found(
-        profile, workers.two.search(corpus.tenant, profile, vector)
+        profile, workers.two.backend_search(corpus.tenant, profile, vector)
     )
 
     status, body = workers.one.request(
@@ -395,7 +466,7 @@ def test_a_profile_added_on_one_worker_resolves_there_at_once_and_on_another_wit
     written = time.monotonic()
     assert status == 201, body
 
-    assert workers.one.search(corpus.tenant, profile, vector) == (
+    assert workers.one.search(corpus.tenant, profile, corpus.text) == (
         "hits",
         [corpus.doc_id],
     )
@@ -403,7 +474,7 @@ def test_a_profile_added_on_one_worker_resolves_there_at_once_and_on_another_wit
         workers.two,
         corpus.tenant,
         profile,
-        vector,
+        corpus.text,
         lambda found: found == ("hits", [corpus.doc_id]),
         since=written,
     )
@@ -422,7 +493,7 @@ def test_a_profile_deleted_on_one_worker_stops_resolving_on_another_within_the_b
         _profile_body(corpus.tenant, profile, deploy_schema=False),
     )
     assert status == 201, body
-    assert workers.two.search(corpus.tenant, profile, vector) == (
+    assert workers.two.search(corpus.tenant, profile, corpus.text) == (
         "hits",
         [corpus.doc_id],
     )
@@ -431,7 +502,7 @@ def test_a_profile_deleted_on_one_worker_stops_resolving_on_another_within_the_b
         workers.one,
         corpus.tenant,
         profile,
-        vector,
+        corpus.text,
         lambda found: found == ("hits", [corpus.doc_id]),
         since=time.monotonic(),
     )
@@ -442,17 +513,23 @@ def test_a_profile_deleted_on_one_worker_stops_resolving_on_another_within_the_b
     )
     deleted = time.monotonic()
     assert status == 200, body
+    assert workers.one.search(corpus.tenant, profile, corpus.text) == (
+        _route_refusal(profile)
+    )
     assert profile not in _not_found(
-        profile, workers.one.search(corpus.tenant, profile, vector)
+        profile, workers.one.backend_search(corpus.tenant, profile, vector)
     )
 
     outcome, elapsed = _poll(
         workers.two,
         corpus.tenant,
         profile,
-        vector,
+        corpus.text,
         lambda found: found[0] == "refused",
         since=deleted,
     )
-    assert profile not in _not_found(profile, outcome)
+    assert outcome == _route_refusal(profile)
     assert elapsed < VISIBILITY_BOUND_S
+    assert profile not in _not_found(
+        profile, workers.two.backend_search(corpus.tenant, profile, vector)
+    )

@@ -1,17 +1,12 @@
-"""Runtime: POST /admin/profiles → backend.search() returns ingested doc.
+"""Runtime: POST /admin/profiles → POST /search/ returns the ingested doc.
 
 Real integration, real content assertion. A profile posted through the HTTP
-admin API is immediately searchable by its tenant on the shared search
-backend, which resolves the searching tenant's profiles from the config store
-per request; another tenant's search neither resolves nor lists it, and once
-DELETE /admin/profiles removes it the tenant's search refuses it.
-
-We bypass the /search/ HTTP endpoint because it routes through
-`QueryEncoderFactory` which only knows ColPali/ColQwen/ColBERT/
-EmbeddingGemma 2 encoders — not generic text embedders like
-DenseOn. The backend search layer accepts pre-computed
-query_embeddings directly, so we call it that way and assert the
-ingested document is returned by id.
+admin API is immediately searchable by its tenant through ``POST /search/``,
+with the query embedded by the served DenseOn; another tenant's search is
+refused, and once DELETE /admin/profiles removes it the tenant's search is
+refused too. The shared search backend resolves the searching tenant's
+profiles from the config store per request and never changes its own: its
+"not found" refusal lists exactly what each tenant can search.
 """
 
 from __future__ import annotations
@@ -29,8 +24,10 @@ from fastapi.testclient import TestClient
 
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_foundation.config.utils import get_config
+from cogniverse_runtime.admin import tenant_manager as tm
 from cogniverse_runtime.routers import admin, search
 from tests.utils.async_polling import wait_for_vespa_indexing
+from tests.utils.web_ops import register_tenant
 
 
 @pytest.fixture
@@ -48,11 +45,22 @@ def wired_app(
     real_telemetry,
     clean_backend_registry,
     profile_change_events,
+    shared_denseon,
 ):
     """FastAPI app with the admin and search routers wired as runtime startup
-    wires them."""
+    wires them, the tenant registry the search route checks, and the served
+    DenseOn the profile's queries are embedded with."""
     admin.set_config_manager(config_manager)
     admin.set_schema_loader(schema_loader)
+    previous = (tm._config_manager, tm._schema_loader)
+    tm.set_config_manager(config_manager)
+    tm.set_schema_loader(schema_loader)
+    system = config_manager.get_system_config()
+    system.inference_service_urls = {
+        **system.inference_service_urls,
+        "denseon": shared_denseon,
+    }
+    config_manager.set_system_config(system)
 
     app = FastAPI()
     app.include_router(admin.router, prefix="/admin")
@@ -65,8 +73,12 @@ def wired_app(
         schema_loader
     )
 
-    with TestClient(app) as client:
-        yield client
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        tm.set_config_manager(previous[0])
+        tm.set_schema_loader(previous[1])
 
 
 def _wait_for_vespa_schema(vespa_url: str, schema: str, timeout: float = 120.0) -> None:
@@ -104,18 +116,51 @@ def _refused_listing(live_backend, query_dict: dict) -> list:
     return ast.literal_eval(message[len(prefix) :])
 
 
+def _route_search(client, tenant: str, profile: str, query: str):
+    """Search ``tenant`` through POST /search/: (status, body)."""
+    response = client.post(
+        "/search/",
+        json={
+            "query": query,
+            "profile": profile,
+            "strategy": "semantic_search",
+            "tenant_id": tenant,
+            "top_k": 5,
+        },
+    )
+    return response.status_code, response.json()
+
+
+def _route_refusal(profile: str) -> tuple:
+    """What POST /search/ answers for a profile the tenant cannot search."""
+    return (
+        400,
+        {
+            "detail": {
+                "error": "invalid_search_request",
+                "message": (
+                    f"Search with profile '{profile}' and strategy "
+                    "'semantic_search' was rejected; GET /search/profiles and "
+                    "GET /search/strategies list what this tenant accepts."
+                ),
+                "failure": "ValueError",
+                "profile": profile,
+                "strategy": "semantic_search",
+            }
+        },
+    )
+
+
 @pytest.mark.integration
-def test_admin_profile_post_makes_backend_search_return_ingested_doc(
+def test_admin_profile_post_makes_search_route_return_ingested_doc(
     wired_app, vespa_instance, config_manager, schema_loader
 ):
-    """POST /admin/profiles → PUT doc → backend.search() → assert doc id.
-
-    Full round-trip with positive content assertion against the real
-    VespaSearchBackend accessed after HTTP profile registration.
-    """
+    """POST /admin/profiles → PUT doc → POST /search/ → assert doc id."""
     tenant_id = f"http_be_{uuid.uuid4().hex[:8]}"
     other_tenant = f"http_be_other_{uuid.uuid4().hex[:8]}"
     profile_name = f"http_be_probe_{uuid.uuid4().hex[:8]}"
+    assert register_tenant(tenant_id) == f"{tenant_id}:{tenant_id}"
+    assert register_tenant(other_tenant) == f"{other_tenant}:{other_tenant}"
 
     # --- Cold cached backend has no target profile ---------------------
     registry = BackendRegistry.get_instance()
@@ -147,6 +192,9 @@ def test_admin_profile_post_makes_backend_search_return_ingested_doc(
         }
 
     # --- Not registered yet: the tenant's search refuses it ---------
+    assert _route_search(
+        wired_app, tenant_id, profile_name, unique_token
+    ) == _route_refusal(profile_name)
     assert profile_name not in _refused_listing(live_backend, query(tenant_id))
     # The search built the backend's own profiles; nothing below changes them.
     built_with = dict(live_backend.profiles)
@@ -165,6 +213,10 @@ def test_admin_profile_post_makes_backend_search_return_ingested_doc(
             "embedding_type": "single_vector",
             "model_loader": "embeddinggemma2",
             "schema_config": {"embedding_dims": 768},
+            "extra_config": {
+                "encoder": "denseon",
+                "inference_services": {"embedding": "denseon"},
+            },
             "deploy_schema": True,
         },
     )
@@ -214,10 +266,11 @@ def test_admin_profile_post_makes_backend_search_return_ingested_doc(
 
     wait_for_vespa_indexing(delay=3)
 
-    # --- backend.search() with identical vector → the doc is the only hit
-    results = live_backend.search(query_dict=query(tenant_id))
-    assert [result.document.id for result in results] == [doc_id], (
-        f"backend.search for profile {profile_name!r} on schema "
+    # --- POST /search/: the tenant's only document is the only hit ----
+    status, body = _route_search(wired_app, tenant_id, profile_name, unique_token)
+    assert status == 200, body
+    assert [hit["document_id"] for hit in body["results"]] == [doc_id], (
+        f"POST /search/ for profile {profile_name!r} on schema "
         f"{tenant_schema!r} did not return exactly the ingested document."
     )
 
@@ -231,6 +284,9 @@ def test_admin_profile_post_makes_backend_search_return_ingested_doc(
         }
     )
     assert profile_name not in visible_to_other
+    assert _route_search(
+        wired_app, other_tenant, profile_name, unique_token
+    ) == _route_refusal(profile_name)
     assert _refused_listing(live_backend, query(other_tenant)) == visible_to_other
 
     # --- DELETE /admin/profiles/<name>: the tenant's search refuses it --
@@ -238,5 +294,8 @@ def test_admin_profile_post_makes_backend_search_return_ingested_doc(
         f"/admin/profiles/{profile_name}", params={"tenant_id": tenant_id}
     )
     assert del_resp.status_code == 200, del_resp.text
+    assert _route_search(
+        wired_app, tenant_id, profile_name, unique_token
+    ) == _route_refusal(profile_name)
     assert profile_name not in _refused_listing(live_backend, query(tenant_id))
     assert live_backend.profiles == built_with
