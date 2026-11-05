@@ -1993,16 +1993,22 @@ def test_vllm_transcription_serve_args_pin_the_revision():
     ]
 
 
-def test_service_without_a_pinned_revision_renders_no_revision_flag():
-    """The chart values keep the teacher unpinned even after the spec exists,
-    so the in-cluster Deployment still renders without a revision flag."""
+def test_the_teacher_serves_the_revision_its_spec_pins():
+    """The teacher is launched with the revision INFERENCE_SERVICE_SPECS pins:
+    the clients that verify the endpoint refuse an unpinned one."""
     docs = _render("inference.vllm_llm_teacher.enabled=true")
     c = _inference_deployments(docs)["vllm_llm_teacher"]["spec"]["template"]["spec"][
         "containers"
     ][0]
-    assert "vllm_llm_teacher" in INFERENCE_SERVICE_SPECS
-    assert "--revision" not in c["args"]
-    assert c["args"][:2] == ["serve", "Qwen/Qwen3-14B-AWQ"]
+    assert INFERENCE_SERVICE_SPECS["vllm_llm_teacher"].model_revision == (
+        "31c69efc29464b6bb0aee1398b5a7b50a99340c3"
+    )
+    assert c["args"][:4] == [
+        "serve",
+        "Qwen/Qwen3-14B-AWQ",
+        "--revision",
+        "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    ]
 
 
 def test_cpu_overlay_swaps_whisper_without_inheriting_the_turbo_revision():
@@ -2598,3 +2604,40 @@ def test_rocm_omni_embed_serves_the_pinned_model_at_one_frame_per_second():
     assert _service_urls(docs)["vllm_omni_embed"] == (
         "http://cogniverse-vllm-omni-embed:8000"
     )
+
+
+def test_every_vllm_service_serves_the_revision_its_spec_pins():
+    """Each vLLM-served model the chart can run is launched with the exact
+    revision INFERENCE_SERVICE_SPECS pins, so the endpoint the clients
+    verify against the spec is the artifact they expect. Rendered with the
+    on-demand teacher scaled up, since its pod is what a teacher run starts."""
+    from cogniverse_foundation.inference_specs import INFERENCE_SERVICE_SPECS
+
+    docs = _render(
+        "inference.vllm_llm_teacher.replicaCount=1",
+        values=("values.k3s.yaml", "values.rocm.yaml"),
+    )
+    served = {}
+    for name, deployment in _inference_deployments(docs).items():
+        args = deployment["spec"]["template"]["spec"]["containers"][0].get("args") or []
+        if args[:1] == ["serve"]:
+            served[name] = (
+                args[1],
+                args[args.index("--revision") + 1] if "--revision" in args else None,
+            )
+
+    assert served == {
+        name: (
+            INFERENCE_SERVICE_SPECS[name].model_id,
+            INFERENCE_SERVICE_SPECS[name].model_revision,
+        )
+        for name in served
+    }
+    assert sorted(served) == [
+        "denseon",
+        "vllm_asr",
+        "vllm_colpali",
+        "vllm_llm_student",
+        "vllm_llm_teacher",
+        "vllm_omni_embed",
+    ]

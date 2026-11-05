@@ -1561,6 +1561,8 @@ inference:
     # INT4 kernels that do work on RDNA. Update this once vLLM ships
     # an FP8 RDNA path or we move to MI300-class hardware.
     model: Qwen/Qwen3-14B-AWQ
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_teacher"].model_revision.
+    revision: 31c69efc29464b6bb0aee1398b5a7b50a99340c3
     device: cpu
     gpuCount: 1
     nodeSelector: {}
