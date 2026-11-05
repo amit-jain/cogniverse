@@ -77,6 +77,7 @@ from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetStoreUnavailableError,
 )
+from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
 
@@ -624,6 +625,26 @@ class AnswerGroundingUnavailable(RuntimeError):
         self.tenant_id = tenant_id
         self.reason = reason
         self.profiles = profiles
+
+
+CODE_SEARCH_PROFILE = "code_lateon_mv"
+
+
+class CodeContextUnavailable(RuntimeError):
+    """The coding agent's code-context search failed.
+
+    A tenant without a deployed code schema has no indexed code and gets no
+    context; any other failure fails the coding turn rather than letting it
+    plan as if the tenant had no code.
+    """
+
+    def __init__(self, tenant_id: str, profile: str, cause: BaseException):
+        super().__init__(
+            f"Code context for tenant {tenant_id} over profile {profile} is "
+            f"unavailable: {type(cause).__name__}: {cause}"
+        )
+        self.tenant_id = tenant_id
+        self.profile = profile
 
 
 class NothingToSearch(Exception):
@@ -3583,10 +3604,10 @@ class AgentDispatcher:
     async def _code_search(self, query: str, tenant_id: str) -> List[Dict[str, Any]]:
         """Code-context search for the coding agent via ``code_lateon_mv``.
 
-        Returns ``[]`` when code search is unavailable (encoder not registered,
-        Vespa down) so coding tasks proceed without indexed context. The
-        SearchService build + search (encoder inference + Vespa HTTP) run off
-        the event loop.
+        Returns ``[]`` for a tenant with no ``code_lateon_mv`` schema deployed,
+        which has no indexed code. Any other failure raises
+        ``CodeContextUnavailable`` with the cause chained. The SearchService
+        build + search (encoder inference + Vespa HTTP) run off the event loop.
         """
         from cogniverse_agents.search.service import SearchService
         from cogniverse_foundation.config.utils import get_config
@@ -3602,7 +3623,7 @@ class AgentDispatcher:
                 r.to_dict()
                 for r in svc.search(
                     query=query,
-                    profile="code_lateon_mv",
+                    profile=CODE_SEARCH_PROFILE,
                     tenant_id=tenant_id,
                     top_k=10,
                 )
@@ -3610,9 +3631,11 @@ class AgentDispatcher:
 
         try:
             return await asyncio.to_thread(_run)
-        except Exception as exc:
-            logger.info("Code search unavailable, proceeding without context: %s", exc)
+        except SchemaNotDeployedError as exc:
+            logger.info("Tenant %s has no indexed code: %s", tenant_id, exc)
             return []
+        except Exception as exc:
+            raise CodeContextUnavailable(tenant_id, CODE_SEARCH_PROFILE, exc) from exc
 
     async def _resolve_history_query(
         self, query: str, conversation_history: Optional[List[Dict[str, str]]]

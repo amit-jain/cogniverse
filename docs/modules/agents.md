@@ -2969,6 +2969,14 @@ print(output.enhanced_query, output.expansion_terms)
 
 Iterative code generation agent: searches code semantically via the `code_lateon_mv` Vespa profile (LateOn-Code-edge multi-vector embeddings with tree-sitter AST chunking), plans an implementation with DSPy, generates code, executes it in a sandbox, evaluates the result, and iterates up to `max_iterations` times.
 
+Code context comes from `search_fn(query=task, tenant_id=...)`; the runtime
+passes `AgentDispatcher._code_search`, a `SearchService` search of
+`code_lateon_mv` (top 10) with the profile's default ranking. The top five
+hits become `# <file_path> :: <chunk_name>` headers over their `source_code`,
+joined by `---`. A tenant with no `code_lateon_mv` schema deployed gets no
+context; any other search failure raises `CodeContextUnavailable` (with
+`tenant_id`, `profile` and the chained cause) and fails the task.
+
 Code generation also yields `file_name`: the file name the task asks for, or a
 name the model picks when the task names none. `validate_file_name(file_name,
 language)` accepts only a bare name (no directory parts or `..`; letters,

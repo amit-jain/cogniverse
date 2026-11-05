@@ -616,26 +616,21 @@ class CodingAgent(
         raise ValueError("Workspace decision budget must be positive")
 
     async def _search_code_context(self, task: str, tenant_id: str) -> str:
-        """Search for relevant code using the code_lateon_mv profile."""
+        """The top five code hits for ``task`` as ``# <file_path> :: <chunk>``
+        headers over their source, read from the ``code_lateon_mv`` fields."""
         if not self._search_fn:
             logger.info("No search_fn provided, proceeding without code context")
             return ""
 
         results = await self._search_fn(query=task, tenant_id=tenant_id)
-        if not results:
-            return ""
 
         context_parts = []
         for r in results[:5]:
-            if isinstance(r, dict):
-                metadata = r.get("metadata", {})
-                file_path = metadata.get("file", r.get("document_id", "unknown"))
-                chunk_name = metadata.get("chunk_name", "")
-                text = metadata.get("extracted_text", r.get("description", ""))
-                header = f"# {file_path}"
-                if chunk_name:
-                    header += f" :: {chunk_name}"
-                context_parts.append(f"{header}\n{text}")
+            metadata = r["metadata"]
+            header = f"# {metadata['file_path']}"
+            if metadata.get("chunk_name"):
+                header += f" :: {metadata['chunk_name']}"
+            context_parts.append(f"{header}\n{metadata['source_code']}")
 
         return "\n\n---\n\n".join(context_parts)
 

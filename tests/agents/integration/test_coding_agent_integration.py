@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -185,8 +186,84 @@ class TestCodingAgentDispatchWiring:
 
 CODING_GW_NAME = "cogniverse-coding-test-gw"
 CODING_GW_PORT = 19091
-INGESTED_SEGMENTS = 15
-SEARCH_HITS = 5
+
+CODE_PROFILE = "code_lateon_mv"
+CODE_TENANT = "codingctx:codingctx"
+NO_CODE_TENANT = "codingnone:codingnone"
+CONTEXT_QUERY = "validate an email address with a regular expression"
+
+# Source files the code index is built from, ingested through the code
+# ingestion path. Fixed here so the context the agent receives is exact.
+CODE_CORPUS = {
+    "email_check.py": (
+        "import re\n"
+        "\n"
+        'EMAIL_PATTERN = re.compile(r"^[\\w.+-]+@[\\w-]+\\.[\\w.-]+$")\n'
+        "\n"
+        "\n"
+        "def validate_email(address):\n"
+        '    """Return True when the address matches the email pattern."""\n'
+        "    return bool(EMAIL_PATTERN.match(address))\n"
+    ),
+    "ledger.py": (
+        "class Ledger:\n"
+        '    """Running account balance built from posted amounts."""\n'
+        "\n"
+        "    def __init__(self):\n"
+        "        self.entries = []\n"
+        "\n"
+        "    def post(self, amount):\n"
+        "        self.entries.append(amount)\n"
+        "\n"
+        "    def balance(self):\n"
+        "        return sum(self.entries)\n"
+    ),
+    "tides.py": (
+        "def parse_tide_table(text):\n"
+        '    """Split a tide table into rows of (time, height) fields."""\n'
+        "    return [line.split() for line in text.splitlines() if line.strip()]\n"
+        "\n"
+        "\n"
+        "def tide_height_at(rows, hour):\n"
+        '    """Height recorded for the given hour, or None."""\n'
+        "    for time, height in rows:\n"
+        "        if int(time) == hour:\n"
+        "            return float(height)\n"
+        "    return None\n"
+    ),
+}
+
+# (file, chunk) of every chunk the corpus parses into, in parse order.
+CODE_CHUNKS = [
+    ("email_check.py", "validate_email"),
+    ("ledger.py", "Ledger"),
+    ("ledger.py", "__init__"),
+    ("ledger.py", "post"),
+    ("ledger.py", "balance"),
+    ("tides.py", "parse_tide_table"),
+    ("tides.py", "tide_height_at"),
+]
+
+# The code search's ranking of every chunk for CONTEXT_QUERY and for the
+# email-validation coding task.
+CONTEXT_RANKING = [
+    ("email_check.py", "validate_email"),
+    ("tides.py", "parse_tide_table"),
+    ("ledger.py", "Ledger"),
+    ("tides.py", "tide_height_at"),
+    ("ledger.py", "post"),
+    ("ledger.py", "__init__"),
+    ("ledger.py", "balance"),
+]
+EMAIL_TASK_RANKING = [
+    ("email_check.py", "validate_email"),
+    ("ledger.py", "Ledger"),
+    ("tides.py", "tide_height_at"),
+    ("ledger.py", "__init__"),
+    ("ledger.py", "balance"),
+    ("ledger.py", "post"),
+    ("tides.py", "parse_tide_table"),
+]
 
 
 @pytest.fixture(scope="module")
@@ -247,175 +324,150 @@ def coding_sandbox(coding_test_gateway):
 
 
 @pytest.fixture(scope="module")
-def code_search_infra(served_code_colbert, coding_sandbox, vespa_with_schema):
-    """Deploy code_lateon_mv into the test Vespa, ingest real code, connect the
-    sandbox manager to this module's gateway.
+def code_corpus_dir(tmp_path_factory):
+    root = tmp_path_factory.mktemp("code_corpus")
+    for name, source in CODE_CORPUS.items():
+        (root / name).write_text(source)
+    return root
 
-    Uses vespa_with_schema for the Vespa container, deploys the native 48-dim
-    code schema alongside the existing video schema, feeds real code segments
-    with LateOn-Code-edge embeddings.
+
+def _chunk_source(corpus_dir: Path, name: str, chunk: str) -> str:
+    """The chunk's source text as the code segmenter cuts it from the corpus."""
+    from cogniverse_runtime.ingestion.strategies import CodeSegmentationStrategy
+
+    segments = CodeSegmentationStrategy(languages=["python"]).parse_file(
+        corpus_dir / name
+    )
+    (content,) = [s["content"] for s in segments if s["metadata"]["name"] == chunk]
+    return content
+
+
+@pytest.fixture(scope="module")
+def code_index(
+    served_code_colbert, vespa_with_schema, code_corpus_dir, tmp_path_factory
+):
+    """``CODE_TENANT``'s code index built by the code ingestion path, and the
+    agent dispatcher whose code search the coding agent runs.
+
+    The corpus directory goes through the profile's own segmentation
+    (``StrategyFactory`` → the ``code_file`` processor) and its chunks through
+    ``EmbeddingGeneratorImpl`` with the served LateOn-Code-edge, fed by the
+    tenant's ingestion backend into its ``code_lateon_mv`` schema.
     """
-    import time
-
-    import numpy as np
     import requests
+
+    from cogniverse_core.registries.agent_registry import AgentRegistry
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
+        EmbeddingGeneratorImpl,
+    )
+    from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
+    from tests.utils.async_polling import wait_for_condition_sync
+    from tests.utils.vespa_test_helpers import schema_full_name
 
     base_url = vespa_with_schema["base_url"]
     manager = vespa_with_schema["manager"]
+    config_manager = manager.config_manager
 
-    # --- 1. Deploy code_lateon_mv schema via SchemaRegistry (tenant-scoped) ---
-    from cogniverse_foundation.config.utils import create_default_config_manager
-
-    config_manager = create_default_config_manager()
     backend = manager.get_backend_via_registry(
-        tenant_id="test_tenant",
+        tenant_id=CODE_TENANT,
         config_manager=config_manager,
         backend_type="ingestion",
     )
-    tenant_schema = backend.schema_registry.deploy_schema(
-        tenant_id="test_tenant",
-        base_schema_name="code_lateon_mv",
-        force=True,
+    schema_name = backend.schema_registry.deploy_schema(
+        tenant_id=CODE_TENANT, base_schema_name=CODE_PROFILE, force=True
     )
-    logger.info(f"Deployed tenant schema: {tenant_schema}")
+    assert schema_name == schema_full_name(CODE_PROFILE, CODE_TENANT)
 
-    # Wait for schema to be active
-    for i in range(30):
-        try:
-            resp = requests.get(
-                f"{base_url}/search/",
-                params={"query": "test", "restrict": tenant_schema},
-                timeout=5,
-            )
-            if resp.status_code == 200:
-                break
-        except Exception:
-            pass
-        time.sleep(2)
-
-    # --- 2. Ingest real code with LateOn-Code-edge ---
-    from cogniverse_runtime.ingestion.strategies import CodeSegmentationStrategy
-
-    colbert_model = served_code_colbert
-    strategy = CodeSegmentationStrategy(languages=["python"])
-
-    repo_root = Path(__file__).resolve().parents[3]
-    source_files = [
-        repo_root / "libs" / "agents" / "cogniverse_agents" / "deep_research_agent.py",
-        repo_root / "libs" / "agents" / "cogniverse_agents" / "coding_agent.py",
-        repo_root / "libs" / "agents" / "cogniverse_agents" / "search_agent.py",
-    ]
-
-    all_segments = []
-    for f in source_files:
-        if f.exists():
-            all_segments.extend(strategy.parse_file(f))
-
-    segments_to_ingest = all_segments[:INGESTED_SEGMENTS]
-    assert len(segments_to_ingest) == INGESTED_SEGMENTS
-    texts = [seg["content"][:8192] for seg in segments_to_ingest]
-    doc_embeddings = colbert_model.encode(texts, is_query=False)
-
-    schema_name = tenant_schema
-    for idx, (seg, emb) in enumerate(zip(segments_to_ingest, doc_embeddings)):
-        emb_np = np.array(emb, dtype=np.float32)
-        if emb_np.shape[0] > 2048:
-            emb_np = emb_np[:2048]
-
-        float_dict = {str(i): emb_np[i].tolist() for i in range(emb_np.shape[0])}
-        binary = np.packbits(
-            np.where(emb_np > 0, 1, 0).astype(np.uint8), axis=1
-        ).astype(np.int8)
-        binary_dict = {str(i): binary[i].tolist() for i in range(binary.shape[0])}
-
-        meta = seg["metadata"]
-        doc = {
-            "fields": {
-                "code_id": f"seg_{idx}",
-                "file_path": meta.get("file", ""),
-                "chunk_name": meta.get("name", ""),
-                "chunk_type": meta.get("type", ""),
-                "language": meta.get("language", "python"),
-                "signature": meta.get("signature", ""),
-                "line_start": meta.get("line_start", 0),
-                "line_end": meta.get("line_end", 0),
-                "source_code": seg["content"][:4096],
-                "embedding": float_dict,
-                "embedding_binary": binary_dict,
-            }
-        }
-        resp = requests.post(
-            f"{base_url}/document/v1/{schema_name}/{schema_name}/docid/seg_{idx}",
-            json=doc,
-            timeout=10,
+    profile = json.loads(Path("configs/config.json").read_text())["backend"][
+        "profiles"
+    ][CODE_PROFILE]
+    strategy_set = StrategyFactory.create_from_profile_config(profile)
+    segmentation = asyncio.run(
+        strategy_set._process_segmentation(
+            strategy_set.segmentation,
+            code_corpus_dir,
+            None,
+            SimpleNamespace(logger=logger),
         )
-        assert resp.status_code == 200, (
-            f"Feed failed for seg_{idx}: {resp.status_code} - {resp.text}"
-        )
+    )
+    code_files = segmentation["code_files"]
+    assert [
+        (Path(row["path"]).name, row["chunk_name"]) for row in code_files
+    ] == CODE_CHUNKS
 
-    logger.info(f"Ingested {len(segments_to_ingest)} code segments into Vespa")
-    time.sleep(3)
+    generator = EmbeddingGeneratorImpl(
+        dict(profile, remote_inference_url=served_code_colbert.endpoint_url),
+        logger,
+        backend,
+    )
+    generator.colbert_model = served_code_colbert
+    result = generator.generate_embeddings(
+        {"video_id": code_corpus_dir.name, "code_files": code_files},
+        tmp_path_factory.mktemp("code_index_out"),
+    )
+    assert (
+        result.total_documents,
+        result.documents_processed,
+        result.documents_fed,
+        result.errors,
+    ) == (len(CODE_CHUNKS), len(CODE_CHUNKS), len(CODE_CHUNKS), [])
 
-    yield {
-        "sandbox": coding_sandbox,
-        "vespa_url": base_url,
-        "schema_name": schema_name,
-        "colbert_model": colbert_model,
-        "ingested_ids": [f"seg_{idx}" for idx in range(len(segments_to_ingest))],
-    }
+    expected_ids = sorted(row["document_id"] for row in code_files)
 
-
-def _build_vespa_search_fn(vespa_url, schema_name, colbert_model):
-    """Build a real search function that queries Vespa with LateOn-Code-edge."""
-
-    async def search_fn(query: str, tenant_id: str):
-        import numpy as np
-        import requests as _requests
-
-        query_emb = colbert_model.encode([query], is_query=True)[0]
-        query_np = np.array(query_emb, dtype=np.float32)
-
-        qt_cells = []
-        for tok_idx in range(query_np.shape[0]):
-            for v_idx in range(query_np.shape[1]):
-                qt_cells.append(
-                    {
-                        "address": {"querytoken": str(tok_idx), "v": str(v_idx)},
-                        "value": float(query_np[tok_idx, v_idx]),
-                    }
-                )
-
-        resp = _requests.post(
-            f"{vespa_url}/search/",
+    def indexed():
+        response = requests.post(
+            f"{base_url}/search/",
             json={
-                "yql": f"select * from {schema_name} where true",
-                "hits": SEARCH_HITS,
-                "ranking.profile": "float_float",
+                "yql": f"select code_id from {schema_name} where true",
+                "hits": 50,
                 "model.restrict": schema_name,
-                "input.query(qt)": {"cells": qt_cells},
             },
             timeout=10,
         )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Vespa code search failed: {resp.status_code} - {resp.text}"
+        children = response.json()["root"].get("children", [])
+        return sorted(hit["fields"]["code_id"] for hit in children) == expected_ids
+
+    wait_for_condition_sync(
+        indexed, timeout=60, description=f"{schema_name} holds the corpus"
+    )
+
+    system = config_manager.get_system_config()
+    system.inference_service_urls = {
+        **system.inference_service_urls,
+        "code_colbert_pylate": served_code_colbert.endpoint_url,
+    }
+    config_manager.set_system_config(system)
+
+    dispatcher = AgentDispatcher(
+        AgentRegistry(tenant_id=CODE_TENANT, config_manager=config_manager),
+        config_manager,
+        FilesystemSchemaLoader(Path("configs/schemas")),
+    )
+    return {
+        "dispatcher": dispatcher,
+        "corpus_dir": code_corpus_dir,
+        "document_ids": {
+            (Path(row["path"]).name, row["chunk_name"]): (
+                f"{code_corpus_dir.name}_{row['document_id']}_w0000"
             )
+            for row in code_files
+        },
+    }
 
-        hits = resp.json().get("root", {}).get("children", [])
-        return [
-            {
-                "document_id": h["fields"]["code_id"],
-                "score": h["relevance"],
-                "metadata": {
-                    "file": h["fields"]["file_path"],
-                    "chunk_name": h["fields"]["chunk_name"],
-                    "extracted_text": h["fields"]["source_code"],
-                },
-            }
-            for h in hits
-        ]
 
-    return search_fn
+@pytest.fixture(scope="module")
+def code_search_infra(code_index, coding_sandbox):
+    return {**code_index, "sandbox": coding_sandbox}
+
+
+def _expected_context(corpus_dir: Path, chunks) -> str:
+    """The code context ``_search_code_context`` builds from ranked chunks."""
+    return "\n\n---\n\n".join(
+        f"# {corpus_dir / name} :: {chunk}\n{_chunk_source(corpus_dir, name, chunk)}"
+        for name, chunk in chunks
+    )
 
 
 def _assert_single_solution(result, max_iterations: int) -> dict:
@@ -441,14 +493,145 @@ def _assert_single_solution(result, max_iterations: int) -> dict:
     return change
 
 
+def _dead_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class TestCodeContextFromIndexedCode:
+    """The coding agent's code context comes from the tenant's indexed code
+    through the dispatcher's code search (SearchService over code_lateon_mv),
+    the path production builds the coding agent with."""
+
+    @pytest.mark.asyncio
+    async def test_code_search_ranks_the_tenants_indexed_chunks(self, code_index):
+        hits = await code_index["dispatcher"]._code_search(CONTEXT_QUERY, CODE_TENANT)
+
+        assert [
+            (Path(hit["metadata"]["file_path"]).name, hit["metadata"]["chunk_name"])
+            for hit in hits
+        ] == CONTEXT_RANKING
+        assert [hit["document_id"] for hit in hits] == [
+            code_index["document_ids"][chunk] for chunk in CONTEXT_RANKING
+        ]
+        assert [hit["metadata"]["source_code"] for hit in hits] == [
+            _chunk_source(code_index["corpus_dir"], name, chunk)
+            for name, chunk in CONTEXT_RANKING
+        ]
+        scores = [hit["score"] for hit in hits]
+        assert scores == sorted(scores, reverse=True)
+        assert len(set(scores)) == len(scores)
+
+    @pytest.mark.asyncio
+    async def test_coding_agent_context_carries_ranked_files_and_sources(
+        self, code_index
+    ):
+        from cogniverse_agents.coding_agent import CodingAgent, CodingDeps
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id=CODE_TENANT),
+            search_fn=code_index["dispatcher"]._code_search,
+            config_manager=_memory_config_manager(),
+        )
+
+        context = await agent._search_code_context(CONTEXT_QUERY, CODE_TENANT)
+
+        assert context == _expected_context(
+            code_index["corpus_dir"], CONTEXT_RANKING[:5]
+        )
+
+    @pytest.mark.asyncio
+    async def test_tenant_without_code_schema_gets_no_context(self, code_index):
+        from cogniverse_agents.coding_agent import CodingAgent, CodingDeps
+
+        dispatcher = code_index["dispatcher"]
+        assert await dispatcher._code_search(CONTEXT_QUERY, NO_CODE_TENANT) == []
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id=NO_CODE_TENANT),
+            search_fn=dispatcher._code_search,
+            config_manager=_memory_config_manager(),
+        )
+        assert await agent._search_code_context(CONTEXT_QUERY, NO_CODE_TENANT) == ""
+
+    @pytest.mark.asyncio
+    async def test_code_index_down_fails_the_context_search(
+        self, code_index, served_code_colbert
+    ):
+        """Vespa unreachable for a tenant whose code schema is deployed: the
+        code search raises naming the tenant and profile, and the coding
+        agent's context search raises it instead of planning without code."""
+        from cogniverse_agents.coding_agent import CodingAgent, CodingDeps
+        from cogniverse_core.registries.agent_registry import AgentRegistry
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from cogniverse_foundation.config.manager import ConfigManager
+        from cogniverse_foundation.config.unified_config import SystemConfig
+        from cogniverse_runtime.agent_dispatcher import (
+            AgentDispatcher,
+            CodeContextUnavailable,
+        )
+        from tests.utils.memory_store import (
+            InMemoryConfigStore,
+            register_deployed_schema,
+        )
+
+        store = InMemoryConfigStore()
+        store.initialize()
+        config_manager = ConfigManager(store=store)
+        dead_port = _dead_port()
+        config_manager.set_system_config(
+            SystemConfig(
+                backend_url="http://localhost",
+                backend_port=dead_port,
+                inference_service_urls={
+                    "code_colbert_pylate": served_code_colbert.endpoint_url
+                },
+            )
+        )
+        register_deployed_schema(config_manager, CODE_TENANT, CODE_PROFILE)
+        dispatcher = AgentDispatcher(
+            AgentRegistry(tenant_id=CODE_TENANT, config_manager=config_manager),
+            config_manager,
+            FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+
+        with pytest.raises(CodeContextUnavailable) as raised:
+            await dispatcher._code_search(CONTEXT_QUERY, CODE_TENANT)
+        cause = raised.value.__cause__
+        assert str(raised.value) == (
+            f"Code context for tenant {CODE_TENANT} over profile {CODE_PROFILE} "
+            f"is unavailable: {type(cause).__name__}: {cause}"
+        )
+        assert (raised.value.tenant_id, raised.value.profile) == (
+            CODE_TENANT,
+            CODE_PROFILE,
+        )
+        assert f"localhost:{dead_port}" in str(cause)
+
+        agent = CodingAgent(
+            deps=CodingDeps(tenant_id=CODE_TENANT),
+            search_fn=dispatcher._code_search,
+            config_manager=_memory_config_manager(),
+        )
+        with pytest.raises(CodeContextUnavailable) as from_agent:
+            await agent._search_code_context(CONTEXT_QUERY, CODE_TENANT)
+        assert (from_agent.value.tenant_id, from_agent.value.profile) == (
+            CODE_TENANT,
+            CODE_PROFILE,
+        )
+
+
 @skip_if_no_lm
 class TestCodingAgentWithRealLM:
     """Full integration: configured LM + real Vespa code search + real OpenShell sandbox.
 
-    code_search_infra deploys code_lateon_mv into the test Vespa, ingests real
-    source with LateOn-Code-edge, connects to this module's OpenShell gateway.
-    The agent's search_fn hits real Vespa with real embeddings. Generated code
-    runs in the sandbox.
+    code_search_infra indexes the code corpus for CODE_TENANT through the code
+    ingestion path and connects to this module's OpenShell gateway. The agent
+    searches code through the dispatcher's code search, as production builds
+    it. Generated code runs in the sandbox.
     """
 
     @pytest.fixture
@@ -483,14 +666,11 @@ class TestCodingAgentWithRealLM:
 
         infra = code_search_infra
         sandbox = infra["sandbox"]
-        search_fn = _build_vespa_search_fn(
-            infra["vespa_url"], infra["schema_name"], infra["colbert_model"]
-        )
 
-        deps = CodingDeps(tenant_id="test", sandbox_manager=sandbox)
+        deps = CodingDeps(tenant_id=CODE_TENANT, sandbox_manager=sandbox)
         agent = CodingAgent(
             deps=deps,
-            search_fn=search_fn,
+            search_fn=infra["dispatcher"]._code_search,
             sandbox_manager=sandbox,
             config_manager=_memory_config_manager(),
         )
@@ -503,7 +683,7 @@ class TestCodingAgentWithRealLM:
             ),
             language="python",
             max_iterations=3,
-            tenant_id="test:unit",
+            tenant_id=CODE_TENANT,
         )
 
         result = await agent.process(input_data)
@@ -551,17 +731,15 @@ class TestCodingAgentWithRealLM:
 
         search_calls: list[tuple[str, str]] = []
         search_results: list[list[dict]] = []
-        raw_search_fn = _build_vespa_search_fn(
-            infra["vespa_url"], infra["schema_name"], infra["colbert_model"]
-        )
+        code_search = infra["dispatcher"]._code_search
 
         async def tracked_search_fn(query: str, tenant_id: str):
             search_calls.append((query, tenant_id))
-            hits = await raw_search_fn(query, tenant_id)
+            hits = await code_search(query, tenant_id)
             search_results.append(hits)
             return hits
 
-        deps = CodingDeps(tenant_id="test", sandbox_manager=sandbox)
+        deps = CodingDeps(tenant_id=CODE_TENANT, sandbox_manager=sandbox)
         agent = CodingAgent(
             deps=deps,
             search_fn=tracked_search_fn,
@@ -577,16 +755,20 @@ class TestCodingAgentWithRealLM:
             ),
             language="python",
             max_iterations=3,
-            tenant_id="test:unit",
+            tenant_id=CODE_TENANT,
         )
 
         result = await agent.process(input_data)
 
-        assert search_calls == [(input_data.task, "test:unit")]
+        assert search_calls == [(input_data.task, CODE_TENANT)]
         (hits,) = search_results
-        assert len(hits) == SEARCH_HITS
-        assert set(h["document_id"] for h in hits) <= set(infra["ingested_ids"])
-        assert len({h["document_id"] for h in hits}) == SEARCH_HITS
+        assert [
+            (Path(h["metadata"]["file_path"]).name, h["metadata"]["chunk_name"])
+            for h in hits
+        ] == EMAIL_TASK_RANKING
+        assert [h["document_id"] for h in hits] == [
+            infra["document_ids"][chunk] for chunk in EMAIL_TASK_RANKING
+        ]
         scores = [h["score"] for h in hits]
         assert scores == sorted(scores, reverse=True)
 

@@ -407,6 +407,6 @@ The runtime pod's env var `OPENSHELL_GATEWAY_ENDPOINT` is auto-set to `openshell
 
 **Coding agent returns 500 with a SandboxManager error** — The gateway isn't reachable from the runtime pod. Check `cogniverse sandbox status`. In host mode, ensure `openshell gateway info` reports the gateway is running. In in-cluster mode, check the openshell StatefulSet is ready: `kubectl get statefulset openshell -n cogniverse`.
 
-**Indexed code isn't showing up in search** — Code search uses the `code_lateon_mv` profile. This requires the LateOn-Code query encoder to be registered, which isn't enabled by default. The coding agent falls back to empty context and still generates code without it — search is optional.
+**Indexed code isn't showing up in search** — Code search uses the `code_lateon_mv` profile, whose query encoder is the `code_colbert_pylate` inference service. A tenant with no `code_lateon_mv` schema deployed (nothing indexed with `cogniverse index --type code`) gets no code context, and the agent generates code without it. Any other code-search failure, such as Vespa or the encoder service unreachable, fails the request with `CodeContextUnavailable`, naming the tenant and the cause.
 
 **REPL commands not recognized** — The REPL only recognizes commands starting with `/`. Free text is always sent to the agent. Use `/help` to list commands.
