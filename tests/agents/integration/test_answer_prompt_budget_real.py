@@ -4,8 +4,9 @@ sent to.
 The corpus is ten hits the e2e cluster's tenant answered "summarize what
 machine learning is" with, flattened by the dispatcher (wiki pages carry their
 page content), in rank order across the profiles searched. Sent whole, the
-summary prompt overflows both chat models on Modal: the student's 8192-token
-window and the teacher's 4096. The summarizer is bound to each endpoint
+summary prompt overflows both chat models as the cluster serves them: the
+student's window (``--max-model-len`` in values.rocm.yaml) and the teacher's
+4096. The summarizer is bound to each endpoint
 directly; the endpoint's own usage report says what reached it.
 
 Re-record the corpus from a runtime with
@@ -22,6 +23,7 @@ from unittest.mock import Mock, patch
 
 import dspy
 import pytest
+import yaml
 
 from cogniverse_agents.summarizer_agent import (
     SummarizerAgent,
@@ -51,6 +53,13 @@ PROFILES = (
 )
 STRATEGIES = {"wiki_semantic": "hybrid"}
 RECORD_KEYS = {"profile", "id", "title", "content_type", "score", "description"}
+STUDENT_WINDOW = (lambda args: int(args[args.index("--max-model-len") + 1]))(
+    yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[3] / "charts/cogniverse/values.rocm.yaml"
+        ).read_text()
+    )["inference"]["vllm_llm_student"]["extraArgs"]
+)
 RESERVED = json.loads(
     (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
 )["llm_config"]["primary"]["max_tokens"]
@@ -163,8 +172,8 @@ class TestTheSummaryFitsTheStudent:
 
         allowance = lm.prompt_allowance()
         assert (allowance.budget.context_window, allowance.tokens) == (
-            8192,
-            8192 - RESERVED,
+            STUDENT_WINDOW,
+            STUDENT_WINDOW - RESERVED,
         )
         # Whole, the prompt overflows the student.
         assert allowance.count_tokens(_whole(call, hits)) > allowance.tokens
@@ -173,7 +182,7 @@ class TestTheSummaryFitsTheStudent:
         assert _content(call) == "\n".join(
             [
                 *lines[:3],
-                lines[3][:24059] + line_cut_notice(24059, 88540),
+                lines[3][:58971] + line_cut_notice(58971, 88540),
                 "Key themes: wiki_content, document_content, video_content",
             ]
         )
