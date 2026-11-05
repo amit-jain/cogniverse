@@ -450,3 +450,229 @@ def test_a_dense_encoder_outage_degrades_only_the_dense_legs(deployment, agent):
         tuple(sorted(SHIPPED_PROFILES)),
         (),
     )
+
+
+PAUSED_SERVICE = "vllm_omni_embed"
+PAUSED_PROFILES = sorted(
+    p for p, body in SHIPPED_PROFILES.items() if _encode_service(body) == PAUSED_SERVICE
+)
+
+
+def _closed_url() -> str:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{probe.getsockname()[1]}"
+
+
+def _serving_cli(deployment, *args: str) -> dict:
+    """Run ``optimization_cli`` as the workflow's serving-pause step does,
+    against this module's config store; its final document."""
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        **os.environ,
+        "BACKEND_URL": "http://localhost",
+        "BACKEND_PORT": str(deployment["vespa"]["http_port"]),
+    }
+    done = subprocess.run(
+        [sys.executable, "-m", "cogniverse_runtime.optimization_cli", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    return json.loads(done.stdout)
+
+
+@pytest.fixture
+def paused_encoder(deployment):
+    """The paused service's sidecar closed, as a run that scaled it to zero
+    leaves it; it is served again on the same port, and the pause record
+    cleared, after."""
+    from cogniverse_core.query.serving_pause import clear_serving_pause
+
+    sidecars = deployment["sidecars"]
+    server = sidecars.servers[PAUSED_SERVICE]
+    address = server.server_address
+    server.shutdown()
+    server.server_close()
+    run = f"cogniverse-optimize-{uuid.uuid4().hex[:6]}"
+    try:
+        yield run
+    finally:
+        clear_serving_pause(deployment["config_manager"].store)
+        served = ThreadingHTTPServer(address, _Sidecar)
+        for name in ("service", "dim", "calls", "lock"):
+            setattr(served, name, getattr(server, name))
+        threading.Thread(target=served.serve_forever, daemon=True).start()
+        sidecars.servers[PAUSED_SERVICE] = served
+
+
+def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
+    deployment, agent, paused_encoder
+):
+    from cogniverse_core.query.serving_pause import ServingPause, current_serving_pause
+
+    store = deployment["config_manager"].store
+    run = paused_encoder
+    others = tuple(sorted(set(SHIPPED_PROFILES) - set(PAUSED_PROFILES)))
+
+    recorded = _serving_cli(
+        deployment,
+        "--mode",
+        "pause-serving",
+        "--run",
+        run,
+        "--services",
+        f"{PAUSED_SERVICE},vllm_asr",
+    )
+    read_back = current_serving_pause(store)
+    paused = _fan_out(agent, sorted(SHIPPED_PROFILES))
+    resumed = _serving_cli(deployment, "--mode", "resume-serving")
+    cleared = current_serving_pause(store)
+    outage = _fan_out(agent, sorted(SHIPPED_PROFILES))
+
+    assert recorded == {
+        "status": "success",
+        "run": run,
+        "paused": ["vllm_asr", PAUSED_SERVICE],
+    }
+    assert read_back == ServingPause(run=run, services=("vllm_asr", PAUSED_SERVICE))
+    assert len(PAUSED_PROFILES) == 2
+    assert (paused.searched, paused.degraded) == (
+        others,
+        tuple((p, "paused_for_optimization") for p in PAUSED_PROFILES),
+    )
+    assert (resumed, cleared) == ({"status": "success", "paused": []}, None)
+    assert (outage.searched, outage.degraded) == (
+        others,
+        tuple((p, "encode_failed") for p in PAUSED_PROFILES),
+    )
+
+
+def test_a_text_search_on_a_paused_profile_answers_why(deployment, paused_encoder):
+    """The dispatcher serves a profile from a search agent built for it; on a
+    paused profile that agent's text search raises the pause, naming it."""
+    from cogniverse_agents.search_agent import SearchInput
+    from cogniverse_core.query.encoders import EncoderUnavailableError
+    from cogniverse_core.query.serving_pause import (
+        ServingPausedError,
+        record_serving_pause,
+    )
+
+    vespa = deployment["vespa"]
+    profile = next(
+        p for p in PAUSED_PROFILES if SHIPPED_PROFILES[p]["type"].startswith("video")
+    )
+    agent = SearchAgent(
+        deps=SearchAgentDeps(
+            profile=profile,
+            tenant_id=TENANT,
+            backend_url="http://localhost",
+            backend_port=vespa["http_port"],
+            backend_config_port=vespa["config_port"],
+            auto_create_memory_schema=False,
+        ),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        config_manager=deployment["config_manager"],
+        port=8064,
+    )
+    record_serving_pause(
+        deployment["config_manager"].store, paused_encoder, [PAUSED_SERVICE]
+    )
+    with pytest.raises(ServingPausedError) as raised:
+        asyncio.run(
+            agent._process_impl(
+                SearchInput(query=QUERY, tenant_id=TENANT, enhanced_query=QUERY)
+            )
+        )
+    assert str(raised.value) == (
+        f"Search on profile {profile!r} is paused: optimization run "
+        f"{paused_encoder} has stopped its encoder ({PAUSED_SERVICE}) to make "
+        "room for the teacher. It resumes when the run ends."
+    )
+    assert isinstance(raised.value.__cause__, EncoderUnavailableError)
+
+
+def test_concurrent_fan_outs_during_a_pause_each_name_the_paused_legs(
+    deployment, agent, paused_encoder
+):
+    from cogniverse_core.query.serving_pause import record_serving_pause
+
+    record_serving_pause(
+        deployment["config_manager"].store, paused_encoder, [PAUSED_SERVICE]
+    )
+    fan_outs = 6
+
+    async def together():
+        barrier = asyncio.Barrier(fan_outs)
+
+        async def one():
+            await barrier.wait()
+            return await agent._search_ensemble(
+                QUERY, tenant_id=TENANT, profiles=sorted(SHIPPED_PROFILES)
+            )
+
+        return await asyncio.gather(*(one() for _ in range(fan_outs)))
+
+    outcomes = asyncio.run(together())
+
+    expected = tuple((p, "paused_for_optimization") for p in PAUSED_PROFILES)
+    assert [o.degraded for o in outcomes] == [expected] * fan_outs
+
+
+def test_an_unreadable_pause_record_fails_the_search_naming_the_store(
+    deployment, paused_encoder
+):
+    import re
+
+    from cogniverse_foundation.config.manager import ConfigManager
+    from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+    from cogniverse_vespa.config.config_store import VespaConfigStore
+    from tests.utils.http_fault_proxy import InterceptFaultProxy
+
+    vespa = deployment["vespa"]
+
+    def refuse(_method, path, _body):
+        if "serving_pause" in path:
+            return 503, {"message": "injected config store outage"}
+        return None
+
+    with InterceptFaultProxy(f"http://localhost:{vespa['http_port']}", refuse) as proxy:
+        port = int(proxy.url.rsplit(":", 1)[1])
+        broken = ConfigManager(
+            store=VespaConfigStore(backend_url="http://localhost", backend_port=port)
+        )
+        agent = SearchAgent(
+            deps=SearchAgentDeps(
+                profile=ACTIVE_PROFILE,
+                tenant_id=TENANT,
+                backend_url="http://localhost",
+                backend_port=vespa["http_port"],
+                backend_config_port=vespa["config_port"],
+                auto_create_memory_schema=False,
+            ),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            config_manager=broken,
+            port=8063,
+        )
+        with pytest.raises(ConfigStoreUnavailableError) as raised:
+            _fan_out(agent, PAUSED_PROFILES)
+    selection = (
+        "config_metadata.tenant_id+%3D%3D+%22__system__%22+and+"
+        "config_metadata.scope+%3D%3D+%22system%22+and+"
+        "config_metadata.service+%3D%3D+%22serving_pause%22+and+"
+        "config_metadata.config_key+%3D%3D+%22optimization%22"
+    )
+    assert re.fullmatch(
+        r"Failed to read Vespa config visit after 5 attempts over [0-9.]+s: "
+        r"HTTPError: 503 Server Error: Service Unavailable for url: "
+        + re.escape(
+            f"http://localhost:{port}/document/v1/config_metadata/"
+            f"config_metadata/docid/?wantedDocumentCount=1000&selection={selection}"
+        ),
+        str(raised.value),
+    ), str(raised.value)

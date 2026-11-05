@@ -7233,6 +7233,8 @@ def build_parser() -> argparse.ArgumentParser:
             "ab-compare",
             "egress-netpol",
             "monthly-reports",
+            "pause-serving",
+            "resume-serving",
         ],
         required=True,
     )
@@ -7395,7 +7397,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="DenseOn embeddings endpoint for training selection.",
     )
+    # pause-serving records that --run stops --services (comma-separated
+    # inference service keys); resume-serving clears the record.
+    parser.add_argument("--run", default="")
+    parser.add_argument("--services", default="")
     return parser
+
+
+def run_pause_serving(run: str, services: list[str]) -> dict:
+    """Record that optimization run ``run`` stops ``services``."""
+    from cogniverse_core.query.serving_pause import record_serving_pause
+
+    paused = sorted({service for service in services if service})
+    record_serving_pause(_cli_config_manager().store, run, paused)
+    return {"status": "success", "run": run, "paused": paused}
+
+
+def run_resume_serving() -> dict:
+    """Record that no optimization run stops any service."""
+    from cogniverse_core.query.serving_pause import clear_serving_pause
+
+    clear_serving_pause(_cli_config_manager().store)
+    return {"status": "success", "paused": []}
 
 
 def _run_failed(result: Any) -> bool:
@@ -7456,7 +7479,14 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         embedder_url = inference_service_urls.get("denseon")
 
     if (
-        args.mode not in ("cleanup", "egress-netpol", "monthly-reports")
+        args.mode
+        not in (
+            "cleanup",
+            "egress-netpol",
+            "monthly-reports",
+            "pause-serving",
+            "resume-serving",
+        )
         and not args.tenant_id
     ):
         parser.error(f"--tenant-id is required for mode={args.mode!r}")
@@ -7700,6 +7730,10 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                 )
             )
+        elif args.mode == "pause-serving":
+            result = run_pause_serving(args.run, args.services.split(","))
+        elif args.mode == "resume-serving":
+            result = run_resume_serving()
         else:
             raise ValueError(f"Unknown mode: {args.mode}")
 

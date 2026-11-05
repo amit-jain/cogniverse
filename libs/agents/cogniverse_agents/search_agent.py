@@ -46,6 +46,10 @@ from cogniverse_core.query.encoders import (
     build_query_encoder,
     query_encoder_identity,
 )
+from cogniverse_core.query.serving_pause import (
+    ServingPausedError,
+    current_serving_pause,
+)
 from cogniverse_core.registries.backend_registry import (
     get_backend_registry,
     leased_backend,
@@ -836,6 +840,14 @@ class ContentProcessor:
             )
 
 
+def _degraded_reason(result: Exception) -> str:
+    if isinstance(result, ServingPausedError):
+        return "paused_for_optimization"
+    if isinstance(result, (EncoderNotConfiguredError, EncoderUnavailableError)):
+        return "encode_failed"
+    return "search_failed"
+
+
 class SearchAgent(
     RLMAwareMixin,
     MemoryAwareMixin,
@@ -1272,6 +1284,20 @@ class SearchAgent(
         _stamp_rewrite_path(QUERY_ENHANCEMENT_PATH_HEURISTIC_FALLBACK)
         return query, None, None
 
+    async def _serving_paused_or(self, exc: EncoderUnavailableError) -> Exception:
+        """``ServingPausedError`` when an optimization run stopped the
+        encoder's service, else ``exc``."""
+        pause = await asyncio.to_thread(
+            current_serving_pause, self.config_manager.store
+        )
+        if pause is None or exc.service not in pause.services:
+            return exc
+        paused = ServingPausedError(
+            profile=exc.profile, service=exc.service, run=pause.run
+        )
+        paused.__cause__ = exc
+        return paused
+
     async def _search_ensemble(
         self,
         query: str,
@@ -1410,6 +1436,13 @@ class SearchAgent(
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
+        profile_results_list = [
+            (profile, await self._serving_paused_or(result))
+            if isinstance(result, EncoderUnavailableError)
+            else (profile, result)
+            for profile, result in profile_results_list
+        ]
+
         # A leg that raised returns its exception. If EVERY leg failed, that's a
         # backend outage — re-raise like the plain-text path instead of
         # flattening to [] (which reads as a clean "no matches").
@@ -1419,14 +1452,7 @@ class SearchAgent(
 
         searched = tuple(profile for profile, _results in ok)
         degraded = tuple(
-            (
-                profile,
-                "encode_failed"
-                if isinstance(
-                    result, (EncoderNotConfiguredError, EncoderUnavailableError)
-                )
-                else "search_failed",
-            )
+            (profile, _degraded_reason(result))
             for profile, result in profile_results_list
             if isinstance(result, Exception)
         )
@@ -2497,16 +2523,19 @@ class SearchAgent(
 
             self.emit_progress("retrieval", "Searching by text...")
             with _timed_stage("search.stage.retrieval_ms"):
-                results = await asyncio.to_thread(
-                    self._search_by_text,
-                    query=search_query,
-                    recorded_query=query,
-                    tenant_id=tenant_id,
-                    modality=modality,
-                    top_k=top_k,
-                    start_date=input.start_date,
-                    end_date=input.end_date,
-                )
+                try:
+                    results = await asyncio.to_thread(
+                        self._search_by_text,
+                        query=search_query,
+                        recorded_query=query,
+                        tenant_id=tenant_id,
+                        modality=modality,
+                        top_k=top_k,
+                        start_date=input.start_date,
+                        end_date=input.end_date,
+                    )
+                except EncoderUnavailableError as exc:
+                    raise await self._serving_paused_or(exc) from exc
 
         # RLM Processing: Synthesize answer from results if RLM is enabled
         rlm_synthesis = None

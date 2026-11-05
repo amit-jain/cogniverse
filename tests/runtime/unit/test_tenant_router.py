@@ -2009,7 +2009,7 @@ class TestCancelManualOptimize:
         assert resp.status_code == 200, resp.text
         assert (
             captured["url"]
-            == "http://argo.test:2746/api/v1/workflows/cogniverse/wf-running/terminate"
+            == "http://argo.test:2746/api/v1/workflows/cogniverse/wf-running/stop"
         )
         assert captured["json"] == {"name": "wf-running"}
         data = resp.json()
@@ -2249,7 +2249,7 @@ class TestOptimizeTenantIsolation:
         assert resp.json()["detail"] == "Workflow not found"
         assert put_calls == []
 
-    def test_cancel_matching_tenant_terminates(self, argo_configured_client):
+    def test_cancel_matching_tenant_stops(self, argo_configured_client):
         client = argo_configured_client
         wf = self._workflow(tenant_param="acme:acme")
         put_calls: List[str] = []
@@ -2261,9 +2261,9 @@ class TestOptimizeTenantIsolation:
         assert resp.status_code == 200
         assert resp.json()["phase"] == "Failed"
         assert len(put_calls) == 1
-        assert put_calls[0].endswith("/wf-abc/terminate")
+        assert put_calls[0].endswith("/wf-abc/stop")
 
-    def test_cancel_no_tenant_tag_404_without_terminate(self, argo_configured_client):
+    def test_cancel_no_tenant_tag_404_without_stop(self, argo_configured_client):
         client = argo_configured_client
         wf = self._workflow()
         put_calls: List[str] = []

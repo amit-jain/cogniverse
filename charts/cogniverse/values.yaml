@@ -58,7 +58,7 @@ argo:
     # ``pauses`` (inference service keys, or ``ingestor``) for room, starts
     # the teacher, and restores both when it exits.
     teacherRun:
-      modes: [entity-extraction, profile, simba, triggered]
+      modes: [entity-extraction, profile, routing, simba, triggered, unified]
       pauses: [vllm_omni_embed, vllm_asr, ingestor]
     weekly:
       enabled: true

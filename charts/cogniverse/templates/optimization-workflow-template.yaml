@@ -129,9 +129,18 @@ spec:
   {{- if $teacherOnDemand }}
   {{- $teacher := printf "%s-vllm-llm-teacher" $fullName }}
   {{- $pauses := include "cogniverse.teacherRunPauses" . | fromJsonArray }}
-  # Stops the services the teacher needs room from, then starts the teacher.
+  {{- $pausedServices := list }}
+  {{- range $pauses }}{{- if .service }}{{- $pausedServices = append $pausedServices .service }}{{- end }}{{- end }}
+  # Records the pause, so a search on a stopped encoder says why, stops the
+  # services the teacher needs room from, then starts the teacher.
   - name: make-room-for-teacher
     steps:
+    - - name: record-pause
+        template: serving-pause
+        arguments:
+          parameters:
+          - name: mode
+            value: pause-serving
     - {{- range $pauses }}
       - name: stop-{{ .deployment }}
         template: scale-deployment
@@ -174,6 +183,59 @@ spec:
             value: {{ .deployment }}
           - name: replicas
             value: {{ .replicas | quote }}
+      {{- end }}
+    - - name: clear-pause
+        template: serving-pause
+        arguments:
+          parameters:
+          - name: mode
+            value: resume-serving
+  - name: serving-pause
+    inputs:
+      parameters:
+      - name: mode
+    container:
+      image: "{{ $workflowImage.repository }}:{{ $workflowImage.tag }}"
+      imagePullPolicy: {{ $workflowImage.pullPolicy }}
+      command: ["python", "-m", "cogniverse_runtime.optimization_cli"]
+      args:
+        - "--mode"
+        - "{{`{{inputs.parameters.mode}}`}}"
+        - "--run"
+        - "{{`{{workflow.name}}`}}"
+        - "--services"
+        - {{ join "," $pausedServices | quote }}
+      env:
+      - name: BACKEND_URL
+        value: "http://{{ $fullName }}-vespa"
+      - name: BACKEND_PORT
+        value: "{{ .Values.vespa.service.ports.query }}"
+      - name: TELEMETRY_HTTP_ENDPOINT
+        value: "http://{{ $fullName }}-phoenix:{{ .Values.phoenix.service.port }}"
+      - name: TELEMETRY_OTLP_ENDPOINT
+        value: "{{ $fullName }}-phoenix:4317"
+      - name: INFERENCE_SERVICE_URLS
+        value: |-
+          {{- include "cogniverse.inferenceServiceUrls" $ | nindent 10 }}
+      - name: COGNIVERSE_INFERENCE_API_KEY
+{{ include "cogniverse.inferenceApiKeyEnv" . | nindent 8 }}
+      resources:
+        requests:
+          cpu: "250m"
+          memory: "512Mi"
+        limits:
+          cpu: "1"
+          memory: "1Gi"
+      volumeMounts:
+      - name: config
+        mountPath: /app/configs/config.json
+        subPath: config.json
+        readOnly: true
+      {{- if .Values.devMode.enabled }}
+      - name: src-libs
+        mountPath: /app/libs
+      - name: src-scripts
+        mountPath: /app/scripts
       {{- end }}
   - name: scale-deployment
     inputs:

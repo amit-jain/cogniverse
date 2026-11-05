@@ -278,8 +278,9 @@ optimization-teacher
 
 {{/*
 The deployments a teacher run stops for room, as a JSON list of
-{deployment, replicas}, replicas being the chart's count to restore.
-Disabled entries are skipped.
+{deployment, replicas[, service]}: replicas is the chart's count to restore,
+service the inference service key when the deployment is one. Disabled
+entries are skipped.
 */}}
 {{- define "cogniverse.teacherRunPauses" -}}
 {{- $fullName := include "cogniverse.fullname" . -}}
@@ -292,7 +293,7 @@ Disabled entries are skipped.
 {{- else -}}
 {{- $cfg := required (printf "argo.optimization.teacherRun.pauses names %s, which is not an inference service" .) (index $.Values.inference .) -}}
 {{- if and $cfg.enabled (not $cfg.externalUrl) -}}
-{{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount)) -}}
+{{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount) "service" .) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -3422,12 +3422,15 @@ def _use_argo(api_url) -> None:
 
 @pytest.fixture
 def argo(argo_cluster):
-    """Workflow settings naming the module's Argo; the previous ones after."""
+    """Workflow settings naming the module's Argo, whose stopped Workflows
+    end as the controller ends them (``ender``); the previous settings after."""
     from cogniverse_runtime.config_loader import get_workflow_settings
+    from tests.utils.argo_api import StoppedWorkflowEnder
 
     previous = getattr(get_workflow_settings, "_instance", None)
     _use_argo(argo_cluster["url"])
-    yield argo_cluster
+    with StoppedWorkflowEnder(argo_cluster["kubeconfig"]) as ender:
+        yield {**argo_cluster, "ender": ender}
     if previous is None:
         del get_workflow_settings._instance
     else:
@@ -3553,7 +3556,7 @@ def _argo_mutations(proxy) -> list:
 
 
 def _expected_mutations(cron_names, unfinished, workflow_names) -> list:
-    """CronWorkflows deleted first, then running Workflows terminated, then
+    """CronWorkflows deleted first, then running Workflows stopped, then
     every Workflow deleted, each in name order."""
     return [
         *(
@@ -3561,7 +3564,7 @@ def _expected_mutations(cron_names, unfinished, workflow_names) -> list:
             for name in sorted(cron_names)
         ),
         *(
-            ("PUT", f"/api/v1/workflows/cogniverse/{name}/terminate")
+            ("PUT", f"/api/v1/workflows/cogniverse/{name}/stop")
             for name in sorted(unfinished)
         ),
         *(
@@ -3576,7 +3579,7 @@ async def test_a_delete_stops_and_removes_the_tenants_schedules_and_workflows(
     wired_tenant_manager, argo, caplog
 ):
     """Its scheduled jobs' CronWorkflows go first; then its running, pending
-    and not yet started Workflows are terminated, and every Workflow of it,
+    and not yet started Workflows are stopped, and every Workflow of it,
     finished or stopped, run on demand or by a schedule, is deleted. A peer's
     schedules and runs, whether they carry the tenant's label or its CronWorkflow
     name prefix, stay untouched."""
@@ -3679,7 +3682,7 @@ async def test_an_unreachable_argo_leaves_the_delete_pending_until_its_retry(
 async def test_argo_refusals_mid_delete_are_named_and_finished_by_the_retry(
     wired_tenant_manager, argo, caplog
 ):
-    """Argo refuses one CronWorkflow delete, one terminate and one Workflow
+    """Argo refuses one CronWorkflow delete, one stop and one Workflow
     delete: everything else goes, the refused ones are named at ERROR with
     Argo's answer and stay, a Workflow it would not stop is not deleted, the
     delete stays pending, and its retry removes the rest."""
@@ -3696,7 +3699,7 @@ async def test_argo_refusals_mid_delete_are_named_and_finished_by_the_retry(
     refused = names["errored"]
     refusals = {
         ("DELETE", f"/api/v1/cron-workflows/cogniverse/{refused_cron}"),
-        ("PUT", f"/api/v1/workflows/cogniverse/{unstoppable}/terminate"),
+        ("PUT", f"/api/v1/workflows/cogniverse/{unstoppable}/stop"),
         ("DELETE", f"/api/v1/workflows/cogniverse/{refused}"),
     }
     await _create_bare_tenant(tenant_id)
@@ -3741,6 +3744,48 @@ async def test_argo_refusals_mid_delete_are_named_and_finished_by_the_retry(
         crons["label_peer"],
         crons["prefix_peer"],
     }
+    assert tenant_delete_pending(store, tenant_id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_run_still_in_its_exit_handler_is_deleted_by_the_retry(
+    wired_tenant_manager, argo, caplog, monkeypatch
+):
+    """A run stopped by the delete whose exit handler outlasts the wait (a
+    teacher run's restore) is not deleted, so its restore still runs: the
+    delete names it at ERROR and stays pending; the retry, once the run has
+    finished, deletes it and completes."""
+    from cogniverse_core.common.tenant_utils import tenant_delete_pending
+    from cogniverse_runtime.routers import tenant as tenant_router
+
+    monkeypatch.setattr(tenant_router, "WORKFLOW_STOP_WAIT_S", 3.0)
+    store = tm._config_manager.store
+    tenant_id = _unique_tenant()
+    names = _seed_workflows(argo["kubeconfig"], tenant_id, f"{tenant_id}0")
+    own = _own_workflows(names)
+    restoring = names["running"]
+    argo["ender"].held.add(restoring)
+    await _create_bare_tenant(tenant_id)
+    caplog.set_level(logging.ERROR, logger=tm.logger.name)
+
+    await tm.delete_tenant_internal(tenant_id)
+    logged = _error_lines(caplog)
+    pending = tenant_delete_pending(store, tenant_id)
+    left = _argo_workflows(argo["url"]) & own
+    caplog.clear()
+    argo["ender"].held.discard(restoring)
+
+    await tm.delete_tenant_internal(tenant_id)
+
+    assert logged == [
+        f"Cannot delete workflow {restoring} of deleted tenant {tenant_id} "
+        "(still Running 3 s after its stop, running its exit handler); the "
+        "delete stays pending and its retry, or the next create of the "
+        "tenant, removes it"
+    ]
+    assert (pending, left) == (True, {restoring})
+    assert _argo_workflows(argo["url"]) & own == set()
+    assert _error_lines(caplog) == []
     assert tenant_delete_pending(store, tenant_id) is False
 
 
