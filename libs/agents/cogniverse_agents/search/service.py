@@ -216,7 +216,11 @@ class SearchService:
             tenant_id: Tenant identifier
             top_k: Number of results to return
             filters: Optional filters (date range, etc.)
-            ranking_strategy: Optional ranking strategy override
+            ranking_strategy: Rank profile to search with. ``None`` lets the
+                backend pick: the content type's ``default_profiles``
+                strategy, else the profile's ``default_ranking``, else the
+                schema's ``default`` rank profile, else ``hybrid``, else its
+                first.
             result_granularity: Optional collapse mode. ``source`` returns one
                 result per source content item; ``segment`` preserves today's
                 document-level behavior.
@@ -277,7 +281,7 @@ class SearchService:
                     "type": content_type,
                     "profile": profile,
                     "tenant_id": tenant_id,
-                    "strategy": ranking_strategy or "default",
+                    "strategy": ranking_strategy,
                     "top_k": top_k,
                     "filters": filters,
                     "result_granularity": result_granularity,

@@ -312,7 +312,10 @@ def search(
         tenant_id: Tenant identifier
         top_k: Number of results to return
         filters: Optional filters (date range, etc.)
-        ranking_strategy: Optional ranking strategy override
+        ranking_strategy: Rank profile to search with. ``None`` lets the
+            backend pick: the content type's ``default_profiles`` strategy,
+            else the profile's ``default_ranking``, else the schema's
+            ``default`` rank profile, else ``hybrid``, else its first.
 
     Returns:
         List of SearchResult objects

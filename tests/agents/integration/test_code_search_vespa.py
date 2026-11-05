@@ -364,3 +364,13 @@ class TestCodeSearchVespaEndToEnd:
             f"Top result content should mention 'research' or 'evidence', "
             f"got: {top_meta['source_code'][:200]!r}"
         )
+
+        # Named no strategy, the search runs the profile's default: the code
+        # schema has no `default` or `hybrid` rank profile, so its first,
+        # float_float — the same ranking as asking for it by name.
+        auto = service.search(
+            query=query, profile="code_lateon_mv", tenant_id=tenant_id, top_k=5
+        )
+        assert [(hit.document.id, hit.score) for hit in auto] == [
+            (hit.document.id, hit.score) for hit in hits
+        ]
