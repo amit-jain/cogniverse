@@ -24,6 +24,7 @@ from tests.utils.teacher_lease import (
     TeacherLeaseError,
     TeacherLeaseRefused,
     TeacherRunPlan,
+    end_workflow,
     mutex_claims,
     teacher_completion,
     teacher_run_plan,
@@ -182,7 +183,7 @@ def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
             "holders": [],
         }
     finally:
-        kubectl.run("delete", "workflow", foreign, "--wait=true")
+        end_workflow(kubectl, foreign, "Terminate", timeout_s=_CLAIM_TIMEOUT_S)
 
 
 def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(

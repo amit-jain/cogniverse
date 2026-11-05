@@ -122,6 +122,9 @@ class TeacherRunPlan:
     service_account: str
     make_room: tuple[tuple[Step, ...], ...]
     restore: tuple[tuple[Step, ...], ...]
+    # The template's volumes, which a Workflow calling its steps by
+    # templateRef must declare itself.
+    volumes: tuple[dict, ...] = ()
 
     @property
     def teacher(self) -> ScaleStep:
@@ -242,6 +245,7 @@ def teacher_run_plan(template: dict) -> TeacherRunPlan:
         service_account=spec.get("serviceAccountName", ""),
         make_room=_steps_of(templates, volumes, MAKE_ROOM, ns),
         restore=_steps_of(templates, volumes, RESTORE, ns),
+        volumes=tuple(volumes),
     )
     callers = {
         _mutex_of(t)
@@ -294,7 +298,11 @@ class MutexClaim:
 def mutex_claims(
     workflows: Sequence[dict], namespace: str, mutex: str
 ) -> list[MutexClaim]:
-    """Every Workflow holding or waiting on ``mutex``, by its exact lock key."""
+    """Every Workflow holding or waiting on ``mutex``, by its exact lock key.
+
+    Argo keeps a workflow's ``waiting`` entry after it takes the lock, so a
+    workflow listed as holding is holding, whatever else it lists.
+    """
     key = f"{namespace}/Mutex/{mutex}"
     claims = []
     for workflow in workflows:
@@ -309,7 +317,47 @@ def mutex_claims(
                         state=state,
                     )
                 )
+                break
     return claims
+
+
+def end_workflow(
+    kubectl: "Kubectl",
+    name: str,
+    strategy: str,
+    *,
+    timeout_s: float,
+    now: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Shut a Workflow down (``Stop`` runs its exit handler, ``Terminate``
+    does not), wait for it to finish, and delete it; returns its final status.
+
+    A finished Workflow has released its locks. Deleting one that still holds
+    a mutex leaves the controller releasing it late, with the next claimant
+    queued behind a Workflow that no longer exists.
+    """
+    kubectl.run(
+        "patch",
+        "workflow",
+        name,
+        "--type=merge",
+        "-p",
+        json.dumps({"spec": {"shutdown": strategy}}),
+    )
+    deadline = now() + timeout_s
+    while True:
+        status = kubectl.json("get", "workflow", name).get("status") or {}
+        if status.get("phase") in _DONE_PHASES:
+            break
+        if now() >= deadline:
+            raise TeacherLeaseError(
+                f"workflow {name} did not finish within {timeout_s:g}s of "
+                f"shutdown {strategy} (phase {status.get('phase')})"
+            )
+        sleep(_POLL_INTERVAL_S)
+    kubectl.run("delete", "workflow", name, "--wait=true")
+    return status
 
 
 def holder_manifest(plan: TeacherRunPlan, template_name: str = RUNNER_TEMPLATE) -> dict:
@@ -327,6 +375,7 @@ def holder_manifest(plan: TeacherRunPlan, template_name: str = RUNNER_TEMPLATE) 
             "entrypoint": "hold",
             "onExit": "restore",
             "serviceAccountName": plan.service_account,
+            "volumes": list(plan.volumes),
             "templates": [
                 {
                     "name": "hold",
@@ -546,19 +595,32 @@ class TeacherLease:
         )
         name = created["metadata"]["name"]
         deadline = self._now() + _HOLDER_CLAIM_TIMEOUT_S
-        while True:
-            claims = self._claims(plan)
-            if [(c.workflow, c.state) for c in claims] == [(name, "holding")]:
-                return name
-            others = [c for c in claims if c.workflow != name]
-            if others or self._now() >= deadline:
-                self.kubectl.run("delete", "workflow", name, "--wait=true")
-                raise TeacherLeaseRefused(
-                    f"holder {name} did not take mutex {plan.mutex!r} alone within "
-                    f"{_HOLDER_CLAIM_TIMEOUT_S:g}s; claims: "
-                    + (", ".join(f"{c.workflow} ({c.state})" for c in claims) or "none")
-                )
-            self._sleep(_POLL_INTERVAL_S)
+        try:
+            while True:
+                claims = self._claims(plan)
+                if [(c.workflow, c.state) for c in claims] == [(name, "holding")]:
+                    return name
+                if any(c.workflow != name for c in claims) or self._now() >= deadline:
+                    raise TeacherLeaseRefused(
+                        f"holder {name} did not take mutex {plan.mutex!r} alone "
+                        f"within {_HOLDER_CLAIM_TIMEOUT_S:g}s; claims: "
+                        + (
+                            ", ".join(f"{c.workflow} ({c.state})" for c in claims)
+                            or "none"
+                        )
+                    )
+                self._sleep(_POLL_INTERVAL_S)
+        except BaseException:
+            # Nothing was paused yet, so the holder ends without its restore.
+            end_workflow(
+                self.kubectl,
+                name,
+                "Terminate",
+                timeout_s=_HOLDER_EXIT_TIMEOUT_S,
+                now=self._now,
+                sleep=self._sleep,
+            )
+            raise
 
     def _run_groups(self, groups, *, run: str, failures: list[str] | None) -> None:
         """Run step groups in order. A group's scale-downs are gone before the
@@ -610,26 +672,29 @@ class TeacherLease:
             )
 
     def _end_holder(self, workflow: str) -> None:
-        self.kubectl.run(
-            "patch",
-            "workflow",
+        """Stop the holder and require its exit restore to have succeeded."""
+        status = end_workflow(
+            self.kubectl,
             workflow,
-            "--type=merge",
-            "-p",
-            json.dumps({"spec": {"shutdown": "Stop"}}),
+            "Stop",
+            timeout_s=_HOLDER_EXIT_TIMEOUT_S,
+            now=self._now,
+            sleep=self._sleep,
         )
-        deadline = self._now() + _HOLDER_EXIT_TIMEOUT_S
-        while True:
-            status = self.kubectl.json("get", "workflow", workflow).get("status") or {}
-            if status.get("phase") in _DONE_PHASES:
-                break
-            if self._now() >= deadline:
-                raise TeacherLeaseError(
-                    f"holder {workflow} did not finish its exit restore within "
-                    f"{_HOLDER_EXIT_TIMEOUT_S:g}s (phase {status.get('phase')})"
-                )
-            self._sleep(_POLL_INTERVAL_S)
-        self.kubectl.run("delete", "workflow", workflow, "--wait=true")
+        exit_nodes = {
+            node["displayName"]: (node["phase"], node.get("message", ""))
+            for node in (status.get("nodes") or {}).values()
+            if node.get("type") != "StepGroup"
+        }
+        failed = {
+            name: outcome
+            for name, outcome in exit_nodes.items()
+            if outcome[0] != "Succeeded" and name not in (workflow, "hold")
+        }
+        if failed:
+            raise TeacherLeaseError(
+                f"holder {workflow}'s exit restore failed: {failed}"
+            )
 
     def _deployment(self, name: str) -> dict:
         return self.kubectl.json("get", "deployment", name)

@@ -179,6 +179,7 @@ class TestTeacherRunPlan:
                 (ScaleStep("enc-a", 1), ScaleStep("enc-b", 3)),
                 (_cli("resume-serving"),),
             ),
+            volumes=({"name": "cfg", "configMap": {"name": "lab-config"}},),
         )
         assert plan.teacher == ScaleStep("big-teacher", 2)
         assert plan.paused == (ScaleStep("enc-a", 1), ScaleStep("enc-b", 3))
@@ -378,6 +379,12 @@ class TestMutexClaims:
         workflows = [
             _workflow("opt-a", "Running", holding=["lab/Mutex/teacher-slot"]),
             _workflow("opt-b", "Pending", waiting=["lab/Mutex/teacher-slot"]),
+            _workflow(
+                "took-it",
+                "Running",
+                holding=["lab/Mutex/teacher-slot"],
+                waiting=["lab/Mutex/teacher-slot"],
+            ),
             _workflow("other-lock", "Running", holding=["lab/Mutex/optimize-t1"]),
             _workflow("other-ns", "Running", holding=["prod/Mutex/teacher-slot"]),
             _workflow("prefix", "Running", holding=["lab/Mutex/teacher-slot-2"]),
@@ -388,6 +395,7 @@ class TestMutexClaims:
         assert mutex_claims(workflows, "lab", "teacher-slot") == [
             MutexClaim("opt-a", "Running", "holding"),
             MutexClaim("opt-b", "Pending", "waiting"),
+            MutexClaim("took-it", "Running", "holding"),
         ]
 
     def test_the_holder_holds_the_plans_mutex_and_restores_on_exit(self) -> None:
@@ -405,6 +413,7 @@ class TestMutexClaims:
                 "entrypoint": "hold",
                 "onExit": "restore",
                 "serviceAccountName": "lab-sa",
+                "volumes": [{"name": "cfg", "configMap": {"name": "lab-config"}}],
                 "templates": [
                     {
                         "name": "hold",
