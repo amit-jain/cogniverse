@@ -243,7 +243,10 @@ async def test_every_step_succeeding_is_a_success_and_is_remembered(runtime):
     assert result["answer"] == ("first:fine\n\nsecond:fine")
     assert result["orchestration_result"]["final_output"]["status"] == "success"
     assert runtime.memory_writes == [
-        ("fine", "Executed 2/2 steps (2 successful). Plan: two required sources")
+        (
+            "fine",
+            "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
+        )
     ]
 
 
@@ -275,7 +278,10 @@ async def test_the_answer_returns_while_its_success_memory_is_still_being_writte
     assert result["status"] == "success"
     assert writes_when_answered == []
     assert runtime.memory_writes == [
-        ("fine", "Executed 2/2 steps (2 successful). Plan: two required sources")
+        (
+            "fine",
+            "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
+        )
     ]
 
 
@@ -289,7 +295,10 @@ async def test_a_failing_request_does_not_take_a_concurrent_one_with_it(runtime)
         succeeded = await asyncio.wait_for(_process(runtime, "fine"), 10)
         assert succeeded["status"] == "success"
         assert runtime.memory_writes == [
-            ("fine", "Executed 2/2 steps (2 successful). Plan: two required sources")
+            (
+                "fine",
+                "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
+            )
         ]
     finally:
         runtime.release.set()
@@ -298,7 +307,10 @@ async def test_a_failing_request_does_not_take_a_concurrent_one_with_it(runtime)
     assert failed["status"] == "failed"
     assert "answer" not in failed
     assert runtime.memory_writes == [
-        ("fine", "Executed 2/2 steps (2 successful). Plan: two required sources")
+        (
+            "fine",
+            "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
+        )
     ]
     assert sorted(runtime.calls) == [
         ("first", "fine", TENANT),

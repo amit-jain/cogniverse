@@ -398,10 +398,16 @@ class TestMemoryAwareMixin:
         success = agent.remember_success("test query", "test result", {"key": "value"})
 
         assert success is True
-        # Verify content includes SUCCESS marker
-        call_args = mock_manager.add_memory.call_args
-        assert "SUCCESS" in call_args[1]["content"]
-        assert "test query" in call_args[1]["content"]
+        assert mock_manager.add_memory.call_args.kwargs == {
+            "content": (
+                "SUCCESS - Successfully answered: test query. "
+                "The answer was: test result"
+            ),
+            "tenant_id": agent._memory_tenant_id,
+            "agent_name": "test_agent",
+            "metadata": {"key": "value"},
+            "infer": False,
+        }
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
     def test_remember_failure(self, mock_manager_class, agent):
@@ -419,10 +425,15 @@ class TestMemoryAwareMixin:
         success = agent.remember_failure("test query", "test error")
 
         assert success is True
-        # Verify content includes FAILURE marker
-        call_args = mock_manager.add_memory.call_args
-        assert "FAILURE" in call_args[1]["content"]
-        assert "test error" in call_args[1]["content"]
+        assert mock_manager.add_memory.call_args.kwargs == {
+            "content": (
+                "FAILURE - Failed attempt: test query. Error encountered: test error"
+            ),
+            "tenant_id": agent._memory_tenant_id,
+            "agent_name": "test_agent",
+            "metadata": None,
+            "infer": False,
+        }
 
     @pytest.mark.asyncio
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")

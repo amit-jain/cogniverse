@@ -482,6 +482,7 @@ class TestDetectedModalityCoverage:
         )
         assert output.execution_summary == (
             "Executed 2/2 steps (2 successful). "
+            "Agents: query_enhancement_agent, search_agent. "
             "Plan: enhance the query, then search videos\n"
             "Coverage: video via search_agent (success), "
             "document via document_agent (success)."
@@ -577,6 +578,7 @@ class TestDetectedModalityCoverage:
         assert _DOCUMENT_SECTION not in output.final_output["aggregated_content"]
         assert output.execution_summary == (
             "Executed 2/2 steps (2 successful). "
+            "Agents: query_enhancement_agent, search_agent. "
             "Plan: enhance the query, then search videos\n"
             "Coverage: video via search_agent (success), "
             "document via document_agent (error)."

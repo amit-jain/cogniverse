@@ -630,7 +630,8 @@ class TestGatewayComplexRouting:
         ), data["orchestration_result"]["agent_results"]
         n = len(plan_agents)
         assert data["orchestration_result"]["execution_summary"].startswith(
-            f"Executed {n}/{n} steps ({n} successful). Plan: "
+            f"Executed {n}/{n} steps ({n} successful). "
+            f"Agents: {', '.join(plan_agents)}. Plan: "
         ), data["orchestration_result"]["execution_summary"]
 
     def test_analysis_keyword_triggers_complex(self):

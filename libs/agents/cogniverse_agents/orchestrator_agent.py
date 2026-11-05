@@ -656,6 +656,13 @@ class OrchestrationSignature(dspy.Signature):
             "preprocessing and execution agents. Empty string if not available."
         )
     )
+    past_outcomes: str = dspy.InputField(
+        desc=(
+            "Outcomes of earlier plans for similar queries, each naming the "
+            "agents it ran and whether it answered. Prefer a plan that "
+            "answered a similar query. Empty string if none."
+        )
+    )
 
     agent_sequence: str = dspy.OutputField(
         desc=(
@@ -705,6 +712,7 @@ class OrchestrationModule(dspy.Module):
         available_agents: str,
         conversation_context: str = "",
         gateway_context: str = "",
+        past_outcomes: str = "",
     ) -> dspy.Prediction:
         """Create orchestration plan using LLM reasoning"""
         return self.planner(
@@ -712,6 +720,7 @@ class OrchestrationModule(dspy.Module):
             available_agents=available_agents,
             conversation_context=conversation_context,
             gateway_context=gateway_context,
+            past_outcomes=past_outcomes,
         )
 
 
@@ -1266,8 +1275,6 @@ class OrchestratorAgent(
         # synchronous LLM/vector round trip — run it off the event loop.
         await self.report_phase("memory_context", "Retrieving memory context...")
         memory_context = await asyncio.to_thread(self.get_relevant_context, query)
-        if memory_context:
-            logger.info(f"Retrieved memory context for query: {query[:50]}...")
 
         # Format conversation history for DSPy planner
         conversation_context = self._format_conversation_context(
@@ -1297,6 +1304,7 @@ class OrchestratorAgent(
             query,
             conversation_context,
             gateway_context,
+            past_outcomes=memory_context or "",
             available_agents=planning_agents,
             withheld_agents=withheld_agents,
             requested_modalities=[
@@ -1435,7 +1443,7 @@ class OrchestratorAgent(
             # Only a plan every step of which answered is a success worth
             # recalling.
             if final_output["status"] == "success":
-                # Mem0's LLM fact-extraction add runs after the response.
+                # The outcome is stored after the response.
                 self.write_memory_in_background(
                     self.remember_success, query, execution_summary
                 )
@@ -1612,6 +1620,7 @@ class OrchestratorAgent(
         conversation_context: str = "",
         gateway_context: str = "",
         *,
+        past_outcomes: str = "",
         available_agents: List[str],
         withheld_agents: Optional[Mapping[str, AbstractSet[str]]] = None,
         requested_modalities: Collection[str] = (),
@@ -1630,6 +1639,7 @@ class OrchestratorAgent(
             query: User query to analyze
             conversation_context: Formatted previous conversation turns
             gateway_context: Classification context from gateway agent
+            past_outcomes: Remembered outcomes of plans for similar queries
             available_agents: The agents the plan may use
             withheld_agents: The retrieval agents withheld from this tenant
                 and the modalities each retrieves (``_tenant_planning``)
@@ -1648,6 +1658,7 @@ class OrchestratorAgent(
             available_agents=", ".join(registered_agents),
             conversation_context=conversation_context,
             gateway_context=gateway_context,
+            past_outcomes=past_outcomes,
         )
 
         raw_sequence = result.agent_sequence or ""
@@ -3629,8 +3640,9 @@ class OrchestratorAgent(
         agent_results: Dict[str, Any],
         coverage_legs: Sequence[Mapping[str, str]] = (),
     ) -> str:
-        """The plan's executed and successful step counts and its reasoning,
-        then one ``modality via agent (status)`` entry per coverage leg."""
+        """The plan's executed and successful step counts, its agents and its
+        reasoning, then one ``modality via agent (status)`` entry per coverage
+        leg."""
         executed_steps = len(agent_results)
         successful_steps = sum(
             1
@@ -3642,6 +3654,7 @@ class OrchestratorAgent(
         summary = (
             f"Executed {executed_steps}/{total_steps} steps "
             f"({successful_steps} successful). "
+            f"Agents: {', '.join(step.agent_name for step in plan.steps)}. "
             f"Plan: {plan.reasoning}"
         )
         if coverage_legs:

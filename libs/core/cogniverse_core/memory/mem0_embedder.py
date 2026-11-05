@@ -24,6 +24,9 @@ from cogniverse_core.common.models.semantic_embedder import RemoteOpenAIEmbedder
 
 # Registered provider name passed to Mem0's embedder config block.
 DENSEON_PROVIDER = "cogniverse_denseon"
+# Bound on embedding one memory for an add or update. A search embeds a query
+# under the shared query-encode bound instead.
+MEM0_EMBED_TIMEOUT_S = 60.0
 _CLASS_PATH = "cogniverse_core.memory.mem0_embedder.DenseOnMem0Embedder"
 
 
@@ -105,7 +108,9 @@ class DenseOnMem0Embedder(EmbeddingBase):
         base_url = base_url.rstrip("/")
         if base_url.endswith("/v1"):
             base_url = base_url[: -len("/v1")]
-        self._embedder = RemoteOpenAIEmbedder(base_url, self.config.model)
+        self._embedder = RemoteOpenAIEmbedder(
+            base_url, self.config.model, timeout=MEM0_EMBED_TIMEOUT_S
+        )
 
     def embed(
         self,

@@ -1602,12 +1602,15 @@ store or registry outage raises `RuntimeError` naming the tenant instead of
 planning against a guess. `_tenant_planning(tenant_id)` returns the same list
 with the withheld retrieval agents and the modalities each retrieves.
 
-**`_create_plan(query, conversation_context, gateway_context, *, available_agents, withheld_agents=None, requested_modalities=()) -> OrchestrationPlan`**
+**`_create_plan(query, conversation_context, gateway_context, *, past_outcomes="", available_agents, withheld_agents=None, requested_modalities=()) -> OrchestrationPlan`**
 
 Planning Phase: the DSPy planner proposes an agent sequence from
 `available_agents` (the `_planning_agents` list). Its instructions name only
 the preprocessing agents; every other agent reaches it through
-`available_agents`.
+`available_agents`. `past_outcomes` is the orchestrator's memory context for
+the query: the outcomes it stored for similar queries, each naming the agents
+the plan ran (`Agents: a, b.` in the execution summary) and whether it
+answered.
 
 Every dispatch the orchestrator makes for a run carries
 `step_context(tenant_id, session_id)` as its context: the tenant, the session
@@ -1621,6 +1624,7 @@ async def _create_plan(
     conversation_context: str = "",
     gateway_context: str = "",
     *,
+    past_outcomes: str = "",
     available_agents: List[str],
 ) -> OrchestrationPlan:
     registered_agents = list(available_agents)
@@ -1632,6 +1636,7 @@ async def _create_plan(
         available_agents=", ".join(registered_agents),
         conversation_context=conversation_context,
         gateway_context=gateway_context,
+        past_outcomes=past_outcomes,
     )
 
     # Normalize the LM output into an executable plan:
@@ -1826,6 +1831,7 @@ def _generate_summary(
     return (
         f"Executed {executed_steps}/{total_steps} steps "
         f"({successful_steps} successful). "
+        f"Agents: {', '.join(step.agent_name for step in plan.steps)}. "
         f"Plan: {plan.reasoning}"
     )
 ```
@@ -3227,12 +3233,14 @@ class MemoryAwareMixin:
         full and the write was dropped."""
         ...
 
-    def remember_success(self, query: str, result: Any, metadata: Optional[Dict[str, Any]] = None) -> bool:
-        """Remember a successful interaction."""
+    def remember_success(self, query: str, result: Any, metadata: Optional[Dict[str, Any]] = None, infer: bool = False) -> bool:
+        """Store "SUCCESS - Successfully answered: {query}. The answer was: {result}"
+        as written (no model call)."""
         ...
 
-    def remember_failure(self, query: str, error: str, metadata: Optional[Dict[str, Any]] = None) -> bool:
-        """Remember a failed interaction to avoid repeating mistakes."""
+    def remember_failure(self, query: str, error: str, metadata: Optional[Dict[str, Any]] = None, infer: bool = False) -> bool:
+        """Store "FAILURE - Failed attempt: {query}. Error encountered: {error}"
+        as written (no model call)."""
         ...
 
     def is_memory_enabled(self) -> bool:

@@ -871,7 +871,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         query: str,
         result: Any,
         metadata: Optional[Dict[str, Any]] = None,
-        infer: bool = True,
+        infer: bool = False,
     ) -> bool:
         """
         Remember a successful interaction
@@ -880,8 +880,8 @@ class MemoryAwareMixin(ConfigManagerAware):
             query: The query that was successful
             result: The result that was produced
             metadata: Optional metadata about the success
-            infer: Passed through to ``update_memory``. Default True
-                preserves LLM-based fact extraction.
+            infer: Passed through to ``update_memory``. The outcome statement
+                is stored as written by default.
 
         Returns:
             Success status
@@ -889,7 +889,6 @@ class MemoryAwareMixin(ConfigManagerAware):
         if not self.is_memory_enabled():
             return False
 
-        # Format success memory - direct factual statement for Mem0's LLM
         success_content = (
             f"SUCCESS - Successfully answered: {query}. The answer was: {result}"
         )
@@ -901,7 +900,7 @@ class MemoryAwareMixin(ConfigManagerAware):
         query: str,
         error: str,
         metadata: Optional[Dict[str, Any]] = None,
-        infer: bool = True,
+        infer: bool = False,
     ) -> bool:
         """
         Remember a failed interaction to avoid repeating mistakes
@@ -910,8 +909,8 @@ class MemoryAwareMixin(ConfigManagerAware):
             query: The query that failed
             error: Error message or description
             metadata: Optional metadata about the failure
-            infer: Passed through to ``update_memory``. Default True
-                preserves LLM-based fact extraction.
+            infer: Passed through to ``update_memory``. The outcome statement
+                is stored as written by default.
 
         Returns:
             Success status
@@ -919,7 +918,6 @@ class MemoryAwareMixin(ConfigManagerAware):
         if not self.is_memory_enabled():
             return False
 
-        # Format failure memory - direct factual statement for Mem0's LLM
         failure_content = (
             f"FAILURE - Failed attempt: {query}. Error encountered: {error}"
         )

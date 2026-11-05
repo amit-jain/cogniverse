@@ -1438,7 +1438,8 @@ sentence-transformers prompt prefix (`query: ` / `document: `) and
 `normalize_embeddings=True` that the model ships with are restored
 client-side over `/v1/embeddings`. Mem0's `memory_action` selects the
 prompt: `search` embeds a query, `add`/`update` (and any unspecified
-action) embed a document. Without this adapter, stored memory vectors
+action) embed a document. A document embed is bounded by
+`MEM0_EMBED_TIMEOUT_S` (60 s); a query embed by the shared query-encode bound. Without this adapter, stored memory vectors
 would silently change value and drift Mem0's `closeness` ranking against
 existing `agent_memories` rows.
 
