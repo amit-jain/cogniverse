@@ -25,7 +25,18 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import dspy
 import numpy as np
@@ -73,6 +84,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     current_span_id,
     record_search_io_on_current_span,
 )
+from cogniverse_sdk.document import resolve_result_granularity
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +367,50 @@ class SearchOutput(AgentOutput):
     span_id: Optional[str] = Field(
         None, description="Telemetry span id (16-hex) for this search"
     )
+
+
+@dataclass(frozen=True)
+class SearchLeg:
+    """One ranked search of an ensemble: a profile under one rank profile.
+
+    ``strategy`` None runs the profile's resolved default. ``key`` names the
+    leg in fusion, ``searched`` and ``degraded``: the profile alone when it
+    runs one leg, ``profile:strategy`` when it declares several. A leg whose
+    profile returns one result per source fuses on ``source_id``, so the same
+    source found by several legs adds up instead of appearing twice.
+    """
+
+    profile: str
+    strategy: Optional[str]
+    key: str
+    fusion_field: str
+
+
+def search_legs(
+    profiles: Sequence[str],
+    profiles_config: Mapping[str, Mapping[str, Any]],
+    ranking: Optional[str] = None,
+) -> List[SearchLeg]:
+    """The legs an ensemble over ``profiles`` runs: one per rank profile a
+    profile lists under ``search_strategies``, one default leg otherwise. A
+    ``ranking`` the caller names runs as each profile's one leg."""
+    legs = []
+    for profile in profiles:
+        config = profiles_config[profile]
+        strategies = [ranking] if ranking else config.get("search_strategies") or [None]
+        fusion_field = (
+            "source_id" if resolve_result_granularity(config) == "source" else "id"
+        )
+        for strategy in strategies:
+            legs.append(
+                SearchLeg(
+                    profile=profile,
+                    strategy=strategy,
+                    key=profile if len(strategies) == 1 else f"{profile}:{strategy}",
+                    fusion_field=fusion_field,
+                )
+            )
+    return legs
 
 
 @dataclass(frozen=True)
@@ -1137,6 +1193,7 @@ class SearchAgent(
         profile_results: Dict[str, List[Dict[str, Any]]],
         k: int = 60,
         top_k: int = 10,
+        fusion_fields: Optional[Dict[str, str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fuse results from multiple profiles using Reciprocal Rank Fusion (RRF).
@@ -1147,6 +1204,8 @@ class SearchAgent(
             profile_results: Dict mapping profile names to their result lists
             k: RRF constant (default 60, typical range: 20-100)
             top_k: Number of final results to return
+            fusion_fields: The result field each leg's hits are fused on;
+                ``id`` for a leg it does not name
 
         Returns:
             Fused and re-ranked results
@@ -1159,9 +1218,11 @@ class SearchAgent(
         doc_scores = {}  # doc_id -> {score, result_data}
 
         # Calculate RRF scores
+        fusion_fields = fusion_fields or {}
         for profile_name, results in profile_results.items():
+            field_name = fusion_fields.get(profile_name, "id")
             for rank, result in enumerate(results):
-                doc_id = result["id"]
+                doc_id = result[field_name]
                 rrf_score = 1.0 / (k + rank)
 
                 if doc_id not in doc_scores:
@@ -1298,6 +1359,16 @@ class SearchAgent(
         paused.__cause__ = exc
         return paused
 
+    def _leg_count(self, profiles: Sequence[str]) -> int:
+        """How many legs an ensemble over ``profiles`` runs (``search_legs``);
+        a profile this tenant does not configure counts as one, so the
+        ensemble reports it."""
+        profiles_config = self.search_config.get("backend", {}).get("profiles", {})
+        return sum(
+            len(profiles_config.get(profile, {}).get("search_strategies") or [None])
+            for profile in profiles
+        )
+
     async def _search_ensemble(
         self,
         query: str,
@@ -1345,6 +1416,8 @@ class SearchAgent(
                 "agent was built for"
             )
 
+        legs = search_legs(profiles, profiles_config, kwargs.get("ranking"))
+
         def _encode_unit(profile_name: str):
             """Profiles whose query encoders are the same share one encode;
             the active profile uses the agent's own encoder."""
@@ -1378,9 +1451,10 @@ class SearchAgent(
         loop = asyncio.get_event_loop()
 
         async def search_profile(
-            profile_name: str, query_encoder: SharedQueryEncoder, executor
+            leg: SearchLeg, query_encoder: SharedQueryEncoder, executor
         ):
-            """Execute search for single profile"""
+            """Execute search for one leg"""
+            profile_name = leg.profile
             try:
                 query_dict = {
                     "query": query,
@@ -1391,7 +1465,7 @@ class SearchAgent(
                         kwargs.get("start_date"), kwargs.get("end_date")
                     )
                     or None,
-                    "strategy": kwargs.get("ranking"),
+                    "strategy": leg.strategy,
                     "profile": profile_name,
                     "tenant_id": tenant_id,
                 }
@@ -1414,23 +1488,21 @@ class SearchAgent(
                     }
                     results.append(result_dict)
 
-                logger.info(f"Profile {profile_name}: {len(results)} results")
-                return profile_name, results
+                logger.info(f"Leg {leg.key}: {len(results)} results")
+                return leg.key, results
 
             except Exception as e:
-                logger.error(f"Search failed for profile {profile_name}: {e}")
-                return profile_name, e
+                logger.error(f"Search failed for leg {leg.key}: {e}")
+                return leg.key, e
 
         # One pool for the legs. It is shut down without waiting: when the
         # caller's budget cancels this coroutine, a leg still blocked on its
         # encoder or backend must not hold the event loop until it returns.
-        executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=len(encoder_by_profile)
-        )
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(legs))
         try:
             search_tasks = [
-                search_profile(profile, encoder, executor)
-                for profile, encoder in encoder_by_profile.items()
+                search_profile(leg, encoder_by_profile[leg.profile], executor)
+                for leg in legs
             ]
             profile_results_list = await asyncio.gather(*search_tasks)
         finally:
@@ -1465,7 +1537,12 @@ class SearchAgent(
             return EnsembleOutcome(results=[], searched=searched, degraded=degraded)
 
         # Fuse results using RRF
-        fused_results = self._fuse_results_rrf(profile_results, k=rrf_k, top_k=top_k)
+        fused_results = self._fuse_results_rrf(
+            profile_results,
+            k=rrf_k,
+            top_k=top_k,
+            fusion_fields={leg.key: leg.fusion_field for leg in legs},
+        )
 
         # Store successful ensemble search in memory. remember_success runs
         # Mem0's LLM fact-extraction add, so it runs after the response.
@@ -2454,7 +2531,7 @@ class SearchAgent(
             )
             rrf_k_used = input.rrf_k
             enhanced_query = input.enhanced_query or query
-        elif input.profiles and len(input.profiles) > 1:
+        elif input.profiles and self._leg_count(input.profiles) > 1:
             self.emit_progress("retrieval", "Running ensemble search...")
             logger.info(f"Ensemble mode detected: {len(input.profiles)} profiles")
             search_mode = "ensemble"

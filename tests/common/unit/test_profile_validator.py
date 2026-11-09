@@ -824,3 +824,111 @@ class TestUpdateValidatesStrategyValues:
     def test_valid_strategy_update_passes(self, validator):
         errors = validator.validate_update_fields({"description": "new description"})
         assert errors == []
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class TestRankingValidation:
+    """``default_ranking`` and ``search_strategies`` name rank profiles of the
+    profile's own schema."""
+
+    @pytest.fixture
+    def ranked_validator(self, config_manager: ConfigManager, tmp_path: Path):
+        schema_dir = tmp_path / "ranked"
+        schema_dir.mkdir()
+        (schema_dir / "audio_test_schema.json").write_text(
+            json.dumps(
+                {
+                    "name": "audio_test",
+                    "document": {"fields": [{"name": "id", "type": "string"}]},
+                    "rank_profiles": [
+                        {"name": "default"},
+                        {"name": "phased_semantic"},
+                        {"name": "acoustic_similarity"},
+                    ],
+                }
+            )
+        )
+        return ProfileValidator(
+            config_manager=config_manager, schema_templates_dir=schema_dir
+        )
+
+    def _profile(self, **extra) -> BackendProfileConfig:
+        return BackendProfileConfig(
+            profile_name="audio_test",
+            type="audio",
+            schema_name="audio_test",
+            extra_config=extra,
+        )
+
+    def test_declared_rankings_pass(self, ranked_validator: ProfileValidator):
+        profile = self._profile(
+            default_ranking="phased_semantic",
+            search_strategies=["phased_semantic", "acoustic_similarity"],
+        )
+        assert ranked_validator._validate_rankings(profile) == []
+
+    def test_an_undeclared_default_ranking_is_refused(
+        self, ranked_validator: ProfileValidator
+    ):
+        profile = self._profile(default_ranking="float_float")
+        assert ranked_validator._validate_rankings(profile) == [
+            "default_ranking 'float_float' is not a rank profile of schema "
+            "'audio_test': ['acoustic_similarity', 'default', 'phased_semantic']"
+        ]
+
+    def test_an_undeclared_search_strategy_is_refused(
+        self, ranked_validator: ProfileValidator
+    ):
+        profile = self._profile(search_strategies=["phased_semantic", "bm25_only"])
+        assert ranked_validator._validate_rankings(profile) == [
+            "search_strategies ['bm25_only'] are not rank profiles of schema "
+            "'audio_test': ['acoustic_similarity', 'default', 'phased_semantic']"
+        ]
+
+    @pytest.mark.parametrize(
+        "strategies",
+        [["phased_semantic"], ["default", "default"], "phased_semantic", []],
+    )
+    def test_search_strategies_need_two_distinct_rank_profiles(
+        self, ranked_validator: ProfileValidator, strategies
+    ):
+        profile = self._profile(search_strategies=strategies)
+        assert ranked_validator._validate_rankings(profile) == [
+            "search_strategies must list two or more distinct rank profiles "
+            f"(one is default_ranking), got {strategies!r}"
+        ]
+
+    def test_every_shipped_profile_names_rank_profiles_of_its_schema(
+        self, config_manager: ConfigManager
+    ):
+        validator = ProfileValidator(
+            config_manager=config_manager,
+            schema_templates_dir=REPO_ROOT / "configs" / "schemas",
+        )
+        shipped = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
+        ranked = {
+            name: BackendProfileConfig.from_dict(name, data)
+            for name, data in shipped["backend"]["profiles"].items()
+            if "default_ranking" in data or "search_strategies" in data
+        }
+        assert {
+            name: (
+                profile.extra_config.get("default_ranking"),
+                profile.extra_config.get("search_strategies"),
+            )
+            for name, profile in ranked.items()
+        } == {
+            "image_colpali_mv": ("float_float", None),
+            "audio_clap_semantic": (
+                None,
+                ["phased_semantic", "acoustic_similarity"],
+            ),
+            "document_text_semantic": ("hybrid_float_bm25", None),
+            "document_visual_colpali": ("phased", None),
+        }
+        assert {
+            name: validator._validate_rankings(profile)
+            for name, profile in ranked.items()
+        } == {name: [] for name in ranked}

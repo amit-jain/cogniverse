@@ -35,9 +35,19 @@ pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 TENANT = "acme:recorded"
 ORIGINAL = "athlete throwing discus"
 REWRITTEN = "video of athlete throwing discus in stadium"
+# The backend stamps every hit's source_id (the schema's identity field,
+# video_id here).
 HITS = [
-    ("discus_seg_1", 0.91, {"source_title": "Discus Final", "video_id": "discus"}),
-    ("relay_seg_4", 0.42, {"source_title": "Relay Heats", "video_id": "relay"}),
+    (
+        "discus_seg_1",
+        0.91,
+        {"source_title": "Discus Final", "video_id": "discus", "source_id": "discus"},
+    ),
+    (
+        "relay_seg_4",
+        0.42,
+        {"source_title": "Relay Heats", "video_id": "relay", "source_id": "relay"},
+    ),
 ]
 PROFILE = "video_colpali_smol500_mv_frame"
 OTHER_PROFILE = "video_colqwen_omni_mv_chunk_30s"

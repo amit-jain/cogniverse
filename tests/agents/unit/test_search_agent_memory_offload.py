@@ -61,7 +61,7 @@ async def test_ensemble_remember_success_runs_off_the_event_loop():
         search=lambda query_dict: [_FakeSearchResult("d1", 0.9)]
     )
     agent._build_date_filter = lambda *a, **k: None
-    agent._fuse_results_rrf = lambda profile_results, k, top_k: [
+    agent._fuse_results_rrf = lambda profile_results, k, top_k, fusion_fields=None: [
         {"id": "d1", "score": 0.9}
     ]
 
@@ -112,7 +112,7 @@ async def test_ensemble_answers_while_its_memory_write_is_held():
         _get_backend=lambda: SimpleNamespace(
             search=lambda query_dict: [_FakeSearchResult("d1", 0.9)]
         ),
-        _fuse_results_rrf=lambda profile_results, k, top_k: [
+        _fuse_results_rrf=lambda profile_results, k, top_k, fusion_fields=None: [
             {"id": "d1", "score": 0.9}
         ],
     )

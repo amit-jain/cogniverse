@@ -1965,8 +1965,18 @@ SearchAgent was enhanced to support ensemble mode, allowing it to query multiple
 - Ensemble metadata tracking
 - Supports both single-profile and multi-profile (ensemble) mode
 
+A leg is one profile under one rank profile (`search_legs`): a profile whose
+config lists `search_strategies` (two or more of its schema's rank profiles,
+e.g. `audio_clap_semantic`'s `phased_semantic` transcript leg and
+`acoustic_similarity` CLAP sound leg) runs one leg per entry, keyed
+`profile:strategy`; any other profile runs one leg, keyed by its name, on its
+resolved ranking (`default_ranking`, else the schema's default). A single
+profile with several legs runs as an ensemble too. Hits fuse on `source_id`
+when their profile returns one result per source, so a source found by two
+legs adds up, and on `id` otherwise.
+
 `_search_ensemble` returns an `EnsembleOutcome`: the fused hits, `searched`
-(the profiles whose search ran) and `degraded` (`(profile, reason)` for a leg
+(the legs whose search ran) and `degraded` (`(leg, reason)` for a leg
 that could not encode its query or whose search raised, with `reason` in
 `encode_failed` / `search_failed` / `paused_for_optimization`; a leg is
 `encode_failed` when its search raised a typed encoder fault, and

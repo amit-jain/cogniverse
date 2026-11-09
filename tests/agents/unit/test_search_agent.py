@@ -2589,6 +2589,130 @@ class TestEnsembleEncodeDedupe:
         assert outcome.degraded == (("p_other", "encode_failed"),)
 
 
+class TestEnsembleSearchLegs:
+    """A profile listing ``search_strategies`` runs one leg per rank profile;
+    legs returning one result per source fuse on the source."""
+
+    PROFILES = {
+        "aud": {
+            "type": "audio",
+            "result_granularity": "source",
+            "search_strategies": ["phased_semantic", "acoustic_similarity"],
+        },
+        "img": {"type": "image", "default_ranking": "float_float"},
+    }
+
+    def _agent(self, search):
+        from types import SimpleNamespace
+
+        agent = SearchAgent.__new__(SearchAgent)
+        agent._backend_type = "vespa"
+        agent.active_profile = "img"
+        agent._query_encoder_model = None
+        agent.query_encoder = SimpleNamespace(encode=lambda _q: np.zeros((2, 128)))
+        agent.search_config = {"backend": {"profiles": self.PROFILES}}
+        agent._get_backend = lambda: SimpleNamespace(search=search)
+        agent._build_date_filter = lambda _s, _e: None
+        return agent
+
+    def test_search_legs(self):
+        from cogniverse_agents.search_agent import SearchLeg, search_legs
+
+        assert search_legs(["aud", "img"], self.PROFILES) == [
+            SearchLeg("aud", "phased_semantic", "aud:phased_semantic", "source_id"),
+            SearchLeg(
+                "aud", "acoustic_similarity", "aud:acoustic_similarity", "source_id"
+            ),
+            SearchLeg("img", None, "img", "id"),
+        ]
+
+    @staticmethod
+    def _hit(doc_id: str, source_id: str, score: float):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            score=score,
+            document=SimpleNamespace(id=doc_id, metadata={"source_id": source_id}),
+        )
+
+    @pytest.mark.asyncio
+    async def test_each_leg_searches_its_rank_profile_and_one_source_adds_up(self):
+        searched = []
+
+        def search(query_dict):
+            leg = (query_dict["profile"], query_dict["strategy"])
+            searched.append(leg)
+            return {
+                ("aud", "phased_semantic"): [
+                    self._hit("clip-a::chunk-3", "clip-a", 0.9),
+                    self._hit("clip-b::chunk-1", "clip-b", 0.8),
+                ],
+                # The sound leg's best chunk of clip-a is another chunk.
+                ("aud", "acoustic_similarity"): [
+                    self._hit("clip-a::chunk-0", "clip-a", 0.7)
+                ],
+                ("img", None): [self._hit("img-1", "img-1", 0.5)],
+            }[leg]
+
+        outcome = await self._agent(search)._search_ensemble(
+            "a dog barks",
+            tenant_id="t:t",
+            profiles=["aud", "img"],
+            modality="video",
+            top_k=10,
+            rrf_k=60,
+        )
+
+        assert sorted(searched, key=str) == [
+            ("aud", "acoustic_similarity"),
+            ("aud", "phased_semantic"),
+            ("img", None),
+        ]
+        assert outcome.searched == (
+            "aud:phased_semantic",
+            "aud:acoustic_similarity",
+            "img",
+        )
+        assert outcome.degraded == ()
+        assert [
+            (r["source_id"], r["profile_ranks"], round(r["rrf_score"], 6))
+            for r in outcome.results
+        ] == [
+            (
+                "clip-a",
+                {"aud:phased_semantic": 0, "aud:acoustic_similarity": 0},
+                round(2 / 60, 6),
+            ),
+            ("img-1", {"img": 0}, round(1 / 60, 6)),
+            ("clip-b", {"aud:phased_semantic": 1}, round(1 / 61, 6)),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_failing_leg_degrades_alone(self):
+        def search(query_dict):
+            if query_dict["strategy"] == "acoustic_similarity":
+                raise RuntimeError("clap_embed refused the connection")
+            return [self._hit("clip-a::chunk-3", "clip-a", 0.9)]
+
+        outcome = await self._agent(search)._search_ensemble(
+            "a dog barks",
+            tenant_id="t:t",
+            profiles=["aud"],
+            modality="video",
+            top_k=10,
+        )
+
+        assert outcome.searched == ("aud:phased_semantic",)
+        assert outcome.degraded == (("aud:acoustic_similarity", "search_failed"),)
+        assert [r["source_id"] for r in outcome.results] == ["clip-a"]
+
+    def test_one_profile_with_two_legs_counts_as_an_ensemble(self):
+        agent = self._agent(lambda _q: [])
+        assert agent._leg_count(["aud"]) == 2
+        assert agent._leg_count(["img"]) == 1
+        assert agent._leg_count(["aud", "img", "unknown"]) == 4
+
+
 def test_build_date_filter_rejects_bool():
     """A truthy bool is an int subclass; accepting it would coerce True into a
     1970 epoch bound (gte=1000 matches everything) instead of failing loudly on

@@ -191,7 +191,7 @@ schema and the failure, for a deploy from the profile.
 - `schema_config`: Optional (defaults to empty dict); if it includes `embedding_dim`, the value must be an integer between 1 and 100000
 - `model_loader`: The loader ingestion embeds with: `colbert`, `colpali`, `colqwen` or `embeddinggemma2` (`EMBEDDING_MODEL_LOADERS`). Required when every shipped profile of the profile's `type` names one (today every type but `wiki`); a profile without it could be deployed but not ingested into
 - `process_type`: Optional (defaults to null, inferred by ingestion); one of `direct_video`, `frame_based`, `video_chunks` (`PROCESS_TYPES`)
-- `extra_config`: Optional (defaults to empty dict); further profile keys stored beside the named fields, such as `inference_services`, `model_config`, `result_granularity` or `semantic_model`. A key named like a profile field is refused
+- `extra_config`: Optional (defaults to empty dict); further profile keys stored beside the named fields, such as `inference_services`, `model_config`, `result_granularity` or `semantic_model`. A key named like a profile field is refused. `default_ranking` must name a rank profile of the profile's schema, and `search_strategies` (the rank profiles an ensemble search runs as separate legs) must list two or more distinct ones
 - `deploy_schema`: Optional (defaults to false), boolean flag
 
 ---

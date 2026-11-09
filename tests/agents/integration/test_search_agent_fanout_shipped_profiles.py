@@ -330,8 +330,12 @@ def test_a_fan_out_leg_encodes_as_the_search_route_does(
 
 
 def _default_strategy(profile: dict) -> str:
-    """The strategy the backend runs when a search names none."""
+    """The strategy the backend runs when a search names none: the
+    profile's ``default_ranking``, else the schema's default."""
     available = list(_embedding_strategies(profile))
+    if profile.get("default_ranking"):
+        assert profile["default_ranking"] in available
+        return profile["default_ranking"]
     schema_strategies = list(
         RankingStrategyExtractor().extract_from_schema(
             Path("configs/schemas") / f"{profile['schema_name']}_schema.json"
@@ -345,10 +349,43 @@ def _default_strategy(profile: dict) -> str:
     return chosen
 
 
+def _leg_strategies(profile: dict) -> list[str]:
+    """The rank profiles a fan-out searches the profile under: its
+    ``search_strategies``, else its default."""
+    return profile.get("search_strategies") or [_default_strategy(profile)]
+
+
+def _leg_keys(profiles) -> tuple[str, ...]:
+    """The legs a fan-out over ``profiles`` names: the profile alone for one
+    leg, ``profile:strategy`` for each of several."""
+    keys = []
+    for name in profiles:
+        strategies = SHIPPED_PROFILES[name].get("search_strategies")
+        keys.extend([f"{name}:{s}" for s in strategies] if strategies else [name])
+    return tuple(keys)
+
+
 def _default_encodes(profile: dict) -> set[tuple[str, str | None]]:
-    return _expected_encodes(
-        profile, _embedding_strategies(profile)[_default_strategy(profile)]
+    strategies = _embedding_strategies(profile)
+    return set().union(
+        *(
+            _expected_encodes(profile, strategies[strategy])
+            for strategy in _leg_strategies(profile)
+        )
     )
+
+
+def test_the_shipped_legs_are_the_audio_profiles_transcript_and_sound():
+    assert {
+        name: _leg_keys([name])
+        for name in SHIPPED_PROFILES
+        if len(_leg_keys([name])) > 1
+    } == {
+        "audio_clap_semantic": (
+            "audio_clap_semantic:phased_semantic",
+            "audio_clap_semantic:acoustic_similarity",
+        )
+    }
 
 
 def test_one_fan_out_over_every_shipped_profile_degrades_no_leg(deployment, agent):
@@ -358,7 +395,7 @@ def test_one_fan_out_over_every_shipped_profile_degrades_no_leg(deployment, agen
     calls = deployment["sidecars"].drain()
 
     assert outcome.degraded == ()
-    assert outcome.searched == tuple(profiles)
+    assert outcome.searched == _leg_keys(profiles)
     assert set(_encodes(calls)) == set().union(
         *(_default_encodes(SHIPPED_PROFILES[p]) for p in profiles)
     )
@@ -366,20 +403,25 @@ def test_one_fan_out_over_every_shipped_profile_degrades_no_leg(deployment, agen
 
 def _encodes_per_fan_out(profiles) -> Counter:
     """One encode per distinct encoder among the non-active profiles, plus
-    the active profile's own."""
-    units = {
-        (
-            _is_dense(SHIPPED_PROFILES[p]),
-            _query_model(SHIPPED_PROFILES[p]),
-            SHIPPED_PROFILES[p].get("schema_config", {}).get("embedding_dim"),
-            *sorted(_default_encodes(SHIPPED_PROFILES[p]), key=str),
+    the active profile's own; a leg reading another service's input (the
+    CLAP sound leg) encodes through that service for its own profile."""
+    per_request: Counter = Counter()
+    units = set()
+    for name in profiles:
+        body = SHIPPED_PROFILES[name]
+        encodes = _default_encodes(body)
+        own = {e for e in encodes if e[0] == _encode_service(body)}
+        per_request.update(e for e in encodes if e[0] != _encode_service(body))
+        unit = (
+            _is_dense(body),
+            _query_model(body),
+            body.get("schema_config", {}).get("embedding_dim"),
+            *sorted(own, key=str),
         )
-        for p in profiles
-        if p != ACTIVE_PROFILE
-    }
-    per_request = Counter(encode for unit in units for encode in unit[3:])
-    if ACTIVE_PROFILE in profiles:
-        per_request.update(_default_encodes(SHIPPED_PROFILES[ACTIVE_PROFILE]))
+        if name == ACTIVE_PROFILE or unit not in units:
+            per_request.update(own)
+        if name != ACTIVE_PROFILE:
+            units.add(unit)
     return per_request
 
 
@@ -403,7 +445,7 @@ def test_concurrent_fan_outs_encode_once_per_encoder_per_request(deployment, age
         thread.join(timeout=180)
     calls = deployment["sidecars"].drain()
 
-    assert outcomes == [(tuple(profiles), ())] * requests_count
+    assert outcomes == [(_leg_keys(profiles), ())] * requests_count
     assert _encodes(calls) == Counter(
         {
             encode: count * requests_count
@@ -444,10 +486,10 @@ def test_a_dense_encoder_outage_degrades_only_the_dense_legs(deployment, agent):
     recovered = _fan_out(agent, sorted(SHIPPED_PROFILES))
 
     assert len(dense) == 1
-    assert outcome.searched == tuple(others)
-    assert outcome.degraded == tuple((profile, "encode_failed") for profile in dense)
+    assert outcome.searched == _leg_keys(others)
+    assert outcome.degraded == tuple((leg, "encode_failed") for leg in _leg_keys(dense))
     assert (recovered.searched, recovered.degraded) == (
-        tuple(sorted(SHIPPED_PROFILES)),
+        _leg_keys(sorted(SHIPPED_PROFILES)),
         (),
     )
 
@@ -518,7 +560,7 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
 
     store = deployment["config_manager"].store
     run = paused_encoder
-    others = tuple(sorted(set(SHIPPED_PROFILES) - set(PAUSED_PROFILES)))
+    others = _leg_keys(sorted(set(SHIPPED_PROFILES) - set(PAUSED_PROFILES)))
 
     recorded = _serving_cli(
         deployment,
@@ -544,12 +586,12 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
     assert len(PAUSED_PROFILES) == 2
     assert (paused.searched, paused.degraded) == (
         others,
-        tuple((p, "paused_for_optimization") for p in PAUSED_PROFILES),
+        tuple((leg, "paused_for_optimization") for leg in _leg_keys(PAUSED_PROFILES)),
     )
     assert (resumed, cleared) == ({"status": "success", "paused": []}, None)
     assert (outage.searched, outage.degraded) == (
         others,
-        tuple((p, "encode_failed") for p in PAUSED_PROFILES),
+        tuple((leg, "encode_failed") for leg in _leg_keys(PAUSED_PROFILES)),
     )
 
 

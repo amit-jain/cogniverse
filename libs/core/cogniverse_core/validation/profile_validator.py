@@ -163,7 +163,53 @@ class ProfileValidator:
         errors.extend(self._validate_extra_config(profile.extra_config))
         errors.extend(self._validate_strategies(profile.strategies))
         errors.extend(self._validate_embedding_dimensions(profile))
+        errors.extend(self._validate_rankings(profile))
 
+        return errors
+
+    def _validate_rankings(self, profile: "BackendProfileConfig") -> List[str]:
+        """``default_ranking`` and every ``search_strategies`` entry name a rank
+        profile of the profile's schema; ``search_strategies`` lists two or
+        more distinct ones (one is ``default_ranking``)."""
+        extra = profile.extra_config
+        if "default_ranking" not in extra and "search_strategies" not in extra:
+            return []
+        schema_file = self.schema_templates_dir / f"{profile.schema_name}_schema.json"
+        try:
+            schema_json = json.loads(schema_file.read_text())
+        except (OSError, json.JSONDecodeError):
+            return []  # _validate_schema_template reports the template itself
+        declared = {
+            rank_profile.get("name")
+            for rank_profile in schema_json.get(
+                "rank_profiles", schema_json.get("rank-profiles", [])
+            )
+        }
+        errors = []
+        default_ranking = extra.get("default_ranking")
+        if "default_ranking" in extra and default_ranking not in declared:
+            errors.append(
+                f"default_ranking {default_ranking!r} is not a rank profile of "
+                f"schema {profile.schema_name!r}: {sorted(declared)}"
+            )
+        if "search_strategies" in extra:
+            strategies = extra["search_strategies"]
+            if (
+                not isinstance(strategies, list)
+                or len(strategies) < 2
+                or len(set(map(str, strategies))) != len(strategies)
+            ):
+                errors.append(
+                    "search_strategies must list two or more distinct rank "
+                    f"profiles (one is default_ranking), got {strategies!r}"
+                )
+            else:
+                unknown = [s for s in strategies if s not in declared]
+                if unknown:
+                    errors.append(
+                        f"search_strategies {unknown} are not rank profiles of "
+                        f"schema {profile.schema_name!r}: {sorted(declared)}"
+                    )
         return errors
 
     def _validate_uniqueness(
