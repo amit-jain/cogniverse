@@ -310,7 +310,7 @@ class TestOptimizationRuns:
         expect(page.get_by_role("status")).to_have_text(
             f"Cancelled {name}; Argo reports Running."
         )
-        assert _workflow(argo, name)["spec"]["shutdown"] == "Terminate"
+        assert _workflow(argo, name)["spec"]["shutdown"] == "Stop"
 
         set_workflow_status(
             argo["kubeconfig"],
@@ -319,7 +319,7 @@ class TestOptimizationRuns:
                 "phase": "Failed",
                 "startedAt": "2026-10-04T09:00:00Z",
                 "finishedAt": "2026-10-04T09:10:00Z",
-                "message": "Stopped with strategy 'Terminate'",
+                "message": "Stopped with strategy 'Stop'",
                 "nodes": _nodes(name, "Failed"),
             },
         )
@@ -329,7 +329,7 @@ class TestOptimizationRuns:
             "Cancelled", timeout=POLL_TIMEOUT_MS
         )
         expect(detail.locator("dt:text-is('Message') + dd")).to_have_text(
-            "Stopped with strategy 'Terminate'"
+            "Stopped with strategy 'Stop'"
         )
         expect(_row(page, tenant, name).get_by_role("cell")).to_have_text(
             [
@@ -569,7 +569,7 @@ class TestRunLifecycle:
         expect(page.get_by_role("status")).to_have_text(
             f"Cancelled {name}; Argo reports Pending."
         )
-        assert _workflow(argo, name)["spec"]["shutdown"] == "Terminate"
+        assert _workflow(argo, name)["spec"]["shutdown"] == "Stop"
         set_workflow_status(
             argo["kubeconfig"],
             name,
