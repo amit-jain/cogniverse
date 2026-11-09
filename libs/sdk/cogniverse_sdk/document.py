@@ -693,6 +693,19 @@ class SearchResult:
 ALLOWED_RESULT_GRANULARITIES = ("source", "segment")
 
 
+# Every text field a shipped schema returns on a hit, in the order an answer
+# reads them: a video frame's description before its transcript; a wiki
+# page's content.
+HIT_TEXT_FIELDS = (
+    "segment_description",
+    "audio_transcript",
+    "full_text",
+    "image_description",
+    "source_code",
+    "content",
+)
+
+
 def source_title_key(title: str) -> str:
     """The key golden evaluation sets name a source by.
 

@@ -1062,6 +1062,11 @@ result_dict = result.to_dict()
 # }
 ```
 
+`HIT_TEXT_FIELDS` names every text field a shipped schema returns on a hit
+(`segment_description`, `audio_transcript`, `full_text`, `image_description`,
+`source_code`, `content`), in the order an answer reads them; the dispatcher's
+answer context and the orchestrator's evidence read a hit's text through it.
+
 `source_title_key(title)` returns the key golden evaluation sets name a source
 by: the title's basename without its file extension (`v_-uJnucdW6DY.mp4` →
 `v_-uJnucdW6DY`; a non-alphabetic suffix such as `clip.2024` is kept).

@@ -66,6 +66,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     record_span_io,
 )
+from cogniverse_sdk.document import HIT_TEXT_FIELDS
 
 if TYPE_CHECKING:
     from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
@@ -2186,6 +2187,10 @@ class OrchestratorAgent(
             or metadata.get("transcript")
             or metadata.get("description")
             or metadata.get("text")
+            or next(
+                (metadata[field] for field in HIT_TEXT_FIELDS if metadata.get(field)),
+                None,
+            )
             or raw.get("title")
             or ""
         )

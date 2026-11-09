@@ -2760,6 +2760,47 @@ class TestEvidenceCoercionCrashSafety:
         assert snippet["ts_start"] == 125.7
         assert snippet["ts_end"] == 130.2
 
+    @pytest.mark.parametrize(
+        ("field", "text"),
+        [
+            ("segment_description", "a man lifts a barbell"),
+            ("audio_transcript", "the dog barks twice"),
+            ("full_text", "Quarterly revenue rose four percent."),
+            ("image_description", "a red bicycle against a wall"),
+            ("source_code", "def add(a, b):\n    return a + b"),
+            ("content", "Wiki page body"),
+        ],
+    )
+    def test_a_search_hit_carries_its_schema_text_as_evidence(self, field, text):
+        """A search hit nests its schema fields under ``metadata``
+        (``_format_public_result``); each text field reaches the evidence."""
+        snippet = OrchestratorAgent._coerce_evidence_snippet(
+            {
+                "id": "doc-7",
+                "document_id": "doc-7",
+                "score": 0.42,
+                "metadata": {field: text, "audio_title": "clip.wav"},
+            }
+        )
+        assert snippet == {
+            "source_doc_id": "doc-7",
+            "segment_id": "",
+            "ts_start": 0.0,
+            "ts_end": 0.0,
+            "text": text,
+            "score": 0.42,
+        }
+
+    def test_an_agents_own_text_comes_before_the_schema_text(self):
+        snippet = OrchestratorAgent._coerce_evidence_snippet(
+            {
+                "document_id": "doc-8",
+                "content_preview": "preview the agent wrote",
+                "metadata": {"full_text": "the whole page"},
+            }
+        )
+        assert snippet["text"] == "preview the agent wrote"
+
     def test_rank_evidence_non_numeric_score_does_not_crash_sort(self):
         ranked = OrchestratorAgent._rank_evidence_for_metadata(
             [

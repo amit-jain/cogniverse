@@ -77,6 +77,7 @@ from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetStoreUnavailableError,
 )
+from cogniverse_sdk.document import HIT_TEXT_FIELDS
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
@@ -520,16 +521,7 @@ _HIT_CONTENT_TYPES = (
     ("page_type", "wiki"),
 )
 _HIT_TITLE_KEYS = ("video_title", "document_title", "audio_title", "image_title")
-# Every text field a shipped schema returns, in the order an answer reads them:
-# a video frame's description before its transcript; a wiki page's content.
-_HIT_CONTENT_KEYS = (
-    "segment_description",
-    "audio_transcript",
-    "full_text",
-    "image_description",
-    "source_code",
-    "content",
-)
+_HIT_CONTENT_KEYS = HIT_TEXT_FIELDS
 
 
 def _hit_title(metadata: Dict[str, Any]) -> Optional[str]:
