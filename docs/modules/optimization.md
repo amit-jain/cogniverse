@@ -335,10 +335,12 @@ Steps:
 ```text
     1. Load the tenant's versioned ground-truth blob
        ("config", "profile_selection_ground_truth") before any scoring. If the
-       blob is absent, return status "failed" with the missing-label reason
-       and retryable=False. If the artifact store is unreachable or the payload
-       is malformed, return status "failed" with the store-unavailable reason,
-       retryable=True, and a chained cause. Both failures exit the CLI nonzero.
+       blob is absent, return status "skipped" with the missing-ground-truth
+       reason and retryable=False (exit 0). If the artifact store is
+       unreachable, return status "failed" with the store-unavailable reason,
+       retryable=True, and a chained cause; a malformed payload returns status
+       "failed" with the invalid reason and retryable=False. Failures exit the
+       CLI nonzero.
     2. Derive (query, available_profiles) -> selected_profile labels from those
        rows with derive_profile_labels: the tenant's SearchService runs every
        query against each profile from
@@ -376,7 +378,7 @@ Steps:
 
     Success and compile payloads also include `distinct_queries` and `holdout_queries`, so row counts and held-out query-key counts stay separate.
 
-    Returns (every shape carries
+    Returns (every shape except the three ground-truth skipped/failed ones carries
     "label_exclusions": {"count": int, "queries": list[str],
     "incomplete_comparison_rate": float}):
       - {"status": "success", "spans_found": int, "served_examples": int,

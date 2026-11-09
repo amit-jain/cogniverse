@@ -315,7 +315,8 @@ rejects any unregistered marker) plus a per-package override in
   fixture
 - `requires_teacher_model` — needs the teacher; the session brings the
   on-demand teacher up through the teacher lease (see "Model endpoints");
-  deselected under `tests/e2e` unless selected with `-m`.
+  deselected under `tests/e2e` unless selected with `-m` or
+  `RUN_TEACHER_OPTIMIZATION_E2E=1`.
   `requires_teacher_model(owns_lease=True)` marks a test that drives the
   lease itself: it gets no LM role and runs first in the session
 - `requires_optimizer_data` — exercises non-router optimizers end-to-end
