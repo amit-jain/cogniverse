@@ -218,6 +218,64 @@ def _workflow_pod_logs(workflow_name: str) -> str:
     return out.stdout or out.stderr or ""
 
 
+def _failed_step_logs(workflow_name: str, status: dict) -> str:
+    """The main-container log of every step the workflow reports failed,
+    headed by the step's name."""
+    failed = {
+        node["id"]: node["displayName"]
+        for node in (status.get("nodes") or {}).values()
+        if node.get("type") == "Pod" and node.get("phase") in {"Failed", "Error"}
+    }
+    listed = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "get",
+            "pods",
+            "-n",
+            NAMESPACE,
+            "-l",
+            f"workflows.argoproj.io/workflow={workflow_name}",
+            "-o",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if listed.returncode != 0:
+        return f"(pods of {workflow_name} unreadable: {listed.stderr.strip()})"
+    sections = []
+    for pod in json.loads(listed.stdout)["items"]:
+        annotations = pod["metadata"].get("annotations") or {}
+        node_id = annotations.get("workflows.argoproj.io/node-id")
+        if node_id not in failed:
+            continue
+        log = subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "logs",
+                "-n",
+                NAMESPACE,
+                pod["metadata"]["name"],
+                "-c",
+                "main",
+                "--tail=60",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        sections.append(
+            f"--- failed step {failed[node_id]} ({pod['metadata']['name']}) ---\n"
+            f"{log.stdout or log.stderr}"
+        )
+    return "\n".join(sections)
+
+
 def _delete_workflow(name: str) -> None:
     subprocess.run(
         [
@@ -270,6 +328,7 @@ def _submit_and_wait_succeeded(
             pytest.fail(
                 f"Workflow {wf} (from {cron_name}) phase={phase!r}, expected "
                 f"'Succeeded'.\nstatus.message={status.get('message')!r}\n"
+                f"{_failed_step_logs(wf, status)}\n"
                 f"--- pod logs (tail 500) ---\n{logs[-4000:]}\n--- end logs ---"
             )
         return wf

@@ -38,6 +38,7 @@ POLL_INTERVAL_S = 10.0
 # duration and per-cron post-state assertion.
 from tests.e2e.test_cronworkflow_execution_e2e import (  # noqa: E402
     _delete_workflow,
+    _failed_step_logs,
     _require_cronworkflow,
     _submit_workflow_from_cron,
     _wait_for_workflow_terminal,
@@ -86,6 +87,7 @@ def _submit_and_wait_succeeded_heavy_with_output(cron_name: str) -> tuple[str, s
             pytest.fail(
                 f"Workflow {wf} (from {cron_name}) phase={phase!r}, expected "
                 f"'Succeeded'.\nstatus.message={status.get('message')!r}\n"
+                f"{_failed_step_logs(wf, status)}\n"
                 f"--- pod logs (tail 500) ---\n{logs[-4000:]}\n--- end logs ---"
             )
         return wf, _workflow_main_output(wf)
