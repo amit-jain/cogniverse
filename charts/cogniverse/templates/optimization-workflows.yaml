@@ -104,8 +104,9 @@ spec:
 {{- end }}
 {{- if .Values.argo.optimization.agentOptimization.enabled }}
 ---
-# Weekly agent optimization — runs all DSPy-based optimizers in parallel,
-# then workflow optimizer, then restarts runtime to pick up new artifacts.
+# Weekly agent optimization — derives the profile labels, runs the DSPy
+# optimizers with the teacher, restores serving, runs the workflow optimizer,
+# then restarts runtime to pick up new artifacts.
 apiVersion: argoproj.io/v1alpha1
 kind: CronWorkflow
 metadata:
@@ -150,9 +151,70 @@ spec:
     {{- end }}
     templates:
     - name: optimize-all-agents
+      steps:
+      - - name: profile-ground-truth
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: check-profile-ground-truth
+          arguments:
+            parameters:
+            - name: tenant-id
+              value: "{{`{{workflow.parameters.tenant-id}}`}}"
+      # Profile labels come from searching the ground truth, so they are
+      # derived before the teacher run stops the query encoders. Without an
+      # uploaded ground truth Argo omits the profile steps, so the run records
+      # them as skipped instead of succeeding on no work.
+      - - name: profile-labels
+          when: "{{`{{steps.profile-ground-truth.outputs.result}}`}} == present"
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: run-optimizer
+          arguments:
+            parameters:
+            - name: mode
+              value: profile
+            - name: tenant-id
+              value: "{{`{{workflow.parameters.tenant-id}}`}}"
+            - name: lookback-hours
+              value: "48"
+            - name: stage
+              value: labels
+      - - name: train-agents
+          template: train-agents
+          arguments:
+            parameters:
+            - name: profile-ground-truth
+              value: "{{`{{steps.profile-ground-truth.outputs.result}}`}}"
+      {{- if $teacherOnDemand }}
+      - - name: restore-serving
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: restore-serving
+      {{- end }}
+      # Workflow optimization depends on the agent artifacts and needs no
+      # teacher.
+      - - name: workflow
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: run-optimizer
+          arguments:
+            parameters:
+            - name: mode
+              value: workflow
+            - name: tenant-id
+              value: "{{`{{workflow.parameters.tenant-id}}`}}"
+            - name: lookback-hours
+              value: "48"
+      # Restart runtime to pick up new artifacts
+      - - name: restart-runtime
+          template: restart-deployment
+    - name: train-agents
+      inputs:
+        parameters:
+        - name: profile-ground-truth
       {{- if $teacherOnDemand }}
       # entity-extraction, simba and profile call the teacher: the run holds
-      # it from making room until its restore.
+      # it from making room until the optimizers exit.
       synchronization:
         mutex:
           name: {{ include "cogniverse.teacherMutexName" . }}
@@ -164,7 +226,6 @@ spec:
             name: {{ $fullName }}-optimization-runner
             template: make-room-for-teacher
       {{- end }}
-      # Step 1: Run all DSPy-based optimizers in parallel
       - - name: gateway-thresholds
           templateRef:
             name: {{ $fullName }}-optimization-runner
@@ -206,19 +267,8 @@ spec:
             # tighter feedback so 48h is the right scope for them.
             - name: lookback-hours
               value: "168"
-        - name: profile-ground-truth
-          templateRef:
-            name: {{ $fullName }}-optimization-runner
-            template: check-profile-ground-truth
-          arguments:
-            parameters:
-            - name: tenant-id
-              value: "{{`{{workflow.parameters.tenant-id}}`}}"
-      # Step 2: Profile selection, only for a tenant that uploaded a ground
-      # truth. Without one Argo omits the step, so the run records it as
-      # skipped instead of succeeding on no work or failing on absent input.
       - - name: profile
-          when: "{{`{{steps.profile-ground-truth.outputs.result}}`}} == present"
+          when: "{{`{{inputs.parameters.profile-ground-truth}}`}} == present"
           templateRef:
             name: {{ $fullName }}-optimization-runner
             template: run-optimizer
@@ -230,27 +280,12 @@ spec:
               value: "{{`{{workflow.parameters.tenant-id}}`}}"
             - name: lookback-hours
               value: "48"
-      # Step 3: Workflow optimization (depends on agent artifacts)
-      - - name: workflow
-          templateRef:
-            name: {{ $fullName }}-optimization-runner
-            template: run-optimizer
-          arguments:
-            parameters:
-            - name: mode
-              value: workflow
-            - name: tenant-id
-              value: "{{`{{workflow.parameters.tenant-id}}`}}"
-            - name: lookback-hours
-              value: "48"
-      # Step 4: Restart runtime to pick up new artifacts
-      - - name: restart-runtime
-          template: restart-deployment
-
     {{- if $teacherOnDemand }}
+    # A run that did not succeed may have stopped before its own restore.
     - name: restore-serving
       steps:
       - - name: restore-serving
+          when: "'{{`{{workflow.status}}`}}' != 'Succeeded'"
           templateRef:
             name: {{ $fullName }}-optimization-runner
             template: restore-serving
@@ -907,6 +942,15 @@ rules:
   resources: ["deployments/scale"]
   resourceNames: {{ toJson $teacherRunScales }}
   verbs: ["get", "patch"]
+# ``kubectl rollout status`` watches each one it started until it is ready,
+# and ``kubectl wait --for=delete`` each stopped one's pods until they exit.
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  resourceNames: {{ toJson $teacherRunScales }}
+  verbs: ["list", "watch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -212,7 +212,9 @@ flowchart TB
 
     Source --> Derive["<span style='color:#000'>derive_profile_labels<br/>• SearchService.search per query × usable profile, top_k 10<br/>• Result matches an expected video when its title basename (schema document_mapping.title, extension stripped) equals the expected id<br/>• Label = the one profile whose results match every expected video<br/>• Unrecovered, untitled-result and tied queries reported under label_exclusions</span>"]
 
-    Derive --> RunOpt["<span style='color:#000'>run_profile_optimization tenant_id, lookback_hours<br/>• Build dspy.Example trainset from derived labels<br/>• Holdout = tail of the derived labels<br/>• Guard on single-label collapse</span>"]
+    Derive --> Saved["<span style='color:#000'>run_profile_labels tenant_id, run<br/>• --stage labels, while the query encoders serve<br/>• Saved via ArtifactManager.save_blob 'profile_labels', run</span>"]
+
+    Saved --> RunOpt["<span style='color:#000'>run_profile_optimization tenant_id, run, lookback_hours<br/>• --stage train, under a teacher run<br/>• Build dspy.Example trainset from the saved labels<br/>• Holdout = tail of the derived labels<br/>• Guard on single-label collapse</span>"]
 
     Synthetic["<span style='color:#000'>Approved synthetic demos<br/>• _load_approved_synthetic_data 'profile'<br/>• Merged into trainset</span>"] --> RunOpt
 
@@ -222,6 +224,7 @@ flowchart TB
 
     style Source fill:#90caf9,stroke:#1565c0,color:#000
     style Derive fill:#90caf9,stroke:#1565c0,color:#000
+    style Saved fill:#90caf9,stroke:#1565c0,color:#000
     style Synthetic fill:#90caf9,stroke:#1565c0,color:#000
     style RunOpt fill:#ffcc80,stroke:#ef6c00,color:#000
     style Compile fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -286,18 +289,50 @@ def _compute_gateway_thresholds(spans_df) -> dict:
 DSPy module optimization for `ProfileSelectionAgent` — the per-query classifier that picks the
 backend profile and emits modality/complexity/intent in a `cogniverse.profile_selection` span.
 
-**CLI mode:** `--mode profile`
+**CLI mode:** `--mode profile --run <run> --stage labels`, then `--mode profile --run <run>`
+(the workflow's `profile-labels` and `run-optimizer` steps, with the workflow's name as the run).
 
-**Key function:**
+The search that derives the labels needs the query encoders, which a teacher run stops, so profile
+optimization runs in two stages keyed by the run name.
+
+**Key functions:**
 
 ```python
+async def run_profile_labels(
+    tenant_id: str,
+    run: str,
+    telemetry_otlp_endpoint: str | None = None,
+    ground_truth_dataset: str | None = None,
+) -> dict:
+    """Steps 1–2 below. Saves the labels with
+    ArtifactManager.save_blob("profile_labels", run, ...) and returns
+    {"status": "labeled", "run", "labeled_rows", "labels_by_profile",
+    "label_exclusions"}. A missing ground truth saves its skipped result in
+    place of labels; a retrieval exclusion rate over the cap and an
+    unreadable or invalid ground truth fail without saving anything.
+    ground_truth_dataset names a telemetry dataset of the tenant used in place
+    of the uploaded ground truth."""
+
+
 async def run_profile_optimization(
     tenant_id: str,
+    run: str,
     lookback_hours: float = 24.0,
+    telemetry_otlp_endpoint: str | None = None,
+    embedder_url: str | None = None,
+    use_synthetic_data: bool = True,
+    max_rounds: int | None = None,
 ) -> dict:
+    """Steps 3–5 below, on the labels saved under run. No labels saved
+    raises ProfileLabelsMissingError; a saved skipped result is returned as
+    is. The saved labels are deleted once it returns a result that is not a
+    failure.
     """
-    Optimize ProfileSelectionAgent's DSPy module:
+```
 
+Steps:
+
+```text
     1. Load the tenant's versioned ground-truth blob
        ("config", "profile_selection_ground_truth") before any scoring. If the
        blob is absent, return status "failed" with the missing-label reason
@@ -328,8 +363,8 @@ async def run_profile_optimization(
        share exceeds `PROFILE_SELECTION_MAX_INCOMPLETE_SHARE` stops before
        scoring. No recovered video, untitled
        results, or profile ties are also excluded and reported under
-       label_exclusions. cogniverse.profile_selection spans are counted as
-       spans_found and not read.
+       label_exclusions. Training counts cogniverse.profile_selection spans
+       as spans_found and does not read them.
     3. Merge in approved synthetic demos for optimizer type "profile". The
        consumer projection supplies the signature-required string confidence
        sentinel and preserves the two exact input fields.
@@ -361,7 +396,7 @@ async def run_profile_optimization(
          "exclusions_by_reason": dict[str, int]}
       - {"status": "no_data", "spans_found": int, "examples": 0}
       - {"status": "failed", "reason": "retrieval_exclusion_rate_exceeded", "retryable": True,
-         "error": str, "spans_found": int, "max_incomplete_share": float}
+         "error": str, "max_incomplete_share": float}  (label stage)
       - {"status": "skipped", "reason": "profile_selection_ground_truth_missing", "retryable": False,
          "error": str}
       - {"status": "failed", "reason": "profile_selection_ground_truth_store_unavailable", "retryable": True,
@@ -381,7 +416,6 @@ async def run_profile_optimization(
          "rollback_version": int | None, "spans_found": int,
          "training_examples": int, "holdout_examples": int, "selection": {...}}
       - {"status": "failed", "error": str, "selection": {...}}
-    """
 ```
 
 Profile-selection ground truth is tenant-owned state in the artifact store, and the profile-selection optimizer returns `profile_labels_degenerate` only when the derived labels collapse to a single label value while recording `labels_by_profile`, `dominant_label_share`, and `exclusions_by_reason`.
@@ -683,9 +717,17 @@ After the per-agent loop, it **also** runs strategy distillation: builds (or reu
 `Mem0MemoryManager` for the tenant (requires `SystemConfig.backend_url`/`backend_port`, an `api_base` on
 the resolved LLM endpoint, and a configured `denseon` inference-service URL — raises `ValueError` if any
 are missing) and calls `StrategyLearner(memory_manager, tenant_id, llm_config=llm_config, config_manager=config_manager).learn_from_trigger_dataset(trigger_df)`.
-A success records `results["strategies_distilled"]`, the number of strategies (an int). A failure,
-including a memory read failing during de-duplication, is logged as non-fatal and records
-`results["strategy_distillation_error"] = "<ExceptionType>: <message>"` instead; a result never carries both.
+It records `results["strategy_distillation"]`: `{"status": "success", "strategies_distilled": N}`, or
+`{"status": "failed", "error": "<ExceptionType>: <message>"}` when distillation fails (including a
+memory read failing during de-duplication), which fails the run once the agents have compiled.
+
+The golden-set score is the separate `--stage eval` (`run_triggered_evaluation(tenant_id,
+trigger_dataset)`), which the workflow runs after serving is restored: it searches the golden set
+through the runtime on the tenant's default video profile, returns
+`{"status": "skipped", "reason": "search_profile_missing", ...}` when the tenant selected none, and
+otherwise `{"status": "success", "mrr", "ndcg", "precision_at_5", "baseline_mrr",
+"baseline_updated", "golden_set_growth"}`, moving the baseline when the MRR beat it and growing the
+golden set with the trigger dataset's high-scoring queries. Its failures fail the step.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
@@ -1116,7 +1158,7 @@ uv run python -m cogniverse_runtime.optimization_cli \
 
 ### 18a. **`--mode routing` / `--mode unified` (module optimization)**
 
-`run_module_optimization(module, tenant_id, lookback_hours, options)` runs a
+`run_module_optimization(module, tenant_id, run, lookback_hours, options)` runs a
 module's steps in one pod (`optimization_options.MODULE_STEPS`): `routing` runs
 `gateway-thresholds`, `entity-extraction` and `profile`; `unified` runs those, then
 `workflow`. `options` is a `ModuleRunOptions`: `max_iterations` caps each DSPy
@@ -1126,7 +1168,8 @@ also what `--mode workflow --options` sets); `use_synthetic_data=false` keeps
 approved synthetic examples out of the entity-extraction and profile compiles; and
 `dataset_name` (only without synthetic data) names a telemetry dataset of the
 tenant (`<name>-<tenant>`, `query`/`expected_videos` rows) that is the profile
-step's ground truth in place of the uploaded one. The result is
+step's ground truth in place of the uploaded one; the run's `--stage labels`
+reads it, and the profile step trains on the labels it saved under `run`. The result is
 `{status, module, failed_steps, results: {step: result}}`; any failed step fails it.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py::run_module_optimization`

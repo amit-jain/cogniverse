@@ -737,6 +737,13 @@ class ArtifactManager:
             self._blob_slot_name(kind, key, superseded)
         )
 
+    async def delete_blob(self, kind: str, key: str) -> None:
+        """Delete every revision of a blob; a blob with none is left as is."""
+        for slot in range(_BLOB_RING_SLOTS):
+            await self._provider.datasets.delete_dataset(
+                f"{self._blob_dataset_name(kind, key)}--r{slot}"
+            )
+
     async def load_blob(self, kind: str, key: str) -> Optional[str]:
         """Load a string blob from its greatest readable serving revision.
 

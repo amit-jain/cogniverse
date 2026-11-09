@@ -19,7 +19,9 @@ from tests.utils.teacher_lease import (
     HOLD_DURATION,
     LEASE_LABEL,
     CliStep,
+    GoneStep,
     MutexClaim,
+    ReadyStep,
     ScaleStep,
     TeacherLeaseError,
     TeacherRunPlan,
@@ -74,12 +76,27 @@ spec:
           parameters:
           - {name: deployment, value: enc-b}
           - {name: replicas, value: "0"}
+    - - name: gone-enc-a
+        template: gone
+        arguments:
+          parameters:
+          - {name: selector, value: "app=enc-a"}
+      - name: gone-enc-b
+        template: gone
+        arguments:
+          parameters:
+          - {name: selector, value: "app=enc-b"}
     - - name: start-teacher
         template: scale
         arguments:
           parameters:
           - {name: deployment, value: big-teacher}
           - {name: replicas, value: "2"}
+    - - name: wait-teacher
+        template: ready
+        arguments:
+          parameters:
+          - {name: deployment, value: big-teacher}
   - name: restore-serving
     synchronization:
       mutex:
@@ -91,6 +108,11 @@ spec:
           parameters:
           - {name: deployment, value: big-teacher}
           - {name: replicas, value: "0"}
+    - - name: teacher-gone
+        template: gone
+        arguments:
+          parameters:
+          - {name: selector, value: "app=big-teacher"}
     - - name: start-enc-a
         template: scale
         arguments:
@@ -103,6 +125,16 @@ spec:
           parameters:
           - {name: deployment, value: enc-b}
           - {name: replicas, value: "3"}
+    - - name: wait-enc-a
+        template: ready
+        arguments:
+          parameters:
+          - {name: deployment, value: enc-a}
+      - name: wait-enc-b
+        template: ready
+        arguments:
+          parameters:
+          - {name: deployment, value: enc-b}
     - - name: clear-pause
         template: pause
         arguments:
@@ -133,6 +165,24 @@ spec:
       command: [kubectl]
       args: [scale, "deployment/{{inputs.parameters.deployment}}",
              "--replicas={{inputs.parameters.replicas}}", -n, lab]
+  - name: ready
+    inputs:
+      parameters:
+      - name: deployment
+    container:
+      image: lab/kubectl:1
+      command: [kubectl]
+      args: [rollout, status, "deployment/{{inputs.parameters.deployment}}",
+             --timeout=30m, -n, lab]
+  - name: gone
+    inputs:
+      parameters:
+      - name: selector
+    container:
+      image: lab/kubectl:1
+      command: [kubectl]
+      args: [wait, --for=delete, pod, "--selector={{inputs.parameters.selector}}",
+             --timeout=90s, -n, lab]
 """
 
 
@@ -172,11 +222,15 @@ class TestTeacherRunPlan:
             make_room=(
                 (_cli("pause-serving"),),
                 (ScaleStep("enc-a", 0), ScaleStep("enc-b", 0)),
+                (GoneStep("app=enc-a", 90), GoneStep("app=enc-b", 90)),
                 (ScaleStep("big-teacher", 2),),
+                (ReadyStep("big-teacher", 1800),),
             ),
             restore=(
                 (ScaleStep("big-teacher", 0),),
+                (GoneStep("app=big-teacher", 90),),
                 (ScaleStep("enc-a", 1), ScaleStep("enc-b", 3)),
+                (ReadyStep("enc-a", 1800), ReadyStep("enc-b", 1800)),
                 (_cli("resume-serving"),),
             ),
             volumes=({"name": "cfg", "configMap": {"name": "lab-config"}},),
@@ -224,7 +278,8 @@ class TestTeacherRunPlan:
     ) -> None:
         template = _synthetic()
         restore = _templates(template)["restore-serving"]
-        restore["steps"][1] = restore["steps"][1][:1]
+        restore["steps"][2] = restore["steps"][2][:1]
+        restore["steps"][3] = restore["steps"][3][:1]
 
         with pytest.raises(TeacherLeaseError) as caught:
             teacher_run_plan(template)
@@ -239,8 +294,8 @@ class TestTeacherRunPlan:
     ) -> None:
         template = _synthetic()
         restore = _templates(template)["restore-serving"]
-        restore["steps"][0], restore["steps"][1] = (
-            restore["steps"][1],
+        restore["steps"][0], restore["steps"][2] = (
+            restore["steps"][2],
             restore["steps"][0],
         )
 
@@ -256,10 +311,10 @@ class TestTeacherRunPlan:
     def test_a_make_room_starting_two_deployments_is_refused(self) -> None:
         template = _synthetic()
         make_room = _templates(template)["make-room-for-teacher"]
-        second = copy.deepcopy(make_room["steps"][2][0])
+        second = copy.deepcopy(make_room["steps"][3][0])
         second["name"] = "start-other"
         second["arguments"]["parameters"][0]["value"] = "other"
-        make_room["steps"][2].append(second)
+        make_room["steps"][3].append(second)
 
         with pytest.raises(TeacherLeaseError) as caught:
             teacher_run_plan(template)
@@ -291,8 +346,85 @@ class TestTeacherRunPlan:
 
         assert str(caught.value) == (
             "step 'stop-enc-a' runs ['sh', '-c', 'scale', 'deployment/enc-a', "
-            "'--replicas=0', '-n', 'lab']; the lease executes only kubectl scale "
-            "and python -m steps"
+            "'--replicas=0', '-n', 'lab']; the lease executes only kubectl scale, "
+            "rollout status, wait --for=delete pod and python -m steps"
+        )
+
+    def test_a_teacher_started_before_the_stopped_pods_exit_is_refused(
+        self,
+    ) -> None:
+        template = _synthetic()
+        make_room = _templates(template)["make-room-for-teacher"]
+        make_room["steps"][2], make_room["steps"][3] = (
+            make_room["steps"][3],
+            make_room["steps"][2],
+        )
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            teacher_run_plan(template)
+
+        assert str(caught.value) == (
+            "make-room-for-teacher must wait for each of the 2 stopped "
+            "deployments' pods to exit before starting the teacher; it waits "
+            "for ['app=enc-a', 'app=enc-b'] before group 2"
+        )
+
+    def test_a_make_room_that_does_not_wait_for_the_teacher_is_refused(
+        self,
+    ) -> None:
+        template = _synthetic()
+        _templates(template)["make-room-for-teacher"]["steps"].pop()
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            teacher_run_plan(template)
+
+        assert str(caught.value) == (
+            "make-room-for-teacher must end by waiting for the teacher "
+            "big-teacher to be ready; its last group is "
+            "[ScaleStep(deployment='big-teacher', replicas=2)]"
+        )
+
+    def test_a_restore_that_clears_the_pause_before_serving_is_ready_is_refused(
+        self,
+    ) -> None:
+        template = _synthetic()
+        restore = _templates(template)["restore-serving"]
+        restore["steps"][3] = restore["steps"][3][:1]
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            teacher_run_plan(template)
+
+        assert str(caught.value) == (
+            "restore-serving must wait for ['enc-a', 'enc-b'] to be ready before "
+            "clearing the pause; it waits for ['enc-a']"
+        )
+
+    def test_a_restore_that_starts_serving_beside_a_stopping_teacher_is_refused(
+        self,
+    ) -> None:
+        template = _synthetic()
+        del _templates(template)["restore-serving"]["steps"][1]
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            teacher_run_plan(template)
+
+        assert str(caught.value) == (
+            "restore-serving must wait for the teacher's pods to exit before "
+            "starting serving; its second group is "
+            "[ScaleStep(deployment='enc-a', replicas=1), "
+            "ScaleStep(deployment='enc-b', replicas=3)]"
+        )
+
+    def test_a_wait_without_a_timeout_is_refused(self) -> None:
+        template = _synthetic()
+        _templates(template)["ready"]["container"]["args"][3] = "--watch"
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            teacher_run_plan(template)
+
+        assert str(caught.value) == (
+            "step 'wait-teacher' waits without a --timeout=<n>[smh]: "
+            "['rollout', 'status', 'deployment/big-teacher', '--watch', '-n', 'lab']"
         )
 
     def test_a_scale_into_another_namespace_is_refused(self) -> None:
@@ -360,6 +492,26 @@ class TestTeacherRunPlan:
         )
         assert dict(pause.env)["BACKEND_URL"] == "http://cogniverse-vespa"
         assert dict(pause.env)["BACKEND_PORT"] == "8080"
+        assert plan.make_room[2] == tuple(
+            GoneStep(f"app.kubernetes.io/instance=cogniverse,{component}", 1800)
+            for component in (
+                "app.kubernetes.io/component=inference-vllm_colpali",
+                "app.kubernetes.io/component=inference-vllm_omni_embed",
+                "app.kubernetes.io/component=inference-vllm_asr",
+                "app.kubernetes.io/component=ingestor",
+            )
+        )
+        assert plan.make_room[-1] == (ReadyStep("cogniverse-vllm-llm-teacher", 1800),)
+        assert plan.restore[1] == (
+            GoneStep(
+                "app.kubernetes.io/instance=cogniverse,"
+                "app.kubernetes.io/component=inference-vllm_llm_teacher",
+                1800,
+            ),
+        )
+        assert plan.restore[3] == tuple(
+            ReadyStep(step.deployment, 1800) for step in plan.paused
+        )
 
 
 def _workflow(name: str, phase: str, holding=(), waiting=()) -> dict:
@@ -437,6 +589,77 @@ class TestMutexClaims:
                 ],
             },
         }
+
+
+class _RecordingKubectl(teacher_lease.Kubectl):
+    """kubectl whose calls are recorded; ``failing`` raises like a step that
+    ran out its timeout."""
+
+    def __init__(self, failing: tuple[str, ...]):
+        super().__init__(context="lab", namespace="lab")
+        self.calls: list[tuple[str, ...]] = []
+        self.failing = failing
+
+    def run(self, *args, stdin=None, timeout=60.0) -> str:
+        self.calls.append(args)
+        if args == self.failing:
+            raise TeacherLeaseError(f"{' '.join(args)} timed out")
+        return ""
+
+
+class TestRestore:
+    def test_a_teacher_that_does_not_exit_leaves_serving_stopped(
+        self, tmp_path
+    ) -> None:
+        stuck = ("wait", "--for=delete", "pod", "--selector=app=big-teacher")
+        kubectl = _RecordingKubectl(failing=(*stuck, "--timeout=90s"))
+        lease = teacher_lease.TeacherLease(
+            kubectl=kubectl, state_dir=tmp_path, teacher_url="http://teacher.lab"
+        )
+        lease.plan = teacher_run_plan(_synthetic())
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            lease._restore(lease.plan, "holder-1")
+
+        assert str(caught.value) == (
+            "wait --for=delete pod --selector=app=big-teacher --timeout=90s timed out"
+        )
+        assert kubectl.calls == [
+            ("scale", "deployment/big-teacher", "--replicas=0"),
+            (*stuck, "--timeout=90s"),
+        ]
+
+    def test_restore_waits_for_each_service_before_clearing_the_pause(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        kubectl = _RecordingKubectl(failing=())
+        lease = teacher_lease.TeacherLease(
+            kubectl=kubectl, state_dir=tmp_path, teacher_url="http://teacher.lab"
+        )
+        lease.plan = teacher_run_plan(_synthetic())
+        cleared: list[str] = []
+        monkeypatch.setattr(
+            lease, "_run_cli", lambda step, run: cleared.append(step.option("--mode"))
+        )
+        monkeypatch.setattr(lease, "_end_holder", lambda workflow: None)
+
+        lease._restore(lease.plan, "holder-1")
+
+        assert kubectl.calls == [
+            ("scale", "deployment/big-teacher", "--replicas=0"),
+            (
+                "wait",
+                "--for=delete",
+                "pod",
+                "--selector=app=big-teacher",
+                "--timeout=90s",
+            ),
+            ("scale", "deployment/enc-a", "--replicas=1"),
+            ("scale", "deployment/enc-b", "--replicas=3"),
+            ("rollout", "status", "deployment/enc-a", "--timeout=1800s"),
+            ("rollout", "status", "deployment/enc-b", "--timeout=1800s"),
+        ]
+        assert cleared == ["resume-serving"]
 
 
 class _CountingLease:

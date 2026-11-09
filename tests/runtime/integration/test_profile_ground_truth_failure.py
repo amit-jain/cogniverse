@@ -71,6 +71,8 @@ def _cli(
     grpc_endpoint: str,
     backend_port: int,
     mode: str = "profile",
+    stage: str = "train",
+    run: str | None = None,
 ):
     config_manager = ConfigManager(
         store=VespaConfigStore(
@@ -100,6 +102,9 @@ def _cli(
             mode,
             "--tenant-id",
             tenant,
+            "--stage",
+            stage,
+            *(["--run", run] if run else []),
         ],
         env=env,
         capture_output=True,
@@ -147,7 +152,13 @@ async def test_cli_ground_truth_read_failure_is_terminal(
     with InterceptFaultProxy(endpoint, fail_ground_truth) as proxy:
         run = asyncio.create_task(
             asyncio.to_thread(
-                _cli, tenant, proxy.url, grpc_endpoint, profile_config_vespa
+                _cli,
+                tenant,
+                proxy.url,
+                grpc_endpoint,
+                profile_config_vespa,
+                stage="labels",
+                run=f"run-{uuid.uuid4().hex}",
             )
         )
         try:
@@ -217,12 +228,15 @@ async def test_cli_absent_ground_truth_skips_the_step(
     """Nothing uploaded is no work, not a fault: the step reports skipped and
     exits 0, and the presence check the workflow gates on says absent."""
     tenant = f"prodfixoptimization:t{uuid.uuid4().hex}"
+    run = f"run-{uuid.uuid4().hex}"
     result = await asyncio.to_thread(
         _cli,
         tenant,
         phoenix_container["http_endpoint"],
         phoenix_container["otlp_endpoint"],
         profile_config_vespa,
+        stage="labels",
+        run=run,
     )
     summary = json.loads(result.stdout)
     assert summary == {
@@ -236,6 +250,18 @@ async def test_cli_absent_ground_truth_skips_the_step(
     assert (
         _run_failed({"status": "success", "requested": {"profile": summary}}) is False
     )
+
+    replayed = await asyncio.to_thread(
+        _cli,
+        tenant,
+        phoenix_container["http_endpoint"],
+        phoenix_container["otlp_endpoint"],
+        profile_config_vespa,
+        stage="train",
+        run=run,
+    )
+    assert json.loads(replayed.stdout) == summary
+    assert replayed.returncode == 0, replayed.stderr
 
     check = await asyncio.to_thread(
         _cli,

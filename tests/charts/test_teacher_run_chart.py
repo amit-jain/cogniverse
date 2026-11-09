@@ -50,6 +50,31 @@ MODE_IS_TEACHER = (
     "'{{workflow.parameters.mode}}' =~ "
     "'^(entity-extraction|profile|routing|simba|triggered|unified)$'"
 )
+LABEL_STEP = {
+    "name": "profile-labels",
+    "when": "'{{workflow.parameters.mode}}' =~ '^(profile|routing|unified)$'",
+    "template": "run-optimizer",
+    "arguments": {
+        "parameters": WORKFLOW_ARGUMENTS + [{"name": "stage", "value": "labels"}]
+    },
+}
+GOLDEN_STEP = {
+    "name": "golden-eval",
+    "when": "'{{workflow.parameters.mode}}' == 'triggered'",
+    "template": "run-optimizer",
+    "arguments": {
+        "parameters": WORKFLOW_ARGUMENTS + [{"name": "stage", "value": "eval"}]
+    },
+}
+SELECTORS = [
+    f"app.kubernetes.io/instance=cogniverse,app.kubernetes.io/component={component}"
+    for component in (
+        "inference-vllm_colpali",
+        "inference-vllm_omni_embed",
+        "inference-vllm_asr",
+        "ingestor",
+    )
+]
 
 
 def _render(*sets: str, values=ROCM) -> list:
@@ -86,6 +111,14 @@ def _scale(name: str, deployment: str, replicas: str) -> dict:
     }
 
 
+def _wait(name: str, template: str, parameter: str, value: str) -> dict:
+    return {
+        "name": name,
+        "template": template,
+        "arguments": {"parameters": [{"name": parameter, "value": value}]},
+    }
+
+
 def _pause_step(name: str, mode: str) -> dict:
     return {
         "name": name,
@@ -100,33 +133,44 @@ def _runtime_env(docs) -> dict:
     return {e["name"]: e.get("value") for e in container["env"]}
 
 
+def _called(node) -> set[str]:
+    """Names ``node`` calls or hands on to be called (``to_thread(fn)``)."""
+    return {
+        n.id
+        for n in ast.walk(node)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+
+
+def function_reaches(source: str, start: str, target: str) -> bool:
+    """Whether ``start`` calls ``target``, directly or through functions
+    defined in ``source``."""
+    defs = {
+        node.name: node
+        for node in ast.parse(source).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    seen: set[str] = set()
+    pending = [start]
+    while pending:
+        name = pending.pop()
+        if name == target:
+            return True
+        if name in seen or name not in defs:
+            continue
+        seen.add(name)
+        pending.extend(_called(defs[name]))
+    return False
+
+
 def modes_reaching(source: str, target: str) -> set[str]:
     """The ``--mode`` values whose dispatch branch calls ``target``, directly
     or through functions defined in ``source``."""
     tree = ast.parse(source)
-    defs = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    called = _called
 
-    def called(node) -> set[str]:
-        return {
-            n.func.id
-            for n in ast.walk(node)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-        }
-
-    reaching: dict[str, bool] = {}
-
-    def reaches(name: str, seen: frozenset = frozenset()) -> bool:
-        if name == target:
-            return True
-        if name not in defs or name in seen:
-            return False
-        if name not in reaching:
-            reaching[name] = any(reaches(c, seen | {name}) for c in called(defs[name]))
-        return reaching[name]
+    def reaches(name: str) -> bool:
+        return function_reaches(source, name, target)
 
     modes: set[str] = set()
     for node in ast.walk(tree):
@@ -168,6 +212,63 @@ def _run_mode(args):
     assert modes_reaching(source, "teacher") == {"a", "d"}
 
 
+def test_the_reach_detector_follows_helpers_and_stops_at_other_functions():
+    source = """
+def search(): pass
+def label(): return helper()
+def helper(): return search()
+def threaded(): return to_thread(helper, 1)
+def train(): return compile_it()
+def compile_it(): return 1
+"""
+    assert function_reaches(source, "label", "search") is True
+    assert function_reaches(source, "threaded", "search") is True
+    assert function_reaches(source, "train", "search") is False
+
+
+# Training entry points a teacher run executes while the query encoders are
+# stopped, and the stages that run while they serve.
+TEACHER_STAGE_ENTRYPOINTS = (
+    "run_profile_optimization",
+    "run_module_optimization",
+    "run_triggered_optimization",
+    "run_simba_optimization",
+    "run_entity_extraction_optimization",
+)
+
+
+def test_no_teacher_stage_searches_and_the_serving_stages_do():
+    source = CLI.read_text()
+    for entrypoint in TEACHER_STAGE_ENTRYPOINTS:
+        for target in ("SearchService", "QualityMonitor"):
+            assert function_reaches(source, entrypoint, target) is False, (
+                entrypoint,
+                target,
+            )
+    assert function_reaches(source, "run_profile_labels", "SearchService") is True
+    assert (
+        function_reaches(source, "run_triggered_evaluation", "QualityMonitor") is True
+    )
+    for stage in ("run_profile_labels", "run_triggered_evaluation"):
+        assert function_reaches(source, stage, "resolve_teacher_endpoint") is False
+
+
+def test_the_chart_stage_modes_are_the_clis():
+    from cogniverse_runtime.optimization_cli import STAGE_MODES
+
+    docs = _render()
+    optimize = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])["optimize"]
+    by_name = {step["name"]: step for group in optimize["steps"] for step in group}
+    labels = sorted(STAGE_MODES["labels"])
+    (golden,) = sorted(STAGE_MODES["eval"])
+    assert by_name["profile-labels"]["when"] == (
+        f"'{{{{workflow.parameters.mode}}}}' =~ '^({'|'.join(labels)})$'"
+    )
+    assert by_name["golden-eval"]["when"] == (
+        f"'{{{{workflow.parameters.mode}}}}' == '{golden}'"
+    )
+
+
 def test_the_teacher_modes_are_exactly_the_modes_that_call_the_teacher():
     values = yaml.safe_load((CHART / "values.yaml").read_text())
     shipped = values["argo"]["optimization"]["teacherRun"]["modes"]
@@ -187,6 +288,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
         "mutex": {"name": "optimize-{{workflow.parameters.tenant-id}}"}
     }
     assert templates["optimize"]["steps"] == [
+        [LABEL_STEP],
         [
             {
                 "name": "with-teacher",
@@ -199,7 +301,15 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
                 "template": "run-optimizer",
                 "arguments": {"parameters": WORKFLOW_ARGUMENTS},
             },
-        ]
+        ],
+        [
+            {
+                "name": "restore-serving",
+                "when": MODE_IS_TEACHER,
+                "templateRef": {"name": RUNNER, "template": "restore-serving"},
+            }
+        ],
+        [GOLDEN_STEP],
     ]
     assert templates["teacher-run"] == {
         "name": "teacher-run",
@@ -226,13 +336,18 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
     assert templates["make-room-for-teacher"]["steps"] == [
         [_pause_step("record-pause", "pause-serving")],
         [_scale(f"stop-{d}", d, "0") for d, _ in PAUSED],
+        [
+            _wait(f"gone-{d}", "wait-pods-gone", "selector", selector)
+            for (d, _), selector in zip(PAUSED, SELECTORS)
+        ],
         [_scale("start-teacher", TEACHER, "1")],
+        [_wait("wait-teacher", "wait-ready", "deployment", TEACHER)],
     ]
     assert templates["restore-after-optimize"]["steps"] == [
         [
             {
                 "name": "restore-serving",
-                "when": MODE_IS_TEACHER,
+                "when": MODE_IS_TEACHER + " && '{{workflow.status}}' != 'Succeeded'",
                 "templateRef": {"name": RUNNER, "template": "restore-serving"},
             }
         ]
@@ -240,7 +355,17 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
     assert templates["restore-serving"]["synchronization"] == mutex
     assert templates["restore-serving"]["steps"] == [
         [_scale("stop-teacher", TEACHER, "0")],
+        [
+            _wait(
+                "teacher-gone",
+                "wait-pods-gone",
+                "selector",
+                "app.kubernetes.io/instance=cogniverse,"
+                "app.kubernetes.io/component=inference-vllm_llm_teacher",
+            )
+        ],
         [_scale(f"start-{d}", d, replicas) for d, replicas in PAUSED],
+        [_wait(f"wait-{d}", "wait-ready", "deployment", d) for d, _ in PAUSED],
         [_pause_step("clear-pause", "resume-serving")],
     ]
     pause = templates["serving-pause"]["container"]
@@ -266,15 +391,54 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "default",
         ],
     }
+    assert templates["wait-ready"]["container"] == {
+        "image": "rancher/kubectl:v1.33.9",
+        "command": ["kubectl"],
+        "args": [
+            "rollout",
+            "status",
+            "deployment/{{inputs.parameters.deployment}}",
+            "--timeout=30m",
+            "-n",
+            "default",
+        ],
+    }
+    assert templates["wait-pods-gone"]["container"] == {
+        "image": "rancher/kubectl:v1.33.9",
+        "command": ["kubectl"],
+        "args": [
+            "wait",
+            "--for=delete",
+            "pod",
+            "--selector={{inputs.parameters.selector}}",
+            "--timeout=30m",
+            "-n",
+            "default",
+        ],
+    }
+    optimizer = templates["run-optimizer"]
+    assert optimizer["inputs"]["parameters"][-1] == {"name": "stage", "value": "train"}
+    args = optimizer["container"]["args"]
+    assert args[args.index("--stage") : args.index("--outcome-file")] == [
+        "--stage",
+        "{{inputs.parameters.stage}}",
+        "--run",
+        "{{workflow.name}}",
+    ]
 
 
 def test_the_restore_counts_follow_the_chart_replica_counts():
     docs = _render("ingestor.replicaCount=3", "inference.vllm_omni_embed.enabled=false")
     templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
-    assert templates["restore-serving"]["steps"][1] == [
+    assert templates["restore-serving"]["steps"][2] == [
         _scale("start-cogniverse-vllm-colpali", "cogniverse-vllm-colpali", "1"),
         _scale("start-cogniverse-vllm-asr", "cogniverse-vllm-asr", "1"),
         _scale("start-cogniverse-ingestor", "cogniverse-ingestor", "3"),
+    ]
+    assert [s["name"] for s in templates["restore-serving"]["steps"][3]] == [
+        "wait-cogniverse-vllm-colpali",
+        "wait-cogniverse-vllm-asr",
+        "wait-cogniverse-ingestor",
     ]
 
 
@@ -290,9 +454,19 @@ def test_the_workflow_account_may_scale_exactly_the_teacher_and_the_paused():
             "verbs": ["get", "patch"],
         }
     ]
+    watched = [r for r in rules if "watch" in r["verbs"]]
+    assert watched == [
+        {
+            "apiGroups": ["apps"],
+            "resources": ["deployments"],
+            "resourceNames": [TEACHER] + [d for d, _ in PAUSED],
+            "verbs": ["list", "watch"],
+        },
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
+    ]
 
 
-def test_the_weekly_optimization_holds_the_teacher_from_making_room_to_restore():
+def test_the_weekly_optimization_labels_then_holds_the_teacher_until_restore():
     docs = _render()
     spec = _one(docs, "CronWorkflow", "cogniverse-agent-optimization")["spec"][
         "workflowSpec"
@@ -300,23 +474,47 @@ def test_the_weekly_optimization_holds_the_teacher_from_making_room_to_restore()
     templates = _templates(spec)
     assert spec["onExit"] == "restore-serving"
     body = templates["optimize-all-agents"]
-    assert body["synchronization"] == {"mutex": {"name": "optimization-teacher"}}
-    assert body["steps"][0] == [
-        {
-            "name": "make-room",
-            "templateRef": {"name": RUNNER, "template": "make-room-for-teacher"},
-        }
+    assert "synchronization" not in body
+    assert [[s["name"] for s in group] for group in body["steps"]] == [
+        ["profile-ground-truth"],
+        ["profile-labels"],
+        ["train-agents"],
+        ["restore-serving"],
+        ["workflow"],
+        ["restart-runtime"],
     ]
-    assert [s["name"] for s in body["steps"][1]] == [
-        "gateway-thresholds",
-        "entity-extraction",
-        "simba",
-        "profile-ground-truth",
+    labels = body["steps"][1][0]
+    assert labels["when"] == "{{steps.profile-ground-truth.outputs.result}} == present"
+    assert labels["templateRef"] == {"name": RUNNER, "template": "run-optimizer"}
+    assert labels["arguments"]["parameters"] == [
+        {"name": "mode", "value": "profile"},
+        {"name": "tenant-id", "value": "{{workflow.parameters.tenant-id}}"},
+        {"name": "lookback-hours", "value": "48"},
+        {"name": "stage", "value": "labels"},
     ]
+    assert body["steps"][3][0]["templateRef"] == {
+        "name": RUNNER,
+        "template": "restore-serving",
+    }
+    train = templates["train-agents"]
+    assert train["synchronization"] == {"mutex": {"name": "optimization-teacher"}}
+    assert [[s["name"] for s in group] for group in train["steps"]] == [
+        ["make-room"],
+        ["gateway-thresholds", "entity-extraction", "simba"],
+        ["profile"],
+    ]
+    assert train["steps"][0][0]["templateRef"] == {
+        "name": RUNNER,
+        "template": "make-room-for-teacher",
+    }
+    assert train["steps"][2][0]["when"] == (
+        "{{inputs.parameters.profile-ground-truth}} == present"
+    )
     assert templates["restore-serving"]["steps"] == [
         [
             {
                 "name": "restore-serving",
+                "when": "'{{workflow.status}}' != 'Succeeded'",
                 "templateRef": {"name": RUNNER, "template": "restore-serving"},
             }
         ]
@@ -350,18 +548,21 @@ def test_a_resident_teacher_runs_every_mode_directly_and_is_routed_to():
     templates = _templates(spec)
     assert "onExit" not in spec
     assert templates["optimize"]["steps"] == [
+        [LABEL_STEP],
         [
             {
                 "name": "run-optimizer",
                 "template": "run-optimizer",
                 "arguments": {"parameters": WORKFLOW_ARGUMENTS},
             }
-        ]
+        ],
+        [GOLDEN_STEP],
     ]
     assert {"teacher-run", "make-room-for-teacher", "restore-serving"} & set(
         templates
     ) == set()
     rules = _one(docs, "Role", "cogniverse-workflow-submitter")["rules"]
     assert [r for r in rules if "deployments/scale" in r["resources"]] == []
+    assert [r for r in rules if "watch" in r["verbs"]] == []
     urls = json.loads(_runtime_env(docs)["INFERENCE_SERVICE_URLS"])
     assert urls["vllm_llm_teacher"] == "http://cogniverse-vllm-llm-teacher:8000"

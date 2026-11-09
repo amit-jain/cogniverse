@@ -62,6 +62,9 @@ argo:
       # On a unified-memory host the teacher's GPU share must come out of
       # these; see test_gpu_memory_budget.
       pauses: [vllm_colpali, vllm_omni_embed, vllm_asr, ingestor]
+      # How long a run waits for the teacher, and after it for each paused
+      # service, to report ready before the step fails.
+      readyTimeout: 30m
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC

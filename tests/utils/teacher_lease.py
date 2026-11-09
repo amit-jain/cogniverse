@@ -56,7 +56,6 @@ _CLI_TIMEOUT_S = 180.0
 _HOLDER_CLAIM_TIMEOUT_S = 60.0
 _HOLDER_EXIT_TIMEOUT_S = 600.0
 # Pods past their termination grace still need the kubelet to report them gone.
-_POD_GONE_MARGIN_S = 120.0
 _POLL_INTERVAL_S = 5.0
 _COMPLETION_TIMEOUT_S = 120.0
 _PLACEHOLDER = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
@@ -102,11 +101,31 @@ class CliStep:
         return args[args.index(name) + 1]
 
 
-Step = ScaleStep | CliStep
+@dataclass(frozen=True)
+class ReadyStep:
+    """``kubectl rollout status``: the deployment's pods report ready."""
+
+    deployment: str
+    timeout_s: float
+
+
+@dataclass(frozen=True)
+class GoneStep:
+    """``kubectl wait --for=delete pod``: the selected pods have exited."""
+
+    selector: str
+    timeout_s: float
+
+
+Step = ScaleStep | CliStep | ReadyStep | GoneStep
 
 
 def _scales(groups) -> list[ScaleStep]:
     return [s for g in groups for s in g if isinstance(s, ScaleStep)]
+
+
+def _of(kind, groups) -> list:
+    return [s for g in groups for s in g if isinstance(s, kind)]
 
 
 def _clis(groups) -> list[CliStep]:
@@ -175,12 +194,46 @@ def _step(templates: dict[str, dict], volumes: list, step: dict, ns: str) -> Ste
     args = [_substitute(a, parameters) for a in container.get("args", [])]
     if command == ["kubectl"] and args[:1] == ["scale"]:
         return _scale_step(step, args, ns)
+    if command == ["kubectl"] and args[:2] == ["rollout", "status"]:
+        return ReadyStep(
+            deployment=_flagged(step, args, ns, "deployment/"),
+            timeout_s=_timeout_s(step, args),
+        )
+    if command == ["kubectl"] and args[:3] == ["wait", "--for=delete", "pod"]:
+        return GoneStep(
+            selector=_flagged(step, args, ns, "--selector="),
+            timeout_s=_timeout_s(step, args),
+        )
     if len(command) == 3 and command[:2] == ["python", "-m"]:
         return _cli_step(volumes, container, command[2], args)
     raise TeacherLeaseError(
         f"step {step.get('name')!r} runs {command + args}; the lease executes "
-        "only kubectl scale and python -m steps"
+        "only kubectl scale, rollout status, wait --for=delete pod and "
+        "python -m steps"
     )
+
+
+_DURATION = re.compile(r"^(\d+)([smh])$")
+
+
+def _timeout_s(step: dict, args: list[str]) -> float:
+    raw = next((a[len("--timeout=") :] for a in args if a.startswith("--timeout=")), "")
+    match = _DURATION.match(raw)
+    if match is None:
+        raise TeacherLeaseError(
+            f"step {step.get('name')!r} waits without a --timeout=<n>[smh]: {args}"
+        )
+    return int(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)]
+
+
+def _flagged(step: dict, args: list[str], ns: str, prefix: str) -> str:
+    value = next((a[len(prefix) :] for a in args if a.startswith(prefix)), None)
+    target_ns = args[args.index("-n") + 1] if "-n" in args[:-1] else None
+    if not value or target_ns != ns:
+        raise TeacherLeaseError(
+            f"step {step.get('name')!r} runs {args}; expected {prefix}<value> -n {ns}"
+        )
+    return value
 
 
 def _scale_step(step: dict, args: list[str], ns: str) -> ScaleStep:
@@ -283,6 +336,48 @@ def teacher_run_plan(template: dict) -> TeacherRunPlan:
     ]
     if modes != [["pause-serving"], ["resume-serving"]]:
         problems.append(f"serving-pause modes are {modes}")
+    gone = _of(GoneStep, plan.make_room)
+    start_at = next(
+        (
+            i
+            for i, group in enumerate(plan.make_room)
+            if any(isinstance(x, ScaleStep) and x.replicas > 0 for x in group)
+        ),
+        len(plan.make_room),
+    )
+    if len(gone) != len(stopped) or _of(GoneStep, plan.make_room[start_at:]):
+        problems.append(
+            f"{MAKE_ROOM} must wait for each of the {len(stopped)} stopped "
+            "deployments' pods to exit before starting the teacher; it waits "
+            f"for {[x.selector for x in gone]} before group {start_at}"
+        )
+    last = list(plan.make_room[-1]) if plan.make_room else []
+    if started and not (
+        len(last) == 1
+        and isinstance(last[0], ReadyStep)
+        and last[0].deployment == started[0]
+    ):
+        problems.append(
+            f"{MAKE_ROOM} must end by waiting for the teacher {started[0]} to be "
+            f"ready; its last group is {last}"
+        )
+    if len(plan.restore) < 2 or not (
+        len(plan.restore[1]) == 1 and isinstance(plan.restore[1][0], GoneStep)
+    ):
+        problems.append(
+            f"{RESTORE} must wait for the teacher's pods to exit before starting "
+            f"serving; its second group is "
+            f"{list(plan.restore[1]) if len(plan.restore) > 1 else []}"
+        )
+    clear_at = next(
+        i for i, g in enumerate(plan.restore) if any(isinstance(s, CliStep) for s in g)
+    )
+    ready_before_clear = {s.deployment for s in _of(ReadyStep, plan.restore[:clear_at])}
+    if ready_before_clear != restarted:
+        problems.append(
+            f"{RESTORE} must wait for {sorted(restarted)} to be ready before "
+            f"clearing the pause; it waits for {sorted(ready_before_clear)}"
+        )
     if problems:
         raise TeacherLeaseError("; ".join(problems))
     return plan
@@ -623,32 +718,36 @@ class TeacherLease:
             raise
 
     def _run_groups(self, groups, *, run: str, failures: list[str] | None) -> None:
-        """Run step groups in order. A group's scale-downs are gone before the
-        next group starts; a scale-up that does not become Ready raises, or is
-        recorded in ``failures`` when given. The teacher's readiness is its
-        answer, checked by the caller."""
+        """Run step groups in order, the waits included. A wait that runs out
+        raises, or is recorded in ``failures`` when given."""
         for group in groups:
             for step in group:
                 if isinstance(step, CliStep):
                     self._run_cli(step, run)
-                else:
+                elif isinstance(step, ScaleStep):
                     self.kubectl.run(
                         "scale",
                         f"deployment/{step.deployment}",
                         f"--replicas={step.replicas}",
                     )
-            for step in _scales([group]):
-                if step.replicas == 0:
-                    self._wait_pods_gone(step.deployment)
-            for step in _scales([group]):
-                if step.replicas == 0 or step == self.plan.teacher:
-                    continue
-                try:
-                    self._wait_ready(step.deployment)
-                except TeacherLeaseError as exc:
-                    if failures is None:
-                        raise
-                    failures.append(str(exc))
+                else:
+                    try:
+                        self._wait(step)
+                    except TeacherLeaseError as exc:
+                        if failures is None:
+                            raise
+                        failures.append(str(exc))
+
+    def _wait(self, step: ReadyStep | GoneStep) -> None:
+        if isinstance(step, ReadyStep):
+            args = ["rollout", "status", f"deployment/{step.deployment}"]
+        else:
+            args = ["wait", "--for=delete", "pod", f"--selector={step.selector}"]
+        self.kubectl.run(
+            *args,
+            f"--timeout={step.timeout_s:g}s",
+            timeout=step.timeout_s + _KUBECTL_TIMEOUT_S,
+        )
 
     def _restore(self, plan: TeacherRunPlan, workflow: str) -> None:
         """Run restore-serving with its waits, then end the holder.
@@ -657,8 +756,8 @@ class TeacherLease:
         the holder still holding the mutex: starting them beside a running
         teacher overcommits the GPU pool.
         """
-        stop_teacher, *start_serving = plan.restore
-        self._run_groups([stop_teacher], run=workflow, failures=None)
+        stop_teacher, start_serving = plan.restore[:2], plan.restore[2:]
+        self._run_groups(stop_teacher, run=workflow, failures=None)
         failures: list[str] = []
         try:
             self._run_groups(start_serving, run=workflow, failures=failures)
@@ -698,38 +797,6 @@ class TeacherLease:
 
     def _deployment(self, name: str) -> dict:
         return self.kubectl.json("get", "deployment", name)
-
-    def _wait_pods_gone(self, deployment: str) -> None:
-        spec = self._deployment(deployment)["spec"]
-        selector = ",".join(
-            f"{k}={v}" for k, v in spec["selector"]["matchLabels"].items()
-        )
-        grace = spec["template"]["spec"].get("terminationGracePeriodSeconds", 30)
-        budget = grace + _POD_GONE_MARGIN_S
-        deadline = self._now() + budget
-        while True:
-            pods = self.kubectl.json("get", "pods", "-l", selector)["items"]
-            if not pods:
-                return
-            if self._now() >= deadline:
-                raise TeacherLeaseError(
-                    f"{deployment} still runs "
-                    f"{[p['metadata']['name'] for p in pods]} {budget:g}s after "
-                    "scaling to 0"
-                )
-            self._sleep(_POLL_INTERVAL_S)
-
-    def _wait_ready(self, deployment: str) -> None:
-        """Wait for the rollout within the deployment's own progress deadline."""
-        spec = self._deployment(deployment)["spec"]
-        budget = spec.get("progressDeadlineSeconds", 600)
-        self.kubectl.run(
-            "rollout",
-            "status",
-            f"deployment/{deployment}",
-            f"--timeout={budget}s",
-            timeout=budget + _KUBECTL_TIMEOUT_S,
-        )
 
     def _run_cli(self, step: CliStep, run: str) -> None:
         """Run the step's module from this checkout against the cluster's

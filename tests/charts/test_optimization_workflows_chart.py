@@ -454,24 +454,42 @@ class TestProfileStepIsGatedOnUploadedGroundTruth:
     def test_profile_step_runs_only_when_the_precheck_says_present(self):
         docs = _render()
         cron = _find_cron_workflow(docs, "agent-optimization")
-        steps_template = next(
-            t
-            for t in cron["spec"]["workflowSpec"]["templates"]
-            if t["name"] == "optimize-all-agents"
-        )
-        by_name = {
-            step["name"]: step for group in steps_template["steps"] for step in group
+        templates = {t["name"]: t for t in cron["spec"]["workflowSpec"]["templates"]}
+        outer = templates["optimize-all-agents"]
+        outer_by_name = {
+            step["name"]: step for group in outer["steps"] for step in group
         }
-        assert by_name["profile-ground-truth"]["templateRef"]["template"] == (
+        assert outer_by_name["profile-ground-truth"]["templateRef"]["template"] == (
             "check-profile-ground-truth"
         )
-        assert by_name["profile"]["when"] == (
+        assert outer_by_name["profile-labels"]["when"] == (
             "{{steps.profile-ground-truth.outputs.result}} == present"
         )
-        # The precheck must complete before the gate is evaluated.
-        groups = [[step["name"] for step in group] for group in steps_template["steps"]]
+        assert outer_by_name["train-agents"]["arguments"]["parameters"] == [
+            {
+                "name": "profile-ground-truth",
+                "value": "{{steps.profile-ground-truth.outputs.result}}",
+            }
+        ]
+
+        train = templates["train-agents"]
+        assert train["inputs"]["parameters"] == [{"name": "profile-ground-truth"}]
+        train_by_name = {
+            step["name"]: step for group in train["steps"] for step in group
+        }
+        assert train_by_name["profile"]["when"] == (
+            "{{inputs.parameters.profile-ground-truth}} == present"
+        )
+
+        # The precheck must complete before either gate is evaluated.
+        groups = [[step["name"] for step in group] for group in outer["steps"]]
         precheck_group = next(
             i for i, names in enumerate(groups) if "profile-ground-truth" in names
         )
-        profile_group = next(i for i, names in enumerate(groups) if "profile" in names)
-        assert precheck_group < profile_group
+        labels_group = next(
+            i for i, names in enumerate(groups) if "profile-labels" in names
+        )
+        train_group = next(
+            i for i, names in enumerate(groups) if "train-agents" in names
+        )
+        assert precheck_group < labels_group < train_group

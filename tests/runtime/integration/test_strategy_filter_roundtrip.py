@@ -628,7 +628,12 @@ class TestStrategyDistillationResult:
                 config_manager=None,
             )
 
-            assert result == {"strategies_distilled": 2}
+            assert result == {
+                "strategy_distillation": {
+                    "status": "success",
+                    "strategies_distilled": 2,
+                }
+            }
             stored = _poll(
                 lambda: memory_manager_without_lm.get_all_memories(
                     tenant_id="test", agent_name=namespace

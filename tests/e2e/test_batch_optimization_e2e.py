@@ -32,6 +32,7 @@ from pathlib import Path
 import httpx
 import pandas as pd
 import pytest
+import yaml
 
 from cogniverse_agents.entity_extraction_agent import (
     ENTITY_TYPES,
@@ -57,6 +58,7 @@ from cogniverse_runtime.optimization_cli import (
     OPTIMIZER_METRIC_IDS,
     PROFILE_GROUND_TRUTH_ABSENT,
     PROFILE_GROUND_TRUTH_PRESENT,
+    PROFILE_LABELS_BLOB_KIND,
     PROFILE_SELECTION_MAX_INCOMPLETE_SHARE,
     PROFILE_SELECTION_RETRIEVAL_ATTEMPTS,
     SIMBA_ARTIFACT_KEY,
@@ -69,6 +71,7 @@ from cogniverse_runtime.optimization_cli import (
 from cogniverse_telemetry_phoenix.provider import PhoenixProvider
 from tests.e2e import batch_optimization
 from tests.e2e.batch_optimization import (
+    ARGO_TERMINAL_PHASES,
     CONFIG_PATH,
     CONTAINER,
     DEPLOYMENT,
@@ -2117,13 +2120,21 @@ def _run_batch_job(
     # ~2 min solo, more when the cluster is loaded.
     timeout: int | None = None,
 ) -> dict:
-    """Run a batch optimization job inside the k3d pod and return parsed JSON."""
+    """Run a batch optimization job and return its training outcome document.
+
+    A mode that calls the teacher runs as the app runs it: submitted through
+    ``POST /admin/tenant/{id}/optimize``, so its workflow derives any profile
+    labels, makes room for the on-demand teacher, trains and restores
+    serving. Every other mode runs the CLI inside the runtime pod.
+    """
     if lookback_hours is None:
         lookback_hours = _module_lookback_hours()
     if timeout is None:
         timeout = _batch_job_timeout_s()
     if mode in GATED_BATCH_MODES:
         _compile_below_a_perfect_score(tenant_id)
+    if mode in TEACHER_RUN_MODES:
+        return _run_optimization_workflow(mode, tenant_id, lookback_hours, timeout)
     started_at = time.monotonic()
     try:
         result = subprocess.run(
@@ -2152,6 +2163,142 @@ def _run_batch_job(
         result.stdout,
         operation=f"batch job mode={mode!r}, tenant_id={tenant_id!r}",
     )
+
+
+# The modes a release with an on-demand teacher runs under a teacher run.
+TEACHER_RUN_MODES = frozenset(
+    yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[2] / "charts/cogniverse/values.yaml"
+        ).read_text()
+    )["argo"]["optimization"]["teacherRun"]["modes"]
+)
+# The step that trains, inside or outside the teacher run.
+TRAINING_STEP = "run-optimizer"
+
+
+def _profile_label_run() -> str:
+    """A run name of this test's own, so its saved labels are its alone."""
+    return f"e2e-labels-{unique_id('run').replace(':', '-').replace('_', '-')}"
+
+
+def _workflow_json(name: str) -> dict:
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "get",
+            "workflow",
+            name,
+            "-o",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            _subprocess_failure_message(
+                "get_workflow", result, operation=f"read workflow {name}"
+            )
+        )
+    return json.loads(result.stdout)
+
+
+def _workflow_pod_logs(name: str) -> str:
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "logs",
+            "-l",
+            f"workflows.argoproj.io/workflow={name}",
+            "-c",
+            "main",
+            "--prefix",
+            "--tail=40",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return result.stdout + result.stderr
+
+
+def _await_workflow(name: str, timeout: float) -> dict:
+    """The workflow once Argo reports it finished; raises past ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while True:
+        workflow = _workflow_json(name)
+        if workflow.get("status", {}).get("phase") in ARGO_TERMINAL_PHASES:
+            return workflow
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"workflow {name} still {workflow.get('status', {}).get('phase')!r} "
+                f"after {timeout:g}s; step phases: "
+                + json.dumps(
+                    {
+                        n["displayName"]: n.get("phase")
+                        for n in workflow.get("status", {}).get("nodes", {}).values()
+                    }
+                )
+            )
+        time.sleep(10.0)
+
+
+def _training_outcome(workflow: dict, operation: str) -> dict:
+    """The outcome document the workflow's training step wrote.
+
+    A run that did not succeed raises with every step's phase and message and
+    the tail of each step pod's log.
+    """
+    name = workflow["metadata"]["name"]
+    status = workflow["status"]
+    nodes = list(status.get("nodes", {}).values())
+    if status["phase"] != "Succeeded":
+        steps = {
+            n["displayName"]: (n.get("phase"), n.get("message", ""))
+            for n in nodes
+            if n.get("type") == "Pod"
+        }
+        raise RuntimeError(
+            f"{operation}: workflow {name} ended {status['phase']} "
+            f"({status.get('message', '')}); steps: {json.dumps(steps)}\n"
+            f"{_workflow_pod_logs(name)}"
+        )
+    (training,) = [
+        n
+        for n in nodes
+        if n.get("type") == "Pod" and n.get("displayName") == TRAINING_STEP
+    ]
+    (outcome,) = [
+        p["value"]
+        for p in training.get("outputs", {}).get("parameters", [])
+        if p["name"] == "outcome"
+    ]
+    return optimization_cli_document(outcome, operation=operation)
+
+
+def _run_optimization_workflow(
+    mode: str, tenant_id: str, lookback_hours: float, timeout: int
+) -> dict:
+    operation = f"optimization run mode={mode!r}, tenant_id={tenant_id!r}"
+    started_at = time.monotonic()
+    name = _submit_manual_optimization(tenant_id, mode, lookback_hours=lookback_hours)
+    try:
+        workflow = _await_workflow(name, timeout)
+    except TimeoutError:
+        _record_batch_job_duration(mode, time.monotonic() - started_at, timed_out=True)
+        raise
+    _record_batch_job_duration(mode, time.monotonic() - started_at, timed_out=False)
+    return _training_outcome(workflow, operation)
 
 
 def _load_blob_in_pod(kind: str, key: str, tenant_id: str = TENANT_ID) -> str:
@@ -4289,11 +4436,33 @@ class TestProfileGroundTruthContract:
         assert presence.returncode == 0, presence.stderr[-2000:]
         assert presence.stdout == f"{PROFILE_GROUND_TRUTH_ABSENT}\n", presence.stdout
 
-        run = _exec_optimization_cli_in_pod("profile", bare, timeout=900)
+        label_run = _profile_label_run()
+        run = _exec_optimization_cli_in_pod(
+            "profile",
+            bare,
+            extra_args=["--stage", "labels", "--run", label_run],
+            timeout=900,
+        )
         assert run.returncode == 0, run.stderr[-2000:]
         document = optimization_cli_document(
-            run.stdout, operation=f"profile mode, tenant_id={bare!r}"
+            run.stdout, operation=f"profile labels, tenant_id={bare!r}"
         )
+        # The label stage saves its refusal, and the training stage of the
+        # same run reports it as its own result and drops the saved labels.
+        train = _exec_optimization_cli_in_pod(
+            "profile",
+            bare,
+            extra_args=["--run", label_run],
+            timeout=900,
+        )
+        assert train.returncode == 0, train.stderr[-2000:]
+        assert (
+            optimization_cli_document(
+                train.stdout, operation=f"profile training, tenant_id={bare!r}"
+            )
+            == document
+        )
+        assert _load_blob_in_pod(PROFILE_LABELS_BLOB_KIND, label_run, bare) == ""
         assert document == {
             "status": ProfileSelectionGroundTruthMissingError.status,
             "reason": ProfileSelectionGroundTruthMissingError.reason,
@@ -4330,12 +4499,17 @@ class TestProfileGroundTruthContract:
         assert presence.returncode == 1, presence.stdout
         assert presence.stdout == ""
 
+        label_run = _profile_label_run()
         run = _exec_optimization_cli_in_pod(
-            "profile", seeded, env_overrides=env_overrides, timeout=900
+            "profile",
+            seeded,
+            env_overrides=env_overrides,
+            extra_args=["--stage", "labels", "--run", label_run],
+            timeout=900,
         )
         assert run.returncode == 1, run.stdout
         document = optimization_cli_document(
-            run.stdout, operation=f"profile mode, tenant_id={seeded!r}"
+            run.stdout, operation=f"profile labels, tenant_id={seeded!r}"
         )
         assert set(document) == {
             "status",
@@ -4473,23 +4647,25 @@ class TestProfileLabelRetrievalOutage:
         assert redirected == services, (redirected, services, deployed)
         assert services == ["vllm_colpali"], services
 
+        label_run = _profile_label_run()
         run = _exec_optimization_cli_in_pod(
             "profile",
             seeded,
             env_overrides={"INFERENCE_SERVICE_URLS": json.dumps(closed)},
+            extra_args=["--stage", "labels", "--run", label_run],
         )
         assert run.returncode == 1, (
             f"redirected inference services {redirected}; stdout={run.stdout[-2000:]}"
         )
         document = optimization_cli_document(
-            run.stdout, operation=f"profile mode, tenant_id={seeded!r}"
+            run.stdout, operation=f"profile labels, tenant_id={seeded!r}"
         )
+        # The label stage reads no spans, so its refusal carries none.
         assert set(document) == {
             "status",
             "reason",
             "retryable",
             "error",
-            "spans_found",
             "label_exclusions",
             "max_incomplete_share",
         }, document
@@ -4520,8 +4696,9 @@ class TestProfileLabelRetrievalOutage:
             "could not be compared across their candidate profiles"
         ), document
 
-        # The run stops before scoring, so nothing is persisted and the served
-        # artifact is untouched.
+        # The run stops before training: no labels are saved for it and the
+        # served artifact is untouched.
+        assert _load_blob_in_pod(PROFILE_LABELS_BLOB_KIND, label_run, seeded) == ""
         assert (
             _blob_version_lineage_in_pod("model", "profile_selection", tenant_id=seeded)
             == lineage_before
@@ -6780,19 +6957,130 @@ def _create_trigger_dataset(name: str, rows: list[dict]) -> None:
     )
 
 
+QUALITY_MONITOR = "deploy/cogniverse-quality-monitor"
+
+
+def _monitor_flag(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1]
+
+
+def _submit_triggered_as_the_monitor(
+    tenant_id: str, dataset_name: str, name_prefix: str
+) -> None:
+    """Submit a triggered run with the quality monitor's own submit function,
+    from its pod, with the Argo endpoint and template it is deployed with."""
+    deployment = json.loads(
+        subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "-n",
+                NAMESPACE,
+                "get",
+                QUALITY_MONITOR,
+                "-o",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    )
+    args = deployment["spec"]["template"]["spec"]["containers"][0]["args"]
+    script = textwrap.dedent(
+        f"""\
+        import asyncio, os
+        from cogniverse_runtime.quality_monitor import (
+            submit_argo_optimization_workflow,
+        )
+
+        accepted = asyncio.run(submit_argo_optimization_workflow(
+            http_client=None,
+            argo_api_url={_monitor_flag(args, "--argo-url")!r},
+            argo_namespace={_monitor_flag(args, "--argo-namespace")!r},
+            tenant_id={tenant_id!r},
+            name_prefix={name_prefix!r},
+            trigger_label="quality-monitor",
+            workflow_template=os.environ["OPTIMIZATION_WORKFLOW_TEMPLATE"],
+            mode="triggered",
+            lookback_hours="4.0",
+            agents="search",
+            trigger_dataset={dataset_name!r},
+        ))
+        print("__ACCEPTED__" + str(accepted))
+        """
+    )
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "exec",
+            "-i",
+            QUALITY_MONITOR,
+            "--",
+            "python",
+            "-",
+        ],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "__ACCEPTED__True" in result.stdout.splitlines(), (
+        result.stdout[-2000:] + result.stderr[-2000:]
+    )
+
+
 def _run_triggered(tenant_id: str, dataset_name: str, timeout: int) -> dict:
+    """A triggered run as the quality monitor starts it; the training step's
+    outcome document."""
     _compile_below_a_perfect_score(tenant_id)
-    run = _exec_optimization_cli_in_pod(
-        "triggered",
-        tenant_id,
-        extra_args=["--agents", "search", "--trigger-dataset", dataset_name],
-        timeout=timeout,
+    prefix = f"e2e-triggered-{unique_id('run').replace(':', '-').replace('_', '-')}"
+    started_at = time.monotonic()
+    _submit_triggered_as_the_monitor(tenant_id, dataset_name, prefix)
+    listed = json.loads(
+        subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "-n",
+                NAMESPACE,
+                "get",
+                "workflows",
+                "-o",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    )["items"]
+    (name,) = [
+        w["metadata"]["name"]
+        for w in listed
+        if w["metadata"].get("generateName") == f"{prefix}-"
+    ]
+    try:
+        workflow = _await_workflow(name, timeout)
+    except TimeoutError:
+        _record_batch_job_duration(
+            "triggered", time.monotonic() - started_at, timed_out=True
+        )
+        raise
+    _record_batch_job_duration(
+        "triggered", time.monotonic() - started_at, timed_out=False
     )
-    document = optimization_cli_document(
-        run.stdout,
-        operation=f"triggered mode, tenant_id={tenant_id!r}, dataset={dataset_name!r}",
+    return _training_outcome(
+        workflow,
+        f"triggered run, tenant_id={tenant_id!r}, dataset={dataset_name!r}",
     )
-    return document
 
 
 @pytest.fixture(scope="function")
@@ -6840,7 +7128,6 @@ def owned_trigger_datasets():
 
 
 @pytest.mark.e2e
-@pytest.mark.requires_teacher_model
 class TestTriggeredOptimizationScoresWhatItActivates:
     """The artifact a triggered run activates is the module it scored.
 
@@ -6929,7 +7216,6 @@ class TestTriggeredOptimizationScoresWhatItActivates:
 
 @pytest.mark.e2e
 @pytest.mark.requires_optimizer_data
-@pytest.mark.requires_teacher_model
 class TestReflectiveOptimizerAcceptsCandidates:
     """An all-failure population recompiles reflectively instead of skipping.
 
@@ -7006,10 +7292,15 @@ OPTIMIZATION_RUN_LISTING_MODE = "profile"
 RUN_PHASE_AGREEMENT_TIMEOUT_S = 120.0
 
 
-def _submit_manual_optimization(tenant_id: str, mode: str) -> str:
+def _submit_manual_optimization(
+    tenant_id: str, mode: str, *, lookback_hours: float | None = None
+) -> str:
+    request = {"mode": mode}
+    if lookback_hours is not None:
+        request["lookback_hours"] = lookback_hours
     resp = httpx.post(
         f"{RUNTIME}/admin/tenant/{tenant_id}/optimize",
-        json={"mode": mode},
+        json=request,
         timeout=120.0,
     )
     assert resp.status_code == 200, resp.text[:500]

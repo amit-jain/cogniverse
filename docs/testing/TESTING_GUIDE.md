@@ -821,26 +821,36 @@ the cluster does not serve:
   ``INFERENCE_SERVICE_URLS`` entry names the teacher, the session acquires a
   ``TeacherLease`` (``tests/utils/teacher_lease.py``) before resolving it.
   The lease reads the deployed ``cogniverse-optimization-runner``
-  WorkflowTemplate and executes its ``make-room-for-teacher`` steps: record
-  the serving pause with ``optimization_cli --mode pause-serving`` (run from
-  this checkout against the cluster Vespa's host port, with the config map
-  the step mounts), scale the paused deployments to 0 and wait for their
-  pods to be gone, scale the teacher up, and wait for it to report its model
-  within its boot deadline (``probe_teacher_endpoint``) and answer a
-  completion. It holds the template's ``optimization-teacher`` mutex through
+  WorkflowTemplate and executes its ``make-room-for-teacher`` steps, waits
+  included: record the serving pause with ``optimization_cli --mode
+  pause-serving`` (run from this checkout against the cluster Vespa's host
+  port, with the config map the step mounts), scale the paused deployments
+  to 0 and wait for their pods to be gone, scale the teacher up and wait for
+  its rollout, then for it to report its model within its boot deadline
+  (``probe_teacher_endpoint``) and answer a completion. It refuses a
+  template whose steps start the teacher before the stopped pods exit, do
+  not end by waiting for the teacher, start serving before the teacher's pod
+  exits, or clear the pause before every paused deployment is ready. It holds the template's ``optimization-teacher`` mutex through
   a suspended holder Workflow (label ``cogniverse.io/teacher-lease``), and
   refuses with ``TeacherLeaseRefused`` when any other Workflow holds or
   waits on that mutex. At session end (``ensure_host_ollama`` finalizer,
   ``pytest_sessionfinish``, ``atexit``, SIGTERM/SIGHUP) it runs
-  ``restore-serving``: teacher to 0 and gone, paused deployments back to
-  their template counts and Ready, ``--mode resume-serving``, then stops and
-  deletes the holder. A teacher that does not stop leaves the paused
+  ``restore-serving``: teacher to 0 and its pod gone, paused deployments
+  back to their template counts and ready, ``--mode resume-serving``, then
+  stops and deletes the holder. A teacher that does not stop leaves the paused
   deployments down and the mutex held, so nothing starts beside it. The
   holder's exit handler is the template's ``restore-serving`` and its hold
   lasts ``HOLD_DURATION`` (8h), so a killed session's lease restores serving
   when the hold ends. Sessions on one host share the lease: the last live
   holder restores. A failure to make room restores serving and fails only
   the teacher tests, each with the lease's error.
+  ``tests/e2e/test_batch_optimization_e2e.py`` takes no lease: it runs each
+  teacher mode as the app does, through ``POST /admin/tenant/{id}/optimize``
+  (triggered runs through the quality monitor's own
+  ``submit_argo_optimization_workflow``, from its pod), so the workflow
+  makes room for the teacher, trains and restores serving, and the test reads
+  the training step's ``outcome``. A session lease would hold the teacher
+  mutex these workflows wait on.
 - **Every other model** (ColPali/Tomoro, DenseOn, PyLate LateOn and the code
   encoder, GLiNER, ASR, CLAP, EmbeddingGemma 2, face-embed).
   ``remote_inference`` (``tests/fixtures/inference.py``) and the

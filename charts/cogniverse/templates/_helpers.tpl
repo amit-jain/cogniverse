@@ -288,16 +288,29 @@ are disabled, external or absent are skipped: nothing runs to pause.
 {{- range .Values.argo.optimization.teacherRun.pauses -}}
 {{- if eq . "ingestor" -}}
 {{- if $.Values.ingestor.enabled -}}
-{{- $out = append $out (dict "deployment" (printf "%s-ingestor" $fullName) "replicas" (int $.Values.ingestor.replicaCount)) -}}
+{{- $out = append $out (dict "deployment" (printf "%s-ingestor" $fullName) "replicas" (int $.Values.ingestor.replicaCount) "selector" (printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=ingestor" $.Release.Name)) -}}
 {{- end -}}
 {{- else -}}
 {{- $cfg := (index $.Values.inference .) | default dict -}}
 {{- if and $cfg.enabled (not $cfg.externalUrl) -}}
-{{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount) "service" .) -}}
+{{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount) "service" . "selector" (printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=inference-%s" $.Release.Name .)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- toJson $out -}}
+{{- end -}}
+
+{{/*
+Modes whose training reads profile labels a label stage saved first
+(optimization_cli STAGE_MODES["labels"]), and the mode whose golden set is
+scored after its training (STAGE_MODES["eval"]).
+*/}}
+{{- define "cogniverse.profileLabelModes" -}}
+["profile", "routing", "unified"]
+{{- end -}}
+
+{{- define "cogniverse.goldenEvalMode" -}}
+triggered
 {{- end -}}
 
 {{/* The run-optimizer arguments, passed through from the workflow's own. */}}

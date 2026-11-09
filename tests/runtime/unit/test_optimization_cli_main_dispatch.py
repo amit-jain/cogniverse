@@ -108,6 +108,14 @@ _EMBEDDER_URL_WORKERS = frozenset(
 )
 
 
+_RUN = "run-7"
+
+
+def _run_args(mode: str) -> list[str]:
+    """The ``--run`` a mode whose training reads its run's saved labels needs."""
+    return ["--run", _RUN] if mode in oc.LABELED_MODES else []
+
+
 def _expected_lookback_kwargs(worker_attr: str, embedder_url: str | None):
     expected = {
         "tenant_id": "acme:acme",
@@ -116,6 +124,8 @@ def _expected_lookback_kwargs(worker_attr: str, embedder_url: str | None):
     }
     if worker_attr in _EMBEDDER_URL_WORKERS:
         expected["embedder_url"] = embedder_url
+    if worker_attr == "run_profile_optimization":
+        expected["run"] = _RUN
     if worker_attr == "run_workflow_optimization":
         expected["max_batches"] = None
     return expected
@@ -126,7 +136,16 @@ def test_lookback_mode_success_dispatch(monkeypatch, mode, worker_attr):
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "2.5"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "2.5",
+            *_run_args(mode),
+        ],
     )
     assert code == 0
     assert rec.calls == 1
@@ -151,6 +170,7 @@ def test_lookback_mode_forwards_embedder_url(monkeypatch, mode, worker_attr):
             "2.5",
             "--embedder-url",
             "http://denseon.test:8000",
+            *_run_args(mode),
         ],
     )
     assert code == 0
@@ -166,7 +186,16 @@ def test_lookback_mode_failure_result_exits_1(monkeypatch, mode, worker_attr):
     rec = _Recorder(_FAIL)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "1.0"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "1.0",
+            *_run_args(mode),
+        ],
     )
     assert code == 1
     assert rec.calls == 1
@@ -433,6 +462,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
             "3",
             "--embedder-url",
             "http://denseon.test",
+            *_run_args(mode),
             "--options",
             json.dumps(
                 {
@@ -447,6 +477,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
     assert rec.kwargs == {
         "module": mode,
         "tenant_id": "acme:acme",
+        "run": _RUN,
         "lookback_hours": 3.0,
         "options": ModuleRunOptions(
             max_iterations=12,
@@ -480,7 +511,8 @@ def test_invalid_options_exit_2_before_dispatch(
     ):
         monkeypatch.setattr(oc, attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--options", options]
+        monkeypatch,
+        ["--mode", mode, "--tenant-id", "acme", *_run_args(mode), "--options", options],
     )
     assert code == 2
     assert rec.calls == 0
@@ -575,9 +607,19 @@ def test_batch_shaped_failure_result_exits_1(monkeypatch):
     monkeypatch.setattr(oc, "run_profile_optimization", rec)
     code = _run_main(
         monkeypatch,
-        ["--mode", "profile", "--tenant-id", "acme", "--lookback-hours", "1"],
+        [
+            "--mode",
+            "profile",
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "1",
+            "--run",
+            _RUN,
+        ],
     )
     assert code == 1
+    assert rec.kwargs["run"] == _RUN
 
 
 def test_non_dict_result_exits_0(monkeypatch):
@@ -603,7 +645,7 @@ def test_non_dict_result_exits_0(monkeypatch):
         (
             "profile",
             "run_profile_optimization",
-            ["--mode", "profile", "--tenant-id", "acme"],
+            ["--mode", "profile", "--tenant-id", "acme", "--run", _RUN],
             _NoisyRecorder,
         ),
         (
@@ -719,7 +761,16 @@ def test_lookback_mode_derives_embedder_url_from_inference_service_urls(
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "2.5"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "2.5",
+            *_run_args(mode),
+        ],
     )
     assert code == 0
     assert rec.calls == 1
@@ -744,6 +795,7 @@ def test_explicit_embedder_url_overrides_inference_service_urls(
             "2.5",
             "--embedder-url",
             "http://denseon.test:8000",
+            *_run_args(mode),
         ],
     )
     assert code == 0
@@ -764,7 +816,16 @@ def test_inference_service_urls_without_denseon_leaves_embedder_url_unset(
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "2.5"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "2.5",
+            *_run_args(mode),
+        ],
     )
     assert code == 0
     assert rec.calls == 1
@@ -877,3 +938,149 @@ def test_a_run_refused_by_its_arguments_writes_no_outcome(monkeypatch, tmp_path)
     outcome = tmp_path / "outcome.json"
     code = _run_main(monkeypatch, ["--mode", "simba", "--outcome-file", str(outcome)])
     assert (code, outcome.exists()) == (2, False)
+
+
+def _argparse_error(capsys) -> str:
+    return capsys.readouterr().err.splitlines()[-1]
+
+
+def test_a_label_stage_for_a_mode_without_labels_exits_2(monkeypatch, capsys):
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_simba_optimization", rec)
+    monkeypatch.setattr(oc, "run_profile_labels", rec)
+    code = _run_main(
+        monkeypatch,
+        ["--mode", "simba", "--tenant-id", "acme", "--stage", "labels", "--run", _RUN],
+    )
+    assert (code, rec.calls) == (2, 0)
+    assert _argparse_error(capsys) == (
+        "optimization_cli.py: error: --stage labels runs for modes "
+        "['profile', 'routing', 'unified'], not 'simba'"
+    )
+
+
+def test_profile_training_without_a_run_exits_2(monkeypatch, capsys):
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_profile_optimization", rec)
+    code = _run_main(monkeypatch, ["--mode", "profile", "--tenant-id", "acme"])
+    assert (code, rec.calls) == (2, 0)
+    assert _argparse_error(capsys) == (
+        "optimization_cli.py: error: --run is required for mode='profile'"
+    )
+
+
+def test_triggered_eval_stage_runs_the_golden_evaluation_only(monkeypatch):
+    evaluation = _Recorder(_OK)
+    training = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_triggered_evaluation", evaluation)
+    monkeypatch.setattr(oc, "run_triggered_optimization", training)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "triggered",
+            "--stage",
+            "eval",
+            "--tenant-id",
+            "acme",
+            "--agents",
+            "search_agent",
+            "--trigger-dataset",
+            "trig_ds",
+        ],
+    )
+    assert (code, evaluation.calls, training.calls) == (0, 1, 0)
+    assert evaluation.args == ()
+    assert evaluation.kwargs == {"tenant_id": "acme:acme", "trigger_dataset": "trig_ds"}
+
+
+def test_profile_label_stage_labels_the_named_run(monkeypatch):
+    labels = _Recorder({"status": "labeled", "run": _RUN})
+    training = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_profile_labels", labels)
+    monkeypatch.setattr(oc, "run_profile_optimization", training)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "profile",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    )
+    assert (code, labels.calls, training.calls) == (0, 1, 0)
+    assert labels.args == ()
+    assert labels.kwargs == {
+        "tenant_id": "acme:acme",
+        "run": _RUN,
+        "telemetry_otlp_endpoint": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "options", "ground_truth_dataset"),
+    [
+        (
+            "routing",
+            '{"dataset_name": "golden-acme:acme", "use_synthetic_data": false}',
+            "golden-acme:acme",
+        ),
+        ("unified", "", None),
+    ],
+)
+def test_module_label_stage_labels_from_the_named_dataset(
+    monkeypatch, mode, options, ground_truth_dataset
+):
+    labels = _Recorder({"status": "labeled", "run": _RUN})
+    training = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_profile_labels", labels)
+    monkeypatch.setattr(oc, "run_module_optimization", training)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+            "--options",
+            options,
+        ],
+    )
+    assert (code, labels.calls, training.calls) == (0, 1, 0)
+    assert labels.kwargs == {
+        "tenant_id": "acme:acme",
+        "run": _RUN,
+        "telemetry_otlp_endpoint": None,
+        "ground_truth_dataset": ground_truth_dataset,
+    }
+
+
+def test_a_failed_label_stage_exits_1(monkeypatch):
+    failed = {
+        "status": "failed",
+        "reason": "retrieval_exclusion_rate_exceeded",
+        "retryable": True,
+    }
+    monkeypatch.setattr(oc, "run_profile_labels", _Recorder(failed))
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "profile",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    )
+    assert code == 1

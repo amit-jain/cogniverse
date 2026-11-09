@@ -1699,13 +1699,14 @@ async def _distill_strategies(
 ) -> Dict[str, Any]:
     """Distill and store strategies from the trigger dataset.
 
-    Returns the run-result entry: ``{"strategies_distilled": <count>}`` on
-    success, or ``{"strategy_distillation_error": "<Type>: <message>"}`` when
-    distillation fails; the failure is non-fatal to the run.
+    Returns the run-result entry ``{"strategy_distillation": {...}}``: status
+    success with ``strategies_distilled``, or status failed with the error,
+    which fails the run once its agents have compiled.
     """
     try:
         from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
         from cogniverse_core.memory.manager import Mem0MemoryManager
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
         if not system_config.backend_url:
             raise ValueError(
@@ -1737,7 +1738,9 @@ async def _distill_strategies(
                 llm_base_url=llm_endpoint.api_base,
                 embedder_base_url=denseon_url,
                 config_manager=config_manager,
-                schema_loader=None,
+                schema_loader=FilesystemSchemaLoader(
+                    Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
+                ),
             )
 
         learner = StrategyLearner(
@@ -1748,10 +1751,29 @@ async def _distill_strategies(
         )
         strategies = await learner.learn_from_trigger_dataset(trigger_df)
         logger.info(f"Distilled {len(strategies)} strategies from trigger dataset")
-        return {"strategies_distilled": len(strategies)}
+        distillation = {"status": "success", "strategies_distilled": len(strategies)}
     except Exception as e:
-        logger.warning(f"Strategy distillation failed (non-fatal): {e!r}")
-        return {"strategy_distillation_error": f"{type(e).__name__}: {e}"}
+        logger.error("Strategy distillation failed: %r", e)
+        distillation = {"status": "failed", "error": f"{type(e).__name__}: {e}"}
+    return {"strategy_distillation": distillation}
+
+
+def _trigger_frame(sync_client, trigger_dataset: str):
+    """The trigger dataset's rows, flattened out of Phoenix's input/output
+    columns."""
+    import pandas as pd
+
+    trigger_df = sync_client.datasets.get_dataset(
+        dataset=trigger_dataset
+    ).to_dataframe()
+    if "input" in trigger_df.columns and "agent" not in trigger_df.columns:
+        trigger_df = pd.DataFrame(
+            [
+                {**(row.get("input", {}) or {}), **(row.get("output", {}) or {})}
+                for _, row in trigger_df.iterrows()
+            ]
+        )
+    return trigger_df
 
 
 async def run_triggered_optimization(
@@ -1793,19 +1815,7 @@ async def run_triggered_optimization(
     sync_client = PhoenixSyncClient(base_url=phoenix_endpoint)
 
     try:
-        dataset = sync_client.datasets.get_dataset(dataset=trigger_dataset)
-        trigger_df = dataset.to_dataframe()
-
-        # Phoenix wraps columns under input/output dicts — flatten
-        if "input" in trigger_df.columns and "agent" not in trigger_df.columns:
-            import pandas as _pd
-
-            flat = []
-            for _, row in trigger_df.iterrows():
-                inp = row.get("input", {}) or {}
-                out = row.get("output", {}) or {}
-                flat.append({**inp, **out})
-            trigger_df = _pd.DataFrame(flat)
+        trigger_df = _trigger_frame(sync_client, trigger_dataset)
     except Exception as e:
         logger.error(f"Failed to load trigger dataset '{trigger_dataset}': {e}")
         return {"status": "failed", "error": str(e)}
@@ -1877,45 +1887,6 @@ async def run_triggered_optimization(
         config_manager=config_manager,
     )
 
-    # Post-optimization: run golden eval to verify improvement (best-effort)
-    try:
-        from cogniverse_runtime.quality_monitor import QualityMonitor
-
-        if not llm_endpoint.api_base:
-            raise ValueError("LLMEndpointConfig.api_base required for post-eval")
-
-        monitor = QualityMonitor(
-            tenant_id=tenant_id,
-            runtime_url=system_config.agent_registry_url,
-            phoenix_http_endpoint=phoenix_endpoint,
-            llm_base_url=llm_endpoint.api_base,
-            llm_model=llm_endpoint.model,
-            golden_dataset_path="data/testset/evaluation/sample_videos_retrieval_queries.json",
-        )
-        post_eval = await monitor.evaluate_golden_set()
-        results["post_optimization_eval"] = {
-            "mrr": post_eval.mean_mrr,
-            "ndcg": post_eval.mean_ndcg,
-            "precision_at_5": post_eval.mean_precision_at_5,
-        }
-
-        # baseline_mrr is the prior baseline snapshotted BEFORE the run was
-        # stored — reading the store here would compare the run to itself.
-        if post_eval.mean_mrr > (post_eval.baseline_mrr or 0):
-            await monitor.update_baseline(golden_result=post_eval)
-            results["baseline_updated"] = True
-
-        # Grow golden set with high-scoring live queries
-        new_golden_candidates = _golden_set_candidates(trigger_df)
-        if new_golden_candidates:
-            await monitor.grow_golden_set(new_golden_candidates)
-            results["golden_set_growth"] = len(new_golden_candidates)
-
-        await monitor.close()
-    except Exception as e:
-        logger.warning(f"Post-optimization eval failed (non-fatal): {e}")
-        results["post_optimization_eval"] = {"error": str(e)}
-
     if checkpointer is not None:
         had_failure = any(
             isinstance(results.get(a), dict) and results[a].get("status") == "failed"
@@ -1924,6 +1895,75 @@ async def run_triggered_optimization(
         await checkpointer.finalize(had_failure)
 
     return results
+
+
+async def run_triggered_evaluation(
+    tenant_id: str,
+    trigger_dataset: str,
+    config_manager=None,
+    phoenix_endpoint: str | None = None,
+) -> dict:
+    """Score the tenant's golden set after a triggered run's training.
+
+    Runs once serving is restored, since the golden set is searched through
+    the runtime on the tenant's default video profile; a tenant that selected
+    none is skipped. Moves the baseline when the golden MRR beat it, and grows
+    the golden set with the trigger dataset's high-scoring live queries.
+    """
+    from phoenix.client import Client as PhoenixSyncClient
+
+    from cogniverse_foundation.config.utils import get_config, resolve_default_profile
+    from cogniverse_runtime.quality_monitor import (
+        QualityMonitor,
+        SearchProfileNotSelectedError,
+    )
+
+    if config_manager is None:
+        config_manager = _cli_config_manager()
+    system_config = config_manager.get_system_config()
+    if phoenix_endpoint is None:
+        phoenix_endpoint = system_config.telemetry_url
+    trigger_df = _trigger_frame(
+        PhoenixSyncClient(base_url=phoenix_endpoint), trigger_dataset
+    )
+    tenant_config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    llm_endpoint = tenant_config.get_llm_config().resolve("optimization")
+    if not llm_endpoint.api_base:
+        raise ValueError("LLMEndpointConfig.api_base required for the golden eval")
+
+    monitor = QualityMonitor(
+        tenant_id=tenant_id,
+        runtime_url=system_config.agent_registry_url,
+        phoenix_http_endpoint=phoenix_endpoint,
+        llm_base_url=llm_endpoint.api_base,
+        llm_model=llm_endpoint.model,
+        golden_dataset_path="data/testset/evaluation/sample_videos_retrieval_queries.json",
+        search_profile=resolve_default_profile(tenant_config),
+    )
+    try:
+        try:
+            golden = await monitor.evaluate_golden_set()
+        except SearchProfileNotSelectedError as exc:
+            return exc.to_result()
+        # baseline_mrr is the prior baseline snapshotted BEFORE this result
+        # was stored — reading the store here would compare the run to itself.
+        baseline_updated = golden.mean_mrr > (golden.baseline_mrr or 0)
+        if baseline_updated:
+            await monitor.update_baseline(golden_result=golden)
+        candidates = _golden_set_candidates(trigger_df)
+        if candidates:
+            await monitor.grow_golden_set(candidates)
+    finally:
+        await monitor.close()
+    return {
+        "status": "success",
+        "mrr": golden.mean_mrr,
+        "ndcg": golden.mean_ndcg,
+        "precision_at_5": golden.mean_precision_at_5,
+        "baseline_mrr": golden.baseline_mrr,
+        "baseline_updated": baseline_updated,
+        "golden_set_growth": len(candidates),
+    }
 
 
 def _golden_set_candidates(trigger_df) -> list:
@@ -5315,6 +5355,7 @@ async def _dataset_profile_ground_truth_rows(
 async def run_module_optimization(
     module: str,
     tenant_id: str,
+    run: str,
     lookback_hours: float = 24.0,
     options=None,
     telemetry_otlp_endpoint: str | None = None,
@@ -5324,7 +5365,8 @@ async def run_module_optimization(
 
     Runs the module's steps in order (``optimization_options.MODULE_STEPS``)
     with ``options`` (a ``ModuleRunOptions``) and returns each step's result
-    under its mode name; the run failed when any step did.
+    under its mode name; the run failed when any step did. The profile step
+    trains on the labels the run's label stage saved under ``run``.
     """
     from cogniverse_runtime.optimization_options import (
         MODULE_STEPS,
@@ -5353,10 +5395,10 @@ async def run_module_optimization(
         elif step == "profile":
             results[step] = await run_profile_optimization(
                 **common,
+                run=run,
                 embedder_url=embedder_url,
                 use_synthetic_data=options.use_synthetic_data,
                 max_rounds=options.max_iterations,
-                ground_truth_dataset=options.dataset_name,
             )
         else:
             results[step] = await run_workflow_optimization(
@@ -5371,52 +5413,75 @@ async def run_module_optimization(
     }
 
 
-async def run_profile_optimization(
+PROFILE_LABELS_BLOB_KIND = "profile_labels"
+
+
+class ProfileLabelsMissingError(RuntimeError):
+    """A profile training stage found no labels saved under its run."""
+
+
+def _profile_labels_document(label_source: ProfileLabelDerivationResult) -> str:
+    return json.dumps(
+        {
+            "labels": dict(label_source),
+            "records": list(label_source.records),
+            "exclusions": list(label_source.exclusions),
+        },
+        default=str,
+    )
+
+
+def _profile_labels_from_document(document: str) -> ProfileLabelDerivationResult | dict:
+    """The saved labels, or the refusal the label stage saved in their place."""
+    saved = json.loads(document)
+    if "refused" in saved:
+        return saved["refused"]
+    return ProfileLabelDerivationResult(
+        saved["labels"], saved["records"], saved["exclusions"]
+    )
+
+
+def _label_exclusions(label_source: ProfileLabelDerivationResult) -> dict:
+    return {
+        "count": label_source.excluded_count,
+        "queries": list(label_source.excluded_queries),
+        "incomplete_comparison_rate": label_source.incomplete_comparison_rate,
+    }
+
+
+async def run_profile_labels(
     tenant_id: str,
-    lookback_hours: float = 24.0,
+    run: str,
     telemetry_otlp_endpoint: str | None = None,
-    embedder_url: Optional[str] = None,
-    use_synthetic_data: bool = True,
-    max_rounds: int | None = None,
     ground_truth_dataset: str | None = None,
 ) -> dict:
-    """Profile selection optimization.
+    """Derive run ``run``'s profile labels and save them for its training stage.
 
-    Loads the tenant's ground-truth rows, derives one profile label per
-    recoverable row by running the tenant's real search backend against each
-    candidate profile, compiles the ProfileSelectionAgent's DSPy module, and
-    saves the optimized module as an artifact. ``ground_truth_dataset`` names
-    a telemetry dataset of the tenant whose query/expected_videos rows are
-    the ground truth in place of the uploaded one; approved synthetic
-    examples train it too unless ``use_synthetic_data`` is false;
-    ``max_rounds`` sets the compile's bootstrap rounds.
+    Each ground-truth row is searched on every candidate profile through the
+    tenant's SearchService, so this stage runs while the query encoders serve,
+    before the run stops them to make room for the teacher.
+    ``ground_truth_dataset`` names a telemetry dataset of the tenant whose
+    query/expected_videos rows are the ground truth in place of the uploaded
+    one. A tenant with no ground truth saves that refusal, which the training
+    stage reports as its own result.
     """
-    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-    from cogniverse_foundation.config.utils import (
-        get_config,
-    )
-    from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
-    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-    from cogniverse_synthetic.utils.profile_servability import (
-        tenant_usable_profile_names,
-    )
-
-    logger.info(
-        "Starting profile selection optimization for tenant=%s lookback=%dh",
-        tenant_id,
-        lookback_hours,
-    )
-
-    config_manager = _cli_config_manager()
-    telemetry_manager = get_telemetry_manager(otlp_endpoint=telemetry_otlp_endpoint)
-    telemetry_provider = telemetry_manager.get_provider(tenant_id=tenant_id)
-
     from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
     from cogniverse_agents.optimizer.profile_selection_ground_truth import (
         ProfileSelectionGroundTruthError,
         load_profile_selection_ground_truth_rows,
     )
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_synthetic.utils.profile_servability import (
+        tenant_usable_profile_names,
+    )
 
+    if not run:
+        raise ValueError("the profile label stage names the run it labels for")
+    config_manager = _cli_config_manager()
+    telemetry_manager = get_telemetry_manager(otlp_endpoint=telemetry_otlp_endpoint)
+    telemetry_provider = telemetry_manager.get_provider(tenant_id=tenant_id)
     artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
     try:
         if ground_truth_dataset is None:
@@ -5428,24 +5493,18 @@ async def run_profile_optimization(
                 telemetry_provider, tenant_id, ground_truth_dataset
             )
     except ProfileSelectionGroundTruthError as exc:
-        return exc.to_result()
+        refused = exc.to_result()
+        if not _run_failed(refused):
+            await artifact_manager.save_blob(
+                PROFILE_LABELS_BLOB_KIND, run, json.dumps({"refused": refused})
+            )
+        return refused
 
     logger.info(
         "Loaded %d profile_selection ground-truth rows for tenant=%s",
         len(ground_truth_rows),
         tenant_id,
     )
-
-    spans_df = await _query_spans_by_name(
-        telemetry_manager,
-        telemetry_provider,
-        tenant_id,
-        SPAN_NAME_PROFILE_SELECTION,
-        lookback_hours,
-    )
-
-    logger.info("Found %d profile_selection spans", len(spans_df))
-
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
     candidate_profiles = tenant_usable_profile_names(config_manager, tenant_id)
     schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
@@ -5458,20 +5517,7 @@ async def run_profile_optimization(
         schema_loader=FilesystemSchemaLoader(schemas_dir),
         ground_truth_rows=ground_truth_rows,
     )
-
-    profile_pairs = list(label_source.records)
-    synthetic_demos = (
-        await _load_approved_synthetic_data(telemetry_provider, tenant_id, "profile")
-        if use_synthetic_data
-        else []
-    )
-    consumed_example_ids = [pair["example_id"] for pair in profile_pairs]
-    records = list(profile_pairs)
-    label_exclusions = {
-        "count": label_source.excluded_count,
-        "queries": list(label_source.excluded_queries),
-        "incomplete_comparison_rate": label_source.incomplete_comparison_rate,
-    }
+    label_exclusions = _label_exclusions(label_source)
     if label_source.incomplete_comparison_rate > PROFILE_SELECTION_MAX_INCOMPLETE_SHARE:
         logger.warning(
             "Profile label derivation lost %.1f%% of %d ground-truth rows to "
@@ -5489,10 +5535,112 @@ async def run_profile_optimization(
                 f"of {label_source.considered_rows} ground-truth rows could not be "
                 "compared across their candidate profiles"
             ),
-            "spans_found": len(spans_df),
             "label_exclusions": label_exclusions,
             "max_incomplete_share": PROFILE_SELECTION_MAX_INCOMPLETE_SHARE,
         }
+    await artifact_manager.save_blob(
+        PROFILE_LABELS_BLOB_KIND, run, _profile_labels_document(label_source)
+    )
+    return {
+        "status": "labeled",
+        "run": run,
+        "labeled_rows": len(label_source.records),
+        "labels_by_profile": label_source.labels_by_profile,
+        "label_exclusions": label_exclusions,
+    }
+
+
+async def run_profile_optimization(
+    tenant_id: str,
+    run: str,
+    lookback_hours: float = 24.0,
+    telemetry_otlp_endpoint: str | None = None,
+    embedder_url: Optional[str] = None,
+    use_synthetic_data: bool = True,
+    max_rounds: int | None = None,
+) -> dict:
+    """Profile selection optimization.
+
+    Trains the ProfileSelectionAgent's DSPy module on the labels
+    ``run_profile_labels`` saved under ``run`` plus the tenant's approved
+    synthetic examples (unless ``use_synthetic_data`` is false), and saves the
+    optimized module as an artifact; ``max_rounds`` sets the compile's
+    bootstrap rounds. The saved labels are deleted once training reports a
+    result that is not a failure, so a retried run still finds them.
+    """
+    from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+    telemetry_manager = get_telemetry_manager(otlp_endpoint=telemetry_otlp_endpoint)
+    telemetry_provider = telemetry_manager.get_provider(tenant_id=tenant_id)
+    artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
+    document = await artifact_manager.load_blob(PROFILE_LABELS_BLOB_KIND, run)
+    if document is None:
+        raise ProfileLabelsMissingError(
+            f"No profile labels are saved for run {run!r} of tenant {tenant_id!r}; "
+            "its label stage (--stage labels --run "
+            f"{run}) runs before training."
+        )
+    saved = _profile_labels_from_document(document)
+    if not isinstance(saved, ProfileLabelDerivationResult):
+        result = saved
+    else:
+        result = await _train_profile_selection(
+            tenant_id=tenant_id,
+            label_source=saved,
+            artifact_manager=artifact_manager,
+            telemetry_manager=telemetry_manager,
+            telemetry_provider=telemetry_provider,
+            lookback_hours=lookback_hours,
+            embedder_url=embedder_url,
+            use_synthetic_data=use_synthetic_data,
+            max_rounds=max_rounds,
+        )
+    if not _run_failed(result):
+        await artifact_manager.delete_blob(PROFILE_LABELS_BLOB_KIND, run)
+    return result
+
+
+async def _train_profile_selection(
+    *,
+    tenant_id: str,
+    label_source: ProfileLabelDerivationResult,
+    artifact_manager,
+    telemetry_manager,
+    telemetry_provider,
+    lookback_hours: float,
+    embedder_url: Optional[str],
+    use_synthetic_data: bool,
+    max_rounds: int | None,
+) -> dict:
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
+
+    logger.info(
+        "Starting profile selection optimization for tenant=%s lookback=%dh",
+        tenant_id,
+        lookback_hours,
+    )
+    config_manager = _cli_config_manager()
+    config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    spans_df = await _query_spans_by_name(
+        telemetry_manager,
+        telemetry_provider,
+        tenant_id,
+        SPAN_NAME_PROFILE_SELECTION,
+        lookback_hours,
+    )
+    logger.info("Found %d profile_selection spans", len(spans_df))
+
+    profile_pairs = list(label_source.records)
+    synthetic_demos = (
+        await _load_approved_synthetic_data(telemetry_provider, tenant_id, "profile")
+        if use_synthetic_data
+        else []
+    )
+    consumed_example_ids = [pair["example_id"] for pair in profile_pairs]
+    records = list(profile_pairs)
+    label_exclusions = _label_exclusions(label_source)
     for demo in synthetic_demos:
         projected = _project_approved_optimizer_example("profile", demo)
         consumed_example_ids.append(demo["example_id"])
@@ -7398,10 +7546,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="DenseOn embeddings endpoint for training selection.",
     )
     # pause-serving records that --run stops --services (comma-separated
-    # inference service keys); resume-serving clears the record.
+    # inference service keys); resume-serving clears the record. The label
+    # and training stages of a profile, routing or unified run key the saved
+    # profile labels by --run.
     parser.add_argument("--run", default="")
     parser.add_argument("--services", default="")
+    parser.add_argument(
+        "--stage",
+        choices=["labels", "train", "eval"],
+        default="train",
+        help=(
+            "labels: search the ground truth and save the profile labels "
+            "(profile, routing, unified), before the teacher starts; train: "
+            "the mode's training; eval: the golden-set score after a "
+            "triggered run, once serving is restored"
+        ),
+    )
     return parser
+
+
+# Modes that run each stage other than ``train``.
+STAGE_MODES = {
+    "labels": frozenset({"profile", "routing", "unified"}),
+    "eval": frozenset({"triggered"}),
+}
+# Modes whose training stage reads the profile labels saved under --run.
+LABELED_MODES = STAGE_MODES["labels"]
 
 
 def run_pause_serving(run: str, services: list[str]) -> dict:
@@ -7498,6 +7668,14 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
 
         args.tenant_id = canonical_tenant_id(args.tenant_id)
 
+    if args.stage != "train" and args.mode not in STAGE_MODES[args.stage]:
+        parser.error(
+            f"--stage {args.stage} runs for modes {sorted(STAGE_MODES[args.stage])}, "
+            f"not {args.mode!r}"
+        )
+    if args.mode in LABELED_MODES and args.stage != "eval" and not args.run:
+        parser.error(f"--run is required for mode={args.mode!r}")
+
     from cogniverse_runtime.optimization_options import parse_run_options
 
     try:
@@ -7546,14 +7724,22 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     "--agents and --trigger-dataset are required for triggered mode"
                 )
             agents = [a.strip() for a in args.agents.split(",")]
-            result = asyncio.run(
-                run_triggered_optimization(
-                    tenant_id=args.tenant_id,
-                    agents=agents,
-                    trigger_dataset=args.trigger_dataset,
-                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+            if args.stage == "eval":
+                result = asyncio.run(
+                    run_triggered_evaluation(
+                        tenant_id=args.tenant_id,
+                        trigger_dataset=args.trigger_dataset,
+                    )
                 )
-            )
+            else:
+                result = asyncio.run(
+                    run_triggered_optimization(
+                        tenant_id=args.tenant_id,
+                        agents=agents,
+                        trigger_dataset=args.trigger_dataset,
+                        telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    )
+                )
         elif args.mode == "simba":
             result = asyncio.run(
                 run_simba_optimization(
@@ -7572,11 +7758,23 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     max_batches=run_options.max_iterations,
                 )
             )
+        elif args.mode in ("routing", "unified") and args.stage == "labels":
+            result = asyncio.run(
+                run_profile_labels(
+                    tenant_id=args.tenant_id,
+                    run=args.run,
+                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    ground_truth_dataset=(
+                        run_options.dataset_name if run_options is not None else None
+                    ),
+                )
+            )
         elif args.mode in ("routing", "unified"):
             result = asyncio.run(
                 run_module_optimization(
                     module=args.mode,
                     tenant_id=args.tenant_id,
+                    run=args.run,
                     lookback_hours=args.lookback_hours,
                     options=run_options,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
@@ -7634,10 +7832,19 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                 )
                 sys.exit(1)
             result = None
+        elif args.mode == "profile" and args.stage == "labels":
+            result = asyncio.run(
+                run_profile_labels(
+                    tenant_id=args.tenant_id,
+                    run=args.run,
+                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                )
+            )
         elif args.mode == "profile":
             result = asyncio.run(
                 run_profile_optimization(
                     tenant_id=args.tenant_id,
+                    run=args.run,
                     lookback_hours=args.lookback_hours,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                     embedder_url=embedder_url,

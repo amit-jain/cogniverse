@@ -13,6 +13,7 @@
 {{- end }}
 {{- $teacherOnDemand := include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
 {{- $teacherModes := printf "^(%s)$" (join "|" .Values.argo.optimization.teacherRun.modes) }}
+{{- $labelModes := printf "^(%s)$" (include "cogniverse.profileLabelModes" . | fromJsonArray | join "|") }}
 ---
 # Shared Argo WorkflowTemplate for running ``optimization_cli --mode <mode>``
 # in a runtime-image pod. Referenced via workflowTemplateRef / templateRef by:
@@ -85,8 +86,19 @@ spec:
   templates:
   - name: optimize
     steps:
+    # The profile step's labels come from searching the ground truth, so they
+    # are derived while the query encoders serve, before a teacher run stops
+    # them; training reads them back by the workflow's name.
+    - - name: profile-labels
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $labelModes }}'"
+        template: run-optimizer
+        arguments:
+          parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+          - name: stage
+            value: labels
     {{- if $teacherOnDemand }}
-    # A mode that calls the teacher brings the on-demand teacher up first.
+    # A mode that calls the teacher brings the on-demand teacher up first and
+    # restores serving once it is done.
     - - name: with-teacher
         when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
         template: teacher-run
@@ -95,12 +107,26 @@ spec:
         template: run-optimizer
         arguments:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+    - - name: restore-serving
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
+        templateRef:
+          name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+          template: restore-serving
     {{- else }}
     - - name: run-optimizer
         template: run-optimizer
         arguments:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
     {{- end }}
+    # The golden set is searched through the runtime, so a triggered run
+    # scores it once serving is back.
+    - - name: golden-eval
+        when: "'{{`{{workflow.parameters.mode}}`}}' == '{{ include "cogniverse.goldenEvalMode" . }}'"
+        template: run-optimizer
+        arguments:
+          parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+          - name: stage
+            value: eval
   {{- if $teacherOnDemand }}
   # Holds the teacher from making room until the optimizer exits. The
   # restore takes the same mutex, so one run's restore never stops the
@@ -118,21 +144,24 @@ spec:
         template: run-optimizer
         arguments:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+  # A run that did not succeed may have stopped before its own restore.
   - name: restore-after-optimize
     steps:
     - - name: restore-serving
-        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}' && '{{`{{workflow.status}}`}}' != 'Succeeded'"
         templateRef:
           name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
           template: restore-serving
   {{- end }}
   {{- if $teacherOnDemand }}
   {{- $teacher := printf "%s-vllm-llm-teacher" $fullName }}
+  {{- $teacherPods := printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=inference-vllm_llm_teacher" .Release.Name }}
   {{- $pauses := include "cogniverse.teacherRunPauses" . | fromJsonArray }}
   {{- $pausedServices := list }}
   {{- range $pauses }}{{- if .service }}{{- $pausedServices = append $pausedServices .service }}{{- end }}{{- end }}
   # Records the pause, so a search on a stopped encoder says why, stops the
-  # services the teacher needs room from, then starts the teacher.
+  # services the teacher needs room from and waits until their pods are gone,
+  # then starts the teacher and waits until it is ready.
   - name: make-room-for-teacher
     steps:
     - - name: record-pause
@@ -151,6 +180,15 @@ spec:
           - name: replicas
             value: "0"
       {{- end }}
+    # A stopped pod holds its memory until it exits.
+    - {{- range $pauses }}
+      - name: gone-{{ .deployment }}
+        template: wait-pods-gone
+        arguments:
+          parameters:
+          - name: selector
+            value: {{ .selector | quote }}
+      {{- end }}
     - - name: start-teacher
         template: scale-deployment
         arguments:
@@ -159,8 +197,15 @@ spec:
             value: {{ $teacher }}
           - name: replicas
             value: "1"
-  # Stops the teacher, then starts the paused services at their chart
-  # replica counts. Runs on success, failure and stop alike.
+    - - name: wait-teacher
+        template: wait-ready
+        arguments:
+          parameters:
+          - name: deployment
+            value: {{ $teacher }}
+  # Stops the teacher and waits until its pod has exited, starts the paused
+  # services at their chart replica counts and waits until each is ready,
+  # then clears the pause record.
   - name: restore-serving
     synchronization:
       mutex:
@@ -174,6 +219,12 @@ spec:
             value: {{ $teacher }}
           - name: replicas
             value: "0"
+    - - name: teacher-gone
+        template: wait-pods-gone
+        arguments:
+          parameters:
+          - name: selector
+            value: {{ $teacherPods | quote }}
     - {{- range $pauses }}
       - name: start-{{ .deployment }}
         template: scale-deployment
@@ -183,6 +234,14 @@ spec:
             value: {{ .deployment }}
           - name: replicas
             value: {{ .replicas | quote }}
+      {{- end }}
+    - {{- range $pauses }}
+      - name: wait-{{ .deployment }}
+        template: wait-ready
+        arguments:
+          parameters:
+          - name: deployment
+            value: {{ .deployment }}
       {{- end }}
     - - name: clear-pause
         template: serving-pause
@@ -251,6 +310,35 @@ spec:
         - "--replicas={{`{{inputs.parameters.replicas}}`}}"
         - "-n"
         - {{ .Release.Namespace | quote }}
+  - name: wait-pods-gone
+    inputs:
+      parameters:
+      - name: selector
+    container:
+      image: {{ .Values.argo.kubectlImage | quote }}
+      command: ["kubectl"]
+      args:
+        - "wait"
+        - "--for=delete"
+        - "pod"
+        - "--selector={{`{{inputs.parameters.selector}}`}}"
+        - "--timeout={{ .Values.argo.optimization.teacherRun.readyTimeout }}"
+        - "-n"
+        - {{ .Release.Namespace | quote }}
+  - name: wait-ready
+    inputs:
+      parameters:
+      - name: deployment
+    container:
+      image: {{ .Values.argo.kubectlImage | quote }}
+      command: ["kubectl"]
+      args:
+        - "rollout"
+        - "status"
+        - "deployment/{{`{{inputs.parameters.deployment}}`}}"
+        - "--timeout={{ .Values.argo.optimization.teacherRun.readyTimeout }}"
+        - "-n"
+        - {{ .Release.Namespace | quote }}
   {{- end }}
   # Presence check for the profile step's ground truth. Prints "present" or
   # "absent" on stdout, which Argo captures as outputs.result; a store that
@@ -315,6 +403,8 @@ spec:
         value: ""
       - name: options
         value: ""
+      - name: stage
+        value: train
     outputs:
       parameters:
       - name: outcome
@@ -338,6 +428,10 @@ spec:
         - "{{`{{inputs.parameters.trigger-dataset}}`}}"
         - "--options"
         - "{{`{{inputs.parameters.options}}`}}"
+        - "--stage"
+        - "{{`{{inputs.parameters.stage}}`}}"
+        - "--run"
+        - "{{`{{workflow.name}}`}}"
         - "--outcome-file"
         - "/tmp/outcome.json"
       env:

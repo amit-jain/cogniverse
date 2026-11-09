@@ -285,6 +285,39 @@ class FakeTelemetryManager:
         return self._provider
 
 
+_PROFILE_RUN = "profile-run-1"
+
+
+async def _labeled_then_trained(
+    tenant_id: str, *, run: str = _PROFILE_RUN, **training_kwargs
+) -> tuple[dict, dict]:
+    """A profile run's label stage, then its training stage, as the workflow
+    runs them; returns both stage results."""
+    from cogniverse_runtime.optimization_cli import (
+        run_profile_labels,
+        run_profile_optimization,
+    )
+
+    labeled = await run_profile_labels(tenant_id=tenant_id, run=run)
+    trained = await run_profile_optimization(
+        tenant_id=tenant_id, run=run, **training_kwargs
+    )
+    return labeled, trained
+
+
+async def _saved_profile_labels(
+    provider, tenant_id: str = "test:unit", run: str = _PROFILE_RUN
+) -> str | None:
+    """The profile labels document saved under ``run``, read back through the
+    real artifact store over ``provider``."""
+    from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+    from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
+
+    return await ArtifactManager(provider, tenant_id).load_blob(
+        PROFILE_LABELS_BLOB_KIND, run
+    )
+
+
 class FakeWorkflowStore:
     """Canonical in-memory workflow-state boundary for CLI unit tests."""
 
@@ -1401,10 +1434,7 @@ class TestEmptySpanHandling:
 
     @pytest.mark.asyncio
     async def test_profile_no_data(self, fake_telemetry_manager):
-        from cogniverse_runtime.optimization_cli import (
-            ProfileLabelDerivationResult,
-            run_profile_optimization,
-        )
+        from cogniverse_runtime.optimization_cli import ProfileLabelDerivationResult
 
         empty_label_source = ProfileLabelDerivationResult({}, [], [])
 
@@ -1421,15 +1451,20 @@ class TestEmptySpanHandling:
                 return_value=empty_label_source,
             ),
         ):
-            result = await run_profile_optimization(
-                tenant_id="test:unit", lookback_hours=1
-            )
-        assert result == {
+            labeled, result = await _labeled_then_trained("test:unit", lookback_hours=1)
+        skipped = {
             "status": "skipped",
             "reason": "profile_selection_ground_truth_missing",
             "retryable": False,
             "error": "profile_selection_ground_truth is not configured for tenant test:unit",
         }
+        assert (labeled, result) == (skipped, skipped)
+        assert (
+            await _saved_profile_labels(
+                fake_telemetry_manager.get_provider(tenant_id="test:unit")
+            )
+            is None
+        )
 
 
 class TestProfileSelectionTrainingExamples:
@@ -1726,10 +1761,7 @@ class TestSpansWithNoExamples:
         provider = FakeTelemetryProvider(spans_df)
         mgr = FakeTelemetryManager(provider)
 
-        from cogniverse_runtime.optimization_cli import (
-            ProfileLabelDerivationResult,
-            run_profile_optimization,
-        )
+        from cogniverse_runtime.optimization_cli import ProfileLabelDerivationResult
 
         empty_label_source = ProfileLabelDerivationResult({}, [], [])
 
@@ -1746,15 +1778,15 @@ class TestSpansWithNoExamples:
                 return_value=empty_label_source,
             ),
         ):
-            result = await run_profile_optimization(
-                tenant_id="test:unit", lookback_hours=1
-            )
-        assert result == {
+            labeled, result = await _labeled_then_trained("test:unit", lookback_hours=1)
+        skipped = {
             "status": "skipped",
             "reason": "profile_selection_ground_truth_missing",
             "retryable": False,
             "error": "profile_selection_ground_truth is not configured for tenant test:unit",
         }
+        assert (labeled, result) == (skipped, skipped)
+        assert provider.traces.calls == []
 
 
 def _qe_span_row(
@@ -4540,13 +4572,22 @@ class TestProfileSelectionOptimization:
         search_service_factory=None,
         label_exclusions: list[dict[str, Any]] | None = None,
         run_kwargs: dict[str, Any] | None = None,
+        train: bool = True,
     ):
+        """Run the label stage, then (with ``train``) the training stage, of
+        run ``_PROFILE_RUN``. Returns the state and the last stage's result;
+        ``state["labels_result"]`` holds the label stage's result and
+        ``state["labels_after"]`` the labels left saved under the run."""
+        from cogniverse_agents.optimizer.artifact_manager import (
+            ArtifactManager as RealArtifactManager,
+        )
         from cogniverse_agents.optimizer.profile_selection_ground_truth import (
             canonicalize_profile_selection_ground_truth_rows,
         )
         from cogniverse_runtime.optimization_cli import (
+            PROFILE_LABELS_BLOB_KIND,
             ProfileLabelDerivationResult,
-            run_profile_optimization,
+            run_profile_labels,
         )
 
         if ground_truth_blob is None:
@@ -4658,9 +4699,22 @@ class TestProfileSelectionOptimization:
                 assert received_provider is provider
                 assert tenant_id == "test:unit"
                 self._tenant_id = tenant_id
+                # The run's labels travel through the real store over the
+                # fake provider, as they do between the two stage processes.
+                self._labels_store = RealArtifactManager(received_provider, tenant_id)
+
+            async def save_blob(self, kind, key, content):
+                assert kind == PROFILE_LABELS_BLOB_KIND
+                return await self._labels_store.save_blob(kind, key, content)
+
+            async def delete_blob(self, kind, key):
+                assert kind == PROFILE_LABELS_BLOB_KIND
+                await self._labels_store.delete_blob(kind, key)
 
             async def load_blob(self, kind, key):
                 state["load_blob_calls"].append((kind, key))
+                if kind == PROFILE_LABELS_BLOB_KIND:
+                    return await self._labels_store.load_blob(kind, key)
                 if (kind, key) == ("config", "profile_selection_ground_truth"):
                     error = state["ground_truth_error"]
                     if error is not None:
@@ -4819,9 +4873,16 @@ class TestProfileSelectionOptimization:
             ),
             patch("dspy.configure", lambda **kwargs: None),
         ):
-            result = await run_profile_optimization(
-                tenant_id="test:unit", lookback_hours=1, **(run_kwargs or {})
-            )
+            if train:
+                state["labels_result"], result = await _labeled_then_trained(
+                    "test:unit", lookback_hours=1, **(run_kwargs or {})
+                )
+            else:
+                result = await run_profile_labels(
+                    tenant_id="test:unit", run=_PROFILE_RUN
+                )
+                state["labels_result"] = result
+        state["labels_after"] = await _saved_profile_labels(provider)
         return state, result
 
     @pytest.mark.asyncio
@@ -5993,6 +6054,8 @@ class TestProfileSelectionOptimization:
         import collections
         import io
 
+        from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
+
         shipped_data_root = Path(__file__).resolve().parents[3] / "data"
 
         profiles = [
@@ -6062,8 +6125,21 @@ class TestProfileSelectionOptimization:
             "exclusions_by_reason": {"no_profile_recovered_expected_videos": 1},
         }
         assert state["load_blob_calls"] == [
-            ("config", "profile_selection_ground_truth")
+            ("config", "profile_selection_ground_truth"),
+            (PROFILE_LABELS_BLOB_KIND, _PROFILE_RUN),
         ]
+        assert state["labels_result"] == {
+            "status": "labeled",
+            "run": _PROFILE_RUN,
+            "labeled_rows": 3,
+            "labels_by_profile": {profiles[0]: 3},
+            "label_exclusions": {
+                "count": 1,
+                "queries": ["tenant clip nobody can recover"],
+                "incomplete_comparison_rate": 0.0,
+            },
+        }
+        assert state["labels_after"] is None
         assert state["versioned_saves"] == []
         assert state["activate_calls"] == []
         assert state["score_calls"] == []
@@ -6085,6 +6161,7 @@ class TestProfileSelectionOptimization:
         from cogniverse_agents.optimizer.profile_selection_ground_truth import (
             canonicalize_profile_selection_ground_truth_rows,
         )
+        from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
 
         profiles = [
             "video_colpali_smol500_mv_frame",
@@ -6175,8 +6252,10 @@ class TestProfileSelectionOptimization:
             "exclusions_by_reason": {"no_profile_recovered_expected_videos": 1},
         }
         assert _state["load_blob_calls"] == [
-            ("config", "profile_selection_ground_truth")
+            ("config", "profile_selection_ground_truth"),
+            (PROFILE_LABELS_BLOB_KIND, _PROFILE_RUN),
         ]
+        assert _state["labels_result"]["labels_by_profile"] == {profiles[0]: 3}
         assert _state["versioned_saves"] == []
         assert _state["activate_calls"] == []
         assert _state["score_calls"] == []
@@ -7263,6 +7342,7 @@ class TestProfileSelectionOptimization:
                 }
                 for i in range(2)
             ],
+            train=False,
         )
 
         assert result == {
@@ -7273,7 +7353,6 @@ class TestProfileSelectionOptimization:
                 "2 of 6 ground-truth rows could not be compared across their "
                 "candidate profiles"
             ),
-            "spans_found": 4,
             "label_exclusions": {
                 "count": 2,
                 "queries": ["unreachable 0", "unreachable 1"],
@@ -7281,6 +7360,8 @@ class TestProfileSelectionOptimization:
             },
             "max_incomplete_share": PROFILE_SELECTION_MAX_INCOMPLETE_SHARE,
         }
+        assert state["labels_after"] is None
+        assert state["query_spans_calls"] == []
         assert state["score_calls"] == []
         assert state["versioned_saves"] == []
         assert state["activate_calls"] == []
@@ -7325,6 +7406,8 @@ class TestProfileSelectionOptimization:
 
     @pytest.mark.asyncio
     async def test_profile_ground_truth_missing_stops_before_scoring_or_compile(self):
+        from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
+
         rows = [
             _profile_span_row(
                 f"find clip {i}",
@@ -7355,8 +7438,11 @@ class TestProfileSelectionOptimization:
             "retryable": False,
             "error": "profile_selection_ground_truth is not configured for tenant test:unit",
         }
+        assert state["labels_result"] == result
+        assert state["labels_after"] is None
         assert state["load_blob_calls"] == [
-            ("config", "profile_selection_ground_truth")
+            ("config", "profile_selection_ground_truth"),
+            (PROFILE_LABELS_BLOB_KIND, _PROFILE_RUN),
         ]
         assert state["query_spans_calls"] == []
         assert state["score_calls"] == []
@@ -7388,8 +7474,10 @@ class TestProfileSelectionOptimization:
             current_blob=served_state,
             floor=(1, 1),
             ground_truth_error=ConnectionError("blob store down"),
+            train=False,
         )
 
+        assert state["labels_after"] is None
         assert result == {
             "status": "failed",
             "reason": "profile_selection_ground_truth_store_unavailable",
@@ -12620,6 +12708,7 @@ class TestModuleOptimization:
         result = await run_module_optimization(
             module="unified",
             tenant_id="acme:prod",
+            run="unified-run-9",
             lookback_hours=6.0,
             options=ModuleRunOptions(
                 max_iterations=9,
@@ -12653,7 +12742,7 @@ class TestModuleOptimization:
                     "embedder_url": "http://denseon.test",
                     "use_synthetic_data": False,
                     "max_rounds": 9,
-                    "ground_truth_dataset": "golden-acme:prod",
+                    "run": "unified-run-9",
                 },
             ),
             ("workflow", {**common, "max_batches": 9}),
@@ -12675,7 +12764,9 @@ class TestModuleOptimization:
             "profile": {"status": "success"},
         }
         calls = self._recorders(monkeypatch, results)
-        result = await run_module_optimization(module="routing", tenant_id="acme:prod")
+        result = await run_module_optimization(
+            module="routing", tenant_id="acme:prod", run="routing-run-3"
+        )
 
         assert [step for step, _ in calls] == [
             "gateway-thresholds",
@@ -12684,6 +12775,7 @@ class TestModuleOptimization:
         ]
         assert calls[1][1]["use_synthetic_data"] is True
         assert calls[1][1]["max_rounds"] is None
+        assert calls[2][1]["run"] == "routing-run-3"
         assert result == {
             "status": "failed",
             "module": "routing",
@@ -12699,7 +12791,9 @@ class TestModuleOptimization:
             ValueError,
             match=r"Unknown module 'search'; known: \['routing', 'unified', 'workflow'\]",
         ):
-            await run_module_optimization(module="search", tenant_id="acme:prod")
+            await run_module_optimization(
+                module="search", tenant_id="acme:prod", run="search-run-1"
+            )
 
     @pytest.mark.asyncio
     async def test_a_dataset_of_another_tenant_is_refused_before_reading(self):
@@ -12729,7 +12823,7 @@ class TestStrategyDistillationResult:
             LLMEndpointConfig,
             SystemConfig,
         )
-        from cogniverse_runtime.optimization_cli import _distill_strategies
+        from cogniverse_runtime.optimization_cli import _distill_strategies, _run_failed
 
         result = await _distill_strategies(
             tenant_id="acme:alice",
@@ -12742,9 +12836,12 @@ class TestStrategyDistillationResult:
         )
 
         assert result == {
-            "strategy_distillation_error": (
-                "ValueError: SystemConfig.backend_url is required for strategy "
-                "distillation"
-            )
+            "strategy_distillation": {
+                "status": "failed",
+                "error": (
+                    "ValueError: SystemConfig.backend_url is required for strategy "
+                    "distillation"
+                ),
+            }
         }
-        assert "strategies_distilled" not in result
+        assert _run_failed({"search": {"status": "success"}, **result}) is True

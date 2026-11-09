@@ -203,8 +203,21 @@ class TestTriggeredOptimization:
         deterministic against the tiny test LM — the scoring math itself is
         unit-tested with exact values; this test proves the real compile →
         gate → versioned serve → overlay pipeline against real Phoenix."""
+        from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
         from cogniverse_runtime import optimization_cli
         from cogniverse_runtime.optimization_cli import run_triggered_optimization
+
+        distilled = []
+        real_learn = StrategyLearner.learn_from_trigger_dataset
+
+        async def recording_learn(self, trigger_df):
+            strategies = await real_learn(self, trigger_df)
+            distilled.extend(strategies)
+            return strategies
+
+        monkeypatch.setattr(
+            StrategyLearner, "learn_from_trigger_dataset", recording_learn
+        )
 
         # The served module is scored before the compile, the candidate after.
         pinned = iter([0.20, 0.90])
@@ -286,12 +299,28 @@ class TestTriggeredOptimization:
         load_compiled_module_state(module, payload)
         assert json.loads(json.dumps(module.dump_state())) == published["state"]
 
-        # Strategy distillation should have run.
-        assert "strategy_distillation_error" not in result, result.get(
-            "strategy_distillation_error"
-        )
-        assert "strategies_distilled" in result
-        assert result["strategies_distilled"] >= 0
+        # The run reports exactly the strategies the learner distilled, and the
+        # statistical ones are fixed by the trigger dataset.
+        assert result["strategy_distillation"] == {
+            "status": "success",
+            "strategies_distilled": len(distilled),
+        }
+        assert [
+            strategy.text
+            for strategy in distilled
+            if strategy.source == "pattern_extraction"
+        ] == [
+            "High-scoring search queries average 0.88 while low-scoring average "
+            "0.15. Focus on improving queries similar to the low-scoring patterns.",
+            "Temporal queries (when, before, after) consistently score poorly (0% "
+            "above threshold). Consider alternative search strategy or profile "
+            "for these query types.",
+            "Object queries (what, show, find) perform well with current search "
+            "configuration (75% score above threshold).",
+            "High-scoring searches return an average of 1 results. Adjust top_k "
+            "accordingly.",
+        ]
+        assert optimization_cli._run_failed(result) is False
         # Both pinned scores were drawn: one pre-score, one candidate score.
         assert list(pinned) == []
 
