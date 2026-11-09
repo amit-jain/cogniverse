@@ -16,6 +16,7 @@ import pytest
 
 from cogniverse_foundation.inference_specs import get_inference_service_spec
 from tests.utils.teacher_lease import (
+    DONE_PHASES,
     LEASE_LABEL,
     RUNNER_TEMPLATE,
     Kubectl,
@@ -78,6 +79,20 @@ def _lease_workflows(kubectl: Kubectl) -> list[str]:
 
 
 @pytest.fixture
+def standing_leases(kubectl) -> list[str]:
+    """Lease Workflows already on the cluster, every one finished: a session
+    killed between stopping its holder and deleting it leaves one behind. The
+    tests own only the holders they create."""
+    listed = kubectl.json("get", "workflows", "-l", f"{LEASE_LABEL}=pytest")
+    assert [
+        w["metadata"]["name"]
+        for w in listed["items"]
+        if (w.get("status") or {}).get("phase") not in DONE_PHASES
+    ] == []
+    return sorted(w["metadata"]["name"] for w in listed["items"])
+
+
+@pytest.fixture
 def serving_pause(kubectl, plan, monkeypatch):
     """Read the recorded serving pause from the cluster's config store."""
     from cogniverse_core.query.serving_pause import current_serving_pause
@@ -95,21 +110,23 @@ def serving_pause(kubectl, plan, monkeypatch):
 
 
 @pytest.fixture
-def idle_teacher(kubectl, plan, serving_pause):
+def idle_teacher(kubectl, plan, serving_pause, standing_leases):
     """The cluster as serving leaves it: teacher stopped, paused services up,
-    nothing claiming the teacher mutex, no pause recorded."""
+    nothing claiming the teacher mutex, no lease holder running, no pause
+    recorded."""
     deployments = _deployments(kubectl, plan)
     teacher = deployments[plan.teacher.deployment]
     assert (teacher["spec"]["replicas"], _pods(kubectl, teacher)) == (0, []), (
         "the teacher is running; these tests need the cluster serving without it"
     )
     assert _claims(kubectl, plan) == []
-    assert _lease_workflows(kubectl) == []
     assert serving_pause() is None
     return _replicas_and_generation(deployments)
 
 
-def _assert_serving_restored(kubectl, plan, serving_pause, before) -> None:
+def _assert_serving_restored(
+    kubectl, plan, serving_pause, before, standing_leases
+) -> None:
     deployments = _deployments(kubectl, plan)
     teacher = deployments[plan.teacher.deployment]
     assert (teacher["spec"]["replicas"], _pods(kubectl, teacher)) == (0, [])
@@ -120,7 +137,7 @@ def _assert_serving_restored(kubectl, plan, serving_pause, before) -> None:
             status.get("readyReplicas", 0),
         ) == (step.replicas, step.replicas), step.deployment
     assert serving_pause() is None
-    assert _lease_workflows(kubectl) == []
+    assert _lease_workflows(kubectl) == standing_leases
     assert _claims(kubectl, plan) == []
     # Every deployment was scaled exactly once each way.
     assert _replicas_and_generation(deployments) == {
@@ -130,7 +147,7 @@ def _assert_serving_restored(kubectl, plan, serving_pause, before) -> None:
 
 
 def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
-    kubectl, plan, serving_pause, idle_teacher, tmp_path
+    kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
 ):
     foreign = json.loads(
         kubectl.run(
@@ -176,7 +193,7 @@ def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
             "not scale it"
         )
         assert _replicas_and_generation(_deployments(kubectl, plan)) == idle_teacher
-        assert _lease_workflows(kubectl) == []
+        assert _lease_workflows(kubectl) == standing_leases
         assert serving_pause() is None
         assert json.loads((tmp_path / "lease.json").read_text()) == {
             "workflow": "",
@@ -187,7 +204,7 @@ def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
 
 
 def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(
-    kubectl, plan, serving_pause, idle_teacher, tmp_path
+    kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
 ):
     leases = [TeacherLease(kubectl=kubectl, state_dir=tmp_path) for _ in range(2)]
     barrier = threading.Barrier(len(leases))
@@ -208,7 +225,8 @@ def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(
             thread.join()
         assert outcomes == [True, True]
 
-        (holder,) = _lease_workflows(kubectl)
+        holder = leases[0].workflow
+        assert _lease_workflows(kubectl) == sorted([*standing_leases, holder])
         assert [lease.workflow for lease in leases] == [holder, holder]
         assert _claims(kubectl, plan) == [MutexClaim(holder, "Running", "holding")]
         deployments = _deployments(kubectl, plan)
@@ -233,13 +251,15 @@ def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(
         ) == (TEACHER.model_id, "length", 1)
 
         leases[0].release()
-        assert _lease_workflows(kubectl) == [holder]
+        assert _lease_workflows(kubectl) == sorted([*standing_leases, holder])
         assert _replicas_and_generation(_deployments(kubectl, plan))[
             plan.teacher.deployment
         ] == (plan.teacher.replicas, idle_teacher[plan.teacher.deployment][1] + 1)
 
         leases[1].release()
-        _assert_serving_restored(kubectl, plan, serving_pause, idle_teacher)
+        _assert_serving_restored(
+            kubectl, plan, serving_pause, idle_teacher, standing_leases
+        )
         assert json.loads((tmp_path / "lease.json").read_text()) == {
             "workflow": "",
             "holders": [],
@@ -250,7 +270,7 @@ def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(
 
 
 def test_a_teacher_missing_its_boot_deadline_restores_serving(
-    kubectl, plan, serving_pause, idle_teacher, tmp_path
+    kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
 ):
     lease = TeacherLease(kubectl=kubectl, state_dir=tmp_path, boot_deadline_seconds=0)
 
@@ -263,7 +283,9 @@ def test_a_teacher_missing_its_boot_deadline_restores_serving(
         "within its 0s boot deadline"
     )
     assert lease.workflow is None
-    _assert_serving_restored(kubectl, plan, serving_pause, idle_teacher)
+    _assert_serving_restored(
+        kubectl, plan, serving_pause, idle_teacher, standing_leases
+    )
     assert json.loads((tmp_path / "lease.json").read_text()) == {
         "workflow": "",
         "holders": [],

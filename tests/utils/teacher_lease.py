@@ -50,7 +50,7 @@ RESTORE = "restore-serving"
 LEASE_LABEL = "cogniverse.io/teacher-lease"
 LEASE_STATE_DIR = REPO_ROOT / "outputs" / ".hermetic" / "teacher-lease"
 HOLD_DURATION = "8h"
-_DONE_PHASES = frozenset({"Succeeded", "Failed", "Error"})
+DONE_PHASES = frozenset({"Succeeded", "Failed", "Error"})
 _KUBECTL_TIMEOUT_S = 60.0
 _CLI_TIMEOUT_S = 180.0
 _HOLDER_CLAIM_TIMEOUT_S = 60.0
@@ -443,7 +443,7 @@ def end_workflow(
     deadline = now() + timeout_s
     while True:
         status = kubectl.json("get", "workflow", name).get("status") or {}
-        if status.get("phase") in _DONE_PHASES:
+        if status.get("phase") in DONE_PHASES:
             break
         if now() >= deadline:
             raise TeacherLeaseError(
