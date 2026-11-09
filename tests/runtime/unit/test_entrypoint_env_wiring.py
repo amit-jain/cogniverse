@@ -193,6 +193,81 @@ def test_optimization_cli_monthly_reports_resolves_before_telemetry(
     ]
 
 
+def test_optimization_cli_eval_stage_reads_the_deployment_phoenix(monkeypatch):
+    """A triggered run's eval stage reads the golden set through the shared
+    telemetry manager, built with no endpoint of its own; it must name the
+    deployment's Phoenix, not the stored config's."""
+    from cogniverse_foundation.telemetry import manager as telemetry_manager_module
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+
+    seen: dict = {}
+
+    async def _fake_triggered_evaluation(**kwargs):
+        seen["kwargs"] = kwargs
+        seen["endpoints"] = (
+            telemetry_manager_module.get_telemetry_manager().provider_endpoints()
+        )
+        return {"status": "success"}
+
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
+        lambda: {
+            "minio_endpoint": None,
+            "minio_access_key": None,
+            "minio_secret_key": None,
+            "telemetry_otlp_endpoint": "phoenix-otlp:14317",
+            "telemetry_http_endpoint": "http://phoenix-http:16006",
+            "semantic_embed_url": None,
+            "semantic_embed_model": None,
+            "tenant_cache_capacity": 23,
+            "rlm_promotion_enabled": True,
+            "rlm_promotion_fraction": 0.75,
+            "rlm_skip_deno_check": True,
+        },
+    )
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.create_default_config_manager",
+        _StoredTelemetryConfig,
+    )
+    monkeypatch.setattr(
+        optimization_cli, "run_triggered_evaluation", _fake_triggered_evaluation
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "optimization_cli.py",
+            "--mode",
+            "triggered",
+            "--stage",
+            "eval",
+            "--tenant-id",
+            "acme",
+            "--agents",
+            "search_agent",
+            "--trigger-dataset",
+            "trig_ds",
+        ],
+    )
+    TelemetryManager.reset()
+    telemetry_manager_module._telemetry_manager = None
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            optimization_cli.main()
+    finally:
+        TelemetryManager.reset()
+        telemetry_manager_module._telemetry_manager = None
+
+    assert exc_info.value.code == 0
+    assert seen == {
+        "kwargs": {"tenant_id": "acme:acme", "trigger_dataset": "trig_ds"},
+        "endpoints": {
+            "grpc_endpoint": "http://phoenix-otlp:14317",
+            "http_endpoint": "http://phoenix-http:16006",
+        },
+    }
+
+
 def test_quality_monitor_cli_resolves_before_telemetry(monkeypatch):
     from cogniverse_agents.inference import deno_check
 

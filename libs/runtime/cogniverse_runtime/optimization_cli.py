@@ -7634,6 +7634,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     from cogniverse_foundation.config.inference_service import (
         parse_inference_service_urls,
     )
+    from cogniverse_foundation.telemetry.manager import configure_telemetry_endpoints
     from cogniverse_runtime.entrypoint_env import (
         configure_runtime_library_defaults,
     )
@@ -7641,6 +7642,10 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     runtime_env = resolve_library_env_defaults()
     configure_runtime_library_defaults(runtime_env)
     telemetry_otlp_endpoint = runtime_env["telemetry_otlp_endpoint"]
+    configure_telemetry_endpoints(
+        otlp_endpoint=telemetry_otlp_endpoint,
+        http_endpoint=runtime_env["telemetry_http_endpoint"],
+    )
     inference_service_urls = parse_inference_service_urls(
         os.environ.get("INFERENCE_SERVICE_URLS")
     )
