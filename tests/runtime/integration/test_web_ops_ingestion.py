@@ -287,13 +287,14 @@ class TestIngestion:
         )
 
     def test_a_failed_pipeline_shows_the_workers_error(
-        self, page, web_url, runtime_url, tenant, tmp_path
+        self, page, web_url, runtime_url, tenant, config_manager, tmp_path
     ):
-        empty = tmp_path / f"empty-{uuid.uuid4().hex[:6]}.mp4"
-        empty.write_text("")
+        default = resolve_default_profile(get_config(tenant, config_manager))
+        doomed = tmp_path / f"doomed-{uuid.uuid4().hex[:6]}.mp4"
+        doomed.write_text(f"fail:{default}\n")
         _ingestion_view(page, web_url, tenant)
-        _upload(page, empty)
-        ingest_id = _ingest_id_from_notice(page, empty.name)
+        _upload(page, doomed)
+        ingest_id = _ingest_id_from_notice(page, doomed.name)
         row = _row(page, ingest_id)
         expect(row.get_by_role("cell").nth(3)).to_have_text("failed")
         status = _status(runtime_url, ingest_id)
