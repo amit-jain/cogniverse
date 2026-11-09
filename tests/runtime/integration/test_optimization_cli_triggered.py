@@ -409,9 +409,10 @@ def publish_gate(teacher_role_on_test_lm, tmp_path, monkeypatch):
 
 @pytest.fixture
 def optimizer_calls(monkeypatch):
-    """Count what an optimization step spends: probe-set scorings, served
-    module calls, LM requests and compiles, and which of the LM requests fell
-    inside a probe-set scoring."""
+    """Count what an agent's optimization step spends: probe-set scorings,
+    served module calls, LM requests and compiles, and which of the LM
+    requests fell inside a probe-set scoring. LM requests outside the step,
+    such as strategy distillation's, are not counted."""
     from dspy.teleprompt import BootstrapFewShot
 
     from cogniverse_agents.search_agent import SearchOptimizationModule
@@ -426,6 +427,16 @@ def optimizer_calls(monkeypatch):
         "compiles": 0,
     }
     scoring = {"active": False}
+    optimizing = {"active": False}
+
+    real_optimize = optimization_cli._optimize_agent
+
+    async def optimize(**kwargs):
+        optimizing["active"] = True
+        try:
+            return await real_optimize(**kwargs)
+        finally:
+            optimizing["active"] = False
 
     real_score = optimization_cli._probe_set_score
 
@@ -450,9 +461,10 @@ def optimizer_calls(monkeypatch):
     real_forward = BodyBoundedLM.forward
 
     def forward(self, *args, **kwargs):
-        calls["lm_requests"].append(type(self).__name__)
-        if scoring["active"]:
-            calls["lm_requests_while_scoring"] += 1
+        if optimizing["active"]:
+            calls["lm_requests"].append(type(self).__name__)
+            if scoring["active"]:
+                calls["lm_requests_while_scoring"] += 1
         return real_forward(self, *args, **kwargs)
 
     real_compile = BootstrapFewShot.compile
@@ -461,6 +473,7 @@ def optimizer_calls(monkeypatch):
         calls["compiles"] += 1
         return real_compile(self, *args, **kwargs)
 
+    monkeypatch.setattr(optimization_cli, "_optimize_agent", optimize)
     monkeypatch.setattr(optimization_cli, "_probe_set_score", score)
     monkeypatch.setattr(SearchOptimizationModule, "__call__", module_call)
     monkeypatch.setattr(BodyBoundedLM, "forward", forward)

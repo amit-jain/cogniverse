@@ -22,7 +22,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from cogniverse_foundation.config.unified_config import DurableExecutionConfig
+from cogniverse_foundation.config.unified_config import (
+    OPTIMIZATION_SCORE_MAX,
+    DurableExecutionConfig,
+    RoutingConfigUnified,
+)
 from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
 pytestmark = pytest.mark.integration
@@ -225,16 +229,23 @@ async def test_resume_skips_a_real_dspy_compile(
     ``detailed_report``, leaving an active checkpoint. Run 2 resumes and must NOT re-run search's expensive
     compile: it returns the checkpointed real artifact and retries only the
     failed agent. Durable execution is enabled through the real Vespa config
-    store."""
+    store. The tenant's ceiling is the metric's maximum, so search compiles
+    unless the served module already scores perfectly."""
     from cogniverse_runtime import optimization_cli
 
-    tenant = "test:unit"
+    tenant = f"resume{uuid.uuid4().hex[:8]}:unit"
     trigger = multi_agent_trigger_dataset
     workflow_id = f"opt_triggered:{tenant}:{trigger}"
     agents = ["search", "detailed_report"]
 
     config_manager.set_durable_execution_config(
         DurableExecutionConfig(enabled=True), tenant_id=tenant
+    )
+    config_manager.set_routing_config(
+        RoutingConfigUnified(
+            tenant_id=tenant, optimization_skip_above_score=OPTIMIZATION_SCORE_MAX
+        ),
+        tenant_id=tenant,
     )
 
     def _boom(*a, **k):
