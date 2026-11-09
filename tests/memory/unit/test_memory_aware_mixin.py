@@ -398,11 +398,11 @@ class TestMemoryAwareMixin:
         success = agent.remember_success("test query", "test result", {"key": "value"})
 
         assert success is True
-        assert mock_manager.add_memory.call_args.kwargs == {
-            "content": (
-                "SUCCESS - Successfully answered: test query. "
-                "The answer was: test result"
-            ),
+        kwargs = dict(mock_manager.add_memory.call_args.kwargs)
+        assert kwargs.pop("content") == (
+            "SUCCESS - Successfully answered: test query. The answer was: test result"
+        )
+        assert kwargs == {
             "tenant_id": agent._memory_tenant_id,
             "agent_name": "test_agent",
             "metadata": {"key": "value"},
@@ -425,10 +425,11 @@ class TestMemoryAwareMixin:
         success = agent.remember_failure("test query", "test error")
 
         assert success is True
-        assert mock_manager.add_memory.call_args.kwargs == {
-            "content": (
-                "FAILURE - Failed attempt: test query. Error encountered: test error"
-            ),
+        kwargs = dict(mock_manager.add_memory.call_args.kwargs)
+        assert kwargs.pop("content") == (
+            "FAILURE - Failed attempt: test query. Error encountered: test error"
+        )
+        assert kwargs == {
             "tenant_id": agent._memory_tenant_id,
             "agent_name": "test_agent",
             "metadata": None,
