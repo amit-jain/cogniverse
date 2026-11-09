@@ -32,6 +32,7 @@ pytestmark = [
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+SCHEMAS_DIR = REPO_ROOT / "configs" / "schemas"
 VIDEOS = REPO_ROOT / "tests/system/resources/videos"
 BASE_PROFILE = "video_colpali_smol500_mv_frame"
 PROFILE = f"{BASE_PROFILE}_faces"
@@ -165,7 +166,7 @@ async def _seed_transcript(worker_env, clip: str, transcript: dict) -> None:
     from cogniverse_runtime.ingestion_worker import worker
 
     config_manager, schema_loader = worker._prepare_job_context(
-        worker_env["service_urls"]
+        worker_env["service_urls"], schemas_dir=SCHEMAS_DIR
     )
     pipeline = VideoIngestionPipeline(
         tenant_id=worker_env["tenant_id"],
@@ -200,6 +201,7 @@ async def _ingest(worker_env, clip: str, caplog) -> tuple[dict, list[str], list[
             service_urls=worker_env["service_urls"],
             mark_graph_pending=mark_graph_pending,
             graph_deadline_s=1800,
+            schemas_dir=SCHEMAS_DIR,
         )
     face_logs = [
         r.getMessage()

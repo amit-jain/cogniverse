@@ -8,11 +8,14 @@ Uses shared vespa_instance + config_manager + real_telemetry from conftest.
 """
 
 import logging
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 logger = logging.getLogger(__name__)
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture
@@ -231,6 +234,7 @@ class TestTriggeredOptimization:
             trigger_dataset=trigger_dataset_in_phoenix,
             config_manager=config_manager,
             phoenix_endpoint=phoenix_container["http_endpoint"],
+            schemas_dir=SCHEMAS_DIR,
         )
 
         # Per-agent result is keyed by agent name (NOT a top-level "status").
@@ -505,6 +509,7 @@ class TestServedScoreCeiling:
             trigger_dataset=gate_trigger_dataset,
             config_manager=config_manager,
             phoenix_endpoint=phoenix_container["http_endpoint"],
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result["search"] == {
@@ -555,6 +560,7 @@ class TestServedScoreCeiling:
             trigger_dataset=gate_trigger_dataset,
             config_manager=config_manager,
             phoenix_endpoint=phoenix_container["http_endpoint"],
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert optimizer_calls["compiles"] == 1

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -27,6 +28,8 @@ from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 pytestmark = pytest.mark.integration
 
 _AGENTS = ["search", "detailed_report", "summarizer"]
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture
@@ -154,6 +157,7 @@ async def test_resume_skips_already_compiled_agents(
         trigger_dataset=trigger,
         config_manager=config_manager,
         phoenix_endpoint=phoenix_container["http_endpoint"],
+        schemas_dir=SCHEMAS_DIR,
     )
     assert result1["search"]["status"] == "success"
     assert result1["detailed_report"]["status"] == "success"
@@ -185,6 +189,7 @@ async def test_resume_skips_already_compiled_agents(
         trigger_dataset=trigger,
         config_manager=config_manager,
         phoenix_endpoint=phoenix_container["http_endpoint"],
+        schemas_dir=SCHEMAS_DIR,
     )
     # The crux: the two already-compiled agents are NOT recompiled.
     assert run2_calls == ["summarizer"], (
@@ -254,6 +259,7 @@ async def test_resume_skips_a_real_dspy_compile(
         trigger_dataset=trigger,
         config_manager=config_manager,
         phoenix_endpoint=phoenix_container["http_endpoint"],
+        schemas_dir=SCHEMAS_DIR,
     )
     assert result1["search"]["status"] == "success", result1["search"]
     real_served = result1["search"]["served"]
@@ -287,6 +293,7 @@ async def test_resume_skips_a_real_dspy_compile(
         trigger_dataset=trigger,
         config_manager=config_manager,
         phoenix_endpoint=phoenix_container["http_endpoint"],
+        schemas_dir=SCHEMAS_DIR,
     )
     # search (real-compiled in run 1) is NOT recompiled; only the failed agent retries.
     assert "search" not in run2_calls, (

@@ -7,6 +7,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -19,6 +20,8 @@ from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.ingestion_worker import queue, worker
 from cogniverse_runtime.ingestion_worker.worker import _build_worker_graph_factory
 from tests.utils.memory_store import InMemoryConfigStore
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture(autouse=True)
@@ -375,7 +378,7 @@ async def test_worker_marks_graph_stage_retryable_when_boundary_fails(
     monkeypatch.setattr(
         worker,
         "_prepare_job_context",
-        lambda service_urls: (object(), object()),
+        lambda service_urls, *, schemas_dir: (object(), object()),
     )
     job = queue.IngestJob(
         message_id="0-1",
@@ -399,6 +402,7 @@ async def test_worker_marks_graph_stage_retryable_when_boundary_fails(
             service_urls=None,
             mark_graph_pending=mark_graph_pending,
             graph_deadline_s=1,
+            schemas_dir=SCHEMAS_DIR,
         )
 
     assert marked == [("0-1", "ing-graph-fault")]
@@ -457,7 +461,7 @@ async def test_worker_treats_graph_marker_write_failure_as_retryable(monkeypatch
     monkeypatch.setattr(
         worker,
         "_prepare_job_context",
-        lambda service_urls: (object(), object()),
+        lambda service_urls, *, schemas_dir: (object(), object()),
     )
     job = queue.IngestJob(
         message_id="0-2",
@@ -474,6 +478,7 @@ async def test_worker_treats_graph_marker_write_failure_as_retryable(monkeypatch
             service_urls=None,
             mark_graph_pending=marker_failure,
             graph_deadline_s=1,
+            schemas_dir=SCHEMAS_DIR,
         )
 
     assert str(exc_info.value) == (
@@ -521,7 +526,7 @@ async def test_worker_retries_partial_graph_write_result(monkeypatch):
     monkeypatch.setattr(
         worker,
         "_prepare_job_context",
-        lambda service_urls: (object(), object()),
+        lambda service_urls, *, schemas_dir: (object(), object()),
     )
     job = queue.IngestJob(
         message_id="0-3",
@@ -542,6 +547,7 @@ async def test_worker_retries_partial_graph_write_result(monkeypatch):
             service_urls=None,
             mark_graph_pending=mark_graph_pending,
             graph_deadline_s=1,
+            schemas_dir=SCHEMAS_DIR,
         )
 
     assert str(exc_info.value) == (
@@ -604,7 +610,7 @@ async def test_a_deploy_lease_wait_in_the_graph_stage_is_not_read_as_its_deadlin
     monkeypatch.setattr(
         worker,
         "_prepare_job_context",
-        lambda service_urls: (object(), object()),
+        lambda service_urls, *, schemas_dir: (object(), object()),
     )
     job = queue.IngestJob(
         message_id="0-2",
@@ -627,6 +633,7 @@ async def test_a_deploy_lease_wait_in_the_graph_stage_is_not_read_as_its_deadlin
             service_urls=None,
             mark_graph_pending=mark_graph_pending,
             graph_deadline_s=30,
+            schemas_dir=SCHEMAS_DIR,
         )
 
     cause = exc_info.value.__cause__

@@ -39,6 +39,7 @@ DATASET_ROWS = [
 ]
 GROUND_TRUTH_DATASET = f"golden-{TENANT}"
 SHIPPED_CONFIG = Path(__file__).resolve().parents[3] / "configs" / "config.json"
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 def _labels_for(rows, *, first_profile: int = 0, exclude_last: bool = False):
@@ -89,7 +90,6 @@ def provider(monkeypatch):
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     telemetry_manager = SimpleNamespace(get_provider=lambda tenant_id: provider)
     monkeypatch.delenv("INFERENCE_SERVICE_URLS", raising=False)
-    monkeypatch.delenv("COGNIVERSE_SCHEMAS_DIR", raising=False)
     monkeypatch.setattr(
         "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
         lambda *args, **kwargs: telemetry_manager,
@@ -141,7 +141,10 @@ class _LabelSource:
             {
                 "tenant_id": tenant_id,
                 "candidate_profiles": list(candidate_profiles),
-                "schema_loader": type(schema_loader).__name__,
+                "schema_loader": (
+                    type(schema_loader).__name__,
+                    schema_loader.base_path,
+                ),
                 "ground_truth_rows": list(ground_truth_rows),
             }
         )
@@ -173,7 +176,9 @@ class TestProfileLabelStages:
         monkeypatch.setattr(oc, "_train_profile_selection", training)
         await _upload_ground_truth(provider)
 
-        labeled = await oc.run_profile_labels(TENANT, "run-roundtrip")
+        labeled = await oc.run_profile_labels(
+            TENANT, "run-roundtrip", schemas_dir=SCHEMAS_DIR
+        )
         saved = await _saved_labels(provider, "run-roundtrip")
         trained = await oc.run_profile_optimization(
             TENANT,
@@ -188,7 +193,7 @@ class TestProfileLabelStages:
             {
                 "tenant_id": TENANT,
                 "candidate_profiles": PROFILES,
-                "schema_loader": "FilesystemSchemaLoader",
+                "schema_loader": ("FilesystemSchemaLoader", SCHEMAS_DIR),
                 "ground_truth_rows": canonicalize_profile_selection_ground_truth_rows(
                     UPLOADED_ROWS
                 ),
@@ -267,7 +272,9 @@ class TestProfileLabelStages:
             ),
         }
 
-        labeled = await oc.run_profile_labels(TENANT, "run-refused")
+        labeled = await oc.run_profile_labels(
+            TENANT, "run-refused", schemas_dir=SCHEMAS_DIR
+        )
         saved = await _saved_labels(provider, "run-refused")
         trained = await oc.run_profile_optimization(TENANT, "run-refused")
 
@@ -291,7 +298,7 @@ class TestProfileLabelStages:
         monkeypatch.setattr(oc, "_train_profile_selection", training)
         await _upload_ground_truth(provider)
 
-        await oc.run_profile_labels(TENANT, "run-retried")
+        await oc.run_profile_labels(TENANT, "run-retried", schemas_dir=SCHEMAS_DIR)
         saved = await _saved_labels(provider, "run-retried")
         first = await oc.run_profile_optimization(TENANT, "run-retried")
         after_failure = await _saved_labels(provider, "run-retried")
@@ -344,9 +351,12 @@ class TestProfileLabelStages:
         monkeypatch.setattr(oc, "_train_profile_selection", training)
 
         uploaded, from_dataset = await asyncio.gather(
-            oc.run_profile_labels(TENANT, "run-uploaded"),
+            oc.run_profile_labels(TENANT, "run-uploaded", schemas_dir=SCHEMAS_DIR),
             oc.run_profile_labels(
-                TENANT, "run-dataset", ground_truth_dataset=GROUND_TRUTH_DATASET
+                TENANT,
+                "run-dataset",
+                ground_truth_dataset=GROUND_TRUTH_DATASET,
+                schemas_dir=SCHEMAS_DIR,
             ),
         )
         trained_uploaded, trained_dataset = await asyncio.gather(
@@ -401,7 +411,7 @@ class TestProfileLabelStages:
             ConnectionError,
             match=r"telemetry backend down writing .*profile_labels.*run-unsaved",
         ):
-            await oc.run_profile_labels(TENANT, "run-unsaved")
+            await oc.run_profile_labels(TENANT, "run-unsaved", schemas_dir=SCHEMAS_DIR)
 
         assert await _saved_labels(provider, "run-unsaved") is None
         with pytest.raises(oc.ProfileLabelsMissingError, match="'run-unsaved'"):
@@ -685,7 +695,6 @@ class TestStrategyDistillationEntry:
             SystemConfig,
         )
 
-        monkeypatch.delenv("COGNIVERSE_SCHEMAS_DIR", raising=False)
         tenant = f"distill:{uuid.uuid4().hex}"
         initialized: list[dict] = []
         stored: list[dict] = []
@@ -720,6 +729,7 @@ class TestStrategyDistillationEntry:
                 model="openai/distiller", api_base="http://lm.test:8000/v1"
             ),
             config_manager=config_manager,
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result == {
@@ -737,7 +747,7 @@ class TestStrategyDistillationEntry:
         [kwargs] = initialized
         schema_loader = kwargs.pop("schema_loader")
         assert type(schema_loader) is FilesystemSchemaLoader
-        assert schema_loader.base_path == Path("configs/schemas")
+        assert schema_loader.base_path == SCHEMAS_DIR
         assert kwargs == {
             "backend_host": "http://vespa.test",
             "backend_port": 8080,
@@ -768,6 +778,7 @@ class TestStrategyDistillationEntry:
                 model="openai/distiller", api_base="http://lm.test:8000/v1"
             ),
             config_manager=None,
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result == {

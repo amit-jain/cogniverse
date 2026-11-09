@@ -1695,7 +1695,13 @@ def _profile_selection_pairs(
 
 
 async def _distill_strategies(
-    *, tenant_id: str, trigger_df, system_config, llm_endpoint, config_manager
+    *,
+    tenant_id: str,
+    trigger_df,
+    system_config,
+    llm_endpoint,
+    config_manager,
+    schemas_dir: Path,
 ) -> Dict[str, Any]:
     """Distill and store strategies from the trigger dataset.
 
@@ -1738,9 +1744,7 @@ async def _distill_strategies(
                 llm_base_url=llm_endpoint.api_base,
                 embedder_base_url=denseon_url,
                 config_manager=config_manager,
-                schema_loader=FilesystemSchemaLoader(
-                    Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
-                ),
+                schema_loader=FilesystemSchemaLoader(schemas_dir),
             )
 
         learner = StrategyLearner(
@@ -1783,6 +1787,8 @@ async def run_triggered_optimization(
     config_manager=None,
     phoenix_endpoint: str = None,
     telemetry_otlp_endpoint: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Run optimization triggered by quality monitor.
 
@@ -1797,6 +1803,7 @@ async def run_triggered_optimization(
             creates default from config.json.
         phoenix_endpoint: Optional Phoenix HTTP URL (for testing). If None,
             reads from SystemConfig.telemetry_url.
+        schemas_dir: Schema directory for the strategy memory's backend.
     """
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
@@ -1885,6 +1892,7 @@ async def run_triggered_optimization(
         system_config=system_config,
         llm_endpoint=llm_endpoint,
         config_manager=config_manager,
+        schemas_dir=schemas_dir,
     )
 
     if checkpointer is not None:
@@ -4063,6 +4071,8 @@ async def run_monthly_reports(
     output_dir: str,
     lookback_hours: float = 24.0 * 30,
     telemetry_otlp_endpoint: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Generate the monthly usage + performance report.
 
@@ -4087,7 +4097,6 @@ async def run_monthly_reports(
     from cogniverse_runtime.admin import tenant_manager
 
     _cli_config_manager()  # warm config singletons
-    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
     tenant_manager.set_schema_loader(FilesystemSchemaLoader(schemas_dir))
@@ -5457,6 +5466,8 @@ async def run_profile_labels(
     run: str,
     telemetry_otlp_endpoint: str | None = None,
     ground_truth_dataset: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Derive run ``run``'s profile labels and save them for its training stage.
 
@@ -5510,7 +5521,6 @@ async def run_profile_labels(
     )
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
     candidate_profiles = tenant_usable_profile_names(config_manager, tenant_id)
-    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     label_source = await asyncio.to_thread(
         _profile_selection_label_source,
         config=config,
@@ -6629,6 +6639,8 @@ async def run_synthetic_generation(
     optimizer_types: list[str] | None = None,
     options=None,
     telemetry_otlp_endpoint: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Generate synthetic training data for optimizer types.
 
@@ -6767,8 +6779,6 @@ async def run_synthetic_generation(
         if opt_type in results:
             continue
         try:
-            from pathlib import Path
-
             from cogniverse_core.registries.backend_registry import BackendRegistry
             from cogniverse_core.schemas.filesystem_loader import (
                 FilesystemSchemaLoader,
@@ -6783,10 +6793,6 @@ async def run_synthetic_generation(
             # backend config (defaults to "vespa"). schema_loader is
             # required for backend init — match what the ingestion v2
             # worker does (see ingestion_worker/worker.py).
-            schemas_dir = Path(
-                os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas")
-            )
-
             def resolve_synthetic_backend():
                 return BackendRegistry().get_search_backend(
                     name=synthetic_runtime_config.backend_config.backend_type,
@@ -7643,6 +7649,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     )
 
     runtime_env = resolve_library_env_defaults()
+    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     configure_runtime_library_defaults(runtime_env)
     telemetry_otlp_endpoint = runtime_env["telemetry_otlp_endpoint"]
     configure_telemetry_endpoints(
@@ -7700,7 +7707,6 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             log_retention_days = int(os.environ.get("LOG_RETENTION_DAYS", "7"))
             memory_retention_days = int(os.environ.get("MEMORY_RETENTION_DAYS", "30"))
             temp_retention_days = float(os.environ.get("TEMP_RETENTION_DAYS", "1"))
-            schemas_dir = os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas")
             config_keep_versions = int(os.environ.get("CONFIG_KEEP_VERSIONS", "10"))
             result = asyncio.run(
                 run_cleanup(
@@ -7724,6 +7730,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     output_dir=args.reports_output_dir,
                     lookback_hours=args.lookback_hours,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode == "triggered":
@@ -7746,6 +7753,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                         agents=agents,
                         trigger_dataset=args.trigger_dataset,
                         telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                        schemas_dir=schemas_dir,
                     )
                 )
         elif args.mode == "simba":
@@ -7775,6 +7783,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     ground_truth_dataset=(
                         run_options.dataset_name if run_options is not None else None
                     ),
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode in ("routing", "unified"):
@@ -7846,6 +7855,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     tenant_id=args.tenant_id,
                     run=args.run,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode == "profile":
@@ -7943,6 +7953,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     optimizer_types=optimizer_types,
                     options=run_options,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode == "pause-serving":

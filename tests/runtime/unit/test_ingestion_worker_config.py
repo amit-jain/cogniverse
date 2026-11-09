@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.ingestion_worker import worker
 from tests.utils.memory_store import InMemoryConfigStore
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 def _install_context_dependencies(monkeypatch, urls: dict[str, str]):
@@ -20,12 +24,14 @@ def _install_context_dependencies(monkeypatch, urls: dict[str, str]):
     manager = ConfigManager(store=store)
     schema_loader = object()
     graph_factory_calls = []
+    loader_paths = []
+
+    def _loader(path):
+        loader_paths.append(path)
+        return schema_loader
+
     monkeypatch.setattr(utils, "create_default_config_manager", lambda: manager)
-    monkeypatch.setattr(
-        filesystem_loader,
-        "FilesystemSchemaLoader",
-        lambda _: schema_loader,
-    )
+    monkeypatch.setattr(filesystem_loader, "FilesystemSchemaLoader", _loader)
     monkeypatch.setattr(
         worker,
         "_ensure_graph_manager_factory",
@@ -33,7 +39,7 @@ def _install_context_dependencies(monkeypatch, urls: dict[str, str]):
             (config_manager, loader)
         ),
     )
-    return manager, schema_loader, graph_factory_calls
+    return manager, schema_loader, graph_factory_calls, loader_paths
 
 
 @pytest.mark.unit
@@ -61,13 +67,15 @@ def test_worker_installs_exact_inference_urls_before_building_graph_context(
         "INFERENCE_SERVICE_URLS",
         '{"denseon":"http://changed-after-startup:9000"}',
     )
-    manager, schema_loader, graph_factory_calls = _install_context_dependencies(
-        monkeypatch,
-        {"stale": "http://stale:8000"},
+    manager, schema_loader, graph_factory_calls, loader_paths = (
+        _install_context_dependencies(
+            monkeypatch,
+            {"stale": "http://stale:8000"},
+        )
     )
 
     actual_manager, actual_loader = worker._prepare_job_context(
-        config.inference_service_urls
+        config.inference_service_urls, schemas_dir=SCHEMAS_DIR
     )
 
     assert actual_manager is manager
@@ -93,6 +101,7 @@ def test_worker_installs_exact_inference_urls_before_building_graph_context(
         store=manager.store
     ).get_system_config().inference_service_urls == {"stale": "http://stale:8000"}
     assert graph_factory_calls == [(manager, schema_loader)]
+    assert loader_paths == [SCHEMAS_DIR]
 
 
 @pytest.mark.unit
@@ -107,13 +116,15 @@ def test_worker_preserves_persisted_inference_urls_when_environment_is_absent(
         "INFERENCE_SERVICE_URLS",
         '{"lateon":"http://late-change:8000"}',
     )
-    manager, schema_loader, graph_factory_calls = _install_context_dependencies(
-        monkeypatch,
-        {"persisted": "http://persisted:8000"},
+    manager, schema_loader, graph_factory_calls, loader_paths = (
+        _install_context_dependencies(
+            monkeypatch,
+            {"persisted": "http://persisted:8000"},
+        )
     )
 
     actual_manager, actual_loader = worker._prepare_job_context(
-        config.inference_service_urls
+        config.inference_service_urls, schemas_dir=SCHEMAS_DIR
     )
 
     assert actual_manager is manager
@@ -123,6 +134,7 @@ def test_worker_preserves_persisted_inference_urls_when_environment_is_absent(
         "persisted": "http://persisted:8000"
     }
     assert graph_factory_calls == [(manager, schema_loader)]
+    assert loader_paths == [SCHEMAS_DIR]
 
 
 @pytest.mark.unit

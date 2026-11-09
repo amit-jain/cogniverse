@@ -24,6 +24,7 @@ import socket
 import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -35,6 +36,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 CONTAINER_NAME = "redis-ingestion-v2-tests"
 UPLOAD_NAME = "upload.md"
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture(autouse=True)
@@ -1684,9 +1686,10 @@ class TestColdBuildOffload:
         seen: dict = {}
         release = threading.Event()
 
-        def _blocking_context(service_urls):
+        def _blocking_context(service_urls, *, schemas_dir):
             seen["thread"] = threading.get_ident()
             seen["urls"] = dict(service_urls)
+            seen["schemas_dir"] = schemas_dir
             seen["released"] = release.wait(timeout=5.0)
             return (object(), object())
 
@@ -1739,6 +1742,7 @@ class TestColdBuildOffload:
                 service_urls=config.inference_service_urls,
                 mark_graph_pending=_noop_marker,
                 graph_deadline_s=config.graph_deadline_s,
+                schemas_dir=SCHEMAS_DIR,
             )
         )
         deadline = time.time() + 5.0
@@ -1750,6 +1754,7 @@ class TestColdBuildOffload:
         assert result["status"] == "success" and result["video_id"] == "v1"
         assert seen["urls"] == {"denseon": "http://denseon-at-startup:8000"}
         assert seen["urls"] == config.inference_service_urls
+        assert seen["schemas_dir"] == SCHEMAS_DIR
         assert seen["thread"] != loop_thread, "cold build ran ON the event loop"
         assert seen["released"] is True, (
             "loop never serviced the release while the builder blocked — "
@@ -2224,7 +2229,7 @@ class TestGraphStageDurability:
         monkeypatch.setattr(
             worker,
             "_prepare_job_context",
-            lambda service_urls: (object(), object()),
+            lambda service_urls, *, schemas_dir: (object(), object()),
         )
         job = queue.IngestJob(
             message_id="0-graph-hung",
@@ -2245,6 +2250,7 @@ class TestGraphStageDurability:
                     service_urls=None,
                     mark_graph_pending=mark_graph_pending,
                     graph_deadline_s=0.05,
+                    schemas_dir=SCHEMAS_DIR,
                 ),
                 timeout=1,
             )
@@ -2349,7 +2355,7 @@ class TestGraphStageDurability:
         monkeypatch.setattr(
             worker,
             "_prepare_job_context",
-            lambda service_urls: (object(), object()),
+            lambda service_urls, *, schemas_dir: (object(), object()),
         )
 
         await queue.ensure_consumer_group(redis, config.consumer_group)
@@ -2375,6 +2381,7 @@ class TestGraphStageDurability:
             service_urls=None,
             mark_graph_pending=functools.partial(worker._mark_graph_pending, redis),
             graph_deadline_s=1,
+            schemas_dir=SCHEMAS_DIR,
         )
 
         try:

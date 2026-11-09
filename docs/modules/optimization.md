@@ -303,6 +303,8 @@ async def run_profile_labels(
     run: str,
     telemetry_otlp_endpoint: str | None = None,
     ground_truth_dataset: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Steps 1–2 below. Saves the labels with
     ArtifactManager.save_blob("profile_labels", run, ...) and returns
@@ -1110,7 +1112,7 @@ Result dict shape: `{log_retention_days, memory_retention_days, memory_cleanup: 
 
 ### 18. **`--mode synthetic` (Synthetic Data Generation)**
 
-`run_synthetic_generation(tenant_id, optimizer_types=None, options=None)` generates training data for one or
+`run_synthetic_generation(tenant_id, optimizer_types=None, options=None, *, schemas_dir)` generates training data for one or
 more optimizer types (default: every type in `APPROVED_TRAINING_AGENT_BY_OPTIMIZER`) via
 `SyntheticDataService`. `options` is a `SyntheticRunOptions`
 (`cogniverse_runtime.optimization_options`, the CLI's `--options` JSON): `count`

@@ -21,6 +21,8 @@ from cogniverse_runtime.optimization_cli import run_monthly_reports
 
 pytestmark = pytest.mark.integration
 
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
+
 
 class TestRunMonthlyReportsWritesUsageAndPerformanceFiles:
     @pytest.mark.asyncio
@@ -71,6 +73,7 @@ class TestRunMonthlyReportsWritesUsageAndPerformanceFiles:
             result = await run_monthly_reports(
                 output_dir=str(tmp_path / "reports"),
                 lookback_hours=1.0,
+                schemas_dir=SCHEMAS_DIR,
             )
 
             # Top-level summary contract.
@@ -220,6 +223,7 @@ class TestRunMonthlyReportsWritesUsageAndPerformanceFiles:
             result = await run_monthly_reports(
                 output_dir=str(tmp_path / "reports"),
                 lookback_hours=1.0,
+                schemas_dir=SCHEMAS_DIR,
             )
             assert result.get("failed"), (
                 "a Phoenix outage on every tenant must surface at the top level"

@@ -324,6 +324,8 @@ thresholds = result["thresholds"]
 # and "profile" CLI modes always compile through the scaled
 # BootstrapFewShot path above, regardless of trainset size.
 
+from pathlib import Path
+
 from cogniverse_runtime.optimization_cli import (
     run_profile_labels,
     run_profile_optimization,
@@ -336,7 +338,11 @@ simba_result = await run_simba_optimization(tenant_id="customer_a", lookback_hou
 # Label the tenant's profile_selection_ground_truth rows by searching each
 # profile (while the query encoders serve), then compile ProfileSelectionAgent's
 # DSPy module from the labels saved under the run
-await run_profile_labels(tenant_id="customer_a", run="profile-2026-11-09")
+await run_profile_labels(
+    tenant_id="customer_a",
+    run="profile-2026-11-09",
+    schemas_dir=Path("configs/schemas"),
+)
 profile_result = await run_profile_optimization(
     tenant_id="customer_a", run="profile-2026-11-09", lookback_hours=24.0
 )

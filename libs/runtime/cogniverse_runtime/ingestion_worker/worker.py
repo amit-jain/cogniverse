@@ -503,7 +503,7 @@ async def _ensure_worker_dspy_lm(config_manager):
     return await asyncio.to_thread(_worker_dspy_lm, config_manager)
 
 
-def _prepare_job_context(service_urls: dict[str, str] | None):
+def _prepare_job_context(service_urls: dict[str, str] | None, *, schemas_dir: Path):
     """Build the config manager + schema loader and install the per-tenant
     GraphManager factory (mirroring the one main.py installs for the API
     runtime, so the worker behaves identically).
@@ -528,7 +528,6 @@ def _prepare_job_context(service_urls: dict[str, str] | None):
     # Vespa persist (main.py remains authoritative).
     if service_urls is not None:
         config_manager.pin_inference_service_urls(service_urls)
-    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     schema_loader = FilesystemSchemaLoader(schemas_dir)
 
     _ensure_graph_manager_factory(config_manager, schema_loader)
@@ -541,6 +540,7 @@ async def _default_processor(
     service_urls: dict[str, str] | None,
     mark_graph_pending: Callable[[IngestJob], Awaitable[None]],
     graph_deadline_s: float,
+    schemas_dir: Path,
     media_config: "object" | None = None,
 ) -> dict:
     """Production processor: localise the source, bind the worker's default
@@ -565,7 +565,7 @@ async def _default_processor(
     local_path = await asyncio.to_thread(locator.localize, job.source_url)
 
     config_manager, schema_loader = await asyncio.to_thread(
-        _prepare_job_context, service_urls
+        _prepare_job_context, service_urls, schemas_dir=schemas_dir
     )
     worker_lm = await _ensure_worker_dspy_lm(config_manager)
     binding = (
@@ -1213,6 +1213,7 @@ async def run(
         http_endpoint=runtime_defaults["telemetry_http_endpoint"],
     )
     media_config = _media_config_from_defaults(runtime_defaults)
+    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     config = WorkerConfig()
     if stop is None:
         stop = asyncio.Event()
@@ -1242,6 +1243,7 @@ async def run(
                 service_urls=config.inference_service_urls,
                 mark_graph_pending=partial(_mark_graph_pending, redis),
                 graph_deadline_s=config.graph_deadline_s,
+                schemas_dir=schemas_dir,
                 media_config=media_config,
             )
         logger.info(

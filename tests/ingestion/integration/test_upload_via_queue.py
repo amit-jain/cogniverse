@@ -54,6 +54,7 @@ from tests.utils.vllm_sidecar import OWNER_LABEL
 TENANT_ID = "test_upload_queue"
 PROFILE = "video_colqwen_omni_mv_chunk_30s"
 SOURCE_VIDEO_PATH = Path("tests/system/resources/videos/v_-D1gdv_gQyw.mp4")
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 UPLOAD_FILENAME = "repeated-real-video.mp4"
 EXPECTED_CHUNKS = 3
 
@@ -710,6 +711,7 @@ async def worker_task(real_stack):
             service_urls=config.inference_service_urls,
             mark_graph_pending=partial(_mark_graph_pending, redis),
             graph_deadline_s=config.graph_deadline_s,
+            schemas_dir=SCHEMAS_DIR,
             media_config=_media_config_from_defaults(
                 {"minio_endpoint": os.environ["MINIO_ENDPOINT"]}
             ),

@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +24,11 @@ from cogniverse_runtime.optimization_options import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_schemas_dir(monkeypatch):
+    monkeypatch.delenv("COGNIVERSE_SCHEMAS_DIR", raising=False)
 
 
 class _Recorder:
@@ -232,7 +238,7 @@ def test_cleanup_success_dispatch(monkeypatch, tmp_path):
         "log_dir": str(tmp_path / "logs"),
         "temp_dir": str(tmp_path / "temp"),
         "temp_retention_days": 2,
-        "schemas_dir": "configs/schemas",
+        "schemas_dir": Path("configs/schemas"),
         "config_keep_versions": 8,
     }
 
@@ -277,6 +283,7 @@ def test_monthly_reports_success_dispatch(monkeypatch):
         "output_dir": "/tmp/reports_x",
         "lookback_hours": 3.0,
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -311,6 +318,7 @@ def test_triggered_success_dispatch(monkeypatch):
         "agents": ["search_agent", "routing_agent"],
         "trigger_dataset": "trig_ds",
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -359,6 +367,7 @@ def test_synthetic_default_optimizers_dispatch(monkeypatch):
         ],
         "options": SyntheticRunOptions(),
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -382,6 +391,7 @@ def test_synthetic_agents_override_optimizers(monkeypatch):
         "optimizer_types": ["profile", "routing"],
         "options": SyntheticRunOptions(),
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -421,6 +431,7 @@ def test_synthetic_options_reach_the_generator(monkeypatch):
             human_review=False,
         ),
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -864,7 +875,7 @@ def test_cleanup_resolves_environment_once(monkeypatch, tmp_path):
         "log_dir": values["LOG_DIR"],
         "temp_dir": values["TEMP_DIR"],
         "temp_retention_days": 3,
-        "schemas_dir": "configs/schemas",
+        "schemas_dir": Path("configs/schemas"),
         "config_keep_versions": 6,
     }
     assert reads == dict.fromkeys(values, 1)
@@ -1018,6 +1029,7 @@ def test_profile_label_stage_labels_the_named_run(monkeypatch):
         "tenant_id": "acme:acme",
         "run": _RUN,
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -1060,6 +1072,7 @@ def test_module_label_stage_labels_from_the_named_dataset(
         "run": _RUN,
         "telemetry_otlp_endpoint": None,
         "ground_truth_dataset": ground_truth_dataset,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -1084,3 +1097,81 @@ def test_a_failed_label_stage_exits_1(monkeypatch):
         ],
     )
     assert code == 1
+
+
+_SCHEMAS_DIR_DISPATCH = [
+    (
+        "run_triggered_optimization",
+        [
+            "--mode",
+            "triggered",
+            "--tenant-id",
+            "acme",
+            "--agents",
+            "search_agent",
+            "--trigger-dataset",
+            "trig_ds",
+        ],
+    ),
+    ("run_monthly_reports", ["--mode", "monthly-reports"]),
+    (
+        "run_profile_labels",
+        [
+            "--mode",
+            "profile",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    ),
+    (
+        "run_profile_labels",
+        [
+            "--mode",
+            "routing",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    ),
+    ("run_synthetic_generation", ["--mode", "synthetic", "--tenant-id", "acme"]),
+    ("run_cleanup", ["--mode", "cleanup"]),
+]
+_SCHEMAS_DIR_DISPATCH_IDS = [
+    "triggered",
+    "monthly-reports",
+    "profile-labels",
+    "routing-labels",
+    "synthetic",
+    "cleanup",
+]
+
+
+@pytest.mark.parametrize(
+    ("worker_attr", "argv"), _SCHEMAS_DIR_DISPATCH, ids=_SCHEMAS_DIR_DISPATCH_IDS
+)
+def test_schemas_dir_from_environment_reaches_the_run(monkeypatch, worker_attr, argv):
+    monkeypatch.setenv("COGNIVERSE_SCHEMAS_DIR", "/srv/cogniverse/schemas")
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, worker_attr, rec)
+    assert _run_main(monkeypatch, argv) == 0
+    assert (rec.calls, rec.kwargs["schemas_dir"]) == (
+        1,
+        Path("/srv/cogniverse/schemas"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("worker_attr", "argv"), _SCHEMAS_DIR_DISPATCH, ids=_SCHEMAS_DIR_DISPATCH_IDS
+)
+def test_schemas_dir_defaults_to_the_repository_schemas(monkeypatch, worker_attr, argv):
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, worker_attr, rec)
+    assert _run_main(monkeypatch, argv) == 0
+    assert (rec.calls, rec.kwargs["schemas_dir"]) == (1, Path("configs/schemas"))

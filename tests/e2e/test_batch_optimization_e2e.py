@@ -3442,7 +3442,8 @@ def _generate_and_approve_synthetic_in_pod(
     """Generate synthetic rows for one optimizer and approve them in-pod."""
     approve_count = count
     script = IN_POD_TELEMETRY_PRELUDE + (
-        "import asyncio, json\n"
+        "import asyncio, json, os\n"
+        "from pathlib import Path\n"
         "from cogniverse_agents.approval.approval_storage import ApprovalStorageImpl\n"
         "from cogniverse_agents.approval.human_approval_agent import HumanApprovalAgent\n"
         "from cogniverse_core.approval.interfaces import ReviewDecision\n"
@@ -3464,6 +3465,9 @@ def _generate_and_approve_synthetic_in_pod(
         f"        {tenant_id!r},\n"
         f"        optimizer_types=[{optimizer_type!r}],\n"
         f"        options=SyntheticRunOptions(count={approve_count}),\n"
+        "        schemas_dir=Path(\n"
+        "            os.environ.get('COGNIVERSE_SCHEMAS_DIR', 'configs/schemas')\n"
+        "        ),\n"
         "    )\n"
         f"    outcome = generation['results'][{optimizer_type!r}]\n"
         "    assert outcome['status'] == 'success', outcome\n"

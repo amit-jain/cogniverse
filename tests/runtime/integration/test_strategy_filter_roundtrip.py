@@ -14,6 +14,7 @@ No mocks at the Mem0/Vespa boundary.
 """
 
 import time
+from pathlib import Path
 from typing import Any, Callable, List
 
 import pytest
@@ -29,6 +30,8 @@ from cogniverse_agents.optimizer.strategy_learner import (
 # acknowledged before the document is searchable, and the lag grows with what
 # else is writing to the shared agent_memories_test_unit schema.
 _STRATEGY_VISIBLE_TIMEOUT_S = 60
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 def _seed_strategy(
@@ -626,6 +629,7 @@ class TestStrategyDistillationResult:
                     api_base=f"http://127.0.0.1:{dead_port}/v1",
                 ),
                 config_manager=None,
+                schemas_dir=SCHEMAS_DIR,
             )
 
             assert result == {

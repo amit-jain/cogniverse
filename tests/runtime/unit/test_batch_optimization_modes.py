@@ -31,6 +31,7 @@ from tests.utils.vespa_test_helpers import shipped_profile
 # so we patch at the source module.
 _PATCH_CONFIG = "cogniverse_foundation.config.utils.create_default_config_manager"
 _PATCH_TELEMETRY = "cogniverse_foundation.telemetry.manager.get_telemetry_manager"
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 def _selection_block(
@@ -298,7 +299,9 @@ async def _labeled_then_trained(
         run_profile_optimization,
     )
 
-    labeled = await run_profile_labels(tenant_id=tenant_id, run=run)
+    labeled = await run_profile_labels(
+        tenant_id=tenant_id, run=run, schemas_dir=SCHEMAS_DIR
+    )
     trained = await run_profile_optimization(
         tenant_id=tenant_id, run=run, **training_kwargs
     )
@@ -4879,7 +4882,7 @@ class TestProfileSelectionOptimization:
                 )
             else:
                 result = await run_profile_labels(
-                    tenant_id="test:unit", run=_PROFILE_RUN
+                    tenant_id="test:unit", run=_PROFILE_RUN, schemas_dir=SCHEMAS_DIR
                 )
                 state["labels_result"] = result
         state["labels_after"] = await _saved_profile_labels(provider)
@@ -10747,6 +10750,7 @@ class TestSyntheticGeneration:
             await run_synthetic_generation(
                 tenant_id="acme:production",
                 optimizer_types=["profile", "workflow"],
+                schemas_dir=SCHEMAS_DIR,
             )
 
     @pytest.mark.parametrize(
@@ -10848,6 +10852,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:invalid",
                 optimizer_types=["query_enhancement"],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         error = (
@@ -10970,6 +10975,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:science",
                 optimizer_types=["routing"],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11058,6 +11064,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:science",
                 optimizer_types=["entity_extraction", "profile"],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11301,6 +11308,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:production",
                 optimizer_types=[optimizer_type],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11525,6 +11533,7 @@ class TestSyntheticGeneration:
                     max_profiles=4,
                     human_review=human_review,
                 ),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert [
@@ -11619,6 +11628,7 @@ class TestSyntheticGeneration:
                 tenant_id="test:unit",
                 optimizer_types=["profile"],
                 options=SyntheticRunOptions(count=5),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11673,12 +11683,13 @@ class TestSyntheticGeneration:
                 "cogniverse_core.registries.backend_registry."
                 "BackendRegistry.get_search_backend",
                 side_effect=RuntimeError("synthetic backend unavailable"),
-            ),
+            ) as get_search_backend,
         ):
             result = await run_synthetic_generation(
                 tenant_id="test:unit",
                 optimizer_types=["profile"],
                 options=SyntheticRunOptions(count=5),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11693,6 +11704,10 @@ class TestSyntheticGeneration:
                 }
             },
         }
+        assert [
+            call.kwargs["schema_loader"].base_path
+            for call in get_search_backend.call_args_list
+        ] == [SCHEMAS_DIR]
 
     @pytest.mark.asyncio
     async def test_concurrent_synthetic_failures_keep_context_and_result_names(
@@ -11784,6 +11799,7 @@ class TestSyntheticGeneration:
                         tenant_id=tenant,
                         optimizer_types=[optimizer_by_tenant[tenant]],
                         options=SyntheticRunOptions(count=1),
+                        schemas_dir=SCHEMAS_DIR,
                     )
                     for tenant in tenants
                 )
@@ -12833,6 +12849,7 @@ class TestStrategyDistillationResult:
                 model="openai/m", api_base="http://127.0.0.1:1/v1"
             ),
             config_manager=None,
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result == {

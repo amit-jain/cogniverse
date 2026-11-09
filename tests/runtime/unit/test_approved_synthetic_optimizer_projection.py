@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -6,6 +7,8 @@ import pytest
 
 from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 from cogniverse_runtime.optimization_cli import _project_approved_optimizer_example
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 pytestmark = pytest.mark.unit
 
@@ -347,7 +350,7 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
 
     if optimizer_type == "profile":
         labeled = await optimization_cli.run_profile_labels(
-            "acme:production", "projection-run"
+            "acme:production", "projection-run", schemas_dir=SCHEMAS_DIR
         )
         assert labeled == {
             "status": "labeled",
