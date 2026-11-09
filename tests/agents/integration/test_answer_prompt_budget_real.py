@@ -23,7 +23,6 @@ from unittest.mock import Mock, patch
 
 import dspy
 import pytest
-import yaml
 
 from cogniverse_agents.summarizer_agent import (
     SummarizerAgent,
@@ -39,6 +38,7 @@ from cogniverse_foundation.config.token_budget import (
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.dspy import LenientJSONAdapter
 from cogniverse_runtime.agent_dispatcher import _HIT_CONTENT_TYPES
+from tests.utils.hermetic_llm import served_context_window
 
 pytestmark = [pytest.mark.integration]
 
@@ -53,13 +53,7 @@ PROFILES = (
 )
 STRATEGIES = {"wiki_semantic": "hybrid"}
 RECORD_KEYS = {"profile", "id", "title", "content_type", "score", "description"}
-STUDENT_WINDOW = (lambda args: int(args[args.index("--max-model-len") + 1]))(
-    yaml.safe_load(
-        (
-            Path(__file__).resolve().parents[3] / "charts/cogniverse/values.rocm.yaml"
-        ).read_text()
-    )["inference"]["vllm_llm_student"]["extraArgs"]
-)
+STUDENT_WINDOW = served_context_window("vllm_llm_student")
 RESERVED = json.loads(
     (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
 )["llm_config"]["primary"]["max_tokens"]

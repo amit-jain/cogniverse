@@ -54,10 +54,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_CONFIG = REPO_ROOT / "configs" / "config.json"
 CHART_VALUES = REPO_ROOT / "charts" / "cogniverse" / "values.yaml"
 CHAT_SERVICES = ("vllm_llm_student", "vllm_llm_teacher")
+CLUSTER_VALUES = REPO_ROOT / "charts" / "cogniverse" / "values.rocm.yaml"
 CLUSTER_SOURCE = f"{E2E_CLUSTER_NAME} cluster"
 # Bearer sent to endpoints that do not authenticate (the clusters' services).
 TEST_INFERENCE_API_KEY = "cogniverse-test-inference"
 LOCAL_IDENTITY_TIMEOUT_S = 30.0
+
+
+def served_context_window(service: str) -> int:
+    """The ``--max-model-len`` the e2e cluster serves a chat service with."""
+    args = yaml.safe_load(CLUSTER_VALUES.read_text())["inference"][service]["extraArgs"]
+    return int(args[args.index("--max-model-len") + 1])
 
 
 def _role_model(role: str) -> str:

@@ -12,10 +12,13 @@ import pytest
 
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+from tests.utils.hermetic_llm import served_context_window
 
 logger = logging.getLogger(__name__)
 
 pytestmark = [pytest.mark.integration]
+
+STUDENT_WINDOW = served_context_window("vllm_llm_student")
 
 
 # Runtime gate via the requires_lm marker — see
@@ -194,7 +197,7 @@ def _long_record(index: int) -> dict:
     topic = _TOPICS[index % len(_TOPICS)]
     return {
         "query": f"clip {index} about {topic.split()[1]}",
-        "source_text": f"Segment {index}. " + topic * 18,
+        "source_text": f"Segment {index}. " + topic * 36,
         "grounding_context": "",
         "enhanced_query": f"clip {index} {topic.split()[1]} footage",
         "expansion_terms": [topic.split()[1], "footage"],
@@ -277,7 +280,10 @@ def test_a_bounded_candidate_answers_where_sixteen_demos_overflow_the_student(
     caplog.clear()
 
     budget, count_tokens = _student_demo_budget(student_endpoint)
-    assert (budget.context_window, budget.reserved_output) == (8192, 1000)
+    assert (budget.context_window, budget.reserved_output) == (
+        STUDENT_WINDOW,
+        1000,
+    )
     bounded = QueryEnhancementModule()
     bounded.enhancer.predict.demos = list(demos)
     [(kept, compiled)] = _bound_candidate_demos(
@@ -383,7 +389,10 @@ def test_a_bounded_candidate_fits_the_student_by_the_student_s_own_count(
         },
     ]
     budget, count_tokens = _student_demo_budget(student_endpoint)
-    assert (budget.context_window, budget.reserved_output) == (8192, 1000)
+    assert (budget.context_window, budget.reserved_output) == (
+        STUDENT_WINDOW,
+        1000,
+    )
     bounded = QueryEnhancementModule()
     bounded.enhancer.predict.demos = list(demos)
     [(kept, compiled)] = _bound_candidate_demos(
@@ -421,8 +430,9 @@ def test_an_overflowing_sub_query_is_cut_to_the_student_s_window_and_answered(
     dspy_lm, student_endpoint
 ):
     """A free-text prompt carrying more evidence than the student's window
-    holds: sent as built it is refused and named a context overflow; cut by
-    the student's own count it is accepted, and that count is the
+    holds: sent as built it is refused and named a context overflow, the
+    endpoint counting the prompt only as far as one token past its window;
+    cut by the student's own count it is accepted, and that count is the
     prompt_tokens the student reports."""
     import litellm
 
@@ -458,7 +468,7 @@ def test_an_overflowing_sub_query_is_cut_to_the_student_s_window_and_answered(
         failure.context_window,
         failure.prompt_tokens,
         failure.requested_output_tokens,
-    ) == (400, 8192, 7193, 1000)
+    ) == (400, STUDENT_WINDOW, STUDENT_WINDOW + 1, None)
 
     routed = create_routed_lm(
         endpoint=student_endpoint,
@@ -471,23 +481,25 @@ def test_an_overflowing_sub_query_is_cut_to_the_student_s_window_and_answered(
     )
     allowance = routed.prompt_allowance()
     assert allowance.budget == TokenBudget(
-        model=student_endpoint.model, context_window=8192, reserved_output=1000
+        model=student_endpoint.model,
+        context_window=STUDENT_WINDOW,
+        reserved_output=1000,
     )
-    assert allowance.tokens == 7160
+    assert allowance.tokens == STUDENT_WINDOW - 1000 - 32
 
     fitted = fit_text(prompt, allowance=allowance)
     kept = fitted.kept_chars
     assert fitted.total_chars == len(prompt)
     assert fitted.text == prompt[:kept] + cut_notice(kept, len(prompt))
     assert fitted.text.startswith(instruction)
-    assert fitted.input_tokens <= 7160
+    assert fitted.input_tokens <= allowance.tokens
     one_more = [
         {
             "role": "user",
             "content": prompt[: kept + 1] + cut_notice(kept + 1, len(prompt)),
         }
     ]
-    assert allowance.count_tokens(one_more) > 7160
+    assert allowance.count_tokens(one_more) > allowance.tokens
 
     before = len(lm.history)
     lm(fitted.text, cache=False)
