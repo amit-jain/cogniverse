@@ -724,7 +724,8 @@ memory read failing during de-duplication), which fails the run once the agents 
 The golden-set score is the separate `--stage eval` (`run_triggered_evaluation(tenant_id,
 trigger_dataset)`), which the workflow runs after serving is restored: it searches the golden set
 through the runtime on the tenant's default video profile, returns
-`{"status": "skipped", "reason": "search_profile_missing", ...}` when the tenant selected none, and
+`{"status": "skipped", "reason": "search_profile_missing", ...}` when the tenant selected none,
+`{"status": "skipped", "reason": "golden_set_missing", ...}` when it never uploaded a golden set, and
 otherwise `{"status": "success", "mrr", "ndcg", "precision_at_5", "baseline_mrr",
 "baseline_updated", "golden_set_growth"}`, moving the baseline when the MRR beat it and growing the
 golden set with the trigger dataset's high-scoring queries. Its failures fail the step.

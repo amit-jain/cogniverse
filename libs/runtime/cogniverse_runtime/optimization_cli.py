@@ -1907,11 +1907,14 @@ async def run_triggered_evaluation(
 
     Runs once serving is restored, since the golden set is searched through
     the runtime on the tenant's default video profile; a tenant that selected
-    none is skipped. Moves the baseline when the golden MRR beat it, and grows
+    none, or never uploaded a golden set, is skipped. Moves the baseline when the golden MRR beat it, and grows
     the golden set with the trigger dataset's high-scoring live queries.
     """
     from phoenix.client import Client as PhoenixSyncClient
 
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        GoldenSetGroundTruthMissingError,
+    )
     from cogniverse_foundation.config.utils import get_config, resolve_default_profile
     from cogniverse_runtime.quality_monitor import (
         QualityMonitor,
@@ -1943,7 +1946,7 @@ async def run_triggered_evaluation(
     try:
         try:
             golden = await monitor.evaluate_golden_set()
-        except SearchProfileNotSelectedError as exc:
+        except (GoldenSetGroundTruthMissingError, SearchProfileNotSelectedError) as exc:
             return exc.to_result()
         # baseline_mrr is the prior baseline snapshotted BEFORE this result
         # was stored — reading the store here would compare the run to itself.

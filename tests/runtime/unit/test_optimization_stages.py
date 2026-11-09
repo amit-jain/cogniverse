@@ -536,6 +536,29 @@ class TestTriggeredEvaluation:
         assert trigger_reads == ["trigger-ds"]
 
     @pytest.mark.asyncio
+    async def test_a_tenant_without_a_golden_set_is_skipped(
+        self, provider, config_manager, trigger_reads, monitor_calls
+    ):
+        """A tenant that never uploaded a golden set has nothing to score: the
+        eval stage reports it skipped, so the run that trained and activated
+        does not end failed."""
+        result = await oc.run_triggered_evaluation(
+            TENANT,
+            "trigger-ds",
+            config_manager=config_manager,
+            phoenix_endpoint=_PHOENIX,
+        )
+
+        assert result == {
+            "status": "skipped",
+            "reason": "golden_set_missing",
+            "retryable": False,
+            "error": f"golden_set_ground_truth is not configured for tenant {TENANT}",
+        }
+        assert monitor_calls == [("close",)]
+        assert trigger_reads == ["trigger-ds"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("mean_mrr", "baseline_mrr", "baseline_updated"),
         [(0.7, 0.5, True), (0.4, 0.5, False), (0.5, 0.5, False), (0.3, None, True)],
