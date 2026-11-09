@@ -3567,7 +3567,8 @@ class OrchestratorAgent(
                 and result.get("status") in FAILED_STEP_STATUSES | {PARTIAL_STATUS}
             )
         }
-        tasks_completed = len(successful_agents)
+        # A coverage leg answers beside the plan but is not one of its tasks.
+        tasks_completed = len(successful_agents.intersection(agent_sequence))
         success = (
             bool(agent_sequence)
             and set(agent_sequence).issubset(successful_agents)

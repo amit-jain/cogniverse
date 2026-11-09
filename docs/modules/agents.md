@@ -1839,8 +1839,11 @@ def _generate_summary(
 Each plan-then-act request exports one checked `cogniverse.orchestration` span.
 `agent_sequence` is the planned sequence, while `execution_order` records the
 order in which concurrent agent calls actually completed. `tasks_completed`
-counts only results that did not return `status="error"`; `success` is true only
-when every planned agent completed without an error. Empty queries return their
+counts the planned agents whose results did not fail or come back partial; a
+modality coverage leg answers beside the plan and is not counted, so the count
+never exceeds `agent_sequence`. `success` is true only when every planned agent
+and every coverage leg returned a result that neither failed nor came back
+partial. Empty queries return their
 validation response without emitting a malformed training span. Plans with a
 duplicate agent name are rejected before execution because agent results are
 keyed by agent name. Planning, dispatch, aggregation, and deep-synthesis
@@ -3681,7 +3684,8 @@ row cannot produce a partially learned batch. Failed rows must carry both an
 `ERROR` status and the bounded `error_summary`. `task_count` is the planned
 `agent_sequence` length; the observed successful `tasks_completed` value remains
 ordinary execution metadata rather than part of the required-field semantic
-map.
+map. A span whose `tasks_completed` exceeds its `agent_sequence` length is
+rejected.
 
 After the drain, `WorkflowIntelligence.derive_learning_artifacts(executions)`
 derives exact per-agent counts, success rates, observed workflow timing,

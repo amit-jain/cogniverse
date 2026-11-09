@@ -382,7 +382,6 @@ def _serve_agents_over_http(
     orchestrator_agent._ensure_memory_for_tenant = Mock()
     orchestrator_agent.get_relevant_context = Mock(return_value="")
     orchestrator_agent.remember_success = Mock()
-    orchestrator_agent._emit_orchestration_outcome = AsyncMock()
 
     posts: List[tuple] = []
 
@@ -413,6 +412,36 @@ def _healthy_agents(agent_name: str, body: Dict[str, Any]) -> Dict[str, Any]:
     if agent_name == "document_agent":
         return _DOCUMENT_PAYLOAD
     raise AssertionError(f"unexpected agent {agent_name}")
+
+
+class _RecordedSpan:
+    def __init__(self):
+        self.attrs: Dict[str, Any] = {}
+        self.status = None
+
+    def set_attribute(self, key, value):
+        self.attrs[key] = value
+
+    def set_status(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class _RecordingTelemetry:
+    """A telemetry manager that keeps every span the agent opens."""
+
+    def __init__(self):
+        self.spans: List[tuple[str, _RecordedSpan]] = []
+
+    def span(self, name, **_kwargs):
+        span = _RecordedSpan()
+        self.spans.append((name, span))
+        return span
 
 
 def _result_groups(output: OrchestratorOutput) -> List[str]:
@@ -487,6 +516,61 @@ class TestDetectedModalityCoverage:
             "Coverage: video via search_agent (success), "
             "document via document_agent (success)."
         )
+
+    @pytest.mark.asyncio
+    async def test_a_coverage_leg_is_not_counted_as_a_planned_task(
+        self, orchestrator_agent
+    ):
+        """The document coverage leg answers beside the plan's two steps; the
+        orchestration span counts only the plan's completed steps, so the
+        workflow optimizer's reader accepts the span it records."""
+        from cogniverse_agents.routing.orchestration_evaluator import (
+            OrchestrationEvaluator,
+        )
+
+        _serve_agents_over_http(orchestrator_agent, _healthy_agents)
+        telemetry = _RecordingTelemetry()
+        orchestrator_agent.telemetry_manager = telemetry
+
+        output = await orchestrator_agent._process_impl(
+            OrchestratorInput(
+                query=_BOTH_QUERY,
+                tenant_id="test:unit",
+                modality="both",
+                detected_modalities=["video", "document"],
+                generation_type="raw_results",
+            )
+        )
+
+        assert list(output.agent_results) == [
+            "query_enhancement_agent",
+            "search_agent",
+            "document_agent",
+        ]
+        [span] = [
+            s for name, s in telemetry.spans if name == "cogniverse.orchestration"
+        ]
+        recorded = json.loads(span.attrs["output.value"])
+        assert (
+            recorded["agent_sequence"],
+            recorded["success"],
+            recorded["tasks_completed"],
+        ) == (["query_enhancement_agent", "search_agent"], True, 2)
+
+        execution = OrchestrationEvaluator._extract_workflow_execution(
+            {
+                **{f"attributes.{k}": v for k, v in span.attrs.items()},
+                "status_code": span.status.status_code.name,
+                "context.span_id": "span-1",
+            },
+            "test:unit",
+        )
+        assert (
+            execution.agent_sequence,
+            execution.task_count,
+            execution.success,
+            execution.metadata["tasks_completed"],
+        ) == (["query_enhancement_agent", "search_agent"], 2, True, 2)
 
     @staticmethod
     def _http_503(agent_name: str, body: Dict[str, Any]) -> httpx.Response:
