@@ -4947,7 +4947,9 @@ class TestBatchJobsReadCorrectSpanTypes:
         from phoenix.client.types.spans import SpanQuery
 
         project_name = f"cogniverse-{TENANT_ID}"
-        window_start = datetime.now(timezone.utc) - timedelta(hours=3)
+        window_start = datetime.now(timezone.utc) - timedelta(
+            hours=_module_lookback_hours()
+        )
         query = SpanQuery().where(f"name == '{span_name}'")
         last_error: Exception | None = None
         for _ in range(3):
@@ -4975,7 +4977,9 @@ class TestBatchJobsReadCorrectSpanTypes:
         from phoenix.client.types.spans import SpanQuery
 
         project_name = f"cogniverse-{TENANT_ID}"
-        window_start = datetime.now(timezone.utc) - timedelta(hours=3)
+        window_start = datetime.now(timezone.utc) - timedelta(
+            hours=_module_lookback_hours()
+        )
         predicate = " or ".join(f"name == '{name}'" for name in span_names)
         query = SpanQuery().where(predicate)
         last_error: Exception | None = None
