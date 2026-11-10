@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from functools import partial
 
 import redis.asyncio as aioredis
 
@@ -53,10 +52,8 @@ from cogniverse_runtime.ingestion_worker.worker import (
     GRAPH_REDRIVE_KEY_PREFIX,
     WorkerConfig,
     _clear_graph_pending,
-    _default_processor,
     _finish_settlement,
     _is_graph_pending,
-    _mark_graph_pending,
     _process_job,
     _server_time_ms,
 )
@@ -268,12 +265,13 @@ async def run_reaper_once(
     config: WorkerConfig,
     *,
     min_idle_ms: int,
-    processor=None,
+    processor,
     count: int = 1,
 ) -> int:
     """One full PEL sweep. Returns the number of entries recovered
     (settled or reprocessed). Entries idle less than ``min_idle_ms`` —
-    a live worker's in-progress jobs — are never touched.
+    a live worker's in-progress jobs — are never touched. Reprocessed
+    entries run through ``processor``, the worker's own job processor.
 
     ``count`` stays 1 so each orphan is claimed only when it is about to be
     processed. A larger batch parks the tail behind a minutes-long re-drive
@@ -285,13 +283,6 @@ async def run_reaper_once(
     nothing are dropped from the group: every pod incarnation leaves one
     behind, and a reclaimed orphan's dead owner owns nothing once re-driven.
     """
-    if processor is None:
-        processor = partial(
-            _default_processor,
-            service_urls=config.inference_service_urls,
-            mark_graph_pending=partial(_mark_graph_pending, redis),
-            graph_deadline_s=config.graph_deadline_s,
-        )
     recovered = 0
     cursor = "0-0"
     while True:

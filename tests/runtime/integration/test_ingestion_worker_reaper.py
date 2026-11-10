@@ -193,6 +193,36 @@ class TestReaperRecovery:
         assert "cleanup_error" not in events[-1]
 
     @pytest.mark.asyncio
+    async def test_a_sweep_without_a_processor_claims_nothing(self, redis):
+        """Orphans are re-driven only through the processor the caller passes;
+        a sweep without one is refused before any entry changes owner."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-1"
+        job = await _orphan_job(
+            redis,
+            config,
+            ingest_id="ing_noproc",
+            sha="sha_noproc",
+            tenant="acme:acme",
+        )
+
+        with pytest.raises(
+            TypeError,
+            match=r"^run_reaper_once\(\) missing 1 required keyword-only "
+            r"argument: 'processor'$",
+        ):
+            await reaper.run_reaper_once(redis, config, min_idle_ms=0)
+
+        pending = await redis.xpending_range(
+            queue.QUEUE_STREAM, config.consumer_group, "-", "+", 10
+        )
+        assert [
+            (entry["message_id"], entry["consumer"], entry["times_delivered"])
+            for entry in pending
+        ] == [(job.message_id, "dead-1", 1)]
+        assert await queue.get_active(redis, "acme:acme") == 1
+
+    @pytest.mark.asyncio
     async def test_orphans_are_claimed_one_at_a_time(self, redis):
         """While the reaper re-drives one orphan, the remaining orphans must
         still belong to the dead consumer — claiming a batch up front parks
@@ -1142,8 +1172,17 @@ class TestReaperRecovery:
 
         # Next sweep redelivers (bumping to 4 > cap): it must skip the settle
         # and only re-publish the terminal + ack.
-        recovered = await reaper.run_reaper_once(redis, config, min_idle_ms=0)
+        processed: list = []
+
+        async def _proc(job):
+            processed.append(job.ingest_id)
+            return {"status": "success", "video_id": job.ingest_id, "results": {}}
+
+        recovered = await reaper.run_reaper_once(
+            redis, config, min_idle_ms=0, processor=_proc
+        )
         assert recovered == 1
+        assert processed == []
         dead = await redis.xrange(reaper.DEAD_STREAM)
         assert len(dead) == 1, "crash-redelivery duplicated the dead entry"
         assert dead[0][1]["times_delivered"] == "4"
