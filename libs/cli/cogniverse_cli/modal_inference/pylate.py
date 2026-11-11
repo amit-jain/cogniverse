@@ -23,11 +23,11 @@ _PYLATE_PACKAGES = (
     "datasets==4.8.4",
     "numpy==2.4.4",
     "pydantic==2.13.0",
-    "sentence-transformers==5.1.1",
+    "sentence-transformers==5.3.0",
     "torch==2.8.0",
-    "transformers==4.56.2",
+    "transformers==5.3.0",
 )
-_PYLATE_PIN = "pylate==1.4.0"
+_PYLATE_PIN = "pylate==1.6.0"
 
 
 def _pylate_image() -> modal.Image:

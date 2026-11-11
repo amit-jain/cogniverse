@@ -54,11 +54,11 @@ RUN pip install --no-cache-dir \
         fastapi==0.135.3 \
         "uvicorn[standard]==0.44.0" \
         pydantic==2.13.0 \
-        sentence-transformers==5.1.1 \
-        transformers==4.56.2 \
+        sentence-transformers==5.3.0 \
+        transformers==5.3.0 \
         datasets==4.8.4 \
         numpy==2.4.4 \
-    && pip install --no-cache-dir --no-deps pylate==1.4.0
+    && pip install --no-cache-dir --no-deps pylate==1.6.0
 
 # The module is import-free of cogniverse packages by design, so the
 # image carries just this one file. Build from the REPO ROOT:

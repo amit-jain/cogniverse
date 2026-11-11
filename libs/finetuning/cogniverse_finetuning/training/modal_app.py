@@ -34,15 +34,15 @@ app = modal.App("cogniverse-finetuning")
 # Packages are pinned to the versions in uv.lock, so the remote trainers run
 # against the same library APIs as the local ones.
 IMAGE_PACKAGES = [
-    "transformers==4.56.2",
+    "transformers==5.3.0",
     "trl==1.1.0",
-    "peft==0.17.1",
+    "peft==0.20.0",
     "accelerate==1.13.0",
     "torch==2.8.0",
     "datasets==4.8.4",
-    "sentence-transformers==5.1.1",
+    "sentence-transformers==5.3.0",
     "boto3==1.43.46",
-    "huggingface-hub==0.36.2",
+    "huggingface-hub==1.16.1",
 ]
 image = modal.Image.debian_slim(python_version="3.12").pip_install(*IMAGE_PACKAGES)
 
@@ -92,7 +92,7 @@ def train_sft_remote(
     # 2. Load model
     model = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16 if config.get("fp16", True) else torch.float32,
+        dtype=torch.float16 if config.get("fp16", True) else torch.float32,
         device_map="auto",
         cache_dir="/cache",
     )
@@ -216,13 +216,13 @@ def train_dpo_remote(
     # Load models (trainable + reference)
     model = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16 if config.get("fp16", True) else torch.float32,
+        dtype=torch.float16 if config.get("fp16", True) else torch.float32,
         device_map="auto",
         cache_dir="/cache",
     )
     model_ref = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16 if config.get("fp16", True) else torch.float32,
+        dtype=torch.float16 if config.get("fp16", True) else torch.float32,
         device_map="auto",
         cache_dir="/cache",
     )

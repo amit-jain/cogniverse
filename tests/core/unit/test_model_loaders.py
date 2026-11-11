@@ -16,7 +16,7 @@ from cogniverse_core.common.models.model_loaders import (
 _REMOTE_ONLY_SUBSTRINGS = (
     "ColQwen3/Tomoro models are remote-only",
     "inference_service_url",
-    "transformers>=4.57",
+    "They have no in-process loader.",
 )
 
 _MISSING_PYLATE_MESSAGE = (
@@ -116,12 +116,11 @@ class TestColBERTModelLoaderMissingPylate:
 
 @pytest.mark.unit
 class TestColQwen3RemoteOnlyGuard:
-    """ColQwen3/Tomoro (model_type ``qwen3_vl``) has no local in-process
-    loader: the pinned transformers (4.56.2, capped by pylate) lacks
-    ``qwen3_vl`` support and colpali_engine mis-maps it to ``idefics3``,
-    so a local load crashes with a bare ``KeyError: 'qwen3_vl_text'``.
-    The loaders must turn that into a clear remote-only RuntimeError that
-    tells the operator to serve via vLLM and set ``inference_service_url``.
+    """ColQwen3/Tomoro (model_type ``qwen3_vl``) is served by vLLM only and
+    has no in-process loader. The loaders raise a clear remote-only
+    RuntimeError that tells the operator to serve via vLLM and set
+    ``inference_service_url``, including when a local load fails with the
+    ``qwen3_vl`` architecture signature.
     """
 
     @pytest.fixture(autouse=True)
@@ -1815,5 +1814,5 @@ def test_colpali_processor_loads_its_pinned_revision(
         ("model", model_name),
         ("processor", model_name),
     ]
-    assert set(calls[0][2]) == {"torch_dtype"}
+    assert set(calls[0][2]) == {"dtype"}
     assert calls[1][2] == {"revision": processor_revision}

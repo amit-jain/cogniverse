@@ -2413,9 +2413,8 @@ therefore cannot reuse a client authenticated with another key. A config's
 profiles on one service keep separate wrappers.
 
 **ColQwen3/Tomoro is remote-only.** `TomoroAI/tomoro-colqwen3-embed-4b`
-(architecture `qwen3_vl`) has no in-process loader: the pinned
-`transformers` (4.56.2, capped by pylate) lacks `qwen3_vl` support and
-`colpali_engine` mis-maps it to `idefics3`. Constructing the local
+(architecture `qwen3_vl`) is served by vLLM only and has no in-process
+loader. Constructing the local
 `ColPaliModelLoader`/`ColQwenModelLoader` (or the corresponding query
 encoder) for such a model without `remote_inference_url` raises a clear
 `RuntimeError` directing the operator to serve via vLLM and set

@@ -134,13 +134,10 @@ newgrp render
 
 #### Why ROCm 6.4 (and not 7.0)?
 
-The ROCm wheel index pin in `pyproject.toml` is `rocm6.4`. ROCm 6.3 added
-support for Strix Halo / gfx1151, so 6.4 covers it. Bumping to ROCm 7.0
-would require `torch>=2.10.0`, which forces `colpali-engine>=0.3.15`,
-which requires `transformers>=5.3.0`. But `pylate==1.4.0` (latest release)
-caps `transformers<=4.56.2`, so the upgrade chain is blocked upstream
-until pylate ships a transformers v5–compatible release. Revisit when
-that happens.
+The ROCm wheel index pin in `pyproject.toml` is `rocm6.4`, which publishes
+`torch==2.8.0+rocm6.4`, the workspace torch pin. ROCm 6.3 added support for
+Strix Halo / gfx1151, so 6.4 covers it. The ROCm 7.0 index starts at
+`torch==2.10.0`.
 
 ### 3. Start Core Services
 

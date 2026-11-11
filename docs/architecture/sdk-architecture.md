@@ -756,8 +756,8 @@ Heavy ML dependencies are declared in **root** `pyproject.toml` for shared insta
 [project]
 dependencies = [
     "torch==2.8.0",
-    "transformers==4.56.2",
-    "colpali-engine==0.3.13",
+    "transformers==5.3.0",
+    "colpali-engine==0.3.18",
     # ... shared across all packages
 ]
 ```

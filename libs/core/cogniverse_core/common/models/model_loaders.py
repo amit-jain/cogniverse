@@ -1326,18 +1326,16 @@ class RemoteClapClient:
 
 _REMOTE_ONLY_MESSAGE = (
     "ColQwen3/Tomoro models are remote-only — serve via vLLM and set "
-    "inference_service_url (profile inference_services.embedding). Local "
-    "in-process loading is unsupported (requires transformers>=4.57, blocked "
-    "by the pylate cap)."
+    "inference_service_url (profile inference_services.embedding). They have "
+    "no in-process loader."
 )
 
 
 def _is_colqwen3(model_name: str) -> bool:
     """True for ColQwen3/Tomoro models, which have no local loader path.
 
-    Matches by model name (``colqwen3``/``tomoro``). The architecture is
-    ``qwen3_vl``, which the pinned ``transformers`` (4.56.2, capped by pylate)
-    cannot build and ``colpali_engine`` mis-maps to ``idefics3``.
+    Matches by model name (``colqwen3``/``tomoro``). These models are served
+    by vLLM only.
     """
     name = model_name.lower()
     return "colqwen3" in name or "tomoro" in name
@@ -1358,10 +1356,8 @@ def _raise_if_qwen3_vl(model_name: str, error: Exception) -> None:
         raise RuntimeError(_REMOTE_ONLY_MESSAGE) from error
 
 
-# Processor revisions for Hub repositories whose later revisions add
-# additional_chat_templates, which the pinned transformers (4.56.2) resolves
-# to a path of None when it loads the processor online. The pinned revisions
-# carry the same tokenizer and image preprocessing.
+# Processor revision pinned per Hub repository, so a later upload cannot change
+# the tokenizer or image preprocessing the encoder uses.
 COLPALI_PROCESSOR_REVISIONS = {
     "vidore/colsmol-500m": "1aa9325cba7ed2b3b9b97ede4d55026322504902",
 }
@@ -1393,7 +1389,7 @@ class ColPaliModelLoader(ModelLoader):
             # Load model — avoid device_map parameter which uses accelerate's
             # meta tensor dispatch and causes NotImplementedError on repeated
             # loads in the same process.
-            model = ColIdefics3.from_pretrained(self.model_name, torch_dtype=dtype)
+            model = ColIdefics3.from_pretrained(self.model_name, dtype=dtype)
             model.eval()  # PyTorch evaluation mode (no dropout/batchnorm)
             if device != "cpu":
                 model = model.to(device)
@@ -1478,7 +1474,7 @@ class ColQwenModelLoader(ModelLoader):
             # Load model
             model = model_class.from_pretrained(
                 self.model_name,
-                torch_dtype=dtype,
+                dtype=dtype,
                 device_map=device,
                 attn_implementation=attn_implementation,
             ).eval()

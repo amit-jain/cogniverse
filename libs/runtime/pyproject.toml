@@ -41,7 +41,7 @@ dependencies = [
     # CLAP acoustic embeddings import transformers directly
     # (cogniverse_core.common.models.audio_embedding_generator, which the
     # runtime runs for audio segments).
-    "transformers==4.56.2",
+    "transformers==5.3.0",
     # In-process Whisper (openai-whisper, faster-whisper) lives in the
     # whisper-local extra so the default runtime image relies on the
     # cluster vLLM ASR sidecar instead of shipping ~3 GB of model code.

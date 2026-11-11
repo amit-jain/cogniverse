@@ -17,7 +17,7 @@ _image = (
         "pydantic==2.13.0",
         "soundfile==0.13.1",
         "torch==2.8.0",
-        "transformers==4.56.2",
+        "transformers==5.3.0",
         extra_index_url="https://download.pytorch.org/whl/cu128",
     )
     .env(

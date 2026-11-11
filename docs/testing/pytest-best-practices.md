@@ -290,9 +290,8 @@ immediately for any ColQwen3/Tomoro model name, directing callers to
 
 ```text
 ColQwen3/Tomoro models are remote-only — serve via vLLM and set
-inference_service_url (profile inference_services.embedding). Local
-in-process loading is unsupported (requires transformers>=4.57, blocked
-by the pylate cap).
+inference_service_url (profile inference_services.embedding). They have
+no in-process loader.
 ```
 
 Tests marked `requires_inference("vllm_colpali")` therefore exercise ColPali

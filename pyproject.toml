@@ -41,13 +41,13 @@ dependencies = [
     "dspy==3.4.0",
     "openai-whisper==20250625",
     "ollama==0.6.1",
-    "sentence-transformers==5.1.1",
+    "sentence-transformers==5.3.0",
     "mem0ai==1.0.11",
     # Machine Learning
     "torch==2.8.0",
-    "transformers==4.56.2",
-    "colpali-engine==0.3.13",
-    "gliner==0.2.26",
+    "transformers==5.3.0",
+    "colpali-engine==0.3.18",
+    "gliner==0.2.30",
     "xgboost==3.2.0",
     "scikit-learn==1.8.0",
     # Search & Retrieval
@@ -142,11 +142,8 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 # rocm6.4 publishes torch==2.8.0+rocm6.4, matching the project's torch pin.
-# Strix Halo (gfx1151) support landed in ROCm 6.3, so 6.4 is fully supported.
-# Bumping to rocm7.0 requires torch>=2.10.0, which would force colpali-engine
-# 0.3.15 which in turn requires transformers>=5.3.0 — and pylate 1.4.0 (the
-# latest release) caps transformers<=4.56.2, so the upgrade path is blocked
-# upstream until pylate ships a transformers v5–compatible release.
+# transformers is pinned to 5.3.0, the only release both colpali-engine
+# 0.3.18 (>=5.3.0) and pylate 1.6.0 (<=5.3.0) accept.
 [[tool.uv.index]]
 name = "pytorch-rocm"
 url = "https://download.pytorch.org/whl/rocm6.4"
@@ -315,7 +312,7 @@ dev = [
     # pylate is a test-only parity oracle (vLLM LateOn/DenseOn round-trips)
     # and future finetuning tool; production serves these models via vLLM
     # through Remote*Loader and never imports pylate at runtime.
-    "pylate==1.4.0",
+    "pylate==1.6.0",
     "prometheus-client==0.25.0",
     # Unpacks the Clotho evaluation audio the omni-embedding comparison
     # re-records from.

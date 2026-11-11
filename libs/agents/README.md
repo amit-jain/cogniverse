@@ -216,10 +216,10 @@ pip install cogniverse-agents
 
 **Optional local inference (`torch-local`):**
 - `torch==2.8.0`
-- `transformers==4.56.2`
-- `colpali-engine==0.3.13`
-- `sentence-transformers==5.1.1`
-- `gliner==0.2.26`
+- `transformers==5.3.0`
+- `colpali-engine==0.3.18`
+- `sentence-transformers==5.3.0`
+- `gliner==0.2.30`
 
 **External (Optimization):**
 - `xgboost==3.2.0`

@@ -27,9 +27,8 @@ from cogniverse_agents.search_agent import SearchInput
 logger = logging.getLogger(__name__)
 
 # Ingestion embeds through the profile's inference_services.embedding
-# service; the tomoro model these profiles pin cannot load in-process
-# (pylate caps transformers below the 4.57 it needs), so the endpoint
-# must be provisioned or every document fails to embed.
+# service; the tomoro model these profiles pin is served only by vLLM, so
+# the endpoint must be provisioned or every document fails to embed.
 pytestmark = [pytest.mark.requires_inference("vllm_colpali")]
 
 

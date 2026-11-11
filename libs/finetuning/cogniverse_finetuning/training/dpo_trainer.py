@@ -146,14 +146,14 @@ class DPOFinetuner:
         fp16 = config.get("fp16", True)
         model = AutoModelForCausalLM.from_pretrained(
             self.base_model,
-            torch_dtype=torch.float16 if fp16 else torch.float32,
+            dtype=torch.float16 if fp16 else torch.float32,
             device_map="auto",
         )
 
         # DPOTrainer requires a reference model (frozen copy)
         model_ref = AutoModelForCausalLM.from_pretrained(
             self.base_model,
-            torch_dtype=torch.float16 if fp16 else torch.float32,
+            dtype=torch.float16 if fp16 else torch.float32,
             device_map="auto",
         )
 

@@ -128,7 +128,6 @@ def one_step_lora_run():
         "adapter_config.json",
         "adapter_model.safetensors",
         "checkpoint-1",
-        "special_tokens_map.json",
         "tokenizer.json",
         "tokenizer_config.json",
         "training_args.bin",
