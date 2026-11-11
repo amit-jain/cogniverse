@@ -153,6 +153,10 @@ inference:
       # hits and only fills the pod's memory.
       - "--mm-processor-cache-gb"
       - "0"
+    # Eager mode runs every step at its own token count, so each new prompt
+    # length is a new GEMM shape; tuning one stalls decoding (75 s for a
+    # 176-token answer). Tuned shapes still apply.
+    tunableOpTuning: false
     resources:
       limits:
         cpu: "4"
@@ -181,6 +185,8 @@ inference:
       - "0.20"
       - "--max-num-seqs"
       - "1"
+    # Eager mode, like the student: a new prompt length is a new GEMM shape.
+    tunableOpTuning: false
     resources:
       limits:
         cpu: "4"

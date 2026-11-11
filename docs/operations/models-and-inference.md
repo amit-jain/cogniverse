@@ -678,10 +678,15 @@ pass with tuning on writes a new file.
 `inference.<service>.tunableOpTuning: false` renders
 `PYTORCH_TUNABLEOP_TUNING=0`: tuned shapes from the results file still apply,
 and a shape the file lacks runs the default kernel instead of being tuned on
-the request path. `vllm_colpali` sets it on the ROCm overlay. Its batched step
-lengths vary with the mix of concurrent queries and images, and tuning one new
-length stalls every queued request (31 s for a new 1,031-token image length,
-against 0.76 s once tuned).
+the request path. The ROCm overlay sets it on `vllm_colpali` and
+`vllm_omni_embed`, whose batched step lengths vary with the mix of concurrent
+inputs: tuning one new length stalls every queued request (31 s for a new
+1,031-token image length, against 0.76 s once tuned). It also sets it on
+`vllm_llm_student` and `vllm_llm_teacher`, which run `--enforce-eager`: each
+step runs at its own token count, so every new prompt length is a new shape,
+and tuning them stalled a 176-token student answer for 75 s.
+`tests/charts/test_inference_chart.py` fails any eager-mode ROCm server that
+tunes.
 
 ---
 

@@ -1791,14 +1791,14 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
         "code_colbert_pylate",
         "vllm_omni_embed",
     }, rocm_pods
-    # vllm_colpali replays its results file without tuning new shapes: its
-    # batched steps vary in length, and tuning an unseen one stalls the
-    # engine for every queued request.
+    # These replay their results file without tuning new shapes: their step
+    # lengths vary (batched mixes, or eager-mode prompts), and tuning an
+    # unseen one stalls the engine for every queued request.
     expected_tuning = {
         "vllm_colpali": "0",
         "vllm_asr": "1",
-        "vllm_llm_student": "1",
-        "vllm_llm_teacher": "1",
+        "vllm_llm_student": "0",
+        "vllm_llm_teacher": "0",
         "denseon": "1",
         "vllm_omni_embed": "0",
     }
@@ -1815,6 +1815,44 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
     for key, dep in deps.items():
         if not _is_rocm(dep):
             assert not (set(_inference_env(deps, key)) & _TUNABLEOP_VARS), key
+
+
+def _eager_rocm_tuning(deps: dict[str, dict]) -> dict[str, str]:
+    """PYTORCH_TUNABLEOP_TUNING of every ROCm pod whose server runs
+    ``--enforce-eager``, by service."""
+    return {
+        key: _inference_env(deps, key).get("PYTORCH_TUNABLEOP_TUNING", "")
+        for key, dep in deps.items()
+        if _is_rocm(dep)
+        and "--enforce-eager"
+        in dep["spec"]["template"]["spec"]["containers"][0].get("args", [])
+    }
+
+
+def test_eager_mode_rocm_servers_never_tune_online():
+    """An eager-mode server runs each step at its own token count, so every
+    new prompt length is a GEMM shape the results file lacks, and tuning it
+    stalls decoding mid-answer. Each one replays its file without tuning."""
+    deps = _inference_deployments(_render(values="values.rocm.yaml"))
+
+    assert _eager_rocm_tuning(deps) == {
+        "vllm_llm_student": "0",
+        "vllm_llm_teacher": "0",
+    }
+
+
+def test_eager_mode_tuning_check_flags_a_server_that_tunes():
+    deps = _inference_deployments(
+        _render(
+            "inference.vllm_llm_student.tunableOpTuning=true",
+            values="values.rocm.yaml",
+        )
+    )
+
+    assert _eager_rocm_tuning(deps) == {
+        "vllm_llm_student": "1",
+        "vllm_llm_teacher": "0",
+    }
 
 
 def test_tunableop_tuning_follows_the_per_service_toggle():
