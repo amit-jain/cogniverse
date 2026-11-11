@@ -14,9 +14,13 @@ For each claimed job:
      XACK the queue message.
 
 Errors before durable content exists land as a terminal ``failed`` event and
-are ACKed. Once content has been fed, a graph-stage error lands as nonterminal
-``retrying`` and remains in the PEL; ``reaper.py`` XAUTOCLAIMs it back to a
-live consumer and re-drives the stable document ids until the graph completes.
+are ACKed, except a failure on a service another attempt can reach (5xx,
+refused connection, timeout): that lands as nonterminal ``retrying`` and
+remains in the PEL until the reaper re-drives it or dead-letters it past
+``reaper_max_deliveries``. Once content has been fed, a graph-stage error
+lands as nonterminal ``retrying`` and remains in the PEL; ``reaper.py``
+XAUTOCLAIMs it back to a live consumer and re-drives the stable document ids
+until the graph completes.
 """
 
 from __future__ import annotations
@@ -79,6 +83,17 @@ class IngestPipelineError(RuntimeError):
     ``process_video_async`` returns a failed-status dict rather than raising;
     raising routes it through the worker's failure path (``state='failed'``,
     no ``mark_done``).
+    """
+
+
+class TransientIngestFailure(IngestPipelineError):
+    """The pipeline failed on a service another attempt can reach: it
+    answered 5xx, refused the connection or timed out (a model service
+    stopped for a teacher run, a pod restarting).
+
+    Nonterminal: the job stays in the PEL and keeps its tenant slot and
+    in-flight marker, and the reaper re-drives it until it completes or
+    reaches ``reaper_max_deliveries``.
     """
 
 
@@ -145,6 +160,8 @@ def _raise_if_pipeline_failed(result: object) -> None:
             reasons = result.get("errors") or []
             if reasons:
                 error = f"{error} [{describe_segment_failures(reasons)}]"
+            if status == "failed" and result.get("transient") is True:
+                raise TransientIngestFailure(str(error))
             raise IngestPipelineError(str(error))
 
 
@@ -943,6 +960,7 @@ async def _run_job(
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
     retrying = False
+    transient = False
     terminal_event: dict
     # The heartbeat starts before ANY other work: telemetry cold init and
     # the running publish can stall, and the claim must never look
@@ -1031,6 +1049,22 @@ async def _run_job(
                 }
                 job_span.set_attribute("job.outcome", "retrying")
                 job_span.set_attribute("job.error_type", type(exc).__name__)
+            except TransientIngestFailure as exc:
+                logger.warning(
+                    "Ingest job %s failed on a service another attempt can "
+                    "reach; it stays pending for the reaper: %s",
+                    job.ingest_id,
+                    exc,
+                )
+                transient = True
+                terminal_event = {
+                    "state": "retrying",
+                    "ingest_id": job.ingest_id,
+                    "error": _without_local_paths(str(exc)),
+                    "error_type": type(exc).__name__,
+                }
+                job_span.set_attribute("job.outcome", "retrying")
+                job_span.set_attribute("job.error_type", type(exc).__name__)
             except Exception as exc:
                 logger.exception("Ingest job %s failed", job.ingest_id)
                 # Guard str(exc): an exception whose __str__ itself raises would
@@ -1053,6 +1087,12 @@ async def _run_job(
     finally:
         stop_heartbeat.set()
         await heartbeat
+
+    if transient:
+        await queue.publish_status(
+            redis, job.ingest_id, terminal_event, tenant_id=job.tenant_id
+        )
+        return
 
     if retrying:
         # _default_processor writes this before entering the graph boundary.

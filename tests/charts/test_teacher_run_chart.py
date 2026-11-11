@@ -333,12 +333,15 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             ],
         ],
     }
+    servers, ingestor = PAUSED[:3], PAUSED[3]
     assert templates["make-room-for-teacher"]["steps"] == [
         [_pause_step("record-pause", "pause-serving")],
-        [_scale(f"stop-{d}", d, "0") for d, _ in PAUSED],
+        [_scale(f"stop-{ingestor[0]}", ingestor[0], "0")],
+        [_wait(f"gone-{ingestor[0]}", "wait-pods-gone", "selector", SELECTORS[3])],
+        [_scale(f"stop-{d}", d, "0") for d, _ in servers],
         [
             _wait(f"gone-{d}", "wait-pods-gone", "selector", selector)
-            for (d, _), selector in zip(PAUSED, SELECTORS)
+            for (d, _), selector in zip(servers, SELECTORS[:3])
         ],
         [_scale("start-teacher", TEACHER, "1")],
         [_wait("wait-teacher", "wait-ready", "deployment", TEACHER)],
@@ -364,8 +367,10 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
                 "app.kubernetes.io/component=inference-vllm_llm_teacher",
             )
         ],
-        [_scale(f"start-{d}", d, replicas) for d, replicas in PAUSED],
-        [_wait(f"wait-{d}", "wait-ready", "deployment", d) for d, _ in PAUSED],
+        [_scale(f"start-{d}", d, replicas) for d, replicas in servers],
+        [_wait(f"wait-{d}", "wait-ready", "deployment", d) for d, _ in servers],
+        [_scale(f"start-{ingestor[0]}", ingestor[0], ingestor[1])],
+        [_wait(f"wait-{ingestor[0]}", "wait-ready", "deployment", ingestor[0])],
         [_pause_step("clear-pause", "resume-serving")],
     ]
     pause = templates["serving-pause"]["container"]
@@ -433,13 +438,44 @@ def test_the_restore_counts_follow_the_chart_replica_counts():
     assert templates["restore-serving"]["steps"][2] == [
         _scale("start-cogniverse-vllm-colpali", "cogniverse-vllm-colpali", "1"),
         _scale("start-cogniverse-vllm-asr", "cogniverse-vllm-asr", "1"),
-        _scale("start-cogniverse-ingestor", "cogniverse-ingestor", "3"),
     ]
     assert [s["name"] for s in templates["restore-serving"]["steps"][3]] == [
         "wait-cogniverse-vllm-colpali",
         "wait-cogniverse-vllm-asr",
+    ]
+    assert templates["restore-serving"]["steps"][4] == [
+        _scale("start-cogniverse-ingestor", "cogniverse-ingestor", "3"),
+    ]
+    assert [s["name"] for s in templates["restore-serving"]["steps"][5]] == [
         "wait-cogniverse-ingestor",
     ]
+
+
+def test_without_an_ingestor_the_teacher_run_pauses_only_the_model_services():
+    docs = _render("ingestor.enabled=false")
+    templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
+    names = {
+        name: [[step["name"] for step in group] for group in templates[name]["steps"]]
+        for name in ("make-room-for-teacher", "restore-serving")
+    }
+    servers = [d for d, _ in PAUSED[:3]]
+
+    assert names == {
+        "make-room-for-teacher": [
+            ["record-pause"],
+            [f"stop-{d}" for d in servers],
+            [f"gone-{d}" for d in servers],
+            ["start-teacher"],
+            ["wait-teacher"],
+        ],
+        "restore-serving": [
+            ["stop-teacher"],
+            ["teacher-gone"],
+            [f"start-{d}" for d in servers],
+            [f"wait-{d}" for d in servers],
+            ["clear-pause"],
+        ],
+    }
 
 
 def test_the_workflow_account_may_scale_exactly_the_teacher_and_the_paused():

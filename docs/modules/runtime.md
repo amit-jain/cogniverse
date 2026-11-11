@@ -289,6 +289,15 @@ attempt, so a paused Vespa costs ~154s per attempt, never a restart.
 
 ### Queued ingestion transaction
 
+A pipeline failure on a service another attempt can reach — a 5xx, a refused
+connection or a timeout anywhere in the exception's cause chain
+(`is_transient_failure`), such as ASR stopped for a teacher run — marks the
+failed envelope `transient`, and the worker raises `TransientIngestFailure`:
+it publishes a nonterminal `retrying` event and keeps the in-flight marker,
+tenant concurrency slot and Redis Streams pending entry. The reaper re-drives
+the job like any orphaned entry and dead-letters it past
+`INGEST_REAPER_MAX_DELIVERIES`. Any other failure is a terminal `failed`.
+
 The ingestion worker treats content feed and knowledge-graph extraction as one
 durable transaction. Immediately after content is fed, and before entering the
 graph boundary, it writes `ingest:graph-pending:<message_id>` in Redis. A graph

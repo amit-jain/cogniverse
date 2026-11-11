@@ -826,7 +826,8 @@ the cluster does not serve:
   included: record the serving pause with ``optimization_cli --mode
   pause-serving`` (run from this checkout against the cluster Vespa's host
   port, with the config map the step mounts), scale the paused deployments
-  to 0 and wait for their pods to be gone, scale the teacher up and wait for
+  to 0 and wait for their pods to be gone (the ingestor first, then the model
+  services), scale the teacher up and wait for
   its rollout, then for it to report its model within its boot deadline
   (``probe_teacher_endpoint``) and answer a completion. It refuses a
   template whose steps start the teacher before the stopped pods exit, do
@@ -837,7 +838,8 @@ the cluster does not serve:
   waits on that mutex. At session end (``ensure_host_ollama`` finalizer,
   ``pytest_sessionfinish``, ``atexit``, SIGTERM/SIGHUP) it runs
   ``restore-serving``: teacher to 0 and its pod gone, paused deployments
-  back to their template counts and ready, ``--mode resume-serving``, then
+  back to their template counts and ready (model services, then the ingestor),
+  ``--mode resume-serving``, then
   stops and deletes the holder. A teacher that does not stop leaves the paused
   deployments down and the mutex held, so nothing starts beside it. The
   holder's exit handler is the template's ``restore-serving`` and its hold

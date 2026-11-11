@@ -477,11 +477,12 @@ class TestTeacherRunPlan:
             "cogniverse",
         )
         assert plan.teacher == ScaleStep("cogniverse-vllm-llm-teacher", 1)
+        # The ingestor stops first, while the services it calls still serve.
         assert plan.paused == (
+            ScaleStep("cogniverse-ingestor", 2),
             ScaleStep("cogniverse-vllm-colpali", 1),
             ScaleStep("cogniverse-vllm-omni-embed", 1),
             ScaleStep("cogniverse-vllm-asr", 1),
-            ScaleStep("cogniverse-ingestor", 2),
         )
         assert plan.services == ("vllm_colpali", "vllm_omni_embed", "vllm_asr")
         pause = plan.make_room[0][0]
@@ -492,13 +493,19 @@ class TestTeacherRunPlan:
         )
         assert dict(pause.env)["BACKEND_URL"] == "http://cogniverse-vespa"
         assert dict(pause.env)["BACKEND_PORT"] == "8080"
-        assert plan.make_room[2] == tuple(
+        assert plan.make_room[2] == (
+            GoneStep(
+                "app.kubernetes.io/instance=cogniverse,"
+                "app.kubernetes.io/component=ingestor",
+                1800,
+            ),
+        )
+        assert plan.make_room[4] == tuple(
             GoneStep(f"app.kubernetes.io/instance=cogniverse,{component}", 1800)
             for component in (
                 "app.kubernetes.io/component=inference-vllm_colpali",
                 "app.kubernetes.io/component=inference-vllm_omni_embed",
                 "app.kubernetes.io/component=inference-vllm_asr",
-                "app.kubernetes.io/component=ingestor",
             )
         )
         assert plan.make_room[-1] == (ReadyStep("cogniverse-vllm-llm-teacher", 1800),)
@@ -509,9 +516,11 @@ class TestTeacherRunPlan:
                 1800,
             ),
         )
+        # The services are ready before the ingestor that calls them starts.
         assert plan.restore[3] == tuple(
-            ReadyStep(step.deployment, 1800) for step in plan.paused
+            ReadyStep(step.deployment, 1800) for step in plan.paused[1:]
         )
+        assert plan.restore[5] == (ReadyStep("cogniverse-ingestor", 1800),)
 
 
 def _workflow(name: str, phase: str, holding=(), waiting=()) -> dict:

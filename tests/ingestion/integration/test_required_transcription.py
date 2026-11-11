@@ -26,7 +26,7 @@ from cogniverse_core.common.models.whisper_transcription import (
 from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
-from cogniverse_runtime.ingestion_worker import idempotency, queue
+from cogniverse_runtime.ingestion_worker import idempotency, queue, reaper
 from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
 from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _process_job
 from cogniverse_runtime.task_events import INGESTION, TaskEventStore, stream_event
@@ -107,6 +107,56 @@ def failing_asr():
         yield f"http://127.0.0.1:{server.server_port}", entered, release
     finally:
         release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+@pytest.fixture
+def recovering_asr():
+    """An ASR server that answers 503, as one stopping for a teacher run
+    does, until ``recovered`` is set, and then transcribes every chunk as
+    "hello there"."""
+    recovered = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"openai/whisper-tiny"}]}')
+
+        def do_POST(self):
+            sent = self.rfile.read(int(self.headers["Content-Length"]))
+            if not recovered.is_set():
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b'{"detail":"transcription service unavailable"}')
+                return
+            audio = sent[sent.index(b"RIFF") : sent.rindex(b"\r\n--")]
+            seconds = len(pcm16_wav_samples(audio)) / 16000
+            answer = {"text": " hello there"}
+            if b'name="response_format"\r\n\r\nverbose_json\r\n' in sent:
+                answer.update(
+                    language="en",
+                    duration=str(seconds),
+                    segments=[{"start": 0.0, "end": 1.0, "text": " hello there"}],
+                )
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", recovered
+    finally:
         server.shutdown()
         server.server_close()
         thread.join(5)
@@ -305,19 +355,36 @@ async def run_job(redis, pipeline, video):
 
 
 @pytest.mark.asyncio
-async def test_asr_failure_fails_job_and_allows_plain_resubmission(
-    job_redis, failing_asr, tmp_path
+async def test_an_asr_outage_leaves_the_job_pending_until_the_reaper_completes_it(
+    job_redis, recovering_asr, tmp_path
 ):
-    endpoint, _, release = failing_asr
-    release.set()
+    """A 5xx from ASR is an outage another attempt gets past: the job lands
+    as ``retrying``, keeps its queue entry, tenant slot and in-flight marker
+    (a resubmission joins it), and the reaper's re-drive completes it once
+    ASR answers again."""
+    endpoint, recovered = recovering_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
     pipeline = transcription_pipeline(tmp_path, endpoint)
+
     submitted, events = await run_job(job_redis, pipeline, video)
-    assert [event["state"] for event in events] == ["queued", "running", "failed"]
-    assert events[-1]["error_type"] == "IngestPipelineError"
+
+    assert [event["state"] for event in events] == ["queued", "running", "retrying"]
+    assert {k: events[-1][k] for k in ("error", "error_type")} == {
+        "error": (
+            "Required transcription failed: 503 Server Error: Service "
+            f"Unavailable for url: {endpoint}/v1/audio/transcriptions "
+            "(Context: content_path=spoken.mp4, stage=transcription, "
+            "profile=transcription)"
+        ),
+        "error_type": "TransientIngestFailure",
+    }
+    config = WorkerConfig()
+    pending = await job_redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+    assert pending["pending"] == 1
+    assert await queue.get_active(job_redis, pipeline.tenant_id) == 1
     assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) is None
-    retried = await enqueue_ingestion(
+    joined = await enqueue_ingestion(
         job_redis,
         task_events=TaskEventStore(job_redis),
         source_url=video.as_uri(),
@@ -325,9 +392,33 @@ async def test_asr_failure_fails_job_and_allows_plain_resubmission(
         profile="transcription",
         tenant_id=pipeline.tenant_id,
     )
-    assert retried.existing is False
-    assert retried.state == "queued"
-    assert retried.ingest_id != submitted.ingest_id
+    assert (joined.existing, joined.ingest_id) == (True, submitted.ingest_id)
+
+    recovered.set()
+    config.consumer_id = "reaper"
+
+    async def process(job):
+        return await pipeline.process_video_async_with_strategies(video)
+
+    assert (
+        await reaper.run_reaper_once(
+            job_redis, config, min_idle_ms=0, processor=process
+        )
+        == 1
+    )
+
+    states = [
+        json.loads(fields["data"])["state"]
+        for _, fields in await job_redis.xrange(f"ingest:status:{submitted.ingest_id}")
+    ]
+    assert states == ["queued", "running", "retrying", "running", "complete"]
+    pending = await job_redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+    assert pending["pending"] == 0
+    assert await queue.get_active(job_redis, pipeline.tenant_id) == 0
+    assert (
+        await idempotency.get_done_ingest_id(job_redis, submitted.sha)
+        == submitted.ingest_id
+    )
 
 
 def test_transcription_failure_raises_and_writes_no_transcript(failing_asr, tmp_path):
@@ -385,6 +476,8 @@ async def test_concurrent_silent_video_succeeds_while_asr_request_fails(
     assert failed["status"] == "failed"
     assert failed["error_context"]["stage"] == "transcription"
     assert failed["error_context"]["content_path"] == str(spoken)
+    # A 503 is an outage another attempt can get past.
+    assert failed["transient"] is True
 
 
 @pytest.mark.asyncio
@@ -461,6 +554,8 @@ async def test_an_unusable_answer_for_sound_fails_the_job_after_every_attempt(
     assert failed["status"] == "failed"
     assert failed["error_context"]["stage"] == "transcription"
     assert failed["error"] == unusable_failure(video, text)
+    # The server answered; asking again gets the same unusable answer.
+    assert failed["transient"] is False
     assert len(posts) == 2 * TRANSCRIBE_ATTEMPTS
 
     submitted, events = await run_job(job_redis, pipeline, video)

@@ -45,6 +45,7 @@ from cogniverse_core.events import (
 )
 from cogniverse_core.ingestion.exceptions import (
     PipelineException,
+    is_transient_failure,
     wrap_content_error,
 )
 from cogniverse_foundation.config.utils import get_config
@@ -1139,6 +1140,7 @@ class VideoIngestionPipeline:
             results["error"] = str(e)
             results["error_type"] = type(e).__name__
             results["error_context"] = getattr(e, "context", {})
+            results["transient"] = is_transient_failure(e)
 
             # Emit error event
             if self.job_id:
@@ -1168,6 +1170,7 @@ class VideoIngestionPipeline:
             results["error"] = str(wrapped_error)
             results["error_type"] = type(wrapped_error).__name__
             results["error_context"] = wrapped_error.context
+            results["transient"] = is_transient_failure(e)
 
             # Emit error event
             if self.job_id:
@@ -1367,6 +1370,7 @@ class VideoIngestionPipeline:
                         "error_type": type(e).__name__,
                         "error_context": getattr(e, "context", {}),
                         "status": "failed",
+                        "transient": is_transient_failure(e),
                     }
                 except Exception as e:
                     wrapped_error = wrap_content_error(
@@ -1381,6 +1385,7 @@ class VideoIngestionPipeline:
                         "error_type": type(wrapped_error).__name__,
                         "error_context": wrapped_error.context,
                         "status": "failed",
+                        "transient": is_transient_failure(e),
                     }
 
         # Create tasks for all videos

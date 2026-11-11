@@ -650,6 +650,114 @@ class TestReaperRecovery:
         assert ttl_ms - 2_000 <= record_pttl <= ttl_ms, record_pttl
 
     @pytest.mark.asyncio
+    async def test_concurrent_transient_failures_each_stay_pending_with_their_own_error(
+        self, redis
+    ):
+        """Four jobs whose pipelines fail on an outage at the same moment
+        each publish ``retrying`` with their own error and keep their own
+        PEL entry, tenant slot and in-flight marker; none is settled."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-transient"
+        await queue.ensure_consumer_group(redis, config.consumer_group)
+        ids = [f"ing_transient_{i}" for i in range(4)]
+        for i, ingest_id in enumerate(ids):
+            await idempotency.mark_inflight(
+                redis, f"sha_transient_{i}", ingest_id, ttl_seconds=600
+            )
+            await queue.increment_active(redis, f"acme:t{i}")
+            await queue.submit(
+                redis,
+                ingest_id=ingest_id,
+                source_url=f"s3://b/{ingest_id}.mp4",
+                profile="video",
+                tenant_id=f"acme:t{i}",
+                sha=f"sha_transient_{i}",
+            )
+        jobs = await queue.claim(
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            count=4,
+            block_ms=1000,
+        )
+        assert sorted(j.ingest_id for j in jobs) == ids
+        all_running = asyncio.Barrier(4)
+
+        async def _asr_down(j):
+            await all_running.wait()
+            return {
+                "status": "failed",
+                "error": f"503 from ASR for {j.ingest_id}",
+                "transient": True,
+            }
+
+        await asyncio.gather(
+            *(worker._process_job(redis, j, config, processor=_asr_down) for j in jobs)
+        )
+
+        for i, ingest_id in enumerate(ids):
+            events = [e for _, e in await queue.read_status_since(redis, ingest_id)]
+            assert events[-1] == {
+                "state": "retrying",
+                "ingest_id": ingest_id,
+                "error": f"503 from ASR for {ingest_id}",
+                "error_type": "TransientIngestFailure",
+            }
+            assert await queue.get_active(redis, f"acme:t{i}") == 1
+            assert (
+                await redis.get(f"{idempotency.INFLIGHT_KEY_PREFIX}sha_transient_{i}")
+                == ingest_id
+            )
+            assert (
+                await idempotency.get_done_ingest_id(redis, f"sha_transient_{i}")
+                is None
+            )
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 4
+        assert await redis.keys(f"{worker.GRAPH_PENDING_KEY_PREFIX}*") == []
+
+    @pytest.mark.asyncio
+    async def test_a_transient_failure_is_dead_lettered_past_the_delivery_cap(
+        self, redis
+    ):
+        """An outage that never ends is retried, not looped forever: each
+        re-drive inside the cap runs the pipeline and lands ``retrying``, and
+        the sweep past the cap abandons the job to the dead stream with a
+        ``failed`` terminal and the tenant slot freed."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-transient-cap"
+        config.reaper_max_deliveries = 3
+        tenant, sha, ingest_id = "acme:outage", "sha_outage", "ing_outage"
+        await _orphan_job(redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant)
+        processed: list[str] = []
+
+        async def _asr_down(j):
+            processed.append(j.ingest_id)
+            return {"status": "failed", "error": "503 from ASR", "transient": True}
+
+        for _ in range(3):
+            assert (
+                await reaper.run_reaper_once(
+                    redis, config, min_idle_ms=0, processor=_asr_down
+                )
+                == 1
+            )
+
+        assert processed == [ingest_id, ingest_id]
+        states = [
+            e["state"] for _, e in await queue.read_status_since(redis, ingest_id)
+        ]
+        assert states == ["running", "retrying", "running", "retrying", "failed"]
+        dead = await redis.xrange(reaper.DEAD_STREAM)
+        assert [(f["ingest_id"], f["times_delivered"]) for _, f in dead] == [
+            (ingest_id, "4")
+        ]
+        assert await queue.get_active(redis, tenant) == 0
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+
+    @pytest.mark.asyncio
     async def test_reaper_redrives_marked_graph_stage_past_delivery_cap(
         self,
         redis,
