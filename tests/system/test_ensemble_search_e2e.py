@@ -554,7 +554,8 @@ class TestEnsembleSearchEndToEnd:
 
 
 def _create_mock_search_results(doc_scores):
-    """Helper to create mock SearchResult objects for testing"""
+    """SearchResult stand-ins carrying the source_id the Vespa backend stamps
+    on every hit, which the ensemble fuses source-granular legs on."""
     from unittest.mock import Mock
 
     results = []
@@ -564,6 +565,7 @@ def _create_mock_search_results(doc_scores):
         result.document.id = doc_id
         result.document.metadata = {
             "doc_id": doc_id,
+            "source_id": doc_id,
             "title": f"Title for {doc_id}",
         }
         result.score = score
