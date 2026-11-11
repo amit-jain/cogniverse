@@ -50,6 +50,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -1479,25 +1480,60 @@ def _runtime_fit_lines(start: datetime) -> list[re.Match]:
     return [m for m in map(_FIT_LINE.search, stdout.splitlines()) if m]
 
 
-def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
+def _published_window(api_base: str, served_model: str) -> int:
+    """The window the server behind ``api_base`` publishes for ``served_model``."""
+    service = urlparse(api_base)
+    models = json.loads(
+        _kubectl(
+            "get",
+            "--raw",
+            f"/api/v1/namespaces/{NAMESPACE}/services/{service.hostname}:"
+            f"{service.port}/proxy/v1/models",
+        )
+    )
+    (window,) = [m["max_model_len"] for m in models["data"] if m["id"] == served_model]
+    return window
+
+
+def _started_window(api_base: str) -> int:
+    """The ``--max-model-len`` the Deployment behind ``api_base`` starts with."""
+    deployment = json.loads(
+        _kubectl("get", "deploy", urlparse(api_base).hostname, "-o", "json")
+    )
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    argv = container.get("command", []) + container.get("args", [])
+    return int(argv[argv.index("--max-model-len") + 1])
+
+
+def test_a_pro_summary_of_hits_overflowing_its_model_is_fitted_to_its_window(
     phoenix_client_session,
 ):
     """A pro tenant's text summary enters on the auto alias, which the router
     serves from pro-reasoning, answered by the model the deployed routing binds
-    it to. The summarizer fits the threaded hits to the pro tier's window, the
-    teacher's: they overflow it, so it keeps the leading ones that fit, and the
+    it to: the teacher where it serves, the student where the teacher runs only
+    for optimization. The summarizer fits the threaded hits to that model's
+    window: they overflow it, so it keeps the leading ones that fit, and the
     request the router logs - its prompt tokens from the completion - fits the
     window with the completion the summarizer reserves."""
     llm_config = json.loads(_deployed_configmap("cogniverse-config", "config.json"))[
         "llm_config"
     ]
-    teacher, primary = llm_config["teacher"], llm_config["primary"]
-    window, reserved = teacher["context_window"], primary["max_tokens"]
-    allowance = window - reserved - ROUTED_PROMPT_MARGIN_TOKENS
+    primary = llm_config["primary"]
     routing = _deployed_routing()
     policy = _router_policy()
+    pro_served = routing.served_model_by_catalog["pro-reasoning"]
+    (pro,) = [
+        llm_config[role]
+        for role in ("primary", "teacher")
+        if llm_config[role]["model"].split("/", 1)[1] == pro_served
+    ]
+    window, reserved = (
+        _published_window(pro["api_base"], pro_served),
+        primary["max_tokens"],
+    )
+    allowance = window - reserved - ROUTED_PROMPT_MARGIN_TOKENS
     hits = json.loads(OVERFLOWING_HITS.read_text())
-    assert (window, reserved, allowance, len(hits)) == (4096, 1000, 3064, 10)
+    assert (window, reserved, len(hits)) == (_started_window(pro["api_base"]), 1000, 10)
 
     tenant_id = unique_id("prosummary")
     register_tenant_and_wait(tenant_id)
@@ -1551,12 +1587,12 @@ def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
     )
     assert served == {routing.served_model_by_catalog["pro-reasoning"]}
 
-    [fit] = [m for m in _runtime_fit_lines(start) if m["model"] == teacher["model"]]
+    [fit] = [m for m in _runtime_fit_lines(start) if m["model"] == pro["model"]]
     kept, cut, counted = int(fit["kept"]), int(fit["cut"]), int(fit["tokens"])
-    assert (int(fit["total"]), fit["model"]) == (10, teacher["model"])
+    assert (int(fit["total"]), fit["model"]) == (10, pro["model"])
     assert kept < 10
     assert counted <= allowance
-    # The teacher reports the prompt it was sent, with the router's reasoning
+    # The pro model reports the prompt it was sent, with the router's reasoning
     # switch the count leaves to the margin.
     assert 0 <= prompt_tokens - counted <= ROUTED_PROMPT_MARGIN_TOKENS
     assert prompt_tokens + reserved <= window
@@ -1567,6 +1603,7 @@ def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
                 "request_id": request_id,
                 "decision": decision,
                 "cluster": envoy[request_id].cluster,
+                "model": pro["model"],
                 "kept_whole": kept,
                 "cut_chars": cut,
                 "counted_tokens": counted,
