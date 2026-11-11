@@ -639,6 +639,61 @@ def test_a_text_search_on_a_paused_profile_answers_why(deployment, paused_encode
     assert isinstance(raised.value.__cause__, EncoderUnavailableError)
 
 
+def test_a_query_variant_search_on_a_paused_profile_answers_why(
+    deployment, paused_encoder
+):
+    """The orchestrator forwards the query enhancement's variants; on a paused
+    profile the multi-query fusion over them raises the pause, naming it, as
+    a single text search does."""
+    from cogniverse_agents.search_agent import SearchInput
+    from cogniverse_core.query.encoders import EncoderUnavailableError
+    from cogniverse_core.query.serving_pause import (
+        ServingPausedError,
+        record_serving_pause,
+    )
+
+    vespa = deployment["vespa"]
+    profile = next(
+        p for p in PAUSED_PROFILES if SHIPPED_PROFILES[p]["type"].startswith("video")
+    )
+    agent = SearchAgent(
+        deps=SearchAgentDeps(
+            profile=profile,
+            tenant_id=TENANT,
+            backend_url="http://localhost",
+            backend_port=vespa["http_port"],
+            backend_config_port=vespa["config_port"],
+            auto_create_memory_schema=False,
+        ),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        config_manager=deployment["config_manager"],
+        port=8065,
+    )
+    record_serving_pause(
+        deployment["config_manager"].store, paused_encoder, [PAUSED_SERVICE]
+    )
+    with pytest.raises(ServingPausedError) as raised:
+        asyncio.run(
+            agent._process_impl(
+                SearchInput(
+                    query=QUERY,
+                    tenant_id=TENANT,
+                    enhanced_query=QUERY,
+                    query_variants=[
+                        {"name": "original", "query": QUERY},
+                        {"name": "variant_1", "query": f"{QUERY} outdoors"},
+                    ],
+                )
+            )
+        )
+    assert str(raised.value) == (
+        f"Search on profile {profile!r} is paused: optimization run "
+        f"{paused_encoder} has stopped its encoder ({PAUSED_SERVICE}) to make "
+        "room for the teacher. It resumes when the run ends."
+    )
+    assert isinstance(raised.value.__cause__, EncoderUnavailableError)
+
+
 def test_concurrent_fan_outs_during_a_pause_each_name_the_paused_legs(
     deployment, agent, paused_encoder
 ):

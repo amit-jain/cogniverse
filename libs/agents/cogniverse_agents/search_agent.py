@@ -2519,16 +2519,19 @@ class SearchAgent(
             self.emit_progress("retrieval", "Running multi-query fusion...")
             logger.info(f"Multi-query fusion: {len(input.query_variants)} variants")
             search_mode = "multi_query_fusion"
-            results = await asyncio.to_thread(
-                self._search_multi_query_fusion,
-                query_variants=input.query_variants,
-                recorded_query=query,
-                tenant_id=tenant_id,
-                modality=modality,
-                top_k=top_k,
-                rrf_k=input.rrf_k,
-                ranking_strategy=None,
-            )
+            try:
+                results = await asyncio.to_thread(
+                    self._search_multi_query_fusion,
+                    query_variants=input.query_variants,
+                    recorded_query=query,
+                    tenant_id=tenant_id,
+                    modality=modality,
+                    top_k=top_k,
+                    rrf_k=input.rrf_k,
+                    ranking_strategy=None,
+                )
+            except EncoderUnavailableError as exc:
+                raise await self._serving_paused_or(exc) from exc
             rrf_k_used = input.rrf_k
             enhanced_query = input.enhanced_query or query
         elif input.profiles and self._leg_count(input.profiles) > 1:
