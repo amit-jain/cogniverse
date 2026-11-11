@@ -650,6 +650,7 @@
         }
       },
       "image_colpali_mv": {
+        "default_ranking": "float_float",
         "type": "image",
         "description": "ColPali multi-vector embeddings for image search. Loads images directly and generates 320-dim patch embeddings for fine-grained visual matching.",
         "schema_name": "image_colpali_mv",
@@ -697,6 +698,7 @@
         }
       },
       "audio_clap_semantic": {
+        "search_strategies": ["phased_semantic", "acoustic_similarity"],
         "type": "audio",
         "description": "Audio ingestion with CLAP acoustic embeddings (512-dim) and LateOn semantic embeddings (128-dim multi-vector) from transcripts.",
         "schema_name": "audio_content",
@@ -791,6 +793,7 @@
         }
       },
       "document_text_semantic": {
+        "default_ranking": "hybrid_float_bm25",
         "type": "document",
         "description": "Document text extraction with LateOn multi-vector embeddings (128-dim per token). Supports PDF, TXT, and Markdown files.",
         "schema_name": "document_text",
@@ -834,6 +837,8 @@
         }
       },
       "document_visual_colpali": {
+        "default_ranking": "phased",
+        "result_granularity": "source",
         "type": "document",
         "description": "Document page-as-image ColPali multi-vector embeddings (320-dim per patch). Renders PDF pages to images.",
         "schema_name": "document_visual",

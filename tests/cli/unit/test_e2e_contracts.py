@@ -708,6 +708,38 @@ def _run_e2e_batched_script() -> str:
     ).read_text()
 
 
+def test_runtime_readiness_names_running_pods_with_every_container_ready():
+    match = re.search(
+        r"^ready_running_pods\(\) \{\n.*?^\}\n", _run_e2e_batched_script(), re.S | re.M
+    )
+    assert match, "run_e2e_batched.sh defines no ready_running_pods function"
+    pods = "\n".join(
+        (
+            "runtime-one 1/1 Running 0 2m",
+            "runtime-starting 0/1 Running 0 10s",
+            "runtime-old 1/1 Terminating 0 1h",
+            "runtime-two 2/2 Running 0 3m",
+            "runtime-half 1/2 Running 0 3m",
+            "runtime-empty 0/0 Running 0 3m",
+            "runtime-pending 0/1 Pending 0 1s",
+        )
+    )
+
+    done = subprocess.run(
+        ["bash", "-c", match.group(0) + "ready_running_pods"],
+        input=pods + "\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0,
+        "runtime-one\nruntime-two\n",
+        "",
+    )
+
+
 def _script_array_entries(script_text: str, array_name: str) -> set[str]:
     block = re.search(rf"^{re.escape(array_name)}=\((.*?)^\)", script_text, re.S | re.M)
     assert block, f"missing {array_name} array"

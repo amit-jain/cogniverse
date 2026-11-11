@@ -29,6 +29,8 @@ on:
       - 'libs/runtime/cogniverse_runtime/optimization_cli.py'
       # test_agents_declared_dependencies.py reads the lock.
       - 'uv.lock'
+      # test_query_rewrite_grounding.py reads the sample retrieval queries.
+      - 'data/testset/evaluation/sample_videos_retrieval_queries.json'
   pull_request:
     branches: [ main, develop ]
     paths:
@@ -56,6 +58,8 @@ on:
       - 'libs/runtime/cogniverse_runtime/optimization_cli.py'
       # test_agents_declared_dependencies.py reads the lock.
       - 'uv.lock'
+      # test_query_rewrite_grounding.py reads the sample retrieval queries.
+      - 'data/testset/evaluation/sample_videos_retrieval_queries.json'
 
 env:
   CARGO_NET_RETRY: "10"

@@ -908,8 +908,7 @@ adapter-directory/
 ├── adapter_config.json
 ├── adapter_model.safetensors
 ├── tokenizer.json
-├── tokenizer_config.json
-└── special_tokens_map.json
+└── tokenizer_config.json
 ```
 
 Tokenizer contents vary by model. A `use_lora=False` run writes model weights

@@ -9,6 +9,7 @@ serving. Chart values are rendered by Helm before parsing.
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import subprocess
@@ -288,6 +289,26 @@ def test_shipped_configs_declare_identical_agent_mappings():
     assert _mappings(load_shipped_config(SHIPPED)) == _mappings(
         load_shipped_config(CHART)
     )
+
+
+def _profiles_without_vlm_endpoint(config: dict[str, Any]) -> dict[str, Any]:
+    """Backend profiles minus the description VLM endpoint, the one profile
+    value that names a host: the cluster's student service in the chart and
+    none locally."""
+    profiles = copy.deepcopy(config["backend"]["profiles"])
+    for profile in profiles.values():
+        description = profile.get("strategies", {}).get("description", {})
+        description.get("params", {}).pop("vlm_endpoint", None)
+    return profiles
+
+
+@pytest.mark.unit
+def test_shipped_configs_declare_identical_backend_profiles():
+    """The chart config is what the cluster runs, so a ranking or result
+    granularity set only in the repo copy never reaches a deployment."""
+    assert _profiles_without_vlm_endpoint(
+        load_shipped_config(SHIPPED)
+    ) == _profiles_without_vlm_endpoint(load_shipped_config(CHART))
 
 
 @pytest.mark.unit

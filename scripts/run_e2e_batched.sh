@@ -196,6 +196,7 @@ BATCH1=(
   tests/e2e/test_config_history_export_e2e.py
   tests/e2e/test_ingress_routing_e2e.py
   tests/e2e/test_lm_truncation_contract_e2e.py
+  tests/e2e/test_preprocessing_call_budget_e2e.py
   tests/e2e/test_telemetry_circuit_breaker_e2e.py
   tests/e2e/test_telemetry_tracer_expiry_e2e.py
 )
@@ -288,11 +289,17 @@ E2E_BATCH_EXCLUSIONS=(
 E2E_BATCH_UNCOVERED=()
 # <<< e2e-batch-uncovered
 
+# Names each Running pod whose containers are all ready, from
+# `kubectl get pods --no-headers` lines on stdin.
+ready_running_pods() {
+  awk '{ split($2, c, "/") } $3 == "Running" && c[2] > 0 && c[1] == c[2] { print $1 }'
+}
+
 wait_runtime_ready() {
-  echo "waiting for runtime 2/2 Running..."
+  echo "waiting for a runtime pod with every container ready..."
   until kubectl --context "$KUBECTL_CONTEXT" get pods -n "$NS" \
       -l app.kubernetes.io/component=runtime --no-headers 2>/dev/null \
-      | awk '$2=="2/2" && $3=="Running"' | grep -q .; do
+      | ready_running_pods | grep -q .; do
     sleep 5
   done
   # First /health/live right after restart can take a few seconds while

@@ -20,10 +20,10 @@ pytestmark = [pytest.mark.integration]
 
 TOMORO_MODEL = "TomoroAI/tomoro-colqwen3-embed-4b"
 
-_REMOTE_ONLY_SUBSTRINGS = (
-    "ColQwen3/Tomoro models are remote-only",
-    "inference_service_url",
-    "transformers>=4.57",
+_REMOTE_ONLY_MESSAGE = (
+    "ColQwen3/Tomoro models are remote-only — serve via vLLM and set "
+    "inference_service_url (profile inference_services.embedding). They have "
+    "no in-process loader."
 )
 
 
@@ -35,7 +35,6 @@ def test_local_tomoro_encoder_raises_remote_only(factory):
         factory(TOMORO_MODEL)
 
     msg = str(excinfo.value)
-    for substr in _REMOTE_ONLY_SUBSTRINGS:
-        assert substr in msg, f"missing {substr!r} in remote-only message: {msg!r}"
+    assert msg == _REMOTE_ONLY_MESSAGE
     assert "KeyError" not in msg
     assert "qwen3_vl_text" not in msg
