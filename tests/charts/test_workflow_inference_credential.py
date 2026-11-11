@@ -55,7 +55,11 @@ TEACHER_RUN_CREDENTIAL_CONTAINERS = frozenset(
     {"cogniverse-optimization-runner/serving-pause"}
 )
 TEACHER_RUN_KUBECTL_CONTAINERS = frozenset(
-    {"cogniverse-optimization-runner/scale-deployment"}
+    {
+        "cogniverse-optimization-runner/scale-deployment",
+        "cogniverse-optimization-runner/wait-pods-gone",
+        "cogniverse-optimization-runner/wait-ready",
+    }
 )
 
 # Pods that submit workflows of their own; each names the shared

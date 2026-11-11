@@ -347,25 +347,41 @@ def _wait_for_workflow_phase(
 
 
 def _kubectl_main_container_log(workflow_name: str) -> str:
-    """Return the ``main`` container's stdout for the Workflow's single pod.
-    Argo names the pod the same as the Workflow in the single-template case.
-    """
-    result = subprocess.run(
+    """Return the ``main`` container's stdout for the Workflow's
+    ``run-optimizer`` step, the pod whose Argo node name ends in
+    ``.run-optimizer``; the other steps run the golden evaluation."""
+    kubectl = ["kubectl", "--context", KUBECTL_CONTEXT, "-n", NAMESPACE]
+    listed = subprocess.run(
         [
-            "kubectl",
-            "--context",
-            KUBECTL_CONTEXT,
-            "-n",
-            NAMESPACE,
-            "logs",
-            workflow_name,
-            "-c",
-            "main",
+            *kubectl,
+            "get",
+            "pods",
+            "-l",
+            f"workflows.argoproj.io/workflow={workflow_name}",
+            "-o",
+            "json",
         ],
         capture_output=True,
         text=True,
         timeout=30,
     )
+    assert listed.returncode == 0, listed.stderr
+    optimizer_pods = [
+        pod["metadata"]["name"]
+        for pod in json.loads(listed.stdout)["items"]
+        if pod["metadata"]
+        .get("annotations", {})
+        .get("workflows.argoproj.io/node-name", "")
+        .endswith(".run-optimizer")
+    ]
+    assert len(optimizer_pods) == 1, (workflow_name, optimizer_pods)
+    result = subprocess.run(
+        [*kubectl, "logs", optimizer_pods[0], "-c", "main"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
     return result.stdout
 
 

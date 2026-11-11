@@ -29,6 +29,7 @@ from tests.e2e.conftest import (
 )
 from tests.e2e.tenants import register_tenant_and_wait, unique_id
 from tests.e2e.test_api_e2e import DOCUMENT_PROFILE, _deploy_profile_for_tenant
+from tests.fixtures.shipped_config import CHART, load_shipped_config
 
 pytestmark = pytest.mark.e2e
 
@@ -210,7 +211,12 @@ def test_the_seeded_captions_are_the_documents_this_tenant_serves(harness_tenant
     assert body["source_search_incomplete"] is False
     assert body["query"] == DOCUMENT_QUERY
     assert body["profile"] == DOCUMENT_PROFILE
-    assert body["strategy"] == "default"
+    # A search naming no strategy runs the profile's own ranking from the
+    # config the cluster serves.
+    profiles = load_shipped_config(CHART / "files" / "config.json")["backend"][
+        "profiles"
+    ]
+    assert body["strategy"] == profiles[DOCUMENT_PROFILE]["default_ranking"]
     assert body["session_id"] is None
 
     results = body["results"]

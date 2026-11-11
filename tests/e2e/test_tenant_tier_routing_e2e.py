@@ -18,12 +18,13 @@ pro tenant's decision serves pro-reasoning. Every counter movement in the
 window is attributable per decision, this tenant's and anyone else's, so a
 concurrent tenant cannot move a pin.
 
-The deployed chart binds each catalog model to a backend - basic-chat to the
-student, pro-reasoning to the teacher - on their own Envoy clusters. Beyond
-the decision name, a tier change is observed as the cluster Envoy logs for the
-call and the served model the runtime stamps on its span from the completion's
-own ``model`` field. Both expectations are read from the ConfigMaps the
-cluster runs, never restated here.
+The deployed chart binds each catalog model to a backend. The ROCm overlay
+runs the teacher only during optimization, so outside a run the student serves
+both basic-chat and pro-reasoning through one Envoy cluster, and a tier change
+is observed in the decision the router matches and the catalog model it
+selects. The cluster Envoy logs for each call and the served model the runtime
+stamps on its span from the completion's own ``model`` field are checked
+against the ConfigMaps the cluster runs, never restated here.
 
 Each leg carries its own query text. The last leg repeats the previous leg's
 query verbatim, and the repeat never reaches the upstream model. The runtime's
@@ -62,6 +63,7 @@ from cogniverse_foundation.config.unified_config import (
     ROUTER_TIERS,
     SemanticRouterConfig,
 )
+from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_foundation.telemetry.config import TelemetryConfig
 from cogniverse_foundation.telemetry.span_contract import (
     LLM_SERVED_MODEL_ATTRIBUTE,
@@ -885,8 +887,9 @@ def test_the_stored_tier_steers_the_deployed_router(
     router_metrics_url, phoenix_client_session
 ):
     """Each tier set through the admin route changes the decision the deployed
-    router matches, the cluster Envoy dials and the model that answers, for
-    the next query on the production dispatch path; a repeated query never
+    router matches and the catalog model it selects for the next query on the
+    production dispatch path, answered by the cluster and model the deployed
+    ConfigMaps bind that catalog model to; a repeated query never
     reaches the upstream model: the worker that answered it replays it without
     routing, and any other worker's routed calls are each answered from the
     router's response cache on the previous leg's tier."""
@@ -894,8 +897,14 @@ def test_the_stored_tier_steers_the_deployed_router(
     routing = _deployed_routing()
     assert set(policy.tier_by_decision.values()) == set(ROUTER_TIERS)
     assert set(routing.cluster_by_model) < set(routing.served_model_by_catalog)
-    assert len(set(routing.served_model_by_catalog.values())) == len(
-        routing.served_model_by_catalog
+    # With the teacher on demand, the student serves both catalog models.
+    student = get_inference_service_spec("vllm_llm_student").model_id
+    assert routing == DeployedRouting(
+        cluster_by_model={"pro-reasoning": "llm_upstream"},
+        default_cluster="llm_upstream",
+        served_model_by_catalog={
+            model: student for model in set(policy.model_by_decision.values())
+        },
     )
 
     tenant_id = unique_id("tier")
@@ -1474,11 +1483,11 @@ def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
     phoenix_client_session,
 ):
     """A pro tenant's text summary enters on the auto alias, which the router
-    serves from pro-reasoning: the teacher, behind its own Envoy cluster. The
-    threaded hits overflow the teacher's window, so the summarizer keeps the
-    leading ones that fit it, and the request the teacher answers - its prompt
-    tokens as the router logs them from the completion - fits the window with
-    the completion the summarizer reserves."""
+    serves from pro-reasoning, answered by the model the deployed routing binds
+    it to. The summarizer fits the threaded hits to the pro tier's window, the
+    teacher's: they overflow it, so it keeps the leading ones that fit, and the
+    request the router logs - its prompt tokens from the completion - fits the
+    window with the completion the summarizer reserves."""
     llm_config = json.loads(_deployed_configmap("cogniverse-config", "config.json"))[
         "llm_config"
     ]
@@ -1540,7 +1549,7 @@ def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
         end,
         {routing.served_model_by_catalog["pro-reasoning"]},
     )
-    assert served == {teacher["model"].split("/", 1)[1]}
+    assert served == {routing.served_model_by_catalog["pro-reasoning"]}
 
     [fit] = [m for m in _runtime_fit_lines(start) if m["model"] == teacher["model"]]
     kept, cut, counted = int(fit["kept"]), int(fit["cut"]), int(fit["tokens"])
