@@ -25,6 +25,7 @@ from cogniverse_cli.modal_inference.face import app as face_modal_app
 from cogniverse_cli.modal_inference.servers import clap as clap_server
 from cogniverse_cli.modal_inference.servers import face as face_server
 from PIL import Image
+from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from cogniverse_agents.graph.face_extractor import extract_faces_per_keyframe
 from cogniverse_core.common.models.audio_embedding_generator import (
@@ -66,20 +67,22 @@ class _ArrayTensor:
 
 
 class _AudioProcessor:
-    def __call__(self, *, audios, sampling_rate, return_tensors):
+    def __call__(self, *, audio, sampling_rate, return_tensors):
         assert sampling_rate == 48000
         assert return_tensors == "pt"
-        return {"samples": _ArrayTensor(np.asarray(audios, dtype=np.float32))}
+        return {"samples": _ArrayTensor(np.asarray(audio, dtype=np.float32))}
 
 
 class _SpectralClapModel:
-    def get_audio_features(self, *, samples: _ArrayTensor) -> _ArrayTensor:
+    def get_audio_features(
+        self, *, samples: _ArrayTensor
+    ) -> BaseModelOutputWithPooling:
         spectrum = np.abs(np.fft.rfft(samples.values))
         dominant_bin = int(np.argmax(spectrum[1:513]) + 1)
         vector = np.zeros((1, 512), dtype=np.float32)
         vector[0, dominant_bin] = 0.8
         vector[0, (dominant_bin + 13) % 512] = 0.6
-        return _ArrayTensor(vector)
+        return BaseModelOutputWithPooling(pooler_output=_ArrayTensor(vector))
 
 
 class _ImageSignatureFaceModel:

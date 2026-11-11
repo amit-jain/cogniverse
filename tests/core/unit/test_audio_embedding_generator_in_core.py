@@ -84,3 +84,55 @@ def test_is_transient_failure_follows_the_cause_chain():
     wrapped.__cause__ = requests.ConnectionError("refused")
 
     assert core_exceptions.is_transient_failure(wrapped) is True
+
+
+@pytest.fixture
+def in_process_generator():
+    """The in-process CLAP path with a real ClapModel and ClapProcessor."""
+    from tests.utils.tiny_clap import tiny_clap
+
+    generator = AudioEmbeddingGenerator()
+    generator._clap_model, generator._clap_processor = tiny_clap()
+    return generator
+
+
+def test_in_process_acoustic_embedding_is_the_models_audio_projection(
+    in_process_generator,
+):
+    import numpy as np
+    import torch
+
+    samples = (0.3 * np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)).astype(
+        np.float32
+    )
+
+    embedding = in_process_generator.generate_acoustic_embedding(audio_array=samples)
+
+    with torch.no_grad():
+        expected = in_process_generator.clap_model.get_audio_features(
+            **in_process_generator.clap_processor(
+                audio=samples, sampling_rate=48000, return_tensors="pt"
+            )
+        ).pooler_output[0]
+    assert embedding.tolist() == expected.tolist()
+    assert float(np.linalg.norm(embedding)) == pytest.approx(1.0)
+
+
+def test_in_process_acoustic_text_embedding_is_the_models_text_projection(
+    in_process_generator,
+):
+    import numpy as np
+    import torch
+
+    embedding = in_process_generator.generate_acoustic_text_embedding(
+        "rain on a tin roof"
+    )
+
+    with torch.no_grad():
+        expected = in_process_generator.clap_model.get_text_features(
+            **in_process_generator.clap_processor(
+                text=["rain on a tin roof"], return_tensors="pt", padding=True
+            )
+        ).pooler_output[0]
+    assert embedding.tolist() == expected.tolist()
+    assert float(np.linalg.norm(embedding)) == pytest.approx(1.0)

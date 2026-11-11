@@ -230,14 +230,14 @@ def build_app(cfg: ClapEmbedConfig) -> FastAPI:
                 ]
                 inputs = _inputs_to_device(
                     processor(
-                        audios=window,
+                        audio=window,
                         sampling_rate=cfg.sample_rate,
                         return_tensors="pt",
                     ),
                     cfg.device,
                 )
                 with torch.no_grad():
-                    audio_embeds = model.get_audio_features(**inputs)
+                    audio_embeds = model.get_audio_features(**inputs).pooler_output
                 vector = np.asarray(
                     _coerce_512(audio_embeds.squeeze().cpu().numpy()), dtype=np.float64
                 )
@@ -262,7 +262,7 @@ def build_app(cfg: ClapEmbedConfig) -> FastAPI:
                 cfg.device,
             )
             with torch.no_grad():
-                text_embeds = model.get_text_features(**inputs)
+                text_embeds = model.get_text_features(**inputs).pooler_output
             return EmbedResponse(vec=_coerce_512(text_embeds.squeeze().cpu().numpy()))
         except Exception as exc:
             raise _model_error(cfg, "inference", 500, exc) from exc

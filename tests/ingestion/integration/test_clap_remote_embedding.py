@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 import requests
 from cogniverse_cli.modal_inference.servers import clap as clap_embed_server
+from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
@@ -39,12 +40,17 @@ class _FakeTensor:
         return self._arr
 
 
+def _features(arr):
+    """The ClapModel feature-method result: the projection in pooler_output."""
+    return BaseModelOutputWithPooling(pooler_output=_FakeTensor(arr))
+
+
 class _FakeClapModel:
     def get_audio_features(self, **_kw):
-        return _FakeTensor(np.full((1, 512), 0.25, dtype=np.float32))
+        return _features(np.full((1, 512), 0.25, dtype=np.float32))
 
     def get_text_features(self, **_kw):
-        return _FakeTensor(np.full((1, 512), -0.5, dtype=np.float32))
+        return _features(np.full((1, 512), -0.5, dtype=np.float32))
 
 
 class _FakeClapProcessor:
@@ -52,9 +58,11 @@ class _FakeClapProcessor:
         self.audio_calls = []
         self.text_calls = []
 
-    def __call__(self, audios=None, text=None, sampling_rate=None, **_kw):
-        if audios is not None:
-            self.audio_calls.append((np.asarray(audios), sampling_rate))
+    def __call__(
+        self, *, audio=None, text=None, sampling_rate=None, return_tensors, padding=None
+    ):
+        if audio is not None:
+            self.audio_calls.append((np.asarray(audio), sampling_rate))
         if text is not None:
             self.text_calls.append(text)
         return {}

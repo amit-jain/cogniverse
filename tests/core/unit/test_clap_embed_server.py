@@ -15,8 +15,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 from cogniverse_cli.modal_inference.servers import clap as clap_embed_server
 from fastapi.testclient import TestClient
+from transformers.modeling_outputs import BaseModelOutputWithPooling
+
+from tests.utils.tiny_clap import tiny_clap
 
 
 class _FakeTensor:
@@ -33,26 +37,37 @@ class _FakeTensor:
         return self._arr
 
 
+def _features(arr: np.ndarray) -> BaseModelOutputWithPooling:
+    """The ClapModel feature-method result: the projection in pooler_output."""
+    return BaseModelOutputWithPooling(pooler_output=_FakeTensor(arr))
+
+
 class _FakeClapModel:
     """Deterministic CLAP stand-in: constant 512-dim outputs."""
 
     def get_audio_features(self, **inputs):  # noqa: ARG002
-        return _FakeTensor(np.full((1, 512), 0.25, dtype=np.float32))
+        return _features(np.full((1, 512), 0.25, dtype=np.float32))
 
     def get_text_features(self, **inputs):  # noqa: ARG002
-        return _FakeTensor(np.full((1, 512), -0.5, dtype=np.float32))
+        return _features(np.full((1, 512), -0.5, dtype=np.float32))
 
 
 class _FakeClapProcessor:
-    """Records what it was called with so tests can pin the audio shape."""
+    """Records what it was called with so tests can pin the audio shape.
+
+    Takes ClapProcessor's keywords only, so a caller passing one it rejects
+    fails here too.
+    """
 
     def __init__(self) -> None:
         self.audio_calls: list = []
         self.text_calls: list = []
 
-    def __call__(self, audios=None, text=None, sampling_rate=None, **_kw):
-        if audios is not None:
-            self.audio_calls.append((np.asarray(audios), sampling_rate))
+    def __call__(
+        self, *, audio=None, text=None, sampling_rate=None, return_tensors, padding=None
+    ):
+        if audio is not None:
+            self.audio_calls.append((np.asarray(audio), sampling_rate))
         if text is not None:
             self.text_calls.append(text)
         return {}
@@ -254,9 +269,9 @@ class _LengthKeyedProcessor:
     def __init__(self) -> None:
         self.audio_lengths: list[int] = []
 
-    def __call__(self, audios=None, sampling_rate=None, **_kw):
-        self.audio_lengths.append(len(audios))
-        return {"samples": len(audios)}
+    def __call__(self, *, audio, sampling_rate, return_tensors):
+        self.audio_lengths.append(len(audio))
+        return {"samples": len(audio)}
 
 
 class _LengthKeyedModel:
@@ -265,7 +280,7 @@ class _LengthKeyedModel:
     def get_audio_features(self, samples):
         vec = np.zeros((1, 512), dtype=np.float32)
         vec[0, (samples // 48000) % 512] = 3.0
-        return _FakeTensor(vec)
+        return _features(vec)
 
 
 @pytest.fixture
@@ -312,3 +327,55 @@ def test_clap_windows_match_the_client_windows():
 
     for duration in (0.4, 4.0, 10.0, 18.065125, 25.0, 653.791667):
         assert clap_embed_server.audio_windows(duration) == audio_windows(duration)
+
+
+@pytest.fixture
+def real_clap_server(server_module):
+    model, processor = tiny_clap()
+    server_module._MODEL = model
+    server_module._PROCESSOR = processor
+    return server_module
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+def test_real_clap_text_vector_is_the_models_projection(real_clap_server):
+    """The served text vector is ClapModel's normalized text projection."""
+    resp = TestClient(real_clap_server.app).post(
+        "/embed/text", json={"text": "rain on a tin roof"}
+    )
+
+    model, processor = real_clap_server._MODEL, real_clap_server._PROCESSOR
+    with torch.no_grad():
+        expected = model.get_text_features(
+            **processor(text=["rain on a tin roof"], return_tensors="pt", padding=True)
+        ).pooler_output[0]
+    assert resp.status_code == 200
+    assert resp.json()["vec"] == expected.tolist()
+    assert float(np.linalg.norm(resp.json()["vec"])) == pytest.approx(1.0)
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+def test_real_clap_audio_vector_is_the_models_projection(real_clap_server):
+    """A clip under one window is ClapModel's normalized audio projection of
+    the decoded 48 kHz samples."""
+    audio_b64 = _wav_b64(1.0)
+
+    resp = TestClient(real_clap_server.app).post(
+        "/embed/audio", json={"audio_b64": audio_b64}
+    )
+
+    model, processor = real_clap_server._MODEL, real_clap_server._PROCESSOR
+    samples = real_clap_server._decode_audio(audio_b64, 48000)
+    with torch.no_grad():
+        projection = (
+            model.get_audio_features(
+                **processor(audio=samples, sampling_rate=48000, return_tensors="pt")
+            )
+            .pooler_output[0]
+            .numpy()
+        )
+    expected = projection.astype(np.float64) / np.linalg.norm(projection)
+    assert (resp.status_code, samples.shape) == (200, (48000,))
+    assert resp.json()["vec"] == pytest.approx(expected.tolist(), abs=1e-7)

@@ -222,7 +222,7 @@ class AudioEmbeddingGenerator:
                 )
 
             inputs = processor(
-                audios=audio_array,
+                audio=audio_array,
                 sampling_rate=sample_rate,
                 return_tensors="pt",
             )
@@ -230,7 +230,9 @@ class AudioEmbeddingGenerator:
             import torch
 
             with torch.no_grad():
-                audio_embeds = self.clap_model.get_audio_features(**inputs)
+                audio_embeds = self.clap_model.get_audio_features(
+                    **inputs
+                ).pooler_output
 
             # Convert to numpy and flatten to 512 dims
             embedding = audio_embeds.squeeze().cpu().numpy()
@@ -299,7 +301,7 @@ class AudioEmbeddingGenerator:
             import torch
 
             with torch.no_grad():
-                text_embeds = self.clap_model.get_text_features(**inputs)
+                text_embeds = self.clap_model.get_text_features(**inputs).pooler_output
 
             embedding = text_embeds.squeeze().cpu().numpy()
 
