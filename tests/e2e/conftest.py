@@ -60,10 +60,14 @@ from tests.e2e.collection import (
     _telegram_real_flow_deselections,
 )
 from tests.e2e.cron_guard import (
+    SESSION_TRIGGER_HOLD_SECONDS,
     _cron_session_token,
     _restore_cronworkflows,
     _restore_stale_cronworkflows,
     _suspend_cronworkflows_for_session,
+    hold_quality_triggers,
+    release_quality_triggers,
+    session_trigger_holder,
 )
 from tests.e2e.inference import (
     E2EGatewayError,
@@ -1816,8 +1820,8 @@ def e2e_stack(request, resolved_inference_endpoints):
     service fails the run instead of quietly standing in for Modal.
 
     After the stack is healthy (reused or fresh) the E2E tenant + schemas +
-    sample data are (idempotently) bootstrapped and CronWorkflows suspended
-    for the session.
+    sample data are (idempotently) bootstrapped, CronWorkflows suspended and
+    the quality monitor's triggers held for the session.
     """
     _require_modal_inference_endpoints(
         request.session.items,
@@ -1982,22 +1986,35 @@ def e2e_stack(request, resolved_inference_endpoints):
                 "Session pre-flight: failed to suspend cronworkflow(s): "
                 f"{', '.join(_cron_result_failures(suspend_result))}"
             )
-        _reconcile_orphan_schemas()
-        _bootstrap_tenant_and_schemas()
-        _ingest_sample_video()
-        _ingest_sample_frame()
-        _ingest_sample_audio()
-        _ingest_sample_documents()
-        _ingest_evaluation_text_corpus()
+        # The quality monitor's triggers start teacher runs that pause search;
+        # the session holds them as it holds the scheduled ones.
+        trigger_holder = session_trigger_holder(_cron_session_token())
         try:
-            yield
+            hold_quality_triggers(trigger_holder, SESSION_TRIGGER_HOLD_SECONDS)
+        except RuntimeError as exc:
+            pytest.fail(f"Session pre-flight: {exc}")
+        try:
+            _reconcile_orphan_schemas()
+            _bootstrap_tenant_and_schemas()
+            _ingest_sample_video()
+            _ingest_sample_frame()
+            _ingest_sample_audio()
+            _ingest_sample_documents()
+            _ingest_evaluation_text_corpus()
+            try:
+                yield
+            finally:
+                restore_result = _restore_cronworkflows(cron_restore)
+                if _cron_result_failures(restore_result):
+                    pytest.fail(
+                        "Session teardown: failed to restore cronworkflow(s): "
+                        f"{', '.join(_cron_result_failures(restore_result))}"
+                    )
         finally:
-            restore_result = _restore_cronworkflows(cron_restore)
-            if _cron_result_failures(restore_result):
-                pytest.fail(
-                    "Session teardown: failed to restore cronworkflow(s): "
-                    f"{', '.join(_cron_result_failures(restore_result))}"
-                )
+            try:
+                release_quality_triggers(trigger_holder)
+            except RuntimeError as exc:
+                pytest.fail(f"Session teardown: {exc}")
     finally:
         # Only delete a disposable cluster created and owned by this session.
         if force_fresh and created_this_session:

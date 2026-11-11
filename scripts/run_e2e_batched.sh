@@ -129,6 +129,31 @@ _e2e_acquire_lock() {
 _e2e_acquire_lock
 # <<< e2e-run-lock
 
+# The quality monitor submits no optimization run while the sweep holds its
+# triggers, between its pytest sessions too; each session also holds them.
+# >>> e2e-quality-trigger-hold
+E2E_QUALITY_TRIGGER_HOLDER="e2e-sweep-$$-$(date +%s)"
+E2E_QUALITY_TRIGGER_HOLD_SECONDS=86400
+E2E_QUALITY_TRIGGERS_HELD=0
+
+_e2e_hold_quality_triggers() {
+  if ! (cd "$REPO_ROOT" && uv run python -m tests.e2e.cron_guard \
+      hold-quality-triggers --holder "$E2E_QUALITY_TRIGGER_HOLDER" \
+      --seconds "$E2E_QUALITY_TRIGGER_HOLD_SECONDS"); then
+    echo "REFUSING: could not hold the quality monitor's triggers for the sweep." >&2
+    exit 4
+  fi
+  E2E_QUALITY_TRIGGERS_HELD=1
+}
+
+_e2e_release_quality_triggers() {
+  [[ "$E2E_QUALITY_TRIGGERS_HELD" == 1 ]] || return 0
+  (cd "$REPO_ROOT" && uv run python -m tests.e2e.cron_guard \
+    release-quality-triggers --holder "$E2E_QUALITY_TRIGGER_HOLDER") \
+    || echo "WARNING: the sweep's hold $E2E_QUALITY_TRIGGER_HOLDER lapses at its expiry." >&2
+}
+# <<< e2e-quality-trigger-hold
+
 # Only deployments that were cold when the sweep started are treated as owned
 # by this run. A reused warm cluster keeps its models up.
 # >>> e2e-inference-teardown
@@ -166,6 +191,7 @@ _e2e_cleanup() {
   local rc=${E2E_EXIT_CODE:-$?}
   trap - EXIT INT TERM
   set +e
+  _e2e_release_quality_triggers
   _e2e_teardown_inference_deployments
   sleep 20
   local gtt_bytes gtt_gib
@@ -343,14 +369,17 @@ target=${1:-all}
 case "$target" in
   batch1)
     wait_runtime_ready
+    _e2e_hold_quality_triggers
     run_batch batch1 "${BATCH1[@]}"
     ;;
   batch2)
     restart_runtime
+    _e2e_hold_quality_triggers
     run_batch batch2 "${BATCH2[@]}"
     ;;
   all)
     wait_runtime_ready
+    _e2e_hold_quality_triggers
     run_batch batch1 "${BATCH1[@]}" || true
     restart_runtime
     run_batch batch2 "${BATCH2[@]}"

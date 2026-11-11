@@ -23,6 +23,7 @@ from tests.evaluation.fakes import (
     StubArtifactManager,
     StubTelemetryProvider,
 )
+from tests.utils.memory_store import InMemoryConfigStore
 
 pytestmark = pytest.mark.unit
 
@@ -68,7 +69,8 @@ def monitor(golden_dataset):
     """Create a QualityMonitor instance for testing.
 
     The dataset store is an in-memory fake so baseline reads see a genuine
-    empty store (first run) instead of reaching for a real Phoenix.
+    empty store (first run) instead of reaching for a real Phoenix; the
+    config store holds no trigger holds.
     """
     m = QualityMonitor(
         tenant_id="test_tenant",
@@ -81,6 +83,7 @@ def monitor(golden_dataset):
         argo_api_url="http://localhost:2746",
         argo_namespace="test-ns",
         workflow_template=TEMPLATE,
+        trigger_hold_store=InMemoryConfigStore(),
     )
     m._dataset_store = InMemoryDatasetStore()
     return m

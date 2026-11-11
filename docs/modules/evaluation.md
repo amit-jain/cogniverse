@@ -1756,8 +1756,9 @@ QualityMonitor(
     live_sample_count: int = 20,
     thresholds: QualityThresholds | None = None,
     telemetry_provider=None,
-    search_profile: str = "video_colpali_smol500_mv_frame",
+    search_profile: str | None = None,
     workflow_template: str | None = None,
+    trigger_hold_store: ConfigStore | None = None,
 )
 ```
 
@@ -1819,6 +1820,21 @@ were no example records) and `submit_optimization(trigger, trigger_dataset)`
 references exactly that name, so a workflow is never submitted pointing at a
 dataset that was not created; a span-read outage during `evaluate_live_traffic`
 propagates instead of reading as "no traffic".
+
+**Trigger holds** (`libs/runtime/cogniverse_runtime/quality_trigger_hold.py`):
+before the scheduled loop stores a trigger dataset or submits, it reads the
+holds in `trigger_hold_store` (`active_trigger_holds`). While any hold is
+unexpired it logs `Optimization needed for [...] but triggers are held by
+<holder> until <time>; not submitting this cycle` and stores and submits
+nothing. A store that cannot be read, or none given, fails the cycle with that
+error, so nothing is submitted. Each holder owns one SYSTEM-scope record under
+service `quality_trigger_hold` (`hold_triggers`, `release_triggers`); a hold
+never released lapses at its expiry. Holds are taken with `optimization_cli
+--mode hold-quality-triggers --holder <name> --hold-seconds <n>` and released
+with `--mode release-quality-triggers --holder <name>`; both print the holds
+standing after the write. `force_optimization_cycle` (`--once`) reads no holds:
+its CronWorkflow has its own suspend switch. `quality_monitor_cli` passes the
+deployment's config store.
 
 **Spawned workflow pod:** `workflow_template` is the name of the chart's
 shared optimization `WorkflowTemplate`. `submit_optimization` submits a

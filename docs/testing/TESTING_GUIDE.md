@@ -817,6 +817,16 @@ the cluster does not serve:
   ``LlmNotServedError`` naming both and the remedy (enable
   ``inference.<service>.enabled`` with a replica on the cluster). The test
   fails, never skips.
+- **The quality monitor's triggers.** A teacher run the monitor triggers
+  pauses search for its length, so after suspending the CronWorkflows the
+  session holds the monitor's triggers (``cron_guard.hold_quality_triggers``,
+  holder ``e2e-session-<token>``, 12h) through ``optimization_cli --mode
+  hold-quality-triggers`` in the runtime pod, and releases them at teardown.
+  ``scripts/run_e2e_batched.sh`` holds them for the whole sweep (holder
+  ``e2e-sweep-<pid>-<epoch>``, 24h), so none fire between its sessions,
+  refuses to start when it cannot, and releases them in its EXIT trap. The
+  monitor keeps evaluating while held; a hold left by a killed run lapses at
+  its expiry.
 - **The on-demand teacher.** The cluster runs ``vllm_llm_teacher`` at
   replicas 0. When a collected test carries the teacher role and no
   ``INFERENCE_SERVICE_URLS`` entry names the teacher, the session acquires a

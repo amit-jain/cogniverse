@@ -11,10 +11,11 @@ ColPali model generates real embeddings for test documents.
 import asyncio
 import json
 import logging
+import re
 import socket
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import httpx
@@ -33,6 +34,7 @@ from cogniverse_agents.optimizer.golden_set_ground_truth import (
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
 from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetNotFoundError,
     DatasetStoreUnavailableError,
@@ -46,6 +48,13 @@ from cogniverse_runtime.quality_monitor import (
     QualityMonitor,
     Verdict,
 )
+from cogniverse_runtime.quality_trigger_hold import (
+    HOLD_SERVICE,
+    hold_triggers,
+    release_triggers,
+)
+from cogniverse_sdk.interfaces.config_store import ConfigScope
+from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
 logger = logging.getLogger(__name__)
@@ -452,6 +461,184 @@ class TestGoldenEvalRealVespa:
             "and each optimizer's population floor decides whether there is "
             "enough data to train",
         ]
+
+
+TRIGGER_DATASETS = "optimization-trigger"
+RUNNER_TEMPLATE = "cogniverse-optimization-runner"
+
+
+def _answer_as_argo(monitor) -> list[httpx.Request]:
+    """Point ``monitor``'s submissions at a recording transport that answers
+    as argo-server accepts a Workflow. Argo cannot run here: it needs a
+    Kubernetes API server and its workflow controller."""
+    requests: list[httpx.Request] = []
+
+    def accept(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200, json={"metadata": {"name": "quality-triggered-optimization-x1"}}
+        )
+
+    monitor.argo_api_url = "https://argo.test"
+    monitor.workflow_template = RUNNER_TEMPLATE
+    monitor._argo_client = httpx.AsyncClient(transport=httpx.MockTransport(accept))
+    return requests
+
+
+async def _store_a_better_baseline(monitor) -> None:
+    """A baseline the next golden eval (MRR 2/3) has dropped 29.8% from, so
+    search is due for optimization."""
+    await monitor._store_golden_eval_result(
+        GoldenEvalResult(
+            timestamp=datetime.utcnow(),
+            tenant_id=monitor.tenant_id,
+            mean_mrr=0.95,
+            mean_ndcg=0.95,
+            mean_precision_at_5=0.8,
+            query_count=3,
+        )
+    )
+
+
+def _clear_trigger_holds(store) -> None:
+    for entry in store.list_configs(SYSTEM_TENANT_ID, ConfigScope.SYSTEM, HOLD_SERVICE):
+        store.delete_config(
+            SYSTEM_TENANT_ID, ConfigScope.SYSTEM, HOLD_SERVICE, entry.config_key
+        )
+
+
+def _monitor_records(caplog, function: str, level: int) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.quality_monitor"
+        and record.funcName == function
+        and record.levelno == level
+    ]
+
+
+@pytest.mark.integration
+class TestTriggerHoldRealVespa:
+    """The scheduled loop reads the trigger holds in the real config store
+    before it stores a trigger dataset or submits a run."""
+
+    @pytest.mark.asyncio
+    async def test_a_held_monitor_evaluates_but_submits_nothing_until_released(
+        self, monitor_with_real_search, config_manager, caplog
+    ):
+        monitor = monitor_with_real_search
+        store = config_manager.store
+        monitor.trigger_hold_store = store
+        requests = _answer_as_argo(monitor)
+        until = datetime.now(timezone.utc) + timedelta(hours=1)
+        _clear_trigger_holds(store)
+        hold_triggers(store, "e2e-session-qm", until)
+        try:
+            await _store_a_better_baseline(monitor)
+            caplog.clear()
+            with caplog.at_level(
+                logging.WARNING, logger="cogniverse_runtime.quality_monitor"
+            ):
+                held = await monitor._run_scheduled_iteration(
+                    now=100.0, last_golden=float("-inf"), last_live=100.0
+                )
+            held_logs = _monitor_records(
+                caplog, "_trigger_optimization", logging.WARNING
+            )
+            held_datasets = await _dataset_names(monitor, TRIGGER_DATASETS)
+            held_requests = list(requests)
+        finally:
+            release_triggers(store, "e2e-session-qm")
+
+        await _store_a_better_baseline(monitor)
+        released = await monitor._run_scheduled_iteration(
+            now=200.0, last_golden=float("-inf"), last_live=200.0
+        )
+        (trigger_dataset,) = await _dataset_names(monitor, TRIGGER_DATASETS)
+
+        assert (held, released) == ((100.0, 100.0), (200.0, 200.0))
+        assert held_logs == [
+            "Optimization needed for ['search'] but triggers are held by "
+            f"e2e-session-qm until {until.isoformat()}; not submitting this cycle"
+        ]
+        assert (held_datasets, held_requests) == ([], [])
+        (request,) = requests
+        assert (request.method, str(request.url)) == (
+            "POST",
+            f"https://argo.test/api/v1/workflows/{monitor.argo_namespace}",
+        )
+        workflow = json.loads(request.content)["workflow"]
+        assert workflow["metadata"]["generateName"].startswith(
+            "quality-triggered-optimization-"
+        )
+        assert workflow["spec"] == {
+            "workflowTemplateRef": {"name": RUNNER_TEMPLATE},
+            "arguments": {
+                "parameters": [
+                    {"name": "mode", "value": "triggered"},
+                    {"name": "tenant-id", "value": monitor.tenant_id},
+                    {"name": "lookback-hours", "value": "4.0"},
+                    {"name": "agents", "value": "search"},
+                    {"name": "trigger-dataset", "value": trigger_dataset},
+                ]
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_hold_store_submits_nothing_and_says_why(
+        self, monitor_with_real_search, caplog
+    ):
+        monitor = monitor_with_real_search
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            dead_port = reserved.getsockname()[1]
+        monitor.trigger_hold_store = VespaConfigStore(
+            backend_url="http://localhost", backend_port=dead_port
+        )
+        requests = _answer_as_argo(monitor)
+        await _store_a_better_baseline(monitor)
+        caplog.clear()
+        with caplog.at_level(
+            logging.ERROR, logger="cogniverse_runtime.quality_monitor"
+        ):
+            attempted = await monitor._run_scheduled_iteration(
+                now=100.0, last_golden=float("-inf"), last_live=100.0
+            )
+        (failure,) = _monitor_records(caplog, "_run_scheduled_iteration", logging.ERROR)
+
+        assert attempted == (100.0, 100.0)
+        assert re.fullmatch(
+            r"Optimization trigger cycle failed: Failed to read Vespa config "
+            r"visit after 5 attempts over \d+\.\d+s: ConnectionError: .*"
+            rf"port={dead_port}\).*\[Errno 111\] Connection refused.*; "
+            r"retrying next cycle",
+            failure,
+            re.DOTALL,
+        ), failure
+        assert (await _dataset_names(monitor, TRIGGER_DATASETS), requests) == ([], [])
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_with_no_hold_store_submits_nothing_and_says_why(
+        self, monitor_with_real_search, caplog
+    ):
+        monitor = monitor_with_real_search
+        requests = _answer_as_argo(monitor)
+        await _store_a_better_baseline(monitor)
+        caplog.clear()
+        with caplog.at_level(
+            logging.ERROR, logger="cogniverse_runtime.quality_monitor"
+        ):
+            attempted = await monitor._run_scheduled_iteration(
+                now=100.0, last_golden=float("-inf"), last_live=100.0
+            )
+
+        assert attempted == (100.0, 100.0)
+        assert _monitor_records(caplog, "_run_scheduled_iteration", logging.ERROR) == [
+            "Optimization trigger cycle failed: the quality monitor for "
+            f"{monitor.tenant_id} has no config store to read trigger holds "
+            "from; retrying next cycle"
+        ]
+        assert (await _dataset_names(monitor, TRIGGER_DATASETS), requests) == ([], [])
 
 
 @pytest.mark.integration

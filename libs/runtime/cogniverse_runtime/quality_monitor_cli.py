@@ -62,6 +62,13 @@ def _wait_for_telemetry_manager(
     )
 
 
+def _deployment_config_manager():
+    """The deployment's config manager: tenant profiles and trigger holds."""
+    from cogniverse_foundation.config.utils import create_default_config_manager
+
+    return create_default_config_manager()
+
+
 def _tenant_search_profile(tenant_id: str, config_manager=None) -> str | None:
     """The tenant's selected default video profile, through the resolver
     upload, search and the dispatcher share; None when none is selected."""
@@ -929,8 +936,11 @@ def main():
         grpc_endpoint=telemetry_otlp_endpoint,
     )
     search_profile = None
+    trigger_hold_store = None
     if not one_shot:
-        search_profile = _tenant_search_profile(args.tenant_id)
+        config_manager = _deployment_config_manager()
+        trigger_hold_store = config_manager.store
+        search_profile = _tenant_search_profile(args.tenant_id, config_manager)
         if golden_queries is not None:
             asyncio.run(
                 _seed_golden_set_blob(
@@ -994,6 +1004,7 @@ def main():
         telemetry_provider=telemetry_provider,
         search_profile=search_profile,
         workflow_template=workflow_template,
+        trigger_hold_store=trigger_hold_store,
     )
     monitor = QualityMonitor(**monitor_kwargs)
 

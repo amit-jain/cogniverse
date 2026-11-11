@@ -75,6 +75,13 @@ TEMPLATE = "cogniverse-optimization-runner"
 SELECTED_PROFILE = "tenant_selected_frames"
 
 
+class _StubConfigManager:
+    """The deployment's config manager main() builds once: its store is where
+    the monitor reads trigger holds."""
+
+    store = object()
+
+
 @pytest.fixture
 def patched(monkeypatch):
     monkeypatch.setenv("TELEMETRY_OTLP_ENDPOINT", "phoenix-env:4317")
@@ -101,8 +108,11 @@ def patched(monkeypatch):
     monkeypatch.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: None, raising=False
     )
+    monkeypatch.setattr(qm, "_deployment_config_manager", _StubConfigManager)
     monkeypatch.setattr(
-        qm, "_tenant_search_profile", lambda tenant_id: SELECTED_PROFILE
+        qm,
+        "_tenant_search_profile",
+        lambda tenant_id, config_manager: SELECTED_PROFILE,
     )
     _StubMonitor.force_result = {"status": "ok"}
     _StubMonitor.run_exc = None
@@ -208,6 +218,10 @@ def test_main_waits_for_runtime_search_before_constructing_monitor(patched):
         }
     ]
     assert _StubMonitor.instances[-1].kwargs["search_profile"] == SELECTED_PROFILE
+    assert (
+        _StubMonitor.instances[-1].kwargs["trigger_hold_store"]
+        is _StubConfigManager.store
+    )
 
 
 def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eval(
@@ -216,7 +230,9 @@ def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eva
     """A CPU-only composition selects no video profile; the sidecar must not
     wait on a search that can never succeed, nor search a profile it guessed."""
     calls = []
-    patched.setattr(qm, "_tenant_search_profile", lambda tenant_id: None)
+    patched.setattr(
+        qm, "_tenant_search_profile", lambda tenant_id, config_manager: None
+    )
     patched.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: calls.append(kwargs)
     )

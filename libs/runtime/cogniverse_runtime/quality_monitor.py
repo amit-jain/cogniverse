@@ -35,7 +35,9 @@ from cogniverse_foundation.config.bootstrap import (
     OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
 )
 from cogniverse_foundation.telemetry.providers.base import DatasetNotFoundError
+from cogniverse_runtime.quality_trigger_hold import active_trigger_holds
 from cogniverse_sdk.document import result_source_title_key
+from cogniverse_sdk.interfaces.config_store import ConfigStore
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +280,8 @@ class QualityMonitor:
 
     ``search_profile`` is the tenant's selected default video profile the
     golden set is searched on; with none, golden evaluation is skipped.
+    ``trigger_hold_store`` is the config store the scheduled loop reads
+    trigger holds from before it submits (``quality_trigger_hold``).
 
     Composes existing evaluation infrastructure:
     - SpanEvaluator for pulling/evaluating search spans
@@ -308,10 +312,12 @@ class QualityMonitor:
         telemetry_provider=None,
         search_profile: Optional[str] = None,
         workflow_template: Optional[str] = None,
+        trigger_hold_store: Optional[ConfigStore] = None,
     ):
         # Canonical org:tenant form — span writers canonicalize at the request
         # boundary, so every project/dataset name derived here must match.
         self.tenant_id = canonical_tenant_id(tenant_id)
+        self.trigger_hold_store = trigger_hold_store
         self.runtime_url = runtime_url.rstrip("/")
         self.phoenix_http_endpoint = phoenix_http_endpoint.rstrip("/")
         self.llm_base_url = llm_base_url
@@ -542,35 +548,60 @@ class QualityMonitor:
 
             if agents_to_optimize:
                 try:
-                    trigger = self._build_trigger(
+                    await self._trigger_optimization(
                         agents_to_optimize, golden_result, live_result
                     )
-                    dataset_name = await self._store_trigger_dataset(trigger)
-
-                    if dataset_name is None:
-                        logger.error(
-                            f"Optimization needed for {agents_to_optimize} "
-                            f"but no trigger examples were collected; "
-                            f"skipping submission this cycle"
-                        )
-                    elif not self.argo_api_url:
-                        logger.warning(
-                            f"Optimization needed for {agents_to_optimize} "
-                            f"but no Argo API URL configured"
-                        )
-                    elif not await self.submit_optimization(
-                        trigger, trigger_dataset=dataset_name
-                    ):
-                        logger.error(
-                            f"Optimization needed for {agents_to_optimize} "
-                            f"but Argo submission failed; retrying next cycle"
-                        )
                 except Exception as e:
                     logger.error(
                         f"Optimization trigger cycle failed: {e}; retrying next cycle"
                     )
 
         return last_golden, last_live
+
+    def _active_trigger_holds(self):
+        if self.trigger_hold_store is None:
+            raise RuntimeError(
+                f"the quality monitor for {self.tenant_id} has no config store "
+                "to read trigger holds from"
+            )
+        return active_trigger_holds(self.trigger_hold_store, datetime.now(timezone.utc))
+
+    async def _trigger_optimization(
+        self,
+        agents_to_optimize: List[AgentType],
+        golden_result: Optional[GoldenEvalResult],
+        live_result: Optional[LiveEvalResult],
+    ) -> None:
+        """Store the trigger dataset and submit its run, unless a trigger hold
+        stands (``quality_trigger_hold``)."""
+        holds = await asyncio.to_thread(self._active_trigger_holds)
+        if holds:
+            logger.warning(
+                "Optimization needed for %s but triggers are held by %s; "
+                "not submitting this cycle",
+                [agent.value for agent in agents_to_optimize],
+                ", ".join(f"{h.holder} until {h.until.isoformat()}" for h in holds),
+            )
+            return
+        trigger = self._build_trigger(agents_to_optimize, golden_result, live_result)
+        dataset_name = await self._store_trigger_dataset(trigger)
+
+        if dataset_name is None:
+            logger.error(
+                f"Optimization needed for {agents_to_optimize} "
+                f"but no trigger examples were collected; "
+                f"skipping submission this cycle"
+            )
+        elif not self.argo_api_url:
+            logger.warning(
+                f"Optimization needed for {agents_to_optimize} "
+                f"but no Argo API URL configured"
+            )
+        elif not await self.submit_optimization(trigger, trigger_dataset=dataset_name):
+            logger.error(
+                f"Optimization needed for {agents_to_optimize} "
+                f"but Argo submission failed; retrying next cycle"
+            )
 
     async def evaluate_golden_set(self) -> GoldenEvalResult:
         """Run golden queries against /search, score with IR metrics.

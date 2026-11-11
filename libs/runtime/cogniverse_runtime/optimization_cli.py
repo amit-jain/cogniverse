@@ -7392,6 +7392,8 @@ def build_parser() -> argparse.ArgumentParser:
             "monthly-reports",
             "pause-serving",
             "resume-serving",
+            "hold-quality-triggers",
+            "release-quality-triggers",
         ],
         required=True,
     )
@@ -7560,6 +7562,10 @@ def build_parser() -> argparse.ArgumentParser:
     # profile labels by --run.
     parser.add_argument("--run", default="")
     parser.add_argument("--services", default="")
+    # hold-quality-triggers holds the quality monitor's triggers for --holder
+    # over the next --hold-seconds; release-quality-triggers releases it.
+    parser.add_argument("--holder", default="")
+    parser.add_argument("--hold-seconds", type=int, default=0)
     parser.add_argument(
         "--stage",
         choices=["labels", "train", "eval"],
@@ -7598,6 +7604,61 @@ def run_resume_serving() -> dict:
 
     clear_serving_pause(_cli_config_manager().store)
     return {"status": "success", "paused": []}
+
+
+def _trigger_hold_documents(holds) -> list[dict]:
+    return [{"holder": h.holder, "until": h.until.isoformat()} for h in holds]
+
+
+def run_hold_quality_triggers(holder: str, hold_seconds: int) -> dict:
+    """Hold the quality monitor's triggers for ``holder`` over the next
+    ``hold_seconds``; the holds standing once it is written."""
+    from cogniverse_runtime.quality_trigger_hold import (
+        active_trigger_holds,
+        hold_triggers,
+    )
+
+    if hold_seconds <= 0:
+        raise ValueError(f"--hold-seconds must be positive, not {hold_seconds}")
+    store = _cli_config_manager().store
+    now = datetime.now(timezone.utc)
+    hold = hold_triggers(store, holder, now + timedelta(seconds=hold_seconds))
+    holds = active_trigger_holds(store, now)
+    if hold not in holds:
+        raise RuntimeError(
+            f"trigger hold of {holder} until {hold.until.isoformat()} was "
+            f"written but the store reads back {_trigger_hold_documents(holds)}"
+        )
+    return {
+        "status": "success",
+        "holder": holder,
+        "until": hold.until.isoformat(),
+        "holds": _trigger_hold_documents(holds),
+    }
+
+
+def run_release_quality_triggers(holder: str) -> dict:
+    """Release ``holder``'s hold on the quality monitor's triggers; the holds
+    still standing."""
+    from cogniverse_runtime.quality_trigger_hold import (
+        active_trigger_holds,
+        release_triggers,
+    )
+
+    store = _cli_config_manager().store
+    released = release_triggers(store, holder)
+    holds = active_trigger_holds(store, datetime.now(timezone.utc))
+    if any(hold.holder == holder for hold in holds):
+        raise RuntimeError(
+            f"trigger hold of {holder} was released but the store reads back "
+            f"{_trigger_hold_documents(holds)}"
+        )
+    return {
+        "status": "success",
+        "holder": holder,
+        "released": released,
+        "holds": _trigger_hold_documents(holds),
+    }
 
 
 def _run_failed(result: Any) -> bool:
@@ -7671,6 +7732,8 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             "monthly-reports",
             "pause-serving",
             "resume-serving",
+            "hold-quality-triggers",
+            "release-quality-triggers",
         )
         and not args.tenant_id
     ):
@@ -7960,6 +8023,10 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             result = run_pause_serving(args.run, args.services.split(","))
         elif args.mode == "resume-serving":
             result = run_resume_serving()
+        elif args.mode == "hold-quality-triggers":
+            result = run_hold_quality_triggers(args.holder, args.hold_seconds)
+        elif args.mode == "release-quality-triggers":
+            result = run_release_quality_triggers(args.holder)
         else:
             raise ValueError(f"Unknown mode: {args.mode}")
 

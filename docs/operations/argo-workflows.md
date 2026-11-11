@@ -256,9 +256,11 @@ argo submit -n cogniverse \
 # Full --mode choice list accepted by `cogniverse_runtime.optimization_cli`
 # (see libs/runtime/cogniverse_runtime/optimization_cli.py build_parser()):
 #   cleanup, triggered, simba, workflow, gateway-thresholds,
-#   online-routing-eval, profile, entity-extraction, synthetic, routing,
+#   online-routing-eval, llm-annotate, online-eval, profile,
+#   profile-ground-truth-check, entity-extraction, synthetic, routing,
 #   unified, rollback, ab-compare, egress-netpol, monthly-reports,
-#   pause-serving, resume-serving
+#   pause-serving, resume-serving, hold-quality-triggers,
+#   release-quality-triggers
 #
 # The runtime's POST /admin/tenant/{id}/optimize endpoint only allows the
 # subset it considers safe for on-demand, per-tenant triggering:
@@ -557,6 +559,9 @@ All scheduled and on-demand optimization ultimately runs one `--mode` of `cogniv
 | `workflow` | Workflow templates + agent performance profiles | `cogniverse.orchestration` spans (via `OrchestrationEvaluator`) |
 | `gateway-thresholds` | GLiNER confidence thresholds for the routing gateway | `cogniverse.gateway` spans |
 | `online-routing-eval` | Persists per-span routing/confidence scores as telemetry annotations (no artifact) | `cogniverse.routing` spans (via `OnlineEvaluator`) |
+| `online-eval` | Scores each agent type's spans with its registry evaluators and persists them as `online_eval.<evaluator>` annotations (no artifact) | every domain span type |
+| `llm-annotate` | Labels the routing decisions `automation_rules.annotation_thresholds` flags for review with `LLMAutoAnnotator`, storing each label for a reviewer (no artifact) | `cogniverse.routing` spans |
+| `profile-ground-truth-check` | Prints `present` or `absent` for the tenant's profile-selection ground truth; the weekly workflow's `when` reads it | `ArtifactManager` ground truth |
 | `profile` | `ProfileSelectionAgent`'s DSPy module | `cogniverse.profile_selection` spans |
 | `entity-extraction` | `EntityExtractionModule`'s DSPy module | `cogniverse.entity_extraction` spans |
 | `synthetic` | Generates training examples for other modes via `SyntheticDataService` and submits them for review (auto-approving those at or above the threshold) | none (LLM-generated) |
@@ -568,6 +573,8 @@ All scheduled and on-demand optimization ultimately runs one `--mode` of `cogniv
 | `egress-netpol` | Emits Kubernetes `NetworkPolicy` YAMLs from each agent's `network_policies.deny_all_other` policy config | policy YAMLs on disk, not spans |
 | `pause-serving` | Records that run `--run` stops the inference services `--services` (comma-separated), so a search on a stopped encoder answers that it is paused | config store (`serving_pause`) |
 | `resume-serving` | Clears that record | config store (`serving_pause`) |
+| `hold-quality-triggers` | Holds the quality monitor's triggers for `--holder` over the next `--hold-seconds`: it keeps evaluating but submits no optimization run (see [Trigger holds](../modules/evaluation.md)) | config store (`quality_trigger_hold`) |
+| `release-quality-triggers` | Releases `--holder`'s hold | config store (`quality_trigger_hold`) |
 | `cleanup` | Memory/log/temp/config housekeeping (no tenant) — see [Daily Cleanup](#daily-cleanup-cogniverse-daily-cleanup-4-am-utc) | DB/filesystem state |
 | `monthly-reports` | Usage + performance JSON reports (no tenant) — see [Monthly Reports](#monthly-reports-cogniverse-monthly-reports-1st-of-month-5-am-utc) | Phoenix spans |
 

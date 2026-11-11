@@ -657,3 +657,164 @@ def test_restore_is_idempotent_for_already_restored_cronworkflows(monkeypatch):
             "json",
         ],
     ]
+
+
+class _FakeRuntimeCli:
+    """``kubectl exec`` into the runtime pod, answering with one document."""
+
+    def __init__(self, *, rc: int = 0, document: dict | None = None, stderr=""):
+        self.rc = rc
+        self.document = document
+        self.stderr = stderr
+        self.calls: list[tuple[list[str], float]] = []
+
+    def run(self, argv, **kwargs):  # noqa: ANN001
+        self.calls.append((list(argv), kwargs["timeout"]))
+        return subprocess.CompletedProcess(
+            argv,
+            self.rc,
+            stdout="" if self.document is None else json.dumps(self.document),
+            stderr=self.stderr,
+        )
+
+
+def _runtime_cli_argv(*args: str) -> list[str]:
+    return [
+        "kubectl",
+        "--context",
+        KUBECTL_CTX,
+        "exec",
+        "-n",
+        "cogniverse",
+        "deploy/cogniverse-runtime",
+        "-c",
+        "runtime",
+        "--",
+        "python",
+        "-m",
+        "cogniverse_runtime.optimization_cli",
+        *args,
+    ]
+
+
+_HELD = {
+    "status": "success",
+    "holder": "e2e-session-t1",
+    "until": "2026-11-12T02:00:00+00:00",
+    "holds": [
+        {"holder": "e2e-session-t1", "until": "2026-11-12T02:00:00+00:00"},
+        {"holder": "e2e-sweep-7-1", "until": "2026-11-12T09:00:00+00:00"},
+    ],
+}
+
+
+def test_a_session_holds_the_quality_triggers_through_the_runtime_cli(monkeypatch):
+    fake = _FakeRuntimeCli(document=_HELD)
+    monkeypatch.setattr(cron_guard.subprocess, "run", fake.run)
+
+    document = cron_guard.hold_quality_triggers(
+        cron_guard.session_trigger_holder("t1"),
+        cron_guard.SESSION_TRIGGER_HOLD_SECONDS,
+    )
+
+    assert document == _HELD
+    assert fake.calls == [
+        (
+            _runtime_cli_argv(
+                "--mode",
+                "hold-quality-triggers",
+                "--holder",
+                "e2e-session-t1",
+                "--hold-seconds",
+                "43200",
+            ),
+            300,
+        )
+    ]
+
+
+def test_a_hold_the_cli_does_not_read_back_fails_the_session(monkeypatch):
+    unconfirmed = {**_HELD, "holds": _HELD["holds"][1:]}
+    monkeypatch.setattr(
+        cron_guard.subprocess, "run", _FakeRuntimeCli(document=unconfirmed).run
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        cron_guard.hold_quality_triggers("e2e-session-t1", 60)
+
+    assert str(caught.value) == (
+        f"the hold of e2e-session-t1 does not stand: {unconfirmed}"
+    )
+
+
+def test_a_failed_runtime_cli_names_its_mode_and_error(monkeypatch):
+    monkeypatch.setattr(
+        cron_guard.subprocess,
+        "run",
+        _FakeRuntimeCli(
+            rc=1, stderr="noise\nError: Failed to read the version counter\n"
+        ).run,
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        cron_guard.release_quality_triggers("e2e-session-t1")
+
+    assert str(caught.value) == (
+        "optimization_cli --mode release-quality-triggers --holder "
+        "e2e-session-t1 failed: rc=1 "
+        "stderr='noise\\nError: Failed to read the version counter'"
+    )
+
+
+def test_a_release_that_leaves_the_hold_standing_fails_the_session(monkeypatch):
+    still = {
+        "status": "success",
+        "holder": "e2e-session-t1",
+        "released": False,
+        "holds": _HELD["holds"],
+    }
+    fake = _FakeRuntimeCli(document=still)
+    monkeypatch.setattr(cron_guard.subprocess, "run", fake.run)
+
+    with pytest.raises(RuntimeError) as caught:
+        cron_guard.release_quality_triggers("e2e-session-t1")
+
+    assert str(caught.value) == f"the hold of e2e-session-t1 still stands: {still}"
+    assert fake.calls == [
+        (
+            _runtime_cli_argv(
+                "--mode", "release-quality-triggers", "--holder", "e2e-session-t1"
+            ),
+            300,
+        )
+    ]
+
+
+def test_the_hold_subcommands_print_the_document_or_exit_1(monkeypatch, capsys):
+    released = {
+        "status": "success",
+        "holder": "e2e-sweep-7-1",
+        "released": True,
+        "holds": [],
+    }
+    monkeypatch.setattr(
+        cron_guard.subprocess, "run", _FakeRuntimeCli(document=released).run
+    )
+    ok = cron_guard.main(["release-quality-triggers", "--holder", "e2e-sweep-7-1"])
+    ok_out = capsys.readouterr()
+
+    monkeypatch.setattr(
+        cron_guard.subprocess, "run", _FakeRuntimeCli(rc=1, stderr="refused").run
+    )
+    failed = cron_guard.main(
+        ["hold-quality-triggers", "--holder", "e2e-sweep-7-1", "--seconds", "86400"]
+    )
+    failed_out = capsys.readouterr()
+
+    assert (ok, json.loads(ok_out.out), ok_out.err) == (0, released, "")
+    assert (failed, failed_out.out) == (1, "")
+    assert failed_out.err == (
+        "hold-quality-triggers failed: optimization_cli --mode "
+        "hold-quality-triggers --holder e2e-sweep-7-1 --hold-seconds 86400 "
+        "failed: rc=1 stderr='refused'\n"
+    )

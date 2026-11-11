@@ -27,10 +27,11 @@ libs/agents/cogniverse_agents/routing/
 libs/runtime/cogniverse_runtime/
 ├── optimization_cli.py             # CLI for all optimization/maintenance modes:
 │                                    # cleanup | triggered | simba | workflow | gateway-thresholds |
-│                                    # online-routing-eval | llm-annotate | online-eval | profile | entity-extraction |
-│                                    # synthetic |
+│                                    # online-routing-eval | llm-annotate | online-eval | profile |
+│                                    # profile-ground-truth-check | entity-extraction | synthetic | routing | unified |
 │                                    # rollback | ab-compare | egress-netpol | monthly-reports |
-│                                    # pause-serving | resume-serving
+│                                    # pause-serving | resume-serving |
+│                                    # hold-quality-triggers | release-quality-triggers
 ├── quality_monitor_cli.py          # QualityMonitor driver — submits `--mode triggered` Argo Workflows
 │                                    #   on quality drops; `--once` forces a distillation pass
 └── routers/tenant.py               # POST /admin/tenant/{id}/optimize (on-demand submit) + status/cancel/retry
@@ -155,14 +156,14 @@ from cogniverse_synthetic import OPTIMIZER_REGISTRY
 ```mermaid
 flowchart TB
     WebClient["<span style='color:#000'>Web client / any client<br/>POST /admin/tenant/{id}/optimize</span>"]
-    QM["<span style='color:#000'>QualityMonitor<br/>quality_monitor_cli --once<br/>submits raw Argo Workflow on quality drop</span>"]
+    QM["<span style='color:#000'>QualityMonitor<br/>quality_monitor_cli --once<br/>submits an Argo Workflow on quality drop</span>"]
     Cron["<span style='color:#000'>Helm CronWorkflows<br/>agent-optimization (weekly) / daily-gateway /<br/>daily-cleanup / synthetic-generation / monthly-reports</span>"]
 
     WebClient --> OptCLI
     QM --> OptCLI
     Cron --> OptCLI
 
-    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>15 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, entity-extraction, synthetic, rollback,<br/>ab-compare, egress-netpol, monthly-reports</span>"]
+    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>22 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving,<br/>hold-quality-triggers, release-quality-triggers</span>"]
 
     OptCLI --> GatewayOpt["<span style='color:#000'>Gateway Threshold Optimizer<br/>_compute_gateway_thresholds(spans_df)</span>"]
     OptCLI --> DSPyModes["<span style='color:#000'>DSPy compile modes<br/>profile / entity-extraction / simba / workflow / triggered<br/>all use BootstrapFewShot</span>"]
@@ -637,8 +638,9 @@ confidence calibration), persisting scores as telemetry annotations for drift de
 **CLI mode:** `--mode triggered`
 
 Invoked by `QualityMonitor` (not an on-demand submission — `triggered` is excluded from `_MANUAL_OPTIMIZE_MODES`)
-when golden/live evaluation detects degradation. `QualityMonitor` builds and submits its own raw Argo
-`Workflow` manifest (not the shared `cogniverse-optimization-runner` `WorkflowTemplate`) running:
+when golden/live evaluation detects degradation and no trigger hold stands (`hold-quality-triggers`).
+`QualityMonitor` submits a `Workflow` referencing the shared `cogniverse-optimization-runner`
+`WorkflowTemplate`, running:
 
 ```bash
 uv run python -m cogniverse_runtime.optimization_cli \
@@ -1448,7 +1450,7 @@ LOG_DIR=/logs TEMP_DIR=/tmp/cogniverse-cleanup \
 
 **Available Options (subset — see `build_parser()` for the full set):**
 
-- `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | entity-extraction | synthetic | rollback | ab-compare | egress-netpol | monthly-reports`
+- `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | profile-ground-truth-check | entity-extraction | synthetic | routing | unified | rollback | ab-compare | egress-netpol | monthly-reports | pause-serving | resume-serving | hold-quality-triggers | release-quality-triggers`
 
 - `--tenant-id`: required for every mode except `cleanup`, `egress-netpol`, and `monthly-reports`
 
@@ -1539,11 +1541,15 @@ argo cron resume cogniverse-daily-gateway -n cogniverse
 The e2e stack guard annotates suspended CronWorkflows with
 `cogniverse.io/e2e-suspended=<uuid>`. If a session stops before teardown, run
 `uv run python -m tests.e2e.cron_guard restore-stale` to clear those stale
-annotations and re-enable the affected CronWorkflows.
+annotations and re-enable the affected CronWorkflows. The guard also holds the
+quality monitor's triggers for the session (holder `e2e-session-<uuid>`, 12h)
+and releases them at teardown; `uv run python -m tests.e2e.cron_guard
+release-quality-triggers --holder <name>` releases a hold a stopped session
+left, which otherwise lapses at its expiry.
 
-**Quality-triggered optimization**: `QualityMonitor` submits its own ad-hoc `Workflow` (not the shared
-`WorkflowTemplate`) running `--mode triggered` whenever golden/live evaluation detects a quality drop for
-one or more agents — see [Triggered Optimization](#8-triggered-optimization-quality-monitor-driven) above.
+**Quality-triggered optimization**: `QualityMonitor` submits a `Workflow` referencing the shared
+`WorkflowTemplate` running `--mode triggered` whenever golden/live evaluation detects a quality drop for
+one or more agents and no trigger hold stands — see [Triggered Optimization](#8-triggered-optimization-quality-monitor-driven) above.
 
 #### Web Client Integration
 
