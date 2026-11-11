@@ -1962,6 +1962,40 @@ class TestAudioTextSearchBackendContract:
         }
         assert "cogniverse-vllm-colpali" not in resp.text
 
+    def test_process_route_maps_a_paused_query_encoder_to_typed_503(self, monkeypatch):
+        """An encoder stopped for an optimization run is unavailable until the
+        run ends: a 503 naming the run, with no retry time it cannot know."""
+        from cogniverse_core.query.serving_pause import ServingPausedError
+
+        resp = self._post_with_fault(
+            monkeypatch,
+            ServingPausedError(
+                profile="frames",
+                service="vllm_colpali",
+                run="cogniverse-optimize-abc123",
+            ),
+        )
+
+        assert resp.status_code == 503
+        assert "retry-after" not in resp.headers
+        assert resp.json() == {
+            "detail": {
+                "error": "query_encoder_paused",
+                "dependency": "query_encoder",
+                "profile": "frames",
+                "service": "vllm_colpali",
+                "run": "cogniverse-optimize-abc123",
+                "message": (
+                    "Search on profile 'frames' is paused: optimization run "
+                    "cogniverse-optimize-abc123 has stopped its encoder "
+                    "(vllm_colpali) to make room for the teacher. It resumes "
+                    "when the run ends."
+                ),
+                "agent": "search_agent",
+                "request_id": "req-9",
+            }
+        }
+
     def test_process_route_maps_unreachable_pooling_sidecar_to_503(self, monkeypatch):
         """A configured sidecar that died mid-request surfaces as 503, not 500."""
         from cogniverse_foundation.config.inference_service import (

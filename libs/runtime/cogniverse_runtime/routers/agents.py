@@ -25,6 +25,7 @@ from cogniverse_core.query.encoders import (
     EncoderNotConfiguredError,
     EncoderUnavailableError,
 )
+from cogniverse_core.query.serving_pause import ServingPausedError
 from cogniverse_core.registries.agent_registry import (
     AgentRegistry,
     AgentRegistryUnavailableError,
@@ -40,6 +41,7 @@ from cogniverse_runtime.http_errors import (
     failure_response,
     query_encoder_failure,
     record_failure,
+    serving_paused_failure,
 )
 from cogniverse_runtime.llm_dependency import llm_dependency_failure
 from cogniverse_runtime.session_state import (
@@ -786,6 +788,12 @@ async def process_agent_task(
             request_id=dispatch_context["request_id"],
         )
         raise HTTPException(status_code=status, detail=body, headers=headers)
+    except ServingPausedError as e:
+        record_failure(e, "query_encoder")
+        status, body = serving_paused_failure(
+            e, agent=agent_name, request_id=dispatch_context["request_id"]
+        )
+        raise HTTPException(status_code=status, detail=body)
     except VespaSearchDegraded as e:
         # Vespa soft-timeout (HTTP 200 + root.errors): the backend is up but
         # degraded — 503 tells the caller to retry, instead of an opaque 500.

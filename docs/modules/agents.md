@@ -1985,8 +1985,9 @@ that could not encode its query or whose search raised, with `reason` in
 `encode_failed` when its search raised a typed encoder fault, and
 `paused_for_optimization` when that fault's service is in the pause an
 optimization run recorded (`current_serving_pause`). A single-profile text
-search on a paused encoder raises `ServingPausedError`, whose message names the
-profile, the run and the service; a pause record that cannot be read raises
+search, or a multi-query fusion over the orchestrator's query variants, on a
+paused encoder raises `ServingPausedError`, whose message names the profile,
+the run and the service; a pause record that cannot be read raises
 the store's error). Each leg's encoder is the one its profile
 declares (`build_query_encoder`, the resolution `POST /search` uses); profiles
 with the same `query_encoder_identity` share one `SharedQueryEncoder`, so one
