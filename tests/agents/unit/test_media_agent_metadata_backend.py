@@ -92,11 +92,16 @@ def registry():
     }
     yield reg
     reg.clear_instances()
-    (
-        reg._ingestion_backends,
-        reg._search_backends,
-        reg._full_backends,
-    ) = saved[0], saved[1], saved[2]
+    for table, original in zip(
+        (
+            BackendRegistry._ingestion_backends,
+            BackendRegistry._search_backends,
+            BackendRegistry._full_backends,
+        ),
+        saved[:3],
+    ):
+        table.clear()
+        table.update(original)
     BackendRegistry._shared_schema_registry = saved[3]
 
 
