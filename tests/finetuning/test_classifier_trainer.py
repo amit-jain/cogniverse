@@ -1,0 +1,323 @@
+"""LoRA training of a GLiClass index router on a tiny real checkpoint."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from cogniverse_finetuning.dataset.router_dataset import RouterExample
+from cogniverse_finetuning.training.classifier_trainer import (
+    ClassifierFinetuner,
+    RouterLabels,
+)
+from cogniverse_finetuning.training.errors import LoRAApplicationError
+from tests.utils.tiny_gliclass import tiny_gliclass
+
+pytestmark = pytest.mark.unit
+
+LABELS = RouterLabels(
+    instruction="Which collection should be searched to find what this search is looking for?",
+    criteria={
+        "video": "Videos: recordings with motion over time, showing actions and events",
+        "image": "Photos and images: single still pictures",
+        "audio": "Audio: sound recordings, music and speech, with no pictures",
+        "document": "Documents: PDFs and scanned pages such as forms and reports",
+    },
+)
+CONFIG = {
+    "epochs": 2,
+    "batch_size": 8,
+    "learning_rate": 2e-4,
+    "head_learning_rate": 1e-5,
+    "lora_r": 4,
+    "lora_alpha": 8,
+    "lora_dropout": 0.0,
+    "seed": 13,
+    "device": "cpu",
+}
+WORDS = [
+    "man",
+    "lifting",
+    "yellow",
+    "people",
+    "shoveling",
+    "music",
+    "speech",
+    "forms",
+    "reports",
+    "tables",
+    "photos",
+    "pictures",
+]
+
+
+def _examples(n: int, label_of) -> list[RouterExample]:
+    rows = []
+    for i in range(n):
+        query = f"{WORDS[i % len(WORDS)]} {WORDS[(i * 5 + 3) % len(WORDS)]}"
+        label = label_of(i)
+        rows.append(
+            RouterExample(
+                query=query,
+                label=label,
+                source="generated",
+                group=f"g{i}",
+                style="phrase",
+                origin=f"item:{i}",
+            )
+        )
+    return rows
+
+
+@pytest.fixture
+def base(tmp_path, gliclass_loaded_from_checkpoint):
+    return str(tiny_gliclass(tmp_path / "base"))
+
+
+async def test_lora_wraps_every_attention_and_dense_linear(base, tmp_path):
+    import torch
+    from gliclass import GLiClassModel
+    from safetensors.torch import load_file
+
+    finetuner = ClassifierFinetuner(base_model=base, output_dir=str(tmp_path / "out"))
+    result = await finetuner.train(
+        _examples(16, lambda i: list(LABELS.criteria)[i % 4]), LABELS, CONFIG
+    )
+
+    layers = GLiClassModel.from_pretrained(base).config.encoder_config.num_hidden_layers
+    assert result["metrics"]["wrapped_linears"] == 6 * layers
+    assert [e["epoch"] for e in result["metrics"]["epochs"]] == [1, 2]
+    saved = load_file(f"{result['adapter_path']}/adapter_model.safetensors")
+    lora_keys = {k for k in saved if "lora_" in k}
+    assert len(lora_keys) == 2 * 6 * layers
+    assert {
+        k.split("encoder_model.")[1].split(".lora_")[0].split(".")[-1]
+        for k in lora_keys
+    } == {
+        "query_proj",
+        "key_proj",
+        "value_proj",
+        "dense",
+    }
+    trained = ClassifierFinetuner.load(base, result["adapter_path"])
+    original = GLiClassModel.from_pretrained(base)
+    base_weights = {
+        name: tensor
+        for name, tensor in original.state_dict().items()
+        if name.startswith("model.encoder_model.")
+    }
+    merged = trained.get_base_model().state_dict()
+
+    def served_name(name):
+        if name in merged:
+            return name
+        module, leaf = name.rsplit(".", 1)
+        return f"{module}.base_layer.{leaf}"
+
+    changed = [
+        name
+        for name, tensor in base_weights.items()
+        if not torch.equal(merged[served_name(name)], tensor)
+    ]
+    assert changed == []
+    head_names = [n for n in original.state_dict() if n.startswith("model.scorer.")]
+    assert head_names != []
+    assert any(
+        not torch.equal(
+            original.state_dict()[n],
+            trained.get_base_model().state_dict()[
+                n.replace("model.scorer.", "model.scorer.modules_to_save.default.")
+            ],
+        )
+        for n in head_names
+    )
+
+
+def test_a_mixed_bfloat16_checkpoint_loads_every_weight_exactly(base, tmp_path):
+    """Like gliclass-v4-edge: a bfloat16 encoder, float32 heads, and a config
+    declaring bfloat16."""
+    import torch
+    from gliclass import GLiClassModel
+    from safetensors.torch import load_file
+
+    mixed = tmp_path / "mixed"
+    model = GLiClassModel.from_pretrained(base, dtype=torch.float32)
+    model.model.encoder_model.to(torch.bfloat16)
+    model.save_pretrained(mixed)
+    for name in ("tokenizer.json", "tokenizer_config.json"):
+        (mixed / name).write_bytes((Path(base) / name).read_bytes())
+    config = json.loads((mixed / "config.json").read_text())
+    (mixed / "config.json").write_text(json.dumps({**config, "dtype": "bfloat16"}))
+    stored = {
+        k.replace("LayerNorm.gamma", "LayerNorm.weight").replace(
+            "LayerNorm.beta", "LayerNorm.bias"
+        ): v
+        for k, v in load_file(str(mixed / "model.safetensors")).items()
+    }
+    assert {str(t.dtype) for t in stored.values()} == {
+        "torch.bfloat16",
+        "torch.float32",
+    }
+
+    loaded = ClassifierFinetuner.load(str(mixed), None).state_dict()
+
+    assert {loaded[k].dtype for k in stored} == {torch.float32}
+    assert (
+        sorted(k for k in stored if not torch.equal(loaded[k], stored[k].float())) == []
+    )
+
+
+async def test_every_head_outside_the_encoder_trains_and_is_saved(base, tmp_path):
+    import torch
+    from gliclass import GLiClassModel
+    from safetensors.torch import load_file
+
+    result = await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+        _examples(16, lambda i: list(LABELS.criteria)[i % 4]), LABELS, CONFIG
+    )
+
+    original = GLiClassModel.from_pretrained(base)
+    heads = {
+        name: tensor
+        for name, tensor in original.named_parameters()
+        if "encoder_model" not in name and name != "model.logit_scale"
+    }
+    saved = load_file(f"{result['adapter_path']}/adapter_model.safetensors")
+    assert result["metrics"]["head_params"] == sum(t.numel() for t in heads.values())
+    assert sorted({k.rsplit(".", 1)[0] for k in saved if "lora_" not in k}) == [
+        "base_model.model.calibrator.label_norm",
+        "base_model.model.calibrator.mlp.0",
+        "base_model.model.calibrator.mlp.3",
+        "base_model.model.calibrator.mlp.6",
+        "base_model.model.calibrator.text_norm",
+        "base_model.model.model.classes_projector.linear_1",
+        "base_model.model.model.classes_projector.linear_2",
+        "base_model.model.model.scorer.mlp.0",
+        "base_model.model.model.scorer.mlp.2",
+        "base_model.model.model.scorer.mlp.4",
+        "base_model.model.model.text_projector.linear_1",
+        "base_model.model.model.text_projector.linear_2",
+    ]
+    trained = ClassifierFinetuner.load(base, result["adapter_path"])
+    served = trained.get_base_model().state_dict()
+    calibrator = [n for n in heads if n.startswith("calibrator.")]
+    assert [
+        n
+        for n in calibrator
+        if not torch.equal(
+            served[n.replace("calibrator.", "calibrator.modules_to_save.default.")],
+            heads[n],
+        )
+    ] == calibrator
+
+
+async def test_a_trained_adapter_reloads_to_identical_predictions(base, tmp_path):
+    import torch
+
+    finetuner = ClassifierFinetuner(base_model=base, output_dir=str(tmp_path / "out"))
+    result = await finetuner.train(
+        _examples(16, lambda i: list(LABELS.criteria)[i % 4]), LABELS, CONFIG
+    )
+    queries = ["man lifting", "music speech", "forms reports", "yellow photos"]
+
+    in_memory = finetuner.last_model_predictions(queries)
+    reloaded = ClassifierFinetuner.predict(
+        base, result["adapter_path"], queries, LABELS
+    )
+
+    assert [list(p) for p in reloaded] == [list(LABELS.criteria)] * 4
+    for a, b in zip(in_memory, reloaded):
+        assert torch.allclose(
+            torch.tensor(list(a.values())), torch.tensor(list(b.values())), atol=1e-6
+        )
+    stored = json.loads(
+        (tmp_path / "out" / "adapter" / "router_labels.json").read_text()
+    )
+    assert RouterLabels.from_dict(stored) == LABELS
+
+
+async def test_training_moves_the_held_label_up(base, tmp_path):
+    held = ["man lifting", "people shoveling", "yellow photos"]
+    before = [
+        max(p, key=p.get) for p in ClassifierFinetuner.predict(base, None, held, LABELS)
+    ]
+    target = next(label for label in LABELS.criteria if label not in before)
+    finetuner = ClassifierFinetuner(base_model=base, output_dir=str(tmp_path / "out"))
+
+    result = await finetuner.train(
+        _examples(24, lambda i: target),
+        LABELS,
+        {**CONFIG, "epochs": 6, "learning_rate": 5e-3, "head_learning_rate": 5e-3},
+    )
+
+    after = [
+        max(p, key=p.get)
+        for p in ClassifierFinetuner.predict(base, result["adapter_path"], held, LABELS)
+    ]
+    assert (before, target) == (["image", "image", "image"], "video")
+    assert after == [target, target, target]
+
+
+async def test_absent_target_modules_raise_lora_application_error(base, tmp_path):
+    finetuner = ClassifierFinetuner(base_model=base, output_dir=str(tmp_path / "out"))
+
+    with pytest.raises(LoRAApplicationError) as raised:
+        await finetuner.train(
+            _examples(8, lambda i: "video"),
+            LABELS,
+            {**CONFIG, "target_modules": ["no_such_proj"]},
+        )
+
+    assert raised.value.target_modules == ["no_such_proj"]
+    assert raised.value.base_model == base
+
+
+async def test_concurrent_trainings_match_their_solo_runs(base, tmp_path):
+    examples = _examples(16, lambda i: list(LABELS.criteria)[i % 4])
+    queries = ["man lifting", "music speech"]
+
+    async def run(name, seed):
+        finetuner = ClassifierFinetuner(
+            base_model=base, output_dir=str(tmp_path / name)
+        )
+        result = await finetuner.train(examples, LABELS, {**CONFIG, "seed": seed})
+        return ClassifierFinetuner.predict(
+            base, result["adapter_path"], queries, LABELS
+        )
+
+    solo_a = await run("solo_a", 13)
+    solo_b = await run("solo_b", 14)
+    together_a, together_b = await asyncio.gather(run("par_a", 13), run("par_b", 14))
+
+    assert together_a == solo_a
+    assert together_b == solo_b
+    assert solo_a != solo_b
+
+
+async def test_the_local_backend_trains_and_returns_the_saved_adapter(base, tmp_path):
+    from cogniverse_finetuning.training.backend import (
+        LocalTrainingBackend,
+        TrainingJobConfig,
+    )
+
+    backend = LocalTrainingBackend(TrainingJobConfig())
+    examples = _examples(16, lambda i: list(LABELS.criteria)[i % 4])
+
+    result = await backend.train_classifier(
+        examples, LABELS, base, str(tmp_path / "out"), CONFIG
+    )
+
+    assert (result.job_id, result.adapter_path) == (
+        "local",
+        str(tmp_path / "out" / "adapter"),
+    )
+    assert sorted(p.name for p in (tmp_path / "out" / "adapter").iterdir()) == [
+        "README.md",
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        "router_labels.json",
+    ]
+    assert [e["epoch"] for e in result.metrics["epochs"]] == [1, 2]

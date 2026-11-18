@@ -118,17 +118,26 @@ def gliclass_loaded_from_checkpoint(monkeypatch):
 
     The session refuses ``PreTrainedModel.from_pretrained``
     (``tests/fixtures/no_local_models.py``). This loader builds the
-    architecture the directory's ``config.json`` declares and loads the
-    directory's own ``model.safetensors`` into it, so a checkpoint saved by a
-    test (``tests/utils/tiny_gliclass.py``) or by a trainer comes back with
-    exactly its weights.
+    architecture the directory's ``config.json`` declares in the dtype
+    transformers would pick, and loads the directory's own
+    ``model.safetensors`` into it. Without a ``dtype`` argument transformers
+    uses ``"auto"``: the config's dtype, else the first floating weight's.
     """
+    import torch
     from gliclass import GLiClassModel, GLiClassModelConfig
     from safetensors.torch import load_file
 
-    def from_pretrained(path, *args, **kwargs):
-        model = GLiClassModel(GLiClassModelConfig.from_pretrained(path))
-        model.load_state_dict(load_file(f"{path}/model.safetensors"), strict=True)
+    def from_pretrained(path, *args, dtype="auto", **kwargs):
+        config = GLiClassModelConfig.from_pretrained(path)
+        weights = load_file(f"{path}/model.safetensors")
+        if dtype == "auto":
+            dtype = config.dtype or next(
+                t.dtype for t in weights.values() if t.is_floating_point()
+            )
+        if isinstance(dtype, str):
+            dtype = getattr(torch, dtype)
+        model = GLiClassModel(config).to(dtype)
+        model.load_state_dict(weights, strict=True)
         return model
 
     monkeypatch.setattr(GLiClassModel, "from_pretrained", staticmethod(from_pretrained))

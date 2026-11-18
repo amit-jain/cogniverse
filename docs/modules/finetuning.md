@@ -745,6 +745,10 @@ RemoteTrainingBackend(
 
 The remote backend rejects every provider other than `modal`.
 
+`LocalTrainingBackend.train_classifier(dataset, labels, base_model, output_dir,
+config)` trains a GLiClass router adapter (see Classifier training); it exists
+only on the local backend.
+
 ### Modal surface
 
 `ModalJobConfig` has the same five fields and source defaults as
@@ -916,6 +920,36 @@ output_dir: str = "outputs/embedding_adapters"
 local implementation passes epochs and warmup steps into `SentenceTransformer.fit`;
 the typed `learning_rate`, `evaluation_steps`, and `save_steps` values are not
 forwarded by that implementation.
+
+### Classifier training
+
+`training/classifier_trainer.py` trains the GLiClass index router with peft
+LoRA. `RouterLabels(instruction, criteria)` holds the instruction and each
+label's criterion text in label order.
+
+```text
+ClassifierFinetuner(base_model: str, output_dir: str)
+async train(examples: Sequence[RouterExample], labels: RouterLabels, config: Dict) -> Dict
+ClassifierFinetuner.predict(model_dir, adapter_dir, queries, labels, device="cpu") -> List[Dict[str, float]]
+ClassifierFinetuner.load(model_dir, adapter_dir, device="cpu")
+```
+
+LoRA (`lora_r`, `lora_alpha`, `lora_dropout`) wraps every `query_proj`,
+`key_proj`, `value_proj` and `dense` linear inside `encoder_model` (six per
+DeBERTa layer); every module outside the encoder (text and class projectors,
+scorer, calibrator) trains fully as `modules_to_save`, and the logit scale
+keeps its pretrained value. The base model loads in float32 whatever dtype
+its config declares. AdamW uses `learning_rate` for LoRA and
+`head_learning_rate` for the heads; `epochs`, `batch_size`, `seed` and
+`device` complete the config. A batch is scored as serving scores it:
+`search: <query>` after the labels and instruction, cross-entropy over the
+label logits. The adapter is saved under `<output_dir>/adapter` with
+`router_labels.json`; `train` returns `adapter_path` and `metrics`
+(`epochs`, `wrapped_linears`, `trainable_params`, `head_params`). Target
+modules peft cannot attach raise `LoRAApplicationError`. Trainings and model
+loads in one process take turns, because weight init and dropout draw from
+torch's process-wide generator; `predict` and `load` block while a training
+runs.
 
 ### Dataset validation
 

@@ -9,7 +9,11 @@ Provides a unified interface for running training jobs on different backends:
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Dict, List, Literal, Optional
+
+if TYPE_CHECKING:
+    from cogniverse_finetuning.dataset.router_dataset import RouterExample
+    from cogniverse_finetuning.training.classifier_trainer import RouterLabels
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +161,32 @@ class LocalTrainingBackend(TrainingBackend):
 
         trainer = EmbeddingFinetuner(base_model=base_model, output_dir=output_dir)
         result = await trainer.train(dataset=dataset, config=config)
+
+        return TrainingJobResult(
+            job_id="local",
+            adapter_path=result["adapter_path"],
+            metrics=result["metrics"],
+            logs_url=None,
+        )
+
+    async def train_classifier(
+        self,
+        dataset: List["RouterExample"],
+        labels: "RouterLabels",
+        base_model: str,
+        output_dir: str,
+        config: Dict,
+    ) -> TrainingJobResult:
+        """Train a GLiClass router LoRA adapter locally; classifier training
+        runs only on this backend."""
+        from cogniverse_finetuning.training.classifier_trainer import (
+            ClassifierFinetuner,
+        )
+
+        logger.info(f"Starting local classifier training: {len(dataset)} examples")
+
+        trainer = ClassifierFinetuner(base_model=base_model, output_dir=output_dir)
+        result = await trainer.train(dataset, labels, config)
 
         return TrainingJobResult(
             job_id="local",

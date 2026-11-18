@@ -1,0 +1,267 @@
+"""LoRA training of a GLiClass zero-shot classifier as the index router.
+
+The encoder's attention and feed-forward linears get LoRA adapters; every
+module outside the encoder (projectors, scorer, calibrator) trains fully and is
+saved with the adapter, and the logit scale keeps its pretrained value.
+Training scores a batch exactly as serving does: the
+pipeline's prompt (labels, instruction, ``search: <query>``) and the model's
+logits over the label set, with cross-entropy against the example's label.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import threading
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from cogniverse_finetuning.dataset.router_dataset import RouterExample
+from cogniverse_finetuning.training.errors import LoRAApplicationError
+
+logger = logging.getLogger(__name__)
+
+QUERY_PREFIX = "search: "
+LORA_TARGET_MODULES = ("query_proj", "key_proj", "value_proj", "dense")
+ROUTER_LABELS_FILE = "router_labels.json"
+ADAPTER_DIR = "adapter"
+
+# Weight init and dropout draw from torch's process-wide generator, so
+# trainings and model loads in one process take turns: a load during a
+# training would shift that training's random draws.
+_TORCH_RNG_LOCK = threading.RLock()
+
+
+@dataclass(frozen=True)
+class RouterLabels:
+    """The instruction and each label's criterion text, in label order."""
+
+    instruction: str
+    criteria: Dict[str, str]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "RouterLabels":
+        return cls(instruction=data["instruction"], criteria=dict(data["criteria"]))
+
+
+class ClassifierFinetuner:
+    """Train, save and reload a GLiClass LoRA router adapter."""
+
+    def __init__(self, base_model: str, output_dir: str):
+        self.base_model = base_model
+        self.output_dir = output_dir
+        self._model = None
+        self._pipe = None
+        self._labels: Optional[RouterLabels] = None
+
+    async def train(
+        self,
+        examples: Sequence[RouterExample],
+        labels: RouterLabels,
+        config: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Train on ``examples`` and save the adapter under
+        ``<output_dir>/adapter`` with ``router_labels.json`` beside it.
+
+        Returns ``{"adapter_path", "metrics": {"epochs", "wrapped_linears",
+        "trainable_params", "head_params"}}``.
+        """
+        unknown = sorted({e.label for e in examples} - set(labels.criteria))
+        if unknown:
+            raise ValueError(
+                f"examples carry labels {unknown} outside {list(labels.criteria)}"
+            )
+        return await asyncio.to_thread(
+            self._train_locked, list(examples), labels, config
+        )
+
+    def _train_locked(self, examples, labels, config):
+        with _TORCH_RNG_LOCK:
+            return self._train(examples, labels, config)
+
+    def _train(
+        self,
+        examples: List[RouterExample],
+        labels: RouterLabels,
+        config: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        import torch
+        from peft import LoraConfig, get_peft_model
+        from peft.tuners.lora import LoraLayer
+
+        seed = int(config["seed"])
+        torch.manual_seed(seed)
+        device = config.get("device") or (
+            "cuda" if torch.cuda.is_available() else "cpu"
+        )
+        model, pipe = _load_base(self.base_model, device)
+
+        targets = list(config.get("target_modules", LORA_TARGET_MODULES))
+        heads = [
+            name
+            for name, module in (
+                *model.named_children(),
+                *model.model.named_children(),
+            )
+            if name not in ("model", "encoder_model")
+            and any(True for _ in module.parameters())
+        ]
+        lora_config = LoraConfig(
+            r=int(config["lora_r"]),
+            lora_alpha=int(config["lora_alpha"]),
+            lora_dropout=float(config["lora_dropout"]),
+            target_modules=r".*encoder_model\..*\.(" + "|".join(targets) + r")$",
+            modules_to_save=heads,
+        )
+        try:
+            peft_model = get_peft_model(model, lora_config)
+        except Exception as exc:
+            raise LoRAApplicationError(self.base_model, targets) from exc
+        peft_model.to(device)
+
+        wrapped = sum(1 for m in peft_model.modules() if isinstance(m, LoraLayer))
+        lora_params = [
+            p
+            for n, p in peft_model.named_parameters()
+            if "lora_" in n and p.requires_grad
+        ]
+        head_params = [
+            p
+            for n, p in peft_model.named_parameters()
+            if "modules_to_save" in n and p.requires_grad
+        ]
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": lora_params, "lr": float(config["learning_rate"])},
+                {"params": head_params, "lr": float(config["head_learning_rate"])},
+            ]
+        )
+        label_order = list(labels.criteria)
+        targets_idx = [label_order.index(e.label) for e in examples]
+        rng = random.Random(seed)
+        batch_size = int(config["batch_size"])
+        epochs = []
+        for epoch in range(1, int(config["epochs"]) + 1):
+            peft_model.train()
+            order = list(range(len(examples)))
+            rng.shuffle(order)
+            total = 0.0
+            for start in range(0, len(order), batch_size):
+                batch = order[start : start + batch_size]
+                logits = _logits(
+                    peft_model, pipe, [examples[i].query for i in batch], labels
+                )
+                loss = torch.nn.functional.cross_entropy(
+                    logits,
+                    torch.tensor([targets_idx[i] for i in batch], device=logits.device),
+                )
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+                total += loss.item() * len(batch)
+            epochs.append({"epoch": epoch, "train_loss": round(total / len(order), 6)})
+            logger.info(
+                "router adapter epoch %d loss %.4f", epoch, epochs[-1]["train_loss"]
+            )
+
+        peft_model.eval()
+        adapter_path = Path(self.output_dir) / ADAPTER_DIR
+        adapter_path.mkdir(parents=True, exist_ok=True)
+        peft_model.save_pretrained(str(adapter_path))
+        (adapter_path / ROUTER_LABELS_FILE).write_text(
+            json.dumps(labels.to_dict(), indent=2)
+        )
+        self._model, self._pipe, self._labels = peft_model, pipe, labels
+        return {
+            "adapter_path": str(adapter_path),
+            "metrics": {
+                "epochs": epochs,
+                "wrapped_linears": wrapped,
+                "trainable_params": sum(p.numel() for p in lora_params + head_params),
+                "head_params": sum(p.numel() for p in head_params),
+            },
+        }
+
+    def last_model_predictions(self, queries: Sequence[str]) -> List[Dict[str, float]]:
+        """Predictions of the model this finetuner just trained, in memory."""
+        if self._model is None:
+            raise RuntimeError("no model trained yet in this ClassifierFinetuner")
+        return _probabilities(self._model, self._pipe, queries, self._labels)
+
+    @staticmethod
+    def load(model_dir: str, adapter_dir: Optional[str], device: str = "cpu"):
+        """The base model, with the adapter applied when one is given. Blocks
+        while a training runs in this process; call it off the event loop."""
+        from peft import PeftModel
+
+        with _TORCH_RNG_LOCK:
+            model, _ = _load_base(model_dir, device)
+            if adapter_dir is None:
+                return model
+            return PeftModel.from_pretrained(model, adapter_dir).to(device).eval()
+
+    @staticmethod
+    def predict(
+        model_dir: str,
+        adapter_dir: Optional[str],
+        queries: Sequence[str],
+        labels: RouterLabels,
+        device: str = "cpu",
+    ) -> List[Dict[str, float]]:
+        """Per query, each label's probability, in label order. Blocks while
+        a training runs in this process; call it off the event loop."""
+        model = ClassifierFinetuner.load(model_dir, adapter_dir, device)
+        _, pipe = _load_base_pipe(model, model_dir, device)
+        return _probabilities(model, pipe, queries, labels)
+
+
+def _load_base(model_dir: str, device: str):
+    import torch
+    from gliclass import GLiClassModel
+
+    # float32 at load: gliclass-v4-edge declares bfloat16 but stores its
+    # calibrator in float32, which a bfloat16 load would truncate.
+    model = GLiClassModel.from_pretrained(model_dir, dtype=torch.float32)
+    return _load_base_pipe(model.to(device=device), model_dir, device)
+
+
+def _load_base_pipe(model, model_dir: str, device: str):
+    from gliclass import ZeroShotClassificationPipeline
+
+    pipe = ZeroShotClassificationPipeline(
+        model,
+        model_dir,
+        max_length=10**9,
+        classification_type="single-label",
+        device=device,
+        progress_bar=False,
+    ).pipe
+    return model, pipe
+
+
+def _logits(model, pipe, queries: Sequence[str], labels: RouterLabels):
+    texts = [f"{QUERY_PREFIX}{q}" for q in queries]
+    criteria = list(labels.criteria.values())
+    inputs = pipe.prepare_inputs(
+        texts, criteria, same_labels=True, prompt=labels.instruction
+    )
+    return (
+        model(**inputs, max_num_classes=len(criteria))
+        .logits[:, : len(criteria)]
+        .float()
+    )
+
+
+def _probabilities(model, pipe, queries, labels) -> List[Dict[str, float]]:
+    import torch
+
+    model.eval()
+    with torch.no_grad():
+        probs = torch.softmax(_logits(model, pipe, queries, labels), dim=-1).tolist()
+    return [dict(zip(labels.criteria, row)) for row in probs]
