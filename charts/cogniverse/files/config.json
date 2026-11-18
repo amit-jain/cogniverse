@@ -505,6 +505,15 @@
           }
         ]
       },
+      "router_queries": {
+        "optimizer_type": "router_queries",
+        "profile_scoring_rules": [
+          {"condition": {"field": "type", "equals": "video"}, "score_adjustment": 1.0, "reason": "video index"},
+          {"condition": {"field": "type", "equals": "image"}, "score_adjustment": 1.0, "reason": "image index"},
+          {"condition": {"field": "type", "equals": "audio"}, "score_adjustment": 1.0, "reason": "audio index"},
+          {"condition": {"field": "type", "equals": "document"}, "score_adjustment": 1.0, "reason": "document index"}
+        ]
+      },
       "query_enhancement": {
         "optimizer_type": "query_enhancement",
         "profile_scoring_rules": [

@@ -35,6 +35,10 @@ def score_profile_with_configured_rules(
     return score, reasons
 
 
+# Optimizers whose examples must span the modalities, one profile each.
+ONE_PROFILE_PER_MODALITY_OPTIMIZERS = frozenset({"cross_modal", "router_queries"})
+
+
 class ProfileSelector:
     """
     Agent-based profile selection using LLM reasoning or rule-based scoring
@@ -211,7 +215,7 @@ class ProfileSelector:
 
         profile_scores.sort(key=lambda x: x[1], reverse=True)
 
-        if optimizer_name == "cross_modal":
+        if optimizer_name in ONE_PROFILE_PER_MODALITY_OPTIMIZERS:
             selected = self._select_cross_modal_profiles(
                 profile_scores, available_profiles, max_profiles
             )

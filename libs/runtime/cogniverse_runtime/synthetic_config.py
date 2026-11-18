@@ -11,6 +11,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from cogniverse_foundation.config.unified_config import (
+    SYNTHETIC_GENERATOR_CONFIG_TYPES,
+    SYNTHETIC_OPTIMIZER_CONFIG_FIELDS,
     BackendConfig,
     SyntheticGeneratorConfig,
 )
@@ -280,16 +282,7 @@ def _validate_optimizer_configs(raw: Any) -> None:
     )
     _require_keys(
         optimizers,
-        required={
-            "cross_modal",
-            "entity_extraction",
-            "modality",
-            "profile",
-            "query_enhancement",
-            "routing",
-            "unified",
-            "workflow",
-        },
+        required=set(SYNTHETIC_GENERATOR_CONFIG_TYPES),
         source="synthetic.optimizer_configs",
     )
     for optimizer_name, optimizer in optimizers.items():
@@ -298,20 +291,7 @@ def _validate_optimizer_configs(raw: Any) -> None:
             optimizer,
             f"synthetic.optimizer_configs.{optimizer_name}",
         )
-        required_fields = {
-            "modality": {"optimizer_type", "agent_mappings"},
-            "routing": {
-                "optimizer_type",
-                "dspy_modules",
-                "profile_scoring_rules",
-            },
-            "profile": {"optimizer_type", "profile_scoring_rules"},
-            "entity_extraction": {"optimizer_type", "profile_scoring_rules"},
-            "cross_modal": {"optimizer_type", "profile_scoring_rules"},
-            "query_enhancement": {"optimizer_type", "profile_scoring_rules"},
-            "unified": {"optimizer_type", "profile_scoring_rules"},
-            "workflow": {"optimizer_type", "profile_scoring_rules"},
-        }[optimizer_name]
+        required_fields = set(SYNTHETIC_OPTIMIZER_CONFIG_FIELDS[optimizer_name])
         _require_keys(
             optimizer,
             required=required_fields,

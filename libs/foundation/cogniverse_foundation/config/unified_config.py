@@ -30,12 +30,21 @@ PROFILE_SCORING_OPTIMIZERS = frozenset(
         "entity_extraction",
         "profile",
         "query_enhancement",
+        "router_queries",
         "routing",
         "unified",
         "workflow",
     }
 )
 SYNTHETIC_GENERATOR_CONFIG_TYPES = PROFILE_SCORING_OPTIMIZERS | {"modality"}
+SYNTHETIC_OPTIMIZER_CONFIG_FIELDS: Dict[str, frozenset] = {
+    "modality": frozenset({"optimizer_type", "agent_mappings"}),
+    "routing": frozenset({"optimizer_type", "dspy_modules", "profile_scoring_rules"}),
+    **{
+        name: frozenset({"optimizer_type", "profile_scoring_rules"})
+        for name in PROFILE_SCORING_OPTIMIZERS - {"routing"}
+    },
+}
 
 
 def _serialize_nested_entries(
@@ -1221,20 +1230,7 @@ class OptimizerGenerationConfig:
     def from_dict(cls, data: Dict[str, Any]) -> "OptimizerGenerationConfig":
         """Create from a strict per-optimizer configuration dictionary."""
         optimizer_type = data["optimizer_type"]
-        expected_fields = {
-            "modality": {"optimizer_type", "agent_mappings"},
-            "routing": {
-                "optimizer_type",
-                "dspy_modules",
-                "profile_scoring_rules",
-            },
-            "profile": {"optimizer_type", "profile_scoring_rules"},
-            "entity_extraction": {"optimizer_type", "profile_scoring_rules"},
-            "cross_modal": {"optimizer_type", "profile_scoring_rules"},
-            "query_enhancement": {"optimizer_type", "profile_scoring_rules"},
-            "unified": {"optimizer_type", "profile_scoring_rules"},
-            "workflow": {"optimizer_type", "profile_scoring_rules"},
-        }.get(optimizer_type)
+        expected_fields = SYNTHETIC_OPTIMIZER_CONFIG_FIELDS.get(optimizer_type)
         if expected_fields is None:
             raise ValueError(
                 f"unsupported synthetic optimizer config: {optimizer_type}"

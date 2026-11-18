@@ -99,3 +99,31 @@ class InferAgentFromModality(dspy.Signature):
     reasoning: str = dspy.OutputField(
         desc="Brief explanation of why this agent was chosen"
     )
+
+
+class WriteRouterQueries(dspy.Signature):
+    """Write search queries that real users type into a media search app.
+    The app's collection holds the item described below. Write four queries
+    from a user looking for THIS item or for something in it. Use only what
+    the content states. Never use file names or ids. Name the medium only
+    where a user naturally would."""
+
+    medium: str = dspy.InputField(
+        desc="What the item is: video, photo, sound recording or document"
+    )
+    content: str = dspy.InputField(desc="What the item shows or says")
+
+    question: str = dspy.OutputField(
+        desc="A natural question whose answer is in the item"
+    )
+    short_phrase: str = dspy.OutputField(
+        desc="2 to 6 words, the way people type into a search box"
+    )
+    request: str = dspy.OutputField(
+        desc='An instruction such as "find ..." or "show me ..."'
+    )
+    description: str = dspy.OutputField(
+        desc="One sentence in the searcher's own words describing what they want "
+        "to find, e.g. 'a thrower spinning in the circle before releasing a "
+        "discus'; never mention 'the user'"
+    )

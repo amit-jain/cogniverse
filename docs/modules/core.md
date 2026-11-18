@@ -109,6 +109,7 @@ cogniverse_core/
 │   ├── dynamic_dspy_mixin.py    # Dynamic DSPy mixin
 │   ├── health_mixin.py          # Health check mixin
 │   ├── agent_models.py          # AgentEndpoint and shared agent models
+│   ├── router_vocabulary.py     # Router indexes, query kinds and query_style()
 │   └── vlm_interface.py         # Vision Language Model interface
 ├── events/                      # Real-time event notification system (see Event System section)
 │   ├── types.py                 # Event type definitions (StatusEvent, ProgressEvent, etc.)
@@ -1302,7 +1303,15 @@ examples consumed by optimization and finetuning. It accepts only the canonical
 agent types, rejects surrounding whitespace rather than normalizing labels, and
 checks semantic supervision: entity relationships reference exact entity text,
 profile selections belong to the offered profile set with known modality and
-complexity labels, and query enhancements contain the complete observed output.
+complexity labels, query enhancements contain the complete observed output, and
+`gateway_router` labels are one of `ROUTER_INDEXES`.
+
+`common/router_vocabulary.py` is the index router's vocabulary, shared by the
+synthetic generator and the trainer: `RouterIndex`/`ROUTER_INDEXES` (`video`,
+`image`, `audio`, `document`), `QueryKind`/`QUERY_KINDS` (`question`,
+`short_phrase`, `request`, `description`) and `QueryStyle`/`QUERY_STYLES` with
+`query_style(query)`: `question` when the query ends with "?" or opens with an
+interrogative, `phrase` when it is at most four words, else `description`.
 
 ```python
 from cogniverse_core.approval import (

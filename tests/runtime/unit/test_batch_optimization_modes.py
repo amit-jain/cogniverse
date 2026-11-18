@@ -531,6 +531,16 @@ def _synthetic_runtime_sections(*, marker: str = "fixture") -> dict[str, Any]:
                         }
                     ],
                 },
+                "router_queries": {
+                    "optimizer_type": "router_queries",
+                    "profile_scoring_rules": [
+                        {
+                            "condition": {"field": "type", "equals": "video"},
+                            "score_adjustment": 1.0,
+                            "reason": "video index",
+                        }
+                    ],
+                },
                 "routing": {
                     "optimizer_type": "routing",
                     "dspy_modules": {
@@ -714,6 +724,7 @@ class TestSyntheticRuntimeConfig:
             "modality",
             "profile",
             "query_enhancement",
+            "router_queries",
             "routing",
             "unified",
             "workflow",

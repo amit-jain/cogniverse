@@ -22,10 +22,12 @@ from cogniverse_foundation.config.unified_config import (
 )
 from cogniverse_sdk.interfaces.backend import Backend
 from cogniverse_synthetic.backend_querier import BackendQuerier
+from cogniverse_synthetic.dspy_modules import dspy_router_query_writer
 from cogniverse_synthetic.generators import (
     EntityExtractionGenerator,
     ProfileGenerator,
     QueryEnhancementGenerator,
+    RouterQueryGenerator,
     RoutingGenerator,
     WorkflowGenerator,
 )
@@ -33,6 +35,7 @@ from cogniverse_synthetic.generators.base import GenerationTracker
 from cogniverse_synthetic.generators.entity_extraction import EntityExtractor
 from cogniverse_synthetic.generators.profile import ProfileLabeler
 from cogniverse_synthetic.generators.query_enhancement import QueryEnhancer
+from cogniverse_synthetic.generators.router_queries import QueryWriter
 from cogniverse_synthetic.generators.routing import RoutingDecider
 from cogniverse_synthetic.profile_selector import ProfileSelector
 from cogniverse_synthetic.registry import (
@@ -96,6 +99,7 @@ class SyntheticDataService:
         entity_extractor: Optional[EntityExtractor] = None,
         routing_decider: Optional[RoutingDecider] = None,
         query_enhancer: Optional[QueryEnhancer] = None,
+        query_writer: Optional[QueryWriter] = None,
         profile_labeler: Optional[ProfileLabeler] = None,
         config_manager: Any = None,
     ):
@@ -116,6 +120,8 @@ class SyntheticDataService:
             routing_decider: Production gateway/routing call used to label routes
             query_enhancer: Production query-enhancement call used for
                 source-grounded labels
+            query_writer: Writes router queries for an item; defaults to the
+                active ``dspy.context`` LM
             profile_labeler: Production profile-selection call used for labels
         """
         if backend_resolver is None:
@@ -133,6 +139,7 @@ class SyntheticDataService:
         self.entity_extractor = entity_extractor
         self.routing_decider = routing_decider
         self.query_enhancer = query_enhancer
+        self.query_writer = query_writer or dspy_router_query_writer
         self.profile_labeler = profile_labeler
         self.config_manager = config_manager
 
@@ -262,6 +269,11 @@ class SyntheticDataService:
                     optimizer_config=routing_config,
                     production_label_timeout_seconds=synthetic_generation_timeout,
                     entity_extraction_timeout_seconds=synthetic_generation_timeout,
+                )
+            elif optimizer_name == "router_queries":
+                generator = RouterQueryGenerator(
+                    query_writer=self.query_writer,
+                    writer_timeout_seconds=synthetic_generation_timeout,
                 )
             elif optimizer_name == "query_enhancement":
                 generator = QueryEnhancementGenerator(

@@ -125,7 +125,7 @@ non-HTTP callers.
 
 ## Generators
 
-Five generator classes back all seven registered optimizers (see `OPTIMIZER_REGISTRY` in
+Six generator classes back all eight registered optimizers (see `OPTIMIZER_REGISTRY` in
 `registry.py`). `unified` reuses `WorkflowGenerator` and `cross_modal` reuses
 `ProfileGenerator` — `SyntheticDataService._get_generator()` maps them explicitly.
 See source at `libs/synthetic/cogniverse_synthetic/generators/`.
@@ -137,6 +137,7 @@ See source at `libs/synthetic/cogniverse_synthetic/generators/`.
 | `profile` | `ProfileGenerator` | `ProfileSelectionExampleSchema` |
 | `cross_modal` | `ProfileGenerator` | `ProfileSelectionExampleSchema` |
 | `routing` | `RoutingGenerator` | `RoutingExperienceSchema` |
+| `router_queries` | `RouterQueryGenerator` | `RouterQuerySchema` |
 | `workflow` | `WorkflowGenerator` | `WorkflowExecutionSchema` |
 | `unified` | `WorkflowGenerator` | `WorkflowExecutionSchema` |
 
@@ -519,6 +520,32 @@ reasoning, and retry metadata. `SyntheticDataFeedbackHandler` applies that patch
 to the rejected record, verifies exact reviewer corrections, and validates the
 merged record against the supplied Pydantic schema and approved training
 contract.
+
+### RouterQueryGenerator
+
+`generators/router_queries.py` writes index-router training queries from the
+tenant's own items. `RouterQueryGenerator(query_writer, writer_timeout_seconds)`
+describes each sampled item (its description and `Speech:` transcript, at most
+2,000 characters) to `query_writer(medium, content)`, which answers one query
+per kind: `question`, `short_phrase`, `request`, `description`. The service's
+default writer is `dspy_modules.dspy_router_query_writer` (`WriteRouterQueries`
+on the active `dspy.context` LM). Each row is a `RouterQuerySchema`
+(`query`, `label`, `kind`, `style`, `source_item_id`, `source_profile`); the
+label is the item's profile type, so it is true by construction, and `style` is
+`query_style(query)` from `cogniverse_core.common.router_vocabulary`. Items are
+interleaved across indexes in the order each first appears, written with at most
+four writer calls at once, and rows keep that order.
+
+Dropped and recorded on the `GenerationTracker`: wiki items (pages the system
+writes from other indexes' results), an item sampled again from another profile
+of its index, items with no description or speech, a `short_phrase` outside 2 to
+6 words, a query naming its item's file or id or narrating "the user", and a
+repeated query. A writer that fails or exceeds
+the timeout raises `RuntimeError` naming the item and profile. Router queries
+are auto-approved: the confidence extractor gives `RouterQuerySchema` 1.0, and
+approved rows train `gateway_router` with output field `label`. The
+`router_queries` optimizer samples one profile per modality, like
+`cross_modal`.
 
 ### WorkflowGenerator
 
@@ -959,6 +986,7 @@ cogniverse_synthetic/
 │   ├── entity_extraction.py   # EntityExtractionGenerator
 │   ├── profile.py             # ProfileGenerator
 │   ├── query_enhancement.py   # QueryEnhancementGenerator
+│   ├── router_queries.py      # RouterQueryGenerator
 │   ├── routing.py             # RoutingGenerator
 │   └── workflow.py            # WorkflowGenerator
 ├── utils/

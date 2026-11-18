@@ -808,7 +808,7 @@ class TestTrainingExamples:
         _choose_files(page, legacy, kiln)
         expect(_file(page, "routing_examples.json").get_by_role("alert")).to_have_text(
             'Unexpected keys: good_routes, bad_routes. "optimizer" must be one of '
-            "entity_extraction, profile, query_enhancement, routing. "
+            "entity_extraction, profile, query_enhancement, router_queries, routing. "
             '"examples" must be a non-empty list.'
         )
         expect(

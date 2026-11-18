@@ -350,6 +350,27 @@ async def export_routing_instructions(
     dataset.save("routing-instructions.jsonl", format="jsonl")
 ```
 
+### Router examples
+
+`dataset/router_dataset.py` holds index-router training examples:
+`RouterExample(query, label, source, group, style, origin)` with `source` one of
+`real`, `annotated`, `generated`, `open`.
+
+```text
+async routed_examples(provider, project, labels, start_time=None, end_time=None) -> list[RouterExample]
+group_split(examples, holdout_fraction, seed) -> tuple[list[RouterExample], list[RouterExample]]
+style_mix(examples) -> dict[str, dict[QueryStyle, int]]
+```
+
+`routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
+reviews: a review naming a `suggested_agent` labels the query with that agent's
+index (`INDEX_OF_AGENT`, derived from the gateway's raw-results routes); an
+approved review without one, with the index of the agent the decision chose.
+Unreviewed and undecided decisions, rejected ones without a suggestion, and
+labels outside `labels` give no example; store failures raise. `group_split`
+holds out whole groups per label until each label's holdout reaches the
+fraction; a label with one group stays in training.
+
 ### Preference pairs
 
 ```text
