@@ -1622,6 +1622,14 @@ the query: the outcomes it stored for similar queries, each naming the agents
 the plan ran (`Agents: a, b.` in the execution summary) and whether it
 answered.
 
+`plan_outcome(agent_results, exit_reason, status)` decides what a finished run
+stores. A retrieval step that returned no hits stores a failure naming the
+agents (`FAILURE - Failed attempt: <query>. Error encountered: no results from
+image_search_agent`). A run that ends with every step answered and the gate
+judging the evidence sufficient stores a success. One whose gate never judged
+it sufficient (`max_iter`) stores a failure. A run stopped by its clock, its
+token budget or the user, or one where a step did not answer, stores nothing.
+
 Every dispatch the orchestrator makes for a run carries
 `step_context(tenant_id, session_id)` as its context: the tenant, the session
 and `orchestration_step`, which tells the runtime serving it that the dispatch

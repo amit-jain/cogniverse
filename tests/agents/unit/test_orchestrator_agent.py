@@ -3063,6 +3063,7 @@ class TestOrchestrationTerminalOutcome:
         orchestrator_agent.get_relevant_context = lambda query: ""
         orchestrator_agent.workflow_intelligence = None
         orchestrator_agent.remember_success = Mock()
+        orchestrator_agent.remember_failure = Mock()
         orchestrator_agent._create_plan = AsyncMock(
             return_value=OrchestrationPlan(
                 query="find evidence",
@@ -3096,6 +3097,7 @@ class TestOrchestrationTerminalOutcome:
         }
         assert await drain_background_memory_writes(5.0) is True
         assert orchestrator_agent.remember_success.call_count == 0
+        assert orchestrator_agent.remember_failure.call_count == 0
 
     @pytest.mark.asyncio
     async def test_a_shared_orchestrator_remembers_through_the_requests_tenant(
@@ -3335,3 +3337,94 @@ class TestRouterBindsTheRetrievalStep:
             [("search_agent", []), ("summarizer_agent", [0])],
             "router",
         )
+
+
+class TestPlanOutcome:
+    """A plan is remembered as a success only when every retrieval step
+    brought content back and the evidence gate said sufficient; zero hits or
+    a gate that never said sufficient is remembered as a failure; a run cut
+    short by its budget, its clock or the user, or one whose steps did not all
+    answer, is not remembered."""
+
+    HITS = {"agent": "search_agent", "results": [{"id": "a"}]}
+    NO_IMAGES = {"agent": "image_search_agent", "results": []}
+    NO_AUDIO = {"agent": "audio_analysis_agent", "results": []}
+
+    @pytest.mark.parametrize(
+        "agent_results, exit_reason, expected",
+        [
+            ({"search_agent": HITS}, "sufficient", ("success", None)),
+            (
+                {"image_search_agent": NO_IMAGES},
+                "sufficient",
+                ("failure", "no results from image_search_agent"),
+            ),
+            (
+                {"search_agent": HITS, "image_search_agent": NO_IMAGES},
+                "sufficient",
+                ("failure", "no results from image_search_agent"),
+            ),
+            (
+                {"image_search_agent": NO_IMAGES, "audio_analysis_agent": NO_AUDIO},
+                "max_iter",
+                (
+                    "failure",
+                    "no results from image_search_agent, audio_analysis_agent",
+                ),
+            ),
+            (
+                {"search_agent": HITS},
+                "max_iter",
+                ("failure", "results judged insufficient after every round"),
+            ),
+            (
+                {"image_search_agent": NO_IMAGES},
+                "wall_clock",
+                (
+                    "failure",
+                    "no results from image_search_agent",
+                ),
+            ),
+            ({"search_agent": HITS}, "wall_clock", (None, None)),
+            ({"search_agent": HITS}, "token_budget", (None, None)),
+            ({"search_agent": HITS}, "user_stop", (None, None)),
+            ({"search_agent": HITS}, "in_progress", (None, None)),
+            (
+                {"text_analysis_agent": {"status": "success", "answer": "positive"}},
+                "sufficient",
+                ("success", None),
+            ),
+            (
+                {"search_agent": {"status": "error", "message": "503"}},
+                "sufficient",
+                (None, None),
+            ),
+        ],
+        ids=[
+            "hits-sufficient",
+            "zero-hits",
+            "one-of-two-empty",
+            "two-empty",
+            "max-iter",
+            "zero-hits-at-wall-clock",
+            "wall-clock",
+            "token-budget",
+            "user-stop",
+            "in-progress",
+            "no-retrieval",
+            "errored-step",
+        ],
+    )
+    def test_the_outcome_follows_hits_and_the_gate(
+        self, agent_results, exit_reason, expected
+    ):
+        from cogniverse_agents.orchestrator_agent import plan_outcome
+
+        status = (
+            "success"
+            if all(
+                r.get("status", "success") == "success" for r in agent_results.values()
+            )
+            else "partial"
+        )
+        assert plan_outcome(agent_results, exit_reason, status) == expected

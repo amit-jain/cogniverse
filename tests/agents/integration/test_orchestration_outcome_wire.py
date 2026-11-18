@@ -50,6 +50,8 @@ class _Runtime:
         self.calls: list[tuple[str, str, str]] = []
         self.contexts: list[dict] = []
         self.memory_writes: list[tuple[str, str]] = []
+        self.failure_writes: list[tuple[str, str]] = []
+        self.together = asyncio.Barrier(2)
         self.memory_release = threading.Event()
         self.memory_release.set()
         self.entered = asyncio.Event()
@@ -75,6 +77,10 @@ async def runtime(monkeypatch):
             raise HTTPException(503, "child interrupted after acceptance")
         if query == "all-failed" or (query == "mixed" and name == "second"):
             raise HTTPException(503, "child unavailable")
+        if query.endswith("-together") and name == "second":
+            await asyncio.wait_for(state.together.wait(), 10)
+        if query.startswith("empty") and name == "second":
+            return {"status": "success", "agent": name, "results": []}
         return {"status": "success", "answer": f"{name}:{query}"}
 
     config_manager = create_default_config_manager()
@@ -119,7 +125,7 @@ async def runtime(monkeypatch):
                 agent_observations_sink=kwargs["agent_observations_sink"],
             )
             kwargs["agent_results_sink"].update(executed)
-            return AccumulatedEvidence(iterations_executed=1, exit_reason="max_iter")
+            return AccumulatedEvidence(iterations_executed=1, exit_reason="sufficient")
 
         def _ensure_memory_for_tenant(self, tenant_id):
             return None
@@ -130,6 +136,9 @@ async def runtime(monkeypatch):
         def remember_success(self, query, summary):
             assert state.memory_release.wait(10) is True
             state.memory_writes.append((query, summary))
+
+        def remember_failure(self, query, reason):
+            state.failure_writes.append((query, reason))
 
         async def _semantic_router_lm_context(self, tenant_id):
             return nullcontext()
@@ -215,6 +224,7 @@ async def test_every_step_failing_is_not_an_answer(runtime):
         "message": CHILD_ERROR,
     }
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
     assert runtime.calls == [
         ("first", "all-failed", TENANT),
         ("second", "all-failed", TENANT),
@@ -233,6 +243,7 @@ async def test_one_step_failing_keeps_the_other_step_s_answer(runtime):
     assert output["results"]["first"] == {"status": "success", "answer": "first:mixed"}
     assert output["results"]["second"] == {"status": "error", "message": CHILD_ERROR}
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
 
 
 @pytest.mark.asyncio
@@ -248,6 +259,39 @@ async def test_every_step_succeeding_is_a_success_and_is_remembered(runtime):
             "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_came_back_empty_is_remembered_as_a_failure(runtime):
+    result = await _process(runtime, "empty")
+
+    assert result["orchestration_result"]["final_output"]["results"]["second"] == {
+        "status": "success",
+        "agent": "second",
+        "results": [],
+    }
+    assert runtime.memory_writes == []
+    assert runtime.failure_writes == [("empty", "no results from second")]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_each_remember_their_own_outcome(runtime):
+    empty, fine = await asyncio.wait_for(
+        asyncio.gather(
+            _post(runtime, "empty-together"), _post(runtime, "fine-together")
+        ),
+        20,
+    )
+    assert await drain_background_memory_writes(10.0) is True
+
+    assert (empty["status"], fine["status"]) == ("success", "success")
+    assert runtime.memory_writes == [
+        (
+            "fine-together",
+            "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
+        )
+    ]
+    assert runtime.failure_writes == [("empty-together", "no results from second")]
 
 
 @pytest.mark.asyncio
@@ -363,6 +407,7 @@ async def test_a_failed_orchestration_is_a_failed_a2a_task(runtime):
         ),
     }
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
 
 
 @pytest.mark.asyncio
@@ -379,3 +424,4 @@ async def test_a_partial_orchestration_carries_its_answer_to_a2a(runtime):
     assert payload["orchestration_result"]["final_output"]["status"] == "partial"
     assert payload["answer"] == "first:mixed"
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []

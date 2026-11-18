@@ -4,7 +4,9 @@ Real OrchestratorAgent, real Mem0 over real Vespa + DenseOn, and the served
 model with the adapter the runtime installs. An outcome stored with the
 agent's own ``remember_success`` reaches the planner's prompt as its
 ``past_outcomes`` input; the run stops once the plan is made, since what the
-plan then does is not under test.
+plan then does is not under test. A run whose plan is prepared executes it
+against an ASGI child over real HTTP and stores its outcome the way every
+finished run does.
 """
 
 from __future__ import annotations
@@ -16,10 +18,16 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import dspy
+import httpx
 import pytest
 import requests
+from fastapi import FastAPI
 
+from cogniverse_agents.background_memory_writes import drain_background_memory_writes
 from cogniverse_agents.orchestrator_agent import (
+    AccumulatedEvidence,
+    AgentStep,
+    OrchestrationPlan,
     OrchestratorAgent,
     OrchestratorDeps,
     OrchestratorInput,
@@ -73,6 +81,17 @@ def planner_lm():
     return lm
 
 
+def _children() -> httpx.AsyncClient:
+    """An image search that finds nothing."""
+    app = FastAPI()
+
+    @app.post("/child/image_search_agent")
+    async def image_search():
+        return {"status": "success", "agent": "image_search_agent", "results": []}
+
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
+
+
 def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
     config_manager = ConfigManager(
         store=VespaConfigStore(
@@ -97,6 +116,14 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
                 capabilities=["text_generation"],
             )
         )
+    registry.register_agent(
+        AgentEndpoint(
+            name="image_search_agent",
+            url="http://children",
+            process_endpoint="/child/image_search_agent",
+            capabilities=["image_search"],
+        )
+    )
 
     class PlanOnlyOrchestrator(OrchestratorAgent):
         def _init_memory_for_tenant_locked(self, tenant_id):
@@ -120,9 +147,22 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
             )
             self._memory_initialized_tenants.add(tenant_id)
 
-        async def _create_plan(self, *args, **kwargs):
-            await super()._create_plan(*args, **kwargs)
+        async def _create_plan(self, query, *args, **kwargs):
+            if query in self.prepared:
+                return self.prepared[query]
+            await super()._create_plan(query, *args, **kwargs)
             raise _Planned()
+
+        async def _iterative_retrieval_loop(self, query, plan, **kwargs):
+            executed = await self._execute_plan(
+                plan,
+                tenant_id=kwargs["tenant_id"],
+                workflow_id=kwargs["workflow_id"],
+                execution_order_sink=kwargs["execution_order_sink"],
+                agent_observations_sink=kwargs["agent_observations_sink"],
+            )
+            kwargs["agent_results_sink"].update(executed)
+            return AccumulatedEvidence(iterations_executed=1, exit_reason="sufficient")
 
         async def _semantic_router_lm_context(self, tenant_id):
             return nullcontext()
@@ -132,6 +172,7 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
     )
     agent.telemetry_manager = TelemetryManager(TelemetryConfig(enabled=False))
     agent.workflow_intelligence = None
+    agent.prepared = {}
     return agent
 
 
@@ -202,6 +243,37 @@ async def test_a_remembered_outcome_reaches_the_planner_for_a_similar_query(
     prompts = _planner_prompts(planner_lm, query)
     assert len(prompts) == 1
     assert _past_outcomes_block(prompts[0]) == f"1. {stored}"
+
+
+@pytest.mark.asyncio
+async def test_a_zero_hit_plan_is_remembered_as_a_failure_not_a_precedent(
+    orchestrator, planner_lm
+):
+    token = uuid.uuid4().hex[:8]
+    searched = f"a man wearing a yellow t-shirt {token}"
+    orchestrator.prepared[searched] = OrchestrationPlan(
+        query=searched,
+        reasoning="the shirt is a visual attribute",
+        steps=[AgentStep(agent_name="image_search_agent", reasoning="find the shirt")],
+    )
+    query = f"man in a yellow t-shirt {token}"
+
+    async with _children() as children:
+        orchestrator._http_client_override = children
+        with dspy.context(lm=planner_lm, adapter=LenientJSONAdapter()):
+            await orchestrator._process_impl(
+                OrchestratorInput(query=searched, tenant_id=MEMORY_TENANT_ID)
+            )
+        assert await drain_background_memory_writes(60.0) is True
+    planner_lm.history.clear()
+    await _plan(orchestrator, planner_lm, MEMORY_TENANT_ID, query)
+
+    prompts = _planner_prompts(planner_lm, query)
+    assert len(prompts) == 1
+    assert _past_outcomes_block(prompts[0]) == (
+        f"1. FAILURE - Failed attempt: {searched}. "
+        "Error encountered: no results from image_search_agent"
+    )
 
 
 @pytest.mark.asyncio

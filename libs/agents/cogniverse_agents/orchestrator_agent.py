@@ -327,6 +327,33 @@ def _search_results_from_completed(agent_results: Dict[str, Any]) -> Optional[li
     return None
 
 
+def plan_outcome(
+    agent_results: Dict[str, Any], exit_reason: str, status: str
+) -> Tuple[Optional[str], Optional[str]]:
+    """What a finished plan is remembered as: ``("success", None)``,
+    ``("failure", reason)`` or ``(None, None)`` for nothing.
+
+    A retrieval step that came back empty is a failure naming the agents; a
+    gate that never judged the results sufficient (``max_iter``) is a
+    failure. A run cut short by its clock, its token budget or the user, or
+    one whose steps did not all answer, says nothing about the plan.
+    """
+    empty = [
+        name
+        for name, result in agent_results.items()
+        if _is_retrieval_step(result) and not result["results"]
+    ]
+    if empty:
+        return "failure", f"no results from {', '.join(empty)}"
+    if status != "success":
+        return None, None
+    if exit_reason == "sufficient":
+        return "success", None
+    if exit_reason == "max_iter":
+        return "failure", "results judged insufficient after every round"
+    return None, None
+
+
 class OrchestratorInput(AgentInput):
     """Type-safe input for orchestration"""
 
@@ -1501,22 +1528,24 @@ class OrchestratorAgent(
                 "accumulated_evidence": list(loop_result.evidence),
             }
             final_output["iterative_loop"] = iterative_loop
+            plan_results = {
+                name: result
+                for name, result in agent_results.items()
+                if name not in coverage_steps
+            }
             execution_summary = self._generate_summary(
-                plan,
-                {
-                    name: result
-                    for name, result in agent_results.items()
-                    if name not in coverage_steps
-                },
-                coverage_legs=coverage.legs,
+                plan, plan_results, coverage_legs=coverage.legs
             )
-            # Only a plan every step of which answered is a success worth
-            # recalling.
-            if final_output["status"] == "success":
-                # The outcome is stored after the response.
+            outcome, reason = plan_outcome(
+                plan_results, loop_result.exit_reason, final_output["status"]
+            )
+            # The outcome is stored after the response.
+            if outcome == "success":
                 self.write_memory_in_background(
                     self.remember_success, query, execution_summary
                 )
+            elif outcome == "failure":
+                self.write_memory_in_background(self.remember_failure, query, reason)
 
             execution_time = time.monotonic() - start_time
 
