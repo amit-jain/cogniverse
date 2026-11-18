@@ -15,6 +15,15 @@ from pathlib import Path
 import pytest
 
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from tests.e2e.cron_guard import (
+    SESSION_TRIGGER_HOLD_SECONDS,
+    hold_quality_triggers,
+    new_session_token,
+    release_quality_triggers,
+    restore_cronworkflows,
+    session_trigger_holder,
+    suspend_cronworkflows_for_session,
+)
 from tests.utils.teacher_lease import (
     DONE_PHASES,
     LEASE_LABEL,
@@ -27,6 +36,7 @@ from tests.utils.teacher_lease import (
     TeacherRunPlan,
     end_workflow,
     mutex_claims,
+    runs_claiming_mutex,
     teacher_completion,
     teacher_run_plan,
 )
@@ -35,6 +45,10 @@ pytestmark = [pytest.mark.requires_teacher_model(owns_lease=True)]
 
 TEACHER = get_inference_service_spec("vllm_llm_teacher")
 _CLAIM_TIMEOUT_S = 60.0
+# The longest run that claims the teacher mutex, which may be in flight when
+# the module holds new ones back: the agent-optimization cron's, measured
+# 2828 s on the e2e cluster (HEAVY_TIMEOUT_S in the heavy cron e2e); x1.25.
+_IN_FLIGHT_RUN_TIMEOUT_S = 3540.0
 
 
 @pytest.fixture(scope="module")
@@ -45,6 +59,32 @@ def kubectl() -> Kubectl:
 @pytest.fixture(scope="module")
 def plan(kubectl) -> TeacherRunPlan:
     return teacher_run_plan(kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def scheduled_runs_held(kubectl, plan):
+    """The module owns the teacher mutex: the CronWorkflows (the serving-pause
+    reaper among them) and the quality monitor's triggers that start runs
+    claiming it are held while it runs, and a run started before that ends
+    first. Inside an e2e session the session already holds them."""
+    token = new_session_token()
+    holder = session_trigger_holder(token)
+    suspended = suspend_cronworkflows_for_session(token)
+    try:
+        assert suspended.failures == ()
+        hold_quality_triggers(holder, SESSION_TRIGGER_HOLD_SECONDS)
+        deadline = time.monotonic() + _IN_FLIGHT_RUN_TIMEOUT_S
+        while (runs := _claiming_runs(kubectl, plan)) and time.monotonic() < deadline:
+            time.sleep(5)
+        assert (runs, _claims(kubectl, plan)) == ([], [])
+        yield
+    finally:
+        restored = restore_cronworkflows(suspended.restore_names)
+        release_quality_triggers(holder)
+        assert (restored.restored_names, restored.failures) == (
+            suspended.restore_names,
+            (),
+        )
 
 
 def _deployments(kubectl: Kubectl, plan: TeacherRunPlan) -> dict[str, dict]:
@@ -70,6 +110,14 @@ def _pods(kubectl: Kubectl, deployment: dict) -> list[str]:
 def _claims(kubectl: Kubectl, plan: TeacherRunPlan) -> list[MutexClaim]:
     return mutex_claims(
         kubectl.json("get", "workflows")["items"], plan.namespace, plan.mutex
+    )
+
+
+def _claiming_runs(kubectl: Kubectl, plan: TeacherRunPlan) -> list[str]:
+    return runs_claiming_mutex(
+        kubectl.json("get", "workflows")["items"],
+        kubectl.json("get", "workflowtemplates")["items"],
+        plan.mutex,
     )
 
 
@@ -112,14 +160,14 @@ def serving_pause(kubectl, plan, monkeypatch):
 @pytest.fixture
 def idle_teacher(kubectl, plan, serving_pause, standing_leases):
     """The cluster as serving leaves it: teacher stopped, paused services up,
-    nothing claiming the teacher mutex, no lease holder running, no pause
-    recorded."""
+    no unfinished run that claims the teacher mutex, no lease holder running,
+    no pause recorded."""
     deployments = _deployments(kubectl, plan)
     teacher = deployments[plan.teacher.deployment]
     assert (teacher["spec"]["replicas"], _pods(kubectl, teacher)) == (0, []), (
         "the teacher is running; these tests need the cluster serving without it"
     )
-    assert _claims(kubectl, plan) == []
+    assert (_claiming_runs(kubectl, plan), _claims(kubectl, plan)) == ([], [])
     assert serving_pause() is None
     return _replicas_and_generation(deployments)
 

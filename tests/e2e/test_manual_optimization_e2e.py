@@ -629,3 +629,76 @@ def test_a_teacher_run_cancelled_after_making_room_restores_serving():
         )
         is None
     )
+
+
+@pytest.mark.requires_teacher_model(owns_lease=True)
+def test_a_pause_left_by_a_deleted_run_is_restored_by_the_reaper():
+    """A lease run deleted before its exit handler leaves its pause recorded
+    and its deployments stopped. The serving-pause reaper restores every
+    paused deployment to its chart replicas and clears the pause; once
+    nothing is paused, the next reaper run restores nothing."""
+    from cogniverse_core.query.serving_pause import (
+        clear_serving_pause,
+        current_serving_pause,
+        record_serving_pause,
+    )
+    from cogniverse_vespa.config.config_store import VespaConfigStore
+    from tests.e2e.test_cronworkflow_execution_e2e import (
+        STOPPED_RUN_TIMEOUT_S,
+        _delete_workflow,
+        _submit_workflow_from_cron,
+        _wait_for_workflow_terminal,
+    )
+    from tests.utils.teacher_lease import (
+        RUNNER_TEMPLATE,
+        Kubectl,
+        serving_replicas,
+        teacher_run_plan,
+    )
+
+    kubectl = Kubectl()
+    plan = teacher_run_plan(kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE))
+    (ingestor,) = [s for s in plan.paused if s.deployment.endswith("-ingestor")]
+    store = VespaConfigStore(backend_url="http://localhost", backend_port=33080)
+    deleted_run = f"manual-optimize-deleted-{unique_id('reaper')}"
+
+    def reap() -> dict:
+        workflow = _submit_workflow_from_cron("cogniverse-serving-pause-reaper")
+        status = _wait_for_workflow_terminal(workflow, timeout_s=STOPPED_RUN_TIMEOUT_S)
+        _delete_workflow(workflow)
+        return status
+
+    def steps(status: dict) -> dict:
+        return {
+            node["displayName"]: node["phase"]
+            for node in status["nodes"].values()
+            if node["displayName"] in ("check", "restore-serving")
+        }
+
+    record_serving_pause(store, deleted_run, list(plan.services))
+    kubectl.run("scale", f"deployment/{ingestor.deployment}", "--replicas=0")
+    try:
+        restored = reap()
+        replicas = serving_replicas(kubectl, plan.paused)
+        pause = current_serving_pause(store)
+        idle = reap()
+    finally:
+        kubectl.run(
+            "scale",
+            f"deployment/{ingestor.deployment}",
+            f"--replicas={ingestor.replicas}",
+        )
+        clear_serving_pause(store)
+
+    assert (restored["phase"], steps(restored)) == (
+        "Succeeded",
+        {"check": "Succeeded", "restore-serving": "Succeeded"},
+    )
+    assert replicas == {
+        step.deployment: (step.replicas, step.replicas) for step in plan.paused
+    }
+    assert pause is None
+    assert (idle["phase"], steps(idle)) == (
+        "Succeeded",
+        {"check": "Succeeded", "restore-serving": "Skipped"},
+    )

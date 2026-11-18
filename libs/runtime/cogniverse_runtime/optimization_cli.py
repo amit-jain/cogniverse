@@ -7541,6 +7541,7 @@ def build_parser() -> argparse.ArgumentParser:
             "monthly-reports",
             "pause-serving",
             "resume-serving",
+            "serving-pause-check",
             "hold-quality-triggers",
             "release-quality-triggers",
             "router-adapter",
@@ -7748,6 +7749,16 @@ def run_pause_serving(run: str, services: list[str]) -> dict:
     return {"status": "success", "run": run, "paused": paused}
 
 
+def run_serving_pause_check() -> str:
+    """``paused`` while a pause is recorded, else ``clear``; a store that
+    cannot answer raises."""
+    from cogniverse_core.query.serving_pause import current_serving_pause
+
+    if current_serving_pause(_cli_config_manager().store) is None:
+        return "clear"
+    return "paused"
+
+
 def run_resume_serving() -> dict:
     """Record that no optimization run stops any service."""
     from cogniverse_core.query.serving_pause import clear_serving_pause
@@ -7882,6 +7893,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             "monthly-reports",
             "pause-serving",
             "resume-serving",
+            "serving-pause-check",
             "hold-quality-triggers",
             "release-quality-triggers",
         )
@@ -8192,6 +8204,8 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             result = run_pause_serving(args.run, args.services.split(","))
         elif args.mode == "resume-serving":
             result = run_resume_serving()
+        elif args.mode == "serving-pause-check":
+            presence = run_serving_pause_check()
         elif args.mode == "hold-quality-triggers":
             result = run_hold_quality_triggers(args.holder, args.hold_seconds)
         elif args.mode == "release-quality-triggers":
@@ -8199,8 +8213,8 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         else:
             raise ValueError(f"Unknown mode: {args.mode}")
 
-    if args.mode == "profile-ground-truth-check":
-        # Argo captures a step's stdout as ``outputs.result``, which the weekly
+    if args.mode in ("profile-ground-truth-check", "serving-pause-check"):
+        # Argo captures a step's stdout as ``outputs.result``, which a
         # workflow's ``when`` compares; the token is the whole document.
         print(presence)
         sys.exit(0)

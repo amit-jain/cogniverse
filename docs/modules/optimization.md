@@ -30,7 +30,7 @@ libs/runtime/cogniverse_runtime/
 │                                    # online-routing-eval | llm-annotate | online-eval | profile |
 │                                    # profile-ground-truth-check | entity-extraction | synthetic | routing | unified |
 │                                    # rollback | ab-compare | egress-netpol | monthly-reports |
-│                                    # pause-serving | resume-serving |
+│                                    # pause-serving | resume-serving | serving-pause-check |
 │                                    # hold-quality-triggers | release-quality-triggers |
 │                                    # router-adapter
 ├── quality_monitor_cli.py          # QualityMonitor driver — submits `--mode triggered` Argo Workflows
@@ -164,7 +164,7 @@ flowchart TB
     QM --> OptCLI
     Cron --> OptCLI
 
-    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>23 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving,<br/>hold-quality-triggers, release-quality-triggers, router-adapter</span>"]
+    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>24 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving, serving-pause-check,<br/>hold-quality-triggers, release-quality-triggers, router-adapter</span>"]
 
     OptCLI --> GatewayOpt["<span style='color:#000'>Gateway Threshold Optimizer<br/>_compute_gateway_thresholds(spans_df)</span>"]
     OptCLI --> DSPyModes["<span style='color:#000'>DSPy compile modes<br/>profile / entity-extraction / simba / workflow / triggered<br/>all use BootstrapFewShot</span>"]
@@ -1493,7 +1493,7 @@ LOG_DIR=/logs TEMP_DIR=/tmp/cogniverse-cleanup \
 
 **Available Options (subset — see `build_parser()` for the full set):**
 
-- `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | profile-ground-truth-check | entity-extraction | synthetic | routing | unified | rollback | ab-compare | egress-netpol | monthly-reports | pause-serving | resume-serving | hold-quality-triggers | release-quality-triggers`
+- `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | profile-ground-truth-check | entity-extraction | synthetic | routing | unified | rollback | ab-compare | egress-netpol | monthly-reports | pause-serving | resume-serving | serving-pause-check | hold-quality-triggers | release-quality-triggers | router-adapter`
 
 - `--tenant-id`: required for every mode except `cleanup`, `egress-netpol`, and `monthly-reports`
 

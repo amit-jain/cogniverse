@@ -102,6 +102,49 @@ spec:
           type: Directory
       {{- end }}
 {{- end }}
+{{- if or $teacherOnDemand (include "cogniverse.gpuRunEnabled" .) }}
+---
+# Restores serving left paused by a lease run that was deleted before its
+# exit handler ran.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: {{ $fullName }}-serving-pause-reaper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: optimization
+spec:
+  schedule: {{ .Values.argo.optimization.servingPauseReaper.schedule | quote }}
+  timezone: "UTC"
+  concurrencyPolicy: "Forbid"
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    entrypoint: reap
+    serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
+    volumes:
+    - name: config
+      configMap:
+        name: {{ $fullName }}-config
+    {{- if .Values.devMode.enabled }}
+    - name: src-libs
+      hostPath:
+        path: {{ .Values.devMode.hostPath }}/libs
+        type: Directory
+    - name: src-scripts
+      hostPath:
+        path: {{ .Values.devMode.hostPath }}/scripts
+        type: Directory
+    {{- end }}
+    templates:
+    - name: reap
+      steps:
+      - - name: restore-recorded-pause
+          templateRef:
+            name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+            template: restore-recorded-pause
+{{- end }}
 {{- if include "cogniverse.gpuRunEnabled" . }}
 ---
 # Weekly router-adapter training: the shared optimization runner's GPU run

@@ -327,12 +327,15 @@ def test_optimizer_workloads_carry_inference_service_urls(kind: str, name_suffix
     assert json.loads(env["INFERENCE_SERVICE_URLS"]) == EXPECTED_INFERENCE_SERVICE_URLS
 
 
-def test_the_serving_pause_pod_carries_the_optimizers_backend_and_inference_env():
+@pytest.mark.parametrize("template", ["serving-pause", "check-serving-pause"])
+def test_a_serving_pause_pod_carries_the_optimizers_backend_and_inference_env(
+    template,
+):
     """serving-pause records the pause through the same stores and inference
     map the optimizer pod uses; it calls no LLM."""
     runner = _find_workflow_template(_render(), "-optimization-runner")
     optimizer = _container_env(runner)
-    pause = _container_env(runner, template="serving-pause")
+    pause = _container_env(runner, template=template)
 
     assert (
         json.loads(pause["INFERENCE_SERVICE_URLS"]) == EXPECTED_INFERENCE_SERVICE_URLS

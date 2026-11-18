@@ -416,6 +416,69 @@ def mutex_claims(
     return claims
 
 
+def runs_claiming_mutex(
+    workflows: Sequence[dict], workflow_templates: Sequence[dict], mutex: str
+) -> list[str]:
+    """Every unfinished Workflow with a template that claims ``mutex``: its
+    own, one of the WorkflowTemplate it is built from, or one any step
+    references, however deep. A run between two claims (its body's and its
+    exit handler's) holds and waits on nothing, yet claims again."""
+    catalog = {
+        t["metadata"]["name"]: {x["name"]: x for x in t["spec"]["templates"]}
+        for t in workflow_templates
+    }
+
+    def templates_of(name: str, by: str) -> dict[str, dict]:
+        if name not in catalog:
+            raise TeacherLeaseError(
+                f"{by} references WorkflowTemplate {name!r}, which the cluster "
+                "does not have"
+            )
+        return catalog[name]
+
+    def claims(owner: str, templates: dict, name: str, seen: set) -> bool:
+        if (owner, name) in seen:
+            return False
+        seen.add((owner, name))
+        if name not in templates:
+            raise TeacherLeaseError(f"{owner} has no template {name!r}")
+        template = templates[name]
+        if _mutex_of(template) == mutex:
+            return True
+        steps = [step for group in template.get("steps") or [] for step in group]
+        for step in steps + ((template.get("dag") or {}).get("tasks") or []):
+            ref = step.get("templateRef")
+            if ref is None:
+                found = claims(owner, templates, step["template"], seen)
+            else:
+                found = claims(
+                    ref["name"],
+                    templates_of(ref["name"], owner),
+                    ref["template"],
+                    seen,
+                )
+            if found:
+                return True
+        return False
+
+    runs = []
+    for workflow in workflows:
+        if (workflow.get("status") or {}).get("phase") in DONE_PHASES:
+            continue
+        name = workflow["metadata"]["name"]
+        owner = f"Workflow {name}"
+        spec = workflow.get("spec") or {}
+        built_from = spec.get("workflowTemplateRef")
+        templates = {
+            **(templates_of(built_from["name"], owner) if built_from else {}),
+            **{t["name"]: t for t in spec.get("templates") or []},
+        }
+        seen: set = set()
+        if any(claims(owner, templates, t, seen) for t in templates):
+            runs.append(name)
+    return runs
+
+
 def end_workflow(
     kubectl: "Kubectl",
     name: str,

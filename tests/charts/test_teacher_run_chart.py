@@ -64,6 +64,7 @@ MODE_IS_LEASE = (
 TRAINER_IMAGE = "cogniverse/finetuning-rocm:0.1.0-dev"
 OPEN_CORPUS_URI = "s3://cogniverse-adapters/open-router-corpus"
 MIRROR_JOB = "cogniverse-open-corpus-mirror"
+REAPER = "cogniverse-serving-pause-reaper"
 LABEL_STEP = {
     "name": "profile-labels",
     "when": "'{{workflow.parameters.mode}}' =~ '^(profile|routing|unified)$'",
@@ -622,9 +623,18 @@ def test_a_resident_teacher_runs_every_mode_directly_and_is_routed_to():
         ],
         [GOLDEN_STEP],
     ]
-    assert {"teacher-run", "make-room-for-teacher", "restore-serving"} & set(
-        templates
-    ) == set()
+    assert {
+        "teacher-run",
+        "make-room-for-teacher",
+        "restore-serving",
+        "restore-recorded-pause",
+        "check-serving-pause",
+    } & set(templates) == set()
+    assert [
+        d["metadata"]["name"]
+        for d in docs
+        if d["kind"] == "CronWorkflow" and d["metadata"]["name"] == REAPER
+    ] == []
     rules = _one(docs, "Role", "cogniverse-workflow-submitter")["rules"]
     assert [r for r in rules if "deployments/scale" in r["resources"]] == []
     assert [r for r in rules if "watch" in r["verbs"]] == []
@@ -957,3 +967,71 @@ def test_a_gpu_run_without_minio_is_refused():
         "argo.optimization.gpuRun publishes trained adapters to MinIO; enable minio"
         in out.stderr
     )
+
+
+def test_a_recorded_pause_is_restored_every_ten_minutes_under_the_teacher_mutex():
+    docs = _render()
+    reaper = _one(docs, "CronWorkflow", REAPER)["spec"]
+    templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
+
+    assert {key: reaper[key] for key in reaper if key != "workflowSpec"} == {
+        "schedule": "*/10 * * * *",
+        "timezone": "UTC",
+        "concurrencyPolicy": "Forbid",
+        "successfulJobsHistoryLimit": 1,
+        "failedJobsHistoryLimit": 3,
+    }
+    assert reaper["workflowSpec"]["entrypoint"] == "reap"
+    assert reaper["workflowSpec"]["volumes"] == [
+        {"name": "config", "configMap": {"name": "cogniverse-config"}},
+        {
+            "name": "src-libs",
+            "hostPath": {"path": "/cogniverse-src/libs", "type": "Directory"},
+        },
+        {
+            "name": "src-scripts",
+            "hostPath": {"path": "/cogniverse-src/scripts", "type": "Directory"},
+        },
+    ]
+    assert reaper["workflowSpec"]["templates"] == [
+        {
+            "name": "reap",
+            "steps": [
+                [
+                    {
+                        "name": "restore-recorded-pause",
+                        "templateRef": {
+                            "name": RUNNER,
+                            "template": "restore-recorded-pause",
+                        },
+                    }
+                ]
+            ],
+        }
+    ]
+    assert templates["restore-recorded-pause"]["steps"] == [
+        [{"name": "check", "template": "check-serving-pause"}],
+        [
+            {
+                "name": "restore-serving",
+                "when": "{{steps.check.outputs.result}} == paused",
+                "template": "restore-serving",
+            }
+        ],
+    ]
+    assert templates["restore-serving"]["synchronization"] == {
+        "mutex": {"name": "optimization-teacher"}
+    }
+    check = templates["check-serving-pause"]["container"]
+    assert (check["command"], check["args"]) == (
+        ["python", "-m", "cogniverse_runtime.optimization_cli"],
+        ["--mode", "serving-pause-check"],
+    )
+    assert [e["name"] for e in check["env"]] == [
+        "BACKEND_URL",
+        "BACKEND_PORT",
+        "TELEMETRY_HTTP_ENDPOINT",
+        "TELEMETRY_OTLP_ENDPOINT",
+        "INFERENCE_SERVICE_URLS",
+        "COGNIVERSE_INFERENCE_API_KEY",
+    ]

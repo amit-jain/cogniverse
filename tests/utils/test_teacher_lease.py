@@ -28,6 +28,7 @@ from tests.utils.teacher_lease import (
     holder_manifest,
     lease_teacher_for_session,
     mutex_claims,
+    runs_claiming_mutex,
     teacher_run_plan,
 )
 
@@ -209,6 +210,41 @@ def _synthetic() -> dict:
 
 def _templates(template: dict) -> dict:
     return {t["name"]: t for t in template["spec"]["templates"]}
+
+
+def _rendered_chart() -> list[dict]:
+    """The chart as the e2e cluster deploys it."""
+    rendered = subprocess.run(
+        [
+            "helm",
+            "template",
+            "cogniverse",
+            str(CHART),
+            "--namespace",
+            "cogniverse",
+            "-f",
+            str(CHART / "values.k3s.yaml"),
+            "-f",
+            str(CHART / "values.rocm.yaml"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    documents = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    for document in documents:
+        document["metadata"].setdefault("namespace", "cogniverse")
+    return documents
+
+
+def _rendered(kind: str, name: str) -> dict:
+    (document,) = [
+        d
+        for d in _rendered_chart()
+        if d["kind"] == kind and d["metadata"]["name"] == name
+    ]
+    return document
 
 
 class TestTeacherRunPlan:
@@ -442,32 +478,7 @@ class TestTeacherRunPlan:
 
     def test_the_rendered_chart_plans_the_rocm_teacher_run(self) -> None:
         """The chart the e2e cluster deploys parses into the run it declares."""
-        rendered = subprocess.run(
-            [
-                "helm",
-                "template",
-                "cogniverse",
-                str(CHART),
-                "--namespace",
-                "cogniverse",
-                "-f",
-                str(CHART / "values.k3s.yaml"),
-                "-f",
-                str(CHART / "values.rocm.yaml"),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert rendered.returncode == 0, rendered.stderr
-        (template,) = [
-            d
-            for d in yaml.safe_load_all(rendered.stdout)
-            if d
-            and d["kind"] == "WorkflowTemplate"
-            and d["metadata"]["name"] == teacher_lease.RUNNER_TEMPLATE
-        ]
-        template["metadata"].setdefault("namespace", "cogniverse")
+        template = _rendered("WorkflowTemplate", teacher_lease.RUNNER_TEMPLATE)
 
         plan = teacher_run_plan(template)
 
@@ -605,6 +616,126 @@ class TestMutexClaims:
                 ],
             },
         }
+
+
+def _run(name: str, spec: dict, phase: str | None = "Running") -> dict:
+    workflow = {"metadata": {"name": name}, "spec": spec}
+    if phase is not None:
+        workflow["status"] = {"phase": phase}
+    return workflow
+
+
+class TestRunsClaimingMutex:
+    def test_every_unfinished_run_of_the_chart_that_claims_the_teacher_is_listed(
+        self,
+    ) -> None:
+        """A run whose claim is in its exit handler or one templateRef away
+        claims as surely as one holding now."""
+        documents = _rendered_chart()
+        templates = [d for d in documents if d["kind"] == "WorkflowTemplate"]
+        crons = {
+            d["metadata"]["name"]: d["spec"]["workflowSpec"]
+            for d in documents
+            if d["kind"] == "CronWorkflow"
+        }
+        runner = {"workflowTemplateRef": {"name": teacher_lease.RUNNER_TEMPLATE}}
+        jobs = {"workflowTemplateRef": {"name": "cogniverse-job-runner"}}
+        (runner_template,) = [
+            t
+            for t in templates
+            if t["metadata"]["name"] == teacher_lease.RUNNER_TEMPLATE
+        ]
+        plan = teacher_run_plan(runner_template)
+        workflows = [
+            _run("triggered-between-claims", runner),
+            _run("triggered-done", runner, "Succeeded"),
+            _run("triggered-failed", runner, "Failed"),
+            _run("reaper", crons["cogniverse-serving-pause-reaper"]),
+            _run("agent-optimization", crons["cogniverse-agent-optimization"]),
+            _run("router-adapter", crons["cogniverse-router-adapter"], "Pending"),
+            _run("lease-just-created", holder_manifest(plan)["spec"], None),
+            _run("distillation", crons["cogniverse-scheduled-distillation"]),
+            _run("synthetic", crons["cogniverse-synthetic-generation"]),
+            _run("job", jobs),
+        ]
+
+        assert runs_claiming_mutex(workflows, templates, plan.mutex) == [
+            "triggered-between-claims",
+            "reaper",
+            "agent-optimization",
+            "router-adapter",
+            "lease-just-created",
+        ]
+        assert runs_claiming_mutex(workflows, templates, "another-mutex") == []
+
+    def test_steps_and_dag_tasks_are_followed_and_a_cycle_ends(self) -> None:
+        runner = _synthetic()
+        looping = {
+            "entrypoint": "a",
+            "templates": [
+                {"name": "a", "steps": [[{"name": "to-b", "template": "b"}]]},
+                {"name": "b", "steps": [[{"name": "to-a", "template": "a"}]]},
+            ],
+        }
+        dag = {
+            "entrypoint": "main",
+            "templates": [
+                {
+                    "name": "main",
+                    "dag": {
+                        "tasks": [
+                            {
+                                "name": "teach",
+                                "templateRef": {
+                                    "name": "lab-runner",
+                                    "template": "teacher-run",
+                                },
+                            }
+                        ]
+                    },
+                }
+            ],
+        }
+
+        assert runs_claiming_mutex(
+            [_run("looping", looping), _run("dag", dag)], [runner], "teacher-slot"
+        ) == ["dag"]
+
+    def test_a_run_built_from_a_template_the_cluster_lacks_is_refused(
+        self,
+    ) -> None:
+        gone = {"workflowTemplateRef": {"name": "lab-gone"}}
+        missing_step = {
+            "templates": [
+                {
+                    "name": "main",
+                    "steps": [
+                        [
+                            {
+                                "name": "x",
+                                "templateRef": {
+                                    "name": "lab-runner",
+                                    "template": "no-such-step",
+                                },
+                            }
+                        ]
+                    ],
+                }
+            ]
+        }
+
+        with pytest.raises(
+            TeacherLeaseError,
+            match=r"^Workflow orphan references WorkflowTemplate 'lab-gone', "
+            r"which the cluster does not have$",
+        ):
+            runs_claiming_mutex([_run("orphan", gone)], [_synthetic()], "teacher-slot")
+        with pytest.raises(
+            TeacherLeaseError, match=r"^lab-runner has no template 'no-such-step'$"
+        ):
+            runs_claiming_mutex(
+                [_run("typo", missing_step)], [_synthetic()], "teacher-slot"
+            )
 
 
 class _RecordingKubectl(teacher_lease.Kubectl):

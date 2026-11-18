@@ -92,6 +92,10 @@ argo:
       # router-adapter for runtime.qualityMonitor.tenantId, weekly and
       # off-peak: the run pauses serving while it trains.
       schedule: "0 2 * * 6"  # Saturday 2 AM UTC
+    # Restores serving a deleted lease run left paused; a lease run stopped or
+    # finished restores it itself.
+    servingPauseReaper:
+      schedule: "*/10 * * * *"
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC

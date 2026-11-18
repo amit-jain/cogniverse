@@ -49,10 +49,13 @@ EXPECTED_WORKFLOW_CONTAINERS = frozenset(
 )
 
 # A render whose teacher is on demand adds the teacher-run pods: serving-pause
-# runs app code and carries the credential, scale-deployment runs kubectl only
-# and carries none.
+# and check-serving-pause run app code and carry the credential,
+# scale-deployment runs kubectl only and carries none.
 TEACHER_RUN_CREDENTIAL_CONTAINERS = frozenset(
-    {"cogniverse-optimization-runner/serving-pause"}
+    {
+        "cogniverse-optimization-runner/serving-pause",
+        "cogniverse-optimization-runner/check-serving-pause",
+    }
 )
 TEACHER_RUN_KUBECTL_CONTAINERS = frozenset(
     {

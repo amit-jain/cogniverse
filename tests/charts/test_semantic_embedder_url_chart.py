@@ -38,6 +38,7 @@ EXPECTED_APP_CONTAINERS = frozenset(
         "WorkflowTemplate:cogniverse-optimization-runner/check-profile-ground-truth",
         "WorkflowTemplate:cogniverse-optimization-runner/run-optimizer",
         "WorkflowTemplate:cogniverse-optimization-runner/serving-pause",
+        "WorkflowTemplate:cogniverse-optimization-runner/check-serving-pause",
     }
 )
 APP_IMAGES = ("cogniverse/runtime",)
