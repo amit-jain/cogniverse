@@ -201,6 +201,7 @@ class TestTheGatewayResponseDoesNotSpreadTheRewrite:
             confidence=0.9,
             fast_path_confidence_threshold=0.4,
             gliner_threshold=0.3,
+            router_decision="bound",
             reasoning="keyword route",
         )
 
@@ -247,6 +248,7 @@ class TestTheGatewayResponseDoesNotSpreadTheRewrite:
             "confidence": routed.confidence,
             "fast_path_confidence_threshold": routed.fast_path_confidence_threshold,
             "gliner_threshold": routed.gliner_threshold,
+            "router_decision": "bound",
         }
         assert final["results"] == [_HIT]
         assert final["modality"] == "video"

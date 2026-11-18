@@ -108,10 +108,13 @@ pytest_runtest_call = tenants.pytest_runtest_call
 
 
 def expected_gateway_routing(query: str, gw: dict) -> tuple[str, str]:
-    """Return the expected gateway complexity and route for a response."""
+    """Return the expected gateway complexity and route for a response, from
+    the decision the response's gateway block reports."""
     confidence = gw["confidence"]
     threshold = gw["fast_path_confidence_threshold"]
-    if confidence < threshold:
+    if gw["router_decision"] == "unsure":
+        complexity = "complex"
+    elif confidence < threshold:
         complexity = "complex"
     elif gw["modality"] == "both":
         complexity = "complex"
@@ -146,6 +149,7 @@ def assert_orchestrated(data: dict, query: str, gw: dict) -> None:
         "modality": gw["modality"],
         "generation_type": gw["generation_type"],
         "confidence": gw["confidence"],
+        "router_decision": gw["router_decision"],
     }, data
     orchestration = data["orchestration_result"]
     assert orchestration["query"] == query, orchestration

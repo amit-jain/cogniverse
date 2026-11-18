@@ -508,6 +508,8 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             "reasoning": "Single video raw_results query routed to search_agent "
             "(confidence=0.88)",
             "entity_extraction_failed": False,
+            "router_decision": None,
+            "router_probabilities": {},
         }
 
         await asyncio.sleep(2)
@@ -583,6 +585,9 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "fast_path_confidence_threshold": 0.4,
                 "gliner_threshold": 0.3,
                 "entity_extraction_failed": True,
+                "router_decision": None,
+                "router_adapter_id": None,
+                "router_probabilities": {},
             },
             "operation": OP_ROUTING,
             "modality": None,

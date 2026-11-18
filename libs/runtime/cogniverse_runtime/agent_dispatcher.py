@@ -3962,6 +3962,7 @@ class AgentDispatcher:
             "confidence": result.confidence,
             "fast_path_confidence_threshold": result.fast_path_confidence_threshold,
             "gliner_threshold": result.gliner_threshold,
+            "router_decision": result.router_decision,
         }
 
         # Output rails on the final user-facing response (front-door exit).
