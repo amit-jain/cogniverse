@@ -1226,6 +1226,79 @@ async def test_a_delete_landing_after_a_deploy_decided_stops_it_under_the_lease(
     assert _deployed_for(tenant_id) == []
 
 
+@pytest.mark.asyncio
+async def test_a_route_reaching_a_deleted_tenant_answers_410_naming_it(
+    wired_tenant_manager, monkeypatch
+):
+    """Concurrent wiki searches for a tenant deleted through the real delete
+    path reach the wiki schema's first deploy, which refuses it: each answers
+    the typed 410 the admin routes answer, and no wiki schema appears."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from cogniverse_runtime.main import (
+        build_wiki_manager_factory,
+        register_tenant_deleted_handler,
+    )
+    from cogniverse_runtime.routers import wiki
+
+    tenant_id = _unique_tenant()
+    await tm.create_tenant(
+        CreateTenantRequest(
+            tenant_id=tenant_id,
+            created_by="memory-orphan-test",
+            base_schemas=["provenance"],
+        )
+    )
+    await tm.delete_tenant_internal(tenant_id)
+    backend = BackendRegistry.get_instance().get_ingestion_backend(
+        "vespa",
+        tenant_id=tenant_id,
+        config_manager=tm._config_manager,
+        schema_loader=tm._schema_loader,
+    )
+    refused_before_any_manager = SimpleNamespace(
+        get_llm_config=lambda: pytest.fail("a refused deploy builds no manager")
+    )
+    monkeypatch.setattr(
+        wiki,
+        "_wiki_manager_factory",
+        build_wiki_manager_factory(
+            lambda: backend, refused_before_any_manager, tm._config_manager
+        ),
+    )
+    app = FastAPI()
+    register_tenant_deleted_handler(app)
+    app.include_router(wiki.router, prefix="/wiki")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://runtime"
+    ) as client:
+        responses = await asyncio.gather(
+            *(
+                client.post(
+                    "/wiki/search", json={"query": "lifting", "tenant_id": tenant_id}
+                )
+                for _ in range(4)
+            )
+        )
+
+    refused = (
+        410,
+        {
+            "detail": {
+                "error": "tenant_deleted",
+                "message": _deleted_message(tenant_id) + ".",
+                "failure": "TenantDeletedError",
+                "tenant_id": tenant_id,
+            }
+        },
+    )
+    assert [(r.status_code, r.json()) for r in responses] == [refused] * 4
+    assert _deployed_for(tenant_id) == []
+
+
 def _counting_release(released: list):
     """The ``tenant_deleted`` handler every worker runs, recording each tenant
     this worker released."""

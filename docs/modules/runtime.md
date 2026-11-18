@@ -836,6 +836,12 @@ tenant management `organization_create_failed`, `organization_list_failed`,
 optimization `argo_unavailable`, `argo_rejected`, `argo_no_workflow_name`;
 wiki `wiki_delete_failed`; synthetic `profile_selection_timeout`.
 
+Two typed failures are mapped app-wide, for routes without a mapping of their
+own: Vespa's degraded coverage (`VespaSearchDegraded`) is a 503
+`search_degraded`, and a request reaching a tenant marked deleted
+(`TenantDeletedError`, raised by the tenant's first schema deploy or a memory
+write) is a 410 `tenant_deleted` with `tenant_id`.
+
 ### Search Endpoints
 
 **POST /search/** - Execute search query

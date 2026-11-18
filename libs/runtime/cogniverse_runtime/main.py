@@ -2130,7 +2130,33 @@ def register_degraded_search_handler(app: FastAPI) -> None:
         )
 
 
+def register_tenant_deleted_handler(app: FastAPI) -> None:
+    """Map TenantDeletedError from any route to the typed 410 the admin
+    routes answer: a request that reaches a deleted tenant's first schema
+    deploy (wiki, graph, memory) names the tenant instead of an opaque 500."""
+    from cogniverse_core.common.tenant_utils import TenantDeletedError
+    from cogniverse_runtime.http_errors import failure_body, record_failure
+
+    @app.exception_handler(TenantDeletedError)
+    async def _tenant_deleted_to_410(request, exc: TenantDeletedError):
+        record_failure(exc, "tenant_deleted", level=logging.WARNING)
+        return JSONResponse(
+            status_code=410,
+            content={
+                "detail": failure_body(
+                    "tenant_deleted",
+                    f"Tenant '{exc.tenant_id}' has been deleted; its schemas "
+                    "and memories are not written until the tenant is created "
+                    "again.",
+                    exc,
+                    tenant_id=exc.tenant_id,
+                )
+            },
+        )
+
+
 register_degraded_search_handler(app)
+register_tenant_deleted_handler(app)
 
 # Include routers
 app.include_router(health.router, tags=["health"])

@@ -946,7 +946,7 @@ Beyond the four functions above, `tenant_utils` exports:
 | `complete_tenant_delete(store, tenant_id)` / `tenant_delete_pending(store, tenant_id)` | functions | The first removes the pending record once every step of the delete has run; the marker stays. The second reads whether the tenant is marked and its delete still pending; tenant create finishes such a delete before creating. A pending record without the marker is no delete. |
 | `tenant_is_deleted(store, tenant_id)` / `raise_if_tenant_deleted(store, tenant_id)` | functions | Read the marker from the store now (one document point read); the second raises `TenantDeletedError`. A store outage raises rather than reading as "not deleted". `SchemaRegistry.deploy_schemas` checks it before deciding and again under the deploy lease before activating, and `Mem0MemoryManager.add_memory` / `update_memory` / `restore_archived_memory` check it before writing, so no process recreates a deleted tenant's schemas or memories. |
 | `clear_tenant_deleted(store, tenant_id)` | function | Removes the marker and its pending record; tenant create calls it before deploying the tenant's schemas. Returns `False` when the tenant was not marked. |
-| `TenantDeletedError` | exception | A write or schema deploy for a tenant marked deleted; the admin deploy route answers it with 410 `tenant_deleted`. |
+| `TenantDeletedError` | exception | A write or schema deploy for a tenant marked deleted; every runtime route answers it with 410 `tenant_deleted`. |
 
 The tenant-registry existence check lives in the runtime, beside the registry
 it reads (`libs/runtime/cogniverse_runtime/admin/tenant_manager.py`):

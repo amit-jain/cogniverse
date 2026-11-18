@@ -1195,6 +1195,27 @@ class TestProcessRouteDegradedMapping:
         }
         assert "code 12" not in resp.text
 
+    def test_the_runtime_app_registers_its_typed_failure_handlers(self):
+        """The served app maps each typed failure a route can raise without
+        its own mapping; a missing registration answers an opaque 500."""
+        from fastapi.exceptions import (
+            RequestValidationError,
+            WebSocketRequestValidationError,
+        )
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+
+        from cogniverse_agents.search.vespa_query import VespaSearchDegraded
+        from cogniverse_core.common.tenant_utils import TenantDeletedError
+        from cogniverse_runtime.main import app
+
+        assert set(app.exception_handlers) == {
+            StarletteHTTPException,
+            RequestValidationError,
+            WebSocketRequestValidationError,
+            VespaSearchDegraded,
+            TenantDeletedError,
+        }
+
 
 @pytest.mark.unit
 class TestStreamingAgentConstruction:
