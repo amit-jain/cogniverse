@@ -46,6 +46,7 @@ from tests.e2e.batch_optimization import optimization_cli_document
 from tests.e2e.cluster import (
     IN_POD_TELEMETRY_PRELUDE,
     KUBECTL_CONTEXT,
+    ORCHESTRATOR_PROCESS_TIMEOUT_S,
     RUNTIME,
     TENANT_ID,
 )
@@ -74,11 +75,6 @@ CAPTION_CORPUS_DIR = (
     / "Test_Human_Annotated_Captions"
 )
 CAPTION_CORPUS_LIMIT = 50
-
-# Single orchestrator /process calls on the cluster LM routinely
-# overshoot 240s; use the same endpoint budget as
-# test_inbound_lm_output_approximations.
-ORCHESTRATOR_PROCESS_TIMEOUT_S = 480.0
 
 
 def _kubectl_exec(*shell_argv: str, timeout: int = OPTIMIZER_TIMEOUT_S):

@@ -54,6 +54,10 @@ TENANT_DEPLOY_TIMEOUT_S = 180.0
 Vespa application package and wait for convergence, so they scale with the
 cluster's schema count. Measured: 33.3 s, 35.9 s, 43.3 s idle; 86.7 s under
 sweep load; the convergence gate alone may hold up to 120 s."""
+ORCHESTRATOR_PROCESS_TIMEOUT_S = 480.0
+"""Budget for one /process request the orchestrator answers. Measured on this
+cluster: 155 s p95 and 232 s max idle (golden40); 136 s, 176 s, 229 s for
+cue-less gateway calls; single calls overshoot 240 s under sweep load."""
 K3S_VALUES = Path(__file__).resolve().parents[2] / "charts/cogniverse/values.k3s.yaml"
 
 

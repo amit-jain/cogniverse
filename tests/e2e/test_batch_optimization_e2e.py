@@ -100,7 +100,12 @@ from tests.e2e.batch_optimization import (
     argo_phases_between,
     optimization_cli_document,
 )
-from tests.e2e.cluster import IN_POD_TELEMETRY_PRELUDE, KUBECTL_CONTEXT, TENANT_ID
+from tests.e2e.cluster import (
+    IN_POD_TELEMETRY_PRELUDE,
+    KUBECTL_CONTEXT,
+    ORCHESTRATOR_PROCESS_TIMEOUT_S,
+    TENANT_ID,
+)
 from tests.e2e.conftest import (
     GATEWAY_VIDEO_QUERIES,
     PHOENIX_URL,
@@ -783,10 +788,6 @@ ENTITY_QUERIES = _evaluation_query_values("ground_truth")
 
 GATEWAY_QUERIES = _evaluation_query_values("query")[:20]
 
-# Live cue-less gateway/orchestrator calls measured 176s, 136s, and 229s here;
-# use the shared 480s endpoint budget from ORCHESTRATOR_PROCESS_TIMEOUT_S.
-GATEWAY_PROCESS_TIMEOUT_S = 480.0
-
 COMPLEX_QUERIES = [
     "Find videos about machine learning, compare them with the PDF research papers, and write a detailed report",
     "analyze the video transcripts for key themes",
@@ -953,7 +954,7 @@ def _call_agent(
             "context": {"tenant_id": tenant_id, **(context_extra or {})},
             "top_k": 3,
         },
-        timeout=GATEWAY_PROCESS_TIMEOUT_S,
+        timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S,
     )
     assert resp.status_code == 200, (
         f"{agent_name} rejected span-seeding query {query!r}: "
@@ -985,7 +986,7 @@ def _drive_gateway_decision(
             "context": {"tenant_id": tenant_id},
             "top_k": 3,
         },
-        timeout=GATEWAY_PROCESS_TIMEOUT_S,
+        timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S,
     )
     assert resp.status_code == 200, (
         f"gateway rejected span-seeding query {query!r}: "
@@ -1363,7 +1364,9 @@ def gateway_threshold_tenant(_kubectl_cluster_ready) -> GatewayThresholdTenant:
     span_count = int(os.environ.get("BATCH_SPAN_COUNT", "20"))
     assert span_count > 0, "BATCH_SPAN_COUNT must be a positive integer"
     decisions: list[tuple[str, float]] = []
-    with httpx.Client(base_url=RUNTIME, timeout=GATEWAY_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         for i in range(span_count):
             query = GATEWAY_VIDEO_QUERIES[i % len(GATEWAY_VIDEO_QUERIES)]
             resp = client.post(
@@ -1502,7 +1505,9 @@ def simba_selection_tenant(_kubectl_cluster_ready) -> SimbaSelectionTenant:
     holdout_minimum = _served_holdout_minimum_in_pod("query_enhancement")
     target_trainable = SIMBA_SELECTION_TRAINSET_CAP + holdout_minimum + 1
 
-    with httpx.Client(base_url=RUNTIME, timeout=GATEWAY_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         _seed_query_enhancement_rows(client, tenant_id, seeded_queries)
         served, trainable = _wait_for_served_query_enhancement_rows_in_pod(
             tenant_id, len(seeded_queries)
@@ -2837,11 +2842,13 @@ def seeded_gateway_traffic():
         "show videos with people talking",
     ]
     # The gateway span is emitted as soon as the gateway CLASSIFIES the
-    # query — the downstream agent's answer is irrelevant here, so keep a
-    # 480s per-query budget and tolerate individual slow dispatches; one
+    # query — the downstream agent's answer is irrelevant here, so keep the
+    # orchestrator's per-query budget and tolerate slow dispatches; one
     # classified query is enough for the job's span analysis.
     seeded = 0
-    with httpx.Client(base_url=RUNTIME, timeout=GATEWAY_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         for query in queries:
             try:
                 resp = client.post(
@@ -2859,7 +2866,7 @@ def seeded_gateway_traffic():
                 continue
     assert seeded == len(queries), (
         f"Expected all {len(queries)} gateway seeding queries to succeed within "
-        f"{GATEWAY_PROCESS_TIMEOUT_S:.0f}s each; got {seeded}"
+        f"{ORCHESTRATOR_PROCESS_TIMEOUT_S:.0f}s each; got {seeded}"
     )
     # OTLP export is batched; give the exporter time to flush to Phoenix.
     time.sleep(15)
