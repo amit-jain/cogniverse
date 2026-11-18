@@ -2029,8 +2029,11 @@ fusion over query variants fuses its profile's hits the same way.
 
 `_search_ensemble` returns an `EnsembleOutcome`: the fused hits, `searched`
 (the legs whose search ran) and `degraded` (`(leg, reason)` for a leg
-that could not encode its query or whose search raised, with `reason` in
-`encode_failed` / `search_failed` / `paused_for_optimization`; a leg is
+that could not encode its query, whose search raised, or that was still
+running at `leg_deadline`, with `reason` in `encode_failed` / `search_failed` /
+`paused_for_optimization` / `timeout`; `leg_deadline` comes from
+`SearchInput.deadline_s` less `ENSEMBLE_FUSION_RESERVE_S`, and a leg past it
+is `EnsembleLegTimeout`; a leg is
 `encode_failed` when its search raised a typed encoder fault, and
 `paused_for_optimization` when that fault's service is in the pause an
 optimization run recorded (`current_serving_pause`). A single-profile text

@@ -3181,9 +3181,14 @@ class AgentDispatcher:
         context: Optional[Dict[str, Any]] = None,
         query_rewrite_timeout_s: Optional[float] = None,
         modality: str = "video",
+        search_deadline: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Search ``query`` on the tenant's profile for ``modality`` (the
-        gateway's routed modality; a text query searches documents)."""
+        gateway's routed modality; a text query searches documents).
+
+        ``search_deadline`` is the ``time.monotonic()`` instant the caller's
+        budget ends; an ensemble returns the legs finished by then and names
+        the rest as timed out."""
         # Drift surfaces as a logged warning here; CNI is the kernel deny.
         await asyncio.to_thread(self.consult_egress_policy, "search_agent")
         await asyncio.to_thread(self._verify_egress, "search_agent", tenant_id)
@@ -3248,6 +3253,11 @@ class AgentDispatcher:
             query_variants=enrichment.get("query_variants") or [],
             profiles=enrichment.get("profiles"),
             query_rewrite_timeout_s=query_rewrite_timeout_s,
+            deadline_s=(
+                None
+                if search_deadline is None
+                else max(search_deadline - time.monotonic(), 0.0)
+            ),
             rlm=(context or {}).get("rlm"),
         )
 
@@ -3545,6 +3555,9 @@ class AgentDispatcher:
                 tenant_id, f"search budget read failed: {exc!r}", tuple(profiles)
             ) from exc
         try:
+            # The legs of the search stop at the budget's end, so one slow leg
+            # degrades instead of failing the grounding; the timeout still
+            # bounds what runs before them.
             search = await asyncio.wait_for(
                 self._execute_search_task(
                     query,
@@ -3553,6 +3566,7 @@ class AgentDispatcher:
                     enrichment={**enrichment, "profiles": profiles},
                     context=context,
                     query_rewrite_timeout_s=dispatched_query_rewrite_budget_s(budget_s),
+                    search_deadline=time.monotonic() + budget_s,
                 ),
                 timeout=budget_s,
             )

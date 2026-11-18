@@ -26,9 +26,11 @@ import uuid
 from pathlib import Path
 
 import dspy
+import httpx
 import pytest
 
 from cogniverse_agents.search_agent import (
+    ENSEMBLE_FUSION_RESERVE_S,
     QUERY_REWRITE_FAILED,
     QUERY_REWRITE_TIMED_OUT,
 )
@@ -945,6 +947,67 @@ def _stub_encoder_service(delay_s: float):
         thread.join(timeout=5)
 
 
+class _DelayingProxy(http.server.BaseHTTPRequestHandler):
+    """Forwards every request to ``upstream`` after ``delay_s``."""
+
+    upstream = ""
+    delay_s = 0.0
+
+    def _forward(self, method: str):
+        time.sleep(type(self).delay_s)
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        reply = httpx.request(
+            method,
+            f"{type(self).upstream}{self.path}",
+            content=body,
+            headers={"Content-Type": self.headers.get("Content-Type", "")},
+            timeout=60,
+        )
+        self.send_response(reply.status_code)
+        self.send_header("Content-Type", reply.headers.get("content-type", ""))
+        self.send_header("Content-Length", str(len(reply.content)))
+        self.end_headers()
+        self.wfile.write(reply.content)
+
+    def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        self._forward("POST")
+
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        self._forward("GET")
+
+    def log_message(self, *args):
+        return
+
+
+@contextlib.contextmanager
+def _delaying_proxy(upstream: str, delay_s: float):
+    """An endpoint that answers as ``upstream`` does, ``delay_s`` later."""
+    handler = type(
+        "_Delayed", (_DelayingProxy,), {"upstream": upstream, "delay_s": delay_s}
+    )
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _restoring_retrieval_config(retrieval_vespa, pylate_url: str):
+    """Put the module's system config (LateOn at ``pylate_url``) back after a
+    test that points its services elsewhere."""
+    try:
+        yield
+    finally:
+        _retrieval_config_manager(retrieval_vespa, pylate_url)
+        _reset_query_encoder_cache()
+
+
 def _dispatcher_with_colpali_at(retrieval_vespa, pylate_url: str, colpali_url: str):
     """A dispatcher whose visual document profile encodes at ``colpali_url``."""
     config_manager = _retrieval_config_manager(retrieval_vespa, pylate_url)
@@ -997,9 +1060,22 @@ class TestOneProfilesEncoderDownDegradesTheGrounding:
 
 @pytest.mark.asyncio
 class TestGroundingSearchIsBounded:
-    """A leg that never answers must not hold the answer open."""
+    """A leg that never answers is named and left behind at the budget; the
+    legs that did answer still ground the reply."""
 
-    async def test_a_hung_leg_returns_at_the_configured_budget(
+    # The legs stop at the budget less the fusion reserve; what the grounding
+    # resolves before its budget starts (profiles, budget read) comes on top.
+    LOWER_S = SHIPPED_GROUNDING_BUDGET_S - ENSEMBLE_FUSION_RESERVE_S - 0.5
+    UPPER_S = SHIPPED_GROUNDING_BUDGET_S + 1.0
+
+    @staticmethod
+    def _assert_grounded_without_the_hung_leg(grounding):
+        assert grounding.state == GROUNDING_SEARCHED_DEGRADED
+        assert list(grounding.profiles) == RETRIEVAL_PROFILES
+        assert grounding.degraded_profiles == ((UNSERVED_ENCODER_PROFILE, "timeout"),)
+        assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
+
+    async def test_a_hung_leg_is_named_and_the_rest_ground_the_reply(
         self, retrieval_vespa, pylate_server, seeded_corpus
     ):
         with _stub_encoder_service(delay_s=SHIPPED_GROUNDING_BUDGET_S * 20) as stub:
@@ -1018,12 +1094,18 @@ class TestGroundingSearchIsBounded:
                     last = now
 
             beat = asyncio.create_task(heartbeat())
-            started = time.perf_counter()
-            with pytest.raises(AnswerGroundingUnavailable) as failure:
-                await dispatcher._resolve_answer_search_results(
-                    HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+            elapsed = []
+            outcomes = []
+            # The second grounding runs while the first one's hung leg is
+            # still blocked in its worker thread.
+            for _ in range(2):
+                started = time.perf_counter()
+                outcomes.append(
+                    await dispatcher._resolve_answer_search_results(
+                        HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+                    )
                 )
-            elapsed = time.perf_counter() - started
+                elapsed.append(time.perf_counter() - started)
             finished.set()
             await beat
         _reset_query_encoder_cache()
@@ -1031,15 +1113,10 @@ class TestGroundingSearchIsBounded:
         # The hung leg waits in a worker thread: the event loop that serves
         # every other request keeps turning through the budget and after it.
         assert max(gaps) < 1.0, f"event loop stalled for {max(gaps):.2f}s"
-
-        assert list(failure.value.profiles) == FANOUT_PROFILES
-        assert failure.value.tenant_id == TENANT_FANOUT
-        assert failure.value.reason == (
-            f"search exceeded its {SHIPPED_GROUNDING_BUDGET_S:.1f}s budget"
-        )
-        assert type(failure.value.__cause__) is asyncio.TimeoutError
-        assert SHIPPED_GROUNDING_BUDGET_S <= elapsed < SHIPPED_GROUNDING_BUDGET_S + 5, (
-            f"budget {SHIPPED_GROUNDING_BUDGET_S}s, returned in {elapsed:.2f}s"
+        for grounding in outcomes:
+            self._assert_grounded_without_the_hung_leg(grounding)
+        assert [self.LOWER_S <= e < self.UPPER_S for e in elapsed] == [True, True], (
+            f"budget {SHIPPED_GROUNDING_BUDGET_S}s, returned in {elapsed}"
         )
 
     async def test_concurrent_dispatches_all_return_at_the_budget(
@@ -1050,28 +1127,68 @@ class TestGroundingSearchIsBounded:
             dispatcher = _dispatcher_with_colpali_at(
                 retrieval_vespa, pylate_server, stub
             )
+            barrier = asyncio.Barrier(concurrency)
+
+            async def ground():
+                await barrier.wait()
+                return await dispatcher._resolve_answer_search_results(
+                    HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+                )
+
             started = time.perf_counter()
-            outcomes = await asyncio.gather(
-                *(
-                    dispatcher._resolve_answer_search_results(
-                        HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
-                    )
-                    for _ in range(concurrency)
-                ),
-                return_exceptions=True,
+            outcomes = await asyncio.gather(*(ground() for _ in range(concurrency)))
+            elapsed = time.perf_counter() - started
+        _reset_query_encoder_cache()
+
+        for grounding in outcomes:
+            self._assert_grounded_without_the_hung_leg(grounding)
+        assert self.LOWER_S <= elapsed < self.UPPER_S, (
+            f"{concurrency} concurrent dispatches took {elapsed:.2f}s against a "
+            f"{SHIPPED_GROUNDING_BUDGET_S}s budget"
+        )
+
+    async def test_two_stalled_encoders_cost_one_stall(
+        self, retrieval_vespa, pylate_server, seeded_corpus
+    ):
+        """The legs encoding through ColPali and through PyLate stall
+        together: one stall's time if the fan-out runs them in parallel, two
+        if it ran them in turn."""
+        stall_s = 2.0
+        with (
+            _stub_encoder_service(delay_s=stall_s) as colpali,
+            _delaying_proxy(pylate_server, stall_s) as pylate,
+            _restoring_retrieval_config(retrieval_vespa, pylate_server),
+        ):
+            dispatcher = _dispatcher_with_colpali_at(retrieval_vespa, pylate, colpali)
+            # Builds this dispatcher's search agents and encoder clients.
+            await dispatcher._execute_search_task(
+                BEEKEEPING_QUERY,
+                TENANT_FANOUT,
+                top_k=10,
+                enrichment={
+                    "profiles": list(FANOUT_PROFILES),
+                    "enhanced_query": BEEKEEPING_QUERY,
+                },
+            )
+            started = time.perf_counter()
+            search = await dispatcher._execute_search_task(
+                HARBOUR_QUERY,
+                TENANT_FANOUT,
+                top_k=10,
+                enrichment={
+                    "profiles": list(FANOUT_PROFILES),
+                    "enhanced_query": HARBOUR_QUERY,
+                },
             )
             elapsed = time.perf_counter() - started
         _reset_query_encoder_cache()
 
-        assert [type(outcome) for outcome in outcomes] == [
-            AnswerGroundingUnavailable
-        ] * concurrency
-        assert [outcome.reason for outcome in outcomes] == [
-            f"search exceeded its {SHIPPED_GROUNDING_BUDGET_S:.1f}s budget"
-        ] * concurrency
-        assert SHIPPED_GROUNDING_BUDGET_S <= elapsed < SHIPPED_GROUNDING_BUDGET_S + 5, (
-            f"{concurrency} concurrent dispatches took {elapsed:.2f}s against a "
-            f"{SHIPPED_GROUNDING_BUDGET_S}s budget"
+        assert [hit["id"] for hit in search["results"]] == [HARBOUR_ID, BEEKEEPING_ID]
+        assert search["degraded_profiles"] == [
+            {"profile": UNSERVED_ENCODER_PROFILE, "reason": "encode_failed"}
+        ]
+        assert stall_s <= elapsed < 1.5 * stall_s, (
+            f"two encoders stalled {stall_s}s each, the search took {elapsed:.2f}s"
         )
 
 

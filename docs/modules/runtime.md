@@ -1152,8 +1152,9 @@ left out. `no_deployed_schema_for_profile` is the state only when no profile
 was left to search.
 
 `profiles` names the profiles whose search ran. A fan-out leg that could not
-encode its query or whose search raised is listed in `degraded_profiles` as
-`{"profile": ..., "reason": "encode_failed" | "search_failed" | "paused_for_optimization"}`
+encode its query, whose search raised, or that was still running when the
+budget ran out is listed in `degraded_profiles` as
+`{"profile": ..., "reason": "encode_failed" | "search_failed" | "paused_for_optimization" | "timeout"}`
 (`paused_for_optimization`: an optimization run stopped the leg's encoder
 service, as recorded in `cogniverse_core.query.serving_pause`) and the state
 becomes `searched_servable_profiles_degraded`, so a partial grounding is
@@ -1174,9 +1175,14 @@ its `input-required` terminal event. A dependency outage is different in kind â€
 the result is unknown rather than empty â€” and fails the turn.
 
 The grounding search is bounded by `answer_grounding_search_timeout_seconds`
-(seconds, `configs/config.json` and the chart's copy). Exceeding it raises
-`AnswerGroundingUnavailable`, so a leg whose encoder never answers cannot hold
-an answer open. A config the budget cannot be read from fails the same way; a
+(seconds, `configs/config.json` and the chart's copy). The search gets what is
+left of it as `SearchInput.deadline_s`: the fan-out stops waiting at that
+deadline less `ENSEMBLE_FUSION_RESERVE_S` (0.25s), names each leg still
+running as `timeout` and grounds the answer in the legs that finished, so one
+leg whose encoder never answers neither holds the answer open nor fails it.
+Every leg timing out, or anything before the legs running past the budget,
+raises `AnswerGroundingUnavailable`. A config the budget cannot be read from
+fails the same way; a
 config that does not declare it raises `ValueError`, rather than searching
 unbounded. The
 fan-out is paid in parallel: profiles sharing an embedding model share one

@@ -398,38 +398,32 @@ class TestSearchAgentEnsemble:
         assert elapsed_ms < 60000, f"Ensemble search took {elapsed_ms:.2f}ms (too slow)"
 
     @pytest.mark.asyncio
-    async def test_ensemble_with_one_profile_failure(self, search_agent_ensemble):
-        """
-        REAL TEST: Validate ensemble continues when one profile fails
-
-        Should gracefully degrade: use results from working profiles only
-        """
+    async def test_an_ensemble_naming_an_unconfigured_profile_is_refused(
+        self, search_agent_ensemble
+    ):
+        """A profile the tenant does not configure is refused by name before
+        any leg runs, rather than read as a leg that found nothing."""
         agent, profiles = search_agent_ensemble
 
-        # Use real invalid profile to trigger natural failure
-        # Create profiles list with one invalid profile mixed in with valid ones
-        profiles_with_invalid = [
-            profiles[0],
-            "invalid_nonexistent_profile_xyz",
-            profiles[1],
-        ]
-
-        result = await agent._process_impl(
-            SearchInput(
-                query="test query with failure",
-                tenant_id="ensemble_test_tenant",
-                profiles=profiles_with_invalid,
-                top_k=10,
-                rrf_k=60,
+        with pytest.raises(ValueError) as refused:
+            await agent._process_impl(
+                SearchInput(
+                    query="test query with failure",
+                    tenant_id="ensemble_test_tenant",
+                    profiles=[
+                        profiles[0],
+                        "invalid_nonexistent_profile_xyz",
+                        profiles[1],
+                    ],
+                    top_k=10,
+                    rrf_k=60,
+                )
             )
-        )
 
-        # VALIDATE: Ensemble still returned results (graceful degradation)
-        assert result.search_mode == "ensemble"
-
-        # Should have results from valid profiles only (invalid profile fails naturally)
-        logger.info(
-            f"✅ Ensemble degraded gracefully: {result.total_results} results despite invalid profile"
+        assert str(refused.value) == (
+            "Profile 'invalid_nonexistent_profile_xyz' is not configured for "
+            f"tenant {agent.search_config.tenant_id!r}, the tenant this search "
+            "agent was built for"
         )
 
     @pytest.mark.asyncio

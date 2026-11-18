@@ -228,6 +228,16 @@ class SearchInput(AgentInput):
             "with the original query. None: no per-call bound."
         ),
     )
+    deadline_s: Optional[float] = Field(
+        None,
+        ge=0,
+        description=(
+            "Seconds from the start of this search within which an ensemble "
+            "returns: a leg still running then is reported under "
+            "degraded_profiles as 'timeout' and the finished legs are fused. "
+            "None: every leg is awaited."
+        ),
+    )
 
     # Enrichment fields forwarded by the orchestrator from preprocessing
     # agents. When present, SearchAgent skips its internal DSPy rewrite and
@@ -496,6 +506,11 @@ QUERY_REWRITE_P90_BUDGET_S = round(2.2 * _MEASURED_REWRITE_P90_S, 1)
 # served un-rewritten than held.
 _MEASURED_ROUTED_REWRITE_P95_S = 1.277
 QUERY_REWRITE_BUDGET_S = round(2.2 * _MEASURED_ROUTED_REWRITE_P95_S, 1)
+
+# What an ensemble keeps of its deadline after cutting off the legs, for the
+# fusion and response that follow. RRF over the finished legs and the response
+# measure under 5 ms on the e2e cluster.
+ENSEMBLE_FUSION_RESERVE_S = 0.25
 
 # Per-stage wall-clock stamped on the SearchAgent.process span, in the order
 # the stages run. Named so this is read off a trace instead of re-measured.
@@ -903,11 +918,22 @@ class ContentProcessor:
             )
 
 
+class EnsembleLegTimeout(TimeoutError):
+    """An ensemble leg was still running when the search's deadline came."""
+
+    def __init__(self, leg: str, waited_s: float):
+        super().__init__(f"leg {leg} did not finish within {waited_s:.2f}s")
+        self.leg = leg
+        self.waited_s = waited_s
+
+
 def _degraded_reason(result: Exception) -> str:
     if isinstance(result, ServingPausedError):
         return "paused_for_optimization"
     if isinstance(result, (EncoderNotConfiguredError, EncoderUnavailableError)):
         return "encode_failed"
+    if isinstance(result, EnsembleLegTimeout):
+        return "timeout"
     return "search_failed"
 
 
@@ -1386,6 +1412,7 @@ class SearchAgent(
         top_k: int = 10,
         rrf_k: int = 60,
         recorded_query: Optional[str] = None,
+        leg_deadline: Optional[float] = None,
         **kwargs,
     ) -> EnsembleOutcome:
         """
@@ -1399,6 +1426,9 @@ class SearchAgent(
             rrf_k: RRF constant for fusion
             recorded_query: The user's query each profile's recorded search
                 carries; ``query`` when not given
+            leg_deadline: ``time.monotonic()`` instant after which a leg still
+                running is degraded as ``timeout`` and the finished legs are
+                fused; None awaits every leg
             **kwargs: Additional search parameters
 
         Returns:
@@ -1506,14 +1536,30 @@ class SearchAgent(
         # caller's budget cancels this coroutine, a leg still blocked on its
         # encoder or backend must not hold the event loop until it returns.
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(legs))
-        try:
-            search_tasks = [
+        search_tasks = [
+            asyncio.ensure_future(
                 search_profile(leg, encoder_by_profile[leg.profile], executor)
-                for leg in legs
+            )
+            for leg in legs
+        ]
+        timeout_s = (
+            None if leg_deadline is None else max(leg_deadline - time.monotonic(), 0.0)
+        )
+        try:
+            await asyncio.wait(search_tasks, timeout=timeout_s)
+            profile_results_list = [
+                task.result()
+                if task.done()
+                else (leg.key, EnsembleLegTimeout(leg.key, timeout_s or 0.0))
+                for leg, task in zip(legs, search_tasks)
             ]
-            profile_results_list = await asyncio.gather(*search_tasks)
         finally:
+            for task in search_tasks:
+                task.cancel()
             executor.shutdown(wait=False, cancel_futures=True)
+        for profile, result in profile_results_list:
+            if isinstance(result, EnsembleLegTimeout):
+                logger.warning("Search leg %s: %s", profile, result)
 
         profile_results_list = [
             (profile, await self._serving_paused_or(result))
@@ -2508,6 +2554,7 @@ class SearchAgent(
         Returns:
             SearchOutput with results and metadata
         """
+        started = time.monotonic()
         query = input.query
         tenant_id = input.tenant_id
         modality = input.modality
@@ -2585,6 +2632,11 @@ class SearchAgent(
                     rrf_k=input.rrf_k,
                     start_date=input.start_date,
                     end_date=input.end_date,
+                    leg_deadline=(
+                        None
+                        if input.deadline_s is None
+                        else started + input.deadline_s - ENSEMBLE_FUSION_RESERVE_S
+                    ),
                 )
             results = outcome.results
             # The profiles reported are the ones whose search ran; a leg that

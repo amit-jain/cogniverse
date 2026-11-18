@@ -5,7 +5,7 @@ import functools
 import json
 import threading
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import dspy
 import pytest
@@ -15,6 +15,7 @@ from cogniverse_core.agents.base import AgentBase, AgentDeps, AgentInput, AgentO
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+from cogniverse_runtime import agent_dispatcher as dispatcher_module
 from cogniverse_runtime.agent_dispatcher import (
     GROUNDING_SEARCH_RESERVE_S,
     GROUNDING_SEARCH_TIMEOUT_KEY,
@@ -24,12 +25,10 @@ from cogniverse_runtime.agent_dispatcher import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
-_SHIPPED_REWRITE_BUDGET_S = (
-    json.loads(
-        (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
-    )[GROUNDING_SEARCH_TIMEOUT_KEY]
-    - GROUNDING_SEARCH_RESERVE_S
-)
+_SHIPPED_GROUNDING_BUDGET_S = json.loads(
+    (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
+)[GROUNDING_SEARCH_TIMEOUT_KEY]
+_SHIPPED_REWRITE_BUDGET_S = _SHIPPED_GROUNDING_BUDGET_S - GROUNDING_SEARCH_RESERVE_S
 
 
 @pytest.fixture
@@ -201,6 +200,9 @@ async def test_generic_stream_builder_wires_search_and_context(
         return {"results": [{"id": "evidence-a"}]}
 
     monkeypatch.setattr(stream_dispatcher, "_execute_search_task", search)
+    monkeypatch.setattr(
+        dispatcher_module, "time", SimpleNamespace(monotonic=lambda: 1000.0)
+    )
     plan = await stream_dispatcher._grounding_plan("subquestion", "test:unit", {}, None)
     agent, request = stream_dispatcher._build_generic_streaming_agent(
         "deep_research_agent",
@@ -224,6 +226,7 @@ async def test_generic_stream_builder_wires_search_and_context(
                 "enrichment": {"profiles": list(plan.profiles)},
                 "context": None,
                 "query_rewrite_timeout_s": QUERY_REWRITE_BUDGET_S,
+                "search_deadline": 1000.0 + _SHIPPED_GROUNDING_BUDGET_S,
             },
         )
     ]
@@ -404,6 +407,8 @@ async def test_dispatch_prepares_attachment_at_answer_module(
         enrichment=None,
         context=None,
         query_rewrite_timeout_s=None,
+        modality="video",
+        search_deadline=None,
     ):
         return {"results": []}
 
