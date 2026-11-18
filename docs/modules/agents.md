@@ -1478,6 +1478,9 @@ class OrchestratorAgent(
         registry: "AgentRegistry",
         config_manager: "ConfigManager" = None,
         port: int = 8013,
+        workflow_intelligence: Optional["WorkflowIntelligence"] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
+        source_counter: Optional[Callable[[str, str], int]] = None,
     ):
         """
         Initialize orchestrator agent.
@@ -1487,6 +1490,12 @@ class OrchestratorAgent(
             registry: AgentRegistry for dynamic agent discovery (REQUIRED)
             config_manager: ConfigManager for tenant memory initialization
             port: A2A HTTP server port
+            workflow_intelligence: template matching for the planner
+            http_client: client for sub-agent calls (the policy-enforcing
+                transport when given)
+            source_counter: (profile, tenant_id) -> distinct sources the
+                tenant holds in the profile; the runtime passes
+                AgentDispatcher._count_sources
         """
         self.registry = registry
 
@@ -1558,9 +1567,11 @@ async def _process_impl(
 
     # Planning, with the agents that can serve this tenant
     planning_agents, withheld_agents = await self._tenant_planning(tenant_id)
+    agent_notes = await self._agent_notes(tenant_id, planning_agents)
     plan = await self._create_plan(
         query,
         available_agents=planning_agents,
+        agent_notes=agent_notes,
         withheld_agents=withheld_agents,
         requested_modalities=[*input.detected_modalities, input.modality],
     )
@@ -1612,7 +1623,7 @@ store or registry outage raises `RuntimeError` naming the tenant instead of
 planning against a guess. `_tenant_planning(tenant_id)` returns the same list
 with the withheld retrieval agents and the modalities each retrieves.
 
-**`_create_plan(query, conversation_context, gateway_context, *, past_outcomes="", available_agents, withheld_agents=None, requested_modalities=()) -> OrchestrationPlan`**
+**`_create_plan(query, conversation_context, gateway_context, *, past_outcomes="", available_agents, agent_notes=None, withheld_agents=None, requested_modalities=()) -> OrchestrationPlan`**
 
 Planning Phase: the DSPy planner proposes an agent sequence from
 `available_agents` (the `_planning_agents` list). Its instructions name only
@@ -1621,6 +1632,20 @@ the preprocessing agents; every other agent reaches it through
 the query: the outcomes it stored for similar queries, each naming the agents
 the plan ran (`Agents: a, b.` in the execution summary) and whether it
 answered.
+
+The planner sees one agent per line: `_agent_notes(tenant_id, agents)` gives
+each its `agents.<name>.description` from the tenant's config and, for a
+retrieval agent, what the tenant holds in what it searches
+(`search_agent: Searches the tenant's videos for the clips and moments that
+show or say what the query describes. Holds 47 videos.`).
+The holdings are distinct sources per modality, counted through the
+`source_counter` (the search backend's `count_sources`) on the tenant's
+default profile for that modality when it is servable, else the largest count
+among that modality's servable profiles. A tenant's counts are reused for
+`INVENTORY_TTL_S` (300 s); concurrent plans wait for one count. Each count is
+recorded on a `cogniverse.orchestration.inventory` span (`inventory`, the
+counts as JSON). A count that fails leaves the planner with descriptions
+alone, and the span says why (`inventory_unavailable`).
 
 `plan_outcome(agent_results, exit_reason, status)` decides what a finished run
 stores. A retrieval step that returned no hits stores a failure naming the
@@ -1644,14 +1669,19 @@ async def _create_plan(
     *,
     past_outcomes: str = "",
     available_agents: List[str],
+    agent_notes: Optional[Mapping[str, str]] = None,
 ) -> OrchestrationPlan:
     registered_agents = list(available_agents)
+    notes = agent_notes or {}
 
     result = await self.call_dspy(
         self.dspy_module,
         output_field="agent_sequence",
         query=query,
-        available_agents=", ".join(registered_agents),
+        available_agents="\n".join(
+            f"{name}: {notes[name]}" if name in notes else name
+            for name in registered_agents
+        ),
         conversation_context=conversation_context,
         gateway_context=gateway_context,
         past_outcomes=past_outcomes,

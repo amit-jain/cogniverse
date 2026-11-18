@@ -312,6 +312,7 @@ class TestDeployedRuntimeDispatch:
 
         assert results == answered(DEPLOYED_TENANTS[0])
         assert child_runtime.requests == dispatched(query, DEPLOYED_TENANTS[0])
+        assert orchestrator._source_counter == dispatcher._count_sources
 
     async def test_other_addresses_stay_denied_under_the_binding(
         self, child_runtime, telemetry_off

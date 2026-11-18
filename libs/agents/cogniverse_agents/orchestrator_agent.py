@@ -27,6 +27,7 @@ from typing import (
     TYPE_CHECKING,
     AbstractSet,
     Any,
+    Callable,
     Collection,
     Dict,
     List,
@@ -182,6 +183,20 @@ _COVERAGE_CAPABILITIES_BY_MODALITY: Dict[str, frozenset[str]] = {
 # `text` onto the DOCUMENT retrieval family because the shipped config
 # declares text-bearing retrieval agents under DOCUMENT.
 _COVERAGE_MODALITY_ALIASES: Dict[str, str] = {"text": "document"}
+
+# Seconds a tenant's inventory (distinct sources per retrieval modality) is
+# reused for planning before it is counted again.
+INVENTORY_TTL_S = 300.0
+_HELD_NOUNS: Dict[str, Tuple[str, str]] = {
+    "video": ("video", "videos"),
+    "image": ("image", "images"),
+    "audio": ("audio recording", "audio recordings"),
+    "document": ("document", "documents"),
+}
+
+
+class InventoryUnavailable(RuntimeError):
+    """A tenant's inventory could not be counted."""
 
 
 def _normalize_query_variants(
@@ -738,7 +753,11 @@ class OrchestrationSignature(dspy.Signature):
 
     query: str = dspy.InputField(desc="User query to process")
     available_agents: str = dspy.InputField(
-        desc="Comma-separated list of available agents"
+        desc=(
+            "One available agent per line: its name, then what it does and, "
+            "for a search agent, how many items the tenant holds in what it "
+            "searches"
+        )
     )
     conversation_context: str = dspy.InputField(
         desc="Summary of previous conversation turns. Empty string if first turn."
@@ -844,6 +863,7 @@ class OrchestratorAgent(
         port: int = 8013,
         workflow_intelligence: Optional["WorkflowIntelligence"] = None,
         http_client: Optional[httpx.AsyncClient] = None,
+        source_counter: Optional[Callable[[str, str], int]] = None,
     ):
         """
         Initialize OrchestratorAgent with real AgentRegistry.
@@ -859,6 +879,9 @@ class OrchestratorAgent(
                 ``SandboxManager.make_http_client("orchestrator_agent")``)
                 the policy-enforcing transport applies; when omitted, the
                 loop-scoped shared client is used.
+            source_counter: ``(profile, tenant_id) -> int``, the distinct
+                sources a tenant holds in a profile (blocking). The planner is
+                told each search agent's count; without it, descriptions only.
 
         Raises:
             TypeError: If deps is not OrchestratorDeps
@@ -867,6 +890,10 @@ class OrchestratorAgent(
         self.bind_config_manager(config_manager)
         self.registry = registry
         self._http_client_override = http_client
+        self._source_counter = source_counter
+        self._inventory: Dict[str, Tuple[float, Dict[str, int]]] = {}
+        self._inventory_locks: Dict[str, threading.Lock] = {}
+        self._inventory_locks_guard = threading.Lock()
 
         # Workflow intelligence for template matching
         self.workflow_intelligence = workflow_intelligence
@@ -1394,12 +1421,14 @@ class OrchestratorAgent(
         gateway_context = "; ".join(gateway_hints)
 
         planning_agents, withheld_agents = await self._tenant_planning(tenant_id)
+        agent_notes = await self._agent_notes(tenant_id, planning_agents)
         plan = await self._create_plan(
             query,
             conversation_context,
             gateway_context,
             past_outcomes=memory_context or "",
             available_agents=planning_agents,
+            agent_notes=agent_notes,
             withheld_agents=withheld_agents,
             requested_modalities=[
                 *(input.detected_modalities or []),
@@ -1667,24 +1696,7 @@ class OrchestratorAgent(
         planning_agents = []
         withheld: Dict[str, frozenset[str]] = {}
         for agent_name in self.registry.list_agents():
-            agent_config = agents_config.get(agent_name)
-            retrieves = set()
-            if isinstance(agent_config, dict):
-                declared = {
-                    str(value).strip().lower()
-                    for value in agent_config.get("modalities", [])
-                }
-                capabilities = {
-                    str(value).strip().lower()
-                    for value in agent_config.get("capabilities", [])
-                }
-                retrieves = {
-                    modality
-                    for modality in _COVERAGE_CAPABILITIES_BY_MODALITY
-                    if self._agent_supports_detected_modality(
-                        modality, declared, capabilities
-                    )
-                }
+            retrieves = self._retrieved_modalities(agents_config.get(agent_name))
             if retrieves and not retrieves & served:
                 logger.info(
                     "Planning for tenant %s without %s: it retrieves %s, the "
@@ -1699,6 +1711,141 @@ class OrchestratorAgent(
             planning_agents.append(agent_name)
         return planning_agents, withheld
 
+    def _retrieved_modalities(self, agent_config: Any) -> set[str]:
+        """The modalities an agent's config makes it the retrieval agent for."""
+        if not isinstance(agent_config, dict):
+            return set()
+        declared = {
+            str(value).strip().lower() for value in agent_config.get("modalities", [])
+        }
+        capabilities = {
+            str(value).strip().lower() for value in agent_config.get("capabilities", [])
+        }
+        return {
+            modality
+            for modality in _COVERAGE_CAPABILITIES_BY_MODALITY
+            if self._agent_supports_detected_modality(modality, declared, capabilities)
+        }
+
+    async def _agent_notes(
+        self, tenant_id: str, agents: Sequence[str]
+    ) -> Dict[str, str]:
+        """What the planner is told about each of ``agents``: its configured
+        description and, for a search agent, how many items the tenant holds
+        in what it searches (``"Holds 47 videos."``)."""
+        from cogniverse_foundation.config.utils import get_config
+
+        agents_config = await asyncio.to_thread(
+            lambda: get_config(
+                tenant_id=tenant_id, config_manager=self._config_manager
+            ).get("agents", {})
+        )
+        inventory = await self._tenant_inventory(tenant_id)
+        notes: Dict[str, str] = {}
+        for name in agents:
+            agent_config = agents_config.get(name)
+            if not isinstance(agent_config, dict):
+                continue
+            note = str(agent_config.get("description") or "").strip()
+            retrieves = self._retrieved_modalities(agent_config)
+            held = [
+                f"{count} {_HELD_NOUNS[modality][count != 1]}"
+                for modality, count in (inventory or {}).items()
+                if modality in retrieves
+            ]
+            if held:
+                note = f"{note} Holds {', '.join(held)}.".strip()
+            if note:
+                notes[name] = note
+        return notes
+
+    async def _tenant_inventory(self, tenant_id: str) -> Optional[Dict[str, int]]:
+        """Distinct sources ``tenant_id`` holds per retrieval modality, counted
+        at most once per ``INVENTORY_TTL_S``; None without a source counter
+        or when a count fails (the inventory span says why)."""
+        if self._source_counter is None:
+            return None
+        try:
+            counts, fresh = await asyncio.to_thread(self._read_inventory, tenant_id)
+        except InventoryUnavailable as exc:
+            logger.warning("Planning for tenant %s without counts: %s", tenant_id, exc)
+            self._emit_inventory_span(tenant_id, inventory_unavailable=str(exc))
+            return None
+        if fresh:
+            self._emit_inventory_span(
+                tenant_id, inventory=json.dumps(counts, sort_keys=True)
+            )
+        return counts
+
+    def _read_inventory(self, tenant_id: str) -> Tuple[Dict[str, int], bool]:
+        """The tenant's inventory and whether it was counted now. One count
+        per tenant at a time: concurrent planners wait for it and reuse it.
+
+        Per modality the tenant's default profile is counted when it is
+        servable, else every servable profile of that modality, keeping the
+        largest (profiles index the same content).
+        """
+        from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
+        from cogniverse_foundation.config.utils import (
+            get_config,
+            resolve_default_profile,
+        )
+        from cogniverse_synthetic.utils.profile_servability import (
+            servable_tenant_profiles,
+        )
+
+        with self._inventory_locks_guard:
+            lock = self._inventory_locks.setdefault(tenant_id, threading.Lock())
+        with lock:
+            cached = self._inventory.get(tenant_id)
+            if cached is not None and time.monotonic() - cached[0] < INVENTORY_TTL_S:
+                return cached[1], False
+            profiles: Dict[str, List[str]] = {}
+            for name, profile in servable_tenant_profiles(
+                self._config_manager, tenant_id
+            ):
+                profile_type = (profile.type or "").lower()
+                for modality in _HELD_NOUNS:
+                    if profile_type in MODALITY_PROFILE_TYPES[modality]:
+                        profiles.setdefault(modality, []).append(name)
+            config = get_config(
+                tenant_id=tenant_id, config_manager=self._config_manager
+            )
+            counts: Dict[str, int] = {}
+            for modality in _HELD_NOUNS:
+                names = profiles.get(modality)
+                if not names:
+                    continue
+                default = resolve_default_profile(config, modality)
+                counted = []
+                for name in [default] if default in names else names:
+                    try:
+                        counted.append(self._source_counter(name, tenant_id))
+                    except Exception as exc:
+                        raise InventoryUnavailable(
+                            f"counting {name} for tenant {tenant_id!r} failed: "
+                            f"{type(exc).__name__}: {exc}"
+                        ) from exc
+                counts[modality] = max(counted)
+            self._inventory[tenant_id] = (time.monotonic(), counts)
+        return counts, True
+
+    def _emit_inventory_span(self, tenant_id: str, **attributes: str) -> None:
+        telemetry_manager = getattr(self, "telemetry_manager", None)
+        if not telemetry_manager:
+            return
+        try:
+            with telemetry_manager.span(
+                name="cogniverse.orchestration.inventory",
+                tenant_id=tenant_id,
+                attributes=attributes,
+            ):
+                pass
+        except Exception as exc:
+            logger.warning(
+                "Inventory span for tenant %s not emitted: %s", tenant_id, exc
+            )
+
     async def _create_plan(
         self,
         query: str,
@@ -1707,6 +1854,7 @@ class OrchestratorAgent(
         *,
         past_outcomes: str = "",
         available_agents: List[str],
+        agent_notes: Optional[Mapping[str, str]] = None,
         withheld_agents: Optional[Mapping[str, AbstractSet[str]]] = None,
         requested_modalities: Collection[str] = (),
     ) -> OrchestrationPlan:
@@ -1726,6 +1874,8 @@ class OrchestratorAgent(
             gateway_context: Classification context from gateway agent
             past_outcomes: Remembered outcomes of plans for similar queries
             available_agents: The agents the plan may use
+            agent_notes: What the planner is told about an agent beside its
+                name (``_agent_notes``)
             withheld_agents: The retrieval agents withheld from this tenant
                 and the modalities each retrieves (``_tenant_planning``)
             requested_modalities: The modalities the request was detected to
@@ -1735,12 +1885,16 @@ class OrchestratorAgent(
             OrchestrationPlan with agent sequence and parallelization
         """
         registered_agents = list(available_agents)
+        notes = agent_notes or {}
 
         result = await self.call_dspy(
             self.dspy_module,
             output_field="agent_sequence",
             query=query,
-            available_agents=", ".join(registered_agents),
+            available_agents="\n".join(
+                f"{name}: {notes[name]}" if name in notes else name
+                for name in registered_agents
+            ),
             conversation_context=conversation_context,
             gateway_context=gateway_context,
             past_outcomes=past_outcomes,

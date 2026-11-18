@@ -12,26 +12,40 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 import uuid
 from pathlib import Path
 from unittest.mock import Mock
 
 import dspy
 import pytest
+import requests
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 
-from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps
+from cogniverse_agents.orchestrator_agent import (
+    INVENTORY_TTL_S,
+    OrchestratorAgent,
+    OrchestratorDeps,
+)
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
     SystemConfig,
 )
+from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.memory_store import (
     register_deployed_schema,
     unregister_deployed_schema,
 )
+from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_tensor_dim
 
 pytestmark = pytest.mark.integration
 
@@ -67,7 +81,7 @@ def _config_manager(http_port: int) -> ConfigManager:
 
 
 # The placeholder registry rows this module wrote to the shared Vespa's config
-# store; removed when the module ends, so no later deploy reconstructs them.
+# store; each is removed when its test ends, so no deploy reconstructs one.
 _REGISTERED: list[tuple[str, str]] = []
 
 
@@ -78,8 +92,14 @@ def _register(config_manager, tenant_id: str, base_schema_name: str) -> None:
 
 @pytest.fixture(scope="module")
 def config_manager(shared_vespa):
-    config_manager = _config_manager(shared_vespa["http_port"])
-    yield config_manager
+    return _config_manager(shared_vespa["http_port"])
+
+
+@pytest.fixture(autouse=True)
+def _placeholder_rows_last_one_test(config_manager):
+    """A placeholder row lives only for the test that wrote it: a real deploy
+    on the same Vespa cannot rebuild one and refuses to deploy around it."""
+    yield
     while _REGISTERED:
         unregister_deployed_schema(config_manager, *_REGISTERED.pop())
 
@@ -103,7 +123,9 @@ def _document_tenant(config_manager) -> str:
     return tenant_id
 
 
-def _orchestrator(config_manager, tenant_id: str) -> OrchestratorAgent:
+def _orchestrator(
+    config_manager, tenant_id: str, source_counter=None
+) -> OrchestratorAgent:
     """The orchestrator over a registry holding every enabled shipped agent,
     registered as the runtime's config loader registers them."""
     registry = AgentRegistry(tenant_id=tenant_id, config_manager=config_manager)
@@ -121,6 +143,7 @@ def _orchestrator(config_manager, tenant_id: str) -> OrchestratorAgent:
         deps=OrchestratorDeps(),
         registry=registry,
         config_manager=config_manager,
+        source_counter=source_counter,
     )
 
 
@@ -173,7 +196,7 @@ class TestPlanningFollowsTheTenantsModalities:
 
         assert orchestrator.dspy_module.forward.call_args.kwargs[
             "available_agents"
-        ] == ", ".join(planning)
+        ] == "\n".join(planning)
         assert [step.agent_name for step in plan.steps] == [
             "search_agent",
             "summarizer_agent",
@@ -343,3 +366,239 @@ def _config_manager_on_dead_port() -> ConfigManager:
     return ConfigManager(
         store=VespaConfigStore(backend_url="http://127.0.0.1", backend_port=port)
     )
+
+
+VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
+# Three frames of two videos.
+FED_FRAMES = [("clip_a", 0), ("clip_a", 1), ("clip_b", 0)]
+
+
+@pytest.fixture(scope="module")
+def inventory_config_manager(shared_memory_vespa):
+    """The config store of the Vespa the fed tenant is really deployed in;
+    ``shared_vespa`` holds this module's placeholder schema rows, which a
+    real deploy cannot rebuild."""
+    return _config_manager(shared_memory_vespa["http_port"])
+
+
+@pytest.fixture(scope="module")
+def fed_video_tenant(shared_memory_vespa, inventory_config_manager):
+    """A tenant with the built-in video schema deployed and three frames of
+    two videos fed into it."""
+    tenant_id = _tenant("fed")
+    schema = deploy_tenant_schema(
+        shared_memory_vespa,
+        tenant_id=tenant_id,
+        base_schema_name=VIDEO_PROFILE,
+        config_manager=inventory_config_manager,
+    )
+    dim = schema_tensor_dim(VIDEO_PROFILE, "embedding")
+    port = shared_memory_vespa["http_port"]
+    for video_id, segment in FED_FRAMES:
+        response = requests.post(
+            f"http://localhost:{port}/document/v1/video/{schema}/docid/"
+            f"{video_id}_{segment}",
+            json={
+                "fields": {
+                    "video_id": video_id,
+                    "video_title": video_id,
+                    "segment_id": segment,
+                    "start_time": float(segment),
+                    "end_time": float(segment + 1),
+                    "embedding": {"blocks": {"0": [0.5] * dim}},
+                    "embedding_binary": {"blocks": {"0": [1] * (dim // 8)}},
+                }
+            },
+            timeout=10,
+        )
+        assert response.status_code == 200, response.text
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        found = requests.post(
+            f"http://localhost:{port}/search/",
+            json={"yql": f"select * from {schema} where true", "hits": 0},
+            timeout=10,
+        ).json()["root"]["fields"]["totalCount"]
+        if found == len(FED_FRAMES):
+            break
+        time.sleep(0.5)
+    assert found == len(FED_FRAMES)
+    return tenant_id
+
+
+class _Counted:
+    """The dispatcher's source counter, recording each count it makes."""
+
+    def __init__(self, counter):
+        self._counter = counter
+        self.calls: list[tuple[str, str]] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, profile: str, tenant_id: str) -> int:
+        with self._lock:
+            self.calls.append((profile, tenant_id))
+        return self._counter(profile, tenant_id)
+
+
+def _dispatcher_counter(config_manager) -> _Counted:
+    dispatcher = AgentDispatcher(
+        agent_registry=AgentRegistry(
+            tenant_id="planning_counter", config_manager=config_manager
+        ),
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    )
+    return _Counted(dispatcher._count_sources)
+
+
+def _planner_lines(planning, *, holds: dict[str, str]) -> str:
+    return "\n".join(
+        f"{name}: {_SHIPPED['agents'][name]['description']}"
+        + (f" {holds[name]}" if name in holds else "")
+        for name in planning
+    )
+
+
+class _Spans:
+    def __init__(self):
+        self.exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(self.exporter))
+        self._tracer = provider.get_tracer("planning")
+
+    def span(self, name, tenant_id, project_name=None, attributes=None):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _ctx():
+            with self._tracer.start_as_current_span(name) as span:
+                span.set_attribute("tenant.id", tenant_id)
+                for key, value in (attributes or {}).items():
+                    span.set_attribute(key, value)
+                yield span
+
+        return _ctx()
+
+    def inventory(self) -> list[dict]:
+        return [
+            dict(span.attributes)
+            for span in self.exporter.get_finished_spans()
+            if span.name == "cogniverse.orchestration.inventory"
+        ]
+
+
+async def _planned_agents_string(orchestrator, tenant_id: str, planning) -> str:
+    orchestrator.dspy_module.forward = Mock(
+        return_value=dspy.Prediction(
+            agent_sequence="search_agent", parallel_steps="", reasoning="find it"
+        )
+    )
+    await orchestrator._create_plan(
+        "a man lifting weights",
+        available_agents=planning,
+        agent_notes=await orchestrator._agent_notes(tenant_id, planning),
+    )
+    return orchestrator.dspy_module.forward.call_args.kwargs["available_agents"]
+
+
+@pytest.mark.asyncio
+class TestThePlannerSeesWhatTheTenantHolds:
+    async def test_the_planner_is_offered_descriptions_and_the_tenant_inventory(
+        self, inventory_config_manager, fed_video_tenant
+    ):
+        counter = _dispatcher_counter(inventory_config_manager)
+        orchestrator = _orchestrator(
+            inventory_config_manager, fed_video_tenant, counter
+        )
+        orchestrator.telemetry_manager = spans = _Spans()
+        planning = await orchestrator._planning_agents(fed_video_tenant)
+
+        offered = await _planned_agents_string(orchestrator, fed_video_tenant, planning)
+
+        assert offered == _planner_lines(
+            planning, holds={"search_agent": "Holds 2 videos."}
+        )
+        assert VIDEO_ONLY_DROPPED.isdisjoint(planning)
+        assert counter.calls == [(VIDEO_PROFILE, fed_video_tenant)]
+        assert spans.inventory() == [
+            {"tenant.id": fed_video_tenant, "inventory": '{"video": 2}'}
+        ]
+
+    async def test_concurrent_plans_read_the_inventory_once(
+        self, inventory_config_manager, fed_video_tenant
+    ):
+        counter = _dispatcher_counter(inventory_config_manager)
+        orchestrator = _orchestrator(
+            inventory_config_manager, fed_video_tenant, counter
+        )
+        planning = await orchestrator._planning_agents(fed_video_tenant)
+        barrier = asyncio.Barrier(8)
+
+        async def notes():
+            await barrier.wait()
+            return await orchestrator._agent_notes(fed_video_tenant, planning)
+
+        answers = await asyncio.gather(*(notes() for _ in range(8)))
+
+        assert [a["search_agent"].endswith(" Holds 2 videos.") for a in answers] == [
+            True
+        ] * 8
+        assert counter.calls == [(VIDEO_PROFILE, fed_video_tenant)]
+
+    async def test_the_inventory_is_read_again_once_it_is_stale(
+        self, inventory_config_manager, fed_video_tenant
+    ):
+        counter = _dispatcher_counter(inventory_config_manager)
+        orchestrator = _orchestrator(
+            inventory_config_manager, fed_video_tenant, counter
+        )
+        planning = await orchestrator._planning_agents(fed_video_tenant)
+
+        await orchestrator._agent_notes(fed_video_tenant, planning)
+        await orchestrator._agent_notes(fed_video_tenant, planning)
+        read_at, counts = orchestrator._inventory[fed_video_tenant]
+        orchestrator._inventory[fed_video_tenant] = (read_at - INVENTORY_TTL_S, counts)
+        await orchestrator._agent_notes(fed_video_tenant, planning)
+
+        assert (INVENTORY_TTL_S, counter.calls) == (
+            300.0,
+            [(VIDEO_PROFILE, fed_video_tenant)] * 2,
+        )
+
+    async def test_an_unreadable_inventory_plans_with_descriptions_alone(
+        self, inventory_config_manager, fed_video_tenant
+    ):
+        from cogniverse_core.common.utils.retry import RetryConfig
+        from cogniverse_core.registries.schema_registry import DeployedSchemaNames
+        from cogniverse_vespa.search_backend import VespaSearchBackend
+
+        backend = VespaSearchBackend(
+            config={"url": "http://127.0.0.1", "port": 29071, "profiles": {}},
+            config_manager=inventory_config_manager,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+            is_schema_deployed=DeployedSchemaNames(inventory_config_manager),
+            retry_config=RetryConfig(max_attempts=2, initial_delay=0.01),
+        )
+        down = _Counted(backend.count_sources)
+        orchestrator = _orchestrator(inventory_config_manager, fed_video_tenant, down)
+        orchestrator.telemetry_manager = spans = _Spans()
+        planning = await orchestrator._planning_agents(fed_video_tenant)
+        try:
+            first = await _planned_agents_string(
+                orchestrator, fed_video_tenant, planning
+            )
+            second = await _planned_agents_string(
+                orchestrator, fed_video_tenant, planning
+            )
+        finally:
+            backend.close()
+
+        assert first == second == _planner_lines(planning, holds={})
+        assert down.calls == [(VIDEO_PROFILE, fed_video_tenant)] * 2
+        recorded = spans.inventory()
+        assert [sorted(span) for span in recorded] == [
+            ["inventory_unavailable", "tenant.id"]
+        ] * 2
+        assert recorded[0]["inventory_unavailable"].startswith(
+            f"counting {VIDEO_PROFILE} for tenant {fed_video_tenant!r} failed: "
+        )

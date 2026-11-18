@@ -1153,6 +1153,7 @@ class AgentDispatcher:
             config_manager=self._config_manager,
             workflow_intelligence=workflow_intelligence,
             http_client=orch_http_client,
+            source_counter=self._count_sources,
         )
         await asyncio.to_thread(
             self._init_agent_memory, agent, "orchestrator_agent", tenant_id
@@ -1161,6 +1162,20 @@ class AgentDispatcher:
         agent._artifact_tenant_id = tenant_id
         await asyncio.to_thread(agent._load_artifact)
         return agent
+
+    def _count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources ``tenant_id`` holds in ``profile``, through the
+        shared search backend. Blocking."""
+        if self._schema_loader is None:
+            raise RuntimeError("Counting sources needs the dispatcher's schema loader")
+        from cogniverse_core.registries.backend_registry import BackendRegistry
+
+        backend = BackendRegistry.get_instance().get_search_backend(
+            name=self._config_manager.get_system_config().search_backend,
+            config_manager=self._config_manager,
+            schema_loader=self._schema_loader,
+        )
+        return backend.count_sources(profile, tenant_id)
 
     async def _get_or_build_orchestrator(self, tenant_id: str):
         """Return the OrchestratorAgent for ``tenant_id``, building it once per
