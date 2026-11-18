@@ -15,6 +15,7 @@ a port nothing listens on.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ from cogniverse_agents.routing.relationship_extraction_tools import (
     SpaCyModelUnavailableError,
 )
 from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+from cogniverse_foundation.dspy import LenientJSONAdapter
 from cogniverse_foundation.telemetry.span_contract import (
     ENTITY_EXTRACTION_FALLBACK_SCHEMA_REFUSED,
 )
@@ -164,6 +166,38 @@ class TestAMalformedLMAnswerIsAMarkedFallback:
         assert prediction.confidence == 0.0
         assert prediction.fallback_model is None
         assert prediction.fallback_inference_url is None
+
+    def test_a_variant_list_that_is_not_a_list_is_the_marked_refusal(self):
+        answer = {
+            "reasoning": "The query names a person and an activity.",
+            "enhanced_query": "Barack Obama Chicago visit 2012",
+            "query_variants": "Obama in Chicago; Obama 2012 visit",
+            "confidence": "0.9",
+        }
+        entity = {
+            "text": "Barack Obama",
+            "label": "PERSON",
+            "score": 0.95,
+            "start": 0,
+            "end": 12,
+        }
+        with (
+            recorded_gliner_extractor(
+                [entity], model_name=GLINER_TEST_MODEL
+            ) as extractor,
+            recorded_completion_lm(json.dumps(answer)) as lm,
+        ):
+            module = ComposableQueryAnalysisModule(
+                gliner_extractor=extractor, spacy_analyzer=SpaCyDependencyAnalyzer()
+            )
+            with dspy.context(lm=lm, adapter=LenientJSONAdapter()):
+                prediction = module(query=QUERY)
+
+        assert prediction.fallback_reason == ENTITY_EXTRACTION_FALLBACK_SCHEMA_REFUSED
+        assert prediction.path_used == "fallback"
+        assert prediction.enhanced_query == QUERY
+        assert prediction.query_variants == []
+        assert prediction.entities == []
 
     def test_the_marker_is_the_shipped_vocabulary_value(self):
         assert ENTITY_EXTRACTION_FALLBACK_SCHEMA_REFUSED == "schema_refused"

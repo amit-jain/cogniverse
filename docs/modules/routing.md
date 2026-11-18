@@ -423,6 +423,9 @@ iterables are rejected at the routing boundary.
 
 `routing/dspy_routing_signatures.py` hosts the DSPy `Signature` classes these modules use, plus
 `create_routing_signature(complexity_level)` and `validate_signature_output()` helpers.
+`QueryReformulationSignature` and `UnifiedExtractionReformulationSignature` type `query_variants` as
+`List[Dict[str, str]]` and `entities`/`relationships` as `List[Dict[str, Any]]`; a list the adapter
+cannot parse is a malformed answer (`schema_refused`).
 
 ---
 
