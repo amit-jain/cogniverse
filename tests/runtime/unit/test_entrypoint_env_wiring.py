@@ -12,6 +12,7 @@ import pytest
 from redis.asyncio import Redis
 
 from cogniverse_agents.optimizer import dspy_agent_optimizer as dspy_optimizer
+from cogniverse_core.adapters import storage as adapter_storage
 from cogniverse_core.common.cache.backends import s3 as s3_backend
 from cogniverse_runtime import main as runtime_main
 from cogniverse_runtime import optimization_cli, quality_monitor_cli
@@ -489,6 +490,9 @@ def test_text_analysis_agent_main_uses_public_resolver_import():
 @pytest.mark.asyncio
 async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
     monkeypatch.setattr(
+        adapter_storage, "_CONFIGURED_S3", adapter_storage.S3StorageConfig()
+    )
+    monkeypatch.setattr(
         "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         lambda: {
             "minio_endpoint": "http://minio.internal:9000",
@@ -540,6 +544,13 @@ async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
         access_key="minio-access",
         secret_key="minio-secret",
     )
+    assert adapter_storage.configured_adapter_storage_defaults() == (
+        adapter_storage.S3StorageConfig(
+            endpoint_url="http://minio.internal:9000",
+            access_key="minio-access",
+            secret_key="minio-secret",
+        )
+    )
     from cogniverse_core.common.models.semantic_embedder import (
         get_semantic_embedder,
     )
@@ -552,6 +563,9 @@ async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
 
 
 def test_main_bootstrap_sets_exact_s3_defaults(monkeypatch):
+    monkeypatch.setattr(
+        adapter_storage, "_CONFIGURED_S3", adapter_storage.S3StorageConfig()
+    )
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
     monkeypatch.setattr(runtime_main, "get_telemetry_manager", lambda *a, **k: None)
@@ -607,6 +621,12 @@ def test_main_bootstrap_sets_exact_s3_defaults(monkeypatch):
     assert os.environ["AWS_ACCESS_KEY_ID"] == "minio-access"
     assert os.environ["AWS_SECRET_ACCESS_KEY"] == "minio-secret"
     assert prewarm_calls == ["http://minio.internal:9000"]
+    storage = adapter_storage.get_storage_backend("s3://adapters/acme/run")
+    assert storage.config == adapter_storage.S3StorageConfig(
+        endpoint_url="http://minio.internal:9000",
+        access_key="minio-access",
+        secret_key="minio-secret",
+    )
 
 
 class _StoredTelemetryConfig:

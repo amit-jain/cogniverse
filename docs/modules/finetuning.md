@@ -1034,6 +1034,15 @@ approval validation provide the stronger content checks before formatting.
 Trained adapters are registered, uploaded and resolved through
 `cogniverse_core.adapters`; its registry model, storage backends and
 inference helpers are documented in [core](core.md#adapters-adapters).
+With `adapter_storage_uri` set, a run uploads its adapter directory to
+`<adapter_storage_uri>/<tenant_id>/<run directory>`, where the run directory
+is the one the run created under `output_dir`
+(`<method>_<agent or modality>_<timestamp>`), and registers that URI. An
+adapter outside a run directory under `output_dir` raises `ValueError`. An adapter another
+process trained, such as the active or shared router adapter a classifier run
+scores, is read through `resolve_adapter_path(adapter.get_effective_uri(),
+adapter_cache_dir)`; one that cannot be read raises `RuntimeError` naming the
+adapter, tenant and URI.
 
 When PEFT LoRA is active, `save_pretrained` uses safe serialization by default:
 
@@ -1179,6 +1188,7 @@ embedding path.
 | Registry | `adapter_version` | `str` | `1.0.0` |
 | Storage | `adapter_storage_uri` | `Optional[str]` | `None` |
 | Storage | `hf_token` | `Optional[str]` | `None` |
+| Storage | `adapter_cache_dir` | `str` | `outputs/adapter_cache` |
 | Classifier | `min_router_examples` | `int` | `50` |
 | Classifier | `router_holdout_fraction` | `float` | `0.2` |
 | Classifier | `router_validation_fraction` | `float` | `0.15` |
@@ -1261,7 +1271,11 @@ Experiment attributes include:
 - available span/annotation/pair counts and formatted dataset size;
 - synthetic usage and approved count;
 - training and validation metrics exposed by the selected trainer;
-- adapter output path.
+- adapter output path;
+- for a classifier run, `promotion.decision`, `promotion.candidate_accuracy`,
+  `promotion.base_accuracy`, `promotion.active_accuracy` (absent when no
+  adapter was active), `promotion.wins`, `promotion.losses` and
+  `promotion.p_value`.
 
 ```python
 from typing import Any

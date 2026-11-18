@@ -1057,9 +1057,14 @@ adapter_exists(uri: str) -> bool
 ```
 
 The adapter storage factory implements plain paths/`file://`, `hf://`,
-`s3://`, and `modal://`. `get_storage_backend()` resolves S3 and Modal
-settings from `kwargs` and environment variables; other schemes raise
-`ValueError`.
+`s3://`, and `modal://`; other schemes raise `ValueError`.
+`get_storage_backend()` builds an `s3://` backend from its `endpoint_url`,
+`access_key`, `secret_key` and `region` kwargs, each falling back to the
+connection set by `configure_adapter_storage_defaults(S3StorageConfig)`
+(read back with `configured_adapter_storage_defaults()`). Process entrypoints
+set it from `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`
+through `configure_runtime_library_defaults`; the module reads no
+environment.
 
 ### Inference helpers
 

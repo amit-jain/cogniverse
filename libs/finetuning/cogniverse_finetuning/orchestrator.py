@@ -24,6 +24,7 @@ from opentelemetry.trace import Status, StatusCode
 from cogniverse_agents.approval.approval_storage import (
     validate_approved_dataset_record,
 )
+from cogniverse_core.adapters.inference import resolve_adapter_path
 from cogniverse_core.approval.interfaces import approved_synthetic_dataset_name
 from cogniverse_core.approval.training_schema import (
     APPROVED_SYNTHETIC_AGENT_TYPES,
@@ -85,6 +86,20 @@ logger = logging.getLogger(__name__)
 _APPROVED_AGENT_OUTPUT_FIELDS = APPROVED_SYNTHETIC_OUTPUT_FIELDS
 _APPROVED_AGENT_TYPES = APPROVED_SYNTHETIC_AGENT_TYPES
 _FINALIZATION_TIMEOUT_S = 300.0
+
+
+def _run_directory_name(config: "OrchestrationConfig", result) -> str:
+    """The directory a training run created under ``config.output_dir``
+    (``<method>_<agent or modality>_<timestamp>``); the adapter is that
+    directory or inside it."""
+    root = Path(config.output_dir).resolve()
+    adapter = Path(result.adapter_path).resolve()
+    if adapter == root or not adapter.is_relative_to(root):
+        raise ValueError(
+            f"adapter {result.adapter_path} is not inside a run directory under "
+            f"output_dir {config.output_dir}"
+        )
+    return adapter.relative_to(root).parts[0]
 
 
 async def _run_required_blocking(operation, *, context: str):
@@ -441,11 +456,12 @@ class OrchestrationConfig:
     enable_registry: bool = True  # Register adapters in the registry
     adapter_version: str = "1.0.0"  # Version for registered adapter
 
-    # Storage
-    adapter_storage_uri: Optional[str] = (
-        None  # Storage URI to upload adapters (hf://org/repo, file://, etc.)
-    )
+    # Storage: a run publishes its adapter to
+    # <adapter_storage_uri>/<tenant_id>/<run directory name>.
+    adapter_storage_uri: Optional[str] = None  # hf://org/repo, s3://bucket, file://
     hf_token: Optional[str] = None  # HuggingFace token for hf:// storage
+    # Where adapters another process published are downloaded to.
+    adapter_cache_dir: str = "outputs/adapter_cache"
 
     # Classifier router (model_type="classifier")
     min_router_examples: int = 50
@@ -589,21 +605,14 @@ class FinetuningOrchestrator:
         if not config.adapter_storage_uri:
             return None
 
-        name_parts = [result.training_method]
-        if config.agent_type:
-            name_parts.append(config.agent_type)
-        elif config.modality:
-            name_parts.append(config.modality)
-        name_parts.append(f"v{config.adapter_version}")
-        adapter_name = "_".join(name_parts)
         base_uri = config.adapter_storage_uri.rstrip("/")
-        destination_uri = f"{base_uri}/{adapter_name}"
+        destination_uri = (
+            f"{base_uri}/{config.tenant_id}/{_run_directory_name(config, result)}"
+        )
 
         try:
             from cogniverse_core.adapters import upload_adapter
 
-            # Build destination URI with adapter-specific path
-            # e.g., hf://myorg/adapters -> hf://myorg/adapters/sft_routing_v1.0.0
             logger.info(f"Uploading adapter to storage: {destination_uri}")
             final_uri = upload_adapter(
                 result.adapter_path, destination_uri, token=config.hf_token
@@ -763,6 +772,14 @@ class FinetuningOrchestrator:
             # Output
             "output.adapter_path": result.adapter_path,
         }
+        if result.promotion is not None:
+            experiment_span_attributes.update(
+                {
+                    f"promotion.{key}": value
+                    for key, value in asdict(result.promotion).items()
+                    if value is not None
+                }
+            )
 
         with self.telemetry_manager.span(
             f"experiment.{config.agent_type or config.modality}.{result.training_method}",
@@ -1052,8 +1069,13 @@ class FinetuningOrchestrator:
             "seed": config.seed,
             "device": config.device,
         }
-        if shared is not None:
-            training_config["init_adapter_dir"] = shared.adapter_path
+        shared_dir = (
+            await self._local_adapter_dir(config, shared)
+            if shared is not None
+            else None
+        )
+        if shared_dir is not None:
+            training_config["init_adapter_dir"] = shared_dir
         trained = await self._create_backend(config).train_classifier(
             train, validation, labels, config.base_model, output_dir, training_config
         )
@@ -1079,10 +1101,15 @@ class FinetuningOrchestrator:
             return [max(p, key=p.get) == e.label for p, e in zip(predictions, holdout)]
 
         trained_predictions = await scored(trained.adapter_path)
+        active_dir = (
+            await self._local_adapter_dir(config, active)
+            if active is not None
+            else None
+        )
         decision = decide_promotion(
             correct(trained_predictions),
-            correct(await scored(shared.adapter_path if shared is not None else None)),
-            correct(await scored(active.adapter_path)) if active is not None else None,
+            correct(await scored(shared_dir)),
+            correct(await scored(active_dir)) if active_dir is not None else None,
         )
         thresholds = router_thresholds(trained_predictions, [e.label for e in holdout])
         counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
@@ -1134,6 +1161,25 @@ class FinetuningOrchestrator:
                     f"for tenant {config.tenant_id}"
                 ) from error
         return result
+
+    async def _local_adapter_dir(self, config: OrchestrationConfig, adapter) -> str:
+        """The directory holding a registered adapter's files on this host,
+        downloaded from its URI when another process trained it."""
+        uri = adapter.get_effective_uri()
+
+        def resolve() -> str:
+            path = resolve_adapter_path(uri, config.adapter_cache_dir)
+            if not Path(path).is_dir():
+                raise FileNotFoundError(f"no adapter directory at {path}")
+            return path
+
+        try:
+            return await asyncio.to_thread(resolve)
+        except Exception as error:
+            raise RuntimeError(
+                f"{adapter.agent_type} adapter {adapter.adapter_id} for tenant "
+                f"{config.tenant_id} could not be read from {uri}"
+            ) from error
 
     async def _shared_router_adapter(self, config: OrchestrationConfig):
         """The ``__system__`` router adapter a tenant run starts from, or

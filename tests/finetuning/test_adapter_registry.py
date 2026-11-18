@@ -4,13 +4,27 @@ Unit tests for the Adapter Registry.
 Tests the registry models, registry interface, and vespa store with mocks.
 """
 
+import ast
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from cogniverse_core.adapters.models import AdapterMetadata
+
+
+def _environment_reads(source: str) -> list[tuple[int, str]]:
+    """Each ``os.environ`` / ``os.getenv`` reference in ``source``, by line."""
+    return sorted(
+        (node.lineno, f"os.{node.attr}")
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Attribute)
+        and node.attr in {"environ", "getenv"}
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "os"
+    )
 
 
 class TestAdapterMetadata:
@@ -788,27 +802,82 @@ class TestGetStorageBackend:
 
         assert storage.token == "hf_secret_abc"
 
-    def test_get_s3_storage_reads_connection_settings_from_env(self, monkeypatch):
+    @pytest.fixture
+    def configured_s3(self):
         from cogniverse_core.adapters.storage import (
-            S3Storage,
             S3StorageConfig,
-            get_storage_backend,
+            configure_adapter_storage_defaults,
+            configured_adapter_storage_defaults,
         )
 
-        monkeypatch.setenv("MINIO_ENDPOINT", "http://minio.example:9000")
-        monkeypatch.setenv("MINIO_ACCESS_KEY", "minio_access")
-        monkeypatch.setenv("MINIO_SECRET_KEY", "minio_secret")
-        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-2")
-
-        storage = get_storage_backend("s3://adapter-bucket/adapters/model")
-
-        assert isinstance(storage, S3Storage)
-        assert storage.config == S3StorageConfig(
+        previous = configured_adapter_storage_defaults()
+        configured = S3StorageConfig(
             endpoint_url="http://minio.example:9000",
             access_key="minio_access",
             secret_key="minio_secret",
             region="eu-west-2",
         )
+        configure_adapter_storage_defaults(configured)
+        yield configured
+        configure_adapter_storage_defaults(previous)
+
+    def test_get_s3_storage_uses_the_configured_connection_not_the_env(
+        self, monkeypatch, configured_s3
+    ):
+        from cogniverse_core.adapters.storage import S3Storage, get_storage_backend
+
+        monkeypatch.setenv("MINIO_ENDPOINT", "http://env-endpoint:9000")
+        monkeypatch.setenv("MINIO_ACCESS_KEY", "env-access")
+        monkeypatch.setenv("MINIO_SECRET_KEY", "env-secret")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "env-region")
+
+        storage = get_storage_backend("s3://adapter-bucket/adapters/model")
+
+        assert type(storage) is S3Storage
+        assert storage.config == configured_s3
+
+    def test_explicit_s3_settings_win_over_the_configured_connection(
+        self, configured_s3
+    ):
+        from cogniverse_core.adapters.storage import (
+            S3StorageConfig,
+            get_storage_backend,
+        )
+
+        storage = get_storage_backend(
+            "s3://adapter-bucket/adapters/model",
+            endpoint_url="http://explicit:9000",
+            access_key="explicit-access",
+        )
+
+        assert storage.config == S3StorageConfig(
+            endpoint_url="http://explicit:9000",
+            access_key="explicit-access",
+            secret_key="minio_secret",
+            region="eu-west-2",
+        )
+
+    def test_the_storage_module_reads_no_environment(self):
+        from cogniverse_core.adapters import storage as storage_mod
+
+        source = Path(storage_mod.__file__).read_text()
+
+        assert _environment_reads(source) == []
+
+    def test_the_environment_read_detector_finds_every_form(self):
+        source = (
+            "import os\n"
+            "a = os.environ.get('A')\n"
+            "b = os.environ['B']\n"
+            "c = os.getenv('C')\n"
+            "d = os.path.join('x', 'y')\n"
+        )
+
+        assert _environment_reads(source) == [
+            (2, "os.environ"),
+            (3, "os.environ"),
+            (4, "os.getenv"),
+        ]
 
     def test_s3_storage_uses_explicit_config(self, monkeypatch):
         import boto3

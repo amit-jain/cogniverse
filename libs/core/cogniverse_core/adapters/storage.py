@@ -76,6 +76,21 @@ class S3StorageConfig:
     region: Optional[str] = None
 
 
+_CONFIGURED_S3 = S3StorageConfig()
+
+
+def configure_adapter_storage_defaults(config: S3StorageConfig) -> None:
+    """Set the S3 connection ``get_storage_backend`` uses for ``s3://`` URIs
+    when its caller passes none; process entrypoints call it once at startup."""
+    global _CONFIGURED_S3
+    _CONFIGURED_S3 = config
+
+
+def configured_adapter_storage_defaults() -> S3StorageConfig:
+    """The S3 connection set by ``configure_adapter_storage_defaults``."""
+    return _CONFIGURED_S3
+
+
 class HuggingFaceStorage(AdapterStorage):
     """
     Hugging Face Hub storage for adapters.
@@ -662,22 +677,14 @@ def get_storage_backend(uri: str, **kwargs) -> AdapterStorage:
     elif scheme == "hf":
         return HuggingFaceStorage(token=kwargs.get("token"))
     elif scheme == "s3":
-        # Resolve S3 connection settings here so S3Storage stays config-only.
         S3Storage._parse_uri(uri)
+        defaults = _CONFIGURED_S3
         return S3Storage(
             S3StorageConfig(
-                endpoint_url=kwargs.get("endpoint_url")
-                or os.environ.get("MINIO_ENDPOINT")
-                or os.environ.get("S3_ENDPOINT_URL"),
-                access_key=kwargs.get("access_key")
-                or os.environ.get("MINIO_ACCESS_KEY")
-                or os.environ.get("AWS_ACCESS_KEY_ID"),
-                secret_key=kwargs.get("secret_key")
-                or os.environ.get("MINIO_SECRET_KEY")
-                or os.environ.get("AWS_SECRET_ACCESS_KEY"),
-                region=kwargs.get("region")
-                or os.environ.get("AWS_DEFAULT_REGION")
-                or os.environ.get("AWS_REGION"),
+                endpoint_url=kwargs.get("endpoint_url") or defaults.endpoint_url,
+                access_key=kwargs.get("access_key") or defaults.access_key,
+                secret_key=kwargs.get("secret_key") or defaults.secret_key,
+                region=kwargs.get("region") or defaults.region,
             )
         )
     elif scheme == "modal":

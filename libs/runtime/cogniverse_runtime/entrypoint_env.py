@@ -6,6 +6,10 @@ import os
 
 from cogniverse_agents._rlm_promotion import configure_rlm_promotion
 from cogniverse_agents.inference.deno_check import configure_deno_check
+from cogniverse_core.adapters.storage import (
+    S3StorageConfig,
+    configure_adapter_storage_defaults,
+)
 from cogniverse_core.common.cache.backends.s3 import configure_s3_backend_defaults
 from cogniverse_core.common.models.semantic_embedder import (
     configure_semantic_embedder_defaults,
@@ -26,6 +30,13 @@ def configure_runtime_library_defaults(
         endpoint=runtime_defaults["minio_endpoint"],
         access_key=minio_access_key,
         secret_key=minio_secret_key,
+    )
+    configure_adapter_storage_defaults(
+        S3StorageConfig(
+            endpoint_url=runtime_defaults["minio_endpoint"],
+            access_key=minio_access_key,
+            secret_key=minio_secret_key,
+        )
     )
     configure_rlm_promotion(
         enabled=runtime_defaults["rlm_promotion_enabled"],
