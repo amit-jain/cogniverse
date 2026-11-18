@@ -113,6 +113,28 @@ def models_built_from_config(monkeypatch):
 
 
 @pytest.fixture
+def gliclass_loaded_from_checkpoint(monkeypatch):
+    """Serve ``GLiClassModel.from_pretrained(dir)`` for a local checkpoint.
+
+    The session refuses ``PreTrainedModel.from_pretrained``
+    (``tests/fixtures/no_local_models.py``). This loader builds the
+    architecture the directory's ``config.json`` declares and loads the
+    directory's own ``model.safetensors`` into it, so a checkpoint saved by a
+    test (``tests/utils/tiny_gliclass.py``) or by a trainer comes back with
+    exactly its weights.
+    """
+    from gliclass import GLiClassModel, GLiClassModelConfig
+    from safetensors.torch import load_file
+
+    def from_pretrained(path, *args, **kwargs):
+        model = GLiClassModel(GLiClassModelConfig.from_pretrained(path))
+        model.load_state_dict(load_file(f"{path}/model.safetensors"), strict=True)
+        return model
+
+    monkeypatch.setattr(GLiClassModel, "from_pretrained", staticmethod(from_pretrained))
+
+
+@pytest.fixture
 def one_step_lora_run():
     """Check a trainer output dir holds one optimizer step and a LoRA-only adapter.
 
