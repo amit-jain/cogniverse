@@ -22,6 +22,10 @@ from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_sdk.interfaces.backend import IngestionBackend
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+from tests.utils.backend_registry_state import (
+    restore_backend_tables,
+    save_backend_tables,
+)
 from tests.utils.memory_store import InMemoryConfigStore
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -67,23 +71,17 @@ class RecordingIngestionBackend(IngestionBackend):
 def registry():
     reg = get_backend_registry()
     saved = (
-        reg._ingestion_backends.copy(),
-        reg._search_backends.copy(),
-        reg._full_backends.copy(),
+        save_backend_tables(),
         BackendRegistry._shared_schema_registry,
     )
     reg.clear_instances()
     BackendRegistry._shared_schema_registry = None
-    reg._full_backends.pop("vespa", None)
+    BackendRegistry._full_backends.pop("vespa", None)
     reg.register_ingestion("vespa", RecordingIngestionBackend)
     yield reg
     reg.clear_instances()
-    (
-        reg._ingestion_backends,
-        reg._search_backends,
-        reg._full_backends,
-    ) = saved[0], saved[1], saved[2]
-    BackendRegistry._shared_schema_registry = saved[3]
+    restore_backend_tables(saved[0])
+    BackendRegistry._shared_schema_registry = saved[1]
 
 
 @pytest.fixture

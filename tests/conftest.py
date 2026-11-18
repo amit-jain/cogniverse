@@ -287,6 +287,21 @@ def _reset_circuit_breakers():
 
 
 @pytest.fixture(autouse=True, scope="function")
+def _backend_tables_stay_on_the_class():
+    """Fail the test that leaves a BackendRegistry backend table shadowed by an
+    instance attribute on the singleton: every later test would read tables
+    no fixture restores (tests/utils/backend_registry_state.py)."""
+    from tests.utils.backend_registry_state import shadowed_backend_tables
+
+    yield
+    shadowed = shadowed_backend_tables()
+    assert shadowed == [], (
+        f"this test left BackendRegistry tables {shadowed} as instance "
+        "attributes; restore them with restore_backend_tables"
+    )
+
+
+@pytest.fixture(autouse=True, scope="function")
 def _forget_lm_endpoint_outcomes():
     """What this process observed of each LM endpoint is process-wide; forget
     it between tests so a 404 in one test can't refuse calls in the next or

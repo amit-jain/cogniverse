@@ -18,6 +18,10 @@ from cogniverse_core.registries.backend_registry import (
 )
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_sdk.interfaces.backend import IngestionBackend, SearchBackend
+from tests.utils.backend_registry_state import (
+    restore_backend_tables,
+    save_backend_tables,
+)
 
 ENDPOINT_A = {"url": "http://alpha.invalid", "port": 41001}
 ENDPOINT_B = {"url": "http://bravo.invalid", "port": 41002}
@@ -114,9 +118,7 @@ class RecordingIngestionBackend(IngestionBackend):
 def registry(backend_config_env):
     reg = get_backend_registry()
     saved = (
-        reg._ingestion_backends.copy(),
-        reg._search_backends.copy(),
-        reg._full_backends.copy(),
+        save_backend_tables(),
         BackendRegistry._shared_schema_registry,
         BackendRegistry._backend_instances.capacity,
     )
@@ -126,13 +128,9 @@ def registry(backend_config_env):
     reg.register_ingestion("recording_ingest", RecordingIngestionBackend)
     yield reg
     reg.clear_instances()
-    configure_tenant_cache_capacity(saved[4])
-    (
-        reg._ingestion_backends,
-        reg._search_backends,
-        reg._full_backends,
-    ) = saved[0], saved[1], saved[2]
-    BackendRegistry._shared_schema_registry = saved[3]
+    configure_tenant_cache_capacity(saved[2])
+    restore_backend_tables(saved[0])
+    BackendRegistry._shared_schema_registry = saved[1]
 
 
 @pytest.fixture
