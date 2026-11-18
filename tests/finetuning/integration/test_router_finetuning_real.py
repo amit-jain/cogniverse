@@ -11,14 +11,29 @@ import socket
 import time
 import uuid
 from collections import Counter
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_CRITERIA,
+    ROUTER_INDEXES,
+    ROUTER_INSTRUCTION,
+)
+from cogniverse_finetuning.dataset.router_dataset import (
+    routed_examples,
+    router_training_split,
+)
+from cogniverse_finetuning.evaluation.promotion import router_thresholds
 from cogniverse_finetuning.orchestrator import (
     FinetuningOrchestrator,
     OrchestrationConfig,
+)
+from cogniverse_finetuning.training.classifier_trainer import (
+    ClassifierFinetuner,
+    RouterLabels,
 )
 from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
 from cogniverse_foundation.telemetry.span_contract import (
@@ -261,8 +276,9 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         telemetry_manager=telemetry_manager,
         registry=registry,
     )
+    config = _config(tenant_id, project, base, tmp_path / "out")
 
-    result = await orchestrator.run(_config(tenant_id, project, base, tmp_path / "out"))
+    result = await orchestrator.run(config)
 
     assert result.metrics["counts"] == {
         "real": 0,
@@ -275,6 +291,33 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         result.metrics["validation_examples"],
         result.metrics["holdout_examples"],
     ) == (12, 3, 5)
+    _, _, holdout = router_training_split(
+        await routed_examples(provider, project, ROUTER_INDEXES),
+        [],
+        [],
+        config.router_holdout_fraction,
+        config.router_validation_fraction,
+        config.seed,
+    )
+    holdout_predictions = ClassifierFinetuner.predict(
+        base,
+        result.adapter_path,
+        [e.query for e in holdout],
+        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
+    )
+    thresholds = asdict(
+        router_thresholds(holdout_predictions, [e.label for e in holdout])
+    )
+    assert result.metrics["router_thresholds"] == thresholds
+    assert {k: v for k, v in thresholds.items() if k != "bind"} == {
+        "top2_floor": None,
+        "holdout": 5,
+        "bound": 5,
+        "bound_right": 5,
+        "top2": 0,
+        "top2_right": 0,
+    }
+    assert thresholds["bind"] == min(max(p.values()) for p in holdout_predictions)
     assert (
         result.promotion.decision,
         result.promotion.candidate_accuracy,
@@ -289,6 +332,7 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         "classifier",
         "classifier_lora",
     )
+    assert active.metrics["router_thresholds"] == thresholds
     assert sorted(p.name for p in Path(result.adapter_path).iterdir()) == [
         "README.md",
         "adapter_config.json",

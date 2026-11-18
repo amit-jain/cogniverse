@@ -61,6 +61,7 @@ from cogniverse_finetuning.evaluation.adapter_evaluator import (
 from cogniverse_finetuning.evaluation.promotion import (
     PromotionDecision,
     decide_promotion,
+    router_thresholds,
 )
 from cogniverse_finetuning.training.backend import (
     LocalTrainingBackend,
@@ -1064,8 +1065,8 @@ class FinetuningOrchestrator:
         )
         queries = [e.query for e in holdout]
 
-        async def correct(adapter_dir):
-            predictions = await asyncio.to_thread(
+        async def scored(adapter_dir):
+            return await asyncio.to_thread(
                 ClassifierFinetuner.predict,
                 config.base_model,
                 adapter_dir,
@@ -1073,13 +1074,17 @@ class FinetuningOrchestrator:
                 labels,
                 config.device or "cpu",
             )
+
+        def correct(predictions):
             return [max(p, key=p.get) == e.label for p, e in zip(predictions, holdout)]
 
+        trained_predictions = await scored(trained.adapter_path)
         decision = decide_promotion(
-            await correct(trained.adapter_path),
-            await correct(shared.adapter_path if shared is not None else None),
-            await correct(active.adapter_path) if active is not None else None,
+            correct(trained_predictions),
+            correct(await scored(shared.adapter_path if shared is not None else None)),
+            correct(await scored(active.adapter_path)) if active is not None else None,
         )
+        thresholds = router_thresholds(trained_predictions, [e.label for e in holdout])
         counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
         for example in reviewed + generated + opened:
             counts[example.source] += 1
@@ -1096,6 +1101,7 @@ class FinetuningOrchestrator:
                 "holdout_examples": len(holdout),
                 "style_mix": style_mix(train),
                 "promotion": asdict(decision),
+                "router_thresholds": asdict(thresholds),
                 "shared_adapter_id": config.shared_adapter_id,
             },
             base_model=config.base_model,

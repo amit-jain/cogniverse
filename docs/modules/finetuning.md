@@ -1221,7 +1221,8 @@ and validation set as group splits of the open examples, and refuses
    plus every generated example trains; an empty holdout or validation set
    raises `ValueError`;
 4. scores the base, the active `gateway_router` adapter and the candidate on
-   that holdout and calls `decide_promotion`;
+   that holdout and calls `decide_promotion`, and calibrates the candidate's
+   `router_thresholds` from its holdout probabilities;
 5. registers the adapter (`model_type="classifier"`,
    `training_method="classifier_lora"`) and activates it only on `promote`.
    An activation failure raises `RuntimeError` naming the adapter and tenant.
@@ -1229,7 +1230,9 @@ and validation set as group splits of the open examples, and refuses
 `OrchestrationResult.promotion` carries the decision. `metrics` adds
 `counts` per source (`real`, `annotated`, `generated`, `open`),
 `generated_requested`, `train_examples`, `validation_examples`,
-`holdout_examples`, `style_mix` and `promotion` to the trainer's metrics.
+`holdout_examples`, `style_mix`, `promotion` and `router_thresholds` to the
+trainer's metrics; the registered adapter keeps them, so whatever serves the
+adapter reads its thresholds from the registry.
 
 ### Practical starting values
 
@@ -1403,6 +1406,21 @@ adapter and beats the more accurate of them with a one-sided exact McNemar test
 (p < `alpha`); `reject` when it is less accurate than the base; otherwise
 `keep`. Sequences of different lengths, or an empty holdout, raise
 `ValueError`.
+
+```text
+router_thresholds(predictions, labels, target=0.95) -> RouterThresholds(
+    bind, top2_floor, holdout, bound, bound_right, top2, top2_right,
+)
+```
+
+From a router adapter's holdout probabilities and right labels: `bind` is the
+lowest top probability at which the holdout queries at or above it are at
+least `target` right; among the queries below `bind`, `top2_floor` is the
+lowest second probability at which the right label is among the top two for
+at least `target` of them. Queries tied at one probability are admitted
+together; a threshold no set of queries reaches is `None`. `bound`/`top2`
+count the queries each threshold admits and `*_right` those it got right. An
+empty or unpaired holdout raises `ValueError`.
 
 ## Validation Split and Early Stopping
 
