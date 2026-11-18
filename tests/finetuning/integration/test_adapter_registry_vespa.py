@@ -564,3 +564,160 @@ class TestClassifierAdapters:
         assert adapter_registry.get_adapter(first).status == "inactive"
         assert adapter_registry.get_adapter(llm).status == "inactive"
         assert adapter_registry.get_active_adapter(tenant, "routing") is None
+
+
+class _ActiveSetProxy:
+    """The real Vespa ops, with two seams: every caller that reads a tenant's
+    active adapters waits after that read until all racers have read, and a
+    write of one named adapter can be made to fail."""
+
+    def __init__(self, ops, barrier=None, fail_write_of=None):
+        self._ops = ops
+        self._barrier = barrier
+        self.fail_write_of = fail_write_of
+        self.active_set_reads = 0
+
+    def query(self, yql, **kwargs):
+        response = self._ops.query(yql=yql, **kwargs)
+        if "is_active = 1" in yql:
+            self.active_set_reads += 1
+            if self._barrier is not None:
+                self._barrier.wait()
+        return response
+
+    def feed_data_point(self, schema, data_id, fields, **kwargs):
+        if fields["adapter_id"] == self.fail_write_of:
+            raise ConnectionError(f"write of {self.fail_write_of} refused")
+        return self._ops.feed_data_point(
+            schema=schema, data_id=data_id, fields=fields, **kwargs
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._ops, name)
+
+
+def _proxied_registry(vespa_instance, **proxy_kwargs):
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_vespa._vespa_factory import make_persistent_vespa_ops
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+
+    proxy = _ActiveSetProxy(
+        make_persistent_vespa_ops(
+            url="http://localhost", port=vespa_instance["http_port"]
+        ),
+        **proxy_kwargs,
+    )
+    return AdapterRegistry(store=VespaAdapterStore(vespa_app=proxy)), proxy
+
+
+def _register_routing_adapters(adapter_registry, tenant, count):
+    return [
+        adapter_registry.register_adapter(
+            tenant_id=tenant,
+            name=f"routing_v{i}",
+            version=f"{i}.0.0",
+            base_model="SmolLM-135M",
+            model_type="llm",
+            training_method="sft",
+            adapter_path=f"/tmp/routing_v{i}",
+            agent_type="routing",
+        )
+        for i in range(count)
+    ]
+
+
+@pytest.mark.integration
+class TestConcurrentActivation:
+    def test_racing_activations_leave_only_the_newest_active(
+        self, adapter_registry, adapter_store, vespa_instance
+    ):
+        import threading
+        import uuid
+
+        tenant = f"acme:race-{uuid.uuid4().hex[:8]}"
+        ids = _register_routing_adapters(adapter_registry, tenant, 6)
+        adapter_registry.activate_adapter(ids[0])
+        racers = ids[1:]
+        barrier = threading.Barrier(len(racers), timeout=60)
+        proxies, errors = [], []
+
+        def activate(adapter_id):
+            registry, proxy = _proxied_registry(vespa_instance, barrier=barrier)
+            proxies.append(proxy)
+            try:
+                registry.activate_adapter(adapter_id)
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=activate, args=(a,)) for a in racers]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert [p.active_set_reads for p in proxies] == [1] * len(racers)
+        docs = {a: adapter_store.get_adapter(a)["fields"] for a in ids}
+        assert sorted(docs[a]["status"] for a in ids) == ["active"] + ["inactive"] * 5
+        newest = max(racers, key=lambda a: (docs[a]["activated_at_ns"], a))
+        assert {a: docs[a]["status"] for a in ids} == {
+            a: "active" if a == newest else "inactive" for a in ids
+        }
+        assert {a: docs[a]["is_active"] for a in ids} == {
+            a: int(a == newest) for a in ids
+        }
+        assert adapter_registry.get_active_adapter(tenant, "routing").adapter_id == (
+            newest
+        )
+
+    def test_a_refused_activation_write_keeps_the_previous_adapter_serving(
+        self, adapter_registry, vespa_instance
+    ):
+        import uuid
+
+        tenant = f"acme:refused-{uuid.uuid4().hex[:8]}"
+        current, target = _register_routing_adapters(adapter_registry, tenant, 2)
+        adapter_registry.activate_adapter(current)
+        registry, _ = _proxied_registry(vespa_instance, fail_write_of=target)
+
+        with pytest.raises(ConnectionError) as raised:
+            registry.activate_adapter(target)
+
+        assert str(raised.value) == f"write of {target} refused"
+        assert adapter_registry.get_active_adapter(tenant, "routing").adapter_id == (
+            current
+        )
+        assert (
+            adapter_registry.get_adapter(current).status,
+            adapter_registry.get_adapter(target).status,
+        ) == ("active", "inactive")
+
+    def test_a_refused_deactivation_raises_and_the_new_adapter_serves(
+        self, adapter_registry, vespa_instance
+    ):
+        import uuid
+
+        tenant = f"acme:stale-{uuid.uuid4().hex[:8]}"
+        current, target = _register_routing_adapters(adapter_registry, tenant, 2)
+        adapter_registry.activate_adapter(current)
+        registry, proxy = _proxied_registry(vespa_instance, fail_write_of=current)
+
+        with pytest.raises(RuntimeError) as raised:
+            registry.activate_adapter(target)
+
+        assert str(raised.value) == (
+            f"Activated {target} for {tenant}/routing but could not deactivate "
+            f"{current}"
+        )
+        assert str(raised.value.__cause__) == f"write of {current} refused"
+        assert adapter_registry.get_active_adapter(tenant, "routing").adapter_id == (
+            target
+        )
+
+        proxy.fail_write_of = None
+        registry.activate_adapter(target)
+
+        assert (
+            adapter_registry.get_adapter(current).status,
+            adapter_registry.get_adapter(target).status,
+        ) == ("inactive", "active")

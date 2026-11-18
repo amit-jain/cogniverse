@@ -2224,7 +2224,7 @@ configs/schemas/
 | `organization_metadata` | Multi-tenant org hierarchy | `org_id`, `org_name`, `status`, `tenant_count` |
 | `tenant_metadata` | Tenant information | `tenant_full_id`, `org_id`, `status`, `schemas_deployed` |
 | `config_metadata` | VespaConfigStore backend | `config_id`, `tenant_id`, `scope`, `config_key`, `config_value` |
-| `adapter_registry` | Trained LoRA adapters | `adapter_id`, `tenant_id`, `base_model`, `status`, `is_active` |
+| `adapter_registry` | Trained LoRA adapters | `adapter_id`, `tenant_id`, `base_model`, `status`, `is_active`, `activated_at_ns` |
 
 ### Loading Schemas from JSON
 
@@ -2511,8 +2511,13 @@ Vespa gives a row deleted between match and summary fill. `get_stats` counts up
 to 1000 adapters and raises `RuntimeError` when more match.
 
 `set_active(adapter_id, tenant_id, agent_type)` verifies that the target
-adapter belongs to that exact tenant and agent type before changing either the
-current or target adapter.
+adapter belongs to that exact tenant and agent type, writes it active with
+`activated_at_ns`, then deactivates every other active adapter of that tenant
+and agent type but the newest activation. `get_active_adapter` returns the
+newest activation, so racing activations leave exactly one adapter active and
+a refused activation write leaves the previous one serving. A refused
+deactivation raises `RuntimeError` naming the adapter still flagged active; the
+new adapter is the one served.
 
 `delete_adapter(adapter_id)` returns `True` for HTTP 200 and `False` only for
 a genuine HTTP 404. Transport failures raise, and returned non-success

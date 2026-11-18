@@ -542,17 +542,7 @@ class TestVespaAdapterStore:
 
             def query(self, yql):
                 self.query_count += 1
-                if "is_active = 1" in yql:
-                    hits = [
-                        {"fields": f}
-                        for f in self.docs.values()
-                        if f.get("is_active") == 1
-                    ]
-                elif "adapter_id contains" in yql:
-                    hits = [{"fields": f} for aid, f in self.docs.items() if aid in yql]
-                else:
-                    hits = []
-                return _Resp(hits[:1])
+                return _Resp(_vespa_hits(self.docs, yql))
 
             def feed_data_point(self, schema, data_id, fields):
                 self.feeds.append(dict(fields))
@@ -582,7 +572,7 @@ class TestVespaAdapterStore:
 
         store.set_active("adp_new", "t1", "routing")
 
-        # get_active (1) + read adp_old (1) + read adp_new (1) = 3 queries.
+        # read adp_new (1) + active set (1) + read adp_old (1) = 3 queries.
         assert fake.query_count == 3, fake.query_count
         # One write per adapter, not one per field.
         assert len(fake.feeds) == 2, [f.get("adapter_id") for f in fake.feeds]
@@ -1295,6 +1285,24 @@ def test_resolve_adapter_path_rejects_underivable_name(tmp_path):
         resolve_adapter_path("s3://", cache_dir=str(tmp_path))
 
 
+def _vespa_hits(docs, yql):
+    """The hits Vespa answers the store's adapter queries with: the active
+    set newest activation first, an id lookup by id, each up to the query's
+    limit. A document never activated has no ``activated_at_ns``, which Vespa
+    sorts last."""
+    if "is_active = 1" in yql:
+        matched = sorted(
+            (f for f in docs.values() if f.get("is_active") == 1),
+            key=lambda f: (f.get("activated_at_ns", -(2**63)), f["adapter_id"]),
+            reverse=True,
+        )
+    elif "adapter_id contains" in yql:
+        matched = [f for aid, f in docs.items() if f'"{aid}"' in yql]
+    else:
+        matched = []
+    return [{"fields": f} for f in matched][: int(yql.rsplit("limit ", 1)[1])]
+
+
 class TestSetActiveCrashConsistency:
     def _fake_app(self, fail_on_adapter=None):
         class _Resp:
@@ -1307,17 +1315,7 @@ class TestSetActiveCrashConsistency:
                 self.feeds = []
 
             def query(self, yql):
-                if "is_active = 1" in yql:
-                    hits = [
-                        {"fields": f}
-                        for f in self.docs.values()
-                        if f.get("is_active") == 1
-                    ]
-                elif "adapter_id contains" in yql:
-                    hits = [{"fields": f} for aid, f in self.docs.items() if aid in yql]
-                else:
-                    hits = []
-                return _Resp(hits[:1])
+                return _Resp(_vespa_hits(self.docs, yql))
 
             def feed_data_point(self, schema, data_id, fields):
                 if fields["adapter_id"] == fail_on_adapter:
@@ -1345,10 +1343,10 @@ class TestSetActiveCrashConsistency:
         )
 
     def test_activation_failure_restores_previous_active(self):
-        """A failure between deactivate-old and activate-new must not leave
-        the tenant with ZERO active adapters — inference silently reverts to
-        the base model until a retry. The switch compensates by re-activating
-        the previous adapter before surfacing the error."""
+        """A failed activation write must not leave the tenant with ZERO
+        active adapters — inference would silently revert to the base model
+        until a retry. The previous adapter stays active and the error
+        surfaces."""
         from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
 
         fake = self._fake_app(fail_on_adapter="adp_new")
