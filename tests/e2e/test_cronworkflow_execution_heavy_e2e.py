@@ -17,20 +17,32 @@ the test must prove that landed.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 
 import httpx
 import pytest
 
+from cogniverse_foundation.common.tenant_utils import (
+    canonical_tenant_id,
+    sanitize_k8s_label_value,
+)
+from cogniverse_runtime.quality_monitor import AgentType
 from tests.e2e.cluster import KUBECTL_CONTEXT
+from tests.utils.teacher_lease import RUNNER_TEMPLATE
 
 NAMESPACE = "cogniverse"
 RUNTIME = (
     "http://localhost:33000"  # runtime.service.nodePort — matches tests/e2e/cluster.py
 )
 HEAVY_TIMEOUT_S = 3600.0  # 60 min; measured run was 2026-08-17T13:26:55Z→14:14:03Z
+# The all-agent triggered run a forced quality cycle submits, exit handler
+# included: measured 1056 s on the e2e cluster (2026-11-17); x1.25.
+TRIGGERED_RUN_TIMEOUT_S = 1320.0
 POLL_INTERVAL_S = 10.0
+_SUBMITTED_RUN = re.compile(r"Submitted optimization workflow: (\S+)")
+_STORED_DATASET = re.compile(r"Stored trigger dataset: (\S+) \(")
 
 
 # Re-use the light-tier helpers verbatim by importing them. Keeps the
@@ -110,6 +122,37 @@ def _last_json_object(text: str) -> dict:
             if depth == 0 and end is not None:
                 return json.loads(text[i:end])
     raise AssertionError(f"no JSON object in workflow output: {text[-1500:]!r}")
+
+
+def _kubectl_json(*args: str) -> dict:
+    out = subprocess.run(
+        ["kubectl", "--context", KUBECTL_CONTEXT, "-n", NAMESPACE, *args, "-o", "json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    return json.loads(out.stdout)
+
+
+def _cron_tenant(cron_name: str) -> str:
+    """The ``--tenant-id`` the CronWorkflow's container runs with."""
+    cron = _kubectl_json("get", "cronworkflow", cron_name)
+    (args,) = [
+        t["container"]["args"]
+        for t in cron["spec"]["workflowSpec"]["templates"]
+        if "container" in t
+    ]
+    return canonical_tenant_id(args[args.index("--tenant-id") + 1])
+
+
+def _logged_once(pattern: re.Pattern, output: str) -> str:
+    found = pattern.findall(output)
+    assert len(found) == 1, (
+        f"expected exactly one {pattern.pattern!r} line, got {found!r}: "
+        f"{output[-3000:]!r}"
+    )
+    return found[0]
 
 
 # ---------------------------------------------------------------------------
@@ -307,10 +350,11 @@ class TestAgentOptimizationWorkflow:
 
 @pytest.mark.e2e_heavy
 class TestScheduledDistillationWorkflow:
-    """Scheduled-distillation runs quality_monitor_cli --once which audits
-    quality + distills strategies. Functional intent: at least one
-    learned_strategy memory was written OR the existing pool has a fresh
-    confirmation_count bump."""
+    """Scheduled-distillation runs quality_monitor_cli --once: it evaluates
+    the quality-monitor tenant and submits one triggered optimization run
+    over every agent from the trigger dataset it stored. The test owns that
+    run until it ends, exit handler included, so the serving pause it takes
+    never reaches a later test."""
 
     def test_workflow_runs_against_strategy_store_without_regression(self):
         _require_cronworkflow("cogniverse-scheduled-distillation")
@@ -334,7 +378,41 @@ class TestScheduledDistillationWorkflow:
         tenant_full_id = "default"
         count_before = _count_learned_strategies(tenant_full_id)
 
-        _submit_and_wait_succeeded_heavy("cogniverse-scheduled-distillation")
+        _, output = _submit_and_wait_succeeded_heavy_with_output(
+            "cogniverse-scheduled-distillation"
+        )
+        run = _logged_once(_SUBMITTED_RUN, output)
+        try:
+            status = _wait_for_workflow_terminal(run, timeout_s=TRIGGERED_RUN_TIMEOUT_S)
+            assert status.get("phase") == "Succeeded", (
+                f"the triggered run {run} the forced cycle submitted ended "
+                f"{status.get('phase')!r}: {status.get('message')!r}\n"
+                f"{_failed_step_logs(run, status)}"
+            )
+            submitted = _kubectl_json("get", "workflow", run)
+        finally:
+            _delete_workflow(run)
+        tenant = _cron_tenant("cogniverse-scheduled-distillation")
+        assert submitted["spec"]["workflowTemplateRef"] == {"name": RUNNER_TEMPLATE}
+        assert {
+            key: submitted["metadata"]["labels"][key]
+            for key in ("app", "trigger", "tenant")
+        } == {
+            "app": "cogniverse",
+            "trigger": "quality-monitor",
+            "tenant": sanitize_k8s_label_value(tenant),
+        }
+        # lookback-hours is the CLI's default --live-interval (14400 s): the
+        # cron passes none.
+        assert {
+            p["name"]: p["value"] for p in submitted["spec"]["arguments"]["parameters"]
+        } == {
+            "mode": "triggered",
+            "tenant-id": tenant,
+            "lookback-hours": "4.0",
+            "agents": ",".join(agent.value for agent in AgentType),
+            "trigger-dataset": _logged_once(_STORED_DATASET, output),
+        }
 
         count_after = _count_learned_strategies(tenant_full_id)
         assert count_before >= 0, (
