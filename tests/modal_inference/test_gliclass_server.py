@@ -20,6 +20,14 @@ ADAPTER_CONFIG = b'{"peft_type": "LORA", "r": 16}'
 ADAPTER_WEIGHTS = b"\x00safetensors-bytes\x01"
 
 
+def test_the_client_splits_requests_at_the_servers_query_limit():
+    from cogniverse_core.common.models.model_loaders import (
+        GLICLASS_MAX_QUERIES_PER_REQUEST,
+    )
+
+    assert server.CLASSIFY_MAX_QUERIES == GLICLASS_MAX_QUERIES_PER_REQUEST == 16
+
+
 def test_the_server_pins_the_shipped_spec():
     spec = get_inference_service_spec("gliclass")
 
@@ -52,8 +60,13 @@ def test_the_server_pins_the_shipped_spec():
             ["body", "queries"],
             "List should have at least 1 item after validation, not 0",
         ),
+        (
+            {"queries": ["a"] * 17, "instruction": "", "labels": LABELS},
+            ["body", "queries"],
+            "List should have at most 16 items after validation, not 17",
+        ),
     ],
-    ids=["another-model", "one-label", "blank-query", "no-queries"],
+    ids=["another-model", "one-label", "blank-query", "no-queries", "too-many"],
 )
 def test_a_request_the_router_cannot_score_is_refused(body, loc, message):
     response = TestClient(server.app).post("/classify", json=body)

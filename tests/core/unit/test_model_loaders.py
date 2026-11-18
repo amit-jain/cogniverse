@@ -1886,6 +1886,66 @@ class TestRemoteGliclassClientHTTPContract:
         }
         assert scores == GLICLASS_PREDICTIONS
 
+    def test_a_long_list_goes_in_requests_of_sixteen_answered_in_order(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        texts = [f"search: query {i}" for i in range(40)]
+        seen = []
+
+        def handler(path, body, authorization):
+            queries = json.loads(body)["queries"]
+            seen.append(queries)
+            # Each text's video score carries its position, so order shows.
+            return 200, _gliclass_answer(
+                predictions=[
+                    {"video": int(q.rsplit(" ", 1)[1]) / 100, "image": 0.5}
+                    for q in queries
+                ]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                texts, "Which collection?", ROUTER_LABELS
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == [texts[0:16], texts[16:32], texts[32:40]]
+        assert scores == [{"video": i / 100, "image": 0.5} for i in range(40)]
+
+    def test_a_failed_chunk_raises_instead_of_returning_part_of_the_list(self):
+        import json
+
+        import requests
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        calls = []
+
+        def handler(path, body, authorization):
+            calls.append(len(json.loads(body)["queries"]))
+            if len(calls) == 2:
+                return 503, b'{"detail": "gliclass: restarting"}'
+            return 200, _gliclass_answer(
+                predictions=[{"video": 0.5, "image": 0.5}] * calls[-1]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            with pytest.raises(requests.HTTPError) as caught:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    [f"search: q{i}" for i in range(40)],
+                    "Which collection?",
+                    ROUTER_LABELS,
+                )
+        finally:
+            server.shutdown()
+
+        assert (calls, caught.value.response.status_code) == ([16, 16], 503)
+
     def test_an_adapter_is_named_in_the_request_and_echoed_in_the_answer(self):
         import json
 

@@ -204,6 +204,19 @@ print(json.dumps(client.classify(queries, instruction, labels, tuple(adapter) if
 """
 
 
+def _gliclass_restarts(kubectl: Kubectl) -> int:
+    """Container restarts of the gliclass pods: serving a holdout must not
+    restart (OOM-kill) the router service the gateway depends on."""
+    pods = kubectl.json(
+        "get", "pods", "-l", "app.kubernetes.io/component=inference-gliclass"
+    )["items"]
+    return sum(
+        status["restartCount"]
+        for pod in pods
+        for status in pod["status"]["containerStatuses"]
+    )
+
+
 def _accuracy(predictions: list[dict[str, float]], labels: list[str]) -> float:
     return sum(
         max(p, key=p.get) == label for p, label in zip(predictions, labels)
@@ -359,12 +372,15 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
                 timeout=900,
             )
 
+        restarts = _gliclass_restarts(kubectl)
         assert (
             _accuracy(served([row.adapter_id, row.adapter_uri]), labels),
             _accuracy(served(None), labels),
+            _gliclass_restarts(kubectl),
         ) == (
             outcome["promotion"]["candidate_accuracy"],
             outcome["promotion"]["base_accuracy"],
+            restarts,
         )
         assert serving_replicas(kubectl, paused) == {
             step.deployment: (step.replicas, step.replicas) for step in paused
@@ -497,12 +513,15 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             )
 
         base = [shared.adapter_id, shared.adapter_uri] if shared else None
+        restarts = _gliclass_restarts(kubectl)
         assert (
             _accuracy(served([row.adapter_id, row.adapter_uri]), labels),
             _accuracy(served(base), labels),
+            _gliclass_restarts(kubectl),
         ) == (
             outcome["promotion"]["candidate_accuracy"],
             outcome["promotion"]["base_accuracy"],
+            restarts,
         )
 
         assert serving_replicas(kubectl, paused) == {

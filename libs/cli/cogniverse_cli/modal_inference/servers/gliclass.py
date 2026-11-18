@@ -42,6 +42,10 @@ logging.basicConfig(
 MODEL_ID = "knowledgator/gliclass-v4-edge"
 MODEL_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 ADAPTER_SLOTS = 16
+# Queries in one request, scored in one pass under the model lock. Measured on
+# CPU: 16 add ~460 MiB to the pod's 3.14 GiB peak, inside its 4224Mi limit,
+# and hold the lock ~5 s; 32 add 0.9 GiB, and 600 add 14.5 GiB.
+CLASSIFY_MAX_QUERIES = 16
 
 if configured_model := os.environ.get("MODEL_NAME"):
     if configured_model != MODEL_ID:
@@ -61,7 +65,7 @@ class AdapterRef(BaseModel):
 
 
 class ClassifyRequest(BaseModel):
-    queries: list[str] = Field(..., min_length=1)
+    queries: list[str] = Field(..., min_length=1, max_length=CLASSIFY_MAX_QUERIES)
     instruction: str
     labels: dict[str, str] = Field(..., min_length=2)
     adapter: AdapterRef | None = None

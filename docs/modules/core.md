@@ -2688,8 +2688,10 @@ label's probability in label order; `adapter` is `(adapter_id, adapter_uri)`.
 An answer naming another model or adapter, or not holding exactly one
 prediction per text over exactly the labels sent, raises `ValueError`; a 424
 raises `GliclassAdapterUnavailable` (`adapter_id`, `adapter_uri`, `reason`); a
-transport or HTTP failure raises as itself. `GLICLASS_REQUEST_TIMEOUT_S` bounds
-each request.
+transport or HTTP failure raises as itself. Texts go in requests of at most
+`GLICLASS_MAX_QUERIES_PER_REQUEST` (16, the service's limit), in order; a
+failed request raises rather than returning part of the list.
+`GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
 
 ### RemoteClapClient (model_loaders.py)
 

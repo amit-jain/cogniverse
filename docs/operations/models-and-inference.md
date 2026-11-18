@@ -443,7 +443,7 @@ pod's CPU limit, and its entities match the PyTorch checkpoint's.
 | Chart key | `inference.gliclass` |
 | Model | `knowledgator/gliclass-v4-edge` at revision `885af1af8a07edf4ed34df83ca0d995ed8201283` (pinned; `MODEL_NAME`/`MODEL_REVISION` and the request `model` must match) |
 | Image | `cogniverse/gliclass` (CUSTOM, `deploy/gliclass/Dockerfile` + `cogniverse_cli.modal_inference.servers.gliclass`) |
-| Endpoint | `POST /classify` `{"queries": [str], "instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}` -> `{"predictions": [{key: prob}], "model", "model_revision", "adapter_id"}` |
+| Endpoint | `POST /classify` `{"queries": [str], "instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}` -> `{"predictions": [{key: prob}], "model", "model_revision", "adapter_id"}`; at most `CLASSIFY_MAX_QUERIES` (16) queries, scored in one pass under the model lock (16 add ~460 MiB to the pod's 3.14 GiB peak); more answer 422 |
 | Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU); a request without one is scored by the base model with every adapter disabled |
 | Errors | 422 for a request naming another model, fewer than two labels or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when an adapter cannot be fetched or loaded; 503 when the base model cannot load |
 | Health | `GET /health` loads the pinned model, then returns `{"status": "ready", "model", "model_revision", "adapters_loaded"}` |

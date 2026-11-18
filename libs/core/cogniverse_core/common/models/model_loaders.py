@@ -1852,6 +1852,8 @@ class RemoteGlinerClient:
 
 
 GLICLASS_REQUEST_TIMEOUT_S = 30.0
+# The sidecar's CLASSIFY_MAX_QUERIES: it refuses a longer request.
+GLICLASS_MAX_QUERIES_PER_REQUEST = 16
 """Per-request budget for the GLiClass router service. A warm request scores
 in about 0.4 s on 8 CPU threads (measured on the host for one query); the
 first request naming an adapter also fetches the adapter and loads it."""
@@ -1901,11 +1903,33 @@ class RemoteGliclassClient:
         adapter: Optional[Tuple[str, str]] = None,
     ) -> List[Dict[str, float]]:
         """``adapter`` is ``(adapter_id, adapter_uri)``; None scores with the
-        base model. Raises ``GliclassAdapterUnavailable`` when the service
-        cannot load the adapter, and the transport error on an outage."""
+        base model. Texts go in requests of at most
+        ``GLICLASS_MAX_QUERIES_PER_REQUEST``, in order. Raises
+        ``GliclassAdapterUnavailable`` when the service cannot load the
+        adapter, and the transport error on an outage."""
+        texts = list(texts)
+        predictions: List[Dict[str, float]] = []
+        for start in range(0, len(texts), GLICLASS_MAX_QUERIES_PER_REQUEST):
+            predictions.extend(
+                self._classify_chunk(
+                    texts[start : start + GLICLASS_MAX_QUERIES_PER_REQUEST],
+                    instruction,
+                    labels,
+                    adapter,
+                )
+            )
+        return predictions
+
+    def _classify_chunk(
+        self,
+        texts: List[str],
+        instruction: str,
+        labels: Mapping[str, str],
+        adapter: Optional[Tuple[str, str]],
+    ) -> List[Dict[str, float]]:
         endpoint = f"{self._url}/classify"
         payload = {
-            "queries": list(texts),
+            "queries": texts,
             "instruction": instruction,
             "labels": dict(labels),
             "adapter": {"id": adapter[0], "uri": adapter[1]} if adapter else None,
