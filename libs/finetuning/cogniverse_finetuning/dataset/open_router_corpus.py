@@ -1,0 +1,378 @@
+"""Router examples from open datasets, each pinned to a commit and a license
+that permits training a shipped model on its text. A query source's text is
+the query; a content source's text describes an item, and the queries the
+student LM wrote for its items are recorded and replayed."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+
+import pandas as pd
+
+from cogniverse_core.common.router_vocabulary import (
+    QUERY_KINDS,
+    ROUTER_INDEXES,
+    query_style,
+)
+from cogniverse_finetuning.dataset.router_dataset import RouterExample
+
+ALLOWED_LICENSES = frozenset({"cc0-1.0", "cc-by-3.0", "cc-by-4.0", "mit", "apache-2.0"})
+MANIFEST = Path(__file__).with_name("open_router_corpus.json")
+PHRASES = Path(__file__).with_name("open_router_phrases.json")
+WRITTEN = Path(__file__).with_name("open_router_written.json")
+ITEM_FIELDS = ("description", "topic", "transcript")
+ROW_LICENSES = {
+    "creativecommons.org/publicdomain/zero/1.0": "cc0-1.0",
+    "creativecommons.org/licenses/by/3.0": "cc-by-3.0",
+    "creativecommons.org/licenses/by/4.0": "cc-by-4.0",
+}
+_REVISION = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class OpenRouterSource:
+    """One parquet or JSON file of one dataset revision. ``text_field`` holds
+    a query source's query text; ``item_fields`` map a content source's
+    columns to the generator's item fields. ``group_field`` groups rows of one
+    item; the first ``limit`` rows matching ``where`` and, with
+    ``row_license_field``, carrying an allowed license are taken.
+    ``attribution_field`` credits each row in its origin."""
+
+    name: str
+    hf_id: str
+    revision: str
+    license: str
+    label: str
+    file: str
+    group_field: str
+    limit: int
+    text_field: Optional[str] = None
+    item_fields: Dict[str, Union[str, List[str]]] = field(default_factory=dict)
+    per_row: int = 1
+    where: Dict[str, Any] = field(default_factory=dict)
+    row_license_field: Optional[str] = None
+    attribution_field: Optional[str] = None
+
+
+Fetch = Callable[[OpenRouterSource, str], str]
+
+
+def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSource]:
+    """The manifest's sources, refusing any that is unpinned, unlicensed,
+    licensed outside ``ALLOWED_LICENSES`` or labelled outside the indexes."""
+    raw = json.loads(Path(path or MANIFEST).read_text())
+    if "sources" not in raw:
+        raise ValueError(f"open router manifest {path or MANIFEST} has no sources")
+    sources = []
+    for entry in raw["sources"]:
+        name = entry["name"]
+        if not _REVISION.fullmatch(str(entry.get("revision", ""))):
+            raise ValueError(
+                f"open router source {name} must pin a 40-hex commit revision, "
+                f"not {entry.get('revision')!r}"
+            )
+        if "license" not in entry:
+            raise ValueError(f"open router source {name} has no license")
+        if entry["license"] not in ALLOWED_LICENSES:
+            raise ValueError(
+                f"open router source {name} is licensed {entry['license']!r}, "
+                f"not one of {sorted(ALLOWED_LICENSES)}"
+            )
+        if entry["label"] not in ROUTER_INDEXES:
+            raise ValueError(
+                f"open router source {name} has label {entry['label']!r}, not one "
+                f"of {list(ROUTER_INDEXES)}"
+            )
+        has_text, has_items = (
+            bool(entry.get("text_field")),
+            bool(entry.get("item_fields")),
+        )
+        if has_text and has_items:
+            raise ValueError(
+                f"open router source {name} names both text_field and item_fields"
+            )
+        if not has_text and not has_items:
+            raise ValueError(
+                f"open router source {name} names neither text_field nor item_fields"
+            )
+        for item_field in entry.get("item_fields", {}):
+            if item_field not in ITEM_FIELDS:
+                raise ValueError(
+                    f"open router source {name} maps item field {item_field!r}, "
+                    f"not one of {list(ITEM_FIELDS)}"
+                )
+        sources.append(OpenRouterSource(**entry))
+    return sources
+
+
+def hub_fetch(source: OpenRouterSource, cache_dir: str) -> str:
+    """The source's file at its pinned revision, from the Hugging Face Hub."""
+    from huggingface_hub import hf_hub_download
+
+    return hf_hub_download(
+        repo_id=source.hf_id,
+        filename=source.file,
+        repo_type="dataset",
+        revision=source.revision,
+        cache_dir=cache_dir,
+    )
+
+
+def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
+    """The source's taken rows with their position in the file."""
+    try:
+        local = fetch(source, cache_dir)
+    except Exception as exc:
+        raise RuntimeError(
+            f"could not fetch open router source {source.name} "
+            f"({source.hf_id}@{source.revision} {source.file})"
+        ) from exc
+    if source.file.endswith(".json"):
+        rows = json.loads(Path(local).read_text())
+        frame = pd.DataFrame.from_dict(rows, orient="index")
+        frame = frame.rename_axis("key").reset_index()
+    else:
+        frame = pd.read_parquet(local)
+    for column, value in source.where.items():
+        frame = frame[frame[column] == value]
+    if source.row_license_field is not None:
+        licenses = frame[source.row_license_field].map(_row_license)
+        frame = frame[licenses.isin(ALLOWED_LICENSES)]
+    return frame.head(source.limit).iterrows()
+
+
+def _row_license(value: Any) -> str:
+    key = re.sub(r"^https?://", "", str(value)).rstrip("/")
+    return ROW_LICENSES.get(key, str(value))
+
+
+def _origin(source: OpenRouterSource, position: int, row: Any) -> str:
+    origin = f"{source.hf_id}@{source.revision[:12]}:{source.file}#{position}"
+    if source.attribution_field is not None:
+        origin += f" by {row[source.attribution_field]}"
+    return origin
+
+
+def load_open_router_corpus(
+    manifest: Optional[Path] = None,
+    cache_dir: str = "outputs/open_router_corpus",
+    fetch: Fetch = hub_fetch,
+) -> List[RouterExample]:
+    """Examples of every query source, in manifest then file order, up to
+    ``per_row`` texts per taken row, then the queries recorded in the
+    manifest's ``phrases`` and ``written`` files; content sources are never
+    fetched. A query repeated within a label, compared case- and
+    space-insensitively, is kept once."""
+    manifest_path = Path(manifest or MANIFEST)
+    examples: List[RouterExample] = []
+    seen: set[tuple[str, str]] = set()
+
+    def keep(example: RouterExample) -> None:
+        key = (example.label, example.query.lower())
+        if example.query and key not in seen:
+            seen.add(key)
+            examples.append(example)
+
+    for source in read_open_router_manifest(manifest_path):
+        if source.text_field is None:
+            continue
+        for position, row in _rows(source, cache_dir, fetch):
+            texts = row[source.text_field]
+            if isinstance(texts, str):
+                texts = [texts]
+            for text in list(texts)[: source.per_row]:
+                query = " ".join(str(text).split())
+                keep(
+                    RouterExample(
+                        query=query,
+                        label=source.label,
+                        source="open",
+                        group=f"{source.name}:{row[source.group_field]}",
+                        style=query_style(query),
+                        origin=_origin(source, position, row),
+                    )
+                )
+    raw = json.loads(manifest_path.read_text())
+    for recorded in ("phrases", "written"):
+        if raw.get(recorded) is not None:
+            for example in load_recorded_router_queries(
+                manifest_path.parent / raw[recorded], manifest_path
+            ):
+                keep(example)
+    return examples
+
+
+def open_router_content_items(
+    manifest: Optional[Path] = None,
+    cache_dir: str = "outputs/open_router_corpus",
+    fetch: Fetch = hub_fetch,
+) -> List[Dict[str, str]]:
+    """The generator items of every content source, in manifest then file
+    order: ``source_id`` ``<source>:<group>``, the source's name and label as
+    profile, its mapped item fields (a list of columns joined by newlines, a
+    list cell by commas) and the row's ``origin``."""
+    items: List[Dict[str, str]] = []
+    for source in read_open_router_manifest(manifest):
+        if not source.item_fields:
+            continue
+        for position, row in _rows(source, cache_dir, fetch):
+            item = {
+                "source_id": f"{source.name}:{row[source.group_field]}",
+                "profile_name": source.name,
+                "profile_type": source.label,
+                "origin": _origin(source, position, row),
+            }
+            for item_field, columns in source.item_fields.items():
+                item[item_field] = _joined(row, columns)
+            items.append(item)
+    return items
+
+
+def _joined(row: Any, columns: Union[str, List[str]]) -> str:
+    parts = []
+    for column in [columns] if isinstance(columns, str) else columns:
+        value = row[column]
+        text = value if isinstance(value, str) else ", ".join(map(str, value))
+        if text.strip():
+            parts.append(text.strip())
+    return "\n".join(parts)
+
+
+async def write_open_router_queries(
+    items: Sequence[Dict[str, str]], generator: Any
+) -> List[RouterExample]:
+    """Every query kind the ``generator`` (a ``RouterQueryGenerator``) writes
+    for each item of ``open_router_content_items``, kept in its item's group."""
+    origins = {item["source_id"]: item["origin"] for item in items}
+    rows = await generator.generate(
+        [{k: v for k, v in item.items() if k != "origin"} for item in items],
+        target_count=len(items) * len(QUERY_KINDS),
+        generation_floor_count=1,
+    )
+    return [
+        RouterExample(
+            query=row.query,
+            label=row.label,
+            source="open",
+            group=row.source_item_id,
+            style=query_style(row.query),
+            origin=f"written:{origins[row.source_item_id]}",
+        )
+        for row in rows
+    ]
+
+
+def open_router_phrase_items(
+    examples: Sequence[RouterExample], items_per_label: int
+) -> List[RouterExample]:
+    """The first example of each item (group), at most ``items_per_label``
+    items per label, taken in turn from each source of the label so every
+    source is phrased. Labels and sources keep their first-appearance order."""
+    by_label: Dict[str, Dict[str, List[RouterExample]]] = {}
+    seen: set[str] = set()
+    for example in examples:
+        if example.group in seen:
+            continue
+        seen.add(example.group)
+        source = example.group.split(":", 1)[0]
+        by_label.setdefault(example.label, {}).setdefault(source, []).append(example)
+    items: List[RouterExample] = []
+    for sources in by_label.values():
+        queues = [list(queue) for queue in sources.values()]
+        taken = 0
+        while taken < items_per_label and any(queues):
+            for queue in queues:
+                if queue and taken < items_per_label:
+                    items.append(queue.pop(0))
+                    taken += 1
+    return items
+
+
+async def write_open_router_phrases(
+    items: Sequence[RouterExample], generator: Any
+) -> List[RouterExample]:
+    """The short-phrase query ``generator`` (a ``RouterQueryGenerator``)
+    writes for each item of ``open_router_phrase_items``, kept in its item's
+    group so a split never separates them. The open datasets hold almost no
+    phrases; this is how the router sees that style for every index."""
+    origins = {item.group: item.origin for item in items}
+    rows = await generator.generate(
+        [
+            {
+                "source_id": item.group,
+                "profile_name": item.group.split(":", 1)[0],
+                "profile_type": item.label,
+                "description": item.query,
+            }
+            for item in items
+        ],
+        target_count=len(items) * len(QUERY_KINDS),
+        generation_floor_count=1,
+    )
+    return [
+        RouterExample(
+            query=row.query,
+            label=row.label,
+            source="open",
+            group=row.source_item_id,
+            style=query_style(row.query),
+            origin=f"phrase:{origins[row.source_item_id]}",
+        )
+        for row in rows
+        if row.kind == "short_phrase"
+    ]
+
+
+def save_recorded_router_queries(rows: Sequence[RouterExample], path: Path) -> None:
+    """Record written queries so training replays them instead of an LM."""
+    Path(path).write_text(
+        json.dumps(
+            [
+                {
+                    "query": p.query,
+                    "label": p.label,
+                    "group": p.group,
+                    "origin": p.origin,
+                }
+                for p in rows
+            ],
+            indent=1,
+        )
+        + "\n"
+    )
+
+
+def load_recorded_router_queries(
+    path: Path, manifest: Optional[Path] = None
+) -> List[RouterExample]:
+    """The recorded queries at ``path``, refusing one whose group names a
+    source ``manifest`` does not list."""
+    sources = {source.name for source in read_open_router_manifest(manifest)}
+    recorded = []
+    for row in json.loads(Path(path).read_text()):
+        source = row["group"].split(":", 1)[0]
+        if source not in sources:
+            raise ValueError(
+                f"recorded query {row['query']!r} comes from {source}, which is "
+                "not a source in the open router manifest"
+            )
+        if row["label"] not in ROUTER_INDEXES:
+            raise ValueError(
+                f"recorded query {row['query']!r} has label {row['label']!r}, "
+                f"not one of {list(ROUTER_INDEXES)}"
+            )
+        recorded.append(
+            RouterExample(
+                query=row["query"],
+                label=row["label"],
+                source="open",
+                group=row["group"],
+                style=query_style(row["query"]),
+                origin=row["origin"],
+            )
+        )
+    return recorded

@@ -1,0 +1,3404 @@
+[
+ {
+  "query": "man on guitar playing skill",
+  "label": "video",
+  "group": "nextqa:3606518674",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "polish shoes young man",
+  "label": "video",
+  "group": "vatex:5-xGskbsBgI_000055_000065",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "baby action at end",
+  "label": "video",
+  "group": "nextqa:2414793083",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "sew beanie tutorial",
+  "label": "video",
+  "group": "vatex:uaoC__dKucA_000518_000528",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "woman carving pumpkin instructions",
+  "label": "video",
+  "group": "vatex:nJ6KPT1uwe8_000047_000057",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "boy on swing at beginning",
+  "label": "video",
+  "group": "nextqa:8564700985",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "children playing outdoor cement slab",
+  "label": "video",
+  "group": "vatex:w-YJn8Je4GY_000062_000072",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "lady in specs boy phone interaction",
+  "label": "video",
+  "group": "nextqa:4687190278",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "red haired girl rubbing hands talking",
+  "label": "video",
+  "group": "vatex:JSd8C0Ms-G0_000050_000060",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "person in white stretching arm",
+  "label": "video",
+  "group": "nextqa:4890651848",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "boy shows card collection windy",
+  "label": "video",
+  "group": "vatex:7uLqECdWBKE_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "baby lifting feet end video",
+  "label": "video",
+  "group": "nextqa:5315162570",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "man sitting with rocks outdoors",
+  "label": "video",
+  "group": "vatex:L0-klmDvEos_001296_001306",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "cat swaying watching show",
+  "label": "video",
+  "group": "nextqa:2427193811",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "man lassos cow horse",
+  "label": "video",
+  "group": "vatex:ZoWgCBQc6wE_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "location of this place",
+  "label": "video",
+  "group": "nextqa:3301442525",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "window cleaning special tool",
+  "label": "video",
+  "group": "vatex:DasRdyFA0bU_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "time of day in video",
+  "label": "video",
+  "group": "nextqa:2579822208",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "magic trick stick out of mouth",
+  "label": "video",
+  "group": "vatex:J4YjMOdSx9g_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "fish tail color outside cave",
+  "label": "video",
+  "group": "nextqa:2800751485",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "wax strips ripped from leg",
+  "label": "video",
+  "group": "vatex:7at4UFVmTCc_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "woman controls black dog movement",
+  "label": "video",
+  "group": "nextqa:7771703764",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "man throwing hatchet at target",
+  "label": "video",
+  "group": "vatex:3EPYGSINacM_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "boys in black collecting ball",
+  "label": "video",
+  "group": "nextqa:2405799604",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "man cooking in skillet",
+  "label": "video",
+  "group": "vatex:CNzzBs0XghA_000036_000046",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "girl bends down after house",
+  "label": "video",
+  "group": "nextqa:4889389323",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "woman reading names to crowd",
+  "label": "video",
+  "group": "vatex:_yUsbWXjPXU_000113_000123",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "boys move virtual ball screen",
+  "label": "video",
+  "group": "nextqa:2867108011",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "man throwing axe in snow",
+  "label": "video",
+  "group": "vatex:M41kZ-3XS2c_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "ladies moving bodies video",
+  "label": "video",
+  "group": "nextqa:3297776560",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "man pouring beer into glass",
+  "label": "video",
+  "group": "vatex:FtBS6OZSGMI_000028_000038",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "person touching dog",
+  "label": "video",
+  "group": "nextqa:2990913920",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "man measuring carpet stairs",
+  "label": "video",
+  "group": "vatex:QNhd8xD7OMg_000195_000205",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "girl in white shirt activity",
+  "label": "video",
+  "group": "nextqa:5408515926",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "pottery on spinning table",
+  "label": "video",
+  "group": "vatex:3ufJNSez5Is_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "baby after picking up food",
+  "label": "video",
+  "group": "nextqa:3908679408",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "power tool removing metal scratches",
+  "label": "video",
+  "group": "vatex:EvGkyGUuZnU_000026_000036",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "boy look right spoon",
+  "label": "video",
+  "group": "nextqa:2625296233",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "snowmobiles talking and riding away",
+  "label": "video",
+  "group": "vatex:0HEi6q3bGaw_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "girl lean forward birthday song",
+  "label": "video",
+  "group": "nextqa:6575303259",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "women sign language classroom",
+  "label": "video",
+  "group": "vatex:vHO1Dbq6beI_000135_000145",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "kitchen utensils real or toy",
+  "label": "video",
+  "group": "nextqa:6937124265",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "man reading paper on phone",
+  "label": "video",
+  "group": "vatex:j4-YU0XzZ4A_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "people kayaking video count",
+  "label": "video",
+  "group": "nextqa:9170253388",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "young men ball game kicking ball",
+  "label": "video",
+  "group": "vatex:kiva9a4UuFc_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "number of people in video",
+  "label": "video",
+  "group": "nextqa:10174423206",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "window cleaner high up",
+  "label": "video",
+  "group": "vatex:Me_M17VnQCE_000042_000052",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "man in green after dancing",
+  "label": "video",
+  "group": "nextqa:2497715735",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#25"
+ },
+ {
+  "query": "woman adding stitches cross stitch",
+  "label": "video",
+  "group": "vatex:WfWArGWpRiI_000359_000369",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "lady pass present to santa",
+  "label": "video",
+  "group": "nextqa:3098368505",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#26"
+ },
+ {
+  "query": "person pets dog on couch",
+  "label": "video",
+  "group": "vatex:ramHGAZP14k_000049_000059",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#25"
+ },
+ {
+  "query": "boy in white wet",
+  "label": "video",
+  "group": "nextqa:3597467356",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#27"
+ },
+ {
+  "query": "lady scraping pumpkin fruit",
+  "label": "video",
+  "group": "vatex:efvOYBo03XM_000351_000361",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#26"
+ },
+ {
+  "query": "lady ironing napkin cloth",
+  "label": "video",
+  "group": "vatex:qdKnAq7KQ5c_000085_000095",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#27"
+ },
+ {
+  "query": "sun protection for eyes",
+  "label": "video",
+  "group": "nextqa:4759925924",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#29"
+ },
+ {
+  "query": "boys pulling foot on bed",
+  "label": "video",
+  "group": "vatex:_Z0BTbNISSM_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#28"
+ },
+ {
+  "query": "man in grey holding object",
+  "label": "video",
+  "group": "nextqa:10945593344",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#30"
+ },
+ {
+  "query": "people talking in dark area",
+  "label": "video",
+  "group": "vatex:O9kHjU0CNuQ_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#29"
+ },
+ {
+  "query": "event location",
+  "label": "video",
+  "group": "nextqa:2499582434",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#31"
+ },
+ {
+  "query": "man slides brick wet concrete",
+  "label": "video",
+  "group": "vatex:0fZrbXGkLBU_000076_000086",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#30"
+ },
+ {
+  "query": "adult getting dog attention",
+  "label": "video",
+  "group": "nextqa:4090707616",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#32"
+ },
+ {
+  "query": "man throwing rock skipping leg birds",
+  "label": "video",
+  "group": "vatex:9-eiUz08Y0E_000005_000015",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#31"
+ },
+ {
+  "query": "man protect head injury",
+  "label": "video",
+  "group": "nextqa:7171397887",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#33"
+ },
+ {
+  "query": "soldering wood before coating",
+  "label": "video",
+  "group": "vatex:d13fbMZ75EQ_000009_000019",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#32"
+ },
+ {
+  "query": "lady in dark shirt restaurant food",
+  "label": "video",
+  "group": "nextqa:7033407269",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#34"
+ },
+ {
+  "query": "Boy pitching to catcher",
+  "label": "video",
+  "group": "vatex:6dsG2BIL53o_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#33"
+ },
+ {
+  "query": "lady feeling in video",
+  "label": "video",
+  "group": "nextqa:6188074487",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#35"
+ },
+ {
+  "query": "people run from bull rope",
+  "label": "video",
+  "group": "vatex:78M2QDjGQz4_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#34"
+ },
+ {
+  "query": "child touching phone base right hand",
+  "label": "video",
+  "group": "nextqa:3982987927",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#36"
+ },
+ {
+  "query": "baby driving on floor",
+  "label": "video",
+  "group": "vatex:sq0mrRVotXc_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#35"
+ },
+ {
+  "query": "girl in orange dancing alone",
+  "label": "video",
+  "group": "nextqa:8308556521",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#37"
+ },
+ {
+  "query": "boy throws water balloons man",
+  "label": "video",
+  "group": "vatex:cqlOznBeksA_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#36"
+ },
+ {
+  "query": "man walks away woman throws hands",
+  "label": "video",
+  "group": "nextqa:6988052870",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#38"
+ },
+ {
+  "query": "people race down concrete fall",
+  "label": "video",
+  "group": "vatex:vciTh3A0TaM_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#37"
+ },
+ {
+  "query": "guy head movement playing guitar",
+  "label": "video",
+  "group": "nextqa:5463556386",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#39"
+ },
+ {
+  "query": "man on swing hit by ball",
+  "label": "video",
+  "group": "vatex:D1ulVrC_sC4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#38"
+ },
+ {
+  "query": "baby in blue approaches blue ball",
+  "label": "video",
+  "group": "nextqa:5573667855",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#40"
+ },
+ {
+  "query": "lemon on face rubbing",
+  "label": "video",
+  "group": "vatex:P1pIeYo-EZA_000070_000080",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#39"
+ },
+ {
+  "query": "green shirt man walk to fire",
+  "label": "video",
+  "group": "nextqa:5849618622",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#41"
+ },
+ {
+  "query": "boy blows nose on sofa",
+  "label": "video",
+  "group": "vatex:1L2LB7zIEI4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#40"
+ },
+ {
+  "query": "man hang small toy start",
+  "label": "video",
+  "group": "nextqa:4809420567",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#42"
+ },
+ {
+  "query": "boy showing dance moves indoors",
+  "label": "video",
+  "group": "vatex:8MlUmCW4z8s_000060_000070",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#41"
+ },
+ {
+  "query": "people on boat count",
+  "label": "video",
+  "group": "nextqa:3456999399",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#43"
+ },
+ {
+  "query": "person jumping from cliff parachute",
+  "label": "video",
+  "group": "vatex:yjtBhdBVtNM_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#42"
+ },
+ {
+  "query": "baby prevent food spill",
+  "label": "video",
+  "group": "nextqa:4801016360",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#44"
+ },
+ {
+  "query": "man fixing floor with knee pads",
+  "label": "video",
+  "group": "vatex:I341FpQlaD8_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#43"
+ },
+ {
+  "query": "girl gymnastics tumbles front yard",
+  "label": "video",
+  "group": "vatex:_vK13Pa2mPU_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#44"
+ },
+ {
+  "query": "baby after blanket reveal",
+  "label": "video",
+  "group": "nextqa:8629407761",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#46"
+ },
+ {
+  "query": "applying eyeliner on lower lid",
+  "label": "video",
+  "group": "vatex:xGPyYkoB1T0_000022_000032",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#45"
+ },
+ {
+  "query": "woman vest color",
+  "label": "video",
+  "group": "nextqa:5368243767",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#47"
+ },
+ {
+  "query": "couple eating and talking",
+  "label": "video",
+  "group": "vatex:QmWfgOt-qdo_000096_000106",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#46"
+ },
+ {
+  "query": "lady in blue clean mouth start",
+  "label": "video",
+  "group": "nextqa:4967363921",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#49"
+ },
+ {
+  "query": "musicians performing in an arc",
+  "label": "video",
+  "group": "vatex:6t5xk5mgiCk_000115_000125",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#47"
+ },
+ {
+  "query": "man in black after hammering",
+  "label": "video",
+  "group": "nextqa:3958390317",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#50"
+ },
+ {
+  "query": "man speaking near drills",
+  "label": "video",
+  "group": "vatex:aM4WyvYFP1k_000795_000805",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#48"
+ },
+ {
+  "query": "white cat jumping pillow second time",
+  "label": "video",
+  "group": "nextqa:6598464203",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#51"
+ },
+ {
+  "query": "bartender juggling bottles pouring drinks",
+  "label": "video",
+  "group": "vatex:bCRO46WqWUI_000028_000038",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#49"
+ },
+ {
+  "query": "dog getting treat from camera person",
+  "label": "video",
+  "group": "nextqa:4486495295",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#52"
+ },
+ {
+  "query": "squats with red ball",
+  "label": "video",
+  "group": "vatex:0aSmZ91nawo_000060_000070",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#50"
+ },
+ {
+  "query": "lady in pink pedal water",
+  "label": "video",
+  "group": "nextqa:3914555606",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#54"
+ },
+ {
+  "query": "person working on bait tool",
+  "label": "video",
+  "group": "vatex:lDOd8Z0Vwbg_000236_000246",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#51"
+ },
+ {
+  "query": "lady in white phone action",
+  "label": "video",
+  "group": "nextqa:8306224570",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#55"
+ },
+ {
+  "query": "people walking on street line",
+  "label": "video",
+  "group": "vatex:9fuIpQgnNEQ_000049_000059",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#52"
+ },
+ {
+  "query": "man feet in water towel rub",
+  "label": "video",
+  "group": "vatex:gpUo_tXVnQ4_000077_000087",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#53"
+ },
+ {
+  "query": "people looking at man talking",
+  "label": "video",
+  "group": "nextqa:7796070742",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#57"
+ },
+ {
+  "query": "kid opening present watched by friends",
+  "label": "video",
+  "group": "vatex:gDPpzTHWCrI_000153_000163",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#54"
+ },
+ {
+  "query": "boy driving blue vehicle circles",
+  "label": "video",
+  "group": "nextqa:5003718676",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#58"
+ },
+ {
+  "query": "woman adjusting skirt man watching",
+  "label": "video",
+  "group": "vatex:_iqgDkqaU7Q_000040_000050",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#55"
+ },
+ {
+  "query": "boy picking up bottle",
+  "label": "video",
+  "group": "nextqa:5597037980",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#59"
+ },
+ {
+  "query": "people eating dinner singing guitar",
+  "label": "video",
+  "group": "vatex:ZchkDtrtqVA_000049_000059",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#56"
+ },
+ {
+  "query": "lady checking documents",
+  "label": "video",
+  "group": "nextqa:12719814563",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#60"
+ },
+ {
+  "query": "people dancing in church",
+  "label": "video",
+  "group": "vatex:eYn8jtKpVkM_000031_000041",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#57"
+ },
+ {
+  "query": "man go to box",
+  "label": "video",
+  "group": "nextqa:4160188702",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#61"
+ },
+ {
+  "query": "old woman sewing machines",
+  "label": "video",
+  "group": "vatex:JoP6OUiUt2E_000015_000025",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#58"
+ },
+ {
+  "query": "girl after being kissed near cake",
+  "label": "video",
+  "group": "nextqa:5398268379",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#62"
+ },
+ {
+  "query": "girl skipping cartwheel pose",
+  "label": "video",
+  "group": "vatex:2kJxrcNRS9w_000047_000057",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#59"
+ },
+ {
+  "query": "many dishes in sink",
+  "label": "video",
+  "group": "nextqa:3076771705",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#63"
+ },
+ {
+  "query": "man carving pumpkins demonstration",
+  "label": "video",
+  "group": "vatex:JibAaj4av9Y_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#60"
+ },
+ {
+  "query": "children react man grab back",
+  "label": "video",
+  "group": "nextqa:6335208280",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#64"
+ },
+ {
+  "query": "woman walking on rope with man",
+  "label": "video",
+  "group": "vatex:91kpnldKk9w_000053_000063",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#61"
+ },
+ {
+  "query": "young man throwing javelin",
+  "label": "video",
+  "group": "vatex:EdmxgI1nRxo_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#62"
+ },
+ {
+  "query": "numbers blinking near end",
+  "label": "video",
+  "group": "nextqa:4704121949",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#66"
+ },
+ {
+  "query": "kids jumping bounce house",
+  "label": "video",
+  "group": "vatex:Oiu5EWCVjCw_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#63"
+ },
+ {
+  "query": "who performs dance steps first",
+  "label": "video",
+  "group": "nextqa:4414047871",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#67"
+ },
+ {
+  "query": "men holding gold cape teasing bull",
+  "label": "video",
+  "group": "vatex:3PSxWa6rGY4_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#64"
+ },
+ {
+  "query": "count of people",
+  "label": "video",
+  "group": "nextqa:4943421690",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#68"
+ },
+ {
+  "query": "pitcher pitches to hitter",
+  "label": "video",
+  "group": "vatex:-cqADbIiZ1Q_000129_000139",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#65"
+ },
+ {
+  "query": "man winks in bed",
+  "label": "video",
+  "group": "vatex:ejSQTt97cM8_000160_000170",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#66"
+ },
+ {
+  "query": "lady hand in front of baby",
+  "label": "video",
+  "group": "nextqa:2601243035",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#70"
+ },
+ {
+  "query": "girls dancing to music",
+  "label": "video",
+  "group": "vatex:8rtQbCf53aI_000025_000035",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#67"
+ },
+ {
+  "query": "dogs wild or domesticated",
+  "label": "video",
+  "group": "nextqa:4752875872",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#71"
+ },
+ {
+  "query": "man combing hair sleeping person",
+  "label": "video",
+  "group": "vatex:3Utbg9HZ-ms_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#68"
+ },
+ {
+  "query": "boy in green reaction black jacket",
+  "label": "video",
+  "group": "nextqa:8411367591",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#72"
+ },
+ {
+  "query": "woman neck massage tool",
+  "label": "video",
+  "group": "vatex:t3dM_0zixzU_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#69"
+ },
+ {
+  "query": "boy crawling towards end",
+  "label": "video",
+  "group": "nextqa:4510471160",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#73"
+ },
+ {
+  "query": "boy beatboxing on sofa",
+  "label": "video",
+  "group": "vatex:6l-Waa_Pnmw_000009_000019",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#70"
+ },
+ {
+  "query": "smaller dog lie down end",
+  "label": "video",
+  "group": "nextqa:4429343253",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#74"
+ },
+ {
+  "query": "girl three backwards somersaults",
+  "label": "video",
+  "group": "vatex:GoXR-RIJXV4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#71"
+ },
+ {
+  "query": "dog attached to leash",
+  "label": "video",
+  "group": "nextqa:3127612108",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#75"
+ },
+ {
+  "query": "boy talking with paper",
+  "label": "video",
+  "group": "vatex:G0mjFqytJt4_000152_000162",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#72"
+ },
+ {
+  "query": "kid and man relationship",
+  "label": "video",
+  "group": "nextqa:2779715525",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#76"
+ },
+ {
+  "query": "band playing on train",
+  "label": "video",
+  "group": "vatex:f39qVw_13dg_000128_000138",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#73"
+ },
+ {
+  "query": "people location video",
+  "label": "video",
+  "group": "nextqa:3286387512",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#77"
+ },
+ {
+  "query": "man and woman getting familiar",
+  "label": "video",
+  "group": "vatex:iOY3tOakTi8_000031_000041",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#74"
+ },
+ {
+  "query": "relationship among three people",
+  "label": "video",
+  "group": "nextqa:11849389436",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#78"
+ },
+ {
+  "query": "acrobats balancing on bike",
+  "label": "video",
+  "group": "vatex:I-w3sJe4dEE_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#75"
+ },
+ {
+  "query": "formal event video",
+  "label": "video",
+  "group": "nextqa:6154068154",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#79"
+ },
+ {
+  "query": "man shoveling snow maniacally",
+  "label": "video",
+  "group": "vatex:J4CbY-xiEug_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#76"
+ },
+ {
+  "query": "elephant crossed road first",
+  "label": "video",
+  "group": "nextqa:2446709374",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#80"
+ },
+ {
+  "query": "breaking edges off rock",
+  "label": "video",
+  "group": "vatex:LEEGxOZruH4_000161_000171",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#77"
+ },
+ {
+  "query": "people walking outside bird cage",
+  "label": "video",
+  "group": "nextqa:6412928509",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#81"
+ },
+ {
+  "query": "girl using flat iron piercings",
+  "label": "video",
+  "group": "vatex:_Xo644SJQ3o_000138_000148",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#78"
+ },
+ {
+  "query": "shore park scene",
+  "label": "video",
+  "group": "nextqa:7835844714",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#82"
+ },
+ {
+  "query": "lawnmower race with crowd",
+  "label": "video",
+  "group": "vatex:R69gd9CfwFo_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#79"
+ },
+ {
+  "query": "men turn around",
+  "label": "video",
+  "group": "nextqa:2454011165",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#83"
+ },
+ {
+  "query": "woman lifting heavy weight bag gym",
+  "label": "video",
+  "group": "vatex:gcbJi0VPzc8_000012_000022",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#80"
+ },
+ {
+  "query": "boy after playing with baby",
+  "label": "video",
+  "group": "nextqa:3224556776",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#84"
+ },
+ {
+  "query": "folding paper design",
+  "label": "video",
+  "group": "vatex:Ca78lDSy4to_000122_000132",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#81"
+ },
+ {
+  "query": "man with hat dog running",
+  "label": "video",
+  "group": "nextqa:2622708989",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#85"
+ },
+ {
+  "query": "tattooing leg with instrument",
+  "label": "video",
+  "group": "vatex:w9JdtKedaZI_000112_000122",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#82"
+ },
+ {
+  "query": "lady concerned about child cycling",
+  "label": "video",
+  "group": "nextqa:7748596700",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#86"
+ },
+ {
+  "query": "boy tying necktie",
+  "label": "video",
+  "group": "vatex:_ctzjJx0uV8_000099_000109",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#83"
+ },
+ {
+  "query": "man bend body halfway",
+  "label": "video",
+  "group": "nextqa:4924158260",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#87"
+ },
+ {
+  "query": "bartender mixing drink bar music",
+  "label": "video",
+  "group": "vatex:zDBUTSIdwPw_000090_000100",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#84"
+ },
+ {
+  "query": "pregnant lady pointing brown leaves",
+  "label": "video",
+  "group": "nextqa:6289873183",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#88"
+ },
+ {
+  "query": "teen girl skateboarding at night",
+  "label": "video",
+  "group": "vatex:0zNEeg9UCrM_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#85"
+ },
+ {
+  "query": "man with gun reaction bullet",
+  "label": "video",
+  "group": "nextqa:5654616479",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#89"
+ },
+ {
+  "query": "woman cooking eggs frying pan",
+  "label": "video",
+  "group": "vatex:PjMBFaF-LDY_000202_000212",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#86"
+ },
+ {
+  "query": "people lining up waterfall top",
+  "label": "video",
+  "group": "nextqa:5065103129",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#90"
+ },
+ {
+  "query": "man speaks rides bicycle",
+  "label": "video",
+  "group": "vatex:q7MfG_x03_Q_000041_000051",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#87"
+ },
+ {
+  "query": "man lets girl down mountain",
+  "label": "video",
+  "group": "vatex:cWbSJOfhcE4_000128_000138",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#88"
+ },
+ {
+  "query": "boy hand white door start",
+  "label": "video",
+  "group": "nextqa:3261412202",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#92"
+ },
+ {
+  "query": "man working with feathers",
+  "label": "video",
+  "group": "vatex:xoC9cDva8Fw_000258_000268",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#89"
+ },
+ {
+  "query": "football players running on field",
+  "label": "video",
+  "group": "vatex:u8ErD1FXV74_000019_000029",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#90"
+ },
+ {
+  "query": "girl walking towards dispenser",
+  "label": "video",
+  "group": "nextqa:5708341874",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#94"
+ },
+ {
+  "query": "children playing with toy guns",
+  "label": "video",
+  "group": "vatex:rm58ump6gsM_000012_000022",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#91"
+ },
+ {
+  "query": "tracks on snow",
+  "label": "video",
+  "group": "nextqa:5362074546",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#95"
+ },
+ {
+  "query": "man dancing woman mirror",
+  "label": "video",
+  "group": "vatex:veNKRJ21hxo_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#92"
+ },
+ {
+  "query": "woman in blue dog action",
+  "label": "video",
+  "group": "nextqa:11584732354",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#96"
+ },
+ {
+  "query": "girl laughing playing pinball",
+  "label": "video",
+  "group": "vatex:xfKDnu0XKsE_000019_000029",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#93"
+ },
+ {
+  "query": "child walks to sofa",
+  "label": "video",
+  "group": "nextqa:4284211659",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#97"
+ },
+ {
+  "query": "man working out with weights park",
+  "label": "video",
+  "group": "vatex:d27aRRPH8wI_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#94"
+ },
+ {
+  "query": "lady in grey holding object",
+  "label": "video",
+  "group": "nextqa:11961400954",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#98"
+ },
+ {
+  "query": "man practicing hop skip jump",
+  "label": "video",
+  "group": "vatex:xcu-xrvXZ3E_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#95"
+ },
+ {
+  "query": "baby wearing shoes in room",
+  "label": "video",
+  "group": "nextqa:7407609118",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#99"
+ },
+ {
+  "query": "modern wooden restaurant tables",
+  "label": "image",
+  "group": "coco:57870",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "Red vs blue football game",
+  "label": "video",
+  "group": "vatex:HuHTYY9a4po_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#96"
+ },
+ {
+  "query": "overcast sky photo",
+  "label": "image",
+  "group": "gqa:n161313",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "baby after putting down circle toy",
+  "label": "video",
+  "group": "nextqa:10516079413",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#100"
+ },
+ {
+  "query": "man preparing desserts kitchen frosting",
+  "label": "image",
+  "group": "coco:384029",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "woman drying hair special dryer",
+  "label": "video",
+  "group": "vatex:TcBTDj1z6YI_000028_000038",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#97"
+ },
+ {
+  "query": "person in dress photo",
+  "label": "image",
+  "group": "gqa:n235859",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "baby moving hands up and down",
+  "label": "video",
+  "group": "nextqa:8207664482",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#101"
+ },
+ {
+  "query": "man in red telephone booth",
+  "label": "image",
+  "group": "coco:222016",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "man playing musical instrument blowing air",
+  "label": "video",
+  "group": "vatex:2hMY_RFeZWQ_000023_000033",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#98"
+ },
+ {
+  "query": "clean black utensil on table",
+  "label": "image",
+  "group": "gqa:n336443",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "birds react net bag",
+  "label": "video",
+  "group": "nextqa:5012762688",
+  "origin": "phrase:lmms-eval/NExTQA@a0d7729e3839:OE/train-00000-of-00001.parquet#102"
+ },
+ {
+  "query": "kitchen spices on rack",
+  "label": "image",
+  "group": "coco:520950",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "rollerskating backwards wooden floor",
+  "label": "video",
+  "group": "vatex:7UQKOm6lJq0_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#99"
+ },
+ {
+  "query": "wet surfer wetsuit",
+  "label": "image",
+  "group": "gqa:n179136",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "child and woman cooking kitchen",
+  "label": "image",
+  "group": "coco:69675",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "chair height in photo",
+  "label": "image",
+  "group": "gqa:n518912",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "man in suit walking through door",
+  "label": "image",
+  "group": "coco:547471",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "device on top of desk",
+  "label": "image",
+  "group": "gqa:n435808",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "clock near wooden table",
+  "label": "image",
+  "group": "coco:122688",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "airplane flying above",
+  "label": "image",
+  "group": "gqa:n414992",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "bus and people on street",
+  "label": "image",
+  "group": "coco:392136",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "pants color photo",
+  "label": "image",
+  "group": "gqa:n446242",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "bicycle in kitchen",
+  "label": "image",
+  "group": "coco:398494",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "ground color blue or brown",
+  "label": "image",
+  "group": "gqa:n168412",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "outside open window view",
+  "label": "image",
+  "group": "gqa:n23181",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "person in white kitchen photo",
+  "label": "image",
+  "group": "coco:504616",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "person standing at table photo",
+  "label": "image",
+  "group": "gqa:n52544",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "cutting roast with fork knife",
+  "label": "image",
+  "group": "coco:161919",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "object above chalkboard",
+  "label": "image",
+  "group": "gqa:n578564",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "kitchen table and chairs photo",
+  "label": "image",
+  "group": "coco:457732",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "cake on platter photo",
+  "label": "image",
+  "group": "gqa:n437064",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "kitchen wood cabinets dishwasher",
+  "label": "image",
+  "group": "coco:44404",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "person right of cup jeans",
+  "label": "image",
+  "group": "gqa:n4777",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "chef cooking near window",
+  "label": "image",
+  "group": "coco:4428",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "open blue sweater photo",
+  "label": "image",
+  "group": "gqa:n554880",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "Adults using laptops outdoors",
+  "label": "image",
+  "group": "coco:170558",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "black long sleeved jacket photo",
+  "label": "image",
+  "group": "gqa:n151768",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "men preparing food together",
+  "label": "image",
+  "group": "coco:405613",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "beds next to small outlet",
+  "label": "image",
+  "group": "gqa:n49438",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "man cutting vegetables food cart",
+  "label": "image",
+  "group": "coco:283524",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "leather bag side of picture",
+  "label": "image",
+  "group": "gqa:n313060",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "Chefs preparing food restaurant",
+  "label": "image",
+  "group": "coco:37015",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "blue pillow square large",
+  "label": "image",
+  "group": "gqa:n54424",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "casual meal dining room table",
+  "label": "image",
+  "group": "coco:71631",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "color of the cake",
+  "label": "image",
+  "group": "gqa:n200692",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "cluttered clean kitchen photo",
+  "label": "image",
+  "group": "coco:491269",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "plates on ottoman photo",
+  "label": "image",
+  "group": "gqa:n546616",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#25"
+ },
+ {
+  "query": "people flying kite pine trees",
+  "label": "image",
+  "group": "coco:365363",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "freezer near wall size",
+  "label": "image",
+  "group": "gqa:n579256",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#26"
+ },
+ {
+  "query": "restaurant kitchen food counter",
+  "label": "image",
+  "group": "coco:64460",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "fence cement or aluminum",
+  "label": "image",
+  "group": "gqa:n117888",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#28"
+ },
+ {
+  "query": "kitchen workers making dishes",
+  "label": "image",
+  "group": "coco:581674",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "white houses side",
+  "label": "image",
+  "group": "gqa:n525029",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#29"
+ },
+ {
+  "query": "grill with burgers",
+  "label": "image",
+  "group": "coco:470072",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "phone and coffee cup color",
+  "label": "image",
+  "group": "gqa:n315887",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#30"
+ },
+ {
+  "query": "man towel on head",
+  "label": "image",
+  "group": "coco:344806",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#25"
+ },
+ {
+  "query": "orange or white car photo",
+  "label": "image",
+  "group": "gqa:n413761",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#32"
+ },
+ {
+  "query": "cluttered kitchen with window",
+  "label": "image",
+  "group": "coco:84427",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#26"
+ },
+ {
+  "query": "color of the book",
+  "label": "image",
+  "group": "gqa:n293477",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#33"
+ },
+ {
+  "query": "child eating noodles in kitchen",
+  "label": "image",
+  "group": "coco:317237",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#27"
+ },
+ {
+  "query": "color of the dirt",
+  "label": "image",
+  "group": "gqa:n130638",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#34"
+ },
+ {
+  "query": "skateboard ramp tricks",
+  "label": "image",
+  "group": "coco:409382",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#28"
+ },
+ {
+  "query": "picture side",
+  "label": "image",
+  "group": "gqa:n314171",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#37"
+ },
+ {
+  "query": "kitchen with microwave and cabinets",
+  "label": "image",
+  "group": "coco:570608",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#29"
+ },
+ {
+  "query": "crosswalk material in front of stores",
+  "label": "image",
+  "group": "gqa:n115614",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#38"
+ },
+ {
+  "query": "man on field talking phone",
+  "label": "image",
+  "group": "coco:469605",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#30"
+ },
+ {
+  "query": "sprinkle size on cupcakes",
+  "label": "image",
+  "group": "gqa:n296467",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#39"
+ },
+ {
+  "query": "men sitting with child laptop",
+  "label": "image",
+  "group": "coco:356702",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#31"
+ },
+ {
+  "query": "pink clothing type",
+  "label": "image",
+  "group": "gqa:n274905",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#41"
+ },
+ {
+  "query": "wine bottle on counter",
+  "label": "image",
+  "group": "coco:405207",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#32"
+ },
+ {
+  "query": "helicopter on or off",
+  "label": "image",
+  "group": "gqa:n250715",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#44"
+ },
+ {
+  "query": "kitchen stove pots pans",
+  "label": "image",
+  "group": "coco:472925",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#33"
+ },
+ {
+  "query": "cats in photo",
+  "label": "image",
+  "group": "gqa:n16656",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#45"
+ },
+ {
+  "query": "young man kitchen table looking side",
+  "label": "image",
+  "group": "coco:214704",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#34"
+ },
+ {
+  "query": "soft snowy field photo",
+  "label": "image",
+  "group": "gqa:n146522",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#48"
+ },
+ {
+  "query": "woman feeding man food",
+  "label": "image",
+  "group": "coco:279108",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#35"
+ },
+ {
+  "query": "fruits under microwave photo",
+  "label": "image",
+  "group": "gqa:n207708",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#49"
+ },
+ {
+  "query": "woman taste test man",
+  "label": "image",
+  "group": "coco:438422",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#36"
+ },
+ {
+  "query": "shirt color photo",
+  "label": "image",
+  "group": "gqa:n488874",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#50"
+ },
+ {
+  "query": "chair side of picture",
+  "label": "image",
+  "group": "gqa:n511913",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#52"
+ },
+ {
+  "query": "girl looking at leaves with bike",
+  "label": "image",
+  "group": "coco:393493",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#38"
+ },
+ {
+  "query": "happy man woman photo",
+  "label": "image",
+  "group": "gqa:n71728",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#53"
+ },
+ {
+  "query": "sink and bath small room",
+  "label": "image",
+  "group": "coco:62426",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#39"
+ },
+ {
+  "query": "person wearing wristband photo",
+  "label": "image",
+  "group": "gqa:n126087",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#54"
+ },
+ {
+  "query": "yellow sink white bathtub bathroom",
+  "label": "image",
+  "group": "coco:19380",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#40"
+ },
+ {
+  "query": "bed or cabinet photo",
+  "label": "image",
+  "group": "gqa:n97485",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#56"
+ },
+ {
+  "query": "white bathtub green room bathroom",
+  "label": "image",
+  "group": "coco:485894",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#41"
+ },
+ {
+  "query": "person wearing shirt photo",
+  "label": "image",
+  "group": "gqa:n137182",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#59"
+ },
+ {
+  "query": "girl washing hands crying mirror",
+  "label": "image",
+  "group": "coco:446014",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#42"
+ },
+ {
+  "query": "man doing in photo",
+  "label": "image",
+  "group": "gqa:n243701",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#61"
+ },
+ {
+  "query": "woman in dress riding bicycle",
+  "label": "image",
+  "group": "coco:530683",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#43"
+ },
+ {
+  "query": "rough rivers or oceans",
+  "label": "image",
+  "group": "gqa:n48494",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#62"
+ },
+ {
+  "query": "dirty bathroom needs cleaning",
+  "label": "image",
+  "group": "coco:292835",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#44"
+ },
+ {
+  "query": "picture frame hanging",
+  "label": "image",
+  "group": "gqa:n275148",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#63"
+ },
+ {
+  "query": "broken bathroom two sinks",
+  "label": "image",
+  "group": "coco:262845",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#45"
+ },
+ {
+  "query": "car density photo",
+  "label": "image",
+  "group": "gqa:n214497",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#64"
+ },
+ {
+  "query": "bathroom with sink and toilet",
+  "label": "image",
+  "group": "coco:299411",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#46"
+ },
+ {
+  "query": "vehicle in front of flag photo",
+  "label": "image",
+  "group": "gqa:n256120",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#66"
+ },
+ {
+  "query": "mountain bikers taking a break",
+  "label": "image",
+  "group": "coco:42493",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#47"
+ },
+ {
+  "query": "skateboarder jumping off object",
+  "label": "image",
+  "group": "gqa:n130464",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#69"
+ },
+ {
+  "query": "white bicycle next to statues",
+  "label": "image",
+  "group": "coco:239811",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#48"
+ },
+ {
+  "query": "color of the bench",
+  "label": "image",
+  "group": "gqa:n145498",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#71"
+ },
+ {
+  "query": "new empty bathroom photo",
+  "label": "image",
+  "group": "coco:2024",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#49"
+ },
+ {
+  "query": "wooden open cabinets under stove",
+  "label": "image",
+  "group": "gqa:n501609",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#72"
+ },
+ {
+  "query": "bathroom wooden door sink",
+  "label": "image",
+  "group": "coco:95133",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#50"
+ },
+ {
+  "query": "plaid furniture name",
+  "label": "image",
+  "group": "gqa:n95313",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#73"
+ },
+ {
+  "query": "bathroom sinks mirror soap",
+  "label": "image",
+  "group": "coco:287541",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#51"
+ },
+ {
+  "query": "baby brown horse next to other",
+  "label": "image",
+  "group": "gqa:n6309",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#75"
+ },
+ {
+  "query": "man kneeling between bicycles phone",
+  "label": "image",
+  "group": "coco:441488",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#52"
+ },
+ {
+  "query": "river wide or narrow",
+  "label": "image",
+  "group": "gqa:n477215",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#76"
+ },
+ {
+  "query": "toilet paper next to toilet",
+  "label": "image",
+  "group": "coco:179620",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#53"
+ },
+ {
+  "query": "refrigerator larger than appliance",
+  "label": "image",
+  "group": "gqa:n64959",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#77"
+ },
+ {
+  "query": "loft space rustic dining table bikes",
+  "label": "image",
+  "group": "coco:70000",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#54"
+ },
+ {
+  "query": "umbrella bottom of picture",
+  "label": "image",
+  "group": "gqa:n403734",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#78"
+ },
+ {
+  "query": "adjustable magnifying mirror bathroom wall",
+  "label": "image",
+  "group": "coco:536587",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#55"
+ },
+ {
+  "query": "catcher face mask cleanliness",
+  "label": "image",
+  "group": "gqa:n317260",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#80"
+ },
+ {
+  "query": "white bathroom sinks bathtub",
+  "label": "image",
+  "group": "coco:543877",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#56"
+ },
+ {
+  "query": "catcher standing platform",
+  "label": "image",
+  "group": "gqa:n570181",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#81"
+ },
+ {
+  "query": "cat pulling bathroom carpet",
+  "label": "image",
+  "group": "coco:420721",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#57"
+ },
+ {
+  "query": "soft white blanket photo",
+  "label": "image",
+  "group": "gqa:n470920",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#83"
+ },
+ {
+  "query": "Toilet next to bookshelves photo",
+  "label": "image",
+  "group": "coco:540162",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#58"
+ },
+ {
+  "query": "drawer color photo",
+  "label": "image",
+  "group": "gqa:n35676",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#84"
+ },
+ {
+  "query": "man in front of white toilet",
+  "label": "image",
+  "group": "coco:218956",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#59"
+ },
+ {
+  "query": "refrigerators left of stove",
+  "label": "image",
+  "group": "gqa:n278312",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#85"
+ },
+ {
+  "query": "Bicycles wheels in a row",
+  "label": "image",
+  "group": "coco:318574",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#60"
+ },
+ {
+  "query": "bright clothing photo",
+  "label": "image",
+  "group": "gqa:n88933",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#86"
+ },
+ {
+  "query": "bathroom with sink and toilet",
+  "label": "image",
+  "group": "coco:172899",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#61"
+ },
+ {
+  "query": "elephant near person in coat",
+  "label": "image",
+  "group": "gqa:n571179",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#87"
+ },
+ {
+  "query": "bathroom destroyed walls sink",
+  "label": "image",
+  "group": "coco:352884",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#62"
+ },
+ {
+  "query": "person sitting atop",
+  "label": "image",
+  "group": "gqa:n566028",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#91"
+ },
+ {
+  "query": "filthy restroom toilet black and white",
+  "label": "image",
+  "group": "coco:394326",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#63"
+ },
+ {
+  "query": "thing standing on floor",
+  "label": "image",
+  "group": "gqa:n500209",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#92"
+ },
+ {
+  "query": "toilet with bow in bathroom",
+  "label": "image",
+  "group": "coco:535786",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#64"
+ },
+ {
+  "query": "furniture left of boy photo",
+  "label": "image",
+  "group": "gqa:n531359",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#93"
+ },
+ {
+  "query": "people outside building",
+  "label": "image",
+  "group": "coco:357684",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#65"
+ },
+ {
+  "query": "cement parking lot width",
+  "label": "image",
+  "group": "gqa:n259949",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#95"
+ },
+ {
+  "query": "unfinished bathroom toilet tools",
+  "label": "image",
+  "group": "coco:576757",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#66"
+ },
+ {
+  "query": "clean mirror side of picture",
+  "label": "image",
+  "group": "gqa:n473688",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#96"
+ },
+ {
+  "query": "glass door tile shower bathroom",
+  "label": "image",
+  "group": "coco:165499",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#67"
+ },
+ {
+  "query": "blender right of yellow drink",
+  "label": "image",
+  "group": "gqa:n37274",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#99"
+ },
+ {
+  "query": "white bathtub next to sink",
+  "label": "image",
+  "group": "coco:181104",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#68"
+ },
+ {
+  "query": "animal behind couch photo",
+  "label": "image",
+  "group": "gqa:n14087",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#103"
+ },
+ {
+  "query": "clean hotel bathroom photo",
+  "label": "image",
+  "group": "coco:55627",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#69"
+ },
+ {
+  "query": "color of device on left",
+  "label": "image",
+  "group": "gqa:n367944",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#104"
+ },
+ {
+  "query": "mirror behind sink",
+  "label": "image",
+  "group": "coco:241364",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#70"
+ },
+ {
+  "query": "knife right of man photo",
+  "label": "image",
+  "group": "gqa:n369313",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#105"
+ },
+ {
+  "query": "sink vanity overhead lights commode",
+  "label": "image",
+  "group": "coco:209967",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#71"
+ },
+ {
+  "query": "man left of glasses action",
+  "label": "image",
+  "group": "gqa:n318684",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#107"
+ },
+ {
+  "query": "bathroom sink side faucet",
+  "label": "image",
+  "group": "coco:153674",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#72"
+ },
+ {
+  "query": "red fire trucks photo",
+  "label": "image",
+  "group": "gqa:n309148",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#109"
+ },
+ {
+  "query": "lady in van with seagulls",
+  "label": "image",
+  "group": "coco:354444",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#73"
+ },
+ {
+  "query": "vehicle at traffic light",
+  "label": "image",
+  "group": "gqa:n208302",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#110"
+ },
+ {
+  "query": "dog out of car window",
+  "label": "image",
+  "group": "coco:98760",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#74"
+ },
+ {
+  "query": "yellow and black object on table",
+  "label": "image",
+  "group": "gqa:n507959",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#115"
+ },
+ {
+  "query": "school bus stop sign closed",
+  "label": "image",
+  "group": "coco:311914",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#75"
+ },
+ {
+  "query": "large blue shorts photo",
+  "label": "image",
+  "group": "gqa:n298104",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#119"
+ },
+ {
+  "query": "bus and vehicles on road",
+  "label": "image",
+  "group": "coco:467311",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#76"
+ },
+ {
+  "query": "rectangular serving tray color",
+  "label": "image",
+  "group": "gqa:n55058",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#121"
+ },
+ {
+  "query": "toilet full of ice cubes",
+  "label": "image",
+  "group": "coco:236772",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#77"
+ },
+ {
+  "query": "device under picture frame color",
+  "label": "image",
+  "group": "gqa:n398257",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#122"
+ },
+ {
+  "query": "white toilet on tile floor",
+  "label": "image",
+  "group": "coco:49183",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#78"
+ },
+ {
+  "query": "trousers material cloth or leather",
+  "label": "image",
+  "group": "gqa:n526228",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#123"
+ },
+ {
+  "query": "boat with lots of seats",
+  "label": "image",
+  "group": "coco:426038",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#79"
+ },
+ {
+  "query": "colorful or black and white pens",
+  "label": "image",
+  "group": "gqa:n351318",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#124"
+ },
+ {
+  "query": "Phillips 66 clocks posters",
+  "label": "image",
+  "group": "coco:309322",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#80"
+ },
+ {
+  "query": "person wearing jacket photo",
+  "label": "image",
+  "group": "gqa:n342511",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#125"
+ },
+ {
+  "query": "red yellow car surfboard",
+  "label": "image",
+  "group": "coco:318189",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#81"
+ },
+ {
+  "query": "skis in photo",
+  "label": "image",
+  "group": "gqa:n315859",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#127"
+ },
+ {
+  "query": "blue and white antique car",
+  "label": "image",
+  "group": "coco:343322",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#82"
+ },
+ {
+  "query": "furniture right of lady cake",
+  "label": "image",
+  "group": "gqa:n111390",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#128"
+ },
+ {
+  "query": "man left of performer hair color",
+  "label": "image",
+  "group": "gqa:n429883",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#129"
+ },
+ {
+  "query": "mirrored bathroom sinks faucets",
+  "label": "image",
+  "group": "coco:213546",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#84"
+ },
+ {
+  "query": "plastic helmet next to woman",
+  "label": "image",
+  "group": "gqa:n471866",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#131"
+ },
+ {
+  "query": "wall with four urinals",
+  "label": "image",
+  "group": "coco:378710",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#85"
+ },
+ {
+  "query": "small black utensil beside pan",
+  "label": "image",
+  "group": "gqa:n184385",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#132"
+ },
+ {
+  "query": "black bear in library photo",
+  "label": "image",
+  "group": "coco:189993",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#86"
+ },
+ {
+  "query": "person wearing jeans photo",
+  "label": "image",
+  "group": "gqa:n204894",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#133"
+ },
+ {
+  "query": "three urinals on wall",
+  "label": "image",
+  "group": "coco:551125",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#87"
+ },
+ {
+  "query": "swimsuit gender photo",
+  "label": "image",
+  "group": "gqa:n222297",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#135"
+ },
+ {
+  "query": "dog in wire basket on scooter",
+  "label": "image",
+  "group": "coco:77806",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#88"
+ },
+ {
+  "query": "toaster right of refrigerator photo",
+  "label": "image",
+  "group": "gqa:n314630",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#136"
+ },
+ {
+  "query": "blue restroom photo",
+  "label": "image",
+  "group": "coco:546451",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#89"
+ },
+ {
+  "query": "trees bare or lush",
+  "label": "image",
+  "group": "gqa:n494677",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#137"
+ },
+ {
+  "query": "spoon and fork on table",
+  "label": "image",
+  "group": "coco:444546",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#90"
+ },
+ {
+  "query": "net in front of man photo",
+  "label": "image",
+  "group": "gqa:n66756",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#138"
+ },
+ {
+  "query": "toilet wire speaker photo",
+  "label": "image",
+  "group": "coco:147016",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#91"
+ },
+ {
+  "query": "door and kitten commonality",
+  "label": "image",
+  "group": "gqa:n567860",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#140"
+ },
+ {
+  "query": "black and white cat on chair",
+  "label": "image",
+  "group": "coco:497616",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#92"
+ },
+ {
+  "query": "emergency shutdown procedure components roles",
+  "label": "document",
+  "group": "vidore_v3_industrial:0",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "cotton jacket size",
+  "label": "image",
+  "group": "gqa:n67005",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#141"
+ },
+ {
+  "query": "JPMorganChase stock repurchase program completion",
+  "label": "document",
+  "group": "vidore_v3_finance_en:0",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "spoon on food in bowl",
+  "label": "image",
+  "group": "coco:520208",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#93"
+ },
+ {
+  "query": "Python variable naming rules",
+  "label": "document",
+  "group": "vidore_v3_computer_science:0",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "gray chair next to couch",
+  "label": "image",
+  "group": "gqa:n527290",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#142"
+ },
+ {
+  "query": "Kefauver-Harris Amendments year",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:0",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "restroom sinks vase shape",
+  "label": "image",
+  "group": "coco:199628",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#94"
+ },
+ {
+  "query": "soccer player left of ball gender",
+  "label": "image",
+  "group": "gqa:n259002",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#143"
+ },
+ {
+  "query": "rail vs inland waterway investment amounts",
+  "label": "document",
+  "group": "vidore_v3_energy:308",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#308"
+ },
+ {
+  "query": "man in costume using urinal",
+  "label": "image",
+  "group": "coco:280980",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#95"
+ },
+ {
+  "query": "strong nuclear force distance nucleons",
+  "label": "document",
+  "group": "vidore_v3_physics:302",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#302"
+ },
+ {
+  "query": "iron fence material",
+  "label": "image",
+  "group": "gqa:n171169",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#144"
+ },
+ {
+  "query": "fiscal challenges small vs large economies",
+  "label": "document",
+  "group": "vidore_v2_economics:0",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#0"
+ },
+ {
+  "query": "white toilet checkered tile bathroom",
+  "label": "image",
+  "group": "coco:167613",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#96"
+ },
+ {
+  "query": "hair color photo",
+  "label": "image",
+  "group": "gqa:n324908",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#145"
+ },
+ {
+  "query": "black motorcycle under overhang",
+  "label": "image",
+  "group": "coco:142088",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#97"
+ },
+ {
+  "query": "picture hanging above",
+  "label": "image",
+  "group": "gqa:n281241",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#146"
+ },
+ {
+  "query": "dirty bathroom floor toilet",
+  "label": "image",
+  "group": "coco:301778",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#98"
+ },
+ {
+  "query": "wet hat photo",
+  "label": "image",
+  "group": "gqa:n39114",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#148"
+ },
+ {
+  "query": "modern restroom subway tile",
+  "label": "image",
+  "group": "coco:454325",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#99"
+ },
+ {
+  "query": "large device name",
+  "label": "image",
+  "group": "gqa:n282436",
+  "origin": "phrase:lmms-lab-encoder/GQA@a6e72d6e1b91:testdev_balanced_instructions/testdev-00000-of-00001.parquet#150"
+ },
+ {
+  "query": "emergency shutdown aircraft fuel servicing",
+  "label": "document",
+  "group": "vidore_v3_industrial:1",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "Waterfall vs V-model testing integration",
+  "label": "document",
+  "group": "vidore_v3_computer_science:1",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "FDA meeting response times pandemic",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:1",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "women workforce involvement EU Germany",
+  "label": "document",
+  "group": "vidore_v3_hr:1",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "LNG vs pipeline imports France 2024",
+  "label": "document",
+  "group": "vidore_v3_energy:309",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#309"
+ },
+ {
+  "query": "electromagnetic waves human body frequency effects",
+  "label": "document",
+  "group": "vidore_v3_physics:303",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#303"
+ },
+ {
+  "query": "key risks global economic outlook",
+  "label": "document",
+  "group": "vidore_v2_economics:1",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#1"
+ },
+ {
+  "query": "AFTF burn area concentric ring design",
+  "label": "document",
+  "group": "vidore_v3_industrial:2",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "Citigroup interest rate risk management",
+  "label": "document",
+  "group": "vidore_v3_finance_en:2",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "two factor vs single factor security",
+  "label": "document",
+  "group": "vidore_v3_computer_science:2",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "Germany 2022 posted worker decrease reasons",
+  "label": "document",
+  "group": "vidore_v3_hr:2",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "energy consumption public assistance insulation",
+  "label": "document",
+  "group": "vidore_v3_energy:310",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#310"
+ },
+ {
+  "query": "Galilean relativity special foundations differences",
+  "label": "document",
+  "group": "vidore_v3_physics:304",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#304"
+ },
+ {
+  "query": "climate change banking emerging markets",
+  "label": "document",
+  "group": "vidore_v2_economics:2",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#2"
+ },
+ {
+  "query": "Marine Corps high-voltage safety protocols",
+  "label": "document",
+  "group": "vidore_v3_industrial:3",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "Citigroup 2024 performance comparison",
+  "label": "document",
+  "group": "vidore_v3_finance_en:3",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "high-level vs detail-level design",
+  "label": "document",
+  "group": "vidore_v3_computer_science:3",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "FDA 503B list compounded medications",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:3",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "EU countries high educated movers",
+  "label": "document",
+  "group": "vidore_v3_hr:3",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "energy renovation CO2 reduction categories",
+  "label": "document",
+  "group": "vidore_v3_energy:311",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#311"
+ },
+ {
+  "query": "electromagnetic waves public health effects",
+  "label": "document",
+  "group": "vidore_v3_physics:305",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#305"
+ },
+ {
+  "query": "macroeconomic impacts public investment report",
+  "label": "document",
+  "group": "vidore_v2_economics:3",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#3"
+ },
+ {
+  "query": "refueling military aircraft safety risks",
+  "label": "document",
+  "group": "vidore_v3_industrial:4",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "Bank of America valuation techniques mortgage",
+  "label": "document",
+  "group": "vidore_v3_finance_en:4",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "software engineering ethics blockchain",
+  "label": "document",
+  "group": "vidore_v3_computer_science:4",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "Bolar exception generic drug market time",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:4",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "EU green transition labor needs 2030",
+  "label": "document",
+  "group": "vidore_v3_hr:4",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "electricity storage systems France distinction",
+  "label": "document",
+  "group": "vidore_v3_energy:312",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#312"
+ },
+ {
+  "query": "waves vs particles structural characteristics",
+  "label": "document",
+  "group": "vidore_v3_physics:306",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#306"
+ },
+ {
+  "query": "sovereign-bank nexus difference",
+  "label": "document",
+  "group": "vidore_v2_economics:4",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#4"
+ },
+ {
+  "query": "nozzle positioning defueling engineering",
+  "label": "document",
+  "group": "vidore_v3_industrial:5",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "Goldman Sachs Level 3 derivatives 2024",
+  "label": "document",
+  "group": "vidore_v3_finance_en:5",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "data warehouse vs data lake storage",
+  "label": "document",
+  "group": "vidore_v3_computer_science:5",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "CDISC-SEND categorical lab results management",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:5",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "telework well-being EU policy",
+  "label": "document",
+  "group": "vidore_v3_hr:5",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "energy consumption factors Auvergne-Rh\u00f4ne-Alpes 2023",
+  "label": "document",
+  "group": "vidore_v3_energy:313",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#313"
+ },
+ {
+  "query": "complex structures entropy universe",
+  "label": "document",
+  "group": "vidore_v3_physics:307",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#307"
+ },
+ {
+  "query": "financial sector resilience EMDEs",
+  "label": "document",
+  "group": "vidore_v2_economics:5",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#5"
+ },
+ {
+  "query": "visual indicators revision updates diagrams",
+  "label": "document",
+  "group": "vidore_v3_industrial:6",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "compiler vs interpreter speed memory",
+  "label": "document",
+  "group": "vidore_v3_computer_science:6",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "FDA generic medication access opioid epidemic",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:6",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "income inequality pandemic recovery",
+  "label": "document",
+  "group": "vidore_v3_hr:6",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "unpredictable behavior nonlinear systems",
+  "label": "document",
+  "group": "vidore_v3_physics:308",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#308"
+ },
+ {
+  "query": "fiscal challenges small states",
+  "label": "document",
+  "group": "vidore_v2_economics:6",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#6"
+ },
+ {
+  "query": "military fueling aircraft safety standards",
+  "label": "document",
+  "group": "vidore_v3_industrial:7",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "OS layer hardware interaction privileged mode",
+  "label": "document",
+  "group": "vidore_v3_computer_science:7",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "Birn critique vs biomedical interventions",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:7",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "hydrogen exploitation environmental rights France",
+  "label": "document",
+  "group": "vidore_v3_energy:315",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#315"
+ },
+ {
+  "query": "hindrances to climate action",
+  "label": "document",
+  "group": "vidore_v3_physics:309",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#309"
+ },
+ {
+  "query": "climate financing gap EMDEs",
+  "label": "document",
+  "group": "vidore_v2_economics:7",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#7"
+ },
+ {
+  "query": "airflow for ultra-clean aerospace",
+  "label": "document",
+  "group": "vidore_v3_industrial:8",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "Bank of America 2024 risk challenges",
+  "label": "document",
+  "group": "vidore_v3_finance_en:8",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "binary search tree vs binary heap",
+  "label": "document",
+  "group": "vidore_v3_computer_science:8",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "FDA 2017 opioid overdose trends",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:8",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "average posting length EU worker 2022",
+  "label": "document",
+  "group": "vidore_v3_hr:8",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "metropolitan vs overseas electrical systems",
+  "label": "document",
+  "group": "vidore_v3_energy:316",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#316"
+ },
+ {
+  "query": "calculus planetary motion physics",
+  "label": "document",
+  "group": "vidore_v3_physics:310",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#310"
+ },
+ {
+  "query": "GDP growth commodity prices impact",
+  "label": "document",
+  "group": "vidore_v2_economics:8",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#8"
+ },
+ {
+  "query": "Navy hot refueling safety protocols",
+  "label": "document",
+  "group": "vidore_v3_industrial:9",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "Python lists vs tuples differences",
+  "label": "document",
+  "group": "vidore_v3_computer_science:9",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "EU training cost variation renewable energy",
+  "label": "document",
+  "group": "vidore_v3_hr:9",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "France energy prices business transfer",
+  "label": "document",
+  "group": "vidore_v3_energy:317",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#317"
+ },
+ {
+  "query": "sensitivity initial conditions forecasting complex systems",
+  "label": "document",
+  "group": "vidore_v3_physics:311",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#311"
+ },
+ {
+  "query": "policy recommendations small states resilience",
+  "label": "document",
+  "group": "vidore_v2_economics:9",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#9"
+ },
+ {
+  "query": "aerospace plating method applications",
+  "label": "document",
+  "group": "vidore_v3_industrial:10",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "TCP three-way handshake steps",
+  "label": "document",
+  "group": "vidore_v3_computer_science:10",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "biosimilar evidence tiered structure",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:10",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "energy poverty metropolitan France 2021",
+  "label": "document",
+  "group": "vidore_v3_energy:318",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#318"
+ },
+ {
+  "query": "quantum harmonic oscillator switch value",
+  "label": "document",
+  "group": "vidore_v3_physics:312",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#312"
+ },
+ {
+  "query": "public services business environment",
+  "label": "document",
+  "group": "vidore_v2_economics:10",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#10"
+ },
+ {
+  "query": "hydrostatic testing aerospace procedures",
+  "label": "document",
+  "group": "vidore_v3_industrial:11",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "underscore prefix python function help",
+  "label": "document",
+  "group": "vidore_v3_computer_science:11",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "expedited approval rare diseases",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:11",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "Green Transition Vulnerability Index risk",
+  "label": "document",
+  "group": "vidore_v3_hr:11",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "wind onshore biodiversity France impact",
+  "label": "document",
+  "group": "vidore_v3_energy:319",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#319"
+ },
+ {
+  "query": "visual metaphors wave function",
+  "label": "document",
+  "group": "vidore_v3_physics:313",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#313"
+ },
+ {
+  "query": "sovereign-bank nexus financial instability",
+  "label": "document",
+  "group": "vidore_v2_economics:11",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#11"
+ },
+ {
+  "query": "stainless steel corrosive fluid grade",
+  "label": "document",
+  "group": "vidore_v3_industrial:12",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "macroeconomic volatility bank health",
+  "label": "document",
+  "group": "vidore_v3_finance_en:12",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "Python inheritance types",
+  "label": "document",
+  "group": "vidore_v3_computer_science:12",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "opioid overdose fatalities 2000 to 2015",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:12",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "max duration hydrogen exploration permit France",
+  "label": "document",
+  "group": "vidore_v3_energy:320",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#320"
+ },
+ {
+  "query": "molecular transitions energy range eV",
+  "label": "document",
+  "group": "vidore_v3_physics:314",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#314"
+ },
+ {
+  "query": "East Asia Pacific economic developments",
+  "label": "document",
+  "group": "vidore_v2_economics:12",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#12"
+ },
+ {
+  "query": "ARFF vehicles fueling JP-4 Jet B",
+  "label": "document",
+  "group": "vidore_v3_industrial:13",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "Wells Fargo quarterly blackout periods",
+  "label": "document",
+  "group": "vidore_v3_finance_en:13",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "usability testing user adoption software",
+  "label": "document",
+  "group": "vidore_v3_computer_science:13",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "past performance data generic drug regulation",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:13",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "EU labor shortages 2023 sectors",
+  "label": "document",
+  "group": "vidore_v3_hr:13",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#13"
+ },
+ {
+  "query": "energy savings electricity vs gas",
+  "label": "document",
+  "group": "vidore_v3_energy:321",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#321"
+ },
+ {
+  "query": "entropy energy system limitations",
+  "label": "document",
+  "group": "vidore_v3_physics:315",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#315"
+ },
+ {
+  "query": "stainless steel molybdenum aerospace",
+  "label": "document",
+  "group": "vidore_v3_industrial:14",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "Goldman Sachs 2024 business segments",
+  "label": "document",
+  "group": "vidore_v3_finance_en:14",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "parallel computing advantage over serial",
+  "label": "document",
+  "group": "vidore_v3_computer_science:14",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "international regulatory collaboration generic drugs",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:14",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "gender disparities EU digital green jobs",
+  "label": "document",
+  "group": "vidore_v3_hr:14",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "energy savings gap thermal insulation France",
+  "label": "document",
+  "group": "vidore_v3_energy:322",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#322"
+ },
+ {
+  "query": "Planck extreme quantities high-energy physics",
+  "label": "document",
+  "group": "vidore_v3_physics:316",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#316"
+ },
+ {
+  "query": "digital adoption business efficiency",
+  "label": "document",
+  "group": "vidore_v2_economics:14",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#14"
+ },
+ {
+  "query": "airflow measurement clean room differential pressure",
+  "label": "document",
+  "group": "vidore_v3_industrial:15",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "Citigroup net interest income factors 2024",
+  "label": "document",
+  "group": "vidore_v3_finance_en:15",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "invalid python variable names",
+  "label": "document",
+  "group": "vidore_v3_computer_science:15",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "SEND usage growth 2017 to 2019",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:15",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#15"
+ },
+ {
+  "query": "green industrial investments france 2021",
+  "label": "document",
+  "group": "vidore_v3_energy:323",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#323"
+ },
+ {
+  "query": "living systems vs computational models intelligence",
+  "label": "document",
+  "group": "vidore_v3_physics:317",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#317"
+ },
+ {
+  "query": "hose installation diagrams pressure systems manual",
+  "label": "document",
+  "group": "vidore_v3_industrial:16",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "Bank of America Citigroup credit risk",
+  "label": "document",
+  "group": "vidore_v3_finance_en:16",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "math module python standard library",
+  "label": "document",
+  "group": "vidore_v3_computer_science:16",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "gender disparities technical digital jobs",
+  "label": "document",
+  "group": "vidore_v3_hr:16",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "energy wood imports value increase 2013",
+  "label": "document",
+  "group": "vidore_v3_energy:324",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#324"
+ },
+ {
+  "query": "Dirac negative energy solutions implications",
+  "label": "document",
+  "group": "vidore_v3_physics:318",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#318"
+ },
+ {
+  "query": "factors driving debt servicing costs LMICs",
+  "label": "document",
+  "group": "vidore_v2_economics:16",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#16"
+ },
+ {
+  "query": "calibration standards monitoring equipment",
+  "label": "document",
+  "group": "vidore_v3_industrial:17",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "SSD vs HDD mechanical components speed",
+  "label": "document",
+  "group": "vidore_v3_computer_science:17",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "gender disparities labor market EU energy",
+  "label": "document",
+  "group": "vidore_v3_hr:17",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "France nuclear vs renewables 2024",
+  "label": "document",
+  "group": "vidore_v3_energy:325",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#325"
+ },
+ {
+  "query": "Schr\u00f6dinger equation wave function evolution",
+  "label": "document",
+  "group": "vidore_v3_physics:319",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#319"
+ },
+ {
+  "query": "risks sovereign-bank nexus",
+  "label": "document",
+  "group": "vidore_v2_economics:17",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#17"
+ },
+ {
+  "query": "aircraft ground equipment positioning guidelines",
+  "label": "document",
+  "group": "vidore_v3_industrial:18",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "BofA segment performance 2024",
+  "label": "document",
+  "group": "vidore_v3_finance_en:18",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "prevent buffer overflow C",
+  "label": "document",
+  "group": "vidore_v3_computer_science:18",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "FDA team SEND data problems",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:18",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "EU mobile worker poverty risk",
+  "label": "document",
+  "group": "vidore_v3_hr:18",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "France electricity exports 2024 TWh",
+  "label": "document",
+  "group": "vidore_v3_energy:326",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#326"
+ },
+ {
+  "query": "atomic nuclei stability decay factors",
+  "label": "document",
+  "group": "vidore_v3_physics:320",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#320"
+ },
+ {
+  "query": "key components strong regulatory framework",
+  "label": "document",
+  "group": "vidore_v2_economics:18",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#18"
+ },
+ {
+  "query": "maintenance documentation safety efficiency",
+  "label": "document",
+  "group": "vidore_v3_industrial:19",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "procedural object-oriented programming principles",
+  "label": "document",
+  "group": "vidore_v3_computer_science:19",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "RPD Priority Review Vouchers awarded",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:19",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "digital work environment human needs",
+  "label": "document",
+  "group": "vidore_v3_hr:19",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "TiTAN model French energy decarbonization",
+  "label": "document",
+  "group": "vidore_v3_energy:327",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#327"
+ },
+ {
+  "query": "failure of classical physics light particles",
+  "label": "document",
+  "group": "vidore_v3_physics:321",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#321"
+ },
+ {
+  "query": "climate financial risks EMDEs challenges",
+  "label": "document",
+  "group": "vidore_v2_economics:19",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#19"
+ },
+ {
+  "query": "Air Force Instructions maintenance readiness",
+  "label": "document",
+  "group": "vidore_v3_industrial:20",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "BofA pension asset allocation 2024",
+  "label": "document",
+  "group": "vidore_v3_finance_en:20",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "python type conversion implicit explicit",
+  "label": "document",
+  "group": "vidore_v3_computer_science:20",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "FDA 2018 REMS Resources Portal stakeholders",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:20",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "EU green transformation workforce dynamics",
+  "label": "document",
+  "group": "vidore_v3_hr:20",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "nuclear power Auvergne-Rh\u00f4ne-Alpes 2018",
+  "label": "document",
+  "group": "vidore_v3_energy:328",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#328"
+ },
+ {
+  "query": "Klein-Gordon equation particle type",
+  "label": "document",
+  "group": "vidore_v3_physics:322",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#322"
+ },
+ {
+  "query": "public investment economic growth role",
+  "label": "document",
+  "group": "vidore_v2_economics:20",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#20"
+ },
+ {
+  "query": "ignition cable vs propane safety",
+  "label": "document",
+  "group": "vidore_v3_industrial:21",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "Citigroup performance trends market underperformance",
+  "label": "document",
+  "group": "vidore_v3_finance_en:21",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "weak early architecture software systems",
+  "label": "document",
+  "group": "vidore_v3_computer_science:21",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "remdesivir vs Propoven 2% risks",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:21",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "EU adult learning participation rates education",
+  "label": "document",
+  "group": "vidore_v3_hr:21",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "energy crisis France electricity tariffs",
+  "label": "document",
+  "group": "vidore_v3_energy:329",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#329"
+ },
+ {
+  "query": "CGS vs MKS base units evolution",
+  "label": "document",
+  "group": "vidore_v3_physics:323",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#323"
+ },
+ {
+  "query": "commodity market trends energy agriculture",
+  "label": "document",
+  "group": "vidore_v2_economics:21",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#21"
+ },
+ {
+  "query": "fuel flammability toxicity safety precautions",
+  "label": "document",
+  "group": "vidore_v3_industrial:22",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "BofA preferred stock ss tt terms",
+  "label": "document",
+  "group": "vidore_v3_finance_en:22",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "relational vs NoSQL data normalization",
+  "label": "document",
+  "group": "vidore_v3_computer_science:22",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "FDA biosimilar interchangeability switching study",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:22",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "EU vs third-country mobility 2021 2022",
+  "label": "document",
+  "group": "vidore_v3_hr:22",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "2023 target achievement rates France",
+  "label": "document",
+  "group": "vidore_v3_energy:330",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#330"
+ },
+ {
+  "query": "MENA economic impact on oil prices",
+  "label": "document",
+  "group": "vidore_v2_economics:22",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#22"
+ },
+ {
+  "query": "hot refueling navy aircraft safety procedures",
+  "label": "document",
+  "group": "vidore_v3_industrial:23",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "interest rates impact on bank margins",
+  "label": "document",
+  "group": "vidore_v3_finance_en:23",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "relational vs nonrelational databases data modeling",
+  "label": "document",
+  "group": "vidore_v3_computer_science:23",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "FDA generic drug development workshops",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:23",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "EU employment conditions digital green economy",
+  "label": "document",
+  "group": "vidore_v3_hr:23",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "mass sun nuclear energy conversion",
+  "label": "document",
+  "group": "vidore_v3_physics:325",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#325"
+ },
+ {
+  "query": "US dollar stronger LMICs debt implications",
+  "label": "document",
+  "group": "vidore_v2_economics:23",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#23"
+ },
+ {
+  "query": "pre-exercise check critical systems",
+  "label": "document",
+  "group": "vidore_v3_industrial:24",
+  "origin": "phrase:vidore/vidore_v3_industrial@e26c864724f5:queries/test-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "Bank of America net income 2024",
+  "label": "document",
+  "group": "vidore_v3_finance_en:24",
+  "origin": "phrase:vidore/vidore_v3_finance_en@7f432c176d82:queries/test-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "Python modules date GUI",
+  "label": "document",
+  "group": "vidore_v3_computer_science:24",
+  "origin": "phrase:vidore/vidore_v3_computer_science@d5cc75883d92:queries/test-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "NDA BLA approval rate trends 2010-2019",
+  "label": "document",
+  "group": "vidore_v3_pharmaceuticals:24",
+  "origin": "phrase:vidore/vidore_v3_pharmaceuticals@3abd4aa8a944:queries/test-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "employment services green transition workers",
+  "label": "document",
+  "group": "vidore_v3_hr:24",
+  "origin": "phrase:vidore/vidore_v3_hr@0cdf0979f2c5:queries/test-00000-of-00001.parquet#24"
+ },
+ {
+  "query": "France electricity production steps",
+  "label": "document",
+  "group": "vidore_v3_energy:332",
+  "origin": "phrase:vidore/vidore_v3_energy@caec06d3c734:queries/test-00000-of-00001.parquet#332"
+ },
+ {
+  "query": "Dirac antimatter confirmation gap",
+  "label": "document",
+  "group": "vidore_v3_physics:326",
+  "origin": "phrase:vidore/vidore_v3_physics@a0de276f515a:queries/test-00000-of-00001.parquet#326"
+ },
+ {
+  "query": "risks to global economic growth",
+  "label": "document",
+  "group": "vidore_v2_economics:24",
+  "origin": "phrase:vidore/economics_reports_v2@76fe40166ba0:queries/test-00000-of-00001.parquet#24"
+ }
+]

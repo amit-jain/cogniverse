@@ -1,0 +1,220 @@
+{
+  "sources": [
+    {
+      "name": "nextqa",
+      "hf_id": "lmms-eval/NExTQA",
+      "revision": "a0d7729e38399da9c8a70c59aa4ad7f6996d3c00",
+      "license": "mit",
+      "label": "video",
+      "file": "OE/train-00000-of-00001.parquet",
+      "text_field": "question",
+      "group_field": "video",
+      "limit": 300,
+      "per_row": 1
+    },
+    {
+      "name": "vatex",
+      "hf_id": "VLM2Vec/VATEX",
+      "revision": "612aa954a938ee69f32de026b618ae7c4178cdcd",
+      "license": "cc-by-4.0",
+      "label": "video",
+      "file": "vatex_test/test-00000-of-00001.parquet",
+      "text_field": "enCap",
+      "group_field": "videoID",
+      "limit": 150,
+      "per_row": 2
+    },
+    {
+      "name": "coco",
+      "hf_id": "yerevann/coco-karpathy",
+      "revision": "448fdb1bc7b2d09e46881c4541a14d796a3d41e8",
+      "license": "cc-by-4.0",
+      "label": "image",
+      "file": "data/train-00000-of-00001.parquet",
+      "text_field": "sentences",
+      "group_field": "cocoid",
+      "limit": 150,
+      "per_row": 2
+    },
+    {
+      "name": "gqa",
+      "hf_id": "lmms-lab-encoder/GQA",
+      "revision": "a6e72d6e1b912da88af8b2f9eba05d5ea8ec2dd8",
+      "license": "cc-by-4.0",
+      "label": "image",
+      "file": "testdev_balanced_instructions/testdev-00000-of-00001.parquet",
+      "text_field": "question",
+      "group_field": "imageId",
+      "limit": 300,
+      "per_row": 1
+    },
+    {
+      "name": "vidore_v3_industrial",
+      "hf_id": "vidore/vidore_v3_industrial",
+      "revision": "e26c864724f5dd71a3d7d739272d95637764cee9",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v3_finance_en",
+      "hf_id": "vidore/vidore_v3_finance_en",
+      "revision": "7f432c176d82e27546501ad8064a713ac3071809",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v3_computer_science",
+      "hf_id": "vidore/vidore_v3_computer_science",
+      "revision": "d5cc75883d92e294f0c0fc2662551c9708a06ebc",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v3_pharmaceuticals",
+      "hf_id": "vidore/vidore_v3_pharmaceuticals",
+      "revision": "3abd4aa8a9445fb5538a78a19ba50bd57bd22b5c",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v3_hr",
+      "hf_id": "vidore/vidore_v3_hr",
+      "revision": "0cdf0979f2c5a0fd3e335e6373b9da48a9fe3bc3",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v3_energy",
+      "hf_id": "vidore/vidore_v3_energy",
+      "revision": "caec06d3c73434d635f710f93bcd898331c59f20",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v3_physics",
+      "hf_id": "vidore/vidore_v3_physics",
+      "revision": "a0de276f515acc044b72cae8de53a44bb5a8f1f5",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query_id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "vidore_v2_economics",
+      "hf_id": "vidore/economics_reports_v2",
+      "revision": "76fe40166ba07b1bf50457f5c6057cacdd045f10",
+      "license": "cc-by-3.0",
+      "label": "document",
+      "file": "queries/test-00000-of-00001.parquet",
+      "text_field": "query",
+      "group_field": "query-id",
+      "limit": 75,
+      "per_row": 1,
+      "where": {
+        "language": "english"
+      }
+    },
+    {
+      "name": "fsd50k",
+      "hf_id": "Fhrozen/FSD50k",
+      "revision": "ccf1acaff12f3f4a4c10052dddafbb6d22152c9b",
+      "license": "cc-by-4.0",
+      "label": "audio",
+      "file": "metadata/dev_clips_info_FSD50K.json",
+      "group_field": "key",
+      "item_fields": {
+        "description": [
+          "description",
+          "tags"
+        ],
+        "topic": "title"
+      },
+      "row_license_field": "license",
+      "attribution_field": "uploader",
+      "limit": 150
+    },
+    {
+      "name": "libritts_r_descriptions",
+      "hf_id": "parler-tts/libritts-r-filtered-speaker-descriptions",
+      "revision": "0ffbb79e07eaea6d9b191ac93a430f9264b3131d",
+      "license": "cc-by-4.0",
+      "label": "audio",
+      "file": "clean/train.clean.360-00000-of-00001.parquet",
+      "group_field": "id",
+      "item_fields": {
+        "description": "text_description",
+        "transcript": "text"
+      },
+      "limit": 25
+    },
+    {
+      "name": "voxpopuli_en",
+      "hf_id": "facebook/voxpopuli",
+      "revision": "42f01879c780b4a2e90ec0b4f616c2ece526e4f1",
+      "license": "cc0-1.0",
+      "label": "audio",
+      "file": "en/validation-00000-of-00001.parquet",
+      "group_field": "audio_id",
+      "item_fields": {
+        "transcript": "raw_text"
+      },
+      "limit": 25
+    }
+  ],
+  "phrases": "open_router_phrases.json",
+  "written": "open_router_written.json"
+}

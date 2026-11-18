@@ -1,0 +1,1129 @@
+"""Router examples read from open datasets pinned by revision and license."""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections import Counter
+
+import pandas as pd
+import pytest
+
+from cogniverse_core.common.router_vocabulary import QUERY_KINDS
+from cogniverse_finetuning.dataset.open_router_corpus import (
+    ALLOWED_LICENSES,
+    MANIFEST,
+    PHRASES,
+    WRITTEN,
+    load_open_router_corpus,
+    load_recorded_router_queries,
+    open_router_content_items,
+    open_router_phrase_items,
+    read_open_router_manifest,
+    save_recorded_router_queries,
+    write_open_router_phrases,
+    write_open_router_queries,
+)
+from cogniverse_finetuning.dataset.router_dataset import RouterExample, style_mix
+from cogniverse_synthetic.generators.base import ContentRejection
+from cogniverse_synthetic.generators.router_queries import RouterQueryGenerator
+
+pytestmark = pytest.mark.unit
+
+REVISION = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _source(**overrides):
+    source = {
+        "name": "clips",
+        "hf_id": "acme/clips",
+        "revision": REVISION,
+        "license": "cc-by-4.0",
+        "label": "video",
+        "file": "data/clips.parquet",
+        "text_field": "captions",
+        "group_field": "clip_id",
+        "limit": 2,
+        "per_row": 2,
+    }
+    source.update(overrides)
+    return source
+
+
+@pytest.fixture
+def fixture_files(tmp_path):
+    clips = tmp_path / "clips.parquet"
+    pd.DataFrame(
+        {
+            "clip_id": ["c1", "c2", "c3"],
+            "captions": [
+                ["A man shovels snow off a driveway.", "Someone clears snow at dusk"],
+                ["A dog runs along the beach and fetches a ball.", "dog on beach"],
+                ["A girl practises piano scales.", "piano practice"],
+            ],
+        }
+    ).to_parquet(clips)
+    pages = tmp_path / "pages.parquet"
+    pd.DataFrame(
+        {
+            "query_id": [0, 1, 2],
+            "query": [
+                "What are the key risks in the global outlook?",
+                "Quels sont les risques ?",
+                "  Explain   the emergency shutdown sequence ",
+            ],
+            "language": ["english", "french", "english"],
+        }
+    ).to_parquet(pages)
+    return {"acme/clips": str(clips), "acme/pages": str(pages)}
+
+
+def _manifest(tmp_path, sources):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"sources": sources}))
+    return path
+
+
+def _local(files):
+    def fetch(source, cache_dir):
+        return files[source.hf_id]
+
+    return fetch
+
+
+def test_examples_come_from_the_pinned_files_in_file_order(tmp_path, fixture_files):
+    manifest = _manifest(
+        tmp_path,
+        [
+            _source(),
+            _source(
+                name="pages",
+                hf_id="acme/pages",
+                license="mit",
+                label="document",
+                file="queries/test.parquet",
+                text_field="query",
+                group_field="query_id",
+                limit=5,
+                per_row=1,
+                where={"language": "english"},
+            ),
+        ],
+    )
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local(fixture_files)
+    )
+
+    assert examples == [
+        RouterExample(
+            query="A man shovels snow off a driveway.",
+            label="video",
+            source="open",
+            group="clips:c1",
+            style="description",
+            origin="acme/clips@0123456789ab:data/clips.parquet#0",
+        ),
+        RouterExample(
+            query="Someone clears snow at dusk",
+            label="video",
+            source="open",
+            group="clips:c1",
+            style="description",
+            origin="acme/clips@0123456789ab:data/clips.parquet#0",
+        ),
+        RouterExample(
+            query="A dog runs along the beach and fetches a ball.",
+            label="video",
+            source="open",
+            group="clips:c2",
+            style="description",
+            origin="acme/clips@0123456789ab:data/clips.parquet#1",
+        ),
+        RouterExample(
+            query="dog on beach",
+            label="video",
+            source="open",
+            group="clips:c2",
+            style="phrase",
+            origin="acme/clips@0123456789ab:data/clips.parquet#1",
+        ),
+        RouterExample(
+            query="What are the key risks in the global outlook?",
+            label="document",
+            source="open",
+            group="pages:0",
+            style="question",
+            origin="acme/pages@0123456789ab:queries/test.parquet#0",
+        ),
+        RouterExample(
+            query="Explain the emergency shutdown sequence",
+            label="document",
+            source="open",
+            group="pages:2",
+            style="description",
+            origin="acme/pages@0123456789ab:queries/test.parquet#2",
+        ),
+    ]
+    assert style_mix(examples) == {
+        "document": {"phrase": 0, "question": 1, "description": 1},
+        "video": {"phrase": 1, "question": 0, "description": 3},
+    }
+
+
+def test_a_repeated_query_within_a_label_is_kept_once(tmp_path):
+    path = tmp_path / "dupes.parquet"
+    pd.DataFrame(
+        {"clip_id": ["c1", "c2"], "captions": [["dog on beach"], ["Dog on  beach"]]}
+    ).to_parquet(path)
+    manifest = _manifest(tmp_path, [_source(per_row=1)])
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local({"acme/clips": str(path)})
+    )
+
+    assert [(e.query, e.group) for e in examples] == [("dog on beach", "clips:c1")]
+
+
+def test_an_unpinned_revision_is_refused(tmp_path):
+    manifest = _manifest(tmp_path, [_source(revision="main")])
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == (
+        "open router source clips must pin a 40-hex commit revision, not 'main'"
+    )
+
+
+def test_a_source_without_a_license_is_refused(tmp_path):
+    source = _source()
+    del source["license"]
+    manifest = _manifest(tmp_path, [source])
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == "open router source clips has no license"
+
+
+def test_a_license_outside_the_allowed_set_is_refused(tmp_path):
+    manifest = _manifest(tmp_path, [_source(license="cc-by-nc-4.0")])
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == (
+        "open router source clips is licensed 'cc-by-nc-4.0', not one of "
+        f"{sorted(ALLOWED_LICENSES)}"
+    )
+
+
+def test_a_label_outside_the_router_indexes_is_refused(tmp_path):
+    manifest = _manifest(tmp_path, [_source(label="wiki")])
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == (
+        "open router source clips has label 'wiki', not one of "
+        "['video', 'image', 'audio', 'document']"
+    )
+
+
+def test_a_failed_fetch_raises_naming_the_source(tmp_path):
+    manifest = _manifest(tmp_path, [_source()])
+
+    def unreachable(source, cache_dir):
+        raise ConnectionError("hub unreachable")
+
+    with pytest.raises(RuntimeError) as raised:
+        load_open_router_corpus(manifest, str(tmp_path / "cache"), fetch=unreachable)
+
+    assert str(raised.value) == (
+        f"could not fetch open router source clips (acme/clips@{REVISION} "
+        "data/clips.parquet)"
+    )
+    assert str(raised.value.__cause__) == "hub unreachable"
+
+
+def test_the_shipped_manifest_pins_every_source():
+    sources = read_open_router_manifest()
+
+    assert [(s.name, s.hf_id, s.label, s.license) for s in sources] == [
+        ("nextqa", "lmms-eval/NExTQA", "video", "mit"),
+        ("vatex", "VLM2Vec/VATEX", "video", "cc-by-4.0"),
+        ("coco", "yerevann/coco-karpathy", "image", "cc-by-4.0"),
+        ("gqa", "lmms-lab-encoder/GQA", "image", "cc-by-4.0"),
+        *(
+            (f"vidore_v3_{part}", f"vidore/vidore_v3_{part}", "document", "cc-by-4.0")
+            for part in (
+                "industrial",
+                "finance_en",
+                "computer_science",
+                "pharmaceuticals",
+                "hr",
+                "energy",
+                "physics",
+            )
+        ),
+        (
+            "vidore_v2_economics",
+            "vidore/economics_reports_v2",
+            "document",
+            "cc-by-3.0",
+        ),
+        ("fsd50k", "Fhrozen/FSD50k", "audio", "cc-by-4.0"),
+        (
+            "libritts_r_descriptions",
+            "parler-tts/libritts-r-filtered-speaker-descriptions",
+            "audio",
+            "cc-by-4.0",
+        ),
+        ("voxpopuli_en", "facebook/voxpopuli", "audio", "cc0-1.0"),
+    ]
+
+
+ITEMS = [
+    RouterExample(
+        query="A man shovels snow off a driveway.",
+        label="video",
+        source="open",
+        group="vatex:c1",
+        style="description",
+        origin="VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#0",
+    ),
+    RouterExample(
+        query="Someone clears snow at dusk",
+        label="video",
+        source="open",
+        group="vatex:c1",
+        style="description",
+        origin="VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#0",
+    ),
+    RouterExample(
+        query="A dog runs along the beach.",
+        label="video",
+        source="open",
+        group="vatex:c2",
+        style="description",
+        origin="VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#1",
+    ),
+    RouterExample(
+        query="A bowl of oranges on a kitchen table.",
+        label="image",
+        source="open",
+        group="coco:57870",
+        style="description",
+        origin="yerevann/coco-karpathy@448fdb1bc7b2:data/train.parquet#0",
+    ),
+]
+WRITTEN_PHRASES = {
+    "A man shovels snow off a driveway.": "man shoveling snow",
+    "A dog runs along the beach.": "dog running on beach",
+    "A bowl of oranges on a kitchen table.": "oranges in a bowl",
+}
+
+
+class _PhraseWriter:
+    """Writes each item's fixed short phrase and records what it was asked."""
+
+    def __init__(self):
+        self.asked: list[tuple[str, str]] = []
+
+    async def __call__(self, medium, content):
+        self.asked.append((medium, content))
+        phrase = WRITTEN_PHRASES[content]
+        return {
+            "question": f"where is the {phrase}?",
+            "short_phrase": phrase,
+            "request": f"find the {phrase}",
+            "description": f"a clip or picture of {phrase} in daylight",
+        }
+
+
+async def test_phrases_are_written_once_per_item_and_keep_its_group():
+    from cogniverse_synthetic.generators.router_queries import RouterQueryGenerator
+
+    writer = _PhraseWriter()
+    generator = RouterQueryGenerator(query_writer=writer, writer_timeout_seconds=30)
+
+    phrases = await write_open_router_phrases(
+        open_router_phrase_items(ITEMS, items_per_label=2), generator
+    )
+
+    assert writer.asked == [
+        ("video", "A man shovels snow off a driveway."),
+        ("photo", "A bowl of oranges on a kitchen table."),
+        ("video", "A dog runs along the beach."),
+    ]
+    assert phrases == [
+        RouterExample(
+            query="man shoveling snow",
+            label="video",
+            source="open",
+            group="vatex:c1",
+            style="phrase",
+            origin="phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#0",
+        ),
+        RouterExample(
+            query="oranges in a bowl",
+            label="image",
+            source="open",
+            group="coco:57870",
+            style="phrase",
+            origin="phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train.parquet#0",
+        ),
+        RouterExample(
+            query="dog running on beach",
+            label="video",
+            source="open",
+            group="vatex:c2",
+            style="phrase",
+            origin="phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#1",
+        ),
+    ]
+
+
+def _caption(group, query, label="video"):
+    return RouterExample(
+        query=query,
+        label=label,
+        source="open",
+        group=group,
+        style="description",
+        origin=f"{group}#0",
+    )
+
+
+def test_phrase_items_take_each_source_of_a_label_in_turn():
+    examples = [
+        _caption("nextqa:a", "why does the boy wave"),
+        _caption("nextqa:a", "what does the boy hold"),
+        _caption("nextqa:b", "where is the dog going"),
+        _caption("nextqa:c", "how many people dance"),
+        _caption("vatex:x", "A man shovels snow."),
+        _caption("vatex:y", "A dog runs on a beach."),
+        _caption("coco:1", "A bowl of oranges.", "image"),
+        _caption("coco:2", "A red bus on a street.", "image"),
+    ]
+
+    items = open_router_phrase_items(examples, items_per_label=3)
+
+    assert [(i.group, i.query) for i in items] == [
+        ("nextqa:a", "why does the boy wave"),
+        ("vatex:x", "A man shovels snow."),
+        ("nextqa:b", "where is the dog going"),
+        ("coco:1", "A bowl of oranges."),
+        ("coco:2", "A red bus on a street."),
+    ]
+
+
+def test_recorded_phrases_round_trip(tmp_path):
+    path = tmp_path / "phrases.json"
+    phrases = [
+        RouterExample(
+            query="man shoveling snow",
+            label="video",
+            source="open",
+            group="vatex:c1",
+            style="phrase",
+            origin="phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#0",
+        )
+    ]
+
+    save_recorded_router_queries(phrases, path)
+
+    assert load_recorded_router_queries(path) == phrases
+
+
+def test_a_recorded_phrase_from_a_source_outside_the_manifest_is_refused(tmp_path):
+    path = tmp_path / "phrases.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "query": "man shoveling snow",
+                    "label": "video",
+                    "group": "msrvtt:v1",
+                    "origin": "phrase:msrvtt@0:x#0",
+                }
+            ]
+        )
+    )
+
+    with pytest.raises(ValueError) as raised:
+        load_recorded_router_queries(path)
+
+    assert str(raised.value) == (
+        "recorded query 'man shoveling snow' comes from msrvtt, which is not a "
+        "source in the open router manifest"
+    )
+
+
+def test_a_manifest_carries_its_recorded_phrases(tmp_path, fixture_files):
+    phrases = [
+        RouterExample(
+            query="snow shoveling",
+            label="video",
+            source="open",
+            group="clips:c1",
+            style="phrase",
+            origin="phrase:acme/clips@0123456789ab:data/clips.parquet#0",
+        ),
+        RouterExample(
+            query="dog on beach",
+            label="video",
+            source="open",
+            group="clips:c2",
+            style="phrase",
+            origin="phrase:acme/clips@0123456789ab:data/clips.parquet#1",
+        ),
+    ]
+    save_recorded_router_queries(phrases, tmp_path / "phrases.json")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"sources": [_source()], "phrases": "phrases.json"}))
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local(fixture_files)
+    )
+
+    # "dog on beach" is already a caption of c2, so its phrase is dropped.
+    assert [(e.query, e.group, e.style) for e in examples] == [
+        ("A man shovels snow off a driveway.", "clips:c1", "description"),
+        ("Someone clears snow at dusk", "clips:c1", "description"),
+        ("A dog runs along the beach and fetches a ball.", "clips:c2", "description"),
+        ("dog on beach", "clips:c2", "phrase"),
+        ("snow shoveling", "clips:c1", "phrase"),
+    ]
+
+
+def test_a_manifest_without_sources_is_refused(tmp_path):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"phrases": "phrases.json"}))
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(path)
+
+    assert str(raised.value) == f"open router manifest {path} has no sources"
+
+
+RECORDED_PHRASE_COUNTS = {"video": 192, "image": 197, "document": 178}
+RECORDED_PHRASE_FIELDS = ["group", "label", "origin", "query"]
+
+
+def _phrase_drift(rows):
+    """What a recorded phrase file breaks of what training needs from it,
+    checked against the shipped manifest and the generator's own rules."""
+    sources = {s.name: s for s in read_open_router_manifest()}
+    drift = []
+    counts = dict(sorted(Counter(row.get("label") for row in rows).items()))
+    if counts != dict(sorted(RECORDED_PHRASE_COUNTS.items())):
+        drift.append(f"label counts {counts}")
+    repeated = sorted(
+        g for g, n in Counter(row.get("group") for row in rows).items() if n > 1
+    )
+    if repeated:
+        drift.append(f"groups phrased twice {repeated}")
+    for i, row in enumerate(rows):
+        if sorted(row) != RECORDED_PHRASE_FIELDS:
+            drift.append(f"row {i} fields {sorted(row)}")
+            continue
+        source = sources.get(row["group"].split(":", 1)[0])
+        if source is None:
+            drift.append(f"row {i} group {row['group']} names no manifest source")
+            continue
+        if row["label"] != source.label:
+            drift.append(
+                f"row {i} label {row['label']}, its source's is {source.label}"
+            )
+        prefix = f"phrase:{source.hf_id}@{source.revision[:12]}:{source.file}#"
+        position = row["origin"].removeprefix(prefix)
+        if position == row["origin"] or not position.isdigit():
+            drift.append(f"row {i} origin {row['origin']}")
+        try:
+            RouterQueryGenerator._check(
+                "short_phrase", row["query"], {"source_id": row["group"]}
+            )
+        except ContentRejection as rejection:
+            drift.append(f"row {i} {rejection}")
+    return drift
+
+
+def _recorded_rows():
+    return json.loads(PHRASES.read_text())
+
+
+def test_the_recorded_phrases_hold_their_pinned_shape():
+    rows = _recorded_rows()
+
+    assert json.loads(MANIFEST.read_text())["phrases"] == PHRASES.name
+    assert len(rows) == sum(RECORDED_PHRASE_COUNTS.values())
+    assert _phrase_drift(rows) == []
+    assert len(load_recorded_router_queries(PHRASES)) == len(rows)
+
+
+def _same_label_pair(rows):
+    return next(j for j in range(1, len(rows)) if rows[j]["label"] == rows[0]["label"])
+
+
+def _other_label_pair(rows):
+    return next(j for j in range(1, len(rows)) if rows[j]["label"] != rows[0]["label"])
+
+
+def _drop_last(rows):
+    label = rows[-1]["label"]
+    counts = {**RECORDED_PHRASE_COUNTS, label: RECORDED_PHRASE_COUNTS[label] - 1}
+    return rows[:-1], [f"label counts {dict(sorted(counts.items()))}"]
+
+
+def _repeat_a_group(rows):
+    j = _same_label_pair(rows)
+    rows[j]["group"], rows[j]["origin"] = rows[0]["group"], rows[0]["origin"]
+    return rows, [f"groups phrased twice {[rows[0]['group']]}"]
+
+
+def _extra_field(rows):
+    rows[0]["style"] = "phrase"
+    return rows, [f"row 0 fields {sorted([*RECORDED_PHRASE_FIELDS, 'style'])}"]
+
+
+def _unknown_source(rows):
+    rows[0]["group"] = "msrvtt:v1"
+    return rows, ["row 0 group msrvtt:v1 names no manifest source"]
+
+
+def _swapped_labels(rows):
+    j = _other_label_pair(rows)
+    a, b = rows[0]["label"], rows[j]["label"]
+    rows[0]["label"], rows[j]["label"] = b, a
+    return rows, [
+        f"row 0 label {b}, its source's is {a}",
+        f"row {j} label {a}, its source's is {b}",
+    ]
+
+
+def _origin_of_another_revision(rows):
+    origin = rows[0]["origin"]
+    at = origin.index("@") + 1
+    rows[0]["origin"] = origin[:at] + "f" * 12 + origin[at + 12 :]
+    return rows, [f"row 0 origin {rows[0]['origin']}"]
+
+
+def _long_phrase(rows):
+    rows[0]["query"] = "one two three four five six seven"
+    return rows, [
+        "row 0 short_phrase query 'one two three four five six seven' "
+        "short_phrase must be 2 to 6 words"
+    ]
+
+
+def _phrase_naming_its_item(rows):
+    rows[0]["query"] = f"clip {rows[0]['group']}"
+    return rows, [
+        f"row 0 short_phrase query {rows[0]['query']!r} names its item's file"
+    ]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _drop_last,
+        _repeat_a_group,
+        _extra_field,
+        _unknown_source,
+        _swapped_labels,
+        _origin_of_another_revision,
+        _long_phrase,
+        _phrase_naming_its_item,
+    ],
+)
+def test_each_recorded_phrase_pin_fires_on_a_mutated_copy(mutate):
+    rows, expected = mutate(copy.deepcopy(_recorded_rows()))
+
+    assert _phrase_drift(rows) == expected
+
+
+CC0 = "http://creativecommons.org/publicdomain/zero/1.0/"
+
+
+@pytest.fixture
+def sound_files(tmp_path):
+    clips = tmp_path / "clips.json"
+    clips.write_text(
+        json.dumps(
+            {
+                "101": {
+                    "title": "rain_on_roof.wav",
+                    "description": "Heavy rain on tin roof.",
+                    "tags": ["rain", "roof"],
+                    "license": CC0,
+                    "uploader": "ann",
+                },
+                "102": {
+                    "title": "loop.wav",
+                    "description": "A drum loop.",
+                    "tags": ["drums"],
+                    "license": "http://creativecommons.org/licenses/by-nc/3.0/",
+                    "uploader": "dan",
+                },
+                "103": {
+                    "title": "dog bark.wav",
+                    "description": "A dog barks twice.",
+                    "tags": ["dog"],
+                    "license": "http://creativecommons.org/licenses/by/3.0/",
+                    "uploader": "bob",
+                },
+                "104": {
+                    "title": "cut.wav",
+                    "description": "A sampled cut.",
+                    "tags": [],
+                    "license": "http://creativecommons.org/licenses/sampling+/1.0/",
+                    "uploader": "eve",
+                },
+                "105": {
+                    "title": "dawn.wav",
+                    "description": "Birds at dawn.",
+                    "tags": [],
+                    "license": CC0,
+                    "uploader": "cy",
+                },
+            }
+        )
+    )
+    voices = tmp_path / "voices.parquet"
+    pd.DataFrame(
+        {
+            "id": ["u1", "u2"],
+            "text_description": [
+                "A female speaker talks slowly in a quiet room.",
+                "A man speaks fast with some background noise.",
+            ],
+            "text": ["The ship left at noon.", "Prices rose again this year."],
+        }
+    ).to_parquet(voices)
+    return {"acme/sounds": str(clips), "acme/voices": str(voices)}
+
+
+def _sounds(**overrides):
+    source = {
+        "name": "sounds",
+        "hf_id": "acme/sounds",
+        "revision": REVISION,
+        "license": "cc-by-4.0",
+        "label": "audio",
+        "file": "meta/clips.json",
+        "group_field": "key",
+        "item_fields": {"description": ["description", "tags"], "topic": "title"},
+        "row_license_field": "license",
+        "attribution_field": "uploader",
+        "limit": 2,
+    }
+    source.update(overrides)
+    return source
+
+
+def _voices():
+    return {
+        "name": "voices",
+        "hf_id": "acme/voices",
+        "revision": REVISION,
+        "license": "cc-by-4.0",
+        "label": "audio",
+        "file": "data/voices.parquet",
+        "group_field": "id",
+        "item_fields": {"description": "text_description", "transcript": "text"},
+        "limit": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            {"text_field": "description"},
+            "open router source sounds names both text_field and item_fields",
+        ),
+        (
+            {"item_fields": {}},
+            "open router source sounds names neither text_field nor item_fields",
+        ),
+        (
+            {"item_fields": {"title": "title"}},
+            "open router source sounds maps item field 'title', not one of "
+            "['description', 'topic', 'transcript']",
+        ),
+    ],
+)
+def test_a_source_names_either_its_query_text_or_its_item_fields(
+    tmp_path, overrides, message
+):
+    manifest = _manifest(tmp_path, [_sounds(**overrides)])
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == message
+
+
+def test_content_items_keep_permissively_licensed_rows_and_credit_them(
+    tmp_path, fixture_files, sound_files
+):
+    manifest = _manifest(tmp_path, [_source(), _sounds(), _voices()])
+
+    items = open_router_content_items(
+        manifest,
+        str(tmp_path / "cache"),
+        fetch=_local({**fixture_files, **sound_files}),
+    )
+
+    assert items == [
+        {
+            "source_id": "sounds:101",
+            "profile_name": "sounds",
+            "profile_type": "audio",
+            "description": "Heavy rain on tin roof.\nrain, roof",
+            "topic": "rain_on_roof.wav",
+            "origin": "acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        },
+        {
+            "source_id": "sounds:103",
+            "profile_name": "sounds",
+            "profile_type": "audio",
+            "description": "A dog barks twice.\ndog",
+            "topic": "dog bark.wav",
+            "origin": "acme/sounds@0123456789ab:meta/clips.json#2 by bob",
+        },
+        {
+            "source_id": "voices:u1",
+            "profile_name": "voices",
+            "profile_type": "audio",
+            "description": "A female speaker talks slowly in a quiet room.",
+            "transcript": "The ship left at noon.",
+            "origin": "acme/voices@0123456789ab:data/voices.parquet#0",
+        },
+    ]
+
+
+SOUND_QUERIES = {
+    "Heavy rain on tin roof.\nrain, roof": "rain on tin roof",
+    "A female speaker talks slowly in a quiet room.\nSpeech: The ship left at noon.": (
+        "woman reading about a ship"
+    ),
+}
+
+
+class _SoundWriter:
+    def __init__(self):
+        self.asked: list[tuple[str, str]] = []
+
+    async def __call__(self, medium, content):
+        self.asked.append((medium, content))
+        phrase = SOUND_QUERIES[content]
+        return {
+            "question": f"where is the recording of {phrase}?",
+            "short_phrase": phrase,
+            "request": f"play the {phrase} recording",
+            "description": f"a sound recording of {phrase}",
+        }
+
+
+async def test_every_query_kind_is_written_for_each_content_item():
+    items = [
+        {
+            "source_id": "sounds:101",
+            "profile_name": "sounds",
+            "profile_type": "audio",
+            "description": "Heavy rain on tin roof.\nrain, roof",
+            "topic": "rain_on_roof.wav",
+            "origin": "acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        },
+        {
+            "source_id": "voices:u1",
+            "profile_name": "voices",
+            "profile_type": "audio",
+            "description": "A female speaker talks slowly in a quiet room.",
+            "transcript": "The ship left at noon.",
+            "origin": "acme/voices@0123456789ab:data/voices.parquet#0",
+        },
+    ]
+    writer = _SoundWriter()
+    generator = RouterQueryGenerator(query_writer=writer, writer_timeout_seconds=30)
+
+    written = await write_open_router_queries(items, generator)
+
+    assert writer.asked == [
+        ("sound recording", "Heavy rain on tin roof.\nrain, roof"),
+        (
+            "sound recording",
+            "A female speaker talks slowly in a quiet room.\n"
+            "Speech: The ship left at noon.",
+        ),
+    ]
+    assert [(e.query, e.group, e.style, e.origin) for e in written] == [
+        (
+            "where is the recording of rain on tin roof?",
+            "sounds:101",
+            "question",
+            "written:acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        ),
+        (
+            "rain on tin roof",
+            "sounds:101",
+            "phrase",
+            "written:acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        ),
+        (
+            "play the rain on tin roof recording",
+            "sounds:101",
+            "description",
+            "written:acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        ),
+        (
+            "a sound recording of rain on tin roof",
+            "sounds:101",
+            "description",
+            "written:acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        ),
+        (
+            "where is the recording of woman reading about a ship?",
+            "voices:u1",
+            "question",
+            "written:acme/voices@0123456789ab:data/voices.parquet#0",
+        ),
+        (
+            "woman reading about a ship",
+            "voices:u1",
+            "description",
+            "written:acme/voices@0123456789ab:data/voices.parquet#0",
+        ),
+        (
+            "play the woman reading about a ship recording",
+            "voices:u1",
+            "description",
+            "written:acme/voices@0123456789ab:data/voices.parquet#0",
+        ),
+        (
+            "a sound recording of woman reading about a ship",
+            "voices:u1",
+            "description",
+            "written:acme/voices@0123456789ab:data/voices.parquet#0",
+        ),
+    ]
+    assert {(e.label, e.source) for e in written} == {("audio", "open")}
+
+
+def test_the_corpus_replays_written_queries_and_never_fetches_a_content_source(
+    tmp_path, fixture_files
+):
+    written = [
+        RouterExample(
+            query="rain on tin roof",
+            label="audio",
+            source="open",
+            group="sounds:101",
+            style="phrase",
+            origin="written:acme/sounds@0123456789ab:meta/clips.json#0 by ann",
+        )
+    ]
+    save_recorded_router_queries(written, tmp_path / "written.json")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {"sources": [_source(limit=1), _sounds()], "written": "written.json"}
+        )
+    )
+    fetched = []
+
+    def fetch(source, cache_dir):
+        fetched.append(source.name)
+        return fixture_files[source.hf_id]
+
+    examples = load_open_router_corpus(manifest, str(tmp_path / "cache"), fetch=fetch)
+
+    assert fetched == ["clips"]
+    assert [(e.query, e.label, e.group) for e in examples] == [
+        ("A man shovels snow off a driveway.", "video", "clips:c1"),
+        ("Someone clears snow at dusk", "video", "clips:c1"),
+        ("rain on tin roof", "audio", "sounds:101"),
+    ]
+
+
+RECORDED_WRITTEN_COUNTS = {
+    "fsd50k": 486,
+    "libritts_r_descriptions": 87,
+    "voxpopuli_en": 99,
+}
+
+
+def _written_drift(rows):
+    """What a recorded written-query file breaks of what training needs from
+    it, checked against the shipped manifest and the generator's own rules."""
+    sources = {s.name: s for s in read_open_router_manifest()}
+    drift = []
+    counts = dict(
+        sorted(Counter(row.get("group", "").split(":", 1)[0] for row in rows).items())
+    )
+    if counts != dict(sorted(RECORDED_WRITTEN_COUNTS.items())):
+        drift.append(f"source counts {counts}")
+    over = sorted(
+        g
+        for g, n in Counter(row.get("group") for row in rows).items()
+        if n > len(QUERY_KINDS)
+    )
+    if over:
+        drift.append(f"groups written more than once per kind {over}")
+    for i, row in enumerate(rows):
+        if sorted(row) != RECORDED_PHRASE_FIELDS:
+            drift.append(f"row {i} fields {sorted(row)}")
+            continue
+        source = sources.get(row["group"].split(":", 1)[0])
+        if source is None or not source.item_fields:
+            drift.append(f"row {i} group {row['group']} names no content source")
+            continue
+        if row["label"] != source.label:
+            drift.append(
+                f"row {i} label {row['label']}, its source's is {source.label}"
+            )
+        prefix = f"written:{source.hf_id}@{source.revision[:12]}:{source.file}#"
+        position, _, credit = row["origin"].removeprefix(prefix).partition(" by ")
+        if (
+            not row["origin"].startswith(prefix)
+            or not position.isdigit()
+            or bool(credit) != (source.attribution_field is not None)
+        ):
+            drift.append(f"row {i} origin {row['origin']}")
+        try:
+            RouterQueryGenerator._check(
+                "question", row["query"], {"source_id": row["group"]}
+            )
+        except ContentRejection as rejection:
+            drift.append(f"row {i} {rejection}")
+    return drift
+
+
+def _written_rows():
+    return json.loads(WRITTEN.read_text())
+
+
+def test_the_recorded_written_queries_hold_their_pinned_shape():
+    rows = _written_rows()
+
+    assert json.loads(MANIFEST.read_text())["written"] == WRITTEN.name
+    assert len(rows) == sum(RECORDED_WRITTEN_COUNTS.values())
+    assert _written_drift(rows) == []
+    assert len(load_recorded_router_queries(WRITTEN)) == len(rows)
+
+
+def _first_of(rows, source):
+    return next(i for i, row in enumerate(rows) if row["group"].startswith(source))
+
+
+def _drop_last_written(rows):
+    source = rows[-1]["group"].split(":", 1)[0]
+    counts = {**RECORDED_WRITTEN_COUNTS, source: RECORDED_WRITTEN_COUNTS[source] - 1}
+    return rows[:-1], [f"source counts {dict(sorted(counts.items()))}"]
+
+
+def _five_for_one_item(rows):
+    sizes = Counter(row["group"] for row in rows)
+    group = next(g for g, n in sizes.items() if n == len(QUERY_KINDS))
+    first = next(row for row in rows if row["group"] == group)
+    other = next(
+        row
+        for row in rows
+        if row["group"] != group and row["group"].split(":")[0] == group.split(":")[0]
+    )
+    other["group"], other["origin"] = group, first["origin"]
+    return rows, [f"groups written more than once per kind {[group]}"]
+
+
+def _written_extra_field(rows):
+    rows[0]["kind"] = "question"
+    return rows, [f"row 0 fields {sorted([*RECORDED_PHRASE_FIELDS, 'kind'])}"]
+
+
+def _query_source_group(rows):
+    group = rows[0]["group"]
+    rows[0]["group"] = "coco:57870"
+    counts = dict(
+        sorted(
+            {
+                **RECORDED_WRITTEN_COUNTS,
+                group.split(":")[0]: RECORDED_WRITTEN_COUNTS[group.split(":")[0]] - 1,
+                "coco": 1,
+            }.items()
+        )
+    )
+    return rows, [
+        f"source counts {counts}",
+        "row 0 group coco:57870 names no content source",
+    ]
+
+
+def _written_wrong_label(rows):
+    rows[0]["label"] = "video"
+    return rows, ["row 0 label video, its source's is audio"]
+
+
+def _uncredited_fsd50k(rows):
+    i = _first_of(rows, "fsd50k:")
+    rows[i]["origin"] = rows[i]["origin"].split(" by ")[0]
+    return rows, [f"row {i} origin {rows[i]['origin']}"]
+
+
+def _credited_voxpopuli(rows):
+    i = _first_of(rows, "voxpopuli_en:")
+    rows[i]["origin"] += " by someone"
+    return rows, [f"row {i} origin {rows[i]['origin']}"]
+
+
+def _written_of_another_revision(rows):
+    origin = rows[0]["origin"]
+    at = origin.index("@") + 1
+    rows[0]["origin"] = origin[:at] + "f" * 12 + origin[at + 12 :]
+    return rows, [f"row 0 origin {rows[0]['origin']}"]
+
+
+def _narrating_the_user(rows):
+    rows[0]["query"] = "the user wants rain sounds"
+    return rows, [
+        "row 0 question query 'the user wants rain sounds' narrates the user "
+        "instead of searching"
+    ]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _drop_last_written,
+        _five_for_one_item,
+        _written_extra_field,
+        _query_source_group,
+        _written_wrong_label,
+        _uncredited_fsd50k,
+        _credited_voxpopuli,
+        _written_of_another_revision,
+        _narrating_the_user,
+    ],
+)
+def test_each_recorded_written_pin_fires_on_a_mutated_copy(mutate):
+    rows, expected = mutate(copy.deepcopy(_written_rows()))
+
+    assert _written_drift(rows) == expected
+
+
+def test_a_failed_content_fetch_raises_naming_the_source(tmp_path):
+    manifest = _manifest(tmp_path, [_sounds()])
+
+    def unreachable(source, cache_dir):
+        raise ConnectionError("hub unreachable")
+
+    with pytest.raises(RuntimeError) as raised:
+        open_router_content_items(manifest, str(tmp_path / "cache"), fetch=unreachable)
+
+    assert str(raised.value) == (
+        f"could not fetch open router source sounds (acme/sounds@{REVISION} "
+        "meta/clips.json)"
+    )
+    assert str(raised.value.__cause__) == "hub unreachable"

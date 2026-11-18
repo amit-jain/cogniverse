@@ -15,6 +15,7 @@ import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
+from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 import pandas as pd
@@ -37,6 +38,7 @@ from cogniverse_core.common.router_vocabulary import (
 from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
 from cogniverse_finetuning.dataset.method_selector import TrainingMethodSelector
+from cogniverse_finetuning.dataset.open_router_corpus import load_open_router_corpus
 from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExtractor
 from cogniverse_finetuning.dataset.router_dataset import (
     RouterExample,
@@ -454,6 +456,8 @@ class OrchestrationConfig:
     seed: int = 13
     device: Optional[str] = None
     shared_adapter_id: Optional[str] = None  # __system__ adapter to start from
+    open_corpus_manifest: Optional[str] = None  # __system__ runs; None = shipped
+    open_corpus_cache_dir: str = "outputs/open_router_corpus"
 
     # Output
     output_dir: str = "outputs/adapters"
@@ -960,14 +964,32 @@ class FinetuningOrchestrator:
         labels = RouterLabels(
             instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
         )
-        reviewed = await routed_examples(self.provider, config.project, ROUTER_INDEXES)
-        generated = _generated_router_examples(
-            await self._load_approved_synthetic(config)
-        )
+        if config.tenant_id == SYSTEM_TENANT_ID:
+            reviewed, generated = [], []
+            opened = await asyncio.to_thread(
+                load_open_router_corpus,
+                Path(config.open_corpus_manifest)
+                if config.open_corpus_manifest
+                else None,
+                config.open_corpus_cache_dir,
+            )
+        else:
+            opened = []
+            reviewed = await routed_examples(
+                self.provider, config.project, ROUTER_INDEXES
+            )
+            generated = _generated_router_examples(
+                await self._load_approved_synthetic(config)
+            )
         requested = 0
         approved_batch = None
         shortfall = config.min_router_examples - len(reviewed) - len(generated)
-        if shortfall > 0 and config.generate_synthetic:
+        # __system__ owns no items to generate router queries from.
+        if (
+            shortfall > 0
+            and config.generate_synthetic
+            and config.tenant_id != SYSTEM_TENANT_ID
+        ):
             selector = TrainingMethodSelector(
                 synthetic_service=self.synthetic_service,
                 approval_agent=self.approval_agent,
@@ -986,14 +1008,15 @@ class FinetuningOrchestrator:
             generated = _generated_router_examples(
                 await self._load_approved_synthetic(config)
             )
-        if len(reviewed) + len(generated) < config.min_router_examples:
+        if len(reviewed) + len(generated) + len(opened) < config.min_router_examples:
             raise ValueError(
                 f"gateway_router training for {config.tenant_id} has "
-                f"{len(reviewed)} reviewed and {len(generated)} generated examples, "
-                f"below min_router_examples={config.min_router_examples}"
+                f"{len(reviewed)} reviewed, {len(generated)} generated and "
+                f"{len(opened)} open examples, below "
+                f"min_router_examples={config.min_router_examples}"
             )
 
-        split_source = reviewed if reviewed else generated
+        split_source = reviewed or generated or opened
         split_train, holdout = group_split(
             split_source, config.router_holdout_fraction, config.seed
         )
@@ -1047,7 +1070,7 @@ class FinetuningOrchestrator:
             await correct(active.adapter_path) if active is not None else None,
         )
         counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
-        for example in reviewed + generated:
+        for example in reviewed + generated + opened:
             counts[example.source] += 1
         result = OrchestrationResult(
             model_type="classifier",
@@ -1100,6 +1123,11 @@ class FinetuningOrchestrator:
         that tenant's routing into this one."""
         if config.shared_adapter_id is None:
             return None
+        if config.tenant_id == SYSTEM_TENANT_ID:
+            raise ValueError(
+                f"the {SYSTEM_TENANT_ID} router adapter trains from the base model; "
+                "shared_adapter_id is for tenant runs"
+            )
         shared = await asyncio.to_thread(
             self._get_registry(config).get_adapter, config.shared_adapter_id
         )

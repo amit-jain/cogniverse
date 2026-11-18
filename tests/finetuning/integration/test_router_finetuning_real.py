@@ -831,3 +831,181 @@ async def test_a_shared_adapter_outside_the_system_tenant_is_refused(
     )
     assert str(missing.value) == "shared adapter nope is not in the registry"
     assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []
+
+
+def _small_open_manifest(tmp_path, **overrides):
+    from dataclasses import asdict
+
+    from cogniverse_finetuning.dataset.open_router_corpus import (
+        read_open_router_manifest,
+    )
+
+    sources = {s.name: s for s in read_open_router_manifest()}
+    path = tmp_path / "open_manifest.json"
+    path.write_text(
+        json.dumps(
+            {
+                "sources": [
+                    {**asdict(sources[name]), "limit": 12, **overrides}
+                    for name in ("nextqa", "gqa", "vidore_v2_economics")
+                ]
+            }
+        )
+    )
+    return path
+
+
+def _system_orchestrator(telemetry_manager, phoenix_container, registry):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    telemetry_manager.register_project(
+        tenant_id=SYSTEM_TENANT_ID,
+        project_name="experiments",
+        otlp_endpoint=phoenix_container["grpc_endpoint"],
+        http_endpoint=phoenix_container["http_endpoint"],
+        use_sync_export=True,
+    )
+    return FinetuningOrchestrator(
+        telemetry_provider=telemetry_manager.get_provider(
+            tenant_id=SYSTEM_TENANT_ID, project_name="experiments"
+        ),
+        telemetry_manager=telemetry_manager,
+        registry=registry,
+    )
+
+
+async def test_the_shared_adapter_trains_on_open_examples_only(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+):
+    from cogniverse_finetuning.dataset.open_router_corpus import (
+        load_open_router_corpus,
+    )
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    manifest = _small_open_manifest(tmp_path)
+    cache = str(tmp_path / "open_cache")
+    expected = load_open_router_corpus(manifest, cache)
+    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+
+    result = await orchestrator.run(
+        _config(
+            SYSTEM_TENANT_ID,
+            "cogniverse-__system__-routing",
+            str(tiny_gliclass(tmp_path / "base")),
+            tmp_path / "out",
+            min_router_examples=30,
+            open_corpus_manifest=str(manifest),
+            open_corpus_cache_dir=cache,
+        )
+    )
+
+    assert sorted({e.label for e in expected}) == ["document", "image", "video"]
+    assert result.metrics["counts"] == {
+        "real": 0,
+        "annotated": 0,
+        "generated": 0,
+        "open": len(expected),
+    }
+    assert (
+        result.metrics["train_examples"] + result.metrics["holdout_examples"]
+    ) == len(expected)
+    registered = registry.get_adapter(result.adapter_id)
+    assert (
+        registered.tenant_id,
+        registered.agent_type,
+        registered.model_type,
+        registered.status,
+    ) == (
+        SYSTEM_TENANT_ID,
+        "gateway_router",
+        "classifier",
+        "active" if result.promotion.decision == "promote" else "inactive",
+    )
+
+
+async def test_a_shared_run_with_an_unreachable_source_raises_and_registers_nothing(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    missing = "0" * 40
+    manifest = _small_open_manifest(tmp_path, revision=missing)
+    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    before = {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)}
+
+    with pytest.raises(RuntimeError) as raised:
+        await orchestrator.run(
+            _config(
+                SYSTEM_TENANT_ID,
+                "cogniverse-__system__-routing",
+                str(tiny_gliclass(tmp_path / "base")),
+                tmp_path / "out",
+                open_corpus_manifest=str(manifest),
+                open_corpus_cache_dir=str(tmp_path / "open_cache"),
+            )
+        )
+
+    assert str(raised.value) == (
+        f"could not fetch open router source nextqa (lmms-eval/NExTQA@{missing} "
+        "OE/train-00000-of-00001.parquet)"
+    )
+    assert {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)} == before
+
+
+async def test_the_shared_adapter_does_not_start_from_another_shared_adapter(
+    telemetry_manager, phoenix_container, registry, tmp_path
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+
+    with pytest.raises(ValueError) as raised:
+        await orchestrator.run(
+            _config(
+                SYSTEM_TENANT_ID,
+                "cogniverse-__system__-routing",
+                "base",
+                tmp_path / "out",
+                shared_adapter_id="any",
+            )
+        )
+
+    assert str(raised.value) == (
+        "the __system__ router adapter trains from the base model; "
+        "shared_adapter_id is for tenant runs"
+    )
+
+
+async def test_below_the_floor_without_generation_raises_with_the_counts(
+    telemetry_manager, phoenix_container, registry, tmp_path
+):
+    tenant_id, project, provider = await _seed_reviewed_decisions(
+        telemetry_manager, phoenix_container
+    )
+    assert len(await _settled_examples(provider, project)) == len(QUERIES)
+    orchestrator = FinetuningOrchestrator(
+        telemetry_provider=provider,
+        telemetry_manager=telemetry_manager,
+        registry=registry,
+    )
+
+    with pytest.raises(ValueError) as raised:
+        await orchestrator.run(
+            _config(
+                tenant_id, project, "base", tmp_path / "out", min_router_examples=50
+            )
+        )
+
+    assert str(raised.value) == (
+        f"gateway_router training for {tenant_id} has 20 reviewed, 0 generated "
+        "and 0 open examples, below min_router_examples=50"
+    )
+    assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []

@@ -371,6 +371,59 @@ labels outside `labels` give no example; store failures raise. `group_split`
 holds out whole groups per label until each label's holdout reaches the
 fraction; a label with one group stays in training.
 
+`dataset/open_router_corpus.py` reads `open` examples from public datasets
+listed in `dataset/open_router_corpus.json`. Each source names a Hugging Face
+dataset, a 40-hex commit `revision`, its text `license`, the index `label`,
+one parquet or JSON `file` (a JSON object keyed by item id, the key read as
+column `key`), the `group_field`, and `limit` and `where` for which rows to
+take. A query source names the `text_field` holding query text and `per_row`
+texts to take; a content source names `item_fields`, mapping the generator's
+item fields (`description`, `transcript`, `topic`) to a column or a list of
+columns joined by newlines (a list cell joined by commas). With
+`row_license_field`, a row is taken only when its own license (a Creative
+Commons URL or id) is in `ALLOWED_LICENSES`; `attribution_field` credits each
+row in its origin as ` by <value>`. The manifest's optional `phrases` and
+`written` name recorded query files, relative to the manifest.
+
+```text
+read_open_router_manifest(path=None) -> list[OpenRouterSource]
+load_open_router_corpus(manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> list[RouterExample]
+open_router_phrase_items(examples, items_per_label) -> list[RouterExample]
+async write_open_router_phrases(items, generator) -> list[RouterExample]
+open_router_content_items(manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> list[dict]
+async write_open_router_queries(items, generator) -> list[RouterExample]
+save_recorded_router_queries(rows, path)
+load_recorded_router_queries(path, manifest=None) -> list[RouterExample]
+```
+
+The manifest read refuses a source that is unpinned, has no license, is
+licensed outside `ALLOWED_LICENSES` (CC0, CC BY 3.0/4.0, MIT, Apache-2.0), is
+labelled outside the router indexes, names both or neither of `text_field`
+and `item_fields`, or maps an item field outside the three. The load reads
+only the query sources: the first `limit` taken rows, up to `per_row` texts
+each, grouped by source and `group_field`, a query repeated within a label
+kept once, `RuntimeError` naming the source when its file cannot be fetched;
+then it appends the recorded `phrases` and `written` queries.
+`open_router_phrase_items` picks the first example of up to
+`items_per_label` items per label, taking items in turn from each source of
+the label; `write_open_router_phrases` has a `RouterQueryGenerator` write
+queries for them and keeps the short phrases, each in its item's group; the
+open datasets hold almost none. `open_router_content_items` turns each taken
+row of the content sources into a generator item (`source_id`
+`<source>:<group>`, the source's name and label as profile, the mapped
+fields, the row's `origin`); `write_open_router_queries` keeps every query
+kind the generator writes for them. `save_recorded_router_queries` records
+either set; `load_recorded_router_queries` refuses a query whose group names
+a source the manifest does not list. The shipped recordings
+(`dataset/open_router_phrases.json`, `dataset/open_router_written.json`) were
+written by the student LM; `scripts/record_open_router_queries.py phrases
+--items-per-label N --api-base URL` and `... written --api-base URL`
+re-record them, saving after every batch and skipping items already written.
+The shipped manifest covers video (NExT-QA, VATEX), image (COCO Captions,
+GQA), document (ViDoRe v3 and v2 English queries) and audio (FSD50K clips
+under CC0 or CC BY, credited to their uploader; LibriTTS-R speaker
+descriptions with transcripts; VoxPopuli English transcripts).
+
 ### Preference pairs
 
 ```text
@@ -1122,6 +1175,8 @@ embedding path.
 | Classifier | `seed` | `int` | `13` |
 | Classifier | `device` | `Optional[str]` | `None` (CUDA when available) |
 | Classifier | `shared_adapter_id` | `Optional[str]` | `None` |
+| Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
+| Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
@@ -1135,7 +1190,10 @@ GLiClass index router; any other agent type, or `backend="remote"`, raises
 `ValueError`. With `shared_adapter_id`, the run starts from that adapter's
 weights and scores the shared adapter in place of the bare base; the id must
 name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
-`metrics["shared_adapter_id"]`. The run:
+`metrics["shared_adapter_id"]`. A `__system__` run trains the shared adapter
+itself: it reads only `load_open_router_corpus(open_corpus_manifest,
+open_corpus_cache_dir)`, requests no synthetic examples, holds out a group
+split of the open examples, and refuses `shared_adapter_id`. A tenant run:
 
 1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
    approved generated router queries;
