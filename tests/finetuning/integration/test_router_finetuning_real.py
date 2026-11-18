@@ -694,3 +694,140 @@ async def test_remote_backend_is_refused_for_classifier_training(
     assert str(raised.value) == (
         "classifier training runs on the local backend only, not 'remote'"
     )
+
+
+async def _register_router_adapter(registry, tenant_id, base, out_dir, label):
+    from cogniverse_core.common.router_vocabulary import (
+        ROUTER_CRITERIA,
+        ROUTER_INSTRUCTION,
+    )
+    from cogniverse_finetuning.dataset.router_dataset import RouterExample
+    from cogniverse_finetuning.training.classifier_trainer import (
+        ClassifierFinetuner,
+        RouterLabels,
+    )
+
+    trained = await ClassifierFinetuner(base, str(out_dir)).train(
+        [
+            RouterExample(
+                query=query,
+                label=label,
+                source="open",
+                group=f"q{i}",
+                style="phrase",
+                origin=f"q{i}",
+            )
+            for i, query in enumerate(QUERIES)
+        ],
+        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
+        {
+            "epochs": 6,
+            "batch_size": 8,
+            "learning_rate": 5e-3,
+            "head_learning_rate": 5e-3,
+            "lora_r": 4,
+            "lora_alpha": 8,
+            "lora_dropout": 0.0,
+            "seed": 13,
+            "device": "cpu",
+        },
+    )
+    return registry.register_adapter(
+        tenant_id=tenant_id,
+        name="classifier_lora_gateway_router",
+        version="1.0.0",
+        base_model=base,
+        model_type="classifier",
+        training_method="classifier_lora",
+        adapter_path=trained["adapter_path"],
+        agent_type="gateway_router",
+    )
+
+
+async def test_a_tenant_run_starts_from_the_shared_adapter_and_records_it(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    tenant_id, project, provider = await _seed_reviewed_decisions(
+        telemetry_manager, phoenix_container
+    )
+    assert len(await _settled_examples(provider, project)) == len(QUERIES)
+    base = str(tiny_gliclass(tmp_path / "base"))
+    shared_id = await _register_router_adapter(
+        registry, SYSTEM_TENANT_ID, base, tmp_path / "shared", "audio"
+    )
+    orchestrator = FinetuningOrchestrator(
+        telemetry_provider=provider,
+        telemetry_manager=telemetry_manager,
+        registry=registry,
+    )
+
+    result = await orchestrator.run(
+        _config(
+            tenant_id,
+            project,
+            base,
+            tmp_path / "out",
+            shared_adapter_id=shared_id,
+            epochs=0,
+        )
+    )
+
+    # No training steps: the candidate is what the run started from, so it
+    # scores the shared adapter's 1.0, not the base's 0.0.
+    assert (
+        result.promotion.decision,
+        result.promotion.candidate_accuracy,
+        result.promotion.base_accuracy,
+        result.promotion.active_accuracy,
+    ) == ("keep", 1.0, 1.0, None)
+    assert result.metrics["shared_adapter_id"] == shared_id
+    assert registry.get_adapter(result.adapter_id).metrics["shared_adapter_id"] == (
+        shared_id
+    )
+    assert registry.get_active_adapter(tenant_id, "gateway_router") is None
+
+
+async def test_a_shared_adapter_outside_the_system_tenant_is_refused(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+):
+    tenant_id, project, provider = await _seed_reviewed_decisions(
+        telemetry_manager, phoenix_container
+    )
+    base = str(tiny_gliclass(tmp_path / "base"))
+    other_tenant = f"acme_other_{uuid.uuid4().hex[:8]}"
+    foreign_id = await _register_router_adapter(
+        registry, other_tenant, base, tmp_path / "foreign", "audio"
+    )
+    orchestrator = FinetuningOrchestrator(
+        telemetry_provider=provider,
+        telemetry_manager=telemetry_manager,
+        registry=registry,
+    )
+
+    with pytest.raises(ValueError) as foreign:
+        await orchestrator.run(
+            _config(
+                tenant_id, project, base, tmp_path / "a", shared_adapter_id=foreign_id
+            )
+        )
+    with pytest.raises(ValueError) as missing:
+        await orchestrator.run(
+            _config(tenant_id, project, base, tmp_path / "b", shared_adapter_id="nope")
+        )
+
+    assert str(foreign.value) == (
+        f"shared adapter {foreign_id} belongs to {other_tenant}/gateway_router, "
+        "not __system__/gateway_router"
+    )
+    assert str(missing.value) == "shared adapter nope is not in the registry"
+    assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []

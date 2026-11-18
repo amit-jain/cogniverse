@@ -92,7 +92,7 @@ class ClassifierFinetuner:
         config: Dict[str, Any],
     ) -> Dict[str, Any]:
         import torch
-        from peft import LoraConfig, get_peft_model
+        from peft import LoraConfig, PeftModel, get_peft_model
         from peft.tuners.lora import LoraLayer
 
         seed = int(config["seed"])
@@ -112,15 +112,25 @@ class ClassifierFinetuner:
             if name not in ("model", "encoder_model")
             and any(True for _ in module.parameters())
         ]
-        lora_config = LoraConfig(
-            r=int(config["lora_r"]),
-            lora_alpha=int(config["lora_alpha"]),
-            lora_dropout=float(config["lora_dropout"]),
-            target_modules=r".*encoder_model\..*\.(" + "|".join(targets) + r")$",
-            modules_to_save=heads,
-        )
+        init_adapter_dir = config.get("init_adapter_dir")
+        if init_adapter_dir is not None:
+            _require_matching_shared_adapter(init_adapter_dir, labels, config)
         try:
-            peft_model = get_peft_model(model, lora_config)
+            if init_adapter_dir is None:
+                lora_config = LoraConfig(
+                    r=int(config["lora_r"]),
+                    lora_alpha=int(config["lora_alpha"]),
+                    lora_dropout=float(config["lora_dropout"]),
+                    target_modules=r".*encoder_model\..*\.("
+                    + "|".join(targets)
+                    + r")$",
+                    modules_to_save=heads,
+                )
+                peft_model = get_peft_model(model, lora_config)
+            else:
+                peft_model = PeftModel.from_pretrained(
+                    model, init_adapter_dir, is_trainable=True
+                )
         except Exception as exc:
             raise LoRAApplicationError(self.base_model, targets) from exc
         peft_model.to(device)
@@ -219,6 +229,29 @@ class ClassifierFinetuner:
         model = ClassifierFinetuner.load(model_dir, adapter_dir, device)
         _, pipe = _load_base_pipe(model, model_dir, device)
         return _probabilities(model, pipe, queries, labels)
+
+
+def _require_matching_shared_adapter(
+    adapter_dir: str, labels: RouterLabels, config: Dict[str, Any]
+) -> None:
+    """A tenant run continues the shared adapter only with its LoRA shape and
+    its router labels; anything else would train a different classifier."""
+    saved = json.loads((Path(adapter_dir) / "adapter_config.json").read_text())
+    wanted = (int(config["lora_r"]), int(config["lora_alpha"]))
+    if (saved["r"], saved["lora_alpha"]) != wanted:
+        raise ValueError(
+            f"shared adapter {adapter_dir} was trained with lora_r={saved['r']}, "
+            f"lora_alpha={saved['lora_alpha']}, not lora_r={wanted[0]}, "
+            f"lora_alpha={wanted[1]}"
+        )
+    stored = RouterLabels.from_dict(
+        json.loads((Path(adapter_dir) / ROUTER_LABELS_FILE).read_text())
+    )
+    if stored != labels:
+        raise ValueError(
+            f"shared adapter {adapter_dir} was trained with other router labels "
+            "than this run's"
+        )
 
 
 def _load_base(model_dir: str, device: str):

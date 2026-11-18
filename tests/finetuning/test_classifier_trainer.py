@@ -321,3 +321,67 @@ async def test_the_local_backend_trains_and_returns_the_saved_adapter(base, tmp_
         "router_labels.json",
     ]
     assert [e["epoch"] for e in result.metrics["epochs"]] == [1, 2]
+
+
+async def test_training_from_a_shared_adapter_starts_from_its_weights(base, tmp_path):
+    from safetensors.torch import load_file
+
+    shared = await ClassifierFinetuner(base, str(tmp_path / "shared")).train(
+        _examples(16, lambda i: "video"), LABELS, CONFIG
+    )
+
+    tenant = await ClassifierFinetuner(base, str(tmp_path / "tenant")).train(
+        _examples(16, lambda i: "audio"),
+        LABELS,
+        {**CONFIG, "epochs": 0, "init_adapter_dir": shared["adapter_path"]},
+    )
+
+    started = load_file(f"{tenant['adapter_path']}/adapter_model.safetensors")
+    parent = load_file(f"{shared['adapter_path']}/adapter_model.safetensors")
+    assert sorted(started) == sorted(parent)
+    assert [k for k in parent if not started[k].equal(parent[k])] == []
+    assert ClassifierFinetuner.predict(
+        base, tenant["adapter_path"], ["man lifting", "music speech"], LABELS
+    ) == ClassifierFinetuner.predict(
+        base, shared["adapter_path"], ["man lifting", "music speech"], LABELS
+    )
+
+
+async def test_a_shared_adapter_with_other_lora_settings_is_refused(base, tmp_path):
+    shared = await ClassifierFinetuner(base, str(tmp_path / "shared")).train(
+        _examples(8, lambda i: "video"), LABELS, CONFIG
+    )
+
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner(base, str(tmp_path / "tenant")).train(
+            _examples(8, lambda i: "audio"),
+            LABELS,
+            {**CONFIG, "lora_r": 8, "init_adapter_dir": shared["adapter_path"]},
+        )
+
+    assert str(raised.value) == (
+        f"shared adapter {shared['adapter_path']} was trained with lora_r=4, "
+        "lora_alpha=8, not lora_r=8, lora_alpha=8"
+    )
+
+
+async def test_a_shared_adapter_with_other_labels_is_refused(base, tmp_path):
+    shared = await ClassifierFinetuner(base, str(tmp_path / "shared")).train(
+        _examples(8, lambda i: "video"), LABELS, CONFIG
+    )
+    other = RouterLabels(
+        instruction=LABELS.instruction,
+        criteria={**LABELS.criteria, "video": "Videos: moving pictures"},
+    )
+
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner(base, str(tmp_path / "tenant")).train(
+            _examples(8, lambda i: "audio"),
+            other,
+            {**CONFIG, "init_adapter_dir": shared["adapter_path"]},
+        )
+
+    assert str(raised.value) == (
+        f"shared adapter {shared['adapter_path']} was trained with other router "
+        "labels than this run's"
+    )

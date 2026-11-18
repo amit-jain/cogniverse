@@ -70,6 +70,7 @@ from cogniverse_finetuning.training.classifier_trainer import (
     ClassifierFinetuner,
     RouterLabels,
 )
+from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.providers.base import (
     DatasetNotFoundError,
@@ -452,6 +453,7 @@ class OrchestrationConfig:
     lora_dropout: float = 0.05
     seed: int = 13
     device: Optional[str] = None
+    shared_adapter_id: Optional[str] = None  # __system__ adapter to start from
 
     # Output
     output_dir: str = "outputs/adapters"
@@ -954,6 +956,7 @@ class FinetuningOrchestrator:
             raise ValueError(
                 f"classifier training trains gateway_router, not {config.agent_type!r}"
             )
+        shared = await self._shared_router_adapter(config)
         labels = RouterLabels(
             instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
         )
@@ -1014,6 +1017,8 @@ class FinetuningOrchestrator:
             "seed": config.seed,
             "device": config.device,
         }
+        if shared is not None:
+            training_config["init_adapter_dir"] = shared.adapter_path
         trained = await self._create_backend(config).train_classifier(
             train, labels, config.base_model, output_dir, training_config
         )
@@ -1038,7 +1043,7 @@ class FinetuningOrchestrator:
 
         decision = decide_promotion(
             await correct(trained.adapter_path),
-            await correct(None),
+            await correct(shared.adapter_path if shared is not None else None),
             await correct(active.adapter_path) if active is not None else None,
         )
         counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
@@ -1056,6 +1061,7 @@ class FinetuningOrchestrator:
                 "holdout_examples": len(holdout),
                 "style_mix": style_mix(train),
                 "promotion": asdict(decision),
+                "shared_adapter_id": config.shared_adapter_id,
             },
             base_model=config.base_model,
             lora_config={
@@ -1087,6 +1093,30 @@ class FinetuningOrchestrator:
                     f"for tenant {config.tenant_id}"
                 ) from error
         return result
+
+    async def _shared_router_adapter(self, config: OrchestrationConfig):
+        """The ``__system__`` router adapter a tenant run starts from, or
+        None. Another tenant's adapter is refused: training on it would carry
+        that tenant's routing into this one."""
+        if config.shared_adapter_id is None:
+            return None
+        shared = await asyncio.to_thread(
+            self._get_registry(config).get_adapter, config.shared_adapter_id
+        )
+        if shared is None:
+            raise ValueError(
+                f"shared adapter {config.shared_adapter_id} is not in the registry"
+            )
+        if (shared.tenant_id, shared.agent_type) != (
+            SYSTEM_TENANT_ID,
+            "gateway_router",
+        ):
+            raise ValueError(
+                f"shared adapter {config.shared_adapter_id} belongs to "
+                f"{shared.tenant_id}/{shared.agent_type}, not "
+                f"{SYSTEM_TENANT_ID}/gateway_router"
+            )
+        return shared
 
     async def _run_llm_finetuning(
         self, config: OrchestrationConfig

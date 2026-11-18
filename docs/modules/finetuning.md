@@ -946,7 +946,10 @@ its config declares. AdamW uses `learning_rate` for LoRA and
 label logits. The adapter is saved under `<output_dir>/adapter` with
 `router_labels.json`; `train` returns `adapter_path` and `metrics`
 (`epochs`, `wrapped_linears`, `trainable_params`, `head_params`). Target
-modules peft cannot attach raise `LoRAApplicationError`. Trainings and model
+modules peft cannot attach raise `LoRAApplicationError`. `init_adapter_dir`
+in the config continues a saved adapter instead of starting new LoRA weights;
+its `lora_r`/`lora_alpha` and `router_labels.json` must match the run's, else
+`ValueError`. Trainings and model
 loads in one process take turns, because weight init and dropout draw from
 torch's process-wide generator; `predict` and `load` block while a training
 runs.
@@ -1118,6 +1121,7 @@ embedding path.
 | Classifier | `lora_r` / `lora_alpha` / `lora_dropout` | `int` / `int` / `float` | `16` / `32` / `0.05` |
 | Classifier | `seed` | `int` | `13` |
 | Classifier | `device` | `Optional[str]` | `None` (CUDA when available) |
+| Classifier | `shared_adapter_id` | `Optional[str]` | `None` |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
@@ -1128,7 +1132,10 @@ method selection and always uses the SFT backend.
 
 `model_type="classifier"` with `agent_type="gateway_router"` trains the
 GLiClass index router; any other agent type, or `backend="remote"`, raises
-`ValueError`. The run:
+`ValueError`. With `shared_adapter_id`, the run starts from that adapter's
+weights and scores the shared adapter in place of the bare base; the id must
+name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
+`metrics["shared_adapter_id"]`. The run:
 
 1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
    approved generated router queries;
