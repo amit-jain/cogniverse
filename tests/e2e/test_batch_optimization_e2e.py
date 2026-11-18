@@ -4326,10 +4326,9 @@ class TestProfileOptimization:
             )
 
 
-# A port nothing in the runtime pod binds. The telemetry endpoint env carries
-# no ":4317", so TelemetryManager.get_provider hands the dataset HTTP client
-# the same host:port and the artifact read lands on a closed socket. Only the
-# one invocation that carries this env sees it; the serving process does not.
+# A port nothing in the runtime pod binds. Both telemetry endpoint variables
+# name it, so the CLI's dataset reads land on a closed socket. Only the one
+# invocation that carries this env sees it; the serving process does not.
 UNREACHABLE_TELEMETRY_ENDPOINT = "127.0.0.1:59599"
 UNREACHABLE_TELEMETRY_HTTP_ENDPOINT = f"http://{UNREACHABLE_TELEMETRY_ENDPOINT}"
 
@@ -4492,7 +4491,10 @@ class TestProfileGroundTruthContract:
             PROFILE_SELECTION_GROUND_TRUTH_BLOB_KIND,
             PROFILE_SELECTION_GROUND_TRUTH_BLOB_KEY,
         )
-        env_overrides = {"TELEMETRY_OTLP_ENDPOINT": UNREACHABLE_TELEMETRY_ENDPOINT}
+        env_overrides = {
+            "TELEMETRY_OTLP_ENDPOINT": UNREACHABLE_TELEMETRY_ENDPOINT,
+            "TELEMETRY_HTTP_ENDPOINT": UNREACHABLE_TELEMETRY_HTTP_ENDPOINT,
+        }
 
         presence = _exec_optimization_cli_in_pod(
             "profile-ground-truth-check",
