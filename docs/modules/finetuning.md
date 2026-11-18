@@ -379,7 +379,7 @@ the open ones); generated examples beside reviewed ones only train.
 listed in `dataset/open_router_corpus.json`. Each source names a Hugging Face
 dataset, a 40-hex commit `revision`, its text `license`, the index `label`,
 one parquet or JSON `file` (a JSON object keyed by item id, the key read as
-column `key`), the `group_field`, and `limit` and `where` for which rows to
+column `key`) and the file's `sha256`, the `group_field`, and `limit` and `where` for which rows to
 take. A query source names the `text_field` holding query text and `per_row`
 texts to take; a content source names `item_fields`, mapping the generator's
 item fields (`description`, `transcript`, `topic`) to a column or a list of
@@ -388,9 +388,28 @@ columns joined by newlines (a list cell joined by commas). With
 Commons URL or id) is in `ALLOWED_LICENSES`; `attribution_field` credits each
 row in its origin as ` by <value>`. The manifest's optional `phrases` and
 `written` name recorded query files, relative to the manifest.
+A fetched file whose sha256 differs from the pinned one is refused with both
+digests, whichever `fetch` returned it; `file_sha256(path)` computes it.
+
+The query sources can be read from a mirror in object storage instead of the
+Hub. `write_open_router_mirror(storage_uri)` uploads each query source's file
+to `mirror_uri(storage_uri, source)` =
+`<storage_uri>/<hf_id>/<revision>/<file>` after checking it against its pin,
+and reports each source as `uploaded`, or `present` when the mirrored bytes
+already match; content sources are not mirrored. `mirror_fetch(storage_uri)`
+is a `fetch` that downloads a source's file from there into
+`<cache_dir>/mirror/...`, reusing a cached copy with the pinned bytes and
+serializing downloads within the process. A missing object or an unreachable
+store raises. `python -m cogniverse_finetuning.dataset.open_router_corpus --to
+s3://<bucket>/<prefix>` runs the writer with the MinIO connection from
+`MINIO_ENDPOINT`, `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`.
 
 ```text
 read_open_router_manifest(path=None) -> list[OpenRouterSource]
+file_sha256(path) -> str
+mirror_uri(storage_uri, source) -> str
+mirror_fetch(storage_uri) -> Fetch
+write_open_router_mirror(storage_uri, manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> dict[str, str]
 load_open_router_corpus(manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> list[RouterExample]
 open_router_phrase_items(examples, items_per_label) -> list[RouterExample]
 async write_open_router_phrases(items, generator) -> list[RouterExample]

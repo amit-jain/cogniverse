@@ -15,6 +15,7 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     MANIFEST,
     PHRASES,
     WRITTEN,
+    file_sha256,
     load_open_router_corpus,
     load_recorded_router_queries,
     open_router_content_items,
@@ -31,6 +32,7 @@ from cogniverse_synthetic.generators.router_queries import RouterQueryGenerator
 pytestmark = pytest.mark.unit
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+UNFETCHED_SHA256 = "f" * 64
 
 
 def _source(**overrides):
@@ -41,6 +43,7 @@ def _source(**overrides):
         "license": "cc-by-4.0",
         "label": "video",
         "file": "data/clips.parquet",
+        "sha256": UNFETCHED_SHA256,
         "text_field": "captions",
         "group_field": "clip_id",
         "limit": 2,
@@ -78,9 +81,18 @@ def fixture_files(tmp_path):
     return {"acme/clips": str(clips), "acme/pages": str(pages)}
 
 
-def _manifest(tmp_path, sources):
+def _pinned(source, files):
+    """``source`` pinned to the bytes of its fixture file in ``files``."""
+    if source["hf_id"] not in files:
+        return source
+    return {**source, "sha256": file_sha256(files[source["hf_id"]])}
+
+
+def _manifest(tmp_path, sources, files=None):
     path = tmp_path / "manifest.json"
-    path.write_text(json.dumps({"sources": sources}))
+    path.write_text(
+        json.dumps({"sources": [_pinned(source, files or {}) for source in sources]})
+    )
     return path
 
 
@@ -109,6 +121,7 @@ def test_examples_come_from_the_pinned_files_in_file_order(tmp_path, fixture_fil
                 where={"language": "english"},
             ),
         ],
+        fixture_files,
     )
 
     examples = load_open_router_corpus(
@@ -176,10 +189,11 @@ def test_a_repeated_query_within_a_label_is_kept_once(tmp_path):
     pd.DataFrame(
         {"clip_id": ["c1", "c2"], "captions": [["dog on beach"], ["Dog on  beach"]]}
     ).to_parquet(path)
-    manifest = _manifest(tmp_path, [_source(per_row=1)])
+    files = {"acme/clips": str(path)}
+    manifest = _manifest(tmp_path, [_source(per_row=1)], files)
 
     examples = load_open_router_corpus(
-        manifest, str(tmp_path / "cache"), fetch=_local({"acme/clips": str(path)})
+        manifest, str(tmp_path / "cache"), fetch=_local(files)
     )
 
     assert [(e.query, e.group) for e in examples] == [("dog on beach", "clips:c1")]
@@ -193,6 +207,36 @@ def test_an_unpinned_revision_is_refused(tmp_path):
 
     assert str(raised.value) == (
         "open router source clips must pin a 40-hex commit revision, not 'main'"
+    )
+
+
+@pytest.mark.parametrize("sha256", ["", "F" * 64, "f" * 63, None])
+def test_a_source_without_a_pinned_file_digest_is_refused(tmp_path, sha256):
+    source = _source(sha256=sha256)
+    if sha256 is None:
+        del source["sha256"]
+    manifest = _manifest(tmp_path, [source])
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == (
+        f"open router source clips must pin the sha256 of its file, not {sha256!r}"
+    )
+
+
+def test_a_fetched_file_other_than_the_pinned_bytes_is_refused(tmp_path, fixture_files):
+    manifest = _manifest(tmp_path, [_source()])
+
+    with pytest.raises(ValueError) as raised:
+        load_open_router_corpus(
+            manifest, str(tmp_path / "cache"), fetch=_local(fixture_files)
+        )
+
+    assert str(raised.value) == (
+        f"open router source clips (acme/clips@{REVISION} data/clips.parquet) "
+        f"has sha256 {file_sha256(fixture_files['acme/clips'])}, not the pinned "
+        f"{UNFETCHED_SHA256}"
     )
 
 
@@ -482,7 +526,11 @@ def test_a_manifest_carries_its_recorded_phrases(tmp_path, fixture_files):
     ]
     save_recorded_router_queries(phrases, tmp_path / "phrases.json")
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"sources": [_source()], "phrases": "phrases.json"}))
+    manifest.write_text(
+        json.dumps(
+            {"sources": [_pinned(_source(), fixture_files)], "phrases": "phrases.json"}
+        )
+    )
 
     examples = load_open_router_corpus(
         manifest, str(tmp_path / "cache"), fetch=_local(fixture_files)
@@ -713,6 +761,7 @@ def _sounds(**overrides):
         "license": "cc-by-4.0",
         "label": "audio",
         "file": "meta/clips.json",
+        "sha256": UNFETCHED_SHA256,
         "group_field": "key",
         "item_fields": {"description": ["description", "tags"], "topic": "title"},
         "row_license_field": "license",
@@ -731,6 +780,7 @@ def _voices():
         "license": "cc-by-4.0",
         "label": "audio",
         "file": "data/voices.parquet",
+        "sha256": UNFETCHED_SHA256,
         "group_field": "id",
         "item_fields": {"description": "text_description", "transcript": "text"},
         "limit": 1,
@@ -769,7 +819,9 @@ def test_a_source_names_either_its_query_text_or_its_item_fields(
 def test_content_items_keep_permissively_licensed_rows_and_credit_them(
     tmp_path, fixture_files, sound_files
 ):
-    manifest = _manifest(tmp_path, [_source(), _sounds(), _voices()])
+    manifest = _manifest(
+        tmp_path, [_source(), _sounds(), _voices()], {**fixture_files, **sound_files}
+    )
 
     items = open_router_content_items(
         manifest,
@@ -930,7 +982,10 @@ def test_the_corpus_replays_written_queries_and_never_fetches_a_content_source(
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
         json.dumps(
-            {"sources": [_source(limit=1), _sounds()], "written": "written.json"}
+            {
+                "sources": [_pinned(_source(limit=1), fixture_files), _sounds()],
+                "written": "written.json",
+            }
         )
     )
     fetched = []

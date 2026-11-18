@@ -5,8 +5,13 @@ student LM wrote for its items are recorded and replayed."""
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
+import logging
 import re
+import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
@@ -20,6 +25,8 @@ from cogniverse_core.common.router_vocabulary import (
 )
 from cogniverse_finetuning.dataset.router_dataset import RouterExample
 
+logger = logging.getLogger(__name__)
+
 ALLOWED_LICENSES = frozenset({"cc0-1.0", "cc-by-3.0", "cc-by-4.0", "mit", "apache-2.0"})
 MANIFEST = Path(__file__).with_name("open_router_corpus.json")
 PHRASES = Path(__file__).with_name("open_router_phrases.json")
@@ -31,11 +38,13 @@ ROW_LICENSES = {
     "creativecommons.org/licenses/by/4.0": "cc-by-4.0",
 }
 _REVISION = re.compile(r"[0-9a-f]{40}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
 class OpenRouterSource:
-    """One parquet or JSON file of one dataset revision. ``text_field`` holds
+    """One parquet or JSON file of one dataset revision, pinned by its
+    ``sha256``. ``text_field`` holds
     a query source's query text; ``item_fields`` map a content source's
     columns to the generator's item fields. ``group_field`` groups rows of one
     item; the first ``limit`` rows matching ``where`` and, with
@@ -48,6 +57,7 @@ class OpenRouterSource:
     license: str
     label: str
     file: str
+    sha256: str
     group_field: str
     limit: int
     text_field: Optional[str] = None
@@ -74,6 +84,11 @@ def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSou
             raise ValueError(
                 f"open router source {name} must pin a 40-hex commit revision, "
                 f"not {entry.get('revision')!r}"
+            )
+        if not _SHA256.fullmatch(str(entry.get("sha256", ""))):
+            raise ValueError(
+                f"open router source {name} must pin the sha256 of its file, "
+                f"not {entry.get('sha256')!r}"
             )
         if "license" not in entry:
             raise ValueError(f"open router source {name} has no license")
@@ -109,6 +124,14 @@ def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSou
     return sources
 
 
+def file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def hub_fetch(source: OpenRouterSource, cache_dir: str) -> str:
     """The source's file at its pinned revision, from the Hugging Face Hub."""
     from huggingface_hub import hf_hub_download
@@ -122,6 +145,76 @@ def hub_fetch(source: OpenRouterSource, cache_dir: str) -> str:
     )
 
 
+def mirror_uri(storage_uri: str, source: OpenRouterSource) -> str:
+    """Where the mirror under ``storage_uri`` keeps the source's file."""
+    return f"{storage_uri.rstrip('/')}/{source.hf_id}/{source.revision}/{source.file}"
+
+
+_MIRROR_FETCH_LOCK = threading.Lock()
+
+
+def mirror_fetch(storage_uri: str) -> Fetch:
+    """A fetch that reads each source's file from the mirror under
+    ``storage_uri``, reusing a cached copy that carries the pinned bytes."""
+    from cogniverse_core.adapters.storage import get_storage_backend
+
+    storage = get_storage_backend(storage_uri)
+
+    def fetch(source: OpenRouterSource, cache_dir: str) -> str:
+        target = (
+            Path(cache_dir) / "mirror" / source.hf_id / source.revision / source.file
+        )
+        local = target / Path(source.file).name
+        with _MIRROR_FETCH_LOCK:
+            if not (local.is_file() and file_sha256(str(local)) == source.sha256):
+                storage.download(mirror_uri(storage_uri, source), str(target))
+        return str(local)
+
+    return fetch
+
+
+def write_open_router_mirror(
+    storage_uri: str,
+    manifest: Optional[Path] = None,
+    cache_dir: str = "outputs/open_router_corpus",
+    fetch: Fetch = hub_fetch,
+) -> Dict[str, str]:
+    """Mirror the pinned file of every query source under ``storage_uri``.
+    A source whose mirrored bytes already match its pin is ``present``; any
+    other is fetched, checked against its pin and ``uploaded``. Content
+    sources are never trained on, so never mirrored."""
+    from cogniverse_core.adapters.storage import get_storage_backend
+
+    storage = get_storage_backend(storage_uri)
+    outcome: Dict[str, str] = {}
+    with tempfile.TemporaryDirectory() as mirrored:
+        read_mirror = mirror_fetch(storage_uri)
+        for source in read_open_router_manifest(manifest):
+            if source.text_field is None:
+                continue
+            uri = mirror_uri(storage_uri, source)
+            if storage.exists(uri) and (
+                file_sha256(read_mirror(source, mirrored)) == source.sha256
+            ):
+                outcome[source.name] = "present"
+                continue
+            local = fetch(source, cache_dir)
+            _check_pin(source, local)
+            storage.upload(local, uri)
+            outcome[source.name] = "uploaded"
+    return outcome
+
+
+def _check_pin(source: OpenRouterSource, local: str) -> None:
+    digest = file_sha256(local)
+    if digest != source.sha256:
+        raise ValueError(
+            f"open router source {source.name} "
+            f"({source.hf_id}@{source.revision} {source.file}) has sha256 "
+            f"{digest}, not the pinned {source.sha256}"
+        )
+
+
 def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
     """The source's taken rows with their position in the file."""
     try:
@@ -131,6 +224,7 @@ def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
             f"could not fetch open router source {source.name} "
             f"({source.hf_id}@{source.revision} {source.file})"
         ) from exc
+    _check_pin(source, local)
     if source.file.endswith(".json"):
         rows = json.loads(Path(local).read_text())
         frame = pd.DataFrame.from_dict(rows, orient="index")
@@ -376,3 +470,42 @@ def load_recorded_router_queries(
             )
         )
     return recorded
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    """Mirror the corpus's query sources into the object store named by
+    ``--to``, with the MinIO connection from the process env."""
+    from cogniverse_core.adapters.storage import (
+        S3StorageConfig,
+        configure_adapter_storage_defaults,
+    )
+    from cogniverse_foundation.config.entrypoint_env import (
+        resolve_library_env_defaults,
+    )
+
+    parser = argparse.ArgumentParser(
+        description="Mirror the open router corpus's pinned files."
+    )
+    parser.add_argument("--to", required=True, help="e.g. s3://bucket/prefix")
+    parser.add_argument("--cache-dir", default="/tmp/open-router-corpus")
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    env = resolve_library_env_defaults()
+    configure_adapter_storage_defaults(
+        S3StorageConfig(
+            endpoint_url=env["minio_endpoint"],
+            access_key=env["minio_access_key"],
+            secret_key=env["minio_secret_key"],
+        )
+    )
+    for name, state in write_open_router_mirror(
+        args.to, cache_dir=args.cache_dir
+    ).items():
+        logger.info("open router source %s: %s", name, state)
+
+
+if __name__ == "__main__":
+    main()
