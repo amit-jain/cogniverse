@@ -1254,6 +1254,7 @@ class TestGatewayComplexHandoff:
             "modality": "video",
             "generation_type": "detailed_report",
             "confidence": 0.83,
+            "router_decision": None,
         }
         # ...and the orchestration result flows back to the caller.
         assert result["agent"] == "orchestrator_agent"

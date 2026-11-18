@@ -1118,6 +1118,65 @@ class TestOrchestratorAgent:
         )
 
     @pytest.mark.asyncio
+    async def test_a_bound_route_binds_the_plan_the_loop_runs(
+        self, orchestrator_agent, monkeypatch
+    ):
+        """The planner's image search step runs as video search when the
+        gateway's router bound the query to video."""
+        monkeypatch.setattr(
+            orchestrator_agent,
+            "_collect_detected_modality_evidence",
+            AsyncMock(return_value=ModalityCoverage(evidence=[])),
+            raising=False,
+        )
+        orchestrator_agent._ensure_memory_for_tenant = Mock()
+        orchestrator_agent.get_relevant_context = Mock(return_value="")
+        orchestrator_agent._create_plan = AsyncMock(
+            return_value=OrchestrationPlan(
+                query="what is the man wearing",
+                steps=[
+                    AgentStep(agent_name="query_enhancement_agent", reasoning="r"),
+                    AgentStep(
+                        agent_name="image_search_agent", depends_on=[0], reasoning="r"
+                    ),
+                ],
+            )
+        )
+        loop = AsyncMock(
+            return_value=AccumulatedEvidence(
+                evidence=[],
+                iterations_executed=1,
+                exit_reason="sufficient",
+                final_gate_output={},
+            )
+        )
+        orchestrator_agent._iterative_retrieval_loop = loop
+        orchestrator_agent._aggregate_results = Mock(
+            return_value={"status": "success", "results": {}}
+        )
+        orchestrator_agent.remember_success = Mock()
+        orchestrator_agent._emit_orchestration_outcome = AsyncMock()
+
+        await orchestrator_agent._process_impl(
+            OrchestratorInput(
+                query="what is the man wearing",
+                tenant_id="acme:prod",
+                modality="video",
+                detected_modalities=["video"],
+                router_decision="bound",
+            )
+        )
+
+        plan = loop.await_args.kwargs["plan"]
+        assert (
+            [(step.agent_name, step.depends_on) for step in plan.steps],
+            plan.retrieval_bound_by,
+        ) == (
+            [("query_enhancement_agent", []), ("search_agent", [0])],
+            "router",
+        )
+
+    @pytest.mark.asyncio
     async def test_create_plan_filtered_agent_remaps_parallel_groups(
         self, orchestrator_agent
     ):
@@ -3189,3 +3248,90 @@ class TestOrchestrationTerminalOutcome:
         from cogniverse_agents.orchestrator_agent import orchestration_status
 
         assert orchestration_status({"status": status, "results": {}}) == status
+
+
+def _plan(*agents, depends=None):
+    from cogniverse_agents.orchestrator_agent import AgentStep, OrchestrationPlan
+
+    depends = depends or {}
+    return OrchestrationPlan(
+        query="what is the man wearing",
+        steps=[
+            AgentStep(agent_name=name, depends_on=depends.get(i, []), reasoning="r")
+            for i, name in enumerate(agents)
+        ],
+    )
+
+
+def _shape(plan):
+    return (
+        [(step.agent_name, step.depends_on) for step in plan.steps],
+        plan.retrieval_bound_by,
+    )
+
+
+class TestRouterBindsTheRetrievalStep:
+    """A confident router decision binds the plan's retrieval agent; an
+    unsure one leaves the planner's choice."""
+
+    def test_a_bound_video_route_replaces_an_image_search_step(self):
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan("query_enhancement_agent", "image_search_agent", depends={1: [0]})
+
+        assert _shape(bind_retrieval(plan, "bound", ["video"])) == (
+            [("query_enhancement_agent", []), ("search_agent", [0])],
+            "router",
+        )
+
+    @pytest.mark.parametrize(
+        "agents, expected",
+        [
+            (
+                ("query_enhancement_agent", "search_agent"),
+                [("query_enhancement_agent", []), ("search_agent", [0])],
+            ),
+            (
+                ("query_enhancement_agent", "audio_analysis_agent"),
+                [("query_enhancement_agent", []), ("image_search_agent", [0])],
+            ),
+        ],
+        ids=["second-index-kept", "third-index-replaced-by-the-first"],
+    )
+    def test_top_two_allows_either_retrieval_agent(self, agents, expected):
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan(*agents, depends={1: [0]})
+
+        assert _shape(bind_retrieval(plan, "top2", ["image", "video"])) == (
+            expected,
+            "router",
+        )
+
+    @pytest.mark.parametrize("decision", ["unsure", "router_unavailable", None])
+    def test_an_unsure_or_absent_route_leaves_the_planner_s_choice(self, decision):
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan("query_enhancement_agent", "image_search_agent", depends={1: [0]})
+
+        assert _shape(bind_retrieval(plan, decision, ["video"])) == (
+            [("query_enhancement_agent", []), ("image_search_agent", [0])],
+            None,
+        )
+
+    def test_a_replacement_that_repeats_a_retrieval_agent_keeps_one_step(self):
+        """image and video search both planned, the route bound to video: one
+        search_agent step remains and the summary depends on it once."""
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan(
+            "image_search_agent",
+            "search_agent",
+            "summarizer_agent",
+            depends={2: [0, 1]},
+        )
+
+        assert _shape(bind_retrieval(plan, "bound", ["video"])) == (
+            [("search_agent", []), ("summarizer_agent", [0])],
+            "router",
+        )

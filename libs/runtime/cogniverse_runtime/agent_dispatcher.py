@@ -3893,6 +3893,7 @@ class AgentDispatcher:
                         "modality": result.modality,
                         "generation_type": result.generation_type,
                         "confidence": result.confidence,
+                        "router_decision": result.router_decision,
                     },
                 )
             )
@@ -4013,6 +4014,7 @@ class AgentDispatcher:
             modality=gateway_ctx.get("modality"),
             detected_modalities=context.get("detected_modalities"),
             generation_type=gateway_ctx.get("generation_type"),
+            router_decision=gateway_ctx.get("router_decision"),
             synthesis_depth=synthesis_depth,
         )
 

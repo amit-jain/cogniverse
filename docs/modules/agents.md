@@ -1441,6 +1441,9 @@ class OrchestratorInput(AgentInput):
     query: str = Field(..., description="Query to orchestrate")
     tenant_id: str = Field(..., description="Tenant identifier (per-request, required)")
     session_id: Optional[str] = Field(default=None, description="Session identifier (per-request)")
+    modality: Optional[str] = Field(default=None, description="The gateway's modality")
+    detected_modalities: Optional[List[str]] = Field(default=None, description="The gateway's ordered modality set")
+    router_decision: Optional[str] = Field(default=None, description="The gateway's index-router decision")
 
 class OrchestratorOutput(AgentOutput):
     """Type-safe output from orchestration."""
@@ -1524,7 +1527,14 @@ class OrchestratorAgent(
 
 **`_process_impl(input: Union[OrchestratorInput, Dict]) -> OrchestratorOutput`**
 
-Main processing method (required by AgentBase).
+Main processing method (required by AgentBase). After planning,
+`bind_retrieval(plan, router_decision, detected_modalities)` applies the
+gateway's index-router decision: `bound` makes every retrieval step the routed
+modality's retrieval agent (`SIMPLE_ROUTE_MAP`), `top2` keeps a retrieval step
+for either routed modality and makes any other the first one's, and a step that
+would repeat a retrieval agent is dropped with its dependents re-pointed; the
+plan's `retrieval_bound_by` is then `"router"`. Any other decision leaves the
+planner's choice.
 
 ```text
 async def _process_impl(

@@ -416,6 +416,7 @@ class TestGatewayOrchestrationHandoff:
             gliner_threshold=0.35,
         )
         gateway_output.detected_modalities = ["video", "document"]
+        gateway_output.router_decision = "top2"
 
         gateway_ep = MagicMock()
         gateway_ep.capabilities = ["gateway"]
@@ -462,6 +463,7 @@ class TestGatewayOrchestrationHandoff:
             "modality": "both",
             "generation_type": "raw_results",
             "confidence": 0.4,
+            "router_decision": "top2",
         }
 
     @pytest.mark.asyncio
@@ -2227,3 +2229,42 @@ class TestRlmFieldReachesDispatchContext:
 
         assert resp.status_code == 200
         assert captured["context"]["rlm"] == rlm
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_the_router_decision_reaches_the_orchestrator_input(dispatcher):
+    """The gateway's router decision rides the orchestration handoff into the
+    OrchestratorInput the plan is bound with."""
+    from cogniverse_agents.orchestrator_agent import OrchestratorInput
+
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    class _Orchestrator:
+        async def process(self, input_data):
+            seen.append(input_data)
+            raise _Stop
+
+    async def _build(tenant_id):
+        return _Orchestrator()
+
+    dispatcher._get_or_build_orchestrator = _build
+    with pytest.raises(_Stop):
+        await dispatcher._execute_orchestration_task(
+            "what is the man wearing",
+            {"tenant_id": "acme:prod", "detected_modalities": ["video"]},
+            "acme:prod",
+            gateway_context={
+                "modality": "video",
+                "generation_type": "raw_results",
+                "confidence": 0.97,
+                "router_decision": "bound",
+            },
+        )
+
+    assert [
+        (type(i), i.modality, i.detected_modalities, i.router_decision) for i in seen
+    ] == [(OrchestratorInput, "video", ["video"], "bound")]

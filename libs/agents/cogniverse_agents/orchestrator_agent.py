@@ -361,6 +361,14 @@ class OrchestratorInput(AgentInput):
             "(raw_results/summary/detailed_report)."
         ),
     )
+    router_decision: Optional[str] = Field(
+        default=None,
+        description=(
+            "The gateway's index-router decision (bound/top2/unsure/...); a "
+            "bound or top-two decision binds the plan's retrieval step "
+            "(bind_retrieval)."
+        ),
+    )
     synthesis_depth: Optional[str] = Field(
         default=None,
         description=(
@@ -481,6 +489,64 @@ class OrchestrationPlan(BaseModel):
     unavailable_agents: List[str] = Field(
         default_factory=list,
         description="Agent names proposed by LLM but not available for the plan",
+    )
+    retrieval_bound_by: Optional[str] = Field(
+        default=None,
+        description="Set to 'router' when the index router bound the retrieval step",
+    )
+
+
+def bind_retrieval(
+    plan: OrchestrationPlan,
+    router_decision: Optional[str],
+    routed_modalities: Sequence[str],
+) -> OrchestrationPlan:
+    """The plan with its retrieval steps bound by the index router.
+
+    A ``bound`` decision makes every retrieval step the routed modality's
+    retrieval agent; a ``top2`` decision keeps a retrieval step for either of
+    the two routed modalities and makes any other the first one's. A step
+    that would repeat a retrieval agent already in the plan is dropped and
+    what depended on it depends on the one kept. Any other decision leaves
+    the planner's choice.
+    """
+    from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
+
+    retrieval_of = {
+        modality: SIMPLE_ROUTE_MAP[(modality, "raw_results")]
+        for modality in ("video", "image", "audio", "document")
+    }
+    count = {"bound": 1, "top2": 2}.get(router_decision or "")
+    routed = [m for m in routed_modalities if m in retrieval_of][: count or 0]
+    if not count or len(routed) != count:
+        return plan
+    allowed = [retrieval_of[m] for m in routed]
+    retrieval_agents = set(retrieval_of.values())
+    steps: List[AgentStep] = []
+    new_index: Dict[int, int] = {}
+    kept_retrieval: Dict[str, int] = {}
+    for index, step in enumerate(plan.steps):
+        name = step.agent_name
+        if name in retrieval_agents and name not in allowed:
+            name = allowed[0]
+        if name in kept_retrieval:
+            new_index[index] = kept_retrieval[name]
+            continue
+        new_index[index] = len(steps)
+        if name in retrieval_agents:
+            kept_retrieval[name] = len(steps)
+        steps.append(step.model_copy(update={"agent_name": name}))
+    for position, step in enumerate(steps):
+        step.depends_on = sorted(
+            {new_index[d] for d in step.depends_on if new_index[d] != position}
+        )
+    groups = [sorted({new_index[i] for i in group}) for group in plan.parallel_groups]
+    return plan.model_copy(
+        update={
+            "steps": steps,
+            "parallel_groups": [group for group in groups if group],
+            "retrieval_bound_by": "router",
+        }
     )
 
 
@@ -1312,6 +1378,9 @@ class OrchestratorAgent(
                 *(input.detected_modalities or []),
                 *([input.modality] if input.modality else []),
             ],
+        )
+        plan = bind_retrieval(
+            plan, input.router_decision, input.detected_modalities or []
         )
         agent_sequence = [step.agent_name for step in plan.steps]
         duplicate_agents = sorted(
