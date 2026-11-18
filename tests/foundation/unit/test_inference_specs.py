@@ -33,6 +33,11 @@ EXPECTED_MODELS = {
         "abd49a1f1ebc12af1be84d06f6848221cf96dcad",
         None,
     ),
+    "gliclass": (
+        "knowledgator/gliclass-v4-edge",
+        "885af1af8a07edf4ed34df83ca0d995ed8201283",
+        None,
+    ),
     "vllm_llm_student": (
         "google/gemma-4-e4b-it",
         "ee0ef6023621cff504d758262d4e04895a5af4a2",
@@ -65,7 +70,7 @@ EXPECTED_MODELS = {
     ),
 }
 
-CLUSTER_ONLY_SERVICES = {"vllm_omni_embed"}
+CLUSTER_ONLY_SERVICES = {"gliclass", "vllm_omni_embed"}
 
 EXPECTED_HF_TOKEN_SERVICES = {"vllm_llm_student", "vllm_llm_teacher"}
 
@@ -143,7 +148,7 @@ def test_mutable_or_missing_model_revisions_are_rejected():
         assert spec.model_revision not in {"main", "master", "latest"}
 
 
-def test_cluster_only_services_are_exactly_the_omni_embedder():
+def test_cluster_only_services_are_exactly_the_router_and_the_omni_embedder():
     assert {
         name
         for name, spec in INFERENCE_SERVICE_SPECS.items()

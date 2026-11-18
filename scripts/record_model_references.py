@@ -19,6 +19,12 @@ revision, on CPU:
     docker run --rm -u "$(id -u)" -v "$PWD:/repo" -w /repo \
         cogniverse/face-embed:<tag> python scripts/record_model_references.py face_embed
 
+- ``gliclass.json`` and ``gliclass_adapter/``: label probabilities from
+  ``ClassifierFinetuner.predict`` (the router trainer's scoring path) for
+  ``knowledgator/gliclass-v4-edge`` (``gliclass``) over eight router queries,
+  from the base model and with a small LoRA adapter (rank 2 on every
+  ``query_proj``, randomly initialized from a fixed seed) saved beside it, so
+  the served sidecar is compared with and without an adapter;
 - ``embeddinggemma2.json``: normalized ``sentence_transformers`` vectors for
   ``google/embeddinggemma-2`` (``vllm_omni_embed``) of the first six golden
   retrieval queries with the query prompt, and of a 10 s audio window and a
@@ -37,7 +43,7 @@ revision, on CPU:
 Each file records the model, revision, library versions, device and inputs
 beside the outputs. Regenerate after a pinned revision changes:
 
-    uv run python scripts/record_model_references.py lateon denseon
+    uv run python scripts/record_model_references.py lateon denseon gliclass
 """
 
 from __future__ import annotations
@@ -61,6 +67,17 @@ LATEON_CASES = (
     ("what is a vector database", True),
     ("Vespa stores token embeddings as tensor<bfloat16>(token{}, v[128]).", False),
 )
+GLICLASS_QUERIES = (
+    "man lifting",
+    "What is the man wearing in the video?",
+    "a yellow t",
+    "people shoveling",
+    "dog barking in the distance",
+    "quarterly revenue table in the 10-K",
+    "a red car parked on the street",
+    "Can you describe what happens in the video?",
+)
+GLICLASS_ADAPTER_SEED = 13
 DENSEON_TEXTS = ("Vespa is a vector database for low-latency retrieval.",)
 DENSEON_PROMPT = "document: "
 
@@ -303,8 +320,74 @@ def record_face_embed() -> None:
     )
 
 
+def record_gliclass() -> None:
+    import shutil
+
+    import torch
+    from huggingface_hub import snapshot_download
+    from peft import LoraConfig, get_peft_model
+
+    from cogniverse_core.common.router_vocabulary import (
+        ROUTER_CRITERIA,
+        ROUTER_INSTRUCTION,
+    )
+    from cogniverse_finetuning.training.classifier_trainer import (
+        QUERY_PREFIX,
+        ClassifierFinetuner,
+        RouterLabels,
+    )
+
+    spec = _spec("gliclass")
+    base = snapshot_download(
+        spec.model_id,
+        revision=spec.model_revision,
+        allow_patterns=["*.json", "model.safetensors"],
+    )
+    labels = RouterLabels(
+        instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+    )
+    model = ClassifierFinetuner.load(base, None)
+    device = _require_cpu(model)
+    torch.manual_seed(GLICLASS_ADAPTER_SEED)
+    adapter = get_peft_model(
+        model,
+        LoraConfig(
+            r=2, lora_alpha=16, target_modules=["query_proj"], init_lora_weights=False
+        ),
+    )
+    adapter.peft_config["default"].base_model_name_or_path = spec.model_id
+    adapter_dir = OUTPUT_DIR / "gliclass_adapter"
+    if adapter_dir.exists():
+        shutil.rmtree(adapter_dir)
+    adapter.save_pretrained(adapter_dir)
+    (adapter_dir / "README.md").unlink()
+    _write(
+        "gliclass.json",
+        {
+            "service": spec.name,
+            "model": spec.model_id,
+            "revision": spec.model_revision,
+            "library": {
+                name: version(name)
+                for name in ("gliclass", "peft", "torch", "transformers")
+            },
+            "device": device,
+            "recorded_by": "scripts/record_model_references.py",
+            "instruction": labels.instruction,
+            "labels": labels.criteria,
+            "texts": [f"{QUERY_PREFIX}{query}" for query in GLICLASS_QUERIES],
+            "adapter_dir": str(adapter_dir.relative_to(REPO_ROOT)),
+            "base": ClassifierFinetuner.predict(base, None, GLICLASS_QUERIES, labels),
+            "adapter": ClassifierFinetuner.predict(
+                base, str(adapter_dir), GLICLASS_QUERIES, labels
+            ),
+        },
+    )
+
+
 RECORDERS = {
     "lateon": record_lateon,
+    "gliclass": record_gliclass,
     "denseon": record_denseon,
     "face_embed": record_face_embed,
     "embeddinggemma2": record_embeddinggemma2,

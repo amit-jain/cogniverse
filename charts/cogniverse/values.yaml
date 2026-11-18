@@ -1657,6 +1657,56 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 5
 
+  # GLiClass zero-shot router (knowledgator/gliclass-v4-edge) serving the
+  # gateway's index decision, with the tenant's LoRA adapter applied per
+  # request. Adapters registered with an s3:// URI are read from MinIO
+  # (objectStore: true puts the MinIO endpoint and keys in the pod).
+  gliclass:
+    enabled: false
+    externalUrl: ""
+    engine: fastapi
+    replicaCount: 1
+    image:
+      repository: cogniverse/gliclass
+      tag: "0.1.0"
+      pullPolicy: IfNotPresent
+    service:
+      type: ClusterIP
+      port: 8080
+      nodePort: 29012
+    # model + revision name the weights model-warm puts in the cache; the
+    # server loads exactly this pinned checkpoint.
+    model: knowledgator/gliclass-v4-edge
+    revision: 885af1af8a07edf4ed34df83ca0d995ed8201283
+    objectStore: true
+    env:
+      MODEL_NAME: knowledgator/gliclass-v4-edge
+      MODEL_REVISION: 885af1af8a07edf4ed34df83ca0d995ed8201283
+    # Measured on the host: 2.24 GiB anonymous with the checkpoint loaded,
+    # about 45 MiB per adapter (16 slots), 1.2 GiB of reclaimable mapped pages.
+    resources:
+      limits:
+        cpu: "4"
+        memory: "3.5Gi"
+      requests:
+        cpu: "1"
+        memory: "3.5Gi"
+    livenessProbe:
+      tcpSocket:
+        port: 8080
+      initialDelaySeconds: 60
+      periodSeconds: 30
+      timeoutSeconds: 5
+      failureThreshold: 10
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8080
+      initialDelaySeconds: 0
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 30
+
   # InsightFace Buffalo_L sidecar serving 512-dim ArcFace face
   # embeddings + RetinaFace detection. The cross-modal face-cluster
   # consumer POSTs one keyframe per request, clusters the returned

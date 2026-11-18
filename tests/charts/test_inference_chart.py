@@ -38,6 +38,7 @@ from cogniverse_cli.config import (
 )
 from cogniverse_cli.deploy import helm_install
 from cogniverse_cli.images import SIDECAR_BUILDS
+from cogniverse_cli.modal_inference.servers import gliclass as gliclass_server
 from cogniverse_cli.modal_inference.servers.clap import ClapEmbedConfig
 from fastapi import Body, FastAPI, HTTPException
 
@@ -403,6 +404,68 @@ def test_default_colbert_pylate_serves_lateon_via_pylate():
         "HF_HUB_OFFLINE": "1",
     }
     assert container["ports"] == [{"name": "http", "containerPort": 8000}]
+
+
+def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
+    """The gateway's index router runs from the locally built image, warms
+    and serves the checkpoint the spec and the server both pin, reaches MinIO
+    for s3:// adapters through the chart's own secret, and holds its weights
+    in a pod whose memory request equals its limit."""
+    spec = get_inference_service_spec("gliclass")
+    base = _values("values.yaml")["inference"]["gliclass"]
+    overlay = _values("values.k3s.yaml")["inference"]["gliclass"]
+    docs = _render(values="values.k3s.yaml")
+    deps = _inference_deployments(docs)
+    pod = deps["gliclass"]["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+
+    assert (spec.model_id, spec.model_revision) == (
+        gliclass_server.MODEL_ID,
+        gliclass_server.MODEL_REVISION,
+    )
+    assert container["image"] == (
+        f"{SIDECAR_BUILDS['gliclass'][0]}:{overlay['image']['tag']}"
+    )
+    assert container["imagePullPolicy"] == "Never"
+    env = _inference_env(deps, "gliclass")
+    assert (env["MODEL_NAME"], env["MODEL_REVISION"]) == (
+        spec.model_id,
+        spec.model_revision,
+    )
+    assert env["HF_HUB_OFFLINE"] == "1"
+    assert env["PORT"] == str(base["service"]["port"])
+    assert [e for e in container["env"] if e["name"].startswith("MINIO_")] == [
+        {"name": "MINIO_ENDPOINT", "value": "http://cogniverse-minio:9000"},
+        {
+            "name": "MINIO_ACCESS_KEY",
+            "valueFrom": {
+                "secretKeyRef": {"name": "cogniverse-minio", "key": "rootUser"}
+            },
+        },
+        {
+            "name": "MINIO_SECRET_KEY",
+            "valueFrom": {
+                "secretKeyRef": {"name": "cogniverse-minio", "key": "rootPassword"}
+            },
+        },
+    ]
+
+    warm = next(c for c in pod["initContainers"] if c["name"] == "model-warm")
+    warm_env = {e["name"]: e.get("value") for e in warm["env"]}
+    assert (warm_env["MODEL"], warm_env["REVISION"]) == (
+        spec.model_id,
+        spec.model_revision,
+    )
+
+    assert container["readinessProbe"]["httpGet"] == {
+        "path": "/health",
+        "port": base["service"]["port"],
+    }
+    resources = container["resources"]
+    assert resources["requests"]["memory"] == resources["limits"]["memory"]
+    assert _service_urls(docs)["gliclass"] == (
+        f"http://cogniverse-gliclass:{base['service']['port']}"
+    )
 
 
 def test_enabled_code_colbert_pylate_pins_lateon_code_edge():
@@ -2499,6 +2562,7 @@ def test_every_engine_the_shipped_values_select_is_one_the_chart_implements():
         "colbert_pylate": "pylate",
         "denseon": "vllm_embed",
         "face_embed": "fastapi",
+        "gliclass": "fastapi",
         "gliner": "gliner",
         "vllm_asr": "vllm_transcription",
         "vllm_colpali": "vllm_token_embed",
@@ -2569,6 +2633,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "clap_embed": "clap-embed",
             "colbert_pylate": "pylate",
             "denseon": "vllm-embed",
+            "gliclass": "gliclass",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
             "vllm_llm_teacher": "vllm-chat",

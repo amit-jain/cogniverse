@@ -80,6 +80,8 @@ check_*.py
 *.pth
 *.onnx
 *.safetensors
+# The router sidecar's reference test adapter (0.4 MB, recorded by scripts/record_model_references.py).
+!tests/fixtures/model_references/gliclass_adapter/adapter_model.safetensors
 
 # Large data files
 *.h5

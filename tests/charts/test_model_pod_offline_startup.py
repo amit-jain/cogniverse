@@ -30,6 +30,7 @@ pytestmark = pytest.mark.skipif(
 _ALL_SERVICES_ON = (
     "inference.clap_embed.enabled=true",
     "inference.face_embed.enabled=true",
+    "inference.gliclass.enabled=true",
     "inference.code_colbert_pylate.enabled=true",
     "inference.vllm_llm_student.enabled=true",
     "inference.vllm_llm_teacher.enabled=true",
@@ -94,6 +95,7 @@ def test_every_inference_pod_starts_without_network(scenario: str) -> None:
         "colbert_pylate",
         "denseon",
         "face_embed",
+        "gliclass",
         "gliner",
         "vllm_asr",
         "vllm_colpali",

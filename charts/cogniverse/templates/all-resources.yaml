@@ -1606,6 +1606,20 @@ spec:
         - name: HF_HOME
           value: /root/.cache/huggingface
         {{- include "cogniverse.hubOfflineEnv" $ | nindent 8 }}
+        {{- if and $cfg.objectStore $.Values.minio.enabled }}
+        - name: MINIO_ENDPOINT
+          value: "http://{{ $fullName }}-minio:{{ $.Values.minio.service.apiPort }}"
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $fullName }}-minio
+              key: rootUser
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $fullName }}-minio
+              key: rootPassword
+        {{- end }}
         {{- range $key, $value := $cfg.env }}
         - name: {{ $key }}
           value: {{ $value | quote }}

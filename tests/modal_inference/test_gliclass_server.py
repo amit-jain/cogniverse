@@ -1,0 +1,174 @@
+"""The GLiClass sidecar's request contract and adapter fetch, without its model.
+
+What needs the model -- zero-shot parity with the trainer, an adapter changing
+only its own requests, the named 424 for an adapter that cannot load, and
+concurrent tenants -- is tested against the cluster's pod in
+``tests/cli/integration/test_gliclass_image_serving.py``.
+"""
+
+from __future__ import annotations
+
+import pytest
+from cogniverse_cli.modal_inference.servers import gliclass as server
+from fastapi.testclient import TestClient
+
+from cogniverse_foundation.inference_specs import get_inference_service_spec
+from tests.system.minio_test_manager import MinIOTestManager
+
+LABELS = {"video": "a video clip", "image": "a still image"}
+ADAPTER_CONFIG = b'{"peft_type": "LORA", "r": 16}'
+ADAPTER_WEIGHTS = b"\x00safetensors-bytes\x01"
+
+
+def test_the_server_pins_the_shipped_spec():
+    spec = get_inference_service_spec("gliclass")
+
+    assert (server.MODEL_ID, server.MODEL_REVISION) == (
+        spec.model_id,
+        spec.model_revision,
+    )
+
+
+@pytest.mark.parametrize(
+    "body, loc, message",
+    [
+        (
+            {"queries": ["a"], "instruction": "", "labels": LABELS, "model": "x/y"},
+            ["body", "model"],
+            "Value error, model must equal knowledgator/gliclass-v4-edge",
+        ),
+        (
+            {"queries": ["a"], "instruction": "", "labels": {"video": "a clip"}},
+            ["body", "labels"],
+            "Dictionary should have at least 2 items after validation, not 1",
+        ),
+        (
+            {"queries": ["a", "  "], "instruction": "", "labels": LABELS},
+            ["body", "queries"],
+            "Value error, every query must be non-empty",
+        ),
+        (
+            {"queries": [], "instruction": "", "labels": LABELS},
+            ["body", "queries"],
+            "List should have at least 1 item after validation, not 0",
+        ),
+    ],
+    ids=["another-model", "one-label", "blank-query", "no-queries"],
+)
+def test_a_request_the_router_cannot_score_is_refused(body, loc, message):
+    response = TestClient(server.app).post("/classify", json=body)
+
+    assert response.status_code == 422
+    assert [(e["loc"], e["msg"]) for e in response.json()["detail"]] == [(loc, message)]
+
+
+def _adapter_dir(path, *, weights: bool = True):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "adapter_config.json").write_bytes(ADAPTER_CONFIG)
+    if weights:
+        (path / "adapter_model.safetensors").write_bytes(ADAPTER_WEIGHTS)
+    return path
+
+
+def test_a_local_adapter_resolves_to_its_own_directory(tmp_path):
+    adapter = _adapter_dir(tmp_path / "t1")
+
+    assert server.fetch_adapter(f"file://{adapter}", tmp_path / "cache", "t1") == (
+        adapter
+    )
+    assert server.fetch_adapter(str(adapter), tmp_path / "cache", "t1") == adapter
+
+
+def test_a_local_adapter_without_its_weights_names_the_missing_file(tmp_path):
+    adapter = _adapter_dir(tmp_path / "t1", weights=False)
+
+    with pytest.raises(FileNotFoundError) as caught:
+        server.fetch_adapter(f"file://{adapter}", tmp_path / "cache", "t1")
+
+    assert str(caught.value) == (
+        f"adapter_model.safetensors missing under file://{adapter}"
+    )
+
+
+def test_an_unsupported_scheme_is_refused(tmp_path):
+    with pytest.raises(ValueError) as caught:
+        server.fetch_adapter("gs://bucket/adapters/t1", tmp_path, "t1")
+
+    assert str(caught.value) == "unsupported adapter URI scheme 'gs'"
+
+
+def test_an_s3_adapter_without_the_object_store_endpoint_says_so(tmp_path, monkeypatch):
+    monkeypatch.delenv("MINIO_ENDPOINT", raising=False)
+
+    with pytest.raises(RuntimeError) as caught:
+        server.fetch_adapter("s3://adapters/t1", tmp_path, "t1")
+
+    assert str(caught.value) == "s3:// adapters need MINIO_ENDPOINT"
+
+
+@pytest.fixture(scope="module")
+def minio():
+    manager = MinIOTestManager()
+    instance = manager.start()
+    try:
+        yield instance
+    finally:
+        manager.stop()
+
+
+@pytest.fixture
+def object_store(minio, monkeypatch):
+    monkeypatch.setenv("MINIO_ENDPOINT", minio.endpoint)
+    monkeypatch.setenv("MINIO_ACCESS_KEY", minio.access_key)
+    monkeypatch.setenv("MINIO_SECRET_KEY", minio.secret_key)
+    client = minio.boto3_client()
+    client.create_bucket(Bucket="adapters")
+    yield client
+    for page in client.get_paginator("list_objects_v2").paginate(Bucket="adapters"):
+        for obj in page.get("Contents", []):
+            client.delete_object(Bucket="adapters", Key=obj["Key"])
+    client.delete_bucket(Bucket="adapters")
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_an_s3_adapter_is_fetched_byte_for_byte_replacing_a_stale_copy(
+    object_store, tmp_path
+):
+    object_store.put_object(
+        Bucket="adapters", Key="tenant/t1/adapter_config.json", Body=ADAPTER_CONFIG
+    )
+    object_store.put_object(
+        Bucket="adapters",
+        Key="tenant/t1/adapter_model.safetensors",
+        Body=ADAPTER_WEIGHTS,
+    )
+    object_store.put_object(
+        Bucket="adapters", Key="tenant/t10/adapter_config.json", Body=b"other"
+    )
+    stale = tmp_path / "t1" / "stale.bin"
+    stale.parent.mkdir()
+    stale.write_bytes(b"from an earlier fetch")
+
+    fetched = server.fetch_adapter("s3://adapters/tenant/t1", tmp_path, "t1")
+
+    assert fetched == tmp_path / "t1"
+    assert {p.name: p.read_bytes() for p in fetched.iterdir()} == {
+        "adapter_config.json": ADAPTER_CONFIG,
+        "adapter_model.safetensors": ADAPTER_WEIGHTS,
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+def test_an_s3_prefix_without_the_weights_is_refused(object_store, tmp_path):
+    object_store.put_object(
+        Bucket="adapters", Key="tenant/t2/adapter_config.json", Body=ADAPTER_CONFIG
+    )
+
+    with pytest.raises(FileNotFoundError) as caught:
+        server.fetch_adapter("s3://adapters/tenant/t2", tmp_path, "t2")
+
+    assert str(caught.value) == (
+        "adapter_model.safetensors missing under s3://adapters/tenant/t2"
+    )

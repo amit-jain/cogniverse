@@ -1,0 +1,131 @@
+{
+ "service": "gliclass",
+ "model": "knowledgator/gliclass-v4-edge",
+ "revision": "885af1af8a07edf4ed34df83ca0d995ed8201283",
+ "library": {
+  "gliclass": "0.1.22",
+  "peft": "0.20.0",
+  "torch": "2.8.0",
+  "transformers": "5.3.0"
+ },
+ "device": "cpu",
+ "recorded_by": "scripts/record_model_references.py",
+ "instruction": "Which collection should be searched to find what this search is looking for?",
+ "labels": {
+  "video": "Videos: recordings with motion over time, showing actions and events, often with speech and sound",
+  "image": "Photos and images: single still pictures",
+  "audio": "Audio: sound recordings, music, podcasts and speech, with no pictures",
+  "document": "Documents: PDFs and scanned pages such as forms, letters, reports and papers, with text, tables and charts"
+ },
+ "texts": [
+  "search: man lifting",
+  "search: What is the man wearing in the video?",
+  "search: a yellow t",
+  "search: people shoveling",
+  "search: dog barking in the distance",
+  "search: quarterly revenue table in the 10-K",
+  "search: a red car parked on the street",
+  "search: Can you describe what happens in the video?"
+ ],
+ "adapter_dir": "tests/fixtures/model_references/gliclass_adapter",
+ "base": [
+  {
+   "video": 0.9450881481170654,
+   "image": 0.04654545709490776,
+   "audio": 0.005371298640966415,
+   "document": 0.0029950786847621202
+  },
+  {
+   "video": 0.9057482481002808,
+   "image": 0.09029827266931534,
+   "audio": 0.0032824804075062275,
+   "document": 0.0006710013258270919
+  },
+  {
+   "video": 0.005952135659754276,
+   "image": 0.9583480954170227,
+   "audio": 0.006584428250789642,
+   "document": 0.02911534160375595
+  },
+  {
+   "video": 0.5815773010253906,
+   "image": 0.41184002161026,
+   "audio": 0.0044005741365253925,
+   "document": 0.0021821598056703806
+  },
+  {
+   "video": 0.06599165499210358,
+   "image": 0.04104935750365257,
+   "audio": 0.8907338380813599,
+   "document": 0.002225202973932028
+  },
+  {
+   "video": 3.941381146432832e-05,
+   "image": 6.653621676377952e-05,
+   "audio": 3.76248499378562e-05,
+   "document": 0.9998563528060913
+  },
+  {
+   "video": 0.0012554971035569906,
+   "image": 0.9980371594429016,
+   "audio": 0.00037472337135113776,
+   "document": 0.00033252264256589115
+  },
+  {
+   "video": 0.9904580116271973,
+   "image": 0.0007276367978192866,
+   "audio": 0.008298730477690697,
+   "document": 0.0005156777915544808
+  }
+ ],
+ "adapter": [
+  {
+   "video": 0.08427305519580841,
+   "image": 0.09895575791597366,
+   "audio": 0.5783454179763794,
+   "document": 0.23842564225196838
+  },
+  {
+   "video": 0.33127930760383606,
+   "image": 0.17159077525138855,
+   "audio": 0.36521321535110474,
+   "document": 0.13191671669483185
+  },
+  {
+   "video": 0.09829521924257278,
+   "image": 0.09666353464126587,
+   "audio": 0.5634989738464355,
+   "document": 0.24154222011566162
+  },
+  {
+   "video": 0.3040006458759308,
+   "image": 0.09719324856996536,
+   "audio": 0.48720693588256836,
+   "document": 0.11159923672676086
+  },
+  {
+   "video": 0.36782240867614746,
+   "image": 0.09516557306051254,
+   "audio": 0.4784907400608063,
+   "document": 0.058521199971437454
+  },
+  {
+   "video": 0.1145220622420311,
+   "image": 0.06552209705114365,
+   "audio": 0.5005035996437073,
+   "document": 0.3194522559642792
+  },
+  {
+   "video": 0.21273687481880188,
+   "image": 0.09999234229326248,
+   "audio": 0.5040995478630066,
+   "document": 0.18317116796970367
+  },
+  {
+   "video": 0.17488381266593933,
+   "image": 0.14479577541351318,
+   "audio": 0.5423520803451538,
+   "document": 0.13796839118003845
+  }
+ ]
+}

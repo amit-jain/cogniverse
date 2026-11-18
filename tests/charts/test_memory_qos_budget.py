@@ -312,9 +312,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(total, 2) == 90.00, (
+    assert round(total, 2) == 92.75, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 90.00Gi"
+        "not the pinned 92.75Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -335,9 +335,9 @@ def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert round(local, 2) == 114.00, (
+    assert round(local, 2) == 116.75, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 114.00Gi"
+        "not the pinned 116.75Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -449,8 +449,8 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     )
     budget = _host_budget(total)
 
-    assert total == 114.0
-    assert budget == {"serving": 120.0, "teacher run": 102.0}
+    assert total == 116.75
+    assert budget == {"serving": 122.75, "teacher run": 104.75}
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
 
@@ -474,6 +474,6 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
         )
     )
 
-    assert total == 126.0
-    assert _host_budget(total) == {"serving": 132.0, "teacher run": 114.0}
+    assert total == 128.75
+    assert _host_budget(total) == {"serving": 134.75, "teacher run": 116.75}
     assert max(_host_budget(total).values()) > SYSTEM_RAM_GIB

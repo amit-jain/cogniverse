@@ -40,6 +40,7 @@ DEV_VERSIONS = {
     "gliner": "0.1.dev14+gddd444ddd",
     "clap_embed": "0.1.dev15+geee555eee",
     "face_embed": "0.1.dev16+gfff666fff",
+    "gliclass": "0.1.dev17+gggg777ggg",
     "vllm_audio": "0.1.dev18+ghhh888hhh",
 }
 DEV_TAGS = {image: version.replace("+", "-") for image, version in DEV_VERSIONS.items()}
@@ -115,6 +116,7 @@ class TestPerImageDevVersion:
         "gliner",
         "clap_embed",
         "face_embed",
+        "gliclass",
         "vllm_audio",
     }
     INPUT_CASES = [
@@ -281,6 +283,24 @@ class TestPerImageDevVersion:
             "libs/cli/cogniverse_cli/modal_inference/servers/face.py",
             "VALUE = 'changed'\n",
             {"face_embed"},
+        ),
+        (
+            "deploy/gliclass/Dockerfile",
+            "deploy/gliclass/Dockerfile",
+            "FROM busybox\n",
+            {"gliclass"},
+        ),
+        (
+            "deploy/gliclass/requirements.txt",
+            "deploy/gliclass/requirements.txt",
+            "package==1\n",
+            {"gliclass"},
+        ),
+        (
+            "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
+            "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
+            "VALUE = 'changed'\n",
+            {"gliclass"},
         ),
     ]
 
@@ -2201,6 +2221,7 @@ class TestDeviceOverlaySidecarTags:
         assert enabled_sidecars(self.REPO_ROOT, k3s) == [
             "clap_embed",
             "colbert_pylate",
+            "gliclass",
         ]
         overrides = dev_image_set_values(
             self.REPO_ROOT,

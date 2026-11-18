@@ -40,15 +40,16 @@ RESERVED_GIB = {
     "desktop and daemons": 10.0,
     "test containers": 12.0,
     # Pool-allocating pods that declare no fraction, reserved at their
-    # memory limits (4Gi + 2Gi). See test_pool_pods_declare_a_fraction_or_limit.
-    "pylate pods": 6.0,
-    # CPU-only, but reserved at its limit rather than its request because the
-    # limit is what it may actually take.
+    # memory limits (3.25Gi + 2Gi). See test_pool_pods_declare_a_fraction_or_limit.
+    "pylate pods": 5.25,
+    # CPU-only, but reserved at their limits rather than their requests
+    # because the limit is what each may actually take.
     "gliner": 6.0,
+    "gliclass": 3.5,
     "page cache slack": 8.0,
 }
 # Bounded by what is left of system RAM after RESERVED_GIB, not by the nominal
-# pool: 123.46 - 73.5 = 49.96 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
+# pool: 123.46 - 76.25 = 47.21 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
 MAX_UTILIZATION_SUM = 0.47
 
 pytestmark = pytest.mark.skipif(
@@ -118,8 +119,8 @@ def _rocm_utilizations(*extra: str) -> dict[str, float]:
 def test_reserved_ram_leaves_the_expected_pool_share_for_models():
     reserved = sum(RESERVED_GIB.values())
 
-    assert reserved == 73.5
-    assert round(SYSTEM_RAM_GIB - reserved, 2) == 49.96
+    assert reserved == 76.25
+    assert round(SYSTEM_RAM_GIB - reserved, 2) == 47.21
     # The ceiling has to be buyable out of what is left after the reservations
     # above, not merely out of the nominal pool.
     assert round(MAX_UTILIZATION_SUM * POOL_GIB, 2) == 45.12
@@ -226,7 +227,7 @@ def test_pool_pods_declare_a_fraction_or_limit():
         "denseon": {"fraction": 0.05, "limit_gib": 4.0},
         # PyTorch services: the caching allocator has no fraction knob, so
         # their declared bound is the memory limit, reserved above.
-        "colbert_pylate": {"fraction": None, "limit_gib": 4.0},
+        "colbert_pylate": {"fraction": None, "limit_gib": 3.25},
         "code_colbert_pylate": {"fraction": None, "limit_gib": 2.0},
     }
 
@@ -246,10 +247,10 @@ def test_fraction_free_pool_pods_are_reserved_at_their_limits():
     )
 
     assert limit_bounded == ["code_colbert_pylate", "colbert_pylate"]
-    assert sum(pods[name]["limit_gib"] for name in limit_bounded) == 6.0
+    assert sum(pods[name]["limit_gib"] for name in limit_bounded) == 5.25
     # The reserve above must cover them, or they are consuming pool the
     # budget already promised to something else.
-    assert RESERVED_GIB["pylate pods"] == 6.0
+    assert RESERVED_GIB["pylate pods"] == 5.25
 
 
 def test_budget_guard_rejects_an_unbounded_pool_pod():

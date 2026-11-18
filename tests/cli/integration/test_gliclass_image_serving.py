@@ -1,0 +1,216 @@
+"""The served GLiClass router scores as the router trainer does, with and
+without a tenant's adapter.
+
+The cluster's gliclass pod runs the image built from
+``deploy/gliclass/Dockerfile``. The references are
+``ClassifierFinetuner.predict`` outputs recorded by
+``scripts/record_model_references.py gliclass``, beside the small adapter they
+were recorded with. The adapter reaches the pod by ``kubectl cp`` (a
+``file://`` URI) and through the cluster's MinIO (an ``s3://`` URI, uploaded
+from inside the pod with the object-store keys the chart gives it).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+import pytest
+
+from tests.utils.vllm_sidecar import E2E_CONTEXT
+
+pytestmark = [pytest.mark.integration, pytest.mark.local_only]
+
+NAMESPACE = "cogniverse"
+POD_SELECTOR = "app.kubernetes.io/component=inference-gliclass"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+REFERENCE = json.loads(
+    (REPO_ROOT / "tests/fixtures/model_references/gliclass.json").read_text()
+)
+ADAPTER_DIR = REPO_ROOT / REFERENCE["adapter_dir"]
+POD_ADAPTER_DIR = "/tmp/test-adapters/reference"
+TOLERANCE = 1e-4
+
+
+def _kubectl(*args: str) -> str:
+    result = subprocess.run(
+        ["kubectl", "--context", E2E_CONTEXT, "-n", NAMESPACE, *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"kubectl {' '.join(args)}: {result.stderr}")
+    return result.stdout
+
+
+def _classify(url: str, adapter: dict | None = None) -> httpx.Response:
+    return httpx.post(
+        f"{url}/classify",
+        json={
+            "queries": REFERENCE["texts"],
+            "instruction": REFERENCE["instruction"],
+            "labels": REFERENCE["labels"],
+            "adapter": adapter,
+        },
+        timeout=120,
+    )
+
+
+def _assert_scores(predictions: list[dict], reference: list[dict]) -> None:
+    assert [list(p) for p in predictions] == [list(r) for r in reference]
+    assert [max(p, key=p.get) for p in predictions] == [
+        max(r, key=r.get) for r in reference
+    ]
+    worst = max(
+        abs(p[label] - r[label]) for p, r in zip(predictions, reference) for label in r
+    )
+    assert worst <= TOLERANCE, worst
+
+
+@pytest.fixture(scope="module")
+def served(remote_inference):
+    return remote_inference.resolve("gliclass").base_url
+
+
+@pytest.fixture(scope="module")
+def gliclass_pod(served) -> str:
+    pods = json.loads(_kubectl("get", "pods", "-l", POD_SELECTOR, "-o", "json"))
+    running = [
+        p["metadata"]["name"]
+        for p in pods["items"]
+        if p["status"].get("phase") == "Running"
+    ]
+    assert len(running) == 1, running
+    return running[0]
+
+
+@pytest.fixture(scope="module")
+def adapter_in_pod(gliclass_pod) -> str:
+    _kubectl("exec", gliclass_pod, "--", "mkdir", "-p", POD_ADAPTER_DIR)
+    for name in ("adapter_config.json", "adapter_model.safetensors"):
+        _kubectl(
+            "cp", str(ADAPTER_DIR / name), f"{gliclass_pod}:{POD_ADAPTER_DIR}/{name}"
+        )
+    yield f"file://{POD_ADAPTER_DIR}"
+    _kubectl("exec", gliclass_pod, "--", "rm", "-rf", POD_ADAPTER_DIR)
+
+
+UPLOAD = """
+import os, sys, boto3
+from botocore.config import Config
+client = boto3.client("s3", endpoint_url=os.environ["MINIO_ENDPOINT"],
+    aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
+    aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
+    region_name="us-east-1", config=Config(signature_version="s3v4"))
+bucket, prefix, source, action = sys.argv[1:5]
+if action == "put":
+    if bucket not in [b["Name"] for b in client.list_buckets()["Buckets"]]:
+        client.create_bucket(Bucket=bucket)
+    for name in ("adapter_config.json", "adapter_model.safetensors"):
+        client.upload_file(f"{source}/{name}", bucket, f"{prefix}/{name}")
+else:
+    for name in ("adapter_config.json", "adapter_model.safetensors"):
+        client.delete_object(Bucket=bucket, Key=f"{prefix}/{name}")
+"""
+
+
+@pytest.fixture(scope="module")
+def adapter_in_minio(gliclass_pod, adapter_in_pod) -> str:
+    prefix = f"test-adapters/{uuid.uuid4().hex}"
+    args = ("router-adapters", prefix, POD_ADAPTER_DIR)
+    _kubectl("exec", gliclass_pod, "--", "python", "-c", UPLOAD, *args, "put")
+    yield f"s3://router-adapters/{prefix}"
+    _kubectl("exec", gliclass_pod, "--", "python", "-c", UPLOAD, *args, "delete")
+
+
+def test_service_identifies_the_pinned_checkpoint(served):
+    health = httpx.get(f"{served}/health", timeout=10).json()
+
+    assert {key: health[key] for key in ("status", "model", "model_revision")} == {
+        "status": "ready",
+        "model": REFERENCE["model"],
+        "model_revision": REFERENCE["revision"],
+    }
+
+
+def test_the_base_model_scores_as_the_trainer_does(served):
+    response = _classify(served)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["model"], body["model_revision"], body["adapter_id"]) == (
+        REFERENCE["model"],
+        REFERENCE["revision"],
+        None,
+    )
+    _assert_scores(body["predictions"], REFERENCE["base"])
+
+
+def test_an_adapter_changes_only_its_own_requests(served, adapter_in_pod):
+    adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_pod}
+
+    with_adapter = _classify(served, adapter).json()
+    after = _classify(served).json()
+
+    assert with_adapter["adapter_id"] == adapter["id"]
+    _assert_scores(with_adapter["predictions"], REFERENCE["adapter"])
+    _assert_scores(after["predictions"], REFERENCE["base"])
+
+
+def test_an_adapter_from_the_object_store_scores_as_recorded(served, adapter_in_minio):
+    adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_minio}
+
+    body = _classify(served, adapter).json()
+
+    assert body["adapter_id"] == adapter["id"]
+    _assert_scores(body["predictions"], REFERENCE["adapter"])
+
+
+def test_interleaved_requests_never_score_with_another_requests_adapter(
+    served, adapter_in_pod
+):
+    adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_pod}
+    _classify(served, adapter)
+    plan = [adapter if i % 2 else None for i in range(16)]
+    barrier = threading.Barrier(len(plan))
+
+    def call(choice):
+        barrier.wait()
+        return choice, _classify(served, choice).json()
+
+    with ThreadPoolExecutor(max_workers=len(plan)) as pool:
+        answers = list(pool.map(call, plan))
+
+    assert [body["adapter_id"] for _, body in answers] == [
+        choice["id"] if choice else None for choice in plan
+    ]
+    for choice, body in answers:
+        _assert_scores(body["predictions"], REFERENCE["adapter" if choice else "base"])
+
+
+def test_an_unloadable_adapter_is_a_named_424_and_the_next_request_is_served(
+    served,
+):
+    adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": "file:///nonexistent/adapter"}
+
+    refused = _classify(served, adapter)
+    after = _classify(served)
+
+    assert refused.status_code == 424
+    assert refused.json() == {
+        "error": "adapter_unavailable",
+        "adapter_id": adapter["id"],
+        "adapter_uri": "file:///nonexistent/adapter",
+        "reason": (
+            "FileNotFoundError: adapter_config.json, adapter_model.safetensors "
+            "missing under file:///nonexistent/adapter"
+        ),
+    }
+    assert after.status_code == 200
+    _assert_scores(after.json()["predictions"], REFERENCE["base"])

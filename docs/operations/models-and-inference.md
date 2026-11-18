@@ -19,7 +19,7 @@ Cogniverse runs five classes of inference services:
 | **Visual / multimodal embeddings** | ColPali/ColQwen (one pod, one model, shared by both retrieval families) for video/image patch embeddings, EmbeddingGemma 2 for single-vector video-chunk and audio embeddings. |
 | **Text embeddings** | ColBERT-style late-interaction (LateOn, served by the PyLate sidecar) for documents/code, DenseOn (ModernBERT, served by vLLM) for query/single-vector text. |
 | **Audio (ASR + acoustic embeddings)** | Whisper transcription of audio files; CLAP for a joint audio/text acoustic embedding space. |
-| **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), InsightFace face embeddings (knowledge-graph face clustering). |
+| **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), GLiClass index routing with per-tenant LoRA adapters, InsightFace face embeddings (knowledge-graph face clustering). |
 
 Each service lives in `charts/cogniverse/values.yaml` under the
 `inference:` block (or under top-level `llm:` for the LLM serving
@@ -392,8 +392,8 @@ diagnosis and recovery.
 
 ## Vision/NLP sidecars
 
-These two sidecars keep heavy ML dependencies (torch + gliner,
-torch + insightface) out of the slim runtime image. Both are FastAPI
+These sidecars keep heavy ML dependencies (torch + gliner, torch + gliclass +
+peft, torch + insightface) out of the slim runtime image. All are FastAPI
 services with a model-backed `/health` readiness and model-identity endpoint
 plus one predict route. Their liveness probes check only the TCP serving
 socket, so a model load fault cannot create a Kubernetes restart loop.
@@ -435,6 +435,27 @@ pinned in the Dockerfile because the graph traces one and runs on the other.
 cluster's gliner pod: the baked export's `source.json` names the pinned
 checkpoint, the server runs it on ONNX Runtime with as many threads as the
 pod's CPU limit, and its entities match the PyTorch checkpoint's.
+
+### GLiClass (index router, `gliclass` sidecar)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.gliclass` |
+| Model | `knowledgator/gliclass-v4-edge` at revision `885af1af8a07edf4ed34df83ca0d995ed8201283` (pinned; `MODEL_NAME`/`MODEL_REVISION` and the request `model` must match) |
+| Image | `cogniverse/gliclass` (CUSTOM, `deploy/gliclass/Dockerfile` + `cogniverse_cli.modal_inference.servers.gliclass`) |
+| Endpoint | `POST /classify` `{"queries": [str], "instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}` -> `{"predictions": [{key: prob}], "model", "model_revision", "adapter_id"}` |
+| Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU); a request without one is scored by the base model with every adapter disabled |
+| Errors | 422 for a request naming another model, fewer than two labels or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when an adapter cannot be fetched or loaded; 503 when the base model cannot load |
+| Health | `GET /health` loads the pinned model, then returns `{"status": "ready", "model", "model_revision", "adapters_loaded"}` |
+| Inference | PyTorch on CPU, float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
+| Memory | 3.5Gi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
+| Kubernetes probes | HTTP `GET /health` readiness on port 8080; TCP liveness on port 8080 |
+| NodePort | 29012 |
+| Default state | disabled; enabled by `values.k3s.yaml` |
+
+The caller sends each text as the adapter saw it in training; the router
+prefixes its queries. Scores match `ClassifierFinetuner.predict` for the same
+base, adapter, texts and labels.
 
 ### InsightFace (face embeddings, `face_embed` sidecar)
 
@@ -507,6 +528,7 @@ keyframes`.
 | `denseon` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
 | `clap_embed` | `cogniverse/clap-embed` | **Yes** (`deploy/clap_embed/`) |
 | `gliner` | `cogniverse/gliner` | **Yes** (`deploy/gliner/Dockerfile`) |
+| `gliclass` | `cogniverse/gliclass` | **Yes** (`deploy/gliclass/`) |
 | `face_embed` | `cogniverse/face-embed` | **Yes** (`deploy/face_embed/`) |
 | `llm.builtin` (Ollama) | `ollama/ollama` | No (official) |
 

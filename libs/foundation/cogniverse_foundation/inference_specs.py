@@ -190,6 +190,14 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
             "T4",
             "L4",
         ),
+        "gliclass": InferenceServiceSpec(
+            name="gliclass",
+            model_id="knowledgator/gliclass-v4-edge",
+            model_revision="885af1af8a07edf4ed34df83ca0d995ed8201283",
+            output_dimension=None,
+            gpu_candidates=(),
+            modal_deployable=False,
+        ),
         "vllm_omni_embed": InferenceServiceSpec(
             name="vllm_omni_embed",
             model_id="google/embeddinggemma-2",

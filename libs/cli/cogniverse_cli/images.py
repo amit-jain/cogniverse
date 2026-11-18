@@ -50,6 +50,7 @@ SIDECAR_BUILDS = {
     # tag so enabling both services builds the image once.
     "colbert_pylate": ("cogniverse/pylate", "deploy/pylate/Dockerfile", "."),
     "code_colbert_pylate": ("cogniverse/pylate", "deploy/pylate/Dockerfile", "."),
+    "gliclass": ("cogniverse/gliclass", "deploy/gliclass/Dockerfile", "."),
 }
 # The PyLate image bakes the host-matching torch wheel, like the runtime.
 _TORCH_BACKEND_SIDECARS = frozenset({"colbert_pylate", "code_colbert_pylate"})
@@ -103,6 +104,7 @@ IMAGE_DOCKERFILES = {
     "gliner": "deploy/gliner/Dockerfile",
     "clap_embed": "deploy/clap_embed/Dockerfile",
     "face_embed": "deploy/face_embed/Dockerfile",
+    "gliclass": "deploy/gliclass/Dockerfile",
     "vllm_audio": "deploy/vllm_audio/Dockerfile",
 }
 
@@ -148,6 +150,12 @@ IMAGE_INPUT_PATHS = {
         IMAGE_DOCKERFILES["face_embed"],
         "deploy/face_embed/requirements.txt",
         "libs/cli/cogniverse_cli/modal_inference/servers/face.py",
+        ".dockerignore",
+    ),
+    "gliclass": (
+        IMAGE_DOCKERFILES["gliclass"],
+        "deploy/gliclass/requirements.txt",
+        "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
         ".dockerignore",
     ),
     "vllm_audio": (

@@ -199,6 +199,8 @@ inference:
   # build bakes the host's torch backend (rocm here), so no per-device
   # image override is needed. device: rocm still drives the kfd/dri
   # mounts and maps DEVICE to torch's cuda namespace.
+  # Memory peak 2.54 GiB over two days of serving (pod cgroup memory.peak,
+  # 2026-11-12); reserved with margin.
   colbert_pylate:
     enabled: true
     device: rocm
@@ -206,10 +208,10 @@ inference:
     resources:
       limits:
         cpu: "4"
-        memory: "4Gi"
+        memory: "3.25Gi"
       requests:
         cpu: "1"
-        memory: "4Gi"
+        memory: "3.25Gi"
 
   # Kernel memory peak 1.70 GiB over a day of serving; reserved with margin.
   code_colbert_pylate:
