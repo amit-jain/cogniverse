@@ -1,0 +1,141 @@
+"""Reviewed routing decisions in real Phoenix and the router run config the
+router finetuning integration tests share."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from cogniverse_finetuning.dataset.router_dataset import (
+    routed_examples,
+)
+from cogniverse_finetuning.orchestrator import (
+    OrchestrationConfig,
+)
+from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
+from cogniverse_foundation.telemetry.span_contract import (
+    OP_ROUTING,
+    read_span_id,
+    read_span_io,
+    record_span_io,
+)
+
+QUERIES = [
+    "man lifting",
+    "people shoveling",
+    "yellow photos",
+    "man shoveling",
+    "people lifting",
+    "yellow man",
+    "lifting people",
+    "shoveling man",
+    "photos lifting",
+    "man people",
+    "yellow lifting",
+    "people photos",
+    "shoveling photos",
+    "man yellow",
+    "lifting shoveling",
+    "people yellow",
+    "photos man",
+    "shoveling people",
+    "yellow shoveling",
+    "lifting man",
+]
+
+
+async def seed_reviewed_decisions(
+    telemetry_manager,
+    phoenix_container,
+    chosen_agent="audio_analysis_agent",
+    modality="audio",
+    queries=QUERIES,
+):
+    """One approved routing decision to ``chosen_agent`` per query. The tiny
+    base puts video first for every one of these queries, so it scores 0 on
+    them as audio decisions and 1 as video ones."""
+    tenant_id = f"acme_router_{uuid.uuid4().hex[:8]}"
+    project_name = "routing"
+    project = f"cogniverse-{tenant_id}-{project_name}"
+    for name in (project_name, "experiments"):
+        telemetry_manager.register_project(
+            tenant_id=tenant_id,
+            project_name=name,
+            otlp_endpoint=phoenix_container["grpc_endpoint"],
+            http_endpoint=phoenix_container["http_endpoint"],
+            use_sync_export=True,
+        )
+    for query in queries:
+        with telemetry_manager.span(
+            name=SPAN_NAME_ROUTING, tenant_id=tenant_id, project_name=project_name
+        ) as span:
+            record_span_io(
+                span,
+                input_value=query,
+                output={"chosen_agent": chosen_agent, "modality": modality},
+                operation=OP_ROUTING,
+            )
+    telemetry_manager.force_flush(timeout_millis=10000)
+    provider = telemetry_manager.get_provider(
+        tenant_id=tenant_id, project_name=project_name
+    )
+    deadline = time.monotonic() + 60
+    while True:
+        end = datetime.now(timezone.utc)
+        spans = await provider.traces.get_all_spans(
+            project=project,
+            start_time=end - timedelta(hours=1),
+            end_time=end,
+            filters={"name": SPAN_NAME_ROUTING},
+        )
+        if len(spans) == len(queries) or time.monotonic() > deadline:
+            break
+        await asyncio.sleep(2)
+    assert len(spans) == len(queries)
+    for _, row in spans.iterrows():
+        await provider.annotations.add_annotation(
+            span_id=read_span_id(row),
+            name="routing_annotation",
+            label="correct",
+            score=0.9,
+            metadata={"query": read_span_io(row)["input"]},
+            project=project,
+        )
+    return tenant_id, project, provider
+
+
+def router_config(tenant_id, project, base, output_dir, **overrides):
+    values = dict(
+        tenant_id=tenant_id,
+        project=project,
+        model_type="classifier",
+        agent_type="gateway_router",
+        base_model=base,
+        min_router_examples=len(QUERIES),
+        router_holdout_fraction=0.25,
+        epochs=6,
+        batch_size=8,
+        learning_rate=5e-3,
+        head_learning_rate=5e-3,
+        lora_r=4,
+        lora_alpha=8,
+        lora_dropout=0.0,
+        seed=13,
+        device="cpu",
+        generate_synthetic=False,
+        output_dir=str(output_dir),
+    )
+    values.update(overrides)
+    return OrchestrationConfig(**values)
+
+
+async def settled_examples(provider, project, label="audio", expected=len(QUERIES)):
+
+    deadline = time.monotonic() + 60
+    while True:
+        examples = await routed_examples(provider, project, (label,))
+        if len(examples) == expected or time.monotonic() > deadline:
+            return examples
+        await asyncio.sleep(2)

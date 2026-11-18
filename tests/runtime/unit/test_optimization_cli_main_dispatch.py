@@ -364,6 +364,7 @@ def test_synthetic_default_optimizers_dispatch(monkeypatch):
             "profile",
             "routing",
             "entity_extraction",
+            "router_queries",
         ],
         "options": SyntheticRunOptions(),
         "telemetry_otlp_endpoint": None,

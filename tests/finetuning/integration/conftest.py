@@ -63,3 +63,33 @@ def approval_redis_url():
         yield f"redis://127.0.0.1:{port}/0"
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], capture_output=True)
+
+
+@pytest.fixture
+def telemetry_manager(phoenix_container):
+    from cogniverse_foundation.telemetry.config import (
+        BatchExportConfig,
+        TelemetryConfig,
+    )
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+
+    manager = TelemetryManager(
+        TelemetryConfig(
+            otlp_endpoint=phoenix_container["otlp_endpoint"],
+            batch_config=BatchExportConfig(use_sync_export=True),
+        )
+    )
+    yield manager
+    manager.shutdown()
+
+
+@pytest.fixture
+def registry(shared_vespa):
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+
+    return AdapterRegistry(
+        store=VespaAdapterStore(
+            backend_url="http://localhost", backend_port=shared_vespa["http_port"]
+        )
+    )
