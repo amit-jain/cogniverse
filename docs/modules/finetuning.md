@@ -1238,6 +1238,25 @@ In production, pass the actual training identities; an empty set is suitable
 only when the adapter's training set is known to be disjoint from the source
 project.
 
+
+### Promotion decision
+
+`evaluation/promotion.py` decides whether a trained adapter replaces what
+serves, from paired per-query correctness on one holdout:
+
+```text
+decide_promotion(candidate, base, active, alpha=0.05) -> PromotionDecision(
+    decision: Literal["promote", "keep", "reject"],
+    candidate_accuracy, base_accuracy, active_accuracy, wins, losses, p_value,
+)
+```
+
+`promote` when the candidate is more accurate than both the base and the active
+adapter and beats the more accurate of them with a one-sided exact McNemar test
+(p < `alpha`); `reject` when it is less accurate than the base; otherwise
+`keep`. Sequences of different lengths, or an empty holdout, raise
+`ValueError`.
+
 ## Validation Split and Early Stopping
 
 Local SFT and DPO use no validation split for 100 or fewer records. For more
