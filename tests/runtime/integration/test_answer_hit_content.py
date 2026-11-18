@@ -24,6 +24,7 @@ import dspy
 import pytest
 from vespa.application import Vespa
 
+from cogniverse_agents.search_agent import search_legs
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
@@ -42,6 +43,7 @@ pytestmark = [
     pytest.mark.requires_inference("vllm_colpali"),
     pytest.mark.requires_inference("colbert_pylate"),
     pytest.mark.requires_inference("code_colbert_pylate"),
+    pytest.mark.requires_inference("clap_embed"),
 ]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -429,7 +431,12 @@ def content_config_manager(content_vespa, resolved_inference_endpoints):
             backend_port=content_vespa["http_port"],
             inference_service_urls={
                 service: resolved_inference_endpoints[service].base_url
-                for service in ("vllm_colpali", "colbert_pylate", "code_colbert_pylate")
+                for service in (
+                    "vllm_colpali",
+                    "colbert_pylate",
+                    "code_colbert_pylate",
+                    "clap_embed",
+                )
             },
         )
     )
@@ -517,9 +524,12 @@ async def _grounded_hit(dispatcher, source) -> dict:
     grounding = await dispatcher._resolve_answer_search_results(
         source["query"], TENANT, {"profiles": [source["profile"]]}, top_k=5
     )
+    # A profile with several ranking strategies searches one leg per strategy,
+    # and the grounding names the legs that ran.
+    legs = search_legs([source["profile"]], _SHIPPED_PROFILES)
     assert (grounding.state, grounding.profiles) == (
         GROUNDING_SEARCHED,
-        (source["profile"],),
+        tuple(leg.key for leg in legs),
     )
     assert len(grounding.hits) == 1, grounding.hits
     return grounding.hits[0]
