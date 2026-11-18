@@ -31,6 +31,10 @@ RUNTIME_REPOS_BY_BACKEND = {
 # The web client: a Node server and the built browser client, one image for
 # every backend.
 WEB_REPO = "cogniverse/web"
+# The trainer images an argo.optimization.gpuRun step can run, keyed by the
+# repository its values name: the runtime and finetuning packages on the
+# ROCm torch the base image ships. Built when the deploy enables gpuRun.
+TRAINER_BUILDS = {"cogniverse/finetuning-rocm": "deploy/finetuning/Dockerfile"}
 # GLiNER sidecar — backend-agnostic CPU-only NER server. Its
 # chart image uses pullPolicy: Never, so k3d must have it built+imported or
 # the pod ErrImageNeverPulls on a fresh deploy. One image, all backends.
@@ -106,6 +110,7 @@ IMAGE_DOCKERFILES = {
     "face_embed": "deploy/face_embed/Dockerfile",
     "gliclass": "deploy/gliclass/Dockerfile",
     "vllm_audio": "deploy/vllm_audio/Dockerfile",
+    "finetuning": "deploy/finetuning/Dockerfile",
 }
 
 # Build context of each image that does not build from the repository root.
@@ -160,6 +165,15 @@ IMAGE_INPUT_PATHS = {
     ),
     "vllm_audio": (
         IMAGE_DOCKERFILES["vllm_audio"],
+        ".dockerignore",
+    ),
+    "finetuning": (
+        IMAGE_DOCKERFILES["finetuning"],
+        *_APP_WORKSPACE_INPUTS,
+        "libs/runtime",
+        "libs/finetuning",
+        "configs/schemas",
+        "configs/config.json",
         ".dockerignore",
     ),
 }
@@ -395,14 +409,31 @@ def _component_enabled(values: dict, component: str) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True
 
 
+def _gpu_run_trainer_repository(values: dict) -> str | None:
+    """The trainer repository an enabled ``argo.optimization.gpuRun`` names,
+    or None when no GPU run is deployed; one without a build is refused."""
+    argo = values.get("argo") or {}
+    gpu_run = (argo.get("optimization") or {}).get("gpuRun") or {}
+    if argo.get("enabled") is not True or gpu_run.get("enabled") is not True:
+        return None
+    repository = (gpu_run.get("image") or {}).get("repository")
+    if repository not in TRAINER_BUILDS:
+        raise RuntimeError(
+            f"argo.optimization.gpuRun.image.repository {repository!r} has no "
+            f"trainer build; the trainer builds are {sorted(TRAINER_BUILDS)}"
+        )
+    return repository
+
+
 def _app_image_tags(
     project_root: Path,
     torch_backend: str,
     values_files: list[Path] | None,
     versions: dict[str, str],
 ) -> dict[str, str]:
-    """The runtime image and the web image when enabled, keyed by image
-    family, mapped to the tag the deploy renders."""
+    """The runtime image, the web image when enabled and the trainer when
+    ``argo.optimization.gpuRun`` is enabled, keyed by image family, mapped to
+    the tag the deploy renders."""
     values = _merged_values(project_root, values_files)
     tags = {
         "runtime": _dev_tag(
@@ -411,6 +442,9 @@ def _app_image_tags(
     }
     if _component_enabled(values, "web"):
         tags["web"] = _dev_tag(WEB_REPO, versions["web"])
+    trainer = _gpu_run_trainer_repository(values)
+    if trainer is not None:
+        tags["finetuning"] = _dev_tag(trainer, versions["finetuning"])
     return tags
 
 
@@ -515,6 +549,18 @@ def _image_family_for_dockerfile(dockerfile: str) -> str:
     )
 
 
+def _workspace_build_args(
+    image: str, torch_backend: str, versions: dict[str, str]
+) -> list[str]:
+    """Build args of an image built from the workspace packages: the version
+    hatch-vcs stamps them with and, for the runtime, the torch backend (the
+    trainer's base image fixes its own)."""
+    args = ["--build-arg", f"SETUPTOOLS_SCM_PRETEND_VERSION={versions[image]}"]
+    if image == "runtime":
+        args = ["--build-arg", f"TORCH_BACKEND={torch_backend}", *args]
+    return args
+
+
 def _resolved_builds(
     project_root: Path,
     torch_backend: str,
@@ -539,12 +585,7 @@ def _resolved_builds(
         build_args = (
             []
             if image == "web"
-            else [
-                "--build-arg",
-                f"TORCH_BACKEND={torch_backend}",
-                "--build-arg",
-                f"SETUPTOOLS_SCM_PRETEND_VERSION={versions[image]}",
-            ]
+            else _workspace_build_args(image, torch_backend, versions)
         )
         builds.append(
             (tag, IMAGE_DOCKERFILES[image], image_build_context(image), build_args)
@@ -699,6 +740,7 @@ def build_images(
     torch_backend: str | None = None,
     values_files: list[Path] | None = None,
     versions: dict[str, str] | None = None,
+    families: frozenset[str] | None = None,
 ) -> list[str]:
     """Build absent cogniverse-owned images under their input-derived tags.
 
@@ -718,13 +760,21 @@ def build_images(
     their device. ColPali
     and DenseOn are served by stock vLLM and pulled directly.
 
+    The trainer image builds when ``argo.optimization.gpuRun`` is enabled.
+    ``families`` limits the build, and the returned tags, to those image
+    families (``IMAGE_DOCKERFILES`` keys).
+
     Raises when those values enable a first-party (``cogniverse/*``) service
     that has no ``LOCAL_IMAGE_BUILDS`` spec, rather than leaving its pod to
     fail at image pull.
     """
     backend = torch_backend or detect_torch_backend()
     resolved = _resolved_versions(project_root, versions)
-    builds = _resolved_builds(project_root, backend, values_files, resolved)
+    builds = [
+        build
+        for build in _resolved_builds(project_root, backend, values_files, resolved)
+        if families is None or _image_family_for_dockerfile(build[1]) in families
+    ]
     with _image_cache_lock("build"):
         host_inventory = subprocess.run(
             ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
@@ -778,6 +828,10 @@ def dev_image_set_values(
     }
     if "web" in app_images:
         overrides["web.image.tag"] = _docker_tag(resolved["web"])
+    if "finetuning" in app_images:
+        overrides["argo.optimization.gpuRun.image.tag"] = _docker_tag(
+            resolved["finetuning"]
+        )
     overrides["inference.gliner.image.tag"] = _docker_tag(resolved["gliner"])
     for svc in enabled_sidecars(project_root, values_files):
         _, dockerfile, _ = LOCAL_IMAGE_BUILDS[svc]

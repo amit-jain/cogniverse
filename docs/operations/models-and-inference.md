@@ -532,6 +532,15 @@ keyframes`.
 | `face_embed` | `cogniverse/face-embed` | **Yes** (`deploy/face_embed/`) |
 | `llm.builtin` (Ollama) | `ollama/ollama` | No (official) |
 
+The trainer an `argo.optimization.gpuRun` step runs is
+`cogniverse/finetuning-rocm` (`deploy/finetuning/Dockerfile`): the runtime and
+finetuning packages at their `uv.lock` versions on the ROCm torch its
+`rocm/pytorch` base ships (torch and the CUDA wheels only torch pulls in are
+pruned from the locked set). It is built when the deploy enables `gpuRun`, as
+`values.rocm.yaml` does, for the repository `argo.optimization.gpuRun.image.repository`
+names; a repository with no trainer build is refused. Its tag is set through
+`argo.optimization.gpuRun.image.tag`.
+
 Custom images are built locally by `cogniverse up` (which calls
 `build_images()` in `libs/cli/cogniverse_cli/images.py`) and imported
 into the k3d cluster. Each tag comes from the latest commit that touched that

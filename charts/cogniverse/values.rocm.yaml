@@ -331,3 +331,9 @@ llm:
 config:
   defaultProfiles:
     video: video_colpali_smol500_mv_frame
+
+# The GPU trains the router adapters (argo.optimization.gpuRun).
+argo:
+  optimization:
+    gpuRun:
+      enabled: true

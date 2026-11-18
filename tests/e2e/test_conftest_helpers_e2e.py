@@ -1686,11 +1686,16 @@ class TestSharedClusterOwnership:
             "expected_identity_change",
         ),
         [
-            ("libs/runtime/module.py", "value = 'changed'\n", {"runtime"}, True),
+            (
+                "libs/runtime/module.py",
+                "value = 'changed'\n",
+                {"finetuning", "runtime"},
+                True,
+            ),
             (
                 "configs/config.json",
                 '{"backend": "cuda"}\n',
-                {"runtime"},
+                {"finetuning", "runtime"},
                 True,
             ),
             ("charts/cogniverse/values.yaml", "replicaCount: 2\n", set(), True),
@@ -1707,7 +1712,7 @@ class TestSharedClusterOwnership:
                 set(images_mod.IMAGE_INPUT_PATHS),
                 True,
             ),
-            ("uv.lock", "lock-version = 2\n", {"runtime"}, True),
+            ("uv.lock", "lock-version = 2\n", {"finetuning", "runtime"}, True),
             (
                 ".dockerignore",
                 "__pycache__\n*.tmp\n",

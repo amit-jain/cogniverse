@@ -81,14 +81,8 @@ def _expression(marker_expr: str) -> Expression:
 
 
 def selects(selection: Selection, test_path: str, markers: Sequence[str]) -> bool:
-    """Whether ``selection`` names ``test_path``, does not ``--ignore`` it, and
-    keeps ``markers``."""
+    """Whether ``selection`` collects ``test_path`` and keeps ``markers``."""
     if not selection.names(test_path):
-        return False
-    if any(
-        test_path == ignored or test_path.startswith(ignored + "/")
-        for ignored in selection.ignores
-    ):
         return False
     if selection.marker_expr is None:
         return True
@@ -892,6 +886,33 @@ def test_scan_detector_reports_a_narrow_filter() -> None:
 
 def test_scan_detector_accepts_a_filter_that_covers_every_scanned_tree() -> None:
     assert unwatched_scans([_BROAD_WORKFLOW], {_OFFENDER: _REPO_WIDE_SOURCE}) == []
+
+
+def test_scan_detector_skips_a_module_its_only_selection_ignores() -> None:
+    """``--ignore`` keeps the module out of that run, so the workflow's filter
+    is not what guards it; without the ignore the same scan is a finding."""
+    ignoring = Workflow(
+        "narrow.yml",
+        commit_gating=True,
+        trigger_filters=(("libs/vespa/**", "tests/backends/**"),),
+        selections=(
+            Selection(
+                "narrow.yml", "unit", ("tests/backends/unit",), None, (_OFFENDER,)
+            ),
+        ),
+    )
+    assert (
+        unwatched_scans([ignoring], {_OFFENDER: _REPO_WIDE_SOURCE}),
+        unwatched_scans([_NARROW_WORKFLOW], {_OFFENDER: _REPO_WIDE_SOURCE}),
+    ) == (
+        [],
+        [
+            f"{_OFFENDER}: reads libs/ but ['narrow.yml'] does not fire on "
+            "changes there",
+            f"{_OFFENDER}: reads scripts/ but ['narrow.yml'] does not fire on "
+            "changes there",
+        ],
+    )
 
 
 def test_scan_detector_leaves_an_unrun_module_to_reachability() -> None:

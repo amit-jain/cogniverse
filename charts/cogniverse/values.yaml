@@ -65,6 +65,17 @@ argo:
       # How long a run waits for the teacher, and after it for each paused
       # service, to report ready before the step fails.
       readyTimeout: 30m
+    # A run in one of ``modes`` trains on the GPU: it stops
+    # ``teacherRun.pauses`` for room under the teacher run's mutex, trains in
+    # the trainer image, and restores them when it exits. GPU overlays enable
+    # it; build_images builds the image only then.
+    gpuRun:
+      enabled: false
+      modes: [router-adapter]
+      image:
+        repository: cogniverse/finetuning-rocm
+        tag: "0.1.0-dev"
+        pullPolicy: Never
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC

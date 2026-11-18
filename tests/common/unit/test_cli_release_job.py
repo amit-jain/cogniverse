@@ -28,10 +28,6 @@ MEASURED_REST_HOST_SECONDS = 319
 RUNNER_SLOWDOWN = 3
 
 
-def _ignored(path: str, ignores: tuple[str, ...]) -> bool:
-    return any(path == ignored or path.startswith(ignored + "/") for ignored in ignores)
-
-
 def test_the_installing_files_run_only_in_the_release_job():
     workflows = load_workflows(WORKFLOWS_DIR)
 
@@ -41,7 +37,7 @@ def test_the_installing_files_run_only_in_the_release_job():
             for workflow in workflows
             if workflow.commit_gating
             for selection in workflow.selections
-            if selection.names(path) and not _ignored(path, selection.ignores)
+            if selection.names(path)
         ]
         for path in INSTALLING_FILES
     }

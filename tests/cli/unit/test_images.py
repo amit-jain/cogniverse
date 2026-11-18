@@ -21,6 +21,7 @@ from cogniverse_cli.images import (
     build_images,
     detect_torch_backend,
     dev_image_set_values,
+    dev_image_tags,
     dev_version,
     enabled_sidecars,
     has_workspace_source,
@@ -42,6 +43,7 @@ DEV_VERSIONS = {
     "face_embed": "0.1.dev16+gfff666fff",
     "gliclass": "0.1.dev17+gggg777ggg",
     "vllm_audio": "0.1.dev18+ghhh888hhh",
+    "finetuning": "0.1.dev20+gjjj000jjj",
 }
 DEV_TAGS = {image: version.replace("+", "-") for image, version in DEV_VERSIONS.items()}
 UNIFORM_DEV_VERSIONS = dict.fromkeys(DEV_VERSIONS, DEV_VERSION)
@@ -56,6 +58,7 @@ def _make_project_root(
     colbert_pylate: bool = False,
     code_colbert_pylate: bool = False,
     web: bool = True,
+    gpu_run: bool = False,
 ) -> Path:
     """A project root with just the chart files images.py reads: Chart.yaml
     (appVersion) and values.yaml (web and inference.<svc> enabled
@@ -74,6 +77,16 @@ def _make_project_root(
             "code_colbert_pylate": {"enabled": code_colbert_pylate},
         },
     }
+    if gpu_run:
+        values["argo"] = {
+            "enabled": True,
+            "optimization": {
+                "gpuRun": {
+                    "enabled": True,
+                    "image": {"repository": "cogniverse/finetuning-rocm"},
+                }
+            },
+        }
     (chart_dir / "values.yaml").write_text(yaml.safe_dump(values))
     return tmp_path
 
@@ -118,81 +131,92 @@ class TestPerImageDevVersion:
         "face_embed",
         "gliclass",
         "vllm_audio",
+        "finetuning",
     }
     INPUT_CASES = [
         (
             "libs/runtime/Dockerfile",
             "libs/runtime/Dockerfile",
             "FROM scratch\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "pyproject.toml",
             "pyproject.toml",
             "[project]\nname = 'demo'\nversion = '0.1.0'\n# changed\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
-        ("uv.lock", "uv.lock", "lock-version = 2\n", {"runtime"}),
+        (
+            "uv.lock",
+            "uv.lock",
+            "lock-version = 2\n",
+            {"runtime", "finetuning"},
+        ),
         (
             "libs/sdk",
             "libs/sdk/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/foundation",
             "libs/foundation/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/evaluation",
             "libs/evaluation/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/core",
             "libs/core/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/synthetic",
             "libs/synthetic/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/vespa",
             "libs/vespa/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/agents",
             "libs/agents/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/telemetry-phoenix",
             "libs/telemetry-phoenix/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
-        ("libs/runtime", "libs/runtime/input.py", "VALUE = 'changed'\n", {"runtime"}),
+        (
+            "libs/runtime",
+            "libs/runtime/input.py",
+            "VALUE = 'changed'\n",
+            {"runtime", "finetuning"},
+        ),
         (
             "configs/schemas",
             "configs/schemas/input.json",
             "{}\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "configs/config.json",
             "configs/config.json",
             '{"changed": true}\n',
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "configs/agent_policies",
@@ -285,6 +309,18 @@ class TestPerImageDevVersion:
             {"face_embed"},
         ),
         (
+            "deploy/finetuning/Dockerfile",
+            "deploy/finetuning/Dockerfile",
+            "FROM busybox\n",
+            {"finetuning"},
+        ),
+        (
+            "libs/finetuning",
+            "libs/finetuning/input.py",
+            "VALUE = 'changed'\n",
+            {"finetuning"},
+        ),
+        (
             "deploy/gliclass/Dockerfile",
             "deploy/gliclass/Dockerfile",
             "FROM busybox\n",
@@ -372,14 +408,16 @@ class TestPerImageDevVersion:
 
         assert self._versions(repo_root) == before
 
-    def test_runtime_commit_changes_only_runtime_tag(self, tmp_path: Path) -> None:
+    def test_runtime_commit_changes_the_runtime_and_trainer_tags(
+        self, tmp_path: Path
+    ) -> None:
         repo_root = self._seed_git_repo(tmp_path)
         before = self._versions(repo_root)
 
         self._commit(repo_root, "libs/runtime/module.py", "RUNTIME = 'changed'\n")
         after = self._versions(repo_root)
 
-        assert self._changed_images(before, after) == {"runtime"}
+        assert self._changed_images(before, after) == {"runtime", "finetuning"}
 
     def test_web_tag_follows_its_own_context_ignore_rules(self, tmp_path: Path) -> None:
         """The web image builds from clients/web, so its source counts even
@@ -412,14 +450,16 @@ class TestPerImageDevVersion:
 
         assert self._versions(repo_root) == before
 
-    def test_core_commit_changes_the_runtime_tag(self, tmp_path: Path) -> None:
+    def test_core_commit_changes_the_runtime_and_trainer_tags(
+        self, tmp_path: Path
+    ) -> None:
         repo_root = self._seed_git_repo(tmp_path)
         before = self._versions(repo_root)
 
         self._commit(repo_root, "libs/core/module.py", "CORE = 'changed'\n")
         after = self._versions(repo_root)
 
-        assert self._changed_images(before, after) == {"runtime"}
+        assert self._changed_images(before, after) == {"runtime", "finetuning"}
 
     def test_pylate_deploy_commit_changes_only_pylate_tag(self, tmp_path: Path) -> None:
         repo_root = self._seed_git_repo(tmp_path)
@@ -1304,6 +1344,172 @@ class TestDeviceImageBuilds:
             versions=DEV_VERSIONS,
             torch_backend="cpu",
         )
+
+
+class TestTrainerImage:
+    """The trainer an ``argo.optimization.gpuRun`` step runs is built, tagged
+    and verified with the deploy that enables it, on the rocm backend only."""
+
+    TRAINER_TAG = f"cogniverse/finetuning-rocm:{DEV_TAGS['finetuning']}"
+    REPO_ROOT = Path(__file__).resolve().parents[3]
+
+    @patch("cogniverse_cli.images.subprocess.run")
+    def test_gpu_run_builds_the_trainer_with_its_own_version(
+        self, mock_run: object, tmp_path: Path
+    ) -> None:
+        _completed(mock_run)
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        tags = build_images(root, torch_backend="rocm", versions=DEV_VERSIONS)
+
+        assert tags == [
+            f"cogniverse/runtime-rocm:{DEV_TAGS['runtime']}",
+            f"cogniverse/web:{DEV_TAGS['web']}",
+            self.TRAINER_TAG,
+            f"cogniverse/gliner:{DEV_TAGS['gliner']}",
+        ]
+        trainer_build = next(
+            call.args[0]
+            for call in mock_run.call_args_list  # type: ignore[attr-defined]
+            if self.TRAINER_TAG in call.args[0]
+        )
+        assert trainer_build == [
+            "docker",
+            "build",
+            "-f",
+            "deploy/finetuning/Dockerfile",
+            "--build-arg",
+            f"SETUPTOOLS_SCM_PRETEND_VERSION={DEV_VERSIONS['finetuning']}",
+            "-t",
+            self.TRAINER_TAG,
+            ".",
+        ]
+
+    @patch("cogniverse_cli.images.subprocess.run")
+    def test_families_limit_the_build_to_the_trainer(
+        self, mock_run: object, tmp_path: Path
+    ) -> None:
+        _completed(mock_run)
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        tags = build_images(
+            root,
+            torch_backend="rocm",
+            versions=DEV_VERSIONS,
+            families=frozenset({"finetuning"}),
+        )
+
+        assert tags == [self.TRAINER_TAG]
+        assert (
+            [
+                call.args[0][-2]
+                for call in mock_run.call_args_list  # type: ignore[attr-defined]
+                if call.args[0][:2] == ["docker", "build"]
+            ]
+            == [self.TRAINER_TAG]
+        )
+
+    def test_a_trainer_repository_without_a_build_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+        overlay = tmp_path / "values.cuda-trainer.yaml"
+        overlay.write_text(
+            yaml.safe_dump(
+                {
+                    "argo": {
+                        "optimization": {
+                            "gpuRun": {
+                                "image": {"repository": "cogniverse/finetuning-cuda"}
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RuntimeError) as excinfo:
+            dev_image_tags(
+                root,
+                torch_backend="cuda",
+                values_files=[overlay],
+                versions=DEV_VERSIONS,
+            )
+
+        assert str(excinfo.value) == (
+            "argo.optimization.gpuRun.image.repository 'cogniverse/finetuning-cuda' "
+            "has no trainer build; the trainer builds are "
+            "['cogniverse/finetuning-rocm']"
+        )
+
+    def test_the_trainer_does_not_follow_the_runtime_backend(
+        self, tmp_path: Path
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        tags = dev_image_tags(root, torch_backend="cpu", versions=DEV_VERSIONS)
+
+        assert [t for t in tags if t.startswith("cogniverse/finetuning")] == [
+            self.TRAINER_TAG
+        ]
+
+    def test_the_set_values_point_the_gpu_run_at_the_trainer_tag(
+        self, tmp_path: Path
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        overrides = dev_image_set_values(
+            root, torch_backend="rocm", versions=DEV_VERSIONS
+        )
+
+        assert overrides == {
+            "runtime.imagesByBackend.rocm.tag": DEV_TAGS["runtime"],
+            "web.image.tag": DEV_TAGS["web"],
+            "argo.optimization.gpuRun.image.tag": DEV_TAGS["finetuning"],
+            "inference.gliner.image.tag": DEV_TAGS["gliner"],
+        }
+
+    def test_verification_names_a_missing_trainer_image(self, tmp_path: Path) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        with pytest.raises(RuntimeError) as excinfo:
+            images_mod.verify_local_images_cover_deploy(
+                root,
+                None,
+                built_tags=[
+                    f"cogniverse/runtime-rocm:{DEV_TAGS['runtime']}",
+                    f"cogniverse/web:{DEV_TAGS['web']}",
+                ],
+                versions=DEV_VERSIONS,
+                torch_backend="rocm",
+            )
+
+        assert str(excinfo.value) == (
+            "Deploy enables first-party images that were not built: finetuning -> "
+            f"{self.TRAINER_TAG}. Build with the same values files helm receives."
+        )
+
+    def test_the_rocm_overlay_enables_the_trainer_and_k3s_alone_does_not(
+        self,
+    ) -> None:
+        chart = self.REPO_ROOT / "charts" / "cogniverse"
+        k3s = chart / "values.k3s.yaml"
+        rocm = chart / "values.rocm.yaml"
+
+        def trainer_tags(backend, values_files):
+            return [
+                tag
+                for tag in dev_image_tags(
+                    self.REPO_ROOT,
+                    torch_backend=backend,
+                    values_files=values_files,
+                    versions=DEV_VERSIONS,
+                )
+                if tag.startswith("cogniverse/finetuning")
+            ]
+
+        assert trainer_tags("rocm", [k3s, rocm]) == [self.TRAINER_TAG]
+        assert trainer_tags("cpu", [k3s]) == []
 
 
 class TestDevImageSetValues:
