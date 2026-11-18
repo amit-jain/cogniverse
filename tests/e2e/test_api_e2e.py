@@ -1042,7 +1042,7 @@ class TestSyntheticDataAPI:
             "status": "healthy",
             "service": "synthetic-data-generation",
             "generators": data["generators"],
-            "optimizers": 7,
+            "optimizers": 8,
         }
         assert isinstance(data["generators"], int)
         assert 0 <= data["generators"] <= 7
@@ -1058,6 +1058,10 @@ class TestSyntheticDataAPI:
             "entity_extraction": (
                 "Entity extraction. Learns to extract typed entities (and "
                 "relationships) from query text."
+            ),
+            "router_queries": (
+                "Index router. Writes search queries from the tenant's own items, "
+                "labelled with the index that holds each item."
             ),
             "query_enhancement": (
                 "Query enhancement. Learns to broaden a user query with expansion "
