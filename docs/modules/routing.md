@@ -536,7 +536,7 @@ Enqueued timestamps must include a timezone offset and are normalized to UTC;
 assignment, deadline, and completion timestamps are also stored in UTC. `assign(..., sla_hours=None)`
 uses the priority default, while an explicit value, including `0`, is honored.
 `routing/annotation_storage.py`'s `AnnotationStorage` persists completed annotations under a
-per-agent-type Phoenix annotation name (`{agent_type}_annotation`; routing keeps `routing_annotation`,
+per-agent-type Phoenix annotation name (`review_annotation_name(agent_type)`, i.e. `{agent_type}_annotation`; routing keeps `routing_annotation`,
 and `RoutingAnnotationStorage` remains as an alias);
 `routing/orchestration_annotation_storage.py`'s `OrchestrationAnnotationStorage` does the same for
 orchestration-workflow-level annotations, under `ORCHESTRATION_ANNOTATION_NAME`

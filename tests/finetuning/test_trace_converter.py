@@ -217,38 +217,40 @@ class TestAgentFiltering:
             [
                 {
                     "span_id": "rejected-high",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 1.0,
                 },
                 {
                     "span_id": "approved-low",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 0.1,
                 },
                 {
                     "span_id": "approved-consistent",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                 },
                 {
                     "span_id": "score-only",
+                    "annotation_name": "human_approval",
                     "result.label": None,
                     "result.score": 0.95,
                 },
                 {
                     "span_id": "rejected-consistent",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                 },
             ]
         )
 
-        approved = converter._filter_approved(annotations)
+        approved = converter._filter_approved(annotations, "routing")
 
-        assert approved["span_id"].tolist() == [
-            "approved-consistent",
-            "score-only",
-        ]
+        assert approved["span_id"].tolist() == ["approved-consistent"]
 
 
 @pytest.mark.unit

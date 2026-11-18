@@ -14,6 +14,9 @@ from typing import Any, Dict, List, Literal, Optional
 
 import pandas as pd
 
+from cogniverse_agents.routing.annotation_storage import review_annotation_name
+from cogniverse_agents.routing.llm_auto_annotator import AnnotationLabel
+from cogniverse_core.approval.interfaces import ApprovalStatus
 from cogniverse_finetuning.dataset.output_projection import project_training_output
 from cogniverse_foundation.telemetry.providers.base import TelemetryProvider
 from cogniverse_foundation.telemetry.span_contract import PREFERENCE_CHOSEN_THRESHOLD
@@ -21,33 +24,75 @@ from cogniverse_foundation.telemetry.span_contract import PREFERENCE_CHOSEN_THRE
 logger = logging.getLogger(__name__)
 
 
-def classify_preference_annotation(annotation_row: pd.Series) -> Optional[str]:
-    """Classify one review annotation only when label and score agree."""
-    label = annotation_row.get("result.label")
-    label_classification = (
-        label.lower()
-        if isinstance(label, str) and label.lower() in {"approved", "rejected"}
-        else None
-    )
+APPROVED_LABELS = (ApprovalStatus.APPROVED.value, ApprovalStatus.AUTO_APPROVED.value)
+REJECTED_LABELS = (ApprovalStatus.REJECTED.value,)
+UNDECIDED_LABELS = (
+    ApprovalStatus.PENDING_REVIEW.value,
+    ApprovalStatus.REGENERATED.value,
+)
+REVIEW_APPROVED_LABELS = (
+    AnnotationLabel.CORRECT.value,
+    AnnotationLabel.CORRECT_ROUTING.value,
+)
+REVIEW_REJECTED_LABELS = (
+    AnnotationLabel.WRONG.value,
+    AnnotationLabel.WRONG_ROUTING.value,
+)
+REVIEW_UNDECIDED_LABELS = (
+    AnnotationLabel.AMBIGUOUS.value,
+    AnnotationLabel.INSUFFICIENT_INFO.value,
+)
 
+
+def classify_preference_annotation(
+    annotation_row: pd.Series, agent_type: str
+) -> Optional[str]:
+    """``"approved"``, ``"rejected"`` or None for one annotation on an
+    ``agent_type`` span.
+
+    The agent's own review (``review_annotation_name(agent_type)``) is read by
+    its label alone, because its score is the reviewer's confidence in that
+    label; a label outside the review vocabulary raises. Any other annotation
+    is an approval record only when its label is an approval status, read
+    together with its 0/1 rating: a label and rating that disagree, and the
+    pending statuses, give None. Every other annotation (online evaluator
+    scores, relevance labels, another agent's review, a score without a
+    label) is not a verdict.
+    """
+    name = annotation_row["annotation_name"]
+    raw_label = annotation_row.get("result.label")
+    label = raw_label.lower() if isinstance(raw_label, str) and raw_label else None
+
+    if name == review_annotation_name(agent_type):
+        vocabulary = (
+            REVIEW_APPROVED_LABELS + REVIEW_REJECTED_LABELS + REVIEW_UNDECIDED_LABELS
+        )
+        if label not in vocabulary:
+            raise ValueError(
+                f"{name} on span {annotation_row['span_id']} has label "
+                f"{raw_label!r}, not one of {list(vocabulary)}"
+            )
+        if label in REVIEW_APPROVED_LABELS:
+            return "approved"
+        if label in REVIEW_REJECTED_LABELS:
+            return "rejected"
+        return None
+
+    if label in UNDECIDED_LABELS or label not in APPROVED_LABELS + REJECTED_LABELS:
+        return None
+    label_verdict = "approved" if label in APPROVED_LABELS else "rejected"
     score = annotation_row.get("result.score")
-    score_classification = None
     if (
         not isinstance(score, bool)
         and isinstance(score, (int, float))
         and math.isfinite(float(score))
     ):
-        score_classification = (
+        rating = (
             "approved" if float(score) >= PREFERENCE_CHOSEN_THRESHOLD else "rejected"
         )
-
-    if (
-        label_classification is not None
-        and score_classification is not None
-        and label_classification != score_classification
-    ):
-        return None
-    return label_classification or score_classification
+        if rating != label_verdict:
+            return None
+    return label_verdict
 
 
 @dataclass
@@ -263,8 +308,9 @@ class PreferencePairExtractor:
 
         for span_id, annotation_group in grouped_annotations:
             classifications = annotation_group.apply(
-                self._classify_annotation,
+                classify_preference_annotation,
                 axis=1,
+                agent_type=agent_type,
             )
             approved = annotation_group[classifications == "approved"]
             rejected = annotation_group[classifications == "rejected"]
@@ -371,10 +417,6 @@ class PreferencePairExtractor:
             response_values,
             context=context,
         )
-
-    @staticmethod
-    def _classify_annotation(annotation_row: pd.Series) -> Optional[str]:
-        return classify_preference_annotation(annotation_row)
 
     def _extract_prompt(self, span_row: pd.Series, agent_type: str) -> str:
         """Extract prompt from span attributes."""

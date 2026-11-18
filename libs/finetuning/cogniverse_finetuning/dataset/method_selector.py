@@ -18,7 +18,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 import pandas as pd
 
 from cogniverse_core.common.tenant_utils import require_tenant_id
-from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExtractor
+from cogniverse_finetuning.dataset.preference_extractor import (
+    PreferencePairExtractor,
+    classify_preference_annotation,
+)
 from cogniverse_foundation.telemetry.providers.base import TelemetryProvider
 
 if TYPE_CHECKING:
@@ -219,8 +222,9 @@ class TrainingMethodSelector:
             if "span_id" not in annotations_df.columns:
                 annotations_df = annotations_df.reset_index()
             classifications = annotations_df.apply(
-                PreferencePairExtractor._classify_annotation,
+                classify_preference_annotation,
                 axis=1,
+                agent_type=agent_type,
             )
             approved = annotations_df[classifications == "approved"]
             approved_count = len(approved.drop_duplicates(subset=["span_id"]))

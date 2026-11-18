@@ -59,6 +59,7 @@ class TestPropertyAccess:
                 [
                     {
                         "span_id": "span1",
+                        "annotation_name": "human_approval",
                         "result.label": "approved",
                         "result.score": 1.0,
                     },
@@ -251,6 +252,7 @@ class TestDataAnalysis:
                 [
                     {
                         "span_id": "oldest-routing-span",
+                        "annotation_name": "human_approval",
                         "result.label": "approved",
                         "result.score": 1.0,
                         "metadata": {
@@ -319,6 +321,7 @@ class TestDataAnalysis:
                 [
                     {
                         "span_id": span_id,
+                        "annotation_name": "human_approval",
                         "result.label": "approved" if approved else "rejected",
                         "result.score": 1.0 if approved else 0.0,
                         "metadata": {
@@ -498,6 +501,7 @@ class TestDataAnalysis:
             [
                 {
                     "span_id": f"span{i}",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata": {
@@ -509,6 +513,7 @@ class TestDataAnalysis:
             + [
                 {
                     "span_id": f"span{i}",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata": {
@@ -556,12 +561,14 @@ class TestDataAnalysis:
             [
                 {
                     "span_id": "span-inconsistent",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 0.0,
                     "metadata": {"response": "route A"},
                 },
                 {
                     "span_id": "span-inconsistent",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 1.0,
                     "metadata": {"response": "route B"},

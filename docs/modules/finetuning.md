@@ -353,7 +353,9 @@ async def export_routing_instructions(
 ### Preference pairs
 
 ```text
-classify_preference_annotation(annotation_row: pandas.Series) -> Optional[str]
+classify_preference_annotation(
+    annotation_row: pandas.Series, agent_type: str
+) -> Optional[str]
 
 PreferencePair(
     prompt: str,
@@ -377,6 +379,16 @@ async PreferencePairExtractor.extract(
     end_time: Optional[datetime] = None,
 ) -> PreferenceDataset
 ```
+
+The agent's own review annotation (`review_annotation_name(agent_type)`, e.g.
+`routing_annotation`) is read by its label alone: `correct`/`correct_routing`
+approve, `wrong`/`wrong_routing` reject, `ambiguous`/`insufficient_info` give
+none, and any other label raises `ValueError`; its score is the reviewer's
+confidence. Any other annotation counts only when its label is an approval
+status (`approved`/`auto_approved`/`rejected`), read with its 0/1 rating
+(`PREFERENCE_CHOSEN_THRESHOLD`): a disagreeing pair and the pending statuses
+give none. Online evaluator scores, relevance labels, another agent's reviews
+and label-less scores are not verdicts.
 
 Labels and numeric scores must agree when both exist. A usable span needs at
 least one approved and one rejected annotation with canonical, different
