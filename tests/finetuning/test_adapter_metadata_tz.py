@@ -48,6 +48,8 @@ def test_fresh_and_loaded_records_are_comparable():
             "name": "n2",
             "version": "2",
             "base_model": "b",
+            "model_type": "llm",
+            "training_method": "sft",
             "created_at": "2026-01-01T00:00:00+00:00",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }

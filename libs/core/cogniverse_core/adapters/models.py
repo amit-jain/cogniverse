@@ -7,7 +7,10 @@ Dataclasses for adapter metadata stored in Vespa.
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional, get_args
+
+ModelType = Literal["llm", "embedding", "classifier"]
+TrainingMethod = Literal["sft", "dpo", "embedding", "sft_multi_turn", "classifier_lora"]
 
 
 @dataclass
@@ -24,9 +27,11 @@ class AdapterMetadata:
         name: Human-readable name (e.g., "routing_sft_v1")
         version: Semantic version string (e.g., "1.0.0")
         base_model: Base model the adapter was trained on
-        model_type: Type of model - "llm" or "embedding"
-        agent_type: Target agent type (routing, profile_selection, entity_extraction)
-        training_method: Training method used (sft, dpo, embedding)
+        model_type: Type of model - "llm", "embedding" or "classifier"
+        agent_type: Target agent type (routing, profile_selection, entity_extraction,
+            gateway_router)
+        training_method: Training method used (sft, dpo, embedding,
+            sft_multi_turn, classifier_lora)
         adapter_path: Local filesystem path to adapter weights (for local dev)
         adapter_uri: Cloud storage URI (hf://, s3://, modal://, file://) for production
         status: Lifecycle status (active, inactive, deprecated)
@@ -43,9 +48,9 @@ class AdapterMetadata:
     name: str
     version: str
     base_model: str
-    model_type: Literal["llm", "embedding"]
+    model_type: ModelType
     agent_type: Optional[str]
-    training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"]
+    training_method: TrainingMethod
     adapter_path: str
     adapter_uri: Optional[str] = None  # Cloud storage URI for production
     status: Literal["active", "inactive", "deprecated"] = "inactive"
@@ -55,6 +60,17 @@ class AdapterMetadata:
     experiment_run_id: Optional[str] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def __post_init__(self) -> None:
+        for name, allowed in (
+            ("model_type", get_args(ModelType)),
+            ("training_method", get_args(TrainingMethod)),
+        ):
+            value = getattr(self, name)
+            if value not in allowed:
+                raise ValueError(
+                    f"{name} must be one of {list(allowed)}, not {value!r}"
+                )
 
     def to_vespa_doc(self) -> Dict[str, Any]:
         """
@@ -125,9 +141,9 @@ class AdapterMetadata:
             name=fields.get("name", ""),
             version=fields.get("version", ""),
             base_model=fields.get("base_model", ""),
-            model_type=fields.get("model_type", "llm"),
+            model_type=fields["model_type"],
             agent_type=fields.get("agent_type") or None,
-            training_method=fields.get("training_method", "sft"),
+            training_method=fields["training_method"],
             adapter_path=fields.get("adapter_path", ""),
             adapter_uri=fields.get("adapter_uri") or None,
             status=fields.get("status", "inactive"),

@@ -8,9 +8,9 @@ Provides high-level API for adapter lifecycle management.
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Optional
 
-from cogniverse_core.adapters.models import AdapterMetadata
+from cogniverse_core.adapters.models import AdapterMetadata, ModelType, TrainingMethod
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +74,8 @@ class AdapterRegistry:
         name: str,
         version: str,
         base_model: str,
-        model_type: Literal["llm", "embedding"],
-        training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"],
+        model_type: ModelType,
+        training_method: TrainingMethod,
         adapter_path: str,
         agent_type: Optional[str] = None,
         adapter_uri: Optional[str] = None,
@@ -91,10 +91,11 @@ class AdapterRegistry:
             name: Human-readable adapter name
             version: Semantic version string (e.g., "1.0.0")
             base_model: Base model the adapter was trained on
-            model_type: Type of model - "llm" or "embedding"
-            training_method: Training method used (sft, dpo, embedding)
+            model_type: Type of model - "llm", "embedding" or "classifier"
+            training_method: Training method used (sft, dpo, embedding,
+                sft_multi_turn, classifier_lora)
             adapter_path: Local filesystem path to adapter weights
-            agent_type: Target agent type (for LLM adapters)
+            agent_type: Target agent type (routing, gateway_router, ...)
             adapter_uri: Cloud storage URI (s3://, modal://, file://) for production
             metrics: Training metrics (optional)
             training_config: Training configuration (optional)

@@ -981,9 +981,9 @@ tenant_id: str
 name: str
 version: str
 base_model: str
-model_type: Literal["llm", "embedding"]
+model_type: Literal["llm", "embedding", "classifier"]
 agent_type: Optional[str]
-training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"]
+training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn", "classifier_lora"]
 adapter_path: str
 adapter_uri: Optional[str] = None
 status: Literal["active", "inactive", "deprecated"] = "inactive"
@@ -995,7 +995,9 @@ created_at: datetime = current UTC time
 updated_at: datetime = current UTC time
 ```
 
-It exposes `to_vespa_doc()`, `from_vespa_doc(doc)`, and `get_effective_uri()`.
+Any other `model_type` or `training_method` raises `ValueError`, and
+`from_vespa_doc` raises `KeyError` for a stored document missing either. It
+exposes `to_vespa_doc()`, `from_vespa_doc(doc)`, and `get_effective_uri()`.
 `generate_adapter_id()` creates registry identifiers.
 
 `AdapterRegistry(store: Optional[Any] = None)` exposes:

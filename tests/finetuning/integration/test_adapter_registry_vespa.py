@@ -511,3 +511,56 @@ class TestInferenceIntegration:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s", "--log-cli-level=INFO"])
+
+
+@pytest.mark.integration
+@pytest.mark.ci_fast
+class TestClassifierAdapters:
+    def test_a_classifier_adapter_round_trips_and_activates_alone(
+        self, adapter_registry
+    ):
+        import uuid
+
+        tenant = f"acme:router-{uuid.uuid4().hex[:8]}"
+        metrics = {"holdout_accuracy": 0.933, "per_class": {"video": "83/89"}}
+        training_config = {"rank": 16, "alpha": 32, "targets": ["query_proj", "dense"]}
+
+        def register(name, model_type, method, agent_type):
+            return adapter_registry.register_adapter(
+                tenant_id=tenant,
+                name=name,
+                version="1.0.0",
+                base_model="knowledgator/gliclass-v4-edge",
+                model_type=model_type,
+                training_method=method,
+                adapter_path=f"/adapters/{name}",
+                agent_type=agent_type,
+                metrics=metrics,
+                training_config=training_config,
+            )
+
+        first = register("router_a", "classifier", "classifier_lora", "gateway_router")
+        second = register("router_b", "classifier", "classifier_lora", "gateway_router")
+        llm = register("routing_sft", "llm", "sft", "routing")
+
+        adapter_registry.activate_adapter(second)
+
+        active = adapter_registry.get_active_adapter(tenant, "gateway_router")
+        assert (
+            active.adapter_id,
+            active.model_type,
+            active.training_method,
+            active.base_model,
+            active.metrics,
+            active.training_config,
+        ) == (
+            second,
+            "classifier",
+            "classifier_lora",
+            "knowledgator/gliclass-v4-edge",
+            metrics,
+            training_config,
+        )
+        assert adapter_registry.get_adapter(first).status == "inactive"
+        assert adapter_registry.get_adapter(llm).status == "inactive"
+        assert adapter_registry.get_active_adapter(tenant, "routing") is None

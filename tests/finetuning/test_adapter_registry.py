@@ -93,6 +93,53 @@ class TestAdapterMetadata:
         assert metadata.metrics == {"train_loss": 0.5}  # Parsed JSON
         assert metadata.training_config == {"epochs": 3}  # Parsed JSON
 
+    @pytest.mark.parametrize(
+        ("field", "value", "allowed"),
+        [
+            ("model_type", "ranker", "['llm', 'embedding', 'classifier']"),
+            (
+                "training_method",
+                "lora",
+                "['sft', 'dpo', 'embedding', 'sft_multi_turn', 'classifier_lora']",
+            ),
+        ],
+    )
+    def test_an_unknown_model_type_or_method_is_refused(self, field, value, allowed):
+        kwargs = dict(
+            adapter_id="a1",
+            tenant_id="tenant1",
+            name="router",
+            version="1.0.0",
+            base_model="knowledgator/gliclass-v4-edge",
+            model_type="classifier",
+            agent_type="gateway_router",
+            training_method="classifier_lora",
+            adapter_path="/path/to/adapter",
+        )
+        kwargs[field] = value
+
+        with pytest.raises(ValueError) as raised:
+            AdapterMetadata(**kwargs)
+
+        assert str(raised.value) == f"{field} must be one of {allowed}, not {value!r}"
+
+    def test_a_stored_document_without_its_model_type_is_refused(self):
+        fields = {
+            "adapter_id": "a1",
+            "tenant_id": "tenant1",
+            "name": "router",
+            "version": "1.0.0",
+            "base_model": "knowledgator/gliclass-v4-edge",
+            "agent_type": "gateway_router",
+            "training_method": "classifier_lora",
+            "adapter_path": "/path/to/adapter",
+        }
+
+        with pytest.raises(KeyError) as raised:
+            AdapterMetadata.from_vespa_doc({"fields": fields})
+
+        assert raised.value.args == ("model_type",)
+
     def test_str_representation(self):
         """Test string representation."""
         metadata = AdapterMetadata(

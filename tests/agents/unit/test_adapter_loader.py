@@ -754,15 +754,20 @@ def test_get_active_adapter_path_outage_raises_naming_the_tenant():
 @pytest.mark.unit
 def test_get_adapter_metadata_returns_the_active_adapter_and_raises_on_outage():
     from cogniverse_agents.adapter_loader import get_adapter_metadata
+    from cogniverse_core.adapters.models import AdapterMetadata
 
-    adapter = Mock()
-    adapter.adapter_id = "ad-1"
-    adapter.name = "routing_sft_v3"
-    adapter.version = "3.0.0"
-    adapter.base_model = "qwen"
-    adapter.training_method = "lora"
-    adapter.adapter_path = "/models/routing_lora"
-    adapter.metrics = {"f1": 0.9}
+    adapter = AdapterMetadata(
+        adapter_id="ad-1",
+        tenant_id="outage:metatenant",
+        name="routing_sft_v3",
+        version="3.0.0",
+        base_model="qwen",
+        model_type="llm",
+        agent_type="routing",
+        training_method="sft",
+        adapter_path="/models/routing_lora",
+        metrics={"f1": 0.9},
+    )
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
     with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
@@ -771,7 +776,7 @@ def test_get_adapter_metadata_returns_the_active_adapter_and_raises_on_outage():
             "name": "routing_sft_v3",
             "version": "3.0.0",
             "base_model": "qwen",
-            "training_method": "lora",
+            "training_method": "sft",
             "adapter_path": "/models/routing_lora",
             "metrics": {"f1": 0.9},
         }
