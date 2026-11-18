@@ -171,6 +171,7 @@ When `argo.enabled=true` the chart writes these env vars into every runtime pod:
 | `RUNTIME_SERVICE_ACCOUNT` | chart service account name |
 | `JOB_WORKFLOW_TEMPLATE` | `{release}-job-runner` |
 | `OPTIMIZATION_WORKFLOW_TEMPLATE` | `{release}-optimization-runner` |
+| `OPTIMIZATION_GPU_MODES` | `argo.optimization.gpuRun.modes`, comma-joined, where the GPU trainer renders; empty otherwise |
 
 The runtime reads them via `get_workflow_settings()` in `libs/runtime/cogniverse_runtime/config_loader.py`.
 

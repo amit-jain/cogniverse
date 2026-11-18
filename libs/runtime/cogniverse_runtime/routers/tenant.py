@@ -772,8 +772,9 @@ async def _delete_cron_workflow(name: str, namespace: str) -> None:
     logger.info("Deleted CronWorkflow: %s", name)
 
 
-# Modes accepted by POST /{tenant_id}/optimize: the `--mode` choices of
-# cogniverse_runtime.optimization_cli meant for an operator to start.
+# The `--mode` choices of cogniverse_runtime.optimization_cli an operator
+# starts in the optimizer pod; POST /{tenant_id}/optimize also takes the
+# deployment's GPU modes.
 _MANUAL_OPTIMIZE_MODES = {
     "gateway-thresholds",
     "simba",
@@ -787,6 +788,12 @@ _MANUAL_OPTIMIZE_MODES = {
 }
 _SYNTHETIC_MODE = "synthetic"
 _DEFAULT_LOOKBACK_HOURS = 48.0
+
+
+def _manual_optimize_modes() -> frozenset[str]:
+    """The modes an operator can start here: ``_MANUAL_OPTIMIZE_MODES`` and
+    the modes this deployment trains in its GPU trainer image."""
+    return frozenset(_MANUAL_OPTIMIZE_MODES) | get_workflow_settings().gpu_modes
 
 
 def _sanitize_label_value(value: str) -> str:
@@ -1128,7 +1135,7 @@ async def list_optimization_modes():
     """The modes ``POST /{tenant_id}/optimize`` accepts and the optimizer
     types its synthetic mode generates data for, sorted."""
     return OptimizeModes(
-        modes=sorted(_MANUAL_OPTIMIZE_MODES),
+        modes=sorted(_manual_optimize_modes()),
         synthetic_optimizers=sorted(APPROVED_TRAINING_AGENT_BY_OPTIMIZER),
     )
 
@@ -1202,12 +1209,12 @@ async def run_manual_optimization(tenant_id: str, body: ManualOptimizeRequest):
             status_code=503,
             detail="Argo is not configured on this deployment.",
         )
-    if body.mode not in _MANUAL_OPTIMIZE_MODES:
+    modes = _manual_optimize_modes()
+    if body.mode not in modes:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Unknown optimization mode: {body.mode!r}. "
-                f"Supported: {sorted(_MANUAL_OPTIMIZE_MODES)}"
+                f"Unknown optimization mode: {body.mode!r}. Supported: {sorted(modes)}"
             ),
         )
 

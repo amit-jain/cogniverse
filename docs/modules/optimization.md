@@ -1297,8 +1297,10 @@ On-demand runs take the modes in `_MANUAL_OPTIMIZE_MODES`
 (`libs/runtime/cogniverse_runtime/routers/tenant.py`): `gateway-thresholds`,
 `simba`, `workflow`, `profile`, `entity-extraction`, `llm-annotate` and
 `synthetic` (with the optimizer types to generate data for, passed as
-`--agents`). `triggered` and `cleanup` aren't meant for interactive use and
-are CLI/cron-only.
+`--agents`), plus the deployment's GPU modes (`router-adapter` where the
+chart renders `argo.optimization.gpuRun`), which run in the GPU trainer image
+under the teacher run's mutex as the weekly schedule does. `triggered` and
+`cleanup` aren't meant for interactive use and are CLI/cron-only.
 
 ```python
 # The Argo Workflow runs optimization_cli internally:

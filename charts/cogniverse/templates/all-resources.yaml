@@ -406,6 +406,10 @@ spec:
           value: {{ include "cogniverse.fullname" . }}-job-runner
         - name: OPTIMIZATION_WORKFLOW_TEMPLATE
           value: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+        # The modes that template trains in the GPU trainer image, which an
+        # operator can start on demand only where it renders.
+        - name: OPTIMIZATION_GPU_MODES
+          value: {{ ternary (join "," .Values.argo.optimization.gpuRun.modes) "" (eq (include "cogniverse.gpuRunEnabled" .) "true") | quote }}
         {{- end }}
         # Generic inference-service URL map. Profiles pick a service by key
         # via their ``inference_service`` field; the runtime resolves the URL

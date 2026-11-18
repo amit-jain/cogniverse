@@ -206,6 +206,32 @@ class TestRuntimeInstrumentationEnv:
         assert env.get("ITER_RETRIEVAL_WALL_CLOCK_MS") == "45000"
 
 
+class TestRuntimeOptimizationGpuModes:
+    """The runtime offers a GPU optimization mode on demand exactly where the
+    optimization template trains it in the GPU trainer image."""
+
+    def test_the_rocm_stack_offers_the_router_adapter_run(self):
+        from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_MODE
+
+        env = _runtime_container_env(
+            _render_chart(values=("values.k3s.yaml", "values.rocm.yaml"))
+        )
+        assert env["OPTIMIZATION_GPU_MODES"] == ROUTER_ADAPTER_MODE
+
+    def test_every_listed_gpu_mode_is_offered(self):
+        env = _runtime_container_env(
+            _render_chart(
+                "argo.optimization.gpuRun.modes={router-adapter,another-gpu-mode}",
+                values=("values.k3s.yaml", "values.rocm.yaml"),
+            )
+        )
+        assert env["OPTIMIZATION_GPU_MODES"] == "router-adapter,another-gpu-mode"
+
+    def test_a_stack_without_the_gpu_trainer_offers_none(self):
+        env = _runtime_container_env(_render_chart(values="values.k3s.yaml"))
+        assert env["OPTIMIZATION_GPU_MODES"] == ""
+
+
 def _render_refusal(*set_args: str) -> str:
     """The first line of helm's error for a render the chart must refuse."""
     with pytest.raises(AssertionError) as refused:

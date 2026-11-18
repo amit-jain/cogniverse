@@ -2490,6 +2490,19 @@ def _runtime_deployment_env() -> dict[str, str]:
     return env
 
 
+@pytest.fixture(scope="session")
+def deployed_optimize_modes() -> list[str]:
+    """The modes the deployed runtime starts on demand, sorted: the optimizer
+    pod's modes and the GPU modes its deployment env names."""
+    from cogniverse_runtime.config_loader import parse_gpu_modes
+    from cogniverse_runtime.routers.tenant import _MANUAL_OPTIMIZE_MODES
+
+    gpu_modes = parse_gpu_modes(
+        _runtime_deployment_env().get("OPTIMIZATION_GPU_MODES", "")
+    )
+    return sorted({*_MANUAL_OPTIMIZE_MODES, *gpu_modes})
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))

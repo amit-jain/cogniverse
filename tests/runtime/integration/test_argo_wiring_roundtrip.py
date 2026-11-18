@@ -47,12 +47,13 @@ def _argo_schema() -> dict:
     return json.loads(_ARGO_SCHEMA_PATH.read_text())
 
 
-def _configure_workflow(api_url=None):
+def _configure_workflow(api_url=None, gpu_modes=frozenset()):
     get_workflow_settings._instance = WorkflowSettings(
         api_url=api_url,
         namespace="cogniverse",
         job_template="cogniverse-job-runner",
         optimization_template="cogniverse-optimization-runner",
+        gpu_modes=gpu_modes,
     )
 
 
@@ -913,3 +914,140 @@ def test_optimizer_choices_are_refused_where_they_do_not_apply(argo_cluster):
         assert zero.status_code == 422
         runs = client.get(f"/admin/tenant/{tenant_id}/optimize/runs")
         assert runs.json()["runs"] == []
+
+
+@pytest.mark.integration
+def test_a_router_adapter_run_is_offered_only_where_the_gpu_trainer_runs(
+    argo_cluster,
+):
+    """A deployment without the GPU trainer neither lists nor submits a
+    router-adapter run; one with it submits the run the weekly schedule does,
+    with the operator's options."""
+    from cogniverse_runtime.optimization_options import (
+        ROUTER_ADAPTER_MODE,
+        RouterAdapterRunOptions,
+    )
+
+    tenant_id = "optruns:router"
+    app = FastAPI()
+    app.include_router(tenant.router, prefix="/admin/tenant")
+    with TestClient(app) as client:
+        _configure_workflow(api_url=argo_cluster["url"])
+        assert client.get("/admin/tenant/optimize-modes").json()["modes"] == sorted(
+            tenant._MANUAL_OPTIMIZE_MODES
+        )
+        refused = client.post(
+            f"/admin/tenant/{tenant_id}/optimize", json={"mode": ROUTER_ADAPTER_MODE}
+        )
+        assert (refused.status_code, refused.json()["detail"]) == (
+            400,
+            f"Unknown optimization mode: {ROUTER_ADAPTER_MODE!r}. "
+            f"Supported: {sorted(tenant._MANUAL_OPTIMIZE_MODES)}",
+        )
+
+        _configure_workflow(
+            api_url=argo_cluster["url"], gpu_modes=frozenset({ROUTER_ADAPTER_MODE})
+        )
+        assert client.get("/admin/tenant/optimize-modes").json()["modes"] == sorted(
+            {*tenant._MANUAL_OPTIMIZE_MODES, ROUTER_ADAPTER_MODE}
+        )
+        invalid = client.post(
+            f"/admin/tenant/{tenant_id}/optimize",
+            json={"mode": ROUTER_ADAPTER_MODE, "options": {"epochs": 0}},
+        )
+        assert (
+            invalid.status_code,
+            [error["loc"] for error in invalid.json()["detail"]],
+        ) == (422, [["body", "options", "epochs"]])
+        submitted = client.post(
+            f"/admin/tenant/{tenant_id}/optimize",
+            json={"mode": ROUTER_ADAPTER_MODE, "options": {"epochs": 3}},
+        )
+        assert submitted.status_code == 200, submitted.text
+        name = submitted.json()["workflow_name"]
+
+    assert name.startswith(f"manual-optimize-{ROUTER_ADAPTER_MODE}-")
+    assert _submitted_parameters(argo_cluster["url"], name) == {
+        "mode": ROUTER_ADAPTER_MODE,
+        "tenant-id": tenant_id,
+        "lookback-hours": "48",
+        "options": RouterAdapterRunOptions(epochs=3).model_dump_json(),
+    }
+    stored = httpx.get(f"{argo_cluster['url']}/api/v1/workflows/cogniverse/{name}")
+    assert stored.json()["spec"]["workflowTemplateRef"] == {
+        "name": "cogniverse-optimization-runner"
+    }
+
+
+@pytest.mark.integration
+async def test_concurrent_router_adapter_runs_each_land_for_their_tenant(
+    argo_cluster,
+):
+    """Eight tenants submitting at once get eight runs, each carrying its own
+    tenant and options."""
+    from cogniverse_runtime.optimization_options import (
+        ROUTER_ADAPTER_MODE,
+        RouterAdapterRunOptions,
+    )
+
+    _configure_workflow(
+        api_url=argo_cluster["url"], gpu_modes=frozenset({ROUTER_ADAPTER_MODE})
+    )
+    app = FastAPI()
+    app.include_router(tenant.router, prefix="/admin/tenant")
+    tenants = [f"optruns:concurrent{i}" for i in range(8)]
+    barrier = asyncio.Barrier(len(tenants))
+
+    async def submit(client, index, tenant_id):
+        await barrier.wait()
+        return await client.post(
+            f"/admin/tenant/{tenant_id}/optimize",
+            json={"mode": ROUTER_ADAPTER_MODE, "options": {"epochs": index + 1}},
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        responses = await asyncio.gather(
+            *(submit(client, i, t) for i, t in enumerate(tenants))
+        )
+
+    assert [r.status_code for r in responses] == [200] * len(tenants)
+    names = [r.json()["workflow_name"] for r in responses]
+    assert len(set(names)) == len(tenants)
+    assert [_submitted_parameters(argo_cluster["url"], name) for name in names] == [
+        {
+            "mode": ROUTER_ADAPTER_MODE,
+            "tenant-id": tenant_id,
+            "lookback-hours": "48",
+            "options": RouterAdapterRunOptions(epochs=i + 1).model_dump_json(),
+        }
+        for i, tenant_id in enumerate(tenants)
+    ]
+
+
+@pytest.mark.integration
+def test_a_router_adapter_run_against_a_down_argo_answers_502():
+    from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_MODE
+
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        dead_port = closed.getsockname()[1]
+    _configure_workflow(
+        api_url=f"http://127.0.0.1:{dead_port}",
+        gpu_modes=frozenset({ROUTER_ADAPTER_MODE}),
+    )
+    app = FastAPI()
+    app.include_router(tenant.router, prefix="/admin/tenant")
+    with TestClient(app) as client:
+        response = client.post(
+            "/admin/tenant/optruns:down/optimize", json={"mode": ROUTER_ADAPTER_MODE}
+        )
+    assert (response.status_code, response.json()["detail"]) == (
+        502,
+        {
+            "error": "argo_unavailable",
+            "message": "The Argo API did not answer; retry.",
+            "failure": "ConnectError",
+        },
+    )

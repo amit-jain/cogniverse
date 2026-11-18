@@ -1160,6 +1160,22 @@ class TestWorkflowSettingsFromEnvironment:
         monkeypatch.delenv("RUNTIME_SERVICE_ACCOUNT", raising=False)
         assert WorkflowSettings.from_environment().service_account == "default"
 
+    @pytest.mark.parametrize(
+        ("value", "modes"),
+        [
+            ("router-adapter", frozenset({"router-adapter"})),
+            (" router-adapter, other ,", frozenset({"router-adapter", "other"})),
+            ("", frozenset()),
+            (None, frozenset()),
+        ],
+    )
+    def test_reads_the_gpu_modes(self, monkeypatch, value, modes):
+        if value is None:
+            monkeypatch.delenv("OPTIMIZATION_GPU_MODES", raising=False)
+        else:
+            monkeypatch.setenv("OPTIMIZATION_GPU_MODES", value)
+        assert WorkflowSettings.from_environment().gpu_modes == modes
+
     def test_round_trip_configured_then_post_submits(self, tenant_client):
         client, _cm = tenant_client
         _configure_workflow(api_url="http://argo-server:2746")

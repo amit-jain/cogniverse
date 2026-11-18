@@ -14,6 +14,7 @@ from cogniverse_core.common.agent_models import DEFAULT_AGENT_CALL_TIMEOUT_SECON
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_foundation.config.bootstrap import (
+    OPTIMIZATION_GPU_MODES_ENV,
     OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
 )
 from cogniverse_foundation.config.utils import get_config
@@ -23,6 +24,11 @@ logger = logging.getLogger(__name__)
 # Agent capabilities are read from config.json agents.{name}.capabilities
 # No hardcoded mapping — config is the single source of truth.
 AGENT_CAPABILITIES: Dict[str, List[str]] = {}
+
+
+def parse_gpu_modes(value: str) -> frozenset[str]:
+    """The modes in an ``OPTIMIZATION_GPU_MODES`` value (comma-separated)."""
+    return frozenset(mode.strip() for mode in value.split(",") if mode.strip())
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,8 @@ class WorkflowSettings:
     service_account: str = "default"
     job_template: Optional[str] = None
     optimization_template: Optional[str] = None
+    # Optimization modes the template trains in the GPU trainer image.
+    gpu_modes: frozenset[str] = frozenset()
 
     @classmethod
     def from_environment(cls) -> "WorkflowSettings":
@@ -48,6 +56,7 @@ class WorkflowSettings:
             job_template=os.environ.get("JOB_WORKFLOW_TEMPLATE") or None,
             optimization_template=os.environ.get(OPTIMIZATION_WORKFLOW_TEMPLATE_ENV)
             or None,
+            gpu_modes=parse_gpu_modes(os.environ.get(OPTIMIZATION_GPU_MODES_ENV, "")),
         )
 
 

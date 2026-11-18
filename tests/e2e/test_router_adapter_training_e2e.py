@@ -1,11 +1,11 @@
-"""The weekly router-adapter run on the e2e cluster.
+"""A router-adapter run on the e2e cluster, started both ways one starts: the
+weekly ``router-adapter`` CronWorkflow and the operator's optimize route.
 
-A Workflow made from the ``router-adapter`` CronWorkflow's spec stops the
-paused services under the teacher mutex, trains the tenant's GLiClass router
-adapter on the GPU from the reviewed routing decisions in its default project,
-publishes it to MinIO, registers it, records the promotion on its experiment
-span and restores serving. The gliclass sidecar then serves the published
-adapter: its holdout accuracy is the one the run measured.
+The run stops the paused services under the teacher mutex, trains the tenant's
+GLiClass router adapter on the GPU from the reviewed routing decisions in its
+default project, publishes it to MinIO, registers it, records the promotion on
+its experiment span and restores serving. The gliclass sidecar then serves the
+published adapter: its holdout accuracy is the one the run measured.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 
 from cogniverse_core.adapters import AdapterRegistry
@@ -39,9 +40,10 @@ from cogniverse_foundation.common.tenant_utils import (
     canonical_tenant_id,
 )
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_MODE
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
-from tests.e2e.cluster import KUBECTL_CONTEXT
+from tests.e2e.cluster import KUBECTL_CONTEXT, RUNTIME
 from tests.e2e.tenants import unique_id
 from tests.e2e.test_cronworkflow_execution_e2e import (
     _delete_workflow,
@@ -259,10 +261,30 @@ def _serving(kubectl: Kubectl, paused: tuple[ScaleStep, ...]) -> dict[str, tuple
     return result
 
 
-def test_the_weekly_run_trains_publishes_and_serves_a_tenant_router_adapter(
-    cluster_telemetry, registry
-):
+def _from_the_weekly_schedule(tenant_id: str) -> str:
     _require_cronworkflow(CRON)
+    return _submit_workflow_from_cron(CRON, parameters={"tenant-id": tenant_id})
+
+
+def _through_the_operator_route(tenant_id: str) -> str:
+    response = httpx.post(
+        f"{RUNTIME}/admin/tenant/{tenant_id}/optimize",
+        json={"mode": ROUTER_ADAPTER_MODE},
+        timeout=60,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["mode"] == ROUTER_ADAPTER_MODE
+    return response.json()["workflow_name"]
+
+
+@pytest.mark.parametrize(
+    "submit",
+    [_from_the_weekly_schedule, _through_the_operator_route],
+    ids=["weekly-schedule", "operator-route"],
+)
+def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
+    cluster_telemetry, registry, submit
+):
     kubectl = Kubectl()
     paused = teacher_run_plan(
         kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
@@ -276,7 +298,7 @@ def test_the_weekly_run_trains_publishes_and_serves_a_tenant_router_adapter(
     assert project == f"cogniverse-{tenant_id}"
 
     try:
-        workflow = _submit_workflow_from_cron(CRON, parameters={"tenant-id": tenant_id})
+        workflow = submit(tenant_id)
         try:
             status = _wait_for_workflow_terminal(workflow, timeout_s=WORKFLOW_TIMEOUT_S)
             if status.get("phase") != "Succeeded":
