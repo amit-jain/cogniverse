@@ -448,7 +448,7 @@ pod's CPU limit, and its entities match the PyTorch checkpoint's.
 | Errors | 422 for a request naming another model, fewer than two labels or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when an adapter cannot be fetched or loaded; 503 when the base model cannot load |
 | Health | `GET /health` loads the pinned model, then returns `{"status": "ready", "model", "model_revision", "adapters_loaded"}` |
 | Inference | PyTorch on CPU, float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
-| Memory | 3.5Gi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
+| Memory | 4224Mi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8080; TCP liveness on port 8080 |
 | NodePort | 29012 |
 | Default state | disabled; enabled by `values.k3s.yaml` |

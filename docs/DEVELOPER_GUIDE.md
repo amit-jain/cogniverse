@@ -723,7 +723,7 @@ python -m cogniverse_runtime.optimization_cli --mode egress-netpol --tenant-id d
 python -m cogniverse_runtime.optimization_cli --mode monthly-reports --tenant-id default
 ```
 
-Full `--mode` set: `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`.
+Full `--mode` set: `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`.
 
 ---
 

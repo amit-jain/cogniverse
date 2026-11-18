@@ -2632,7 +2632,7 @@ and config version count explicitly; its file reports include the resolved root,
 scanned and deleted counts, and deletion errors. Memory retention follows each
 registered kind's schema TTL.
 
-**Modes:** the full `--mode` choice set is `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`. `--tenant-id` is required for every mode except `cleanup`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `hold-quality-triggers` and `release-quality-triggers`.
+**Modes:** the full `--mode` choice set is `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`. `--tenant-id` is required for every mode except `cleanup`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers` and `release-quality-triggers`.
 
 ```bash
 python -m cogniverse_runtime.optimization_cli --mode simba --tenant-id acme:production
