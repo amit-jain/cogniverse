@@ -39,6 +39,7 @@ import tests.e2e.conftest as e2e_conftest
 from cogniverse_foundation.config.unified_config import ROUTER_TIERS
 from tests.e2e import cluster, inference
 from tests.e2e.conftest import _TEST_TENANT_PREFIXES
+from tests.e2e.cron_guard import SESSION_TRIGGER_HOLD_SECONDS, session_trigger_holder
 from tests.e2e.span_capture import wait_for_span
 from tests.e2e.tenants import unique_id
 from tests.e2e.test_api_e2e import IMAGE_PROFILE, PROFILE
@@ -122,23 +123,50 @@ def _stack_request() -> SimpleNamespace:
     return request
 
 
+_REAL_SUBPROCESS_RUN = subprocess.run
+_CLUSTER_CLIS = frozenset({"kubectl", "helm", "k3d", "docker"})
+
+
 def _stub_stack_boundaries(
     monkeypatch, *, modal_warmed: bool = False
 ) -> dict[str, list]:
     """Record the boundaries ``e2e_stack`` crosses after the cluster decision:
-    the run lock, the GPU-residency reclaim, the Modal chat-model warm, and the
-    two corpus ingests. The cluster-decision helpers are stubbed per scenario
-    by the caller. ``modal_warmed`` is what the warm reports."""
+    the run lock, the GPU-residency reclaim, the quality-trigger hold, the
+    Modal chat-model warm, and the two corpus ingests. The cluster-decision
+    helpers are stubbed per scenario by the caller. ``modal_warmed`` is what
+    the warm reports. Unless the caller already answers ``subprocess.run``, a
+    cluster CLI that reaches it fails the test instead of touching the live
+    cluster."""
     from tests.e2e import run_lock
 
     calls: dict[str, list] = {
         "acquire": [],
         "release": [],
         "residency": [],
+        "hold_triggers": [],
+        "release_triggers": [],
         "modal_warm": [],
         "ingest_documents": [],
         "ingest_evaluation_corpus": [],
     }
+    if subprocess.run is _REAL_SUBPROCESS_RUN:
+
+        def refuse_cluster_cli(cmd, *args, **kwargs):
+            if cmd and Path(str(cmd[0])).name in _CLUSTER_CLIS:
+                raise AssertionError(f"e2e_stack reached a live cluster: {cmd}")
+            return _REAL_SUBPROCESS_RUN(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", refuse_cluster_cli)
+    monkeypatch.setattr(
+        e2e_conftest,
+        "hold_quality_triggers",
+        lambda holder, seconds: calls["hold_triggers"].append((holder, seconds)),
+    )
+    monkeypatch.setattr(
+        e2e_conftest,
+        "release_quality_triggers",
+        lambda holder: calls["release_triggers"].append(holder),
+    )
     monkeypatch.setattr(
         e2e_conftest,
         "_warm_modal_chat_models",
@@ -1917,6 +1945,8 @@ class TestSharedClusterOwnership:
             "acquire": [run_lock.default_lock_path()],
             "release": [],
             "residency": [True],
+            "hold_triggers": [],
+            "release_triggers": [],
             "modal_warm": [True],
             "ingest_documents": [],
             "ingest_evaluation_corpus": [],
@@ -2510,10 +2540,13 @@ class TestSharedClusterOwnership:
         )
         from tests.e2e import run_lock
 
+        holder = session_trigger_holder(e2e_conftest._cron_session_token())
         assert calls["boundaries"] == {
             "acquire": [run_lock.default_lock_path()],
             "release": [],
             "residency": [True],
+            "hold_triggers": [(holder, SESSION_TRIGGER_HOLD_SECONDS)],
+            "release_triggers": [],
             "modal_warm": [True],
             "ingest_documents": [True],
             "ingest_evaluation_corpus": [True],
@@ -3024,6 +3057,8 @@ class TestSharedClusterOwnership:
             "acquire": [run_lock.default_lock_path()],
             "release": [],
             "residency": [True],
+            "hold_triggers": [],
+            "release_triggers": [],
             "modal_warm": [True],
             "ingest_documents": [],
             "ingest_evaluation_corpus": [],
@@ -3130,10 +3165,13 @@ class TestSharedClusterOwnership:
 
         from tests.e2e import run_lock
 
+        holder = session_trigger_holder(e2e_conftest._cron_session_token())
         assert boundaries == {
             "acquire": [run_lock.default_lock_path()],
             "release": [],
             "residency": [True],
+            "hold_triggers": [(holder, SESSION_TRIGGER_HOLD_SECONDS)],
+            "release_triggers": [holder],
             "modal_warm": [True],
             "ingest_documents": [True],
             "ingest_evaluation_corpus": [True],
@@ -3147,10 +3185,13 @@ class TestSharedClusterOwnership:
 
         from tests.e2e import run_lock
 
+        holder = session_trigger_holder(e2e_conftest._cron_session_token())
         assert boundaries == {
             "acquire": [run_lock.default_lock_path()],
             "release": [],
             "residency": [True],
+            "hold_triggers": [(holder, SESSION_TRIGGER_HOLD_SECONDS)],
+            "release_triggers": [holder],
             "modal_warm": [True],
             "ingest_documents": [True],
             "ingest_evaluation_corpus": [True],
