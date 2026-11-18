@@ -21,7 +21,9 @@ import pytest
 import yaml
 
 from tests.charts.test_gpu_memory_budget import RESERVED_GIB, SYSTEM_RAM_GIB
+from tests.utils.release_memory import quantity_cores as _quantity_cores
 from tests.utils.release_memory import quantity_gib as _quantity_gib
+from tests.utils.release_memory import scheduled_cores as _scheduled_cores
 from tests.utils.release_memory import scheduled_memory_gib as _scheduled_memory_gib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -412,8 +414,13 @@ def test_more_workers_than_the_limit_holds_are_caught():
 # The e2e cluster's own additions on top of the shipped k3s + rocm values:
 # the face service its corpus needs (2Gi under values.rocm.yaml).
 E2E_ADDED_GIB = 2.0
-# One optimization workflow step (run-optimizer's request).
-WORKFLOW_STEP_GIB = 4.0
+E2E_ADDED_VALUES = {"inference": {"face_embed": {"enabled": True}}}
+# What the k3s system pods request on the e2e node: coredns and
+# metrics-server, 70Mi and 100m each (k3s v1.30.6).
+K3S_SYSTEM_GIB = 140 / 1024
+K3S_SYSTEM_CORES = 0.2
+# The e2e node's allocatable CPU.
+NODE_CORES = 32.0
 # What a teacher run stops for room (argo.optimization.teacherRun.pauses at
 # their rocm requests: vllm_colpali 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
 # code_colbert_pylate 2Gi, two 2Gi ingestors) and what it starts (the
@@ -445,15 +452,26 @@ def _trainer_gib(documents: list[dict]) -> float:
     return _quantity_gib(trainer["container"]["resources"]["requests"]["memory"])
 
 
-def _host_budget(total: float, trainer: float) -> dict:
+def _step(documents: list[dict]) -> tuple[float, float]:
+    """One optimization workflow step's (GiB, cores) request, as the
+    WorkflowTemplate renders run-optimizer."""
+    (runner,) = [
+        d
+        for d in documents
+        if d["kind"] == "WorkflowTemplate"
+        and d["metadata"]["name"] == "cogniverse-optimization-runner"
+    ]
+    (step,) = [t for t in runner["spec"]["templates"] if t["name"] == "run-optimizer"]
+    requests = step["container"]["resources"]["requests"]
+    return _quantity_gib(requests["memory"]), _quantity_cores(requests["cpu"])
+
+
+def _host_budget(total: float, trainer: float, step: float) -> dict:
+    resident = total + E2E_ADDED_GIB + K3S_SYSTEM_GIB
     return {
-        "serving": total + E2E_ADDED_GIB + WORKFLOW_STEP_GIB,
-        "teacher run": total
-        + E2E_ADDED_GIB
-        - TEACHER_RUN_FREES_GIB
-        + TEACHER_GIB
-        + WORKFLOW_STEP_GIB,
-        "router run": total + E2E_ADDED_GIB - TEACHER_RUN_FREES_GIB + trainer,
+        "serving": resident + step,
+        "teacher run": resident - TEACHER_RUN_FREES_GIB + TEACHER_GIB + step,
+        "router run": resident - TEACHER_RUN_FREES_GIB + trainer,
     }
 
 
@@ -462,15 +480,31 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
         CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml"
     )
     total = _scheduled_memory_gib(documents)
-    budget = _host_budget(total, _trainer_gib(documents))
+    step_gib, _ = _step(documents)
+    budget = _host_budget(total, _trainer_gib(documents), step_gib)
 
-    assert (total, _trainer_gib(documents)) == (117.375, 8.5)
-    assert budget == {
-        "serving": 123.375,
-        "teacher run": 103.375,
-        "router run": 87.875,
+    assert (total, _trainer_gib(documents), step_gib) == (117.375, 8.5, 0.75)
+    assert {name: round(gib, 3) for name, gib in budget.items()} == {
+        "serving": 120.262,
+        "teacher run": 100.262,
+        "router run": 88.012,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
+
+
+def test_this_host_has_the_cpu_for_serving_and_a_workflow_step(tmp_path):
+    """The scheduler places on CPU requests too: serving plus one optimizer
+    step must fit the node's cores, or every step waits Pending."""
+    added = tmp_path / "e2e.yaml"
+    added.write_text(yaml.safe_dump(E2E_ADDED_VALUES))
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", added
+    )
+    serving = _scheduled_cores(documents) + K3S_SYSTEM_CORES
+    _, step_cores = _step(documents)
+
+    assert (round(serving, 2), step_cores) == (30.2, 1.0)
+    assert serving + step_cores <= NODE_CORES
 
 
 def test_a_trainer_past_the_host_is_caught(tmp_path):
@@ -495,9 +529,11 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
         CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
     )
 
-    budget = _host_budget(_scheduled_memory_gib(documents), _trainer_gib(documents))
+    budget = _host_budget(
+        _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
+    )
 
-    assert budget["router run"] == 239.375
+    assert round(budget["router run"], 3) == 239.512
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -515,16 +551,16 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
             }
         )
     )
-    total = _scheduled_memory_gib(
-        _render_overlays(
-            CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
-        )
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
     )
+    total = _scheduled_memory_gib(documents)
+    budget = _host_budget(total, 12.0, _step(documents)[0])
 
     assert total == 129.375
-    assert _host_budget(total, 12.0) == {
-        "serving": 135.375,
-        "teacher run": 115.375,
-        "router run": 103.375,
+    assert {name: round(gib, 3) for name, gib in budget.items()} == {
+        "serving": 132.262,
+        "teacher run": 112.262,
+        "router run": 103.512,
     }
-    assert max(_host_budget(total, 12.0).values()) > SYSTEM_RAM_GIB
+    assert max(budget.values()) > SYSTEM_RAM_GIB

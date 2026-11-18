@@ -540,7 +540,7 @@ async def test_feedback_workflow_runs_and_spawns_real_recompile(cluster_telemetr
         )
         assert runner["container"]["image"] == deployed_image
         assert runner["container"]["resources"] == {
-            "requests": {"cpu": "2", "memory": "4Gi"},
+            "requests": {"cpu": "1", "memory": "768Mi"},
             "limits": {"cpu": "4", "memory": "8Gi"},
         }
         assert workflow_template["spec"]["synchronization"]["mutex"]["name"] == (

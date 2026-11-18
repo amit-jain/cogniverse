@@ -50,7 +50,7 @@ EXPECTED_ENV_NAMES = frozenset(
 )
 
 EXPECTED_RESOURCES = {
-    "requests": {"cpu": "2", "memory": "4Gi"},
+    "requests": {"cpu": "1", "memory": "768Mi"},
     "limits": {"cpu": "4", "memory": "8Gi"},
 }
 

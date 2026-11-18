@@ -1,4 +1,4 @@
-"""Memory a rendered release asks the scheduler for."""
+"""Memory and CPU a rendered release asks the scheduler for."""
 
 from __future__ import annotations
 
@@ -22,17 +22,23 @@ def quantity_gib(value: str | None) -> float:
     return float(text) / 1024**3
 
 
-def _requested(container: dict) -> float:
-    return quantity_gib(
-        ((container.get("resources") or {}).get("requests") or {}).get("memory")
+def quantity_cores(value: str | None) -> float:
+    """Parse a Kubernetes CPU quantity into cores."""
+    if value is None:
+        return 0.0
+    text = str(value)
+    if text.endswith("m"):
+        return float(text[:-1]) / 1000
+    return float(text)
+
+
+def _requested(container: dict, resource: str, parse) -> float:
+    return parse(
+        ((container.get("resources") or {}).get("requests") or {}).get(resource)
     )
 
 
-def workload_requests_gib(documents: list[dict]) -> dict[str, float]:
-    """What each resident workload reserves: per pod ``max(largest init
-    container, sum of the run containers)`` - init containers finish before
-    the others start - times its replicas. An on-demand deployment
-    (replicas 0) reserves nothing while idle."""
+def _workload_requests(documents: list[dict], resource: str, parse) -> dict:
     requests: dict[str, float] = {}
     for document in documents:
         if not document or document.get("kind") not in RESIDENT_KINDS:
@@ -43,12 +49,31 @@ def workload_requests_gib(documents: list[dict]) -> dict[str, float]:
             if document["kind"] == "DaemonSet"
             else document["spec"].get("replicas", 1)
         )
-        running = sum(_requested(c) for c in spec.get("containers", []))
-        init = max([_requested(c) for c in spec.get("initContainers", [])] or [0.0])
+        running = sum(
+            _requested(c, resource, parse) for c in spec.get("containers", [])
+        )
+        init = max(
+            [_requested(c, resource, parse) for c in spec.get("initContainers", [])]
+            or [0.0]
+        )
         requests[document["metadata"]["name"]] = max(running, init) * replicas
     return requests
+
+
+def workload_requests_gib(documents: list[dict]) -> dict[str, float]:
+    """What each resident workload reserves: per pod ``max(largest init
+    container, sum of the run containers)`` - init containers finish before
+    the others start - times its replicas. An on-demand deployment
+    (replicas 0) reserves nothing while idle."""
+    return _workload_requests(documents, "memory", quantity_gib)
 
 
 def scheduled_memory_gib(documents: list[dict]) -> float:
     """Memory the scheduler must find for one copy of the release."""
     return sum(workload_requests_gib(documents).values())
+
+
+def scheduled_cores(documents: list[dict]) -> float:
+    """CPU the scheduler must find for one copy of the release, counted as
+    ``workload_requests_gib`` counts memory."""
+    return sum(_workload_requests(documents, "cpu", quantity_cores).values())

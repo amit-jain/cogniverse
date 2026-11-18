@@ -72,10 +72,12 @@ spec:
         value: {{ .Values.llm.engine | quote }}
       - name: LLM_MODEL
         value: {{ .Values.llm.model | quote }}
+      # The executor waits on the runtime over HTTP: measured peak 0.103 GiB
+      # and no measurable CPU; requested at that x1.25, rounded up.
       resources:
         requests:
-          cpu: "2"
-          memory: "4Gi"
+          cpu: "100m"
+          memory: "256Mi"
         limits:
           cpu: "4"
           memory: "8Gi"

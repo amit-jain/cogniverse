@@ -462,10 +462,12 @@ spec:
           value: {{ .Values.llm.engine | quote }}
         - name: LLM_MODEL
           value: {{ .Values.llm.model | quote }}
+        # The optimizer CLI's synthetic mode: measured peak 0.395 GiB, 0.51
+        # cores; requested as the run-optimizer step is.
         resources:
           requests:
-            cpu: "2"
-            memory: "4Gi"
+            cpu: "1"
+            memory: "768Mi"
           limits:
             cpu: "4"
             memory: "8Gi"

@@ -512,10 +512,13 @@ spec:
         value: {{ .Values.llm.engine | quote }}
       - name: LLM_MODEL
         value: {{ .Values.llm.model | quote }}
+      # Measured cgroup peaks over gateway-thresholds, workflow, profile,
+      # simba, unified and synthetic runs: 0.459 GiB, 0.79 cores (unified);
+      # requests are those x1.25 so a step schedules while serving is up.
       resources:
         requests:
-          cpu: "2"
-          memory: "4Gi"
+          cpu: "1"
+          memory: "768Mi"
         limits:
           cpu: "4"
           memory: "8Gi"
