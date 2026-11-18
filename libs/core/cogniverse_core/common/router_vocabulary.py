@@ -15,6 +15,18 @@ QUERY_STYLES: tuple[QueryStyle, ...] = get_args(QueryStyle)
 QueryKind = Literal["question", "short_phrase", "request", "description"]
 QUERY_KINDS: tuple[QueryKind, ...] = get_args(QueryKind)
 
+ROUTER_INSTRUCTION = (
+    "Which collection should be searched to find what this search is looking for?"
+)
+ROUTER_CRITERIA: dict[RouterIndex, str] = {
+    "video": "Videos: recordings with motion over time, showing actions and "
+    "events, often with speech and sound",
+    "image": "Photos and images: single still pictures",
+    "audio": "Audio: sound recordings, music, podcasts and speech, with no pictures",
+    "document": "Documents: PDFs and scanned pages such as forms, letters, reports "
+    "and papers, with text, tables and charts",
+}
+
 _INTERROGATIVES = frozenset(
     "what which who whom whose where when why how is are was were do does did "
     "can could should would will has have".split()

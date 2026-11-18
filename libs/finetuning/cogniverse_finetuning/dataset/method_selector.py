@@ -427,6 +427,7 @@ class TrainingMethodSelector:
             source=f"synthetic generation for {agent_type}",
         )
         optimizer_map = {
+            "gateway_router": "router_queries",
             "routing": "routing",
             "profile_selection": "profile",
             "entity_extraction": "entity_extraction",

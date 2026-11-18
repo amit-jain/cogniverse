@@ -12,7 +12,7 @@ Combines all components into a high-level API:
 import asyncio
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any, Dict, List, Literal, Optional
@@ -29,10 +29,21 @@ from cogniverse_core.approval.training_schema import (
     APPROVED_SYNTHETIC_OUTPUT_FIELDS,
     validate_approved_training_values,
 )
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_CRITERIA,
+    ROUTER_INDEXES,
+    ROUTER_INSTRUCTION,
+)
 from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
 from cogniverse_finetuning.dataset.method_selector import TrainingMethodSelector
 from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExtractor
+from cogniverse_finetuning.dataset.router_dataset import (
+    RouterExample,
+    group_split,
+    routed_examples,
+    style_mix,
+)
 from cogniverse_finetuning.dataset.synthetic_reader import (
     load_approved_synthetic_examples,
     synthetic_examples_to_instruction,
@@ -45,11 +56,19 @@ from cogniverse_finetuning.evaluation.adapter_evaluator import (
     AdapterEvaluator,
     training_example_identity,
 )
+from cogniverse_finetuning.evaluation.promotion import (
+    PromotionDecision,
+    decide_promotion,
+)
 from cogniverse_finetuning.training.backend import (
     LocalTrainingBackend,
     RemoteTrainingBackend,
     TrainingBackend,
     TrainingJobConfig,
+)
+from cogniverse_finetuning.training.classifier_trainer import (
+    ClassifierFinetuner,
+    RouterLabels,
 )
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.providers.base import (
@@ -266,6 +285,23 @@ async def _load_approved_synthetic_examples(
         ) from error
 
 
+def _generated_router_examples(rows: List[Dict[str, Any]]) -> List[RouterExample]:
+    """Approved generated router queries as examples, grouped by source item."""
+    from cogniverse_core.common.router_vocabulary import query_style
+
+    return [
+        RouterExample(
+            query=row["query"],
+            label=row["label"],
+            source="generated",
+            group=f"item:{row['source_item_id']}",
+            style=query_style(row["query"]),
+            origin=row["source_item_id"],
+        )
+        for row in rows
+    ]
+
+
 def validate_sft_dataset(dataset: List[Dict]) -> None:
     """
     Validate SFT dataset has required fields.
@@ -350,11 +386,11 @@ class OrchestrationConfig:
     project: str
 
     # Model type
-    model_type: Literal["llm", "embedding"]
+    model_type: Literal["llm", "embedding", "classifier"]
 
-    # Agent type (for LLM)
+    # Agent type (for LLM; "gateway_router" for the classifier router)
     agent_type: Optional[
-        Literal["routing", "profile_selection", "entity_extraction"]
+        Literal["routing", "profile_selection", "entity_extraction", "gateway_router"]
     ] = None
 
     # Modality (for embedding)
@@ -407,6 +443,16 @@ class OrchestrationConfig:
     )
     hf_token: Optional[str] = None  # HuggingFace token for hf:// storage
 
+    # Classifier router (model_type="classifier")
+    min_router_examples: int = 50
+    router_holdout_fraction: float = 0.2
+    head_learning_rate: float = 1e-5
+    lora_r: int = 16
+    lora_alpha: int = 32
+    lora_dropout: float = 0.05
+    seed: int = 13
+    device: Optional[str] = None
+
     # Output
     output_dir: str = "outputs/adapters"
 
@@ -415,8 +461,10 @@ class OrchestrationConfig:
 class OrchestrationResult:
     """Result from orchestration."""
 
-    model_type: Literal["llm", "embedding"]
-    training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"]
+    model_type: Literal["llm", "embedding", "classifier"]
+    training_method: Literal[
+        "sft", "dpo", "embedding", "sft_multi_turn", "classifier_lora"
+    ]
     adapter_path: str
     metrics: Dict
     base_model: str
@@ -426,6 +474,7 @@ class OrchestrationResult:
     evaluation_result: Optional[Any] = None  # ComparisonResult from evaluation
     adapter_id: Optional[str] = None  # Registry adapter ID (if registered)
     adapter_uri: Optional[str] = None  # Storage URI where adapter was uploaded
+    promotion: Optional[PromotionDecision] = None  # Classifier promotion decision
 
 
 class SyntheticApprovalPending(Exception):
@@ -678,8 +727,8 @@ class FinetuningOrchestrator:
             "params.batch_size": config.batch_size,
             "params.learning_rate": config.learning_rate,
             "params.use_lora": config.use_lora,
-            "params.lora_r": 8,
-            "params.lora_alpha": 16,
+            "params.lora_r": result.lora_config.get("r", 8),
+            "params.lora_alpha": result.lora_config.get("alpha", 16),
             # Dataset info
             "data.total_spans": analysis.total_spans if analysis else 0,
             "data.approved_count": analysis.approved_count if analysis else 0,
@@ -878,8 +927,166 @@ class FinetuningOrchestrator:
             return await self._run_llm_finetuning(config)
         elif config.model_type == "embedding":
             return await self._run_embedding_finetuning(config)
+        elif config.model_type == "classifier":
+            return await self._run_classifier_finetuning(config)
         else:
             raise ValueError(f"Unknown model_type: {config.model_type}")
+
+    async def _run_classifier_finetuning(
+        self, config: OrchestrationConfig
+    ) -> OrchestrationResult:
+        """Train, evaluate and publish a GLiClass router adapter.
+
+        Reviewed routing decisions are the real examples; below
+        ``min_router_examples`` the shortfall is requested as generated router
+        queries through the approval workflow. The holdout is a group split of
+        the reviewed examples (of the generated ones when a tenant has none),
+        and base, active adapter and candidate are scored on it. The adapter
+        is always registered and is activated only when ``decide_promotion``
+        says ``promote``.
+        """
+        if config.backend != "local":
+            raise ValueError(
+                f"classifier training runs on the local backend only, not "
+                f"{config.backend!r}"
+            )
+        if config.agent_type != "gateway_router":
+            raise ValueError(
+                f"classifier training trains gateway_router, not {config.agent_type!r}"
+            )
+        labels = RouterLabels(
+            instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+        )
+        reviewed = await routed_examples(self.provider, config.project, ROUTER_INDEXES)
+        generated = _generated_router_examples(
+            await self._load_approved_synthetic(config)
+        )
+        requested = 0
+        approved_batch = None
+        shortfall = config.min_router_examples - len(reviewed) - len(generated)
+        if shortfall > 0 and config.generate_synthetic:
+            selector = TrainingMethodSelector(
+                synthetic_service=self.synthetic_service,
+                approval_agent=self.approval_agent,
+            )
+            requested = shortfall
+            approved_batch = await selector._generate_and_approve_synthetic(
+                config.agent_type, shortfall, config.tenant_id
+            )
+            if approved_batch.pending_review:
+                raise SyntheticApprovalPending(
+                    batch_id=approved_batch.batch_id,
+                    approved_count=approved_batch.approved_count,
+                    pending_count=len(approved_batch.pending_review),
+                    agent_type=config.agent_type,
+                )
+            generated = _generated_router_examples(
+                await self._load_approved_synthetic(config)
+            )
+        if len(reviewed) + len(generated) < config.min_router_examples:
+            raise ValueError(
+                f"gateway_router training for {config.tenant_id} has "
+                f"{len(reviewed)} reviewed and {len(generated)} generated examples, "
+                f"below min_router_examples={config.min_router_examples}"
+            )
+
+        split_source = reviewed if reviewed else generated
+        split_train, holdout = group_split(
+            split_source, config.router_holdout_fraction, config.seed
+        )
+        train = split_train + (generated if reviewed else [])
+        if not holdout:
+            raise ValueError(
+                f"gateway_router training for {config.tenant_id} has no holdout: "
+                "every label of its examples has a single group"
+            )
+
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        output_dir = f"{config.output_dir}/classifier_gateway_router_{timestamp}"
+        training_config = {
+            "epochs": config.epochs,
+            "batch_size": config.batch_size,
+            "learning_rate": config.learning_rate,
+            "head_learning_rate": config.head_learning_rate,
+            "lora_r": config.lora_r,
+            "lora_alpha": config.lora_alpha,
+            "lora_dropout": config.lora_dropout,
+            "seed": config.seed,
+            "device": config.device,
+        }
+        trained = await self._create_backend(config).train_classifier(
+            train, labels, config.base_model, output_dir, training_config
+        )
+
+        active = await asyncio.to_thread(
+            self._get_registry(config).get_active_adapter,
+            config.tenant_id,
+            config.agent_type,
+        )
+        queries = [e.query for e in holdout]
+
+        async def correct(adapter_dir):
+            predictions = await asyncio.to_thread(
+                ClassifierFinetuner.predict,
+                config.base_model,
+                adapter_dir,
+                queries,
+                labels,
+                config.device or "cpu",
+            )
+            return [max(p, key=p.get) == e.label for p, e in zip(predictions, holdout)]
+
+        decision = decide_promotion(
+            await correct(trained.adapter_path),
+            await correct(None),
+            await correct(active.adapter_path) if active is not None else None,
+        )
+        counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
+        for example in reviewed + generated:
+            counts[example.source] += 1
+        result = OrchestrationResult(
+            model_type="classifier",
+            training_method="classifier_lora",
+            adapter_path=trained.adapter_path,
+            metrics={
+                **trained.metrics,
+                "counts": counts,
+                "generated_requested": requested,
+                "train_examples": len(train),
+                "holdout_examples": len(holdout),
+                "style_mix": style_mix(train),
+                "promotion": asdict(decision),
+            },
+            base_model=config.base_model,
+            lora_config={
+                "r": config.lora_r,
+                "alpha": config.lora_alpha,
+                "dropout": config.lora_dropout,
+            },
+            used_synthetic=bool(generated),
+            synthetic_approval_count=(
+                approved_batch.approved_count if approved_batch else None
+            ),
+            promotion=decision,
+        )
+        result = await self._finalize_training_result(
+            config=config,
+            result=result,
+            analysis=None,
+            approved_batch=approved_batch,
+            formatted_dataset=[asdict(e) for e in train],
+        )
+        if decision.decision == "promote":
+            try:
+                await asyncio.to_thread(
+                    self._get_registry(config).activate_adapter, result.adapter_id
+                )
+            except Exception as error:
+                raise RuntimeError(
+                    f"Failed to activate gateway_router adapter {result.adapter_id} "
+                    f"for tenant {config.tenant_id}"
+                ) from error
+        return result
 
     async def _run_llm_finetuning(
         self, config: OrchestrationConfig
