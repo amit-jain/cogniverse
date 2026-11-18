@@ -483,8 +483,14 @@ class TestTeacherRunPlan:
             ScaleStep("cogniverse-vllm-colpali", 1),
             ScaleStep("cogniverse-vllm-omni-embed", 1),
             ScaleStep("cogniverse-vllm-asr", 1),
+            ScaleStep("cogniverse-code-colbert-pylate", 1),
         )
-        assert plan.services == ("vllm_colpali", "vllm_omni_embed", "vllm_asr")
+        assert plan.services == (
+            "vllm_colpali",
+            "vllm_omni_embed",
+            "vllm_asr",
+            "code_colbert_pylate",
+        )
         pause = plan.make_room[0][0]
         assert (pause.module, pause.config_map, pause.config_key) == (
             "cogniverse_runtime.optimization_cli",
@@ -506,6 +512,7 @@ class TestTeacherRunPlan:
                 "app.kubernetes.io/component=inference-vllm_colpali",
                 "app.kubernetes.io/component=inference-vllm_omni_embed",
                 "app.kubernetes.io/component=inference-vllm_asr",
+                "app.kubernetes.io/component=inference-code_colbert_pylate",
             )
         )
         assert plan.make_room[-1] == (ReadyStep("cogniverse-vllm-llm-teacher", 1800),)

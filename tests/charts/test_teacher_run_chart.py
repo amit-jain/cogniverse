@@ -37,6 +37,7 @@ PAUSED = [
     ("cogniverse-vllm-colpali", "1"),
     ("cogniverse-vllm-omni-embed", "1"),
     ("cogniverse-vllm-asr", "1"),
+    ("cogniverse-code-colbert-pylate", "1"),
     ("cogniverse-ingestor", "2"),
 ]
 WORKFLOW_ARGUMENTS = [
@@ -83,6 +84,7 @@ SELECTORS = [
         "inference-vllm_colpali",
         "inference-vllm_omni_embed",
         "inference-vllm_asr",
+        "inference-code_colbert_pylate",
         "ingestor",
     )
 ]
@@ -349,15 +351,15 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             ],
         ],
     }
-    servers, ingestor = PAUSED[:3], PAUSED[3]
+    servers, ingestor = PAUSED[:-1], PAUSED[-1]
     assert templates["make-room-for-teacher"]["steps"] == [
         [_pause_step("record-pause", "pause-serving")],
         [_scale(f"stop-{ingestor[0]}", ingestor[0], "0")],
-        [_wait(f"gone-{ingestor[0]}", "wait-pods-gone", "selector", SELECTORS[3])],
+        [_wait(f"gone-{ingestor[0]}", "wait-pods-gone", "selector", SELECTORS[-1])],
         [_scale(f"stop-{d}", d, "0") for d, _ in servers],
         [
             _wait(f"gone-{d}", "wait-pods-gone", "selector", selector)
-            for (d, _), selector in zip(servers, SELECTORS[:3])
+            for (d, _), selector in zip(servers, SELECTORS[:-1])
         ],
         [_scale("start-teacher", TEACHER, "1")],
         [_wait("wait-teacher", "wait-ready", "deployment", TEACHER)],
@@ -398,7 +400,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_colpali,vllm_omni_embed,vllm_asr",
+            "vllm_colpali,vllm_omni_embed,vllm_asr,code_colbert_pylate",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -454,10 +456,16 @@ def test_the_restore_counts_follow_the_chart_replica_counts():
     assert templates["restore-serving"]["steps"][2] == [
         _scale("start-cogniverse-vllm-colpali", "cogniverse-vllm-colpali", "1"),
         _scale("start-cogniverse-vllm-asr", "cogniverse-vllm-asr", "1"),
+        _scale(
+            "start-cogniverse-code-colbert-pylate",
+            "cogniverse-code-colbert-pylate",
+            "1",
+        ),
     ]
     assert [s["name"] for s in templates["restore-serving"]["steps"][3]] == [
         "wait-cogniverse-vllm-colpali",
         "wait-cogniverse-vllm-asr",
+        "wait-cogniverse-code-colbert-pylate",
     ]
     assert templates["restore-serving"]["steps"][4] == [
         _scale("start-cogniverse-ingestor", "cogniverse-ingestor", "3"),
@@ -474,7 +482,7 @@ def test_without_an_ingestor_the_teacher_run_pauses_only_the_model_services():
         name: [[step["name"] for step in group] for group in templates[name]["steps"]]
         for name in ("make-room-for-teacher", "restore-serving")
     }
-    servers = [d for d, _ in PAUSED[:3]]
+    servers = [d for d, _ in PAUSED[:-1]]
 
     assert names == {
         "make-room-for-teacher": [
@@ -626,11 +634,11 @@ def _make_room_steps(servers, ingestor):
     return [
         [_pause_step("record-pause", "pause-serving")],
         [_scale(f"stop-{ingestor[0]}", ingestor[0], "0")],
-        [_wait(f"gone-{ingestor[0]}", "wait-pods-gone", "selector", SELECTORS[3])],
+        [_wait(f"gone-{ingestor[0]}", "wait-pods-gone", "selector", SELECTORS[-1])],
         [_scale(f"stop-{d}", d, "0") for d, _ in servers],
         [
             _wait(f"gone-{d}", "wait-pods-gone", "selector", selector)
-            for (d, _), selector in zip(servers, SELECTORS[:3])
+            for (d, _), selector in zip(servers, SELECTORS[:-1])
         ],
     ]
 
@@ -656,7 +664,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
     docs = _render()
     spec = _one(docs, "WorkflowTemplate", RUNNER)["spec"]
     templates = _templates(spec)
-    servers, ingestor = PAUSED[:3], PAUSED[3]
+    servers, ingestor = PAUSED[:-1], PAUSED[-1]
 
     assert templates["gpu-run"] == {
         "name": "gpu-run",
@@ -793,7 +801,7 @@ def test_a_resident_teacher_with_a_gpu_run_restores_without_the_teacher():
     docs = _render("inference.vllm_llm_teacher.replicaCount=1")
     spec = _one(docs, "WorkflowTemplate", RUNNER)["spec"]
     templates = _templates(spec)
-    servers, ingestor = PAUSED[:3], PAUSED[3]
+    servers, ingestor = PAUSED[:-1], PAUSED[-1]
 
     assert spec["onExit"] == "restore-after-optimize"
     assert templates["optimize"]["steps"][1] == [

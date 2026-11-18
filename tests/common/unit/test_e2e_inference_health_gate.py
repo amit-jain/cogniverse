@@ -60,14 +60,9 @@ def test_gliner_is_gated_because_sample_ingestion_calls_it():
     assert probed["gliner"] == cluster.GLINER_URL, probed
 
 
-def test_a_service_disabled_by_the_deployment_is_not_gated():
+def test_every_gated_service_is_probed():
     probed = dict(inference.e2e_required_health_probes("rocm"))
-    for disabled in inference._E2E_DISABLED_INFERENCE_SERVICES:
-        assert disabled not in probed, (
-            f"{disabled} is switched off by the e2e overrides, so it has no pod "
-            "to probe and gating on it would fail readiness for a model nothing "
-            "deployed"
-        )
+    assert sorted(probed) == sorted(inference._E2E_GATED_INFERENCE_SERVICES)
 
 
 def test_the_gated_set_is_exactly_the_sidecars_sample_ingestion_needs():

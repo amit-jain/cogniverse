@@ -38,39 +38,29 @@ class TestE2EDeploymentOverrides:
         )
         assert o["inference.vllm_llm_teacher.livenessProbe.failureThreshold"] == "60"
 
-    @pytest.mark.parametrize(
-        ("llm_serving", "expected"),
-        [
-            # A local teacher takes the node room the code retriever would use.
-            ("local", {"code_colbert_pylate"}),
-            # Served from Modal, no chat model is on the node, so the code
-            # retriever deploys and code-search tests reach it on the GPU.
-            ("modal", set()),
-        ],
-    )
-    def test_disables_the_code_retriever_only_under_local_llm_serving(
-        self, llm_serving, expected
-    ):
+    @pytest.mark.parametrize("llm_serving", ["local", "modal"])
+    def test_switches_off_no_inference_service(self, llm_serving):
+        """The code retriever serves on the e2e cluster too: a teacher run
+        pauses it for room instead (argo.optimization.teacherRun.pauses)."""
         o = self._overrides(llm_serving)
         disabled = {
             k.split(".")[1]
             for k, v in o.items()
             if k.endswith(".enabled") and v == "false" and k.startswith("inference.")
         }
-        assert disabled == expected
+        assert disabled == set()
 
     @pytest.mark.parametrize("llm_serving", ["local", "modal"])
     def test_enables_face_embed_for_video_ingestion(self, llm_serving):
         assert self._overrides(llm_serving)["inference.face_embed.enabled"] == "true"
 
-    def test_readiness_probes_skip_the_disabled_services(self):
+    def test_readiness_probes_cover_colpali_and_transcription_on_a_gpu(self):
         urls = [url for url, _ in inference._e2e_required_model_probes("rocm")]
         assert urls == [
             "http://127.0.0.1:33901",
             "http://127.0.0.1:33905",
         ], urls
 
-    def test_readiness_probes_cover_enabled_services(self):
-        with patch.object(inference, "_E2E_DISABLED_INFERENCE_SERVICES", frozenset()):
-            urls = [url for url, _ in inference._e2e_required_model_probes("rocm")]
-        assert urls == ["http://127.0.0.1:33901", "http://127.0.0.1:33905"]
+    def test_readiness_probes_cover_transcription_alone_on_cpu(self):
+        urls = [url for url, _ in inference._e2e_required_model_probes("cpu")]
+        assert urls == ["http://127.0.0.1:33905"]

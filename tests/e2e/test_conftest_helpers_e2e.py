@@ -94,17 +94,11 @@ _E2E_SANDBOX_GATEWAY_ENDPOINT = "https://host.docker.internal:28080"
 _E2E_SANDBOX_HOST_GATEWAY_IP = "172.18.0.1"
 
 
-def _expected_e2e_sandbox_overrides(llm_serving: str = "local") -> dict[str, str]:
+def _expected_e2e_sandbox_overrides() -> dict[str, str]:
     overrides = {
-        f"inference.{service}.enabled": "false"
-        for service in sorted(inference._e2e_disabled_inference_services(llm_serving))
+        f"inference.{service}.enabled": "true"
+        for service in sorted(inference._E2E_ENABLED_INFERENCE_SERVICES)
     }
-    overrides.update(
-        {
-            f"inference.{service}.enabled": "true"
-            for service in sorted(inference._E2E_ENABLED_INFERENCE_SERVICES)
-        }
-    )
     overrides.update(
         {
             "runtime.sandbox.enabled": "true",
@@ -358,7 +352,7 @@ class TestE2EDeploymentOverrides:
         monkeypatch.setattr(e2e_conftest.subprocess, "run", fake_run)
 
         assert e2e_conftest._e2e_deployment_overrides() == (
-            _expected_e2e_sandbox_overrides(llm_serving)
+            _expected_e2e_sandbox_overrides()
         )
         assert commands == [
             [

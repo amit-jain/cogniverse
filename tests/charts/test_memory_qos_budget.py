@@ -416,8 +416,9 @@ E2E_ADDED_GIB = 2.0
 WORKFLOW_STEP_GIB = 4.0
 # What a teacher run stops for room (argo.optimization.teacherRun.pauses at
 # their rocm requests: vllm_colpali 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
-# two 2Gi ingestors) and what it starts (the teacher, 20Gi).
-TEACHER_RUN_FREES_GIB = 38.0
+# code_colbert_pylate 2Gi, two 2Gi ingestors) and what it starts (the
+# teacher, 20Gi).
+TEACHER_RUN_FREES_GIB = 40.0
 TEACHER_GIB = 20.0
 
 
@@ -466,8 +467,8 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     assert (total, _trainer_gib(documents)) == (117.375, 8.5)
     assert budget == {
         "serving": 123.375,
-        "teacher run": 105.375,
-        "router run": 89.875,
+        "teacher run": 103.375,
+        "router run": 87.875,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
@@ -496,7 +497,7 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
 
     budget = _host_budget(_scheduled_memory_gib(documents), _trainer_gib(documents))
 
-    assert budget["router run"] == 241.375
+    assert budget["router run"] == 239.375
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -523,7 +524,7 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     assert total == 129.375
     assert _host_budget(total, 12.0) == {
         "serving": 135.375,
-        "teacher run": 117.375,
-        "router run": 105.375,
+        "teacher run": 115.375,
+        "router run": 103.375,
     }
     assert max(_host_budget(total, 12.0).values()) > SYSTEM_RAM_GIB
