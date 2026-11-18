@@ -38,6 +38,10 @@ from cogniverse_foundation.telemetry.context import trace_headers
 
 logger = logging.getLogger(__name__)
 
+# One orchestrator request measures 155 s p95 and 232 s max on the e2e
+# cluster, and overshoots 240 s under load.
+ORCHESTRATOR_CALL_TIMEOUT_S = 480.0
+
 _DELIVERY_DESCRIPTIONS = {
     "wiki": "save store add persist write to wiki knowledge base",
     "telegram": "send notify message telegram chat alert me",
@@ -187,7 +191,10 @@ async def _call_agent(
     url = f"{runtime_url}/agents/orchestrator_agent/process"
     try:
         response = await client.post(
-            url, json=payload, headers=trace_headers(), timeout=120.0
+            url,
+            json=payload,
+            headers=trace_headers(),
+            timeout=ORCHESTRATOR_CALL_TIMEOUT_S,
         )
         response.raise_for_status()
         data = response.json()
@@ -211,7 +218,7 @@ async def _call_agent(
         )
         raise
     except Exception as exc:
-        logger.error("Agent call error: %s", exc)
+        logger.error("Agent call to %s failed: %r", url, exc)
         raise
 
 
@@ -366,7 +373,7 @@ def main() -> None:
     try:
         asyncio.run(run_job(args.job_id, args.tenant_id, args.runtime_url))
     except Exception as exc:
-        logger.error("Job execution failed: %s", exc)
+        logger.error("Job execution failed: %r", exc)
         sys.exit(1)
 
 

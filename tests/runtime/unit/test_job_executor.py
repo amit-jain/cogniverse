@@ -6,7 +6,9 @@ via ``httpx.ASGITransport`` and exercises the pure-helper classifiers.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 
 import httpx
 import pytest
@@ -314,6 +316,47 @@ async def _call_agent_against(response_body: dict) -> str:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await je._call_agent(client, "http://test", "acme:acme", "find papers")
+
+
+def test_the_orchestrator_call_budget_covers_its_measured_latency():
+    assert je.ORCHESTRATOR_CALL_TIMEOUT_S == 480.0
+
+
+async def test_a_hung_orchestrator_fails_the_call_naming_the_timeout(
+    monkeypatch, caplog
+):
+    release = asyncio.Event()
+    accepted = []
+
+    async def never_answer(reader, writer):
+        accepted.append(await reader.read(65536))
+        await release.wait()
+        writer.close()
+
+    server = await asyncio.start_server(never_answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setattr(je, "ORCHESTRATOR_CALL_TIMEOUT_S", 0.3)
+    started = time.monotonic()
+    try:
+        with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
+            async with httpx.AsyncClient() as client:
+                with pytest.raises(httpx.ReadTimeout):
+                    await asyncio.wait_for(
+                        je._call_agent(client, url, "acme:acme", "find papers"),
+                        timeout=10.0,
+                    )
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        server.close()
+        await server.wait_closed()
+
+    assert accepted[0].startswith(b"POST /agents/orchestrator_agent/process ")
+    assert 0.3 <= elapsed < 3.0, elapsed
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Agent call to {url}/agents/orchestrator_agent/process failed: ReadTimeout('')"
+    ]
 
 
 async def test_call_agent_returns_message_field():
