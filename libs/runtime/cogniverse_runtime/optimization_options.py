@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from cogniverse_synthetic.schemas import SAMPLING_STRATEGIES
 
 SYNTHETIC_MODE = "synthetic"
+ROUTER_ADAPTER_MODE = "router-adapter"
 # Modes that optimize the routing and orchestration modules: ``routing``
 # tunes the routing gateway's thresholds, entity extractor and profile
 # selector; ``workflow`` the orchestration templates; ``unified`` both.
@@ -88,7 +89,40 @@ class ModuleRunOptions(BaseModel):
         return self
 
 
-RunOptions = Union[SyntheticRunOptions, ModuleRunOptions]
+class RouterAdapterRunOptions(BaseModel):
+    """How a router-adapter run trains the tenant's GLiClass adapter. An
+    unset field keeps the trainer's own default (``OrchestrationConfig``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_router_examples: Optional[int] = Field(
+        None,
+        ge=2,
+        le=100000,
+        description=(
+            "Examples the run trains from; generated router queries make up "
+            "what the reviewed decisions fall short of"
+        ),
+    )
+    router_holdout_fraction: Optional[float] = Field(
+        None,
+        gt=0,
+        lt=1,
+        description="Share of the reviewed examples' groups held out for scoring",
+    )
+    epochs: Optional[int] = Field(None, ge=1, le=50)
+    batch_size: Optional[int] = Field(None, ge=1, le=256)
+    learning_rate: Optional[float] = Field(None, gt=0, le=1, description="LoRA")
+    head_learning_rate: Optional[float] = Field(
+        None, gt=0, le=1, description="Classification heads"
+    )
+    lora_r: Optional[int] = Field(None, ge=1, le=256)
+    lora_alpha: Optional[int] = Field(None, ge=1, le=512)
+    lora_dropout: Optional[float] = Field(None, ge=0, lt=1)
+    seed: Optional[int] = Field(None, ge=0)
+
+
+RunOptions = Union[SyntheticRunOptions, ModuleRunOptions, RouterAdapterRunOptions]
 
 
 def options_model(mode: str) -> Optional[type[BaseModel]]:
@@ -98,6 +132,8 @@ def options_model(mode: str) -> Optional[type[BaseModel]]:
         return SyntheticRunOptions
     if mode in MODULE_MODES:
         return ModuleRunOptions
+    if mode == ROUTER_ADAPTER_MODE:
+        return RouterAdapterRunOptions
     return None
 
 

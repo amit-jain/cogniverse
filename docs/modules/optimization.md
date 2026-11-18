@@ -31,7 +31,8 @@ libs/runtime/cogniverse_runtime/
 │                                    # profile-ground-truth-check | entity-extraction | synthetic | routing | unified |
 │                                    # rollback | ab-compare | egress-netpol | monthly-reports |
 │                                    # pause-serving | resume-serving |
-│                                    # hold-quality-triggers | release-quality-triggers
+│                                    # hold-quality-triggers | release-quality-triggers |
+│                                    # router-adapter
 ├── quality_monitor_cli.py          # QualityMonitor driver — submits `--mode triggered` Argo Workflows
 │                                    #   on quality drops; `--once` forces a distillation pass
 └── routers/tenant.py               # POST /admin/tenant/{id}/optimize (on-demand submit) + status/cancel/retry
@@ -163,7 +164,7 @@ flowchart TB
     QM --> OptCLI
     Cron --> OptCLI
 
-    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>22 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving,<br/>hold-quality-triggers, release-quality-triggers</span>"]
+    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>23 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving,<br/>hold-quality-triggers, release-quality-triggers, router-adapter</span>"]
 
     OptCLI --> GatewayOpt["<span style='color:#000'>Gateway Threshold Optimizer<br/>_compute_gateway_thresholds(spans_df)</span>"]
     OptCLI --> DSPyModes["<span style='color:#000'>DSPy compile modes<br/>profile / entity-extraction / simba / workflow / triggered<br/>all use BootstrapFewShot</span>"]
@@ -1204,6 +1205,40 @@ uv run python -m cogniverse_runtime.optimization_cli \
 `--tenant-id` is not required (the workflow sweeps every tenant the metadata schemas know about). CronWorkflow `{fullname}-monthly-reports` (chart, schedule `0 5 1 * *`, 1st of month 5 AM UTC) runs this followed by an `mc` step (`minio.mcImage`) that uploads to the configured MinIO bucket under `reports/` (`argo.optimization.monthlyReports.uploadPrefix`).
 
 Returns `{period, generated_at, output_dir, files_written: [usage_path, perf_path], summary: {org_count, tenant_count, perf_tenants_with_data}}`.
+
+---
+
+### 20. **`--mode router-adapter`**
+
+Trains the tenant's GLiClass router adapter
+(`run_router_adapter_training`). The entrypoint reads
+`COGNIVERSE_ADAPTER_STORAGE_URI` (where adapters are published, e.g.
+`s3://<bucket>`) and `COGNIVERSE_ADAPTER_CACHE` (where adapters another pod
+trained are downloaded to); a missing one fails the run naming it before any
+work. The base model is the GLiClass revision the `gliclass` sidecar serves
+(`INFERENCE_SERVICE_SPECS["gliclass"]`), resolved from the pod's Hugging Face
+cache.
+
+The run is the finetuning orchestrator's classifier path
+([finetuning](finetuning.md)): reviewed `cogniverse.routing` decisions in the
+tenant's default project; generated router queries, through the approval
+workflow, for a shortfall below `min_router_examples`; a tenant run starts
+from the active `__system__` adapter when one is registered. The adapter is
+published to `<storage>/<tenant>/<run directory>`, registered, and activated
+only on `promote`.
+
+`--options` is a `RouterAdapterRunOptions`: `min_router_examples`,
+`router_holdout_fraction`, `epochs`, `batch_size`, `learning_rate`,
+`head_learning_rate`, `lora_r`, `lora_alpha`, `lora_dropout`, `seed`; an unset
+field keeps `OrchestrationConfig`'s default.
+
+Returns `{status, tenant_id, adapter_id, adapter_uri, shared_adapter_id,
+promotion, counts, router_thresholds}` with `status` the promotion decision
+(`promote`, `keep`, `reject`), or `{status: "pending_approval", tenant_id,
+batch_id, approved_count, pending_count}` when generated examples await
+review. Every decision exits 0.
+
+**File:** `libs/runtime/cogniverse_runtime/optimization_cli.py::run_router_adapter_training`
 
 ---
 

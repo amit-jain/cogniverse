@@ -52,14 +52,19 @@ async def seed_reviewed_decisions(
     chosen_agent="audio_analysis_agent",
     modality="audio",
     queries=QUERIES,
+    project_name="routing",
+    tenant_id=None,
 ):
-    """One approved routing decision to ``chosen_agent`` per query. The tiny
-    base puts video first for every one of these queries, so it scores 0 on
-    them as audio decisions and 1 as video ones."""
-    tenant_id = f"acme_router_{uuid.uuid4().hex[:8]}"
-    project_name = "routing"
-    project = f"cogniverse-{tenant_id}-{project_name}"
-    for name in (project_name, "experiments"):
+    """One approved routing decision to ``chosen_agent`` per query, in the
+    tenant's ``project_name`` project (its default project when None, where
+    the runtime writes them). The tiny base puts video first for every one of
+    these queries, so it scores 0 on them as audio decisions and 1 as video
+    ones."""
+    tenant_id = tenant_id or f"acme_router_{uuid.uuid4().hex[:8]}"
+    project = telemetry_manager.config.get_project_name(tenant_id, project_name)
+    for name in (
+        ("experiments",) if project_name is None else (project_name, "experiments")
+    ):
         telemetry_manager.register_project(
             tenant_id=tenant_id,
             project_name=name,
@@ -139,3 +144,55 @@ async def settled_examples(provider, project, label="audio", expected=len(QUERIE
         if len(examples) == expected or time.monotonic() > deadline:
             return examples
         await asyncio.sleep(2)
+
+
+async def register_router_adapter(registry, tenant_id, base, out_dir, label):
+    """Register an inactive tiny router adapter for ``tenant_id`` trained to
+    put every query in ``QUERIES`` under ``label``."""
+    from cogniverse_core.common.router_vocabulary import (
+        ROUTER_CRITERIA,
+        ROUTER_INSTRUCTION,
+    )
+    from cogniverse_finetuning.dataset.router_dataset import RouterExample
+    from cogniverse_finetuning.training.classifier_trainer import (
+        ClassifierFinetuner,
+        RouterLabels,
+    )
+
+    examples = [
+        RouterExample(
+            query=query,
+            label=label,
+            source="open",
+            group=f"q{i}",
+            style="phrase",
+            origin=f"q{i}",
+        )
+        for i, query in enumerate(QUERIES)
+    ]
+    trained = await ClassifierFinetuner(base, str(out_dir)).train(
+        examples[:-4],
+        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
+        {
+            "epochs": 6,
+            "batch_size": 8,
+            "learning_rate": 5e-3,
+            "head_learning_rate": 5e-3,
+            "lora_r": 4,
+            "lora_alpha": 8,
+            "lora_dropout": 0.0,
+            "seed": 13,
+            "device": "cpu",
+        },
+        examples[-4:],
+    )
+    return registry.register_adapter(
+        tenant_id=tenant_id,
+        name="classifier_lora_gateway_router",
+        version="1.0.0",
+        base_model=base,
+        model_type="classifier",
+        training_method="classifier_lora",
+        adapter_path=trained["adapter_path"],
+        agent_type="gateway_router",
+    )

@@ -20,6 +20,7 @@ import pytest
 from cogniverse_runtime import optimization_cli as oc
 from cogniverse_runtime.optimization_options import (
     ModuleRunOptions,
+    RouterAdapterRunOptions,
     SyntheticRunOptions,
 )
 
@@ -509,6 +510,8 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
         ("routing", '{"dataset_name": "golden-acme:acme"}', "use_synthetic_data"),
         ("simba", '{"count": 3}', "Mode 'simba' takes no options"),
         ("workflow", "not json", "Expecting value"),
+        ("router-adapter", '{"epochs": 0}', "epochs"),
+        ("router-adapter", '{"lora_rank": 8}', "lora_rank"),
     ],
 )
 def test_invalid_options_exit_2_before_dispatch(
@@ -520,6 +523,7 @@ def test_invalid_options_exit_2_before_dispatch(
         "run_module_optimization",
         "run_simba_optimization",
         "run_workflow_optimization",
+        "run_router_adapter_training",
     ):
         monkeypatch.setattr(oc, attr, rec)
     code = _run_main(
@@ -942,6 +946,103 @@ def test_a_run_that_raises_records_why_in_the_outcome_file(monkeypatch, tmp_path
         "status": "failed",
         "error": "RuntimeError: Vespa answered 503 for the backend sample",
     }
+
+
+_ROUTER_STORAGE = "s3://cogniverse-adapters"
+_ROUTER_CACHE = "/data/adapter-cache"
+_ROUTER_BASE = "/models/gliclass-v4-edge"
+
+
+@pytest.fixture
+def router_env(monkeypatch):
+    """The adapter storage a router-adapter pod is given, and its base model
+    resolved without touching a model cache."""
+    monkeypatch.setenv("COGNIVERSE_ADAPTER_STORAGE_URI", _ROUTER_STORAGE)
+    monkeypatch.setenv("COGNIVERSE_ADAPTER_CACHE", _ROUTER_CACHE)
+    resolved = []
+
+    def pinned():
+        resolved.append(_ROUTER_BASE)
+        return _ROUTER_BASE
+
+    monkeypatch.setattr(oc, "_pinned_router_base_model", pinned)
+    return resolved
+
+
+def test_router_adapter_dispatches_with_its_storage_base_and_options(
+    monkeypatch, router_env
+):
+    rec = _Recorder({"status": "promote"})
+    monkeypatch.setattr(oc, "run_router_adapter_training", rec)
+
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "router-adapter",
+            "--tenant-id",
+            "acme",
+            "--options",
+            json.dumps({"epochs": 3, "min_router_examples": 80}),
+        ],
+    )
+
+    assert (code, rec.calls, router_env) == (0, 1, [_ROUTER_BASE])
+    assert rec.kwargs == {
+        "tenant_id": "acme:acme",
+        "adapter_storage_uri": _ROUTER_STORAGE,
+        "adapter_cache_dir": _ROUTER_CACHE,
+        "base_model": _ROUTER_BASE,
+        "schemas_dir": Path("configs/schemas"),
+        "options": RouterAdapterRunOptions(epochs=3, min_router_examples=80),
+        "telemetry_otlp_endpoint": None,
+    }
+
+
+@pytest.mark.parametrize("status", ["promote", "keep", "reject", "pending_approval"])
+def test_every_router_adapter_decision_exits_0(monkeypatch, router_env, status):
+    monkeypatch.setattr(
+        oc, "run_router_adapter_training", _Recorder({"status": status})
+    )
+
+    code = _run_main(monkeypatch, ["--mode", "router-adapter", "--tenant-id", "acme"])
+
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    "missing", ["COGNIVERSE_ADAPTER_STORAGE_URI", "COGNIVERSE_ADAPTER_CACHE"]
+)
+def test_router_adapter_without_its_storage_records_why_before_any_work(
+    monkeypatch, router_env, tmp_path, missing
+):
+    outcome = tmp_path / "outcome.json"
+    rec = _Recorder({"status": "promote"})
+    monkeypatch.setattr(oc, "run_router_adapter_training", rec)
+    monkeypatch.delenv(missing)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "optimization_cli.py",
+            "--mode",
+            "router-adapter",
+            "--tenant-id",
+            "acme",
+            "--outcome-file",
+            str(outcome),
+        ],
+    )
+
+    with pytest.raises(ValueError) as raised:
+        oc.main()
+
+    assert str(raised.value) == f"--mode router-adapter requires {missing}"
+    assert json.loads(outcome.read_text()) == {
+        "status": "failed",
+        "error": f"ValueError: --mode router-adapter requires {missing}",
+    }
+    assert (rec.calls, router_env) == (0, [])
 
 
 def test_a_run_refused_by_its_arguments_writes_no_outcome(monkeypatch, tmp_path):

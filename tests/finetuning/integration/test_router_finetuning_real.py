@@ -33,6 +33,7 @@ from cogniverse_finetuning.training.classifier_trainer import (
 )
 from tests.finetuning.integration.router_real import (
     QUERIES,
+    register_router_adapter,
     router_config,
     seed_reviewed_decisions,
     settled_examples,
@@ -359,56 +360,6 @@ async def test_remote_backend_is_refused_for_classifier_training(
     )
 
 
-async def _register_router_adapter(registry, tenant_id, base, out_dir, label):
-    from cogniverse_core.common.router_vocabulary import (
-        ROUTER_CRITERIA,
-        ROUTER_INSTRUCTION,
-    )
-    from cogniverse_finetuning.dataset.router_dataset import RouterExample
-    from cogniverse_finetuning.training.classifier_trainer import (
-        ClassifierFinetuner,
-        RouterLabels,
-    )
-
-    examples = [
-        RouterExample(
-            query=query,
-            label=label,
-            source="open",
-            group=f"q{i}",
-            style="phrase",
-            origin=f"q{i}",
-        )
-        for i, query in enumerate(QUERIES)
-    ]
-    trained = await ClassifierFinetuner(base, str(out_dir)).train(
-        examples[:-4],
-        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
-        {
-            "epochs": 6,
-            "batch_size": 8,
-            "learning_rate": 5e-3,
-            "head_learning_rate": 5e-3,
-            "lora_r": 4,
-            "lora_alpha": 8,
-            "lora_dropout": 0.0,
-            "seed": 13,
-            "device": "cpu",
-        },
-        examples[-4:],
-    )
-    return registry.register_adapter(
-        tenant_id=tenant_id,
-        name="classifier_lora_gateway_router",
-        version="1.0.0",
-        base_model=base,
-        model_type="classifier",
-        training_method="classifier_lora",
-        adapter_path=trained["adapter_path"],
-        agent_type="gateway_router",
-    )
-
-
 async def test_a_tenant_run_starts_from_the_shared_adapter_and_records_it(
     telemetry_manager,
     phoenix_container,
@@ -423,7 +374,7 @@ async def test_a_tenant_run_starts_from_the_shared_adapter_and_records_it(
     )
     assert len(await settled_examples(provider, project)) == len(QUERIES)
     base = str(tiny_gliclass(tmp_path / "base"))
-    shared_id = await _register_router_adapter(
+    shared_id = await register_router_adapter(
         registry, SYSTEM_TENANT_ID, base, tmp_path / "shared", "audio"
     )
     orchestrator = FinetuningOrchestrator(
@@ -470,7 +421,7 @@ async def test_a_shared_adapter_outside_the_system_tenant_is_refused(
     )
     base = str(tiny_gliclass(tmp_path / "base"))
     other_tenant = f"acme_other_{uuid.uuid4().hex[:8]}"
-    foreign_id = await _register_router_adapter(
+    foreign_id = await register_router_adapter(
         registry, other_tenant, base, tmp_path / "foreign", "audio"
     )
     orchestrator = FinetuningOrchestrator(

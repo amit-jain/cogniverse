@@ -31,7 +31,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
@@ -4925,6 +4925,132 @@ def _compute_gateway_thresholds(spans_df) -> dict:
     }
 
 
+def _required_env(name: str, mode: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise ValueError(f"--mode {mode} requires {name}")
+    return value
+
+
+def _pinned_router_base_model() -> str:
+    """The local directory of the GLiClass revision the router sidecar
+    serves, from the process's Hugging Face cache."""
+    from huggingface_hub import snapshot_download
+
+    from cogniverse_foundation.inference_specs import get_inference_service_spec
+
+    spec = get_inference_service_spec("gliclass")
+    return snapshot_download(spec.model_id, revision=spec.model_revision)
+
+
+async def run_router_adapter_training(
+    tenant_id: str,
+    *,
+    base_model: str,
+    adapter_storage_uri: str,
+    adapter_cache_dir: str,
+    schemas_dir: Path,
+    options=None,
+    telemetry_otlp_endpoint: str | None = None,
+    config_manager=None,
+    telemetry_manager=None,
+    registry=None,
+) -> dict:
+    """Train the tenant's GLiClass router adapter from its reviewed routing
+    decisions, publish it under ``adapter_storage_uri`` and activate it when
+    it beats the base, the shared adapter and the active one on the holdout.
+
+    Generated router queries make up a shortfall below
+    ``min_router_examples``, through approval. A tenant run starts from the
+    active ``__system__`` adapter when one is registered. The outcome's
+    ``status`` is the promotion decision (``promote``, ``keep``, ``reject``),
+    or ``pending_approval`` when generated examples await review.
+    """
+    import dspy
+
+    from cogniverse_agents.approval import HumanApprovalAgent
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_finetuning.orchestrator import (
+        FinetuningOrchestrator,
+        OrchestrationConfig,
+        SyntheticApprovalPending,
+    )
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+    from cogniverse_foundation.config.llm_factory import create_dspy_lm
+    from cogniverse_foundation.config.unified_config import ApprovalConfig
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_runtime.optimization_options import RouterAdapterRunOptions
+    from cogniverse_runtime.synthetic_config import parse_synthetic_runtime_config
+    from cogniverse_synthetic.approval.confidence_extractor import (
+        SyntheticDataConfidenceExtractor,
+    )
+
+    options = options or RouterAdapterRunOptions()
+    config_manager = config_manager or _cli_config_manager()
+    telemetry_manager = telemetry_manager or get_telemetry_manager(
+        otlp_endpoint=telemetry_otlp_endpoint
+    )
+    registry = registry or AdapterRegistry()
+    config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    confidence_extractor = SyntheticDataConfidenceExtractor()
+    orchestrator = FinetuningOrchestrator(
+        telemetry_provider=telemetry_manager.get_provider(tenant_id=tenant_id),
+        telemetry_manager=telemetry_manager,
+        synthetic_service=_synthetic_service(
+            config_manager,
+            parse_synthetic_runtime_config(config, tenant_id=tenant_id),
+            tenant_id=tenant_id,
+            schemas_dir=schemas_dir,
+        ),
+        approval_agent=HumanApprovalAgent(
+            confidence_extractor=confidence_extractor,
+            confidence_threshold=ApprovalConfig().confidence_threshold,
+            storage=_approval_storage(config_manager, telemetry_manager, tenant_id),
+        ),
+        registry=registry,
+    )
+    shared = (
+        None
+        if tenant_id == SYSTEM_TENANT_ID
+        else await asyncio.to_thread(
+            registry.get_active_adapter, SYSTEM_TENANT_ID, "gateway_router"
+        )
+    )
+    run_config = OrchestrationConfig(
+        tenant_id=tenant_id,
+        project=telemetry_manager.config.get_project_name(tenant_id),
+        model_type="classifier",
+        agent_type="gateway_router",
+        base_model=base_model,
+        adapter_storage_uri=adapter_storage_uri,
+        adapter_cache_dir=adapter_cache_dir,
+        shared_adapter_id=shared.adapter_id if shared is not None else None,
+        **options.model_dump(exclude_none=True),
+    )
+    try:
+        with dspy.context(lm=create_dspy_lm(config.get_llm_config().primary)):
+            result = await orchestrator.run(run_config)
+    except SyntheticApprovalPending as pending:
+        return {
+            "status": "pending_approval",
+            "tenant_id": tenant_id,
+            "batch_id": pending.batch_id,
+            "approved_count": pending.approved_count,
+            "pending_count": pending.pending_count,
+        }
+    return {
+        "status": result.promotion.decision,
+        "tenant_id": tenant_id,
+        "adapter_id": result.adapter_id,
+        "adapter_uri": result.adapter_uri,
+        "shared_adapter_id": run_config.shared_adapter_id,
+        "promotion": asdict(result.promotion),
+        "counts": result.metrics["counts"],
+        "router_thresholds": result.metrics["router_thresholds"],
+    }
+
+
 async def run_gateway_thresholds_optimization(
     tenant_id: str,
     lookback_hours: float = 24.0,
@@ -6634,6 +6760,57 @@ async def submit_synthetic_outcome(
     }
 
 
+def _synthetic_service(
+    config_manager,
+    synthetic_runtime_config,
+    *,
+    tenant_id: str,
+    schemas_dir: Path,
+    entity_extractor=None,
+    routing_decider=None,
+    query_enhancer=None,
+    profile_labeler=None,
+):
+    """A ``SyntheticDataService`` over the tenant's search backend, after
+    checking the backend can be reached, labeling with the production calls
+    given (entity extractor, routing decider, query enhancer, profile
+    labeler)."""
+    from cogniverse_core.registries.backend_registry import BackendRegistry
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_synthetic.service import SyntheticDataService
+
+    # Tenant isolation is per query (tenant_id in the query), so the backend
+    # is resolved without one; the schema loader is required for its init.
+    def resolve_synthetic_backend():
+        return BackendRegistry().get_search_backend(
+            name=synthetic_runtime_config.backend_config.backend_type,
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(schemas_dir),
+        )
+
+    try:
+        resolve_synthetic_backend()
+    except Exception as exc:
+        raise RuntimeError(
+            "Synthetic backend access failed for "
+            f"tenant={tenant_id!r} "
+            "backend="
+            f"{synthetic_runtime_config.backend_config.backend_type!r}: {exc}"
+        ) from exc
+
+    return SyntheticDataService(
+        backend_resolver=resolve_synthetic_backend,
+        config_manager=config_manager,
+        backend_config=synthetic_runtime_config.backend_config,
+        generator_config=synthetic_runtime_config.generator_config,
+        agents_config=synthetic_runtime_config.agents_config,
+        entity_extractor=entity_extractor,
+        routing_decider=routing_decider,
+        query_enhancer=query_enhancer,
+        profile_labeler=profile_labeler,
+    )
+
+
 async def run_synthetic_generation(
     tenant_id: str,
     optimizer_types: list[str] | None = None,
@@ -6779,43 +6956,13 @@ async def run_synthetic_generation(
         if opt_type in results:
             continue
         try:
-            from cogniverse_core.registries.backend_registry import BackendRegistry
-            from cogniverse_core.schemas.filesystem_loader import (
-                FilesystemSchemaLoader,
-            )
             from cogniverse_synthetic.schemas import SyntheticDataRequest
-            from cogniverse_synthetic.service import SyntheticDataService
 
-            # BackendRegistry is a singleton — its __new__ takes no args.
-            # get_search_backend is the public accessor; tenant isolation
-            # is per-query via tenant_id in query_dict, so we don't pass
-            # tenant_id here. Backend name comes from the resolved
-            # backend config (defaults to "vespa"). schema_loader is
-            # required for backend init — match what the ingestion v2
-            # worker does (see ingestion_worker/worker.py).
-            def resolve_synthetic_backend():
-                return BackendRegistry().get_search_backend(
-                    name=synthetic_runtime_config.backend_config.backend_type,
-                    config_manager=config_manager,
-                    schema_loader=FilesystemSchemaLoader(schemas_dir),
-                )
-
-            try:
-                resolve_synthetic_backend()
-            except Exception as exc:
-                raise RuntimeError(
-                    "Synthetic backend access failed for "
-                    f"tenant={tenant_id!r} "
-                    "backend="
-                    f"{synthetic_runtime_config.backend_config.backend_type!r}: {exc}"
-                ) from exc
-
-            service = SyntheticDataService(
-                backend_resolver=resolve_synthetic_backend,
-                config_manager=config_manager,
-                backend_config=synthetic_runtime_config.backend_config,
-                generator_config=synthetic_runtime_config.generator_config,
-                agents_config=synthetic_runtime_config.agents_config,
+            service = _synthetic_service(
+                config_manager,
+                synthetic_runtime_config,
+                tenant_id=tenant_id,
+                schemas_dir=schemas_dir,
                 entity_extractor=entity_extractor,
                 routing_decider=routing_decider,
                 query_enhancer=query_enhancer,
@@ -7394,6 +7541,7 @@ def build_parser() -> argparse.ArgumentParser:
             "resume-serving",
             "hold-quality-triggers",
             "release-quality-triggers",
+            "router-adapter",
         ],
         required=True,
     )
@@ -7859,6 +8007,22 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     options=run_options,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                     embedder_url=embedder_url,
+                )
+            )
+        elif args.mode == "router-adapter":
+            result = asyncio.run(
+                run_router_adapter_training(
+                    tenant_id=args.tenant_id,
+                    adapter_storage_uri=_required_env(
+                        "COGNIVERSE_ADAPTER_STORAGE_URI", args.mode
+                    ),
+                    adapter_cache_dir=_required_env(
+                        "COGNIVERSE_ADAPTER_CACHE", args.mode
+                    ),
+                    base_model=_pinned_router_base_model(),
+                    schemas_dir=schemas_dir,
+                    options=run_options,
+                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                 )
             )
         elif args.mode == "gateway-thresholds":
