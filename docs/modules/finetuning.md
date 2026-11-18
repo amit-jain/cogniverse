@@ -1084,8 +1084,8 @@ embedding path.
 |---|---|---|---|
 | Identity | `tenant_id` | `str` | required |
 | Identity | `project` | `str` | required |
-| Model | `model_type` | `"llm" \| "embedding"` | required |
-| Model | `agent_type` | routing/profile selection/entity extraction or `None` | `None` |
+| Model | `model_type` | `"llm" \| "embedding" \| "classifier"` | required |
+| Model | `agent_type` | routing/profile selection/entity extraction/`gateway_router` or `None` | `None` |
 | Model | `modality` | video/image/text or `None` | `None` |
 | Model | `base_model` | `str` | `HuggingFaceTB/SmolLM-135M` |
 | Threshold | `min_sft_examples` | `int` | `50` |
@@ -1112,11 +1112,43 @@ embedding path.
 | Registry | `adapter_version` | `str` | `1.0.0` |
 | Storage | `adapter_storage_uri` | `Optional[str]` | `None` |
 | Storage | `hf_token` | `Optional[str]` | `None` |
+| Classifier | `min_router_examples` | `int` | `50` |
+| Classifier | `router_holdout_fraction` | `float` | `0.2` |
+| Classifier | `head_learning_rate` | `float` | `1e-5` |
+| Classifier | `lora_r` / `lora_alpha` / `lora_dropout` | `int` / `int` / `float` | `16` / `32` / `0.05` |
+| Classifier | `seed` | `int` | `13` |
+| Classifier | `device` | `Optional[str]` | `None` (CUDA when available) |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
 `model_type="embedding"`, `modality` is required. `multi_turn=True` bypasses
 method selection and always uses the SFT backend.
+
+### Router adapter path
+
+`model_type="classifier"` with `agent_type="gateway_router"` trains the
+GLiClass index router; any other agent type, or `backend="remote"`, raises
+`ValueError`. The run:
+
+1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
+   approved generated router queries;
+2. when the two together fall below `min_router_examples`, requests the
+   shortfall from the `router_queries` generator through the approval
+   workflow (batch id `synthetic_gateway_router_<hash>`); items still awaiting
+   review raise `SyntheticApprovalPending`;
+3. holds out `router_holdout_fraction` of the reviewed examples by group (of
+   the generated ones when the tenant has no reviewed decisions) and trains on
+   the rest plus every generated example;
+4. scores the base, the active `gateway_router` adapter and the candidate on
+   that holdout and calls `decide_promotion`;
+5. registers the adapter (`model_type="classifier"`,
+   `training_method="classifier_lora"`) and activates it only on `promote`.
+   An activation failure raises `RuntimeError` naming the adapter and tenant.
+
+`OrchestrationResult.promotion` carries the decision. `metrics` adds
+`counts` per source (`real`, `annotated`, `generated`, `open`),
+`generated_requested`, `train_examples`, `holdout_examples`, `style_mix` and
+`promotion` to the trainer's metrics.
 
 ### Practical starting values
 
