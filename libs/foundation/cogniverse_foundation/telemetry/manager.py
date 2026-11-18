@@ -32,6 +32,10 @@ SPAN_ENVELOPE_ATTRIBUTES = frozenset(
     {TENANT_ID_ATTRIBUTE, SERVICE_NAME_ATTRIBUTE, ENVIRONMENT_ATTRIBUTE}
 )
 
+# The longest shutdown() waits for recording spans before it shuts every
+# provider down, whatever their retirement leases have left.
+SHUTDOWN_DRAIN_TIMEOUT_S = 30.0
+
 
 class _ProviderSpanLease(SpanProcessor):
     """Keep an evicted provider alive until its recording spans have ended.
@@ -1102,13 +1106,19 @@ class TelemetryManager:
         return all_success
 
     def shutdown(self):
-        """Stop new spans and wait at most 30 seconds for leased providers."""
+        """Stop new spans and wait at most ``SHUTDOWN_DRAIN_TIMEOUT_S`` for
+        leased providers; providers still leased then are shut down."""
         with self._retirement_condition:
             self._shutdown = True
-            deadline = time.monotonic() + self.config.retirement_lease_timeout_seconds
+            deadline = time.monotonic() + min(
+                self.config.retirement_lease_timeout_seconds, SHUTDOWN_DRAIN_TIMEOUT_S
+            )
             for key, provider in self._tenant_providers.items():
                 self._retired_providers[provider] = key
-                self._retirement_deadlines.setdefault(provider, deadline)
+            for provider in self._retired_providers:
+                self._retirement_deadlines[provider] = min(
+                    self._retirement_deadlines.get(provider, deadline), deadline
+                )
             self._tenant_providers.clear()
             self._tenant_tracers.clear()
             self._tracer_provider_keys.clear()
@@ -1116,7 +1126,7 @@ class TelemetryManager:
             self._start_retirement_worker()
             worker = self._retirement_thread
         if worker is not None:
-            worker.join(timeout=30)
+            worker.join(timeout=SHUTDOWN_DRAIN_TIMEOUT_S)
             if worker.is_alive():
                 logger.warning(
                     "Telemetry shutdown timed out; %s providers continue draining",

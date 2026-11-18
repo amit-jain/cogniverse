@@ -130,6 +130,18 @@ class TestLeaseSurvivesDrainBetweenResolveAndStart:
 
 
 class TestLeaseWaitIsBounded:
+    def test_the_lease_outlasts_the_longest_request(self):
+        """A retired provider waits as long as the longest measured request
+        (an orchestrator request, 232 s) with headroom, however the config
+        is built."""
+        assert (
+            TelemetryConfig().retirement_lease_timeout_seconds,
+            TelemetryConfig.from_dict({}).retirement_lease_timeout_seconds,
+            TelemetryConfig.from_dict(
+                TelemetryConfig(retirement_lease_timeout_seconds=12.5).to_dict()
+            ).retirement_lease_timeout_seconds,
+        ) == (300.0, 300.0, 12.5)
+
     def test_span_that_never_ends_releases_the_retirement_slot(self, caplog):
         manager = _manager(lease_timeout=0.2)
         provider = _leased_provider(manager, "t1:proj")

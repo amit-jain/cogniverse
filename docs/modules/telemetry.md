@@ -862,8 +862,9 @@ under the same manager lock; callers that hold a tracer across that lock
 (`get_tracer()`, `TenantRoutingTracerProvider`) can start a span on a provider
 that has since drained, and the lease processor records no lease for it.
 Cancellation releases the lease when the span scope exits. A retired provider
-whose spans have not ended within `retirement_lease_timeout_seconds` is shut
-down anyway, with a warning naming the provider and the outstanding span count.
+whose spans have not ended within `retirement_lease_timeout_seconds` (300 s,
+above the longest request) is shut down anyway, with a warning naming the
+provider and the outstanding span count.
 `_cached_tracer()` checks `tenant_cache_ttl_seconds` on each lookup and
 retires expired entries through the same worker. A TTL of 0 or less disables
 expiry.
@@ -873,8 +874,8 @@ new optional tracer creation emits a warning and yields no recording tracer;
 cached tracers remain usable. This bounds exporter threads during collector
 outages. `get_stats()` exposes `retired_providers` and `retirement_workers`.
 `shutdown()` closes admission, retires all cached providers, and waits at most
-30 seconds for draining. Leased providers continue draining in the background
-if that deadline expires.
+`SHUTDOWN_DRAIN_TIMEOUT_S` (30 seconds) for draining; providers whose spans are
+still recording then are shut down, retirement lease or not.
 
 **Initialization Pattern:**
 
@@ -1339,7 +1340,7 @@ tenant_project_template: str       # "cogniverse-{tenant_id}"
 tenant_service_template: str       # "cogniverse-{tenant_id}-{service}"
 max_cached_tenants: int            # LRU cache size (default: 100)
 tenant_cache_ttl_seconds: int      # Cache TTL (default: 3600)
-retirement_lease_timeout_seconds: float  # Retired-provider lease wait (default: 30.0)
+retirement_lease_timeout_seconds: float  # Retired-provider lease wait (default: 300.0)
 
 # Batch export settings
 batch_config: BatchExportConfig    # Batch export configuration
