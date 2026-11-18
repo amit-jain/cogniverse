@@ -1180,12 +1180,24 @@ class TestEnsembleFanOutCost:
             await delayed._resolve_answer_search_results(
                 HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
             )
-            started = time.perf_counter()
             grounding = await delayed._resolve_answer_search_results(
                 HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
             )
+            # Timed as the legs it is compared against are: the search alone,
+            # without the grounding plan that precedes it.
+            started = time.perf_counter()
+            stalled = await delayed._execute_search_task(
+                HARBOUR_QUERY,
+                TENANT_FANOUT,
+                top_k=10,
+                enrichment={"profiles": list(FANOUT_PROFILES)},
+            )
             three_legs = time.perf_counter() - started
         _reset_query_encoder_cache()
+        assert [hit["id"] for hit in stalled["results"]] == [
+            HARBOUR_ID,
+            BEEKEEPING_ID,
+        ]
 
         print(
             "\ngrounding fan-out latency (seconds)\n"
