@@ -116,6 +116,9 @@ class MockSearchBackend(SearchBackend):
     def batch_get_documents(self, document_ids: List[str]) -> List[Optional[Document]]:
         return [self.get_document(doc_id) for doc_id in document_ids]
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
+
     def get_statistics(self) -> Dict[str, Any]:
         return {"document_count": 100, "backend": "mock_search"}
 
@@ -211,6 +214,9 @@ class MockFullBackend(Backend):
 
     def batch_get_documents(self, document_ids: List[str]) -> List[Optional[Document]]:
         return [self.documents.get(doc_id) for doc_id in document_ids]
+
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
 
     def get_statistics(self) -> Dict[str, Any]:
         return {

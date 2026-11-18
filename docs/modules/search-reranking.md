@@ -219,6 +219,8 @@ class SearchBackend(ABC):
 
 - `get_statistics() -> Dict[str, Any]`: Backend statistics (document count, index size, etc.)
 
+- `count_sources(profile: str, tenant_id: str) -> int`: Distinct sources (videos, images, documents) the tenant holds in the profile's index, each counted once however many segments it has; raises `SchemaNotDeployedError` when the tenant has not deployed the profile's schema
+
 ---
 
 ### 3. Shared Types (types.py)

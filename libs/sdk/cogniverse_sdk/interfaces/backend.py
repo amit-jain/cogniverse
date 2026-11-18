@@ -209,6 +209,20 @@ class SearchBackend(ABC):
         pass
 
     @abstractmethod
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """
+        Count the distinct sources ``tenant_id`` holds in ``profile``'s index.
+
+        A source (a video, an image, a document) counts once however many
+        segments it was indexed as.
+
+        Raises:
+            SchemaNotDeployedError: The tenant has not deployed the profile's
+                schema.
+        """
+        pass
+
+    @abstractmethod
     def health_check(self) -> bool:
         """
         Check if the search backend is healthy and accessible.

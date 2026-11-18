@@ -51,6 +51,9 @@ class RecordingSearchBackend(SearchBackend):
     def health_check(self) -> bool:
         return True
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
+
     def get_statistics(self) -> dict:
         return {}
 

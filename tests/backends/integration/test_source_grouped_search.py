@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
+from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.vespa_test_helpers import (
@@ -1024,6 +1026,151 @@ def test_a_failing_vespa_raises_instead_of_answering_empty(
     finally:
         backend.close()
         proxy.__exit__(None, None, None)
+
+
+MV_SOURCES = 1 + len(BIG_OTHERS) + 1 + 1 + 3 + len(CUT_OFF_TIES)
+
+
+class TestSourceCount:
+    """``count_sources`` answers how many distinct sources a tenant holds in a
+    profile's schema, whatever number of segments each source has."""
+
+    def test_the_tenants_distinct_sources_are_counted(
+        self, vespa_instance, config_manager, mv_corpus
+    ):
+        backend = _backend(config_manager, vespa_instance["http_port"])
+        try:
+            assert (MV_SOURCES, backend.count_sources(MV_PROFILE, MV_TENANT)) == (
+                20,
+                20,
+            )
+        finally:
+            backend.close()
+
+    def test_a_deployed_schema_with_nothing_fed_holds_no_sources(
+        self, vespa_instance, config_manager, mv_corpus
+    ):
+        tenant = f"srcgroup{SUFFIX}:empty"
+        deploy_tenant_schema(
+            vespa_instance,
+            tenant_id=tenant,
+            base_schema_name=MV_PROFILE,
+            config_manager=config_manager,
+        )
+        backend = _backend(config_manager, vespa_instance["http_port"])
+        try:
+            assert backend.count_sources(MV_PROFILE, tenant) == 0
+        finally:
+            backend.close()
+
+    def test_a_tenant_without_the_schema_is_refused_by_name(
+        self, vespa_instance, config_manager, mv_corpus
+    ):
+        tenant = f"srcgroup{SUFFIX}:none"
+        backend = _backend(config_manager, vespa_instance["http_port"])
+        try:
+            with pytest.raises(SchemaNotDeployedError) as raised:
+                backend.count_sources(MV_PROFILE, tenant)
+        finally:
+            backend.close()
+        assert str(raised.value) == (
+            f"Tenant {tenant!r} has no deployed schema "
+            f"'{MV_PROFILE}_srcgroup{SUFFIX}_none' (base schema '{MV_PROFILE}', "
+            f"profile '{MV_PROFILE}'); deploy it before counting its sources"
+        )
+
+    def test_concurrent_counts_through_one_backend_each_get_the_count(self, counted):
+        backend, proxy = counted
+        before = _search_requests(proxy)
+        barrier = threading.Barrier(8)
+
+        def count(_):
+            barrier.wait()
+            return backend.count_sources(MV_PROFILE, MV_TENANT)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            counts = list(pool.map(count, range(8)))
+
+        assert counts == [20] * 8
+        assert _search_requests(proxy) - before == 8
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            (
+                _grouped_body(
+                    440,
+                    [{"id": "group:root:0", "relevance": 1.0}],
+                    coverage={"coverage": 40, "degraded": {"timeout": True}},
+                ),
+                "Vespa query coverage degraded",
+            ),
+            (
+                _grouped_body(
+                    440,
+                    [{"id": "group:root:0", "relevance": 1.0}],
+                    errors=[{"code": 12, "summary": "Timed out"}],
+                ),
+                "Vespa query returned errors",
+            ),
+            (
+                _grouped_body(440, [{"id": "group:root:0", "relevance": 1.0}]),
+                f"Vespa count of {MV_PROFILE}_srcgroup{SUFFIX}_mv reports None "
+                "video_id groups",
+            ),
+            (
+                _grouped_body(
+                    440,
+                    [
+                        {
+                            "id": "group:root:0",
+                            "relevance": 1.0,
+                            "fields": {"count()": 0},
+                        }
+                    ],
+                ),
+                f"Vespa counted 440 segments of {MV_PROFILE}_srcgroup{SUFFIX}_mv "
+                "into no video_id groups",
+            ),
+            (
+                _grouped_body(440, []),
+                f"Vespa count of {MV_PROFILE}_srcgroup{SUFFIX}_mv has no grouping root",
+            ),
+        ],
+        ids=["degraded", "errors", "count_lost", "groups_lost", "root_lost"],
+    )
+    def test_a_degraded_count_raises_after_bounded_retries(
+        self, vespa_instance, config_manager, mv_corpus, body, message
+    ):
+        def intercept(method, path, _body):
+            return (200, body) if path.startswith("/search/") else None
+
+        backend, proxy = _fault_backend(config_manager, vespa_instance, intercept)
+        try:
+            with pytest.raises(VespaError) as raised:
+                backend.count_sources(MV_PROFILE, MV_TENANT)
+            assert message in str(raised.value), str(raised.value)
+            assert _search_requests(proxy) == FAST_RETRY.max_attempts
+        finally:
+            backend.close()
+            proxy.__exit__(None, None, None)
+
+    def test_a_failing_vespa_raises_instead_of_counting_zero(
+        self, vespa_instance, config_manager, mv_corpus
+    ):
+        def intercept(method, path, _body):
+            if path.startswith("/search/"):
+                return 503, {"root": {"errors": [{"code": 8, "message": "down"}]}}
+            return None
+
+        backend, proxy = _fault_backend(config_manager, vespa_instance, intercept)
+        try:
+            with pytest.raises(VespaError):
+                backend.count_sources(MV_PROFILE, MV_TENANT)
+            assert _search_requests(proxy) == FAST_RETRY.max_attempts
+        finally:
+            backend.close()
+            proxy.__exit__(None, None, None)
 
 
 class TestSelectedDefaultVideoProfileFromTheConfigStore:

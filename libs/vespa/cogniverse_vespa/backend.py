@@ -991,6 +991,12 @@ class VespaBackend(Backend):
             for doc_id in document_ids
         ]
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources ``tenant_id`` holds in ``profile``'s schema."""
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            return self._initialize_search_backend().count_sources(profile, tenant_id)
+
     def get_statistics(self) -> Dict[str, Any]:
         """
         Get Vespa statistics.

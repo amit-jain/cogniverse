@@ -44,6 +44,9 @@ class MockSearchBackend(SearchBackend):
     def health_check(self) -> bool:
         return True
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
+
     def get_statistics(self) -> dict:
         return {}
 
@@ -108,6 +111,7 @@ def test_the_search_interface_declares_no_profile_mutation():
     per request; the interface holds nothing a profile write must update."""
     assert sorted(SearchBackend.__abstractmethods__) == [
         "batch_get_documents",
+        "count_sources",
         "export_embeddings",
         "get_document",
         "get_embedding_requirements",
@@ -355,6 +359,9 @@ class TestBackendRegistryIngestionTenantIsolation:
 
             def health_check(self) -> bool:
                 return True
+
+            def count_sources(self, profile: str, tenant_id: str) -> int:
+                raise AssertionError("the registry tests never count sources")
 
             def get_statistics(self) -> dict:
                 return {}

@@ -224,6 +224,38 @@ def source_grouping(field_name: str, top_k: int, window: int) -> str:
     )
 
 
+def grouped_value_count(
+    root: Mapping[str, Any], field_name: str, schema_name: str
+) -> int:
+    """The number of ``field_name`` groups in an
+    ``all(group(field) output(count()))`` response root: the grouping root's
+    ``count()``."""
+    total_count = (root.get("fields") or {}).get("totalCount")
+    if type(total_count) is not int:
+        raise VespaError(f"Vespa count of {schema_name} has no totalCount")
+    group_roots = [
+        child
+        for child in root.get("children") or ()
+        if isinstance(child, Mapping)
+        and str(child.get("id", "")).startswith("group:root")
+    ]
+    if not group_roots and not total_count:
+        return 0
+    if len(group_roots) != 1:
+        raise VespaError(f"Vespa count of {schema_name} has no grouping root")
+    count = (group_roots[0].get("fields") or {}).get("count()")
+    if type(count) is not int or count < 0:
+        raise VespaError(
+            f"Vespa count of {schema_name} reports {count!r} {field_name} groups"
+        )
+    if total_count and not count:
+        raise VespaError(
+            f"Vespa counted {total_count} segments of {schema_name} into no "
+            f"{field_name} groups"
+        )
+    return count
+
+
 def source_group_hits(
     root: Mapping[str, Any], field_name: str, correlation_id: str
 ) -> tuple[int, List[tuple[List[Mapping[str, Any]], int]]]:
@@ -1069,6 +1101,67 @@ class VespaSearchBackend(SearchBackend):
             logger.error(f"Batch document retrieval failed: {e}")
             raise
 
+    def _send_query(self, body: Dict[str, Any]) -> Any:
+        if self.pool:
+            with self.pool.get_connection() as conn:
+                return conn.query(body=body)
+        return self.vespa.query(body=body)
+
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources ``tenant_id`` holds in ``profile``'s schema: the
+        distinct values of the schema's source identity attribute.
+
+        Raises:
+            ValueError: The profile is unknown, or its schema declares no
+                source identity attribute.
+            SchemaNotDeployedError: The tenant has not deployed the schema.
+            VespaError: The count failed or came back degraded (after the
+                backend's retries).
+        """
+        from cogniverse_core.common.tenant_utils import canonical_tenant_id
+
+        with self._profiles_lock:
+            profiles = dict(self.profiles)
+        tenant_profiles, _, _ = self._load_tenant_profiles(tenant_id)
+        profiles.update(tenant_profiles)
+        if profile not in profiles:
+            raise ValueError(
+                f"Profile {profile!r} not found for tenant {tenant_id!r}. "
+                f"Available profiles: {sorted(profiles)}"
+            )
+        if self._schema_loader is None:
+            raise ValueError("Counting sources requires a schema_loader")
+        base_schema_name = profiles[profile].get("schema_name", profile)
+        field_name = _source_identity_attribute(
+            self._schema_loader.load_schema(base_schema_name),
+            schema_name=base_schema_name,
+        )
+        schema_name = (
+            f"{base_schema_name}_{canonical_tenant_id(tenant_id).replace(':', '_')}"
+        )
+        if not self._tenant_schema_exists(base_schema_name, tenant_id):
+            raise SchemaNotDeployedError(
+                f"Tenant {tenant_id!r} has no deployed schema '{schema_name}' "
+                f"(base schema '{base_schema_name}', profile '{profile}'); "
+                "deploy it before counting its sources"
+            )
+        body = {
+            "yql": (
+                f"select * from {schema_name} where true limit 0 | "
+                f"all(group({field_name}) output(count()))"
+            ),
+            "hits": 0,
+            "model.restrict": schema_name,
+        }
+
+        def count_once() -> int:
+            root = self._healthy_response_root(
+                self._send_query(body), f"count:{schema_name}"
+            )
+            return grouped_value_count(root, field_name, schema_name)
+
+        return retry_with_backoff(config=self.retry_config)(count_once)()
+
     def get_statistics(self) -> Dict[str, Any]:
         """
         Get search backend statistics.
@@ -1713,10 +1806,7 @@ class VespaSearchBackend(SearchBackend):
                     f"[{correlation_id}] Query has embeddings: {'input.query(q)' in body or 'input.query(qt)' in body}"
                 )
 
-                if self.pool:
-                    with self.pool.get_connection() as conn:
-                        return conn.query(body=body)
-                return self.vespa.query(body=body)
+                return self._send_query(body)
 
             if result_granularity == "source":
                 # Vespa groups every match by source; nearestNeighbor still

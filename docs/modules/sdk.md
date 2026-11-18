@@ -175,6 +175,7 @@ class Backend(IngestionBackend, SearchBackend):
     # get_document(document_id) -> Optional[Document]
     # batch_get_documents(document_ids) -> List[Optional[Document]]
     # get_statistics() -> Dict[str, Any]
+    # count_sources(profile, tenant_id) -> int
     # health_check() -> bool
     # get_embedding_requirements(schema_name) -> Dict[str, Any]
     # iter_documents(schema=None, fields=None, filters=None,
@@ -778,6 +779,7 @@ cogniverse_sdk/
 - `get_document(document_id)`: Retrieve a document by ID
 - `batch_get_documents(document_ids)`: Retrieve multiple documents by ID
 - `get_statistics()`: Get search backend statistics
+- `count_sources(profile, tenant_id)`: Count the distinct sources the tenant holds in the profile's index (one per video, image or document, however many segments it was indexed as); raises `SchemaNotDeployedError` for a schema the tenant has not deployed
 - `health_check()`: Check backend health
 - `get_embedding_requirements(schema_name)`: Get embedding requirements for schema
 - `iter_documents(schema=None, fields=None, filters=None, max_documents=None)`: Yield up to `max_documents` documents of a deployed schema one at a time, each as its `id` and stored fields (only `fields` when given), holding only the documents in hand; raises `RuntimeError` when the backend cannot be read in full, so documents already yielded are never the whole read
@@ -1250,6 +1252,10 @@ class MyCustomSearchBackend(SearchBackend):
     def get_statistics(self) -> Dict[str, Any]:
         """Get backend statistics"""
         return {"document_count": len(self.documents)}
+
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources the tenant holds in the profile's index"""
+        return len({doc.metadata.get("source_id", doc.id) for doc in self.documents.values()})
 
     def health_check(self) -> bool:
         """Check backend health"""
