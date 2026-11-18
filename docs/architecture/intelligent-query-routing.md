@@ -241,7 +241,7 @@ When `GatewayAgent` classifies a query as `complexity="simple"`:
 
 1. `GatewayAgent._process_impl()` returns a `GatewayOutput` with the target agent name, modality, and generation type
 2. `_execute_downstream_agent` looks up the target agent in the registry and dispatches based on its capabilities:
-   - `search`/`video_search`/`retrieval` → `_execute_search_task` (with `conversation_history` for query rewrite)
+   - `search`/`video_search`/`retrieval` → `_execute_search_task` (with `conversation_history` for query rewrite, and the gateway's modality: the search runs on the tenant's default profile for it, a `text` query on the default document profile; a modality the tenant has no profile for answers `No <modality> content indexed for tenant '<tenant>'` with no results)
    - `image_search`/`visual_analysis` → `_execute_image_search_task`
    - `audio_analysis`/`transcription` → `_execute_audio_search_task`
    - `document_analysis`/`pdf_processing` → `_execute_document_search_task`

@@ -1549,28 +1549,14 @@ class OrchestratorAgent(
         served modalities come from its servable profiles, so a store or
         registry outage raises rather than planning against a guess.
         """
-        from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
+        from cogniverse_agents.gateway_agent import served_modalities
         from cogniverse_foundation.config.utils import get_config
-        from cogniverse_synthetic.utils.profile_servability import (
-            servable_tenant_profiles,
-        )
 
-        def read() -> tuple[Dict[str, Any], set[str]]:
+        def read() -> tuple[Dict[str, Any], frozenset[str]]:
             agents_config = get_config(
                 tenant_id=tenant_id, config_manager=self._config_manager
             ).get("agents", {})
-            served_types = {
-                (profile.type or "").lower()
-                for _, profile in servable_tenant_profiles(
-                    self._config_manager, tenant_id
-                )
-            }
-            served = {
-                modality
-                for modality, types in MODALITY_PROFILE_TYPES.items()
-                if types & served_types
-            }
-            return agents_config, served
+            return agents_config, served_modalities(self._config_manager, tenant_id)
 
         try:
             agents_config, served = await asyncio.to_thread(read)

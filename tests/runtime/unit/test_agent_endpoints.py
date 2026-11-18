@@ -53,7 +53,10 @@ def dispatcher():
     registry = MagicMock()
     registry.refresh = AsyncMock()
     config_manager = MagicMock()
-    from cogniverse_foundation.config.unified_config import BackendConfig
+    from cogniverse_foundation.config.unified_config import (
+        BackendConfig,
+        RoutingConfigUnified,
+    )
 
     # Production dispatch reads backend_url + backend_port from
     # get_system_config() to build URLs; bare MagicMocks would yield
@@ -69,6 +72,12 @@ def dispatcher():
     config_manager.get_system_config.return_value = sys_cfg
     config_manager.get_backend_config.side_effect = (
         lambda tenant_id, service="backend": BackendConfig(tenant_id=tenant_id)
+    )
+    # The gateway build reads the tenant's routing config, router_model included.
+    config_manager.get_routing_config.side_effect = (
+        lambda tenant_id, service="gateway_agent": RoutingConfigUnified(
+            tenant_id=tenant_id
+        )
     )
     schema_loader = MagicMock()
     return AgentDispatcher(

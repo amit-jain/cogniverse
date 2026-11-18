@@ -994,9 +994,11 @@ class TestGatewayTopKForwarding:
             enrichment=None,
             image_b64=None,
             context=None,
+            modality=None,
         ):
             seen["top_k"] = top_k
             seen["agent_name"] = agent_name
+            seen["modality"] = modality
             return {"status": "success", "message": "ok"}
 
         d._execute_downstream_agent = _downstream
@@ -1010,6 +1012,7 @@ class TestGatewayTopKForwarding:
 
         assert seen["agent_name"] == "search_agent"
         assert seen["top_k"] == 37  # not the dropped default of 10
+        assert seen["modality"] == "video"
 
 
 @pytest.mark.unit
@@ -1107,8 +1110,10 @@ class TestHistoryRewriteOnModalityBranches:
             conversation_history=None,
             enrichment=None,
             context=None,
+            modality="video",
         ):
             seen["enrichment"] = enrichment
+            seen["modality"] = modality
             return {"status": "success", "message": "ok"}
 
         d._execute_search_task = _search
@@ -1121,6 +1126,7 @@ class TestHistoryRewriteOnModalityBranches:
             enrichment=enrichment,
         )
         assert seen["enrichment"] == enrichment
+        assert seen["modality"] == "video"
 
 
 @pytest.mark.unit
@@ -2912,3 +2918,109 @@ class TestTenantTierResolutionRunsOffTheEventLoop:
             "acme:acme": per_tenant["acme:acme"],
             "peer:peer": per_tenant["peer:peer"],
         }
+
+
+class TestRoutedModalitySelectsItsProfile:
+    """The gateway's routed modality picks the profile a search runs on: a
+    text query searches the tenant's default document profile, not video."""
+
+    def _profiles_config(self, monkeypatch, **active):
+        fake_config = MagicMock()
+
+        def get(key, default=None):
+            if key.startswith("active_") and key.endswith("_profile"):
+                return active.get(key.removeprefix("active_").removesuffix("_profile"))
+            if key == GROUNDING_SEARCH_TIMEOUT_KEY:
+                return _SHIPPED_GROUNDING_BUDGET_S
+            return default
+
+        fake_config.get = get
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config",
+            lambda **kwargs: fake_config,
+        )
+
+    def _capturing(self, dispatcher):
+        captured = {"built": []}
+
+        class _Stub(_SearchAgentStub):
+            async def _process_impl(self, inp):
+                captured["modality"] = inp.modality
+                return await super()._process_impl(inp)
+
+        def _build(profile, tenant_id):
+            captured["built"].append(profile)
+            return _Stub(profile)
+
+        dispatcher._get_search_agent = _build
+        dispatcher.consult_egress_policy = lambda *a, **k: None
+        dispatcher._verify_egress = lambda *a, **k: None
+        dispatcher._apply_artefact_overlay = lambda *a, **k: None
+        return captured
+
+    @pytest.mark.parametrize(
+        "modality, profile, searched_as",
+        [
+            ("text", "document_text_semantic", "document"),
+            ("video", "video_custom_mv_frame", "video"),
+        ],
+        ids=["text", "video"],
+    )
+    async def test_the_routed_modality_searches_its_default_profile(
+        self, dispatcher, monkeypatch, modality, profile, searched_as
+    ):
+        self._profiles_config(
+            monkeypatch,
+            video="video_custom_mv_frame",
+            document="document_text_semantic",
+        )
+        captured = self._capturing(dispatcher)
+
+        await dispatcher._execute_search_task(
+            "quarterly earnings", "acme:acme", top_k=5, modality=modality
+        )
+
+        assert (captured["built"], captured["modality"]) == ([profile], searched_as)
+
+    async def test_a_text_route_for_a_tenant_without_documents_answers_why(
+        self, dispatcher, monkeypatch
+    ):
+        self._profiles_config(monkeypatch, video="video_custom_mv_frame")
+        captured = self._capturing(dispatcher)
+
+        answer = await dispatcher._execute_search_task(
+            "quarterly earnings", "acme:acme", top_k=5, modality="text"
+        )
+
+        assert captured["built"] == []
+        assert answer == {
+            "status": "success",
+            "agent": "search_agent",
+            "message": "No document content indexed for tenant 'acme:acme'",
+            "results_count": 0,
+            "results": [],
+        }
+
+    async def test_the_gateway_modality_reaches_the_search(
+        self, dispatcher, monkeypatch
+    ):
+        self._profiles_config(
+            monkeypatch,
+            video="video_custom_mv_frame",
+            document="document_text_semantic",
+        )
+        captured = self._capturing(dispatcher)
+        dispatcher._registry.get_agent.return_value = MagicMock(capabilities=["search"])
+
+        await dispatcher._execute_downstream_agent(
+            agent_name="search_agent",
+            query="quarterly earnings",
+            tenant_id="acme:acme",
+            top_k=5,
+            modality="text",
+        )
+
+        assert (captured["built"], captured["modality"]) == (
+            ["document_text_semantic"],
+            "document",
+        )

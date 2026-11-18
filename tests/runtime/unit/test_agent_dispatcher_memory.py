@@ -31,8 +31,16 @@ def mock_dispatcher():
     sys_cfg.embedding_model = "lightonai/DenseOn"
     sys_cfg.base_url = "http://localhost:11434"
 
+    from cogniverse_foundation.config.unified_config import RoutingConfigUnified
+
     config_manager = MagicMock()
     config_manager.get_system_config.return_value = sys_cfg
+    # The gateway build reads the tenant's routing config, router_model included.
+    config_manager.get_routing_config.side_effect = (
+        lambda tenant_id, service="gateway_agent": RoutingConfigUnified(
+            tenant_id=tenant_id
+        )
+    )
 
     schema_loader = MagicMock()
     registry = MagicMock()
@@ -272,6 +280,9 @@ class TestGatewayAgentCaching:
 
             def _load_artifact(self):
                 pass
+
+            def set_router(self, binding):
+                self.router = binding
 
             async def _process_impl(self, input_data):
                 return MagicMock(complexity="simple", recommended_agent="search_agent")

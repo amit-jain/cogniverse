@@ -64,6 +64,7 @@ async def test_gateway_load_artifact_runs_off_the_event_loop(monkeypatch):
             gliner_device="cpu",
             fast_path_confidence_threshold=0.7,
             enable_fast_path=True,
+            router_model=None,
         )
     )
 

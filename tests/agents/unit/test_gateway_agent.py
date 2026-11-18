@@ -879,3 +879,345 @@ class TestArtifactLoading:
 
         assert agent.deps.fast_path_confidence_threshold == 0.4
         assert agent.deps.gliner_threshold == 0.3
+
+
+# ---------------------------------------------------------------------------
+# Index router
+# ---------------------------------------------------------------------------
+
+ROUTER_ADAPTER = ("tenant-a-v3", "s3://router-adapters/tenant-a/v3")
+GLINER_MODEL = "urchade/gliner_large-v2.1"
+
+
+def _router_labels(*indexes):
+    from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA
+
+    return {index: ROUTER_CRITERIA[index] for index in indexes}
+
+
+ALL_INDEXES = ("video", "image", "audio", "document")
+
+
+def _routed_gateway(client, gliner, labels=None, bind=0.9, top2_floor=0.3):
+    from cogniverse_agents.gateway_agent import RouterBinding
+
+    agent = _make_gateway()
+    agent._gliner_model = gliner
+    agent.telemetry_manager = RecordingTelemetryManager()
+    agent.set_router(
+        RouterBinding(
+            client=client,
+            labels=labels or _router_labels(*ALL_INDEXES),
+            adapter=ROUTER_ADAPTER,
+            bind=bind,
+            top2_floor=top2_floor,
+        )
+    )
+    return agent
+
+
+def _prefixed(query):
+    from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
+
+    return f"{ROUTER_QUERY_PREFIX}{query}"
+
+
+async def _route(agent, query):
+    return await agent._process_impl(GatewayInput(query=query, tenant_id="acme"))
+
+
+class TestDecideIndex:
+    PROBS = {"video": 0.55, "image": 0.40, "audio": 0.03, "document": 0.02}
+
+    @pytest.mark.parametrize(
+        "bind, top2_floor, expected",
+        [
+            (0.5, 0.3, ("bound", "video", ("video",), 0.55)),
+            (0.9, 0.3, ("top2", "both", ("video", "image"), 0.55)),
+            (0.9, 0.45, ("unsure", "video", ("video",), 0.55)),
+            (None, None, ("unsure", "video", ("video",), 0.55)),
+            (None, 0.4, ("top2", "both", ("video", "image"), 0.55)),
+        ],
+        ids=["bound", "top2", "unsure", "uncalibrated", "no-bind"],
+    )
+    def test_the_decision_follows_the_calibrated_thresholds(
+        self, bind, top2_floor, expected
+    ):
+        from cogniverse_agents.gateway_agent import decide_index
+
+        assert decide_index(self.PROBS, bind, top2_floor) == expected
+
+
+class TestIndexRouter:
+    async def test_a_confident_video_question_binds_search_agent(self):
+        from cogniverse_core.common.router_vocabulary import ROUTER_INSTRUCTION
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "What is the man wearing in the video?"
+        probs = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
+        with (
+            recorded_gliclass_router({_prefixed(query): probs}) as (client, sent),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(_routed_gateway(client, gliner), query)
+
+        assert sent == [
+            {
+                "queries": [_prefixed(query)],
+                "instruction": ROUTER_INSTRUCTION,
+                "labels": _router_labels(*ALL_INDEXES),
+                "adapter": {"id": ROUTER_ADAPTER[0], "uri": ROUTER_ADAPTER[1]},
+                "model": GLICLASS_MODEL,
+            }
+        ]
+        assert (
+            out.modality,
+            out.detected_modalities,
+            out.complexity,
+            out.routed_to,
+            out.confidence,
+            out.router_decision,
+            out.router_probabilities,
+        ) == ("video", ["video"], "simple", "search_agent", 0.97, "bound", probs)
+
+    async def test_a_confident_short_phrase_is_simple(self):
+        """GLiNER finds no modality in "man lifting", which alone routes it
+        to the planner; a confident router routes it to search."""
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        probs = {"video": 0.95, "image": 0.03, "audio": 0.01, "document": 0.01}
+        with (
+            recorded_gliclass_router({_prefixed("man lifting"): probs}) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            routed = await _route(_routed_gateway(client, gliner), "man lifting")
+            agent = _make_gateway()
+            agent._gliner_model = gliner
+            agent.telemetry_manager = RecordingTelemetryManager()
+            unrouted = await _route(agent, "man lifting")
+
+        assert (unrouted.complexity, unrouted.routed_to, unrouted.router_decision) == (
+            "complex",
+            "orchestrator_agent",
+            None,
+        )
+        assert (routed.complexity, routed.routed_to, routed.router_decision) == (
+            "simple",
+            "search_agent",
+            "bound",
+        )
+
+    @pytest.mark.parametrize(
+        "probs, expected",
+        [
+            (
+                {"image": 0.55, "video": 0.40, "audio": 0.03, "document": 0.02},
+                ("both", ["image", "video"], "complex", "orchestrator_agent", "top2"),
+            ),
+            (
+                {"image": 0.55, "video": 0.20, "audio": 0.15, "document": 0.10},
+                ("image", ["image"], "complex", "orchestrator_agent", "unsure"),
+            ),
+        ],
+        ids=["top-two", "below-the-floor"],
+    )
+    async def test_an_unsure_query_goes_to_the_planner(self, probs, expected):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        with (
+            recorded_gliclass_router({_prefixed("a yellow t"): probs}) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(_routed_gateway(client, gliner), "a yellow t")
+
+        assert (
+            out.modality,
+            out.detected_modalities,
+            out.complexity,
+            out.routed_to,
+            out.router_decision,
+        ) == expected
+
+    async def test_a_tenant_without_images_never_routes_to_image(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        labels = _router_labels("video", "audio", "document")
+        probs = {"video": 0.93, "audio": 0.05, "document": 0.02}
+        with (
+            recorded_gliclass_router({_prefixed("a yellow t"): probs}) as (
+                client,
+                sent,
+            ),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(
+                _routed_gateway(client, gliner, labels=labels), "a yellow t"
+            )
+
+        assert [list(request["labels"]) for request in sent] == [
+            ["video", "audio", "document"]
+        ]
+        assert (out.modality, out.routed_to, out.router_decision) == (
+            "video",
+            "search_agent",
+            "bound",
+        )
+
+    async def test_a_tenant_with_one_index_routes_there_without_asking(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        with (
+            recorded_gliclass_router({}) as (client, sent),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(
+                _routed_gateway(client, gliner, labels=_router_labels("video")),
+                "a yellow t",
+            )
+
+        assert sent == []
+        assert (
+            out.modality,
+            out.detected_modalities,
+            out.routed_to,
+            out.confidence,
+            out.router_decision,
+            out.router_probabilities,
+        ) == ("video", ["video"], "search_agent", 1.0, "single_index", {"video": 1.0})
+
+    @pytest.mark.parametrize(
+        "unavailable, decision",
+        [
+            (None, "router_unavailable"),
+            ({ROUTER_ADAPTER[0]: "FileNotFoundError: gone"}, "adapter_unavailable"),
+        ],
+        ids=["service-down", "adapter-unloadable"],
+    )
+    async def test_a_router_that_cannot_answer_leaves_the_gliner_decision_and_says_so(
+        self, unavailable, decision
+    ):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+        from tests.utils.recorded_endpoints import (
+            GLICLASS_MODEL,
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        entities = [
+            {
+                "text": "cooking videos",
+                "label": "video_content",
+                "score": 0.81,
+                "start": 0,
+                "end": 14,
+            }
+        ]
+        with (
+            recorded_gliclass_router({}, unavailable_adapters=unavailable) as (
+                served,
+                _,
+            ),
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+        ):
+            client = (
+                served
+                if unavailable
+                else RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL)
+            )
+            agent = _routed_gateway(client, gliner)
+            routed = await _route(agent, "cooking videos")
+            plain = _make_gateway()
+            plain._gliner_model = gliner
+            plain.telemetry_manager = RecordingTelemetryManager()
+            unrouted = await _route(plain, "cooking videos")
+
+        assert routed.model_dump(
+            exclude={"router_decision", "router_probabilities", "reasoning"}
+        ) == unrouted.model_dump(
+            exclude={"router_decision", "router_probabilities", "reasoning"}
+        )
+        assert (routed.router_decision, routed.router_probabilities) == (decision, {})
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (
+            span["router_decision"],
+            span["router_adapter_id"],
+            span["router_probabilities"],
+        ) == (decision, ROUTER_ADAPTER[0], {})
+
+    async def test_the_routing_span_records_the_router_decision(self):
+        import json
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        probs = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
+        with (
+            recorded_gliclass_router({_prefixed("man lifting"): probs}) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            await _route(agent, "man lifting")
+
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert {
+            key: span[key]
+            for key in ("router_decision", "router_adapter_id", "router_probabilities")
+        } == {
+            "router_decision": "bound",
+            "router_adapter_id": ROUTER_ADAPTER[0],
+            "router_probabilities": probs,
+        }
+
+    async def test_concurrent_queries_each_get_their_own_route(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        winners = ["video", "image", "audio", "document"] * 2
+        queries = [f"query {i}" for i in range(len(winners))]
+        answers = {
+            _prefixed(query): {
+                index: 0.97 if index == winner else 0.01 for index in ALL_INDEXES
+            }
+            for query, winner in zip(queries, winners)
+        }
+        with (
+            recorded_gliclass_router(answers) as (client, sent),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            outs = await asyncio.gather(*(_route(agent, query) for query in queries))
+
+        assert len(sent) == len(queries)
+        assert [(out.query, out.modality) for out in outs] == list(
+            zip(queries, winners)
+        )

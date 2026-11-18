@@ -354,6 +354,7 @@ class RoutingConfigUnified:
     gliner_model: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
+    router_model: Optional[str] = None  # the gateway's index router; None: GLiNER decides
 
     # Optimization
     enable_auto_optimization: bool = True

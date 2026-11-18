@@ -1297,6 +1297,7 @@ class TestGatewayComplexHandoff:
             enrichment=None,
             image_b64=None,
             context=None,
+            modality=None,
         ):
             return {"status": "success", "agent": agent_name, "results": []}
 
@@ -1342,6 +1343,7 @@ class TestGatewayComplexHandoff:
             enrichment=None,
             image_b64=None,
             context=None,
+            modality=None,
         ):
             captured["context"] = context
             return {"status": "success", "agent": agent_name, "results": []}

@@ -12,12 +12,27 @@ import asyncio
 import logging
 import re
 import time
-from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 from pydantic import Field
 
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_core.common.models.model_loaders import GliclassAdapterUnavailable
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_INSTRUCTION,
+    ROUTER_QUERY_PREFIX,
+)
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
 from cogniverse_foundation.telemetry.span_contract import (
@@ -98,6 +113,79 @@ MODALITY_PROFILE_TYPES: Dict[str, frozenset] = {
     "document": frozenset({"document", "wiki"}),
     "text": frozenset({"document", "wiki"}),
 }
+
+
+def served_modalities(config_manager: Any, tenant_id: str) -> frozenset:
+    """The modalities ``tenant_id`` can be searched in: those a servable
+    profile of the tenant carries. Blocking: it reads the config store."""
+    from cogniverse_synthetic.utils.profile_servability import (
+        servable_tenant_profiles,
+    )
+
+    served_types = {
+        (profile.type or "").lower()
+        for _, profile in servable_tenant_profiles(config_manager, tenant_id)
+    }
+    return frozenset(
+        modality
+        for modality, types in MODALITY_PROFILE_TYPES.items()
+        if types & served_types
+    )
+
+
+RouterDecisionName = Literal[
+    "bound",
+    "top2",
+    "unsure",
+    "single_index",
+    "router_unavailable",
+    "adapter_unavailable",
+]
+
+
+@dataclass(frozen=True)
+class RouterBinding:
+    """What the index router scores one tenant's queries with: the router
+    service client, the labels (the tenant's servable indexes in router order,
+    each with its criterion), the tenant's adapter ``(id, uri)`` and the
+    thresholds calibrated with it."""
+
+    client: Any
+    labels: Mapping[str, str]
+    adapter: Optional[Tuple[str, str]]
+    bind: Optional[float]
+    top2_floor: Optional[float]
+
+
+@dataclass(frozen=True)
+class RouterDecision:
+    """The router's answer for one query; ``modality`` is None when the router
+    could not answer and the GLiNER decision stands."""
+
+    decision: RouterDecisionName
+    modality: Optional[str]
+    detected: Tuple[str, ...]
+    confidence: float
+    probabilities: Mapping[str, float]
+    adapter_id: Optional[str]
+
+
+def decide_index(
+    probabilities: Mapping[str, float],
+    bind: Optional[float],
+    top2_floor: Optional[float],
+) -> Tuple[str, str, Tuple[str, ...], float]:
+    """``(decision, modality, detected, confidence)``: the top index when its
+    probability reaches ``bind``; both top indexes when the second's reaches
+    ``top2_floor``; otherwise the top index, unsure."""
+    ranked = sorted(probabilities.items(), key=lambda item: -item[1])
+    (top, top_p), (second, second_p) = ranked[0], ranked[1]
+    if bind is not None and top_p >= bind:
+        return "bound", top, (top,), top_p
+    if top2_floor is not None and second_p >= top2_floor:
+        return "top2", "both", (top, second), top_p
+    return "unsure", top, (top,), top_p
+
 
 # ---------------------------------------------------------------------------
 # Simple route map: (modality, generation_type) -> agent name
@@ -220,6 +308,17 @@ class GatewayOutput(AgentOutput):
             "classification."
         ),
     )
+    router_decision: Optional[RouterDecisionName] = Field(
+        None,
+        description=(
+            "How the index router decided the modality; None when no router "
+            "serves this tenant and GLiNER decided"
+        ),
+    )
+    router_probabilities: Dict[str, float] = Field(
+        default_factory=dict,
+        description="The router's probability per index it scored",
+    )
 
 
 class GatewayDeps(AgentDeps):
@@ -307,6 +406,40 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         self._gliner_model = None
         self._thresholds = _RoutingThresholds(
             deps.fast_path_confidence_threshold, deps.gliner_threshold
+        )
+        self._router: Optional[RouterBinding] = None
+
+    def set_router(self, binding: Optional[RouterBinding]) -> None:
+        """Serve this tenant's index decisions from ``binding`` (None: GLiNER
+        decides). Published in one assignment; a request reads it once."""
+        self._router = binding
+
+    def _route(self, binding: RouterBinding, query: str) -> RouterDecision:
+        """The router's decision for ``query``. Blocking: one HTTP call."""
+        adapter_id = binding.adapter[0] if binding.adapter else None
+        if len(binding.labels) == 1:
+            (only,) = binding.labels
+            return RouterDecision(
+                "single_index", only, (only,), 1.0, {only: 1.0}, adapter_id
+            )
+        try:
+            (probabilities,) = binding.client.classify(
+                [f"{ROUTER_QUERY_PREFIX}{query}"],
+                ROUTER_INSTRUCTION,
+                binding.labels,
+                binding.adapter,
+            )
+        except GliclassAdapterUnavailable as exc:
+            logger.error("Router adapter unavailable, GLiNER decides: %s", exc)
+            return RouterDecision("adapter_unavailable", None, (), 0.0, {}, adapter_id)
+        except Exception as exc:
+            logger.error("Router unavailable, GLiNER decides: %s", exc)
+            return RouterDecision("router_unavailable", None, (), 0.0, {}, adapter_id)
+        decision, modality, detected, confidence = decide_index(
+            probabilities, binding.bind, binding.top2_floor
+        )
+        return RouterDecision(
+            decision, modality, detected, confidence, probabilities, adapter_id
         )
 
     def _load_artifact(self) -> None:
@@ -706,6 +839,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         started_ns: int,
         thresholds: Optional["_RoutingThresholds"] = None,
         entity_extraction_failed: bool = False,
+        routed: Optional[RouterDecision] = None,
     ) -> None:
         """Emit a cogniverse.routing span with the gateway's decision.
 
@@ -753,6 +887,11 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         # RoutingEvaluator / QualityMonitor don't recalibrate
                         # thresholds off entity-extraction failures.
                         "entity_extraction_failed": entity_extraction_failed,
+                        "router_decision": routed.decision if routed else None,
+                        "router_adapter_id": routed.adapter_id if routed else None,
+                        "router_probabilities": (
+                            dict(routed.probabilities) if routed else {}
+                        ),
                     },
                     operation=OP_ROUTING,
                 )
@@ -780,14 +919,28 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         entities, entity_extraction_failed = await asyncio.to_thread(
             self._extract_entities, input.query, thresholds.gliner
         )
-        modality, modality_confidence = self._classify_modality(entities, input.query)
-        detected_modalities = self._detected_modalities(entities, input.query)
+        router = self._router
+        routed = (
+            await asyncio.to_thread(self._route, router, input.query)
+            if router is not None
+            else None
+        )
+        if routed is not None and routed.modality is not None:
+            modality, modality_confidence = routed.modality, routed.confidence
+            detected_modalities = list(routed.detected)
+        else:
+            modality, modality_confidence = self._classify_modality(
+                entities, input.query
+            )
+            detected_modalities = self._detected_modalities(entities, input.query)
         generation_type, gen_confidence = self._classify_generation_type(entities)
 
         # Conservative: low confidence in either dimension pushes borderline queries
         # to the orchestrator. This is safer for a gateway that should err on caution.
         overall_confidence = min(modality_confidence, gen_confidence)
-        is_complex = self._is_complex(
+        is_complex = (
+            routed is not None and routed.decision == "unsure"
+        ) or self._is_complex(
             input.query,
             modality,
             generation_type,
@@ -844,6 +997,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             started_ns=started_ns,
             thresholds=thresholds,
             entity_extraction_failed=entity_extraction_failed,
+            routed=routed,
         )
 
         return GatewayOutput(
@@ -858,6 +1012,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             gliner_threshold=thresholds.gliner,
             reasoning=reasoning,
             entity_extraction_failed=entity_extraction_failed,
+            router_decision=routed.decision if routed is not None else None,
+            router_probabilities=dict(routed.probabilities) if routed else {},
         )
 
     def _build_complex_reasoning(

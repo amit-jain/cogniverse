@@ -665,6 +665,10 @@ GROUNDING_SEARCH_TIMEOUT_KEY = "answer_grounding_search_timeout_seconds"
 GROUNDING_SEARCH_RESERVE_S = 2.0
 
 
+# The index a routed modality is searched in: a text query searches documents.
+_SEARCH_INDEX_OF_MODALITY = {"text": "document"}
+
+
 def dispatched_query_rewrite_budget_s(search_budget_s: float) -> float:
     """The rewrite bound a dispatched search gets out of its search budget:
     the measured rewrite budget, never more than what the budget leaves after
@@ -820,6 +824,11 @@ class AgentDispatcher:
             _new_gateway_agent_cache()
         )
         self._gateway_artifact_ttl_s: float = GATEWAY_ARTIFACT_TTL_S
+        # Test seam: the resolver the gateway's index router reads active
+        # adapters through. None -> the process-wide resolver.
+        self._adapter_resolver: Optional[Any] = None
+        self._router_clients: Dict[Tuple[str, str], Any] = {}
+        self._router_clients_lock = threading.Lock()
         # Generic A2A agents cached per (tenant, agent_name): the per-tenant
         # value is a dict keyed by agent_name, since a tenant runs several
         # generic agents (entity_extraction, query_enhancement, …).
@@ -899,6 +908,8 @@ class AgentDispatcher:
         entry.loaded_at = time.monotonic()
         try:
             await asyncio.to_thread(entry.agent._load_artifact)
+            if hasattr(entry.agent, "set_router"):
+                await asyncio.to_thread(self._refresh_router, entry.agent)
         except Exception as exc:  # noqa: BLE001 — serve cached, retry soon
             entry.loaded_at = time.monotonic() - max(0.0, ttl - RELOAD_RETRY_COOLDOWN_S)
             logger.warning(
@@ -906,6 +917,87 @@ class AgentDispatcher:
                 RELOAD_RETRY_COOLDOWN_S,
                 exc,
             )
+
+    def _router_client(self, url: str, model: str) -> Any:
+        """One router client per (service URL, model), shared by every
+        tenant's gateway."""
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        with self._router_clients_lock:
+            client = self._router_clients.get((url, model))
+            if client is None:
+                client = RemoteGliclassClient(url, model)
+                self._router_clients[(url, model)] = client
+            return client
+
+    def _router_binding(self, tenant_id: str, routing_cfg: Any) -> Optional[Any]:
+        """The index router ``tenant_id``'s gateway decides modality with, or
+        None when GLiNER decides: no router model configured, no servable
+        router index, or no calibrated ``gateway_router`` adapter for the
+        tenant or ``__system__``. A tenant serving one index binds to it
+        without an adapter. Blocking: config-store and registry reads; a
+        registry that cannot be read raises."""
+        if not routing_cfg.router_model:
+            return None
+        from cogniverse_agents.adapter_loader import active_adapter_resolver
+        from cogniverse_agents.gateway_agent import RouterBinding, served_modalities
+        from cogniverse_core.common.router_vocabulary import (
+            ROUTER_CRITERIA,
+            ROUTER_INDEXES,
+        )
+        from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+
+        url = (
+            self._config_manager.get_system_config().inference_service_urls or {}
+        ).get("gliclass")
+        if not url:
+            raise RuntimeError(
+                f"tenant {tenant_id} routes with {routing_cfg.router_model}, but no "
+                "gliclass inference service is configured"
+            )
+        served = served_modalities(self._config_manager, tenant_id)
+        labels = {
+            index: ROUTER_CRITERIA[index] for index in ROUTER_INDEXES if index in served
+        }
+        if not labels:
+            return None
+        client = self._router_client(url, routing_cfg.router_model)
+        if len(labels) == 1:
+            return RouterBinding(client, labels, None, None, None)
+        resolver = self._adapter_resolver or active_adapter_resolver()
+        adapter = resolver.resolve(tenant_id, "gateway_router") or resolver.resolve(
+            SYSTEM_TENANT_ID, "gateway_router"
+        )
+        thresholds = (
+            (adapter.metrics or {}).get("router_thresholds") if adapter else None
+        )
+        if thresholds is None:
+            logger.info(
+                "No calibrated gateway_router adapter for %s or %s; GLiNER decides",
+                tenant_id,
+                SYSTEM_TENANT_ID,
+            )
+            return None
+        return RouterBinding(
+            client,
+            labels,
+            (
+                adapter.adapter_id,
+                adapter.adapter_uri or f"file://{adapter.adapter_path}",
+            ),
+            thresholds["bind"],
+            thresholds["top2_floor"],
+        )
+
+    def _refresh_router(self, agent: Any) -> None:
+        """Re-resolve a cached gateway's router: its tenant's adapter or
+        routing config may have changed. Blocking."""
+        tenant_id = agent._artifact_tenant_id
+        agent.set_router(
+            self._router_binding(
+                tenant_id, self._config_manager.get_routing_config(tenant_id)
+            )
+        )
 
     async def _build_gateway_agent(self, tenant_id: str):
         """Construct a GatewayAgent for ``tenant_id`` with its per-tenant wiring:
@@ -928,6 +1020,9 @@ class AgentDispatcher:
         agent.telemetry_manager = get_telemetry_manager()
         agent._artifact_tenant_id = tenant_id
         await asyncio.to_thread(agent._load_artifact)
+        agent.set_router(
+            await asyncio.to_thread(self._router_binding, tenant_id, routing_cfg)
+        )
         return agent
 
     async def _get_or_build_gateway_agent(self, tenant_id: str):
@@ -3070,7 +3165,10 @@ class AgentDispatcher:
         enrichment: Optional[Dict[str, Any]] = None,
         context: Optional[Dict[str, Any]] = None,
         query_rewrite_timeout_s: Optional[float] = None,
+        modality: str = "video",
     ) -> Dict[str, Any]:
+        """Search ``query`` on the tenant's profile for ``modality`` (the
+        gateway's routed modality; a text query searches documents)."""
         # Drift surfaces as a logged warning here; CNI is the kernel deny.
         await asyncio.to_thread(self.consult_egress_policy, "search_agent")
         await asyncio.to_thread(self._verify_egress, "search_agent", tenant_id)
@@ -3100,9 +3198,18 @@ class AgentDispatcher:
                 logger.info(f"Query rewritten: '{query}' -> '{resolved_query}'")
 
         enrichment = enrichment or {}
+        index = _SEARCH_INDEX_OF_MODALITY.get(modality, modality)
         profile = await self._resolve_search_profile(
-            enrichment.get("profiles"), tenant_id
+            enrichment.get("profiles"), tenant_id, index
         )
+        if profile is None:
+            return {
+                "status": "success",
+                "agent": "search_agent",
+                "message": f"No {index} content indexed for tenant '{tenant_id}'",
+                "results_count": 0,
+                "results": [],
+            }
 
         # _get_search_agent builds SearchAgent on a cache miss — a synchronous
         # get_system_config Vespa read + query-encoder init in __init__; offload
@@ -3118,6 +3225,7 @@ class AgentDispatcher:
         input_data = SearchInput(
             query=resolved_query,
             tenant_id=tenant_id,
+            modality=index,
             top_k=top_k,
             enhanced_query=enrichment.get("enhanced_query"),
             entities=enrichment.get("entities") or [],
@@ -3340,7 +3448,7 @@ class AgentDispatcher:
             )
 
         default_profile = await asyncio.to_thread(
-            self._tenant_default_video_profile, tenant_id
+            self._tenant_default_profile, tenant_id
         )
         if default_profile:
             return GroundingPlan(
@@ -3483,10 +3591,11 @@ class AgentDispatcher:
         )
 
     async def _resolve_search_profile(
-        self, requested: Optional[List[Any]], tenant_id: str
-    ) -> str:
+        self, requested: Optional[List[Any]], tenant_id: str, modality: str = "video"
+    ) -> Optional[str]:
         """The profile a search runs on: the first requested, else the tenant's
-        default video profile; refuses when there is neither.
+        default ``modality`` profile; refuses a video search with neither, and
+        returns None for another modality the tenant has no profile for.
 
         The searched profile is the SearchAgent's own ``active_profile``
         (deps.profile), so it has to reach _get_search_agent: SearchInput.
@@ -3497,8 +3606,12 @@ class AgentDispatcher:
         profile = (
             names[0]
             if names
-            else await asyncio.to_thread(self._tenant_default_video_profile, tenant_id)
+            else await asyncio.to_thread(
+                self._tenant_default_profile, tenant_id, modality
+            )
         )
+        if not profile and modality != "video":
+            return None
         if not profile:
             raise ValueError(
                 f"No profile specified on the request and tenant {tenant_id!r} "
@@ -3506,8 +3619,11 @@ class AgentDispatcher:
             )
         return profile
 
-    def _tenant_default_video_profile(self, tenant_id: str) -> Optional[str]:
-        """The tenant's default video profile, through the shared resolver.
+    def _tenant_default_profile(
+        self, tenant_id: str, modality: str = "video"
+    ) -> Optional[str]:
+        """The tenant's default profile for ``modality``, through the shared
+        resolver.
 
         Upload, search and this dispatcher must land on the same name: a
         tenant that set ``backend.default_profiles.video.profile`` while
@@ -3521,7 +3637,8 @@ class AgentDispatcher:
         )
 
         return resolve_default_profile(
-            get_config(tenant_id=tenant_id, config_manager=self._config_manager)
+            get_config(tenant_id=tenant_id, config_manager=self._config_manager),
+            modality,
         )
 
     def _tenant_config_value(self, tenant_id: str, key: str) -> Any:
@@ -3807,6 +3924,7 @@ class AgentDispatcher:
                 enrichment=enrichment or None,
                 image_b64=context.get("media_content_b64"),
                 context=context,
+                modality=result.modality,
             )
             # Surface the downstream agent's answer as the gateway response so
             # the rendered reply and the persisted assistant turn are the answer
@@ -3950,6 +4068,7 @@ class AgentDispatcher:
         enrichment: Optional[Dict[str, Any]] = None,
         image_b64: Optional[str] = None,
         context: Optional[Dict[str, Any]] = None,
+        modality: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute the downstream agent that the router recommended.
 
@@ -3977,6 +4096,7 @@ class AgentDispatcher:
                 conversation_history=conversation_history,
                 enrichment=enrichment,
                 context=context,
+                modality=modality or "video",
             )
         elif capabilities & {"image_search", "visual_analysis"}:
             return await self._execute_image_search_task(
