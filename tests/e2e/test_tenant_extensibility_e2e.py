@@ -21,6 +21,7 @@ from cogniverse_foundation.common.tenant_utils import (
     sanitize_k8s_label_value,
 )
 from cogniverse_runtime.config_loader import get_workflow_settings
+from cogniverse_runtime.job_executor import ORCHESTRATOR_CALL_TIMEOUT_S
 from cogniverse_runtime.memory_init import MEMORY_BASE_SCHEMA
 from cogniverse_runtime.routers.tenant import _cron_workflow_name
 from tests.e2e.cluster import RUNTIME, TENANT_ID
@@ -32,7 +33,15 @@ from tests.e2e.conftest import (
     expected_gateway_routing,
 )
 from tests.e2e.tenants import _tenant_schema_name, register_tenant_and_wait, unique_id
-from tests.e2e.test_api_e2e import PROFILE
+from tests.e2e.test_api_e2e import PROFILE, _deploy_profile_for_tenant
+from tests.e2e.test_cronworkflow_execution_e2e import (
+    _delete_workflow,
+    _failed_step_logs,
+    _seed_org_and_tenant,
+    _submit_workflow_from_cron,
+    _wait_for_workflow_terminal,
+    _workflow_pod_logs,
+)
 
 VESPA_URL = "http://localhost:33080"
 
@@ -859,234 +868,143 @@ class TestJobExecution:
                 "update_count": 1,
             }, topic.json()
 
-    async def test_job_execute_with_wiki_delivery(self):
-        """Create job → execute → verify wiki save actually happened.
+    def test_a_job_saves_the_orchestrators_answer_to_the_tenants_wiki(self):
+        """The job pod answers the query through the orchestrator and
+        delivers that answer to the tenant's wiki as one session page."""
+        tenant_id = _job_tenant()
+        query = "summarize the videos about lifting"
 
-        The job executor reads config from real Vespa, calls gateway_agent
-        for the main query (mocked), then dispatches "save to wiki" which
-        should call POST /wiki/save (not gateway_agent). We intercept HTTP
-        calls to verify the wiki endpoint was called with the right content.
-        """
-        from unittest.mock import AsyncMock, MagicMock, patch
+        job_id, logs = _run_tenant_job(
+            tenant_id,
+            query=query,
+            post_actions=["save to wiki"],
+            orchestrator_calls=1,
+        )
 
-        with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
-            resp = client.post(
-                f"/admin/tenant/{TENANT_ID}/jobs",
+        answer_head = _logged_once(logs, f"Job {job_id} main query result: ")
+        assert logs.count(f"Job {job_id} completed") == 1, logs[-4000:]
+        with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+            found = client.post(
+                "/wiki/search",
+                json={"query": query, "tenant_id": tenant_id, "top_k": 10},
+            )
+        assert found.status_code == 200, found.text
+        assert [
+            (row["title"], row["content"][: len(answer_head)])
+            for row in found.json()["results"]
+            if row["page_type"] == "session"
+        ] == [(f"Session — {query}", answer_head)]
+
+    def test_a_job_summarizes_its_answer_and_sends_it_to_the_linked_chat(self):
+        """A processing post-action runs a second orchestrator call over the
+        main answer, and its result is enqueued for the tenant's linked
+        Telegram chat. The Telegram API itself is outside the cluster; the
+        outbound queue the messaging gateway drains is the boundary."""
+        tenant_id = _job_tenant()
+        chat_id = str(uuid.uuid4().int % 10**9)
+        action = "summarize and send me a summary on Telegram"
+        with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+            invite = client.post(
+                "/admin/messaging/invite", json={"tenant_id": tenant_id}
+            )
+            assert invite.status_code == 200, invite.text
+            registered = client.post(
+                "/admin/messaging/register",
                 json={
-                    "name": "e2e_wiki_delivery_test",
-                    "schedule": "0 12 * * *",
-                    "query": "latest research on video retrieval with ColPali",
-                    "post_actions": ["save to wiki"],
+                    "platform": "telegram",
+                    "external_user_id": chat_id,
+                    "token": invite.json()["token"],
                 },
             )
-            assert resp.status_code == 200
-            job_id = resp.json()["job_id"]
+        assert (registered.status_code, registered.json()) == (
+            200,
+            {"tenant_id": canonical_tenant_id(tenant_id)},
+        )
 
-        from cogniverse_runtime.job_executor import run_job
+        job_id, logs = _run_tenant_job(
+            tenant_id,
+            query="find papers on ColPali retrieval",
+            post_actions=[action],
+            orchestrator_calls=2,
+        )
 
-        agent_response = MagicMock()
-        # The AgentDispatcher /process response always carries the answer
-        # under "message" (and sometimes "result"); it never returns a bare
-        # top-level "response". Mock the real contract so _call_agent's
-        # extraction is exercised against what the boundary actually sends.
-        agent_response.json.return_value = {
-            "status": "success",
-            "agent": "orchestrator_agent",
-            "message": "Found 5 ColPali papers on video retrieval",
-        }
-        agent_response.raise_for_status = MagicMock()
-        agent_response.status_code = 200
-
-        wiki_response = MagicMock()
-        wiki_response.json.return_value = {
-            "status": "saved",
-            "doc_id": "wiki_test",
-            "slug": "test_slug",
-        }
-        wiki_response.raise_for_status = MagicMock()
-        wiki_response.status_code = 200
-
-        call_log = []
-
-        async def mock_post(url, **kwargs):
-            call_log.append({"url": url, "payload": kwargs.get("json", {})})
-            if "/wiki/save" in url:
-                return wiki_response
-            return agent_response
-
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(side_effect=mock_post)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-
-        with (
-            patch(
-                "cogniverse_foundation.config.utils.create_default_config_manager",
-                return_value=_get_runtime_config_manager(),
-            ),
-            patch(
-                "cogniverse_runtime.job_executor.httpx.AsyncClient",
-                return_value=mock_client,
-            ),
-        ):
-            await run_job(job_id, TENANT_ID, RUNTIME)
-
-        urls_called = [c["url"] for c in call_log]
-
-        # The runtime's job executor classifies the query and dispatches to
-        # whichever agent the gateway picks. Complex queries (research,
-        # comparison) hand off directly to orchestrator_agent; simpler
-        # queries route through gateway_agent. Either path is correct so
-        # long as exactly one main-query dispatch happened.
-        agent_calls = [
-            c
-            for c in call_log
-            if "/agents/gateway_agent/process" in c["url"]
-            or "/agents/orchestrator_agent/process" in c["url"]
-        ]
-        assert len(agent_calls) == 1, (
-            f"Expected 1 gateway/orchestrator call (main query only), "
-            f"got {len(agent_calls)}: {urls_called}"
+        _logged_once(logs, f"Job {job_id} main query result: ")
+        summary_head = _logged_once(
+            logs, f"Job {job_id} post_action {action!r} result: "
         )
         assert (
-            agent_calls[0]["payload"]["query"]
-            == "latest research on video retrieval with ColPali"
-        )
-
-        wiki_calls = [c for c in call_log if "/wiki/save" in c["url"]]
-        assert len(wiki_calls) == 1, (
-            f"Expected 1 wiki/save call, got {len(wiki_calls)}: {urls_called}"
-        )
-        wiki_payload = wiki_calls[0]["payload"]
-        assert (
-            wiki_payload["response"]["answer"]
-            == "Found 5 ColPali papers on video retrieval"
-        )
-        assert wiki_payload["tenant_id"] == TENANT_ID
-
-        with httpx.Client(base_url=RUNTIME, timeout=10.0) as client:
-            client.delete(f"/admin/tenant/{TENANT_ID}/jobs/{job_id}")
-
-    async def test_job_execute_with_summarize_and_telegram(self):
-        """Post_action "summarize and send on Telegram" should process then deliver.
-
-        "summarize and send on Telegram" has processing intent (summarize) +
-        delivery (Telegram). The executor should call gateway_agent to summarize,
-        then POST /messaging/send with the summary.
-        """
-        from unittest.mock import AsyncMock, MagicMock, patch
-
-        with httpx.Client(base_url=RUNTIME, timeout=30.0) as client:
-            resp = client.post(
-                f"/admin/tenant/{TENANT_ID}/jobs",
-                json={
-                    "name": "e2e_telegram_delivery_test",
-                    "schedule": "0 8 * * *",
-                    "query": "find papers on ColPali retrieval",
-                    "post_actions": ["summarize and send me a summary on Telegram"],
-                },
+            logs.count("Delivered to Telegram"),
+            logs.count(f"Job {job_id} completed"),
+        ) == (1, 1), logs[-4000:]
+        with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+            drained = client.get("/admin/messaging/outbound/drain")
+        assert drained.status_code == 200, drained.text
+        assert [
+            (
+                message["chat_id"],
+                message["platform"],
+                message["text"][: len(summary_head)],
             )
-            assert resp.status_code == 200
-            job_id = resp.json()["job_id"]
+            for message in drained.json()["messages"]
+            if message["tenant_id"] == canonical_tenant_id(tenant_id)
+        ] == [(chat_id, "telegram", summary_head)]
 
-        from cogniverse_runtime.job_executor import run_job
 
-        agent_response = MagicMock()
-        agent_response.json.return_value = {
-            "response": "ColPali achieves SOTA on video retrieval"
-        }
-        agent_response.raise_for_status = MagicMock()
-        agent_response.status_code = 200
+# A job step is its orchestrator calls plus pod start and delivery; a measured
+# job spent 21 s outside its orchestrator call.
+JOB_STEP_OVERHEAD_S = 120.0
 
-        telegram_response = MagicMock()
-        telegram_response.status_code = 200
-        telegram_response.raise_for_status = MagicMock()
 
-        call_log = []
+def _job_tenant() -> str:
+    """A fresh tenant with the video profile deployed, so the orchestrator's
+    searches answer with zero hits instead of a profile-not-found error."""
+    tenant_id = _seed_org_and_tenant()
+    with httpx.Client(base_url=RUNTIME, timeout=300.0) as client:
+        _deploy_profile_for_tenant(client, PROFILE, tenant_id)
+    return tenant_id
 
-        async def mock_post(url, **kwargs):
-            call_log.append({"url": url, "payload": kwargs.get("json", {})})
-            if "/messaging/send" in url:
-                return telegram_response
-            return agent_response
 
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(side_effect=mock_post)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-
-        with (
-            patch(
-                "cogniverse_foundation.config.utils.create_default_config_manager",
-                return_value=_get_runtime_config_manager(),
-            ),
-            patch(
-                "cogniverse_runtime.job_executor.httpx.AsyncClient",
-                return_value=mock_client,
-            ),
-        ):
-            await run_job(job_id, TENANT_ID, RUNTIME)
-
-        urls_called = [c["url"] for c in call_log]
-
-        # Both the main query and the post-action ``summarize`` go through
-        # the runtime's agent dispatch — gateway_agent for simple queries,
-        # orchestrator_agent for complex / multi-step ones. Either is a
-        # valid agent-dispatch call as long as both happen.
-        agent_calls = [
-            c
-            for c in call_log
-            if "/agents/gateway_agent/process" in c["url"]
-            or "/agents/orchestrator_agent/process" in c["url"]
-        ]
-        assert len(agent_calls) == 2, (
-            f"Expected 2 gateway/orchestrator calls (main query + summarize), "
-            f"got {len(agent_calls)}: {urls_called}"
+def _run_tenant_job(
+    tenant_id: str, *, query: str, post_actions: list[str], orchestrator_calls: int
+) -> tuple[str, str]:
+    """Create a job, run its CronWorkflow once on the cluster, and return the
+    job id and the job pod's log once the run Succeeded."""
+    with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+        created = client.post(
+            f"/admin/tenant/{tenant_id}/jobs",
+            json={
+                "name": "real_job_run",
+                "schedule": "0 0 1 1 *",
+                "query": query,
+                "post_actions": post_actions,
+            },
         )
-
-        telegram_calls = [c for c in call_log if "/messaging/send" in c["url"]]
-        assert len(telegram_calls) == 1, (
-            f"Expected 1 messaging/send call, got {len(telegram_calls)}: {urls_called}"
+    assert created.status_code == 200, created.text
+    job_id = created.json()["job_id"]
+    workflow = _submit_workflow_from_cron(_cron_workflow_name(tenant_id, job_id))
+    try:
+        status = _wait_for_workflow_terminal(
+            workflow,
+            timeout_s=orchestrator_calls * ORCHESTRATOR_CALL_TIMEOUT_S
+            + JOB_STEP_OVERHEAD_S,
         )
-        assert telegram_calls[0]["payload"]["tenant_id"] == TENANT_ID
+        logs = _workflow_pod_logs(workflow)
+        assert status.get("phase") == "Succeeded", (
+            status.get("message"),
+            _failed_step_logs(workflow, status),
+            logs[-4000:],
+        )
+    finally:
+        _delete_workflow(workflow)
+        with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+            client.delete(f"/admin/tenant/{tenant_id}/jobs/{job_id}")
+    return job_id, logs
 
-        with httpx.Client(base_url=RUNTIME, timeout=10.0) as client:
-            client.delete(f"/admin/tenant/{TENANT_ID}/jobs/{job_id}")
 
-
-def _get_runtime_config_manager():
-    """ConfigManager pointing at the k3d Vespa with inference URLs
-    rewritten from cluster DNS to host port-forwards. The runtime stores
-    cluster-internal URLs that don't resolve on the host.
-    """
-    from cogniverse_foundation.config.manager import ConfigManager
-    from cogniverse_vespa.config.config_store import VespaConfigStore
-
-    store = VespaConfigStore(
-        backend_url="http://localhost",
-        # k3d-cogniverse-e2e-serverlb publishes Vespa's 8080 on the offset
-        # 33080 host port (E2E_HOST_PORTS); 8080 is the dev cluster's mapping
-        # and refuses the connection here.
-        backend_port=33080,
-    )
-    cm = ConfigManager(store=store)
-
-    # k3d-LB host ports per inference.<svc>.service.nodePort.
-    stored_inference_urls = cm.get_system_config().inference_service_urls or {}
-    host_inference_urls = {
-        "denseon": "http://localhost:33906",
-        "vllm_colpali": "http://localhost:33901",
-        "colbert_pylate": "http://localhost:33902",
-        "code_colbert_pylate": "http://localhost:33904",
-        "vllm_omni_embed": "http://localhost:33903",
-        "vllm_asr": "http://localhost:33905",
-    }
-    # Served in place of the stored URLs and never written: storing
-    # host-localhost URLs would break the in-cluster runtime.
-    cm.pin_inference_service_urls(
-        {k: host_inference_urls.get(k, v) for k, v in stored_inference_urls.items()}
-    )
-    return cm
+def _logged_once(logs: str, marker: str) -> str:
+    """The rest of the one log line that carries ``marker``."""
+    assert logs.count(marker) == 1, (marker, logs[-4000:])
+    return logs.split(marker, 1)[1].split("\n", 1)[0]
 
 
 @pytest.mark.e2e

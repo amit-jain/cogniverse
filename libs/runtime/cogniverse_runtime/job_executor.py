@@ -350,6 +350,9 @@ async def run_job(job_id: str, tenant_id: str, runtime_url: str) -> None:
                 result,
                 denseon_url,
             )
+            logger.info(
+                "Job %s post_action %r result: %s", job_id, action, result[:200]
+            )
 
     logger.info("Job %s completed", job_id)
 
