@@ -139,6 +139,7 @@ def multi_profile_vespa(shared_memory_vespa):
     http_port = shared_memory_vespa["http_port"]
 
     deployed_docs = []
+    schemas = {}
     for seed, (base_schema_name, namespace, doc_id_field) in enumerate(
         ENSEMBLE_PROFILES
     ):
@@ -156,6 +157,7 @@ def multi_profile_vespa(shared_memory_vespa):
         fields = _doc_fields_for(base_schema_name, doc_id_field, seed)
         _feed_doc(http_port, namespace, full, fields[doc_id_field], fields)
         deployed_docs.append((namespace, full, fields[doc_id_field]))
+        schemas[base_schema_name] = full
 
     # Let Vespa index the freshly fed docs before any query runs.
     time.sleep(3)
@@ -173,6 +175,7 @@ def multi_profile_vespa(shared_memory_vespa):
         "manager": _SharedVespaEnsembleAdapter(cm),
         "profiles": real_profiles,
         "profile_name": real_profiles[0],
+        "schemas": schemas,
     }
 
     for namespace, full, doc_id in deployed_docs:
@@ -593,6 +596,91 @@ class TestMultiQueryFusionIntegration:
         logger.info(
             f"✅ Multi-query fusion with real Vespa: {result.total_results} results"
         )
+
+    @pytest.mark.asyncio
+    async def test_variants_finding_a_video_through_different_segments_fuse_on_it(
+        self, search_agent_single_profile, multi_profile_vespa
+    ):
+        """The default video profile returns one result per video. Each variant
+        finds video A through a different segment (the segment holding that
+        variant's own query vectors) and video B one place below it through
+        one segment holding half of every variant's vectors. Fused on the
+        video, A leads B with three better places; fused on the segment, B
+        would lead with its three places against A's three single places.
+        The assertions cover the videos this test feeds; the module's other
+        document may rank anywhere."""
+        agent = search_agent_single_profile
+        schema = multi_profile_vespa["schemas"][multi_profile_vespa["profile_name"]]
+        http_port = multi_profile_vespa["http_port"]
+        variants = [
+            {"name": "v1", "query": "a diver jumps from the high platform"},
+            {"name": "v2", "query": "snow shoveling injuries in the emergency room"},
+            {"name": "v3", "query": "lighting a campfire with cut logs and kindling"},
+        ]
+        encoder = agent._shared_query_encoder()
+        encoded = [
+            np.asarray(encoder.encode(v["query"]), dtype=np.float32) for v in variants
+        ]
+        segments = {
+            f"fusion_video_a_seg_{i}": ("fusion_video_a", i, vectors)
+            for i, vectors in enumerate(encoded)
+        }
+        segments["fusion_video_b_seg_0"] = (
+            "fusion_video_b",
+            0,
+            np.concatenate([vectors[: len(vectors) // 2] for vectors in encoded]),
+        )
+        try:
+            for doc_id, (video, segment, vectors) in segments.items():
+                float_blocks = {str(i): v.tolist() for i, v in enumerate(vectors)}
+                _feed_doc(
+                    http_port,
+                    "video",
+                    schema,
+                    doc_id,
+                    {
+                        "video_id": video,
+                        "video_title": video,
+                        "segment_id": segment,
+                        "source_url": f"s3://corpus/fusion/{video}.mp4",
+                        "embedding": {"blocks": float_blocks},
+                        "embedding_binary": {
+                            "blocks": _binary_blocks_from_float(float_blocks)
+                        },
+                    },
+                )
+            time.sleep(3)
+            result = await agent._process_impl(
+                SearchInput(
+                    query="the question",
+                    tenant_id="ensemble_test_tenant",
+                    top_k=10,
+                    enhanced_query=variants[0]["query"],
+                    query_variants=variants,
+                )
+            )
+        finally:
+            for doc_id in segments:
+                requests.delete(
+                    f"http://localhost:{http_port}/document/v1/video/{schema}/docid/{doc_id}",
+                    timeout=5,
+                )
+
+        assert result.search_mode == "multi_query_fusion"
+        seeded = [
+            r
+            for r in result.results
+            if r["metadata"]["video_id"] in {"fusion_video_a", "fusion_video_b"}
+        ]
+        assert [r["metadata"]["video_id"] for r in seeded] == [
+            "fusion_video_a",
+            "fusion_video_b",
+        ]
+        video_a, video_b = seeded
+        assert {
+            name: video_b["profile_ranks"][name] - rank
+            for name, rank in video_a["profile_ranks"].items()
+        } == {"v1": 1, "v2": 1, "v3": 1}
 
     @pytest.mark.asyncio
     async def test_multi_query_fusion_latency(self, search_agent_ensemble):

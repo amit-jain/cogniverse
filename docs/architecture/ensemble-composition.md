@@ -467,7 +467,7 @@ metrics = {
 
 ## Multi-Query Fusion
 
-Multi-query fusion is a complementary technique to ensemble search. While **ensemble** varies the **profile** (embedding model) with a fixed query, **multi-query fusion** varies the **query** (via `ComposableQueryAnalysisModule` LLM-generated variants) against a single profile.
+Multi-query fusion is a complementary technique to ensemble search. While **ensemble** varies the **profile** (embedding model) with a fixed query, **multi-query fusion** varies the **query** (LLM-written variants) against a single profile.
 
 ### Comparison
 
@@ -481,9 +481,9 @@ Multi-query fusion is a complementary technique to ensemble search. While **ense
 
 ### How It Works
 
-1. `OrchestratorAgent` calls `ComposableQueryAnalysisModule.forward(query)` which extracts entities, infers relationships, enhances the query, and generates query variants in a single composable step
+1. `OrchestratorAgent` forwards the `query_variants` a planned `QueryEnhancementAgent` step wrote onto the search step's input (`_merge_enrichment`)
 2. Each variant is encoded and searched in parallel against the same profile
-3. Results are fused with `_fuse_results_rrf()` (same algorithm as ensemble)
+3. Results are fused with `_fuse_results_rrf()` (same algorithm as ensemble) on the profile's fusion field: `source_id` when the profile returns one result per source, so a video every variant finds adds up whichever segment each variant matched, `id` otherwise
 
 ### Configuration
 

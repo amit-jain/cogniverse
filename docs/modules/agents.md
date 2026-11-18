@@ -1976,7 +1976,8 @@ e.g. `audio_clap_semantic`'s `phased_semantic` transcript leg and
 resolved ranking (`default_ranking`, else the schema's default). A single
 profile with several legs runs as an ensemble too. Hits fuse on `source_id`
 when their profile returns one result per source, so a source found by two
-legs adds up, and on `id` otherwise.
+legs adds up, and on `id` otherwise (`result_fusion_field`); a multi-query
+fusion over query variants fuses its profile's hits the same way.
 
 `_search_ensemble` returns an `EnsembleOutcome`: the fused hits, `searched`
 (the legs whose search ran) and `degraded` (`(leg, reason)` for a leg

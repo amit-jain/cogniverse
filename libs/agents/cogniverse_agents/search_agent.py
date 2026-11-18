@@ -386,6 +386,15 @@ class SearchLeg:
     fusion_field: str
 
 
+def result_fusion_field(profile_config: Mapping[str, Any]) -> str:
+    """The result field a profile's hits fuse on: ``source_id`` when the
+    profile returns one result per source, so the same source found by
+    several searches adds up, else the result ``id``."""
+    return (
+        "source_id" if resolve_result_granularity(profile_config) == "source" else "id"
+    )
+
+
 def search_legs(
     profiles: Sequence[str],
     profiles_config: Mapping[str, Mapping[str, Any]],
@@ -398,9 +407,7 @@ def search_legs(
     for profile in profiles:
         config = profiles_config[profile]
         strategies = [ranking] if ranking else config.get("search_strategies") or [None]
-        fusion_field = (
-            "source_id" if resolve_result_granularity(config) == "source" else "id"
-        )
+        fusion_field = result_fusion_field(config)
         for strategy in strategies:
             legs.append(
                 SearchLeg(
@@ -2205,8 +2212,22 @@ class SearchAgent(
         rrf_k: int,
         ranking_strategy: str,
     ) -> List[Dict[str, Any]]:
-        """Search each query variant in parallel and fuse the results."""
+        """Search each query variant in parallel and fuse the results on the
+        field the active profile's hits fuse on (``result_fusion_field``)."""
         import concurrent.futures
+
+        profile_config = (
+            self.search_config.get("backend", {})
+            .get("profiles", {})
+            .get(self.active_profile)
+        )
+        if profile_config is None:
+            raise ValueError(
+                f"Profile {self.active_profile!r} is not configured for tenant "
+                f"{self.search_config.tenant_id!r}, the tenant this search "
+                "agent was built for"
+            )
+        fusion_field = result_fusion_field(profile_config)
 
         # One encoder for every variant: built at most once, and the backend
         # encodes a variant only when the ranking strategy needs embeddings.
@@ -2271,7 +2292,12 @@ class SearchAgent(
             logger.warning("No results from any query variant")
             return []
 
-        return self._fuse_results_rrf(variant_results, k=rrf_k, top_k=top_k)
+        return self._fuse_results_rrf(
+            variant_results,
+            k=rrf_k,
+            top_k=top_k,
+            fusion_fields=dict.fromkeys(variant_results, fusion_field),
+        )
 
     def _build_enhanced_search_params(
         self, context: SearchContext, *, tenant_id: str, top_k: int, **kwargs

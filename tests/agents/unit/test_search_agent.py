@@ -1533,6 +1533,58 @@ class TestMultiQueryFusion:
             assert results[i]["rrf_score"] >= results[i + 1]["rrf_score"]
 
     @pytest.mark.ci_fast
+    def test_multi_query_fusion_adds_up_a_source_each_variant_finds_through_another_segment(
+        self, agent_with_mock_backend
+    ):
+        """A profile returning one result per source fuses variants on the
+        source, as the ensemble does: every variant ranks video_a first, each
+        through a different segment, and video_b second through one segment."""
+        from cogniverse_sdk.document import ContentType, Document, SearchResult
+
+        agent = agent_with_mock_backend
+        agent.search_config["backend"]["profiles"]["video_colpali_smol500_mv_frame"][
+            "result_granularity"
+        ] = "source"
+
+        def hit(doc_id: str, source_id: str, score: float) -> SearchResult:
+            return SearchResult(
+                Document(
+                    id=doc_id,
+                    content_type=ContentType.VIDEO,
+                    metadata={"source_id": source_id},
+                ),
+                score,
+            )
+
+        segment_of = {"first wording": 3, "second wording": 17, "third wording": 40}
+        backend = Mock()
+        backend.search = lambda query_dict: [
+            hit(f"video_a_seg_{segment_of[query_dict['query']]}", "video_a", 0.9),
+            hit("video_b_seg_0", "video_b", 0.8),
+        ]
+        agent._get_backend = lambda: backend
+
+        results = agent._search_multi_query_fusion(
+            recorded_query="the question",
+            query_variants=[
+                {"name": "v1", "query": "first wording"},
+                {"name": "v2", "query": "second wording"},
+                {"name": "v3", "query": "third wording"},
+            ],
+            tenant_id="test_tenant",
+            modality="video",
+            top_k=10,
+            rrf_k=60,
+            ranking_strategy=None,
+        )
+
+        assert [(r["source_id"], r["rrf_score"]) for r in results] == [
+            ("video_a", 3 / 60),
+            ("video_b", 3 / 61),
+        ]
+        assert results[0]["profile_ranks"] == {"v1": 0, "v2": 0, "v3": 0}
+
+    @pytest.mark.ci_fast
     def test_multi_query_fusion_empty_results(self, agent_with_mock_backend):
         """Test _search_multi_query_fusion with variants that return no results."""
         agent = agent_with_mock_backend
@@ -1823,9 +1875,11 @@ class TestMultiQueryFusion:
         captured_k = []
         original_fuse = agent._fuse_results_rrf
 
-        def spy_fuse(profile_results, k=60, top_k=10):
+        def spy_fuse(profile_results, k=60, top_k=10, fusion_fields=None):
             captured_k.append(k)
-            return original_fuse(profile_results, k=k, top_k=top_k)
+            return original_fuse(
+                profile_results, k=k, top_k=top_k, fusion_fields=fusion_fields
+            )
 
         agent._fuse_results_rrf = spy_fuse
 
@@ -1874,6 +1928,14 @@ class TestEnsembleVsFusionPaths:
                 "video_colpali_smol500_mv_frame": {
                     "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                     "embedding_type": "multi_vector",
+                }
+            },
+            "backend": {
+                "profiles": {
+                    "video_colpali_smol500_mv_frame": {
+                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+                        "embedding_type": "multi_vector",
+                    }
                 }
             },
         }
@@ -3302,6 +3364,43 @@ class TestSearchAgentResolvesItsTenantsProfiles:
                 profiles=["video_colpali_smol500_mv_frame", "acme_frames"],
                 modality="video",
                 top_k=5,
+            )
+
+        assert str(caught.value) == (
+            "Profile 'acme_frames' is not configured for tenant '__system__', "
+            "the tenant this search agent was built for"
+        )
+        assert searched == []
+
+    def test_a_multi_query_fusion_on_a_profile_the_tenant_lacks_is_refused(self):
+        """Fusing variants reads the active profile's fusion field from the
+        tenant's profiles; a profile the tenant lacks refuses before any
+        variant is searched."""
+        from types import SimpleNamespace
+
+        config_manager = self._config_manager_with_tenant_profile()
+        agent = SearchAgent(
+            deps=SearchAgentDeps(profile="acme_frames"),
+            schema_loader=mock_schema_loader,
+            config_manager=config_manager,
+        )
+        searched = []
+        agent._get_backend = lambda: SimpleNamespace(
+            search=lambda query_dict: searched.append(query_dict["query"]) or []
+        )
+
+        with pytest.raises(ValueError) as caught:
+            agent._search_multi_query_fusion(
+                query_variants=[
+                    {"name": "v1", "query": "robots"},
+                    {"name": "v2", "query": "robot football"},
+                ],
+                recorded_query="robots",
+                tenant_id="acme:acme",
+                modality="video",
+                top_k=5,
+                rrf_k=60,
+                ranking_strategy=None,
             )
 
         assert str(caught.value) == (
