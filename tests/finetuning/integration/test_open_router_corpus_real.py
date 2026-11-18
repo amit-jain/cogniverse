@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import threading
-import uuid
 from dataclasses import asdict
 from pathlib import Path
 
@@ -14,7 +13,6 @@ import pytest
 from cogniverse_core.adapters.storage import (
     S3StorageConfig,
     configure_adapter_storage_defaults,
-    configured_adapter_storage_defaults,
 )
 from cogniverse_finetuning.dataset.open_router_corpus import (
     file_sha256,
@@ -98,34 +96,6 @@ ECONOMICS_KEY = (
 )
 
 
-@pytest.fixture(scope="module")
-def minio():
-    from tests.system.minio_test_manager import MinIOTestManager
-
-    with MinIOTestManager().lifecycle(name_prefix="open-corpus-mirror") as instance:
-        yield instance
-
-
-@pytest.fixture
-def mirror(minio):
-    """A bucket of this test's own as the mirror root, with the adapter
-    storage connection pointed at the MinIO container."""
-    bucket = f"corpus-{uuid.uuid4().hex[:12]}"
-    minio.boto3_client().create_bucket(Bucket=bucket)
-    previous = configured_adapter_storage_defaults()
-    configure_adapter_storage_defaults(
-        S3StorageConfig(
-            endpoint_url=minio.endpoint,
-            access_key=minio.access_key,
-            secret_key=minio.secret_key,
-        )
-    )
-    try:
-        yield bucket, f"s3://{bucket}/open-router-corpus"
-    finally:
-        configure_adapter_storage_defaults(previous)
-
-
 def _mirror_manifest(tmp_path):
     """The economics query source and a content source, as shipped."""
     sources = {s.name: s for s in read_open_router_manifest()}
@@ -149,9 +119,9 @@ def _keys(minio, bucket):
 
 
 def test_a_mirrored_corpus_loads_what_the_hub_does_and_mirrors_once(
-    tmp_path, minio, mirror
+    tmp_path, minio, corpus_mirror
 ):
-    bucket, root = mirror
+    bucket, root = corpus_mirror
     manifest, economics = _mirror_manifest(tmp_path)
     hub_cache = str(tmp_path / "hub")
 
@@ -171,9 +141,9 @@ def test_a_mirrored_corpus_loads_what_the_hub_does_and_mirrors_once(
 
 
 def test_a_mirrored_object_with_other_bytes_is_refused_then_replaced(
-    tmp_path, minio, mirror
+    tmp_path, minio, corpus_mirror
 ):
-    bucket, root = mirror
+    bucket, root = corpus_mirror
     manifest, economics = _mirror_manifest(tmp_path)
     key = ECONOMICS_KEY.format(revision=economics.revision)
     minio.boto3_client().put_object(Bucket=bucket, Key=key, Body=b"not the parquet")
@@ -202,9 +172,9 @@ def test_a_mirrored_object_with_other_bytes_is_refused_then_replaced(
 
 
 def test_a_source_missing_from_the_mirror_raises_naming_it_and_its_key(
-    tmp_path, mirror
+    tmp_path, corpus_mirror
 ):
-    bucket, root = mirror
+    bucket, root = corpus_mirror
     manifest, economics = _mirror_manifest(tmp_path)
 
     with pytest.raises(RuntimeError) as raised:
@@ -223,8 +193,10 @@ def test_a_source_missing_from_the_mirror_raises_naming_it_and_its_key(
     )
 
 
-def test_an_unreachable_mirror_raises_instead_of_reading_as_empty(tmp_path, mirror):
-    _bucket, root = mirror
+def test_an_unreachable_mirror_raises_instead_of_reading_as_empty(
+    tmp_path, corpus_mirror
+):
+    _bucket, root = corpus_mirror
     manifest, _economics = _mirror_manifest(tmp_path)
     configure_adapter_storage_defaults(
         S3StorageConfig(
@@ -246,8 +218,8 @@ def test_an_unreachable_mirror_raises_instead_of_reading_as_empty(tmp_path, mirr
     assert str(writing.value).startswith(f"failed to check adapter at {root}/")
 
 
-def test_concurrent_mirror_loads_into_one_cache_agree(tmp_path, mirror):
-    _bucket, root = mirror
+def test_concurrent_mirror_loads_into_one_cache_agree(tmp_path, corpus_mirror):
+    _bucket, root = corpus_mirror
     manifest, _economics = _mirror_manifest(tmp_path)
     write_open_router_mirror(root, manifest, str(tmp_path / "hub"))
     cache = tmp_path / "cache"

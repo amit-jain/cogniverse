@@ -4950,6 +4950,7 @@ async def run_router_adapter_training(
     adapter_storage_uri: str,
     adapter_cache_dir: str,
     schemas_dir: Path,
+    open_corpus_uri: str | None = None,
     options=None,
     telemetry_otlp_endpoint: str | None = None,
     config_manager=None,
@@ -5025,6 +5026,7 @@ async def run_router_adapter_training(
         base_model=base_model,
         adapter_storage_uri=adapter_storage_uri,
         adapter_cache_dir=adapter_cache_dir,
+        open_corpus_uri=open_corpus_uri,
         shared_adapter_id=shared.adapter_id if shared is not None else None,
         **options.model_dump(exclude_none=True),
     )
@@ -8018,6 +8020,9 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     ),
                     adapter_cache_dir=_required_env(
                         "COGNIVERSE_ADAPTER_CACHE", args.mode
+                    ),
+                    open_corpus_uri=_required_env(
+                        "COGNIVERSE_OPEN_CORPUS_URI", args.mode
                     ),
                     base_model=_pinned_router_base_model(),
                     schemas_dir=schemas_dir,

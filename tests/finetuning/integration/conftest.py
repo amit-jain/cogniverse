@@ -93,3 +93,39 @@ def registry(shared_vespa):
             backend_url="http://localhost", backend_port=shared_vespa["http_port"]
         )
     )
+
+
+@pytest.fixture(scope="module")
+def minio():
+    from tests.system.minio_test_manager import MinIOTestManager
+
+    with MinIOTestManager().lifecycle(name_prefix="open-corpus-mirror") as instance:
+        yield instance
+
+
+@pytest.fixture
+def corpus_mirror(minio):
+    """A bucket of this test's own as the open corpus mirror root, with the
+    adapter storage connection pointed at the MinIO container."""
+    import uuid
+
+    from cogniverse_core.adapters.storage import (
+        S3StorageConfig,
+        configure_adapter_storage_defaults,
+        configured_adapter_storage_defaults,
+    )
+
+    bucket = f"corpus-{uuid.uuid4().hex[:12]}"
+    minio.boto3_client().create_bucket(Bucket=bucket)
+    previous = configured_adapter_storage_defaults()
+    configure_adapter_storage_defaults(
+        S3StorageConfig(
+            endpoint_url=minio.endpoint,
+            access_key=minio.access_key,
+            secret_key=minio.secret_key,
+        )
+    )
+    try:
+        yield bucket, f"s3://{bucket}/open-router-corpus"
+    finally:
+        configure_adapter_storage_defaults(previous)

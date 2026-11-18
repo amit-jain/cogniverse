@@ -1213,9 +1213,15 @@ Returns `{period, generated_at, output_dir, files_written: [usage_path, perf_pat
 Trains the tenant's GLiClass router adapter
 (`run_router_adapter_training`). The entrypoint reads
 `COGNIVERSE_ADAPTER_STORAGE_URI` (where adapters are published, e.g.
-`s3://<bucket>`) and `COGNIVERSE_ADAPTER_CACHE` (where adapters another pod
-trained are downloaded to); a missing one fails the run naming it before any
-work. The base model is the GLiClass revision the `gliclass` sidecar serves
+`s3://<bucket>`), `COGNIVERSE_ADAPTER_CACHE` (where adapters another pod
+trained are downloaded to) and `COGNIVERSE_OPEN_CORPUS_URI` (the MinIO mirror
+of the open router corpus a `__system__` run trains from); a missing one fails
+the run naming it before any work. The chart's `open-corpus-mirror` Job (a
+post-install and post-upgrade hook, rendered with a GPU run that trains
+`router-adapter`) fills that mirror from the Hub on every deploy, uploading only
+a source whose mirrored bytes differ from its pinned sha256. The `__system__`
+adapter trains only when an operator submits `router-adapter` for tenant
+`__system__`; the weekly schedule trains the quality-monitor tenant. The base model is the GLiClass revision the `gliclass` sidecar serves
 (`INFERENCE_SERVICE_SPECS["gliclass"]`), resolved from the pod's Hugging Face
 cache.
 

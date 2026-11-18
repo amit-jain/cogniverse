@@ -580,6 +580,93 @@ async def test_a_shared_run_with_an_unreachable_source_raises_and_registers_noth
     assert {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)} == before
 
 
+async def test_the_shared_adapter_trains_from_the_mirror_it_is_given(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+    corpus_mirror,
+):
+    from cogniverse_finetuning.dataset.open_router_corpus import (
+        load_open_router_corpus,
+        write_open_router_mirror,
+    )
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    _bucket, root = corpus_mirror
+    manifest = _small_open_manifest(tmp_path)
+    hub = str(tmp_path / "hub")
+    expected = load_open_router_corpus(manifest, hub)
+    mirrored = write_open_router_mirror(root, manifest, hub)
+    cache = tmp_path / "open_cache"
+    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+
+    result = await orchestrator.run(
+        router_config(
+            SYSTEM_TENANT_ID,
+            "cogniverse-__system__-routing",
+            str(tiny_gliclass(tmp_path / "base")),
+            tmp_path / "out",
+            min_router_examples=30,
+            open_corpus_manifest=str(manifest),
+            open_corpus_cache_dir=str(cache),
+            open_corpus_uri=root,
+        )
+    )
+
+    assert mirrored == {
+        "nextqa": "uploaded",
+        "gqa": "uploaded",
+        "vidore_v2_economics": "uploaded",
+    }
+    assert result.metrics["counts"] == {
+        "real": 0,
+        "annotated": 0,
+        "generated": 0,
+        "open": len(expected),
+    }
+    assert sorted(path.name for path in cache.iterdir()) == ["mirror"]
+
+
+async def test_a_shared_run_from_a_mirror_missing_a_source_raises_and_registers_nothing(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+    corpus_mirror,
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    bucket, root = corpus_mirror
+    manifest = _small_open_manifest(tmp_path)
+    nextqa = json.loads(manifest.read_text())["sources"][0]
+    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    before = {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)}
+
+    with pytest.raises(RuntimeError) as raised:
+        await orchestrator.run(
+            router_config(
+                SYSTEM_TENANT_ID,
+                "cogniverse-__system__-routing",
+                str(tiny_gliclass(tmp_path / "base")),
+                tmp_path / "out",
+                open_corpus_manifest=str(manifest),
+                open_corpus_cache_dir=str(tmp_path / "open_cache"),
+                open_corpus_uri=root,
+            )
+        )
+
+    assert (str(raised.value), str(raised.value.__cause__)) == (
+        f"could not fetch open router source nextqa "
+        f"(lmms-eval/NExTQA@{nextqa['revision']} OE/train-00000-of-00001.parquet)",
+        f"Source adapter not found: s3://{bucket}/open-router-corpus/"
+        f"lmms-eval/NExTQA/{nextqa['revision']}/OE/train-00000-of-00001.parquet",
+    )
+    assert {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)} == before
+
+
 async def test_the_shared_adapter_does_not_start_from_another_shared_adapter(
     telemetry_manager, phoenix_container, registry, tmp_path
 ):

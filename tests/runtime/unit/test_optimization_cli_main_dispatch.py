@@ -950,6 +950,7 @@ def test_a_run_that_raises_records_why_in_the_outcome_file(monkeypatch, tmp_path
 
 _ROUTER_STORAGE = "s3://cogniverse-adapters"
 _ROUTER_CACHE = "/data/adapter-cache"
+_OPEN_CORPUS = "s3://cogniverse-adapters/open-router-corpus"
 _ROUTER_BASE = "/models/gliclass-v4-edge"
 
 
@@ -959,6 +960,7 @@ def router_env(monkeypatch):
     resolved without touching a model cache."""
     monkeypatch.setenv("COGNIVERSE_ADAPTER_STORAGE_URI", _ROUTER_STORAGE)
     monkeypatch.setenv("COGNIVERSE_ADAPTER_CACHE", _ROUTER_CACHE)
+    monkeypatch.setenv("COGNIVERSE_OPEN_CORPUS_URI", _OPEN_CORPUS)
     resolved = []
 
     def pinned():
@@ -992,6 +994,7 @@ def test_router_adapter_dispatches_with_its_storage_base_and_options(
         "tenant_id": "acme:acme",
         "adapter_storage_uri": _ROUTER_STORAGE,
         "adapter_cache_dir": _ROUTER_CACHE,
+        "open_corpus_uri": _OPEN_CORPUS,
         "base_model": _ROUTER_BASE,
         "schemas_dir": Path("configs/schemas"),
         "options": RouterAdapterRunOptions(epochs=3, min_router_examples=80),
@@ -1011,7 +1014,12 @@ def test_every_router_adapter_decision_exits_0(monkeypatch, router_env, status):
 
 
 @pytest.mark.parametrize(
-    "missing", ["COGNIVERSE_ADAPTER_STORAGE_URI", "COGNIVERSE_ADAPTER_CACHE"]
+    "missing",
+    [
+        "COGNIVERSE_ADAPTER_STORAGE_URI",
+        "COGNIVERSE_ADAPTER_CACHE",
+        "COGNIVERSE_OPEN_CORPUS_URI",
+    ],
 )
 def test_router_adapter_without_its_storage_records_why_before_any_work(
     monkeypatch, router_env, tmp_path, missing

@@ -62,6 +62,8 @@ MODE_IS_LEASE = (
     "'^(entity-extraction|profile|routing|simba|triggered|unified|router-adapter)$'"
 )
 TRAINER_IMAGE = "cogniverse/finetuning-rocm:0.1.0-dev"
+OPEN_CORPUS_URI = "s3://cogniverse-adapters/open-router-corpus"
+MIRROR_JOB = "cogniverse-open-corpus-mirror"
 LABEL_STEP = {
     "name": "profile-labels",
     "when": "'{{workflow.parameters.mode}}' =~ '^(profile|routing|unified)$'",
@@ -725,6 +727,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
         "MINIO_SECRET_KEY",
         "COGNIVERSE_ADAPTER_STORAGE_URI",
         "COGNIVERSE_ADAPTER_CACHE",
+        "COGNIVERSE_OPEN_CORPUS_URI",
     }
     assert shared <= set(env)
     assert {
@@ -735,6 +738,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
             "MINIO_ENDPOINT",
             "COGNIVERSE_ADAPTER_STORAGE_URI",
             "COGNIVERSE_ADAPTER_CACHE",
+            "COGNIVERSE_OPEN_CORPUS_URI",
         )
     } == {
         "HF_HOME": "/hf-cache",
@@ -742,6 +746,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
         "MINIO_ENDPOINT": "http://cogniverse-minio:9000",
         "COGNIVERSE_ADAPTER_STORAGE_URI": "s3://cogniverse-adapters",
         "COGNIVERSE_ADAPTER_CACHE": "/adapter-cache",
+        "COGNIVERSE_OPEN_CORPUS_URI": OPEN_CORPUS_URI,
     }
     assert (
         env["MINIO_ACCESS_KEY"]["valueFrom"],
@@ -842,6 +847,71 @@ def test_without_the_router_service_there_is_no_gpu_run():
         if d["kind"] == "CronWorkflow"
         and d["metadata"]["name"].endswith("router-adapter")
     ] == []
+    assert [
+        d["metadata"]["name"]
+        for d in docs
+        if d["kind"] == "Job" and d["metadata"]["name"] == MIRROR_JOB
+    ] == []
+
+
+def test_the_open_corpus_is_mirrored_into_minio_after_its_bucket_on_every_deploy():
+    docs = _render()
+    job = _one(docs, "Job", MIRROR_JOB)
+    bootstrap = _one(docs, "Job", "cogniverse-minio-bucket-bootstrap")
+    annotations = job["metadata"]["annotations"]
+
+    assert annotations == {
+        "helm.sh/hook": "post-install,post-upgrade",
+        "helm.sh/hook-weight": "10",
+        "helm.sh/hook-delete-policy": "before-hook-creation",
+    }
+    assert int(annotations["helm.sh/hook-weight"]) > int(
+        bootstrap["metadata"]["annotations"]["helm.sh/hook-weight"]
+    )
+    assert (
+        job["spec"]["backoffLimit"],
+        job["spec"]["ttlSecondsAfterFinished"],
+        job["spec"]["template"]["spec"]["restartPolicy"],
+    ) == (2, 3600, "OnFailure")
+    (container,) = job["spec"]["template"]["spec"]["containers"]
+    assert (
+        container["image"],
+        container["imagePullPolicy"],
+        container["command"],
+        container["resources"],
+    ) == (
+        TRAINER_IMAGE,
+        "Never",
+        [
+            "python",
+            "-m",
+            "cogniverse_finetuning.dataset.open_router_corpus",
+            "--to",
+            OPEN_CORPUS_URI,
+            "--cache-dir",
+            "/tmp/open-router-corpus",
+        ],
+        {
+            "requests": {"cpu": "500m", "memory": "1434Mi"},
+            "limits": {"cpu": "2", "memory": "1434Mi"},
+        },
+    )
+    assert container["env"] == [
+        {"name": "HF_HOME", "value": "/tmp/hf-home"},
+        {"name": "MINIO_ENDPOINT", "value": "http://cogniverse-minio:9000"},
+        {
+            "name": "MINIO_ACCESS_KEY",
+            "valueFrom": {
+                "secretKeyRef": {"name": "cogniverse-minio", "key": "rootUser"}
+            },
+        },
+        {
+            "name": "MINIO_SECRET_KEY",
+            "valueFrom": {
+                "secretKeyRef": {"name": "cogniverse-minio", "key": "rootPassword"}
+            },
+        },
+    ]
 
 
 def test_the_router_adapter_trains_weekly_for_the_quality_monitor_tenant():

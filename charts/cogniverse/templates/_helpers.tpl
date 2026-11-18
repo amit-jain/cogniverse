@@ -305,6 +305,14 @@ are disabled, external or absent are skipped: nothing runs to pause.
 gliclass router service, whose model cache the trainer reads, runs in the
 cluster. cogniverse_cli.images builds the trainer image on the same condition.
 */}}
+{{/*
+The MinIO mirror of the open router corpus the __system__ router adapter
+trains from: written by the open-corpus-mirror hook Job, read by the trainer.
+*/}}
+{{- define "cogniverse.openCorpusUri" -}}
+s3://{{ .Values.minio.adapterBucket }}/open-router-corpus
+{{- end -}}
+
 {{- define "cogniverse.gpuRunEnabled" -}}
 {{- $cfg := .Values.inference.gliclass | default dict -}}
 {{- if and .Values.argo.optimization.gpuRun.enabled $cfg.enabled (not $cfg.externalUrl) -}}

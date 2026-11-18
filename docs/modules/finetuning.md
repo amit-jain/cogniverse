@@ -1218,6 +1218,7 @@ embedding path.
 | Classifier | `shared_adapter_id` | `Optional[str]` | `None` |
 | Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
+| Classifier | `open_corpus_uri` | `Optional[str]` | `None` (the Hugging Face Hub) |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
@@ -1233,7 +1234,8 @@ weights and scores the shared adapter in place of the bare base; the id must
 name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
 `metrics["shared_adapter_id"]`. A `__system__` run trains the shared adapter
 itself: it reads only `load_open_router_corpus(open_corpus_manifest,
-open_corpus_cache_dir)`, requests no synthetic examples, takes its holdout
+open_corpus_cache_dir)`, from the mirror under `open_corpus_uri` when it is
+set (`mirror_fetch`) and from the Hub otherwise, requests no synthetic examples, takes its holdout
 and validation set as group splits of the open examples, and refuses
 `shared_adapter_id`. A tenant run:
 

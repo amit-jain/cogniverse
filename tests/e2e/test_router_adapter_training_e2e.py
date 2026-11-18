@@ -28,7 +28,13 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_QUERY_PREFIX,
 )
 from cogniverse_core.query.serving_pause import current_serving_pause
-from cogniverse_finetuning.dataset.open_router_corpus import PHRASES, WRITTEN
+from cogniverse_finetuning.dataset.open_router_corpus import (
+    PHRASES,
+    WRITTEN,
+    load_open_router_corpus,
+    mirror_uri,
+    read_open_router_manifest,
+)
 from cogniverse_finetuning.dataset.router_dataset import (
     INDEX_OF_AGENT,
     routed_examples,
@@ -69,6 +75,7 @@ NAMESPACE = "cogniverse"
 CRON = "cogniverse-router-adapter"
 TRAINING_STEP = "run-trainer"
 ADAPTER_BUCKET = "cogniverse-adapters"
+OPEN_CORPUS_ROOT = f"s3://{ADAPTER_BUCKET}/open-router-corpus"
 ADAPTER_FILES = [
     "README.md",
     "adapter_config.json",
@@ -263,6 +270,114 @@ def _through_the_operator_route(tenant_id: str) -> str:
     assert response.status_code == 200, response.text
     assert response.json()["mode"] == ROUTER_ADAPTER_MODE
     return response.json()["workflow_name"]
+
+
+def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(registry):
+    """The deploy's mirror Job put every query source's pinned file in MinIO;
+    an operator run for ``__system__`` trains the shared adapter from it on
+    the cluster, whose pods cannot reach the Hub, and the gliclass sidecar
+    serves the result at the accuracy the run measured."""
+    kubectl = Kubectl()
+    paused = teacher_run_plan(
+        kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
+    ).paused
+    previous = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_router")
+    query_sources = [s for s in read_open_router_manifest() if s.text_field]
+    # The same pinned bytes the cluster reads, from the host's Hub cache.
+    opened = load_open_router_corpus(None, "outputs/open_router_corpus")
+
+    assert _runtime_python(_MINIO, ADAPTER_BUCKET, "open-router-corpus/", False) == (
+        sorted(
+            mirror_uri(OPEN_CORPUS_ROOT, s).removeprefix(f"s3://{ADAPTER_BUCKET}/")
+            for s in query_sources
+        )
+    )
+
+    workflow = _through_the_operator_route(SYSTEM_TENANT_ID)
+    row = None
+    try:
+        try:
+            status = _wait_for_workflow_terminal(workflow, timeout_s=WORKFLOW_TIMEOUT_S)
+            if status.get("phase") != "Succeeded":
+                pytest.fail(
+                    f"{workflow} phase={status.get('phase')!r} "
+                    f"message={status.get('message')!r}\n"
+                    f"{_failed_step_logs(workflow, status)}\n"
+                    f"{_workflow_pod_logs(workflow)[-4000:]}"
+                )
+            outcome = _training_outcome(workflow, status)
+        finally:
+            _delete_workflow(workflow)
+
+        row = registry.get_adapter(outcome["adapter_id"])
+        assert outcome == {
+            "status": outcome["promotion"]["decision"],
+            "tenant_id": SYSTEM_TENANT_ID,
+            "adapter_id": row.adapter_id,
+            "adapter_uri": row.adapter_uri,
+            "shared_adapter_id": None,
+            "promotion": row.metrics["promotion"],
+            "counts": {"real": 0, "annotated": 0, "generated": 0, "open": len(opened)},
+            "router_thresholds": row.metrics["router_thresholds"],
+        }
+        assert (row.tenant_id, row.agent_type, row.model_type, row.status) == (
+            SYSTEM_TENANT_ID,
+            "gateway_router",
+            "classifier",
+            "active" if outcome["status"] == "promote" else "inactive",
+        )
+
+        defaults = OrchestrationConfig(
+            tenant_id=SYSTEM_TENANT_ID,
+            project="experiments",
+            model_type="classifier",
+            agent_type="gateway_router",
+        )
+        _, _, holdout = router_training_split(
+            [],
+            [],
+            opened,
+            defaults.router_holdout_fraction,
+            defaults.router_validation_fraction,
+            defaults.seed,
+        )
+        queries = [f"{ROUTER_QUERY_PREFIX}{e.query}" for e in holdout]
+        labels = [e.label for e in holdout]
+        model = get_inference_service_spec("gliclass").model_id
+
+        def served(adapter):
+            return _runtime_python(
+                _CLASSIFY,
+                model,
+                queries,
+                ROUTER_INSTRUCTION,
+                dict(ROUTER_CRITERIA),
+                adapter,
+                timeout=900,
+            )
+
+        assert (
+            _accuracy(served([row.adapter_id, row.adapter_uri]), labels),
+            _accuracy(served(None), labels),
+        ) == (
+            outcome["promotion"]["candidate_accuracy"],
+            outcome["promotion"]["base_accuracy"],
+        )
+        assert serving_replicas(kubectl, paused) == {
+            step.deployment: (step.replicas, step.replicas) for step in paused
+        }
+        assert current_serving_pause(VespaConfigStore(**VESPA)) is None
+    finally:
+        if row is not None:
+            registry.delete_adapter(row.adapter_id)
+            _runtime_python(
+                _MINIO,
+                ADAPTER_BUCKET,
+                row.adapter_uri.removeprefix(f"s3://{ADAPTER_BUCKET}/") + "/",
+                True,
+            )
+        if previous is not None:
+            registry.activate_adapter(previous.adapter_id)
 
 
 @pytest.mark.parametrize(

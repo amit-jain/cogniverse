@@ -621,6 +621,8 @@ spec:
         value: "s3://{{ .Values.minio.adapterBucket }}"
       - name: COGNIVERSE_ADAPTER_CACHE
         value: /adapter-cache
+      - name: COGNIVERSE_OPEN_CORPUS_URI
+        value: {{ include "cogniverse.openCorpusUri" . | quote }}
       resources:
         {{- toYaml $gpuRunValues.resources | nindent 8 }}
       volumeMounts:
