@@ -233,6 +233,10 @@ _LOADER_FUNCTIONS = frozenset(
 )
 # ``from_pretrained`` on these loads no weights.
 _WEIGHTLESS = ("Tokenizer", "Processor", "Config", "FeatureExtractor")
+# Loads a module serves through a size-capped fixture: with the fixture named,
+# the class's ``from_pretrained`` builds only a tiny checkpoint
+# (tests/finetuning/conftest.py refuses any larger one at run time).
+_CAPPED_LOADERS = {"GLiClassModel": "gliclass_loaded_from_checkpoint"}
 
 
 def _call_name(func: ast.AST) -> str | None:
@@ -255,6 +259,9 @@ def in_process_model_loads(source: str) -> list[str]:
         if name in _LOADER_CALLS:
             loads.append(f"line {node.lineno}: {name}(...)")
         elif name == "from_pretrained" and owner and not owner.endswith(_WEIGHTLESS):
+            fixture = _CAPPED_LOADERS.get(owner)
+            if fixture is not None and fixture in source:
+                continue
             loads.append(f"line {node.lineno}: {owner}.from_pretrained(...)")
         elif (owner, name) in _LOADER_FUNCTIONS:
             loads.append(f"line {node.lineno}: {owner}.{name}(...)")
@@ -479,3 +486,27 @@ def test_offenders_reports_each_file_with_its_reasons(tmp_path: Path) -> None:
         ],
         "tests/test_ollama.py": ["launches a vllm/ollama model server process"],
     }
+
+
+@pytest.mark.parametrize(
+    "source, loads",
+    [
+        (
+            "def test_a(gliclass_loaded_from_checkpoint):\n"
+            "    GLiClassModel.from_pretrained(path)\n",
+            [],
+        ),
+        (
+            "def test_a(tmp_path):\n    GLiClassModel.from_pretrained(path)\n",
+            ["line 2: GLiClassModel.from_pretrained(...)"],
+        ),
+        (
+            "def test_a(gliclass_loaded_from_checkpoint):\n"
+            "    AutoModel.from_pretrained(path)\n",
+            ["line 2: AutoModel.from_pretrained(...)"],
+        ),
+    ],
+    ids=["capped-fixture", "no-fixture", "other-class-with-fixture"],
+)
+def test_only_a_class_served_by_its_capped_fixture_is_exempt(source, loads):
+    assert in_process_model_loads(source) == loads

@@ -112,9 +112,14 @@ def models_built_from_config(monkeypatch):
     )
 
 
+# The largest checkpoint a test may load in-process: the tiny checkpoints
+# tests/utils/tiny_gliclass.py builds are well under it, a served model is not.
+TINY_CHECKPOINT_MAX_BYTES = 10 * 1024 * 1024
+
+
 @pytest.fixture
 def gliclass_loaded_from_checkpoint(monkeypatch):
-    """Serve ``GLiClassModel.from_pretrained(dir)`` for a local checkpoint.
+    """Serve ``GLiClassModel.from_pretrained(dir)`` for a tiny local checkpoint.
 
     The session refuses ``PreTrainedModel.from_pretrained``
     (``tests/fixtures/no_local_models.py``). This loader builds the
@@ -122,12 +127,26 @@ def gliclass_loaded_from_checkpoint(monkeypatch):
     transformers would pick, and loads the directory's own
     ``model.safetensors`` into it. Without a ``dtype`` argument transformers
     uses ``"auto"``: the config's dtype, else the first floating weight's.
+    A checkpoint over ``TINY_CHECKPOINT_MAX_BYTES`` is refused as the session
+    refuses every other in-process load.
     """
+    from pathlib import Path
+
     import torch
     from gliclass import GLiClassModel, GLiClassModelConfig
     from safetensors.torch import load_file
 
+    from tests.fixtures.no_local_models import LocalModelLoadForbidden
+
     def from_pretrained(path, *args, dtype="auto", **kwargs):
+        size = (Path(path) / "model.safetensors").stat().st_size
+        if size > TINY_CHECKPOINT_MAX_BYTES:
+            raise LocalModelLoadForbidden(
+                f"GLiClassModel.from_pretrained({str(path)!r}) would load {size} "
+                f"bytes of weights in-process; tests load only checkpoints of at "
+                f"most {TINY_CHECKPOINT_MAX_BYTES} bytes "
+                "(tests/utils/tiny_gliclass.py)"
+            )
         config = GLiClassModelConfig.from_pretrained(path)
         weights = load_file(f"{path}/model.safetensors")
         if dtype == "auto":

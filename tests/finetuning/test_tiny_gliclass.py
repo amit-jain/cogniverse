@@ -103,3 +103,27 @@ def test_one_cross_entropy_step_lowers_the_loss_on_its_batch(
         after = loss()
 
     assert after.item() < before.item()
+
+
+def test_a_checkpoint_over_the_tiny_cap_is_refused(
+    tmp_path, gliclass_loaded_from_checkpoint
+):
+    from gliclass import GLiClassModel
+
+    from tests.finetuning.conftest import TINY_CHECKPOINT_MAX_BYTES
+    from tests.fixtures.no_local_models import LocalModelLoadForbidden
+
+    checkpoint = tmp_path / "served"
+    checkpoint.mkdir()
+    with (checkpoint / "model.safetensors").open("wb") as weights:
+        weights.truncate(TINY_CHECKPOINT_MAX_BYTES + 1)
+
+    with pytest.raises(LocalModelLoadForbidden) as caught:
+        GLiClassModel.from_pretrained(str(checkpoint))
+
+    assert str(caught.value) == (
+        f"GLiClassModel.from_pretrained({str(checkpoint)!r}) would load "
+        f"{TINY_CHECKPOINT_MAX_BYTES + 1} bytes of weights in-process; tests load "
+        f"only checkpoints of at most {TINY_CHECKPOINT_MAX_BYTES} bytes "
+        "(tests/utils/tiny_gliclass.py)"
+    )
