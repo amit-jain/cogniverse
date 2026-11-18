@@ -410,7 +410,8 @@ def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
     """The gateway's index router runs from the locally built image, warms
     and serves the checkpoint the spec and the server both pin, reaches MinIO
     for s3:// adapters through the chart's own secret, and holds its weights
-    in a pod whose memory request equals its limit."""
+    and 16 adapter slots under concurrent requests in a pod whose memory
+    request equals its limit, with glibc's malloc arenas capped."""
     spec = get_inference_service_spec("gliclass")
     base = _values("values.yaml")["inference"]["gliclass"]
     overlay = _values("values.k3s.yaml")["inference"]["gliclass"]
@@ -434,6 +435,7 @@ def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
     )
     assert env["HF_HUB_OFFLINE"] == "1"
     assert env["PORT"] == str(base["service"]["port"])
+    assert env["MALLOC_ARENA_MAX"] == "2"
     assert [e for e in container["env"] if e["name"].startswith("MINIO_")] == [
         {"name": "MINIO_ENDPOINT", "value": "http://cogniverse-minio:9000"},
         {
@@ -462,7 +464,10 @@ def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
         "port": base["service"]["port"],
     }
     resources = container["resources"]
-    assert resources["requests"]["memory"] == resources["limits"]["memory"]
+    assert (resources["requests"]["memory"], resources["limits"]["memory"]) == (
+        "4224Mi",
+        "4224Mi",
+    )
     assert _service_urls(docs)["gliclass"] == (
         f"http://cogniverse-gliclass:{base['service']['port']}"
     )

@@ -1708,15 +1708,18 @@ inference:
     env:
       MODEL_NAME: knowledgator/gliclass-v4-edge
       MODEL_REVISION: 885af1af8a07edf4ed34df83ca0d995ed8201283
-    # Measured on the host: 2.24 GiB anonymous with the checkpoint loaded,
-    # about 45 MiB per adapter (16 slots), 1.2 GiB of reclaimable mapped pages.
+      # Caps glibc's per-thread malloc arenas: without it concurrent requests
+      # ratchet resident memory past the limit.
+      MALLOC_ARENA_MAX: "2"
+    # Measured peak 3.21 GiB with 16 router adapters loaded under 32
+    # concurrent requests; the limit is that x1.25.
     resources:
       limits:
         cpu: "4"
-        memory: "3.5Gi"
+        memory: "4224Mi"
       requests:
         cpu: "1"
-        memory: "3.5Gi"
+        memory: "4224Mi"
     livenessProbe:
       tcpSocket:
         port: 8080

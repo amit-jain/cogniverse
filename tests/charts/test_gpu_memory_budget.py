@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.utils.release_memory import quantity_gib
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 
@@ -45,11 +47,11 @@ RESERVED_GIB = {
     # CPU-only, but reserved at their limits rather than their requests
     # because the limit is what each may actually take.
     "gliner": 6.0,
-    "gliclass": 3.5,
+    "gliclass": 4.125,
     "page cache slack": 8.0,
 }
 # Bounded by what is left of system RAM after RESERVED_GIB, not by the nominal
-# pool: 123.46 - 76.25 = 47.21 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
+# pool: 123.46 - 76.875 = 46.585 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
 MAX_UTILIZATION_SUM = 0.47
 
 pytestmark = pytest.mark.skipif(
@@ -119,8 +121,8 @@ def _rocm_utilizations(*extra: str) -> dict[str, float]:
 def test_reserved_ram_leaves_the_expected_pool_share_for_models():
     reserved = sum(RESERVED_GIB.values())
 
-    assert reserved == 76.25
-    assert round(SYSTEM_RAM_GIB - reserved, 2) == 47.21
+    assert reserved == 76.875
+    assert SYSTEM_RAM_GIB - reserved == pytest.approx(46.585)
     # The ceiling has to be buyable out of what is left after the reservations
     # above, not merely out of the nominal pool.
     assert round(MAX_UTILIZATION_SUM * POOL_GIB, 2) == 45.12
@@ -251,6 +253,22 @@ def test_fraction_free_pool_pods_are_reserved_at_their_limits():
     # The reserve above must cover them, or they are consuming pool the
     # budget already promised to something else.
     assert RESERVED_GIB["pylate pods"] == 5.25
+
+
+def test_cpu_inference_services_are_reserved_at_their_rendered_limits():
+    limits = {}
+    for document in _render("--set", "inference.gliclass.enabled=true"):
+        if document.get("kind") != "Deployment":
+            continue
+        component = document["metadata"]["labels"].get(
+            "app.kubernetes.io/component", ""
+        )
+        name = component.removeprefix("inference-")
+        if name in ("gliner", "gliclass"):
+            container = document["spec"]["template"]["spec"]["containers"][0]
+            limits[name] = quantity_gib(container["resources"]["limits"]["memory"])
+
+    assert limits == {name: RESERVED_GIB[name] for name in ("gliner", "gliclass")}
 
 
 def test_budget_guard_rejects_an_unbounded_pool_pod():

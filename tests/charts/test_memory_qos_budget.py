@@ -312,9 +312,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(total, 2) == 92.75, (
+    assert total == 93.375, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 92.75Gi"
+        "not the pinned 93.375Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -335,9 +335,9 @@ def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert round(local, 2) == 116.75, (
+    assert local == 117.375, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 116.75Gi"
+        "not the pinned 117.375Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -463,11 +463,11 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     total = _scheduled_memory_gib(documents)
     budget = _host_budget(total, _trainer_gib(documents))
 
-    assert (total, _trainer_gib(documents)) == (116.75, 12.0)
+    assert (total, _trainer_gib(documents)) == (117.375, 12.0)
     assert budget == {
-        "serving": 122.75,
-        "teacher run": 104.75,
-        "router run": 92.75,
+        "serving": 123.375,
+        "teacher run": 105.375,
+        "router run": 93.375,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
@@ -496,7 +496,7 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
 
     budget = _host_budget(_scheduled_memory_gib(documents), _trainer_gib(documents))
 
-    assert budget["router run"] == 240.75
+    assert budget["router run"] == 241.375
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -520,10 +520,10 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
         )
     )
 
-    assert total == 128.75
+    assert total == 129.375
     assert _host_budget(total, 12.0) == {
-        "serving": 134.75,
-        "teacher run": 116.75,
-        "router run": 104.75,
+        "serving": 135.375,
+        "teacher run": 117.375,
+        "router run": 105.375,
     }
     assert max(_host_budget(total, 12.0).values()) > SYSTEM_RAM_GIB
