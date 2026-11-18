@@ -410,11 +410,20 @@ def _component_enabled(values: dict, component: str) -> bool:
 
 
 def _gpu_run_trainer_repository(values: dict) -> str | None:
-    """The trainer repository an enabled ``argo.optimization.gpuRun`` names,
-    or None when no GPU run is deployed; one without a build is refused."""
+    """The trainer repository a deployed GPU run names, or None when none is
+    deployed; one without a build is refused. A GPU run deploys, as the chart's
+    ``cogniverse.gpuRunEnabled`` renders it, when ``argo.optimization.gpuRun``
+    is enabled and the gliclass service whose model cache it reads runs in the
+    cluster."""
     argo = values.get("argo") or {}
     gpu_run = (argo.get("optimization") or {}).get("gpuRun") or {}
-    if argo.get("enabled") is not True or gpu_run.get("enabled") is not True:
+    router = (values.get("inference") or {}).get("gliclass") or {}
+    if (
+        argo.get("enabled") is not True
+        or gpu_run.get("enabled") is not True
+        or router.get("enabled") is not True
+        or router.get("externalUrl")
+    ):
         return None
     repository = (gpu_run.get("image") or {}).get("repository")
     if repository not in TRAINER_BUILDS:

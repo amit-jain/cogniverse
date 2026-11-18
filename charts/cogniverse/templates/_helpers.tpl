@@ -301,6 +301,86 @@ are disabled, external or absent are skipped: nothing runs to pause.
 {{- end -}}
 
 {{/*
+"true" when a GPU run renders: argo.optimization.gpuRun is enabled and the
+gliclass router service, whose model cache the trainer reads, runs in the
+cluster. cogniverse_cli.images builds the trainer image on the same condition.
+*/}}
+{{- define "cogniverse.gpuRunEnabled" -}}
+{{- $cfg := .Values.inference.gliclass | default dict -}}
+{{- if and .Values.argo.optimization.gpuRun.enabled $cfg.enabled (not $cfg.externalUrl) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+The step groups that make room for a serving lease: record the pause, then
+stop the consumers (the ingestor) before the model services they call, each
+group followed by a wait until its pods have exited.
+*/}}
+{{- define "cogniverse.makeRoomSteps" -}}
+{{- $servers := list -}}
+{{- $consumers := list -}}
+{{- range (include "cogniverse.teacherRunPauses" . | fromJsonArray) -}}
+{{- if .service -}}
+{{- $servers = append $servers . -}}
+{{- else -}}
+{{- $consumers = append $consumers . -}}
+{{- end -}}
+{{- end -}}
+- - name: record-pause
+    template: serving-pause
+    arguments:
+      parameters:
+      - name: mode
+        value: pause-serving
+{{- range (list $consumers $servers) }}
+{{- if . }}
+- {{- range . }}
+  - name: stop-{{ .deployment }}
+    template: scale-deployment
+    arguments:
+      parameters:
+      - name: deployment
+        value: {{ .deployment }}
+      - name: replicas
+        value: "0"
+  {{- end }}
+# A stopped pod holds its memory until it exits.
+- {{- range . }}
+  - name: gone-{{ .deployment }}
+    template: wait-pods-gone
+    arguments:
+      parameters:
+      - name: selector
+        value: {{ .selector | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The model-cache volume source of inference service ``.name``: the shared
+host cache (hfCache.enabled), the service's PVC (hfCache.persistence), or
+its node-local directory. Takes (dict "root" $ "name" <service key>).
+*/}}
+{{- define "cogniverse.modelCacheVolumeSource" -}}
+{{- $root := .root -}}
+{{- $persistence := ($root.Values.hfCache.persistence | default dict) -}}
+{{- if $root.Values.hfCache.enabled -}}
+hostPath:
+  path: {{ $root.Values.hfCache.path }}
+  type: Directory
+{{- else if $persistence.enabled -}}
+persistentVolumeClaim:
+  claimName: {{ include "cogniverse.fullname" $root }}-{{ .name | kebabcase }}-model-cache
+{{- else -}}
+hostPath:
+  path: /var/lib/cogniverse/hf-cache/{{ .name }}
+  type: DirectoryOrCreate
+{{- end -}}
+{{- end -}}
+
+{{/*
 Modes whose training reads profile labels a label stage saved first
 (optimization_cli STAGE_MODES["labels"]), and the mode whose golden set is
 scored after its training (STAGE_MODES["eval"]).

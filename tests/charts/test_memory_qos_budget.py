@@ -430,7 +430,21 @@ def _render_overlays(*files: str) -> list[dict]:
     return [d for d in yaml.safe_load_all(result.stdout) if d]
 
 
-def _host_budget(total: float) -> dict:
+def _trainer_gib(documents: list[dict]) -> float:
+    """The GPU run trainer's memory request, as the WorkflowTemplate renders
+    it; it runs in place of a workflow step while the paused services are
+    stopped."""
+    (runner,) = [
+        d
+        for d in documents
+        if d["kind"] == "WorkflowTemplate"
+        and d["metadata"]["name"] == "cogniverse-optimization-runner"
+    ]
+    (trainer,) = [t for t in runner["spec"]["templates"] if t["name"] == "run-trainer"]
+    return _quantity_gib(trainer["container"]["resources"]["requests"]["memory"])
+
+
+def _host_budget(total: float, trainer: float) -> dict:
     return {
         "serving": total + E2E_ADDED_GIB + WORKFLOW_STEP_GIB,
         "teacher run": total
@@ -438,20 +452,52 @@ def _host_budget(total: float) -> dict:
         - TEACHER_RUN_FREES_GIB
         + TEACHER_GIB
         + WORKFLOW_STEP_GIB,
+        "router run": total + E2E_ADDED_GIB - TEACHER_RUN_FREES_GIB + trainer,
     }
 
 
 def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
-    total = _scheduled_memory_gib(
-        _render_overlays(
-            CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml"
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml"
+    )
+    total = _scheduled_memory_gib(documents)
+    budget = _host_budget(total, _trainer_gib(documents))
+
+    assert (total, _trainer_gib(documents)) == (116.75, 12.0)
+    assert budget == {
+        "serving": 122.75,
+        "teacher run": 104.75,
+        "router run": 92.75,
+    }
+    assert max(budget.values()) <= SYSTEM_RAM_GIB
+
+
+def test_a_trainer_past_the_host_is_caught(tmp_path):
+    grown = tmp_path / "trainer.yaml"
+    grown.write_text(
+        yaml.safe_dump(
+            {
+                "argo": {
+                    "optimization": {
+                        "gpuRun": {
+                            "resources": {
+                                "limits": {"memory": "160Gi"},
+                                "requests": {"memory": "160Gi"},
+                            }
+                        }
+                    }
+                }
+            }
         )
     )
-    budget = _host_budget(total)
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
+    )
 
-    assert total == 116.75
-    assert budget == {"serving": 122.75, "teacher run": 104.75}
-    assert max(budget.values()) <= SYSTEM_RAM_GIB
+    budget = _host_budget(_scheduled_memory_gib(documents), _trainer_gib(documents))
+
+    assert budget["router run"] == 240.75
+    assert budget["router run"] > SYSTEM_RAM_GIB
 
 
 def test_an_overlay_past_the_host_is_caught(tmp_path):
@@ -475,5 +521,9 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     )
 
     assert total == 128.75
-    assert _host_budget(total) == {"serving": 134.75, "teacher run": 116.75}
-    assert max(_host_budget(total).values()) > SYSTEM_RAM_GIB
+    assert _host_budget(total, 12.0) == {
+        "serving": 134.75,
+        "teacher run": 116.75,
+        "router run": 104.75,
+    }
+    assert max(_host_budget(total, 12.0).values()) > SYSTEM_RAM_GIB

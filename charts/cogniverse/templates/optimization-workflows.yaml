@@ -102,6 +102,34 @@ spec:
           type: Directory
       {{- end }}
 {{- end }}
+{{- if include "cogniverse.gpuRunEnabled" . }}
+---
+# Weekly router-adapter training: the shared optimization runner's GPU run
+# (pause serving, train in the trainer image, restore) for one tenant.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: {{ $fullName }}-router-adapter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: optimization
+spec:
+  schedule: {{ .Values.argo.optimization.gpuRun.schedule | quote }}
+  timezone: "UTC"
+  concurrencyPolicy: "Forbid"
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    workflowTemplateRef:
+      name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+    arguments:
+      parameters:
+      - name: mode
+        value: router-adapter
+      - name: tenant-id
+        value: {{ .Values.runtime.qualityMonitor.tenantId | default "default" | quote }}
+{{- end }}
 {{- if .Values.argo.optimization.agentOptimization.enabled }}
 ---
 # Weekly agent optimization — derives the profile labels, runs the DSPy
@@ -929,15 +957,17 @@ rules:
   resources: ["deployments"]
   verbs: ["get", "patch"]
 {{- $teacherRunScales := list }}
-{{- if include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
+{{- if $teacherOnDemand }}
 {{- $teacherRunScales = append $teacherRunScales (printf "%s-vllm-llm-teacher" $fullName) }}
+{{- end }}
+{{- if or $teacherOnDemand (include "cogniverse.gpuRunEnabled" .) }}
 {{- range (include "cogniverse.teacherRunPauses" . | fromJsonArray) }}
 {{- $teacherRunScales = append $teacherRunScales .deployment }}
 {{- end }}
 {{- end }}
 {{- if $teacherRunScales }}
 # A teacher run scales the on-demand teacher and the services it stops for
-# room, and nothing else.
+# room, a GPU run the services it stops, and nothing else.
 - apiGroups: ["apps"]
   resources: ["deployments/scale"]
   resourceNames: {{ toJson $teacherRunScales }}

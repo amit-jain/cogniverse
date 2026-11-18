@@ -76,6 +76,21 @@ argo:
         repository: cogniverse/finetuning-rocm
         tag: "0.1.0-dev"
         pullPolicy: Never
+      # Guaranteed QoS (requests == limits): the trainer holds the base model,
+      # the adapter and the ROCm runtime for the whole run.
+      resources:
+        requests:
+          cpu: "4"
+          memory: 12Gi
+        limits:
+          cpu: "8"
+          memory: 12Gi
+      # The node's render (992) and video (44) groups own /dev/kfd and
+      # /dev/dri/renderD*.
+      supplementalGroups: [992, 44]
+      # router-adapter for runtime.qualityMonitor.tenantId, weekly and
+      # off-peak: the run pauses serving while it trains.
+      schedule: "0 2 * * 6"  # Saturday 2 AM UTC
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC
@@ -2157,6 +2172,8 @@ minio:
   # Override in production via secrets. Default is fine for laptop k3d.
   rootPassword: "cogniverse-dev"
   defaultBucket: "cogniverse-ingest"
+  # Where trained adapters are published, as <bucket>/<tenant>/<run>.
+  adapterBucket: "cogniverse-adapters"
   persistence:
     enabled: true
     storageClass: ""

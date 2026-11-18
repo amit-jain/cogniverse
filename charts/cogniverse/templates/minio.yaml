@@ -129,8 +129,8 @@ spec:
     {{- include "cogniverse.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: minio
 ---
-# Bootstrap the default ingestion bucket. Idempotent: ``mc mb --ignore-existing``
-# returns 0 if the bucket already exists.
+# Bootstrap the ingestion and adapter buckets. Idempotent: ``mc mb
+# --ignore-existing`` returns 0 if a bucket already exists.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -191,7 +191,8 @@ spec:
             done
             mc ls minio >/dev/null
             mc mb --ignore-existing "minio/{{ .Values.minio.defaultBucket }}"
-            echo "Bucket {{ .Values.minio.defaultBucket }} ready."
+            mc mb --ignore-existing "minio/{{ .Values.minio.adapterBucket }}"
+            echo "Buckets {{ .Values.minio.defaultBucket }} and {{ .Values.minio.adapterBucket }} ready."
         resources:
           requests:
             cpu: 50m

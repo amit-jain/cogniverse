@@ -1,9 +1,10 @@
-"""main.py wires the admin Phoenix endpoints from telemetry config.
+"""main.py's startup wiring from the deployment's env.
 
 The admin canary/signature-variant path builds its ArtifactManager through the
 startup-wired module state, so the runtime must feed that state from
 TELEMETRY_HTTP_ENDPOINT / TELEMETRY_OTLP_ENDPOINT rather than an unrelated
-PHOENIX_* env fallback.
+PHOENIX_* env fallback. The stored SystemConfig carries the adapter cache
+directory the chart names in COGNIVERSE_ADAPTER_CACHE.
 """
 
 from __future__ import annotations
@@ -114,5 +115,50 @@ async def test_lifespan_wires_admin_phoenix_endpoints_from_telemetry_env(
             captured["system_config"].telemetry_collector_endpoint
             == "wired-phoenix:4317"
         )
+    finally:
+        admin._phoenix_endpoints = saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "env_value, stored", [("/adapter-cache", "/adapter-cache"), (None, "")]
+)
+async def test_lifespan_stores_the_adapter_cache_the_deployment_names(
+    monkeypatch: pytest.MonkeyPatch, workflow_state_redis_url, env_value, stored
+):
+    saved = admin._phoenix_endpoints
+    config_manager = ConfigManager(store=InMemoryConfigStore())
+
+    def _abort(http_endpoint: str, grpc_endpoint: str) -> None:
+        raise _AbortStartup("stop after the system config is stored")
+
+    if env_value is None:
+        monkeypatch.delenv("COGNIVERSE_ADAPTER_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("COGNIVERSE_ADAPTER_CACHE", env_value)
+    monkeypatch.setenv("TELEMETRY_HTTP_ENDPOINT", "http://wired-phoenix:6006")
+    monkeypatch.setenv("REDIS_URL", workflow_state_redis_url)
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.create_default_config_manager",
+        lambda: config_manager,
+    )
+    monkeypatch.setattr(
+        runtime_main.BackendRegistry, "get_instance", lambda: _FakeBackendRegistry()
+    )
+    monkeypatch.setattr(runtime_main, "get_config_loader", lambda: _FakeConfigLoader())
+    monkeypatch.setattr(admin, "set_phoenix_endpoints", _abort)
+    monkeypatch.setattr(PhoenixProvider, "initialize", lambda self, config: None)
+    monkeypatch.setattr(
+        "cogniverse_runtime.backend_startup.deployed_application_current",
+        lambda _: False,
+    )
+
+    try:
+        with pytest.raises(_AbortStartup):
+            async with runtime_main.lifespan(FastAPI()):
+                pass
+
+        reread = ConfigManager(store=config_manager.store).get_system_config()
+        assert reread.adapter_cache_dir == stored
     finally:
         admin._phoenix_endpoints = saved

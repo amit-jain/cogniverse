@@ -158,6 +158,29 @@ class TestIngestorMinioEnv:
 
 @pytest.mark.unit
 @pytest.mark.ci_fast
+class TestRuntimeAdapterCache:
+    def test_the_runtime_downloads_published_adapters_to_its_own_empty_dir(self):
+        manifests = _render_chart(values=("values.k3s.yaml", "values.rocm.yaml"))
+        (runtime,) = [
+            d
+            for d in manifests
+            if d["kind"] == "Deployment"
+            and d["metadata"]["name"] == "cogniverse-runtime"
+        ]
+        pod = runtime["spec"]["template"]["spec"]
+        (container,) = [c for c in pod["containers"] if c["name"] == "runtime"]
+
+        assert _runtime_container_env(manifests)["COGNIVERSE_ADAPTER_CACHE"] == (
+            "/adapter-cache"
+        )
+        assert [
+            m for m in container["volumeMounts"] if m["name"] == "adapter-cache"
+        ] == [{"name": "adapter-cache", "mountPath": "/adapter-cache"}]
+        assert [v for v in pod["volumes"] if v["name"] == "adapter-cache"] == [
+            {"name": "adapter-cache", "emptyDir": {}}
+        ]
+
+
 class TestRuntimeInstrumentationEnv:
     def test_openinference_dspy_enabled(self):
         env = _runtime_container_env(_render_chart())

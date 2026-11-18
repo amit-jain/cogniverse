@@ -78,6 +78,7 @@ def _make_project_root(
         },
     }
     if gpu_run:
+        values["inference"]["gliclass"] = {"enabled": True}
         values["argo"] = {
             "enabled": True,
             "optimization": {
@@ -1367,6 +1368,7 @@ class TestTrainerImage:
             f"cogniverse/web:{DEV_TAGS['web']}",
             self.TRAINER_TAG,
             f"cogniverse/gliner:{DEV_TAGS['gliner']}",
+            f"cogniverse/gliclass:{DEV_TAGS['gliclass']}",
         ]
         trainer_build = next(
             call.args[0]
@@ -1442,6 +1444,23 @@ class TestTrainerImage:
             "['cogniverse/finetuning-rocm']"
         )
 
+    @pytest.mark.parametrize(
+        "router",
+        [{"enabled": False}, {"enabled": True, "externalUrl": "https://router.test"}],
+    )
+    def test_without_an_in_cluster_router_service_no_trainer_is_built(
+        self, tmp_path: Path, router: dict
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+        overlay = tmp_path / "values.router.yaml"
+        overlay.write_text(yaml.safe_dump({"inference": {"gliclass": router}}))
+
+        tags = dev_image_tags(
+            root, torch_backend="rocm", values_files=[overlay], versions=DEV_VERSIONS
+        )
+
+        assert [t for t in tags if t.startswith("cogniverse/finetuning")] == []
+
     def test_the_trainer_does_not_follow_the_runtime_backend(
         self, tmp_path: Path
     ) -> None:
@@ -1467,6 +1486,7 @@ class TestTrainerImage:
             "web.image.tag": DEV_TAGS["web"],
             "argo.optimization.gpuRun.image.tag": DEV_TAGS["finetuning"],
             "inference.gliner.image.tag": DEV_TAGS["gliner"],
+            "inference.gliclass.image.tag": DEV_TAGS["gliclass"],
         }
 
     def test_verification_names_a_missing_trainer_image(self, tmp_path: Path) -> None:

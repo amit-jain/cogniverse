@@ -438,6 +438,9 @@ spec:
               name: {{ $fullName }}-minio
               key: rootPassword
         {{- end }}
+        # Where adapters published to object storage are downloaded.
+        - name: COGNIVERSE_ADAPTER_CACHE
+          value: /adapter-cache
         {{- range $name := list "UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN" "A2A_DRAIN_TIMEOUT_SECONDS" }}
         {{- if hasKey $.Values.runtime.env $name }}
         {{- fail (printf "%s is set from runtime.shutdown, which also sizes the pod's termination grace period; set it there" $name) }}
@@ -474,6 +477,8 @@ spec:
           readOnly: true
         - name: model-cache
           mountPath: /home/cogniverse/.cache/huggingface
+        - name: adapter-cache
+          mountPath: /adapter-cache
         {{- if eq $runtimeBackend "rocm" }}
         - name: kfd
           mountPath: /dev/kfd
@@ -539,6 +544,8 @@ spec:
       - name: config
         configMap:
           name: {{ $fullName }}-config
+      - name: adapter-cache
+        emptyDir: {}
       - name: model-cache
         {{- $persistence := ($.Values.hfCache.persistence | default dict) }}
         {{- if $.Values.hfCache.enabled }}
@@ -2029,21 +2036,7 @@ spec:
         {{- end }}
       volumes:
       - name: model-cache
-        # Three-way: dev hostPath via hfCache.enabled (host bind-mount),
-        # prod PVC via hfCache.persistence.enabled (survives node loss),
-        # else legacy node-local hostPath (lost on node replacement).
-        {{- if $.Values.hfCache.enabled }}
-        hostPath:
-          path: {{ $.Values.hfCache.path }}
-          type: Directory
-        {{- else if $persistence.enabled }}
-        persistentVolumeClaim:
-          claimName: {{ $fullName }}-{{ $name | kebabcase }}-model-cache
-        {{- else }}
-        hostPath:
-          path: /var/lib/cogniverse/hf-cache/{{ $name }}
-          type: DirectoryOrCreate
-        {{- end }}
+        {{- include "cogniverse.modelCacheVolumeSource" (dict "root" $ "name" $name) | nindent 8 }}
       {{- if eq $device "rocm" }}
       - name: kfd
         hostPath:

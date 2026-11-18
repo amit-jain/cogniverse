@@ -61,6 +61,25 @@ async def seed_reviewed_decisions(
     these queries, so it scores 0 on them as audio decisions and 1 as video
     ones."""
     tenant_id = tenant_id or f"acme_router_{uuid.uuid4().hex[:8]}"
+    return await seed_routing_reviews(
+        telemetry_manager,
+        phoenix_container,
+        tenant_id,
+        [(query, chosen_agent, modality) for query in queries],
+        project_name,
+    )
+
+
+async def seed_routing_reviews(
+    telemetry_manager,
+    phoenix_container,
+    tenant_id,
+    decisions,
+    project_name=None,
+):
+    """One approved routing decision per ``(query, chosen_agent, modality)``,
+    in span order, in the tenant's ``project_name`` project (its default
+    project when None). Returns ``(tenant_id, project, provider)``."""
     project = telemetry_manager.config.get_project_name(tenant_id, project_name)
     for name in (
         ("experiments",) if project_name is None else (project_name, "experiments")
@@ -72,7 +91,7 @@ async def seed_reviewed_decisions(
             http_endpoint=phoenix_container["http_endpoint"],
             use_sync_export=True,
         )
-    for query in queries:
+    for query, chosen_agent, modality in decisions:
         with telemetry_manager.span(
             name=SPAN_NAME_ROUTING, tenant_id=tenant_id, project_name=project_name
         ) as span:
@@ -95,10 +114,10 @@ async def seed_reviewed_decisions(
             end_time=end,
             filters={"name": SPAN_NAME_ROUTING},
         )
-        if len(spans) == len(queries) or time.monotonic() > deadline:
+        if len(spans) == len(decisions) or time.monotonic() > deadline:
             break
         await asyncio.sleep(2)
-    assert len(spans) == len(queries)
+    assert len(spans) == len(decisions)
     for _, row in spans.iterrows():
         await provider.annotations.add_annotation(
             span_id=read_span_id(row),

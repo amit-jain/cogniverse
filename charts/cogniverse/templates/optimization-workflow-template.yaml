@@ -13,6 +13,23 @@
 {{- end }}
 {{- $teacherOnDemand := include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
 {{- $teacherModes := printf "^(%s)$" (join "|" .Values.argo.optimization.teacherRun.modes) }}
+{{- $gpuRun := include "cogniverse.gpuRunEnabled" . }}
+{{- $gpuRunValues := .Values.argo.optimization.gpuRun }}
+{{- $gpuModes := printf "^(%s)$" (join "|" $gpuRunValues.modes) }}
+{{- /* A lease run stops the paused services for room: a teacher run to start
+       the on-demand teacher, a GPU run to train in the trainer image. */}}
+{{- $leases := or $teacherOnDemand $gpuRun }}
+{{- $leaseModeList := list }}
+{{- if $teacherOnDemand }}
+{{- $leaseModeList = concat $leaseModeList .Values.argo.optimization.teacherRun.modes }}
+{{- end }}
+{{- if $gpuRun }}
+{{- $leaseModeList = concat $leaseModeList $gpuRunValues.modes }}
+{{- if not .Values.minio.enabled }}
+{{- fail "argo.optimization.gpuRun publishes trained adapters to MinIO; enable minio" }}
+{{- end }}
+{{- end }}
+{{- $leaseModes := printf "^(%s)$" (join "|" $leaseModeList) }}
 {{- $labelModes := printf "^(%s)$" (include "cogniverse.profileLabelModes" . | fromJsonArray | join "|") }}
 ---
 # Shared Argo WorkflowTemplate for running ``optimization_cli --mode <mode>``
@@ -35,7 +52,7 @@ metadata:
 spec:
   serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
   entrypoint: optimize
-  {{- if $teacherOnDemand }}
+  {{- if $leases }}
   onExit: restore-after-optimize
   {{- end }}
   # Per-tenant mutex — Argo serialises Workflows that hold the same mutex
@@ -83,6 +100,20 @@ spec:
       path: {{ .Values.devMode.hostPath }}/scripts
       type: Directory
   {{- end }}
+  {{- if $gpuRun }}
+  # The trainer's GPU device nodes, the gliclass service's model cache it
+  # reads the base weights from, and where it downloads published adapters.
+  - name: kfd
+    hostPath:
+      path: /dev/kfd
+  - name: dri
+    hostPath:
+      path: /dev/dri
+  - name: router-model-cache
+    {{- include "cogniverse.modelCacheVolumeSource" (dict "root" $ "name" "gliclass") | nindent 4 }}
+  - name: adapter-cache
+    emptyDir: {}
+  {{- end }}
   templates:
   - name: optimize
     steps:
@@ -96,19 +127,27 @@ spec:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
           - name: stage
             value: labels
-    {{- if $teacherOnDemand }}
-    # A mode that calls the teacher brings the on-demand teacher up first and
-    # restores serving once it is done.
-    - - name: with-teacher
+    {{- if $leases }}
+    # A mode that calls the teacher brings the on-demand teacher up first, a
+    # GPU mode trains in the trainer image; both restore serving once done.
+    -
+      {{- if $teacherOnDemand }}
+      - name: with-teacher
         when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
         template: teacher-run
+      {{- end }}
+      {{- if $gpuRun }}
+      - name: with-gpu
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $gpuModes }}'"
+        template: gpu-run
+      {{- end }}
       - name: run-optimizer
-        when: "'{{`{{workflow.parameters.mode}}`}}' !~ '{{ $teacherModes }}'"
+        when: "'{{`{{workflow.parameters.mode}}`}}' !~ '{{ $leaseModes }}'"
         template: run-optimizer
         arguments:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
     - - name: restore-serving
-        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}'"
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $leaseModes }}'"
         templateRef:
           name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
           template: restore-serving
@@ -144,23 +183,39 @@ spec:
         template: run-optimizer
         arguments:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+  {{- end }}
+  {{- if $gpuRun }}
+  # Holds the teacher run's mutex from making room until the trainer exits,
+  # so a GPU run and a teacher run never hold the room at once.
+  - name: gpu-run
+    synchronization:
+      mutex:
+        name: {{ include "cogniverse.teacherMutexName" . }}
+    steps:
+    - - name: make-room
+        templateRef:
+          name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+          template: make-room
+    - - name: run-trainer
+        template: run-trainer
+        arguments:
+          parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
+  {{- end }}
+  {{- if $leases }}
   # A run that did not succeed may have stopped before its own restore.
   - name: restore-after-optimize
     steps:
     - - name: restore-serving
-        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $teacherModes }}' && '{{`{{workflow.status}}`}}' != 'Succeeded'"
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $leaseModes }}' && '{{`{{workflow.status}}`}}' != 'Succeeded'"
         templateRef:
           name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
           template: restore-serving
-  {{- end }}
-  {{- if $teacherOnDemand }}
   {{- $teacher := printf "%s-vllm-llm-teacher" $fullName }}
   {{- $teacherPods := printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=inference-vllm_llm_teacher" .Release.Name }}
-  {{- $pauses := include "cogniverse.teacherRunPauses" . | fromJsonArray }}
   {{- $pausedServices := list }}
   {{- $servers := list }}
   {{- $consumers := list }}
-  {{- range $pauses }}
+  {{- range (include "cogniverse.teacherRunPauses" . | fromJsonArray) }}
   {{- if .service }}
   {{- $pausedServices = append $pausedServices .service }}
   {{- $servers = append $servers . }}
@@ -168,42 +223,20 @@ spec:
   {{- $consumers = append $consumers . }}
   {{- end }}
   {{- end }}
-  # Records the pause, so a search on a stopped encoder says why, stops the
-  # services the teacher needs room from and waits until their pods are gone,
-  # then starts the teacher and waits until it is ready. The ingestor stops
-  # first, while the model services it calls still serve, so a job it is
-  # running finishes or stays queued for the next run.
+  {{- if $gpuRun }}
+  # Records the pause, so a search on a stopped encoder says why, and stops
+  # the paused services, waiting until their pods are gone. The ingestor
+  # stops first, while the model services it calls still serve, so a job it
+  # is running finishes or stays queued for the next run.
+  - name: make-room
+    steps: {{- include "cogniverse.makeRoomSteps" . | nindent 4 }}
+  {{- end }}
+  {{- if $teacherOnDemand }}
+  # Makes room (records the pause, stops the paused services, the ingestor
+  # first, and waits until their pods are gone), then starts the teacher and
+  # waits until it is ready.
   - name: make-room-for-teacher
-    steps:
-    - - name: record-pause
-        template: serving-pause
-        arguments:
-          parameters:
-          - name: mode
-            value: pause-serving
-    {{- range (list $consumers $servers) }}
-    {{- if . }}
-    - {{- range . }}
-      - name: stop-{{ .deployment }}
-        template: scale-deployment
-        arguments:
-          parameters:
-          - name: deployment
-            value: {{ .deployment }}
-          - name: replicas
-            value: "0"
-      {{- end }}
-    # A stopped pod holds its memory until it exits.
-    - {{- range . }}
-      - name: gone-{{ .deployment }}
-        template: wait-pods-gone
-        arguments:
-          parameters:
-          - name: selector
-            value: {{ .selector | quote }}
-      {{- end }}
-    {{- end }}
-    {{- end }}
+    steps: {{- include "cogniverse.makeRoomSteps" . | nindent 4 }}
     - - name: start-teacher
         template: scale-deployment
         arguments:
@@ -218,15 +251,17 @@ spec:
           parameters:
           - name: deployment
             value: {{ $teacher }}
-  # Stops the teacher and waits until its pod has exited, starts the paused
-  # services at their chart replica counts and waits until each is ready,
-  # the model services before the ingestor that calls them, then clears the
-  # pause record.
+  {{- end }}
+  # Stops an on-demand teacher and waits until its pod has exited, starts the
+  # paused services at their chart replica counts and waits until each is
+  # ready, the model services before the ingestor that calls them, then
+  # clears the pause record.
   - name: restore-serving
     synchronization:
       mutex:
         name: {{ include "cogniverse.teacherMutexName" . }}
     steps:
+    {{- if $teacherOnDemand }}
     - - name: stop-teacher
         template: scale-deployment
         arguments:
@@ -241,6 +276,7 @@ spec:
           parameters:
           - name: selector
             value: {{ $teacherPods | quote }}
+    {{- end }}
     {{- range (list $servers $consumers) }}
     {{- if . }}
     - {{- range . }}
@@ -492,4 +528,115 @@ spec:
       - name: src-scripts
         mountPath: /app/scripts
       {{- end }}
+  {{- if $gpuRun }}
+  # run-optimizer in the trainer image, on the node's GPU: the base weights
+  # come read-only from the gliclass service's model cache, trained adapters
+  # are published to the adapter bucket and read back through adapter-cache.
+  - name: run-trainer
+    inputs:
+      parameters:
+      - name: mode
+      - name: tenant-id
+      - name: lookback-hours
+      - name: agents
+        value: ""
+      - name: trigger-dataset
+        value: ""
+      - name: options
+        value: ""
+      - name: stage
+        value: train
+    outputs:
+      parameters:
+      - name: outcome
+        valueFrom:
+          path: /tmp/outcome.json
+          default: ""
+    securityContext:
+      supplementalGroups: {{ toJson $gpuRunValues.supplementalGroups }}
+    container:
+      image: "{{ $gpuRunValues.image.repository }}:{{ $gpuRunValues.image.tag }}"
+      imagePullPolicy: {{ $gpuRunValues.image.pullPolicy }}
+      command: ["python", "-m", "cogniverse_runtime.optimization_cli"]
+      args:
+        - "--mode"
+        - "{{`{{inputs.parameters.mode}}`}}"
+        - "--tenant-id"
+        - "{{`{{inputs.parameters.tenant-id}}`}}"
+        - "--lookback-hours"
+        - "{{`{{inputs.parameters.lookback-hours}}`}}"
+        - "--agents"
+        - "{{`{{inputs.parameters.agents}}`}}"
+        - "--trigger-dataset"
+        - "{{`{{inputs.parameters.trigger-dataset}}`}}"
+        - "--options"
+        - "{{`{{inputs.parameters.options}}`}}"
+        - "--stage"
+        - "{{`{{inputs.parameters.stage}}`}}"
+        - "--run"
+        - "{{`{{workflow.name}}`}}"
+        - "--outcome-file"
+        - "/tmp/outcome.json"
+      env:
+      - name: BACKEND_URL
+        value: "http://{{ $fullName }}-vespa"
+      - name: BACKEND_PORT
+        value: "{{ .Values.vespa.service.ports.query }}"
+      - name: TELEMETRY_HTTP_ENDPOINT
+        value: "http://{{ $fullName }}-phoenix:{{ .Values.phoenix.service.port }}"
+      - name: TELEMETRY_OTLP_ENDPOINT
+        value: "{{ $fullName }}-phoenix:4317"
+      - name: INFERENCE_SERVICE_URLS
+        value: |-
+          {{- include "cogniverse.inferenceServiceUrls" $ | nindent 12 }}
+      - name: COGNIVERSE_INFERENCE_API_KEY
+{{ include "cogniverse.inferenceApiKeyEnv" . | nindent 8 }}
+      - name: LLM_ENDPOINT
+        value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
+      - name: LLM_ENGINE
+        value: {{ .Values.llm.engine | quote }}
+      - name: LLM_MODEL
+        value: {{ .Values.llm.model | quote }}
+      - name: HF_HOME
+        value: /hf-cache
+      {{- include "cogniverse.hubOfflineEnv" . | nindent 6 }}
+      - name: MINIO_ENDPOINT
+        value: "http://{{ $fullName }}-minio:{{ .Values.minio.service.apiPort }}"
+      - name: MINIO_ACCESS_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ $fullName }}-minio
+            key: rootUser
+      - name: MINIO_SECRET_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ $fullName }}-minio
+            key: rootPassword
+      - name: COGNIVERSE_ADAPTER_STORAGE_URI
+        value: "s3://{{ .Values.minio.adapterBucket }}"
+      - name: COGNIVERSE_ADAPTER_CACHE
+        value: /adapter-cache
+      resources:
+        {{- toYaml $gpuRunValues.resources | nindent 8 }}
+      volumeMounts:
+      - name: config
+        mountPath: /app/configs/config.json
+        subPath: config.json
+        readOnly: true
+      - name: kfd
+        mountPath: /dev/kfd
+      - name: dri
+        mountPath: /dev/dri
+      - name: router-model-cache
+        mountPath: /hf-cache
+        readOnly: true
+      - name: adapter-cache
+        mountPath: /adapter-cache
+      {{- if .Values.devMode.enabled }}
+      - name: src-libs
+        mountPath: /app/libs
+      - name: src-scripts
+        mountPath: /app/scripts
+      {{- end }}
+  {{- end }}
 {{- end }}

@@ -1,0 +1,386 @@
+"""The weekly router-adapter run on the e2e cluster.
+
+A Workflow made from the ``router-adapter`` CronWorkflow's spec stops the
+paused services under the teacher mutex, trains the tenant's GLiClass router
+adapter on the GPU from the reviewed routing decisions in its default project,
+publishes it to MinIO, registers it, records the promotion on its experiment
+span and restores serving. The gliclass sidecar then serves the published
+adapter: its holdout accuracy is the one the run measured.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from cogniverse_core.adapters import AdapterRegistry
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_CRITERIA,
+    ROUTER_INDEXES,
+    ROUTER_INSTRUCTION,
+    ROUTER_QUERY_PREFIX,
+)
+from cogniverse_core.query.serving_pause import current_serving_pause
+from cogniverse_finetuning.dataset.open_router_corpus import PHRASES, WRITTEN
+from cogniverse_finetuning.dataset.router_dataset import (
+    INDEX_OF_AGENT,
+    routed_examples,
+    router_training_split,
+)
+from cogniverse_finetuning.orchestrator import OrchestrationConfig
+from cogniverse_foundation.common.tenant_utils import (
+    SYSTEM_TENANT_ID,
+    canonical_tenant_id,
+)
+from cogniverse_foundation.inference_specs import get_inference_service_spec
+from cogniverse_vespa.config.config_store import VespaConfigStore
+from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+from tests.e2e.cluster import KUBECTL_CONTEXT
+from tests.e2e.tenants import unique_id
+from tests.e2e.test_cronworkflow_execution_e2e import (
+    _delete_workflow,
+    _failed_step_logs,
+    _require_cronworkflow,
+    _submit_workflow_from_cron,
+    _wait_for_workflow_terminal,
+    _workflow_pod_logs,
+)
+from tests.finetuning.integration.router_real import seed_routing_reviews
+from tests.utils.teacher_lease import (
+    RUNNER_TEMPLATE,
+    Kubectl,
+    ScaleStep,
+    teacher_run_plan,
+)
+
+# The run stops serving under the teacher mutex, so it runs before the session
+# leases the teacher and only when teacher runs are selected.
+pytestmark = [pytest.mark.requires_teacher_model(owns_lease=True)]
+
+NAMESPACE = "cogniverse"
+CRON = "cogniverse-router-adapter"
+TRAINING_STEP = "run-trainer"
+ADAPTER_BUCKET = "cogniverse-adapters"
+ADAPTER_FILES = [
+    "README.md",
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "router_labels.json",
+]
+PHOENIX = {
+    "grpc_endpoint": "localhost:33317",
+    "http_endpoint": "http://localhost:33006",
+}
+VESPA = {"backend_url": "http://localhost", "backend_port": 33080}
+# Measured: about 8.5 minutes for this run, 12.5 for a scheduled one that also
+# generated examples. Restoring serving may wait up to teacherRun.readyTimeout
+# (30m) for the paused vLLM encoders, so the budget is that plus the rest.
+WORKFLOW_TIMEOUT_S = 3600.0
+# Reviewed decisions per index: 64 in all, above min_router_examples (50), so
+# the run trains on them alone and generates nothing.
+PER_INDEX = 16
+
+
+def _decisions() -> list[tuple[str, str, str]]:
+    """``(query, chosen_agent, modality)``: the first ``PER_INDEX`` open-corpus
+    queries of each router index, routed to that index's agent."""
+    agent_of = {index: agent for agent, index in INDEX_OF_AGENT.items()}
+    corpus = json.loads(PHRASES.read_text()) + json.loads(WRITTEN.read_text())
+    decisions = []
+    for index in ROUTER_INDEXES:
+        queries = [row["query"] for row in corpus if row["label"] == index]
+        decisions += [(q, agent_of[index], index) for q in queries[:PER_INDEX]]
+    return decisions
+
+
+@pytest.fixture
+def cluster_telemetry():
+    """A telemetry manager on the cluster's Phoenix, as the runtime's is."""
+    from cogniverse_foundation.telemetry.config import (
+        BatchExportConfig,
+        TelemetryConfig,
+    )
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+    from cogniverse_foundation.telemetry.registry import get_telemetry_registry
+
+    TelemetryManager.reset()
+    get_telemetry_registry().clear_cache()
+    manager = TelemetryManager(
+        TelemetryConfig(
+            otlp_endpoint=PHOENIX["grpc_endpoint"],
+            provider_config=dict(PHOENIX),
+            batch_config=BatchExportConfig(use_sync_export=True),
+        )
+    )
+    yield manager
+    manager.shutdown()
+    TelemetryManager.reset()
+    get_telemetry_registry().clear_cache()
+
+
+@pytest.fixture
+def registry() -> AdapterRegistry:
+    return AdapterRegistry(store=VespaAdapterStore(**VESPA))
+
+
+def _runtime_python(script: str, *args: object, timeout: int = 300) -> dict:
+    """Run ``script`` in the runtime pod with JSON ``args`` as ``sys.argv[1]``;
+    its last stdout line, parsed."""
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "exec",
+            "deploy/cogniverse-runtime",
+            "-c",
+            "runtime",
+            "--",
+            "python3",
+            "-c",
+            script,
+            json.dumps(args),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    assert result.returncode == 0, (
+        f"runtime pod python failed: rc={result.returncode}\n"
+        f"stdout={result.stdout[-2000:]!r}\nstderr={result.stderr[-2000:]!r}"
+    )
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+_MINIO = """
+import json, os, sys
+import boto3
+bucket, prefix, delete = json.loads(sys.argv[1])
+s3 = boto3.client(
+    "s3",
+    endpoint_url=os.environ["MINIO_ENDPOINT"],
+    aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
+    aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
+)
+keys = sorted(
+    obj["Key"]
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+    for obj in page.get("Contents", []) or []
+)
+for key in keys if delete else []:
+    s3.delete_object(Bucket=bucket, Key=key)
+print(json.dumps(keys))
+"""
+
+# The gliclass service the runtime's gateway routes with, called through the
+# runtime's own client.
+_CLASSIFY = """
+import json, os, sys
+from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
+model, queries, instruction, labels, adapter = json.loads(sys.argv[1])
+url = parse_inference_service_urls(os.environ["INFERENCE_SERVICE_URLS"])["gliclass"]
+client = RemoteGliclassClient(url, model)
+print(json.dumps(client.classify(queries, instruction, labels, tuple(adapter) if adapter else None)))
+"""
+
+
+def _accuracy(predictions: list[dict[str, float]], labels: list[str]) -> float:
+    return sum(
+        max(p, key=p.get) == label for p, label in zip(predictions, labels)
+    ) / len(labels)
+
+
+def _training_outcome(workflow: str, status: dict) -> dict:
+    (node,) = [
+        n
+        for n in status["nodes"].values()
+        if n.get("type") == "Pod" and n.get("displayName") == TRAINING_STEP
+    ]
+    (outcome,) = [
+        p["value"]
+        for p in node.get("outputs", {}).get("parameters", [])
+        if p["name"] == "outcome"
+    ]
+    assert outcome, f"{workflow} {TRAINING_STEP} wrote no outcome"
+    return json.loads(outcome)
+
+
+def _experiment_span(provider, project: str, run_id: str) -> dict:
+    """The attributes of the router run's experiment span ``run_id``."""
+
+    async def read():
+        deadline = time.monotonic() + 120
+        while True:
+            end = datetime.now(timezone.utc)
+            spans = await provider.traces.get_all_spans(
+                project=project,
+                start_time=end - timedelta(hours=3),
+                end_time=end,
+                filters={"name": "experiment.gateway_router.classifier_lora"},
+            )
+            if not spans.empty:
+                rows = spans[spans["attributes.experiment.run_id"] == run_id]
+                if len(rows) == 1:
+                    return rows.iloc[0]
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    f"no single experiment span with run id {run_id} in {project}: "
+                    f"{len(spans)} experiment spans"
+                )
+            await asyncio.sleep(5)
+
+    row = asyncio.run(read())
+    return {
+        key.removeprefix("attributes."): value
+        for key, value in row.items()
+        if key.startswith("attributes.promotion.")
+        or key == "attributes.experiment.run_id"
+    }
+
+
+def _serving(kubectl: Kubectl, paused: tuple[ScaleStep, ...]) -> dict[str, tuple]:
+    """Per paused deployment: ``(spec replicas, ready replicas)``."""
+    result = {}
+    for step in paused:
+        deployment = kubectl.json("get", "deployment", step.deployment)
+        result[step.deployment] = (
+            deployment["spec"]["replicas"],
+            deployment["status"].get("readyReplicas", 0),
+        )
+    return result
+
+
+def test_the_weekly_run_trains_publishes_and_serves_a_tenant_router_adapter(
+    cluster_telemetry, registry
+):
+    _require_cronworkflow(CRON)
+    kubectl = Kubectl()
+    paused = teacher_run_plan(
+        kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
+    ).paused
+    shared = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_router")
+    tenant_id = canonical_tenant_id(unique_id("e2e_router"))
+    decisions = _decisions()
+    _, project, provider = asyncio.run(
+        seed_routing_reviews(cluster_telemetry, PHOENIX, tenant_id, decisions)
+    )
+    assert project == f"cogniverse-{tenant_id}"
+
+    try:
+        workflow = _submit_workflow_from_cron(CRON, parameters={"tenant-id": tenant_id})
+        try:
+            status = _wait_for_workflow_terminal(workflow, timeout_s=WORKFLOW_TIMEOUT_S)
+            if status.get("phase") != "Succeeded":
+                pytest.fail(
+                    f"{workflow} phase={status.get('phase')!r} "
+                    f"message={status.get('message')!r}\n"
+                    f"{_failed_step_logs(workflow, status)}\n"
+                    f"{_workflow_pod_logs(workflow)[-4000:]}"
+                )
+            outcome = _training_outcome(workflow, status)
+        finally:
+            _delete_workflow(workflow)
+
+        row = registry.get_adapter(outcome["adapter_id"])
+        run_name = row.adapter_uri.removeprefix(f"s3://{ADAPTER_BUCKET}/{tenant_id}/")
+        assert re.fullmatch(r"classifier_gateway_router_\d{8}_\d{6}_\d{6}", run_name), (
+            row.adapter_uri
+        )
+        assert outcome == {
+            "status": outcome["promotion"]["decision"],
+            "tenant_id": tenant_id,
+            "adapter_id": row.adapter_id,
+            "adapter_uri": row.adapter_uri,
+            "shared_adapter_id": shared.adapter_id if shared else None,
+            "promotion": row.metrics["promotion"],
+            "counts": {
+                "real": 0,
+                "annotated": len(decisions),
+                "generated": 0,
+                "open": 0,
+            },
+            "router_thresholds": row.metrics["router_thresholds"],
+        }
+        assert (row.tenant_id, row.agent_type, row.model_type, row.status) == (
+            tenant_id,
+            "gateway_router",
+            "classifier",
+            "active" if outcome["status"] == "promote" else "inactive",
+        )
+
+        span = _experiment_span(
+            cluster_telemetry.get_provider(
+                tenant_id=tenant_id, project_name="experiments"
+            ),
+            cluster_telemetry.config.get_project_name(tenant_id, "experiments"),
+            row.experiment_run_id,
+        )
+        assert span == {
+            "experiment.run_id": row.experiment_run_id,
+            **{
+                f"promotion.{field}": value
+                for field, value in outcome["promotion"].items()
+                if value is not None
+            },
+        }
+
+        assert _runtime_python(_MINIO, ADAPTER_BUCKET, f"{tenant_id}/", False) == [
+            f"{tenant_id}/{run_name}/{name}" for name in ADAPTER_FILES
+        ]
+
+        defaults = OrchestrationConfig(
+            tenant_id=tenant_id,
+            project=project,
+            model_type="classifier",
+            agent_type="gateway_router",
+        )
+        reviewed = asyncio.run(routed_examples(provider, project, ROUTER_INDEXES))
+        _, _, holdout = router_training_split(
+            reviewed,
+            [],
+            [],
+            defaults.router_holdout_fraction,
+            defaults.router_validation_fraction,
+            defaults.seed,
+        )
+        # The text the gateway sends the service for a query.
+        queries = [f"{ROUTER_QUERY_PREFIX}{e.query}" for e in holdout]
+        labels = [e.label for e in holdout]
+        model = get_inference_service_spec("gliclass").model_id
+
+        def served(adapter):
+            return _runtime_python(
+                _CLASSIFY,
+                model,
+                queries,
+                ROUTER_INSTRUCTION,
+                dict(ROUTER_CRITERIA),
+                adapter,
+            )
+
+        base = [shared.adapter_id, shared.adapter_uri] if shared else None
+        assert (
+            _accuracy(served([row.adapter_id, row.adapter_uri]), labels),
+            _accuracy(served(base), labels),
+        ) == (
+            outcome["promotion"]["candidate_accuracy"],
+            outcome["promotion"]["base_accuracy"],
+        )
+
+        assert _serving(kubectl, paused) == {
+            step.deployment: (step.replicas, step.replicas) for step in paused
+        }
+        assert current_serving_pause(VespaConfigStore(**VESPA)) is None
+    finally:
+        for adapter in registry.list_adapters(tenant_id, agent_type="gateway_router"):
+            registry.delete_adapter(adapter.adapter_id)
+        _runtime_python(_MINIO, ADAPTER_BUCKET, f"{tenant_id}/", True)

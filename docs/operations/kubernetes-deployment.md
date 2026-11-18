@@ -648,8 +648,9 @@ Pod memory requests on this host (values.k3s.yaml + values.rocm.yaml) total
 5.85 GiB under 12Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25
 under 2Gi, the code encoder 1.70 under 2Gi, the quality monitor 0.59 under
 1Gi). With the e2e cluster's face service and one 4 GiB workflow step that is
-120 GiB of the 123.46 GiB node; a teacher run stops 38 GiB and starts 20 GiB
-(`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`).
+120 GiB of the 123.46 GiB node; a teacher run stops 38 GiB and starts 20 GiB,
+and a GPU run stops the same 38 GiB and runs a 12 GiB trainer in place of the
+workflow step (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`).
 
 #### Pods that allocate without a fraction
 

@@ -1426,6 +1426,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if library_env["minio_endpoint"]:
         system_config.minio_endpoint = library_env["minio_endpoint"]
         updated = True
+    # COGNIVERSE_ADAPTER_CACHE: where this pod downloads adapters published
+    # to object storage (resolve_adapter_path reads it from SystemConfig).
+    if os.environ.get("COGNIVERSE_ADAPTER_CACHE"):
+        system_config.adapter_cache_dir = os.environ["COGNIVERSE_ADAPTER_CACHE"]
+        updated = True
     # Semantic router: the chart turns routing on by default and points the
     # runtime at the in-cluster router Service. Absent env (local/dev), routing
     # stays disabled and agents call the backend directly.
