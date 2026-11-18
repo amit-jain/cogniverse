@@ -77,14 +77,15 @@ argo:
         tag: "0.1.0-dev"
         pullPolicy: Never
       # Guaranteed QoS (requests == limits): the trainer holds the base model,
-      # the adapter and the ROCm runtime for the whole run.
+      # the adapter and the ROCm runtime for the whole run. Measured cgroup
+      # peak 6.74 GiB; the request is that x1.25.
       resources:
         requests:
           cpu: "4"
-          memory: 12Gi
+          memory: 8704Mi
         limits:
           cpu: "8"
-          memory: 12Gi
+          memory: 8704Mi
       # The node's render (992) and video (44) groups own /dev/kfd and
       # /dev/dri/renderD*.
       supplementalGroups: [992, 44]

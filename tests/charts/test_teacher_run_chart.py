@@ -705,8 +705,8 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
         optimizer["container"]["args"],
     )
     assert container["resources"] == {
-        "requests": {"cpu": "4", "memory": "12Gi"},
-        "limits": {"cpu": "8", "memory": "12Gi"},
+        "requests": {"cpu": "4", "memory": "8704Mi"},
+        "limits": {"cpu": "8", "memory": "8704Mi"},
     }
     env = {e["name"]: e for e in container["env"]}
     shared = {e["name"] for e in optimizer["container"]["env"]}

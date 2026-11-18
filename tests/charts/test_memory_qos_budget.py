@@ -463,11 +463,11 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     total = _scheduled_memory_gib(documents)
     budget = _host_budget(total, _trainer_gib(documents))
 
-    assert (total, _trainer_gib(documents)) == (117.375, 12.0)
+    assert (total, _trainer_gib(documents)) == (117.375, 8.5)
     assert budget == {
         "serving": 123.375,
         "teacher run": 105.375,
-        "router run": 93.375,
+        "router run": 89.875,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
