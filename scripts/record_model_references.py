@@ -330,9 +330,9 @@ def record_gliclass() -> None:
     from cogniverse_core.common.router_vocabulary import (
         ROUTER_CRITERIA,
         ROUTER_INSTRUCTION,
+        ROUTER_QUERY_PREFIX,
     )
     from cogniverse_finetuning.training.classifier_trainer import (
-        QUERY_PREFIX,
         ClassifierFinetuner,
         RouterLabels,
     )
@@ -375,7 +375,7 @@ def record_gliclass() -> None:
             "recorded_by": "scripts/record_model_references.py",
             "instruction": labels.instruction,
             "labels": labels.criteria,
-            "texts": [f"{QUERY_PREFIX}{query}" for query in GLICLASS_QUERIES],
+            "texts": [f"{ROUTER_QUERY_PREFIX}{query}" for query in GLICLASS_QUERIES],
             "adapter_dir": str(adapter_dir.relative_to(REPO_ROOT)),
             "base": ClassifierFinetuner.predict(base, None, GLICLASS_QUERIES, labels),
             "adapter": ClassifierFinetuner.predict(

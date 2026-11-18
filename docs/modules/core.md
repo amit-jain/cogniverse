@@ -1312,6 +1312,9 @@ synthetic generator and the trainer: `RouterIndex`/`ROUTER_INDEXES` (`video`,
 `short_phrase`, `request`, `description`) and `QueryStyle`/`QUERY_STYLES` with
 `query_style(query)`: `question` when the query ends with "?" or opens with an
 interrogative, `phrase` when it is at most four words, else `description`.
+`ROUTER_INSTRUCTION`, `ROUTER_CRITERIA` and `ROUTER_QUERY_PREFIX` (`"search: "`,
+put before every query the router's adapters see, in training and serving)
+are the router's prompt.
 
 ```python
 from cogniverse_core.approval import (
@@ -2671,6 +2674,17 @@ threshold)` contract over `/predict_entities`. Modal endpoints use
 `COGNIVERSE_INFERENCE_API_KEY`; non-Modal endpoints use `api_key`.
 Cache keys include a one-way fingerprint of the credential snapshot used to
 construct the client.
+
+### RemoteGliclassClient (model_loaders.py)
+
+`RemoteGliclassClient.classify(texts, instruction, labels, adapter=None)` posts
+to the GLiClass router service's `/classify` and returns, per text, each
+label's probability in label order; `adapter` is `(adapter_id, adapter_uri)`.
+An answer naming another model or adapter, or not holding exactly one
+prediction per text over exactly the labels sent, raises `ValueError`; a 424
+raises `GliclassAdapterUnavailable` (`adapter_id`, `adapter_uri`, `reason`); a
+transport or HTTP failure raises as itself. `GLICLASS_REQUEST_TIMEOUT_S` bounds
+each request.
 
 ### RemoteClapClient (model_loaders.py)
 

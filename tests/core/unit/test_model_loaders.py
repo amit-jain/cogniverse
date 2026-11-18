@@ -623,34 +623,40 @@ class TestGlinerDevice:
 
 
 @pytest.mark.unit
+def _serve_sidecar(handler_fn):
+    """A real HTTP server answering every POST with ``handler_fn(path, body,
+    authorization) -> (status, payload_bytes)``."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length)
+            status, payload = handler_fn(
+                self.path,
+                body,
+                self.headers.get("Authorization"),
+            )
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
 class TestRemoteGlinerClientHTTPContract:
     """Exercise RemoteGlinerClient against a real sidecar-shaped HTTP server."""
 
     def _serve(self, handler_fn):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        class _Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", 0))
-                body = self.rfile.read(length)
-                status, payload = handler_fn(
-                    self.path,
-                    body,
-                    self.headers.get("Authorization"),
-                )
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def log_message(self, *a):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        return server, f"http://127.0.0.1:{server.server_address[1]}"
+        return _serve_sidecar(handler_fn)
 
     def test_entities_round_trip_with_exact_request_payload(self):
         import json
@@ -1816,3 +1822,224 @@ def test_colpali_processor_loads_its_pinned_revision(
     ]
     assert set(calls[0][2]) == {"dtype"}
     assert calls[1][2] == {"revision": processor_revision}
+
+
+GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
+ROUTER_LABELS = {
+    "video": "Videos: recordings with motion over time",
+    "image": "Photos and images: single still pictures",
+}
+# The served sidecar's answer for these two texts (recorded shape).
+GLICLASS_PREDICTIONS = [
+    {"video": 0.945, "image": 0.055},
+    {"video": 0.042, "image": 0.958},
+]
+
+
+def _gliclass_answer(adapter_id=None, predictions=None, model=GLICLASS_MODEL):
+    import json
+
+    return json.dumps(
+        {
+            "predictions": GLICLASS_PREDICTIONS if predictions is None else predictions,
+            "model": model,
+            "model_revision": "885af1af8a07edf4ed34df83ca0d995ed8201283",
+            "adapter_id": adapter_id,
+        }
+    ).encode()
+
+
+class TestRemoteGliclassClientHTTPContract:
+    """Exercise RemoteGliclassClient against a real sidecar-shaped HTTP server."""
+
+    TEXTS = ["search: man lifting", "search: a yellow t"]
+
+    def test_scores_round_trip_with_the_exact_request(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        seen = {}
+
+        def handler(path, body, authorization):
+            seen.update(path=path, payload=json.loads(body), auth=authorization)
+            return 200, _gliclass_answer()
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                self.TEXTS, "Which collection?", ROUTER_LABELS
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == {
+            "path": "/classify",
+            "payload": {
+                "queries": self.TEXTS,
+                "instruction": "Which collection?",
+                "labels": ROUTER_LABELS,
+                "adapter": None,
+                "model": GLICLASS_MODEL,
+            },
+            "auth": None,
+        }
+        assert scores == GLICLASS_PREDICTIONS
+
+    def test_an_adapter_is_named_in_the_request_and_echoed_in_the_answer(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        seen = {}
+
+        def handler(path, body, authorization):
+            seen["adapter"] = json.loads(body)["adapter"]
+            return 200, _gliclass_answer(adapter_id="tenant-a-v3")
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                self.TEXTS,
+                "Which collection?",
+                ROUTER_LABELS,
+                adapter=("tenant-a-v3", "s3://router-adapters/tenant-a/v3"),
+            )
+        finally:
+            server.shutdown()
+
+        assert seen["adapter"] == {
+            "id": "tenant-a-v3",
+            "uri": "s3://router-adapters/tenant-a/v3",
+        }
+        assert scores == GLICLASS_PREDICTIONS
+
+    def test_an_unloadable_adapter_raises_the_named_error(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GliclassAdapterUnavailable,
+            RemoteGliclassClient,
+        )
+
+        def handler(path, body, authorization):
+            return 424, json.dumps(
+                {
+                    "error": "adapter_unavailable",
+                    "adapter_id": "tenant-a-v3",
+                    "adapter_uri": "s3://router-adapters/tenant-a/v3",
+                    "reason": "FileNotFoundError: no objects under s3://router-adapters/tenant-a/v3",
+                }
+            ).encode()
+
+        server, url = _serve_sidecar(handler)
+        try:
+            with pytest.raises(GliclassAdapterUnavailable) as caught:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    self.TEXTS,
+                    "Which collection?",
+                    ROUTER_LABELS,
+                    adapter=("tenant-a-v3", "s3://router-adapters/tenant-a/v3"),
+                )
+        finally:
+            server.shutdown()
+
+        assert (
+            caught.value.adapter_id,
+            caught.value.adapter_uri,
+            caught.value.reason,
+        ) == (
+            "tenant-a-v3",
+            "s3://router-adapters/tenant-a/v3",
+            "FileNotFoundError: no objects under s3://router-adapters/tenant-a/v3",
+        )
+
+    @pytest.mark.parametrize(
+        "answer, message",
+        [
+            (
+                lambda: _gliclass_answer(model="other/model"),
+                "names model 'other/model', not 'knowledgator/gliclass-v4-edge'",
+            ),
+            (
+                lambda: _gliclass_answer(adapter_id="tenant-b"),
+                "names adapter 'tenant-b', not None",
+            ),
+            (
+                lambda: _gliclass_answer(predictions=GLICLASS_PREDICTIONS[:1]),
+                "must hold one prediction per text (2)",
+            ),
+            (
+                lambda: _gliclass_answer(
+                    predictions=[{"image": 0.1, "video": 0.9}, GLICLASS_PREDICTIONS[1]]
+                ),
+                "prediction 0 must have exactly the labels ['video', 'image']",
+            ),
+            (
+                lambda: _gliclass_answer(
+                    predictions=[{"video": True, "image": 0.1}, GLICLASS_PREDICTIONS[1]]
+                ),
+                "prediction 0 label 'video' must be a number",
+            ),
+        ],
+        ids=["model", "adapter", "count", "labels", "value"],
+    )
+    def test_an_answer_the_router_cannot_use_is_refused(self, answer, message):
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        server, url = _serve_sidecar(lambda path, body, auth: (200, answer()))
+        try:
+            with pytest.raises(ValueError) as caught:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    self.TEXTS, "Which collection?", ROUTER_LABELS
+                )
+        finally:
+            server.shutdown()
+
+        assert str(caught.value) == (
+            f"Remote GLiClass response from {url}/classify {message}"
+        )
+
+    def test_a_service_that_is_down_raises_the_transport_error(self):
+        import requests
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        client = RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL)
+
+        with pytest.raises(requests.ConnectionError):
+            client.classify(self.TEXTS, "Which collection?", ROUTER_LABELS)
+
+    def test_concurrent_requests_each_get_their_own_scores(self):
+        import json
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        def handler(path, body, authorization):
+            index = int(json.loads(body)["queries"][0].removeprefix("search: q"))
+            share = index / 10
+            return 200, _gliclass_answer(
+                predictions=[{"video": share, "image": 1 - share}]
+            )
+
+        server, url = _serve_sidecar(handler)
+        client = RemoteGliclassClient(url, GLICLASS_MODEL)
+        barrier = threading.Barrier(8)
+
+        def classify(index):
+            barrier.wait(timeout=5)
+            return client.classify(
+                [f"search: q{index}"], "Which collection?", ROUTER_LABELS
+            )
+
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                answers = list(pool.map(classify, range(8)))
+        finally:
+            server.shutdown()
+
+        assert answers == [
+            [{"video": index / 10, "image": 1 - index / 10}] for index in range(8)
+        ]

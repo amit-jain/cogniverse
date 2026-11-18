@@ -21,12 +21,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
 from cogniverse_finetuning.dataset.router_dataset import RouterExample
 from cogniverse_finetuning.training.errors import LoRAApplicationError
 
 logger = logging.getLogger(__name__)
 
-QUERY_PREFIX = "search: "
 LORA_TARGET_MODULES = ("query_proj", "key_proj", "value_proj", "dense")
 ROUTER_LABELS_FILE = "router_labels.json"
 ADAPTER_DIR = "adapter"
@@ -316,7 +316,7 @@ def _load_base_pipe(model, model_dir: str, device: str):
 
 
 def _logits(model, pipe, queries: Sequence[str], labels: RouterLabels):
-    texts = [f"{QUERY_PREFIX}{q}" for q in queries]
+    texts = [f"{ROUTER_QUERY_PREFIX}{q}" for q in queries]
     criteria = list(labels.criteria.values())
     inputs = pipe.prepare_inputs(
         texts, criteria, same_labels=True, prompt=labels.instruction

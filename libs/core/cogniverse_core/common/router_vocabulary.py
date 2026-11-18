@@ -15,6 +15,9 @@ QUERY_STYLES: tuple[QueryStyle, ...] = get_args(QueryStyle)
 QueryKind = Literal["question", "short_phrase", "request", "description"]
 QUERY_KINDS: tuple[QueryKind, ...] = get_args(QueryKind)
 
+# What the router's adapters see before each query, in training and serving.
+ROUTER_QUERY_PREFIX = "search: "
+
 ROUTER_INSTRUCTION = (
     "Which collection should be searched to find what this search is looking for?"
 )

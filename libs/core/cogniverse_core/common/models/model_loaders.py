@@ -29,6 +29,7 @@ from typing import (
     Mapping,
     Optional,
     Protocol,
+    Sequence,
     Tuple,
     runtime_checkable,
 )
@@ -1848,6 +1849,120 @@ class RemoteGlinerClient:
             )
             raise
         return self._validated_entities(data)
+
+
+GLICLASS_REQUEST_TIMEOUT_S = 30.0
+"""Per-request budget for the GLiClass router service. A warm request scores
+in about 0.4 s on 8 CPU threads (measured on the host for one query); the
+first request naming an adapter also fetches the adapter and loads it."""
+
+
+class GliclassAdapterUnavailable(RuntimeError):
+    """The router service could not fetch or load the adapter a request named."""
+
+    def __init__(self, adapter_id: str, adapter_uri: str, reason: str) -> None:
+        super().__init__(f"router adapter {adapter_id} ({adapter_uri}): {reason}")
+        self.adapter_id = adapter_id
+        self.adapter_uri = adapter_uri
+        self.reason = reason
+
+
+class RemoteGliclassClient:
+    """HTTP client for the GLiClass router service.
+
+    ``classify`` sends texts exactly as given (the router prefixes its own
+    queries) and returns, per text, each label's probability in label order.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        model_name: str,
+        api_key: Optional[str] = None,
+        logger: Optional[logging.Logger] = None,
+        *,
+        timeout: float = GLICLASS_REQUEST_TIMEOUT_S,
+    ) -> None:
+        self._url = url.rstrip("/")
+        self._model_name = model_name
+        self._timeout = timeout
+        self._logger = logger or logging.getLogger(__name__)
+        self._session = requests.Session()
+        self._session.headers.update(_resolved_inference_headers(self._url, api_key))
+
+    def _close(self) -> None:
+        self._session.close()
+
+    def classify(
+        self,
+        texts: Sequence[str],
+        instruction: str,
+        labels: Mapping[str, str],
+        adapter: Optional[Tuple[str, str]] = None,
+    ) -> List[Dict[str, float]]:
+        """``adapter`` is ``(adapter_id, adapter_uri)``; None scores with the
+        base model. Raises ``GliclassAdapterUnavailable`` when the service
+        cannot load the adapter, and the transport error on an outage."""
+        endpoint = f"{self._url}/classify"
+        payload = {
+            "queries": list(texts),
+            "instruction": instruction,
+            "labels": dict(labels),
+            "adapter": {"id": adapter[0], "uri": adapter[1]} if adapter else None,
+            "model": self._model_name,
+        }
+        try:
+            resp = self._session.post(endpoint, json=payload, timeout=self._timeout)
+            if resp.status_code == 424:
+                body = resp.json()
+                raise GliclassAdapterUnavailable(
+                    body["adapter_id"], body["adapter_uri"], body["reason"]
+                )
+            resp.raise_for_status()
+            data = resp.json()
+        except GliclassAdapterUnavailable:
+            raise
+        except Exception as exc:
+            self._logger.error(
+                "Remote GLiClass classify failed (url=%s): %s", self._url, exc
+            )
+            raise
+        return self._validated(data, len(payload["queries"]), list(labels), adapter)
+
+    def _validated(
+        self,
+        data: Any,
+        count: int,
+        labels: List[str],
+        adapter: Optional[Tuple[str, str]],
+    ) -> List[Dict[str, float]]:
+        prefix = f"Remote GLiClass response from {self._url}/classify"
+        if not isinstance(data, dict):
+            raise ValueError(f"{prefix} must be a JSON object")
+        if data.get("model") != self._model_name:
+            raise ValueError(
+                f"{prefix} names model {data.get('model')!r}, not {self._model_name!r}"
+            )
+        expected_adapter = adapter[0] if adapter else None
+        if data.get("adapter_id") != expected_adapter:
+            raise ValueError(
+                f"{prefix} names adapter {data.get('adapter_id')!r}, "
+                f"not {expected_adapter!r}"
+            )
+        predictions = data.get("predictions")
+        if not isinstance(predictions, list) or len(predictions) != count:
+            raise ValueError(f"{prefix} must hold one prediction per text ({count})")
+        for index, prediction in enumerate(predictions):
+            if not isinstance(prediction, dict) or list(prediction) != labels:
+                raise ValueError(
+                    f"{prefix} prediction {index} must have exactly the labels {labels}"
+                )
+            for label, value in prediction.items():
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(
+                        f"{prefix} prediction {index} label {label!r} must be a number"
+                    )
+        return predictions
 
 
 def get_or_load_gliner(
