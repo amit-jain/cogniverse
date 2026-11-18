@@ -42,8 +42,8 @@ from cogniverse_finetuning.dataset.open_router_corpus import load_open_router_co
 from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExtractor
 from cogniverse_finetuning.dataset.router_dataset import (
     RouterExample,
-    group_split,
     routed_examples,
+    router_training_split,
     style_mix,
 )
 from cogniverse_finetuning.dataset.synthetic_reader import (
@@ -449,6 +449,7 @@ class OrchestrationConfig:
     # Classifier router (model_type="classifier")
     min_router_examples: int = 50
     router_holdout_fraction: float = 0.2
+    router_validation_fraction: float = 0.15
     head_learning_rate: float = 1e-5
     lora_r: int = 16
     lora_alpha: int = 32
@@ -945,9 +946,10 @@ class FinetuningOrchestrator:
 
         Reviewed routing decisions are the real examples; below
         ``min_router_examples`` the shortfall is requested as generated router
-        queries through the approval workflow. The holdout is a group split of
-        the reviewed examples (of the generated ones when a tenant has none),
-        and base, active adapter and candidate are scored on it. The adapter
+        queries through the approval workflow. The holdout and the validation
+        set that picks the best epoch are group splits of the reviewed examples
+        (of the generated ones when a tenant has none), and base, active
+        adapter and candidate are scored on the holdout. The adapter
         is always registered and is activated only when ``decide_promotion``
         says ``promote``.
         """
@@ -1016,15 +1018,24 @@ class FinetuningOrchestrator:
                 f"min_router_examples={config.min_router_examples}"
             )
 
-        split_source = reviewed or generated or opened
-        split_train, holdout = group_split(
-            split_source, config.router_holdout_fraction, config.seed
+        train, validation, holdout = router_training_split(
+            reviewed,
+            generated,
+            opened,
+            config.router_holdout_fraction,
+            config.router_validation_fraction,
+            config.seed,
         )
-        train = split_train + (generated if reviewed else [])
         if not holdout:
             raise ValueError(
                 f"gateway_router training for {config.tenant_id} has no holdout: "
                 "every label of its examples has a single group"
+            )
+        if not validation:
+            raise ValueError(
+                f"gateway_router training for {config.tenant_id} has no "
+                "validation examples: every label left after the holdout has a "
+                "single group"
             )
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
@@ -1043,7 +1054,7 @@ class FinetuningOrchestrator:
         if shared is not None:
             training_config["init_adapter_dir"] = shared.adapter_path
         trained = await self._create_backend(config).train_classifier(
-            train, labels, config.base_model, output_dir, training_config
+            train, validation, labels, config.base_model, output_dir, training_config
         )
 
         active = await asyncio.to_thread(
@@ -1081,6 +1092,7 @@ class FinetuningOrchestrator:
                 "counts": counts,
                 "generated_requested": requested,
                 "train_examples": len(train),
+                "validation_examples": len(validation),
                 "holdout_examples": len(holdout),
                 "style_mix": style_mix(train),
                 "promotion": asdict(decision),

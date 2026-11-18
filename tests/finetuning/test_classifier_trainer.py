@@ -54,7 +54,7 @@ WORDS = [
 ]
 
 
-def _examples(n: int, label_of) -> list[RouterExample]:
+def _examples(n: int, label_of, group: str = "g") -> list[RouterExample]:
     rows = []
     for i in range(n):
         query = f"{WORDS[i % len(WORDS)]} {WORDS[(i * 5 + 3) % len(WORDS)]}"
@@ -64,12 +64,19 @@ def _examples(n: int, label_of) -> list[RouterExample]:
                 query=query,
                 label=label,
                 source="generated",
-                group=f"g{i}",
+                group=f"{group}{i}",
                 style="phrase",
-                origin=f"item:{i}",
+                origin=f"item:{group}{i}",
             )
         )
     return rows
+
+
+VALIDATION = _examples(4, lambda i: list(LABELS.criteria)[i % 4], group="v")
+# Training toward one label lowers its validation loss every epoch, so the
+# trained weights, not the starting ones, are saved.
+VIDEO = _examples(16, lambda i: "video")
+VIDEO_VALIDATION = _examples(4, lambda i: "video", group="v")
 
 
 @pytest.fixture
@@ -83,13 +90,12 @@ async def test_lora_wraps_every_attention_and_dense_linear(base, tmp_path):
     from safetensors.torch import load_file
 
     finetuner = ClassifierFinetuner(base_model=base, output_dir=str(tmp_path / "out"))
-    result = await finetuner.train(
-        _examples(16, lambda i: list(LABELS.criteria)[i % 4]), LABELS, CONFIG
-    )
+    result = await finetuner.train(VIDEO, LABELS, CONFIG, VIDEO_VALIDATION)
 
     layers = GLiClassModel.from_pretrained(base).config.encoder_config.num_hidden_layers
     assert result["metrics"]["wrapped_linears"] == 6 * layers
     assert [e["epoch"] for e in result["metrics"]["epochs"]] == [1, 2]
+    assert result["metrics"]["best_epoch"] == 2
     saved = load_file(f"{result['adapter_path']}/adapter_model.safetensors")
     lora_keys = {k for k in saved if "lora_" in k}
     assert len(lora_keys) == 2 * 6 * layers
@@ -176,9 +182,10 @@ async def test_every_head_outside_the_encoder_trains_and_is_saved(base, tmp_path
     from safetensors.torch import load_file
 
     result = await ClassifierFinetuner(base, str(tmp_path / "out")).train(
-        _examples(16, lambda i: list(LABELS.criteria)[i % 4]), LABELS, CONFIG
+        VIDEO, LABELS, CONFIG, VIDEO_VALIDATION
     )
 
+    assert result["metrics"]["best_epoch"] == 2
     original = GLiClassModel.from_pretrained(base)
     heads = {
         name: tensor
@@ -219,7 +226,10 @@ async def test_a_trained_adapter_reloads_to_identical_predictions(base, tmp_path
 
     finetuner = ClassifierFinetuner(base_model=base, output_dir=str(tmp_path / "out"))
     result = await finetuner.train(
-        _examples(16, lambda i: list(LABELS.criteria)[i % 4]), LABELS, CONFIG
+        _examples(16, lambda i: list(LABELS.criteria)[i % 4]),
+        LABELS,
+        CONFIG,
+        VALIDATION,
     )
     queries = ["man lifting", "music speech", "forms reports", "yellow photos"]
 
@@ -251,6 +261,7 @@ async def test_training_moves_the_held_label_up(base, tmp_path):
         _examples(24, lambda i: target),
         LABELS,
         {**CONFIG, "epochs": 6, "learning_rate": 5e-3, "head_learning_rate": 5e-3},
+        _examples(3, lambda i: target, group="v"),
     )
 
     after = [
@@ -269,6 +280,7 @@ async def test_absent_target_modules_raise_lora_application_error(base, tmp_path
             _examples(8, lambda i: "video"),
             LABELS,
             {**CONFIG, "target_modules": ["no_such_proj"]},
+            VALIDATION,
         )
 
     assert raised.value.target_modules == ["no_such_proj"]
@@ -276,14 +288,16 @@ async def test_absent_target_modules_raise_lora_application_error(base, tmp_path
 
 
 async def test_concurrent_trainings_match_their_solo_runs(base, tmp_path):
-    examples = _examples(16, lambda i: list(LABELS.criteria)[i % 4])
     queries = ["man lifting", "music speech"]
 
     async def run(name, seed):
         finetuner = ClassifierFinetuner(
             base_model=base, output_dir=str(tmp_path / name)
         )
-        result = await finetuner.train(examples, LABELS, {**CONFIG, "seed": seed})
+        result = await finetuner.train(
+            VIDEO, LABELS, {**CONFIG, "seed": seed}, VIDEO_VALIDATION
+        )
+        assert result["metrics"]["best_epoch"] == 2
         return ClassifierFinetuner.predict(
             base, result["adapter_path"], queries, LABELS
         )
@@ -307,7 +321,7 @@ async def test_the_local_backend_trains_and_returns_the_saved_adapter(base, tmp_
     examples = _examples(16, lambda i: list(LABELS.criteria)[i % 4])
 
     result = await backend.train_classifier(
-        examples, LABELS, base, str(tmp_path / "out"), CONFIG
+        examples, VALIDATION, LABELS, base, str(tmp_path / "out"), CONFIG
     )
 
     assert (result.job_id, result.adapter_path) == (
@@ -327,13 +341,14 @@ async def test_training_from_a_shared_adapter_starts_from_its_weights(base, tmp_
     from safetensors.torch import load_file
 
     shared = await ClassifierFinetuner(base, str(tmp_path / "shared")).train(
-        _examples(16, lambda i: "video"), LABELS, CONFIG
+        _examples(16, lambda i: "video"), LABELS, CONFIG, VALIDATION
     )
 
     tenant = await ClassifierFinetuner(base, str(tmp_path / "tenant")).train(
         _examples(16, lambda i: "audio"),
         LABELS,
         {**CONFIG, "epochs": 0, "init_adapter_dir": shared["adapter_path"]},
+        VALIDATION,
     )
 
     started = load_file(f"{tenant['adapter_path']}/adapter_model.safetensors")
@@ -349,7 +364,7 @@ async def test_training_from_a_shared_adapter_starts_from_its_weights(base, tmp_
 
 async def test_a_shared_adapter_with_other_lora_settings_is_refused(base, tmp_path):
     shared = await ClassifierFinetuner(base, str(tmp_path / "shared")).train(
-        _examples(8, lambda i: "video"), LABELS, CONFIG
+        _examples(8, lambda i: "video"), LABELS, CONFIG, VALIDATION
     )
 
     with pytest.raises(ValueError) as raised:
@@ -357,6 +372,7 @@ async def test_a_shared_adapter_with_other_lora_settings_is_refused(base, tmp_pa
             _examples(8, lambda i: "audio"),
             LABELS,
             {**CONFIG, "lora_r": 8, "init_adapter_dir": shared["adapter_path"]},
+            VALIDATION,
         )
 
     assert str(raised.value) == (
@@ -367,7 +383,7 @@ async def test_a_shared_adapter_with_other_lora_settings_is_refused(base, tmp_pa
 
 async def test_a_shared_adapter_with_other_labels_is_refused(base, tmp_path):
     shared = await ClassifierFinetuner(base, str(tmp_path / "shared")).train(
-        _examples(8, lambda i: "video"), LABELS, CONFIG
+        _examples(8, lambda i: "video"), LABELS, CONFIG, VALIDATION
     )
     other = RouterLabels(
         instruction=LABELS.instruction,
@@ -379,9 +395,111 @@ async def test_a_shared_adapter_with_other_labels_is_refused(base, tmp_path):
             _examples(8, lambda i: "audio"),
             other,
             {**CONFIG, "init_adapter_dir": shared["adapter_path"]},
+            VALIDATION,
         )
 
     assert str(raised.value) == (
         f"shared adapter {shared['adapter_path']} was trained with other router "
         "labels than this run's"
+    )
+
+
+def test_the_best_epoch_is_the_trained_one_with_highest_accuracy_then_lowest_loss():
+    from cogniverse_finetuning.training.classifier_trainer import _best_epoch
+
+    def rows(*scores):
+        return [
+            {"epoch": epoch, "accuracy": accuracy, "loss": loss}
+            for epoch, (accuracy, loss) in enumerate(scores)
+        ]
+
+    assert _best_epoch(rows((0.25, 1.4), (0.5, 0.9), (0.75, 0.8), (0.5, 0.2))) == 2
+    assert _best_epoch(rows((0.25, 1.4), (0.75, 0.8), (0.75, 0.6), (0.75, 0.7))) == 2
+    assert _best_epoch(rows((0.25, 1.4), (0.75, 0.6), (0.5, 0.4), (0.75, 0.6))) == 1
+    assert _best_epoch(rows((1.0, 0.1), (0.5, 0.5), (0.75, 0.3))) == 2
+    assert _best_epoch(rows((0.9, 0.1))) == 0
+
+
+async def test_the_saved_adapter_is_the_best_validation_epoch(base, tmp_path):
+    """Validation labels the held queries as the base predicts them while
+    training pulls them to another label, so the first epoch is the best."""
+    import math
+
+    held = ["man lifting", "people shoveling", "yellow photos"]
+    validation = [
+        RouterExample(
+            query=query,
+            label="image",
+            source="annotated",
+            group=f"v{i}",
+            style="phrase",
+            origin=f"item:v{i}",
+        )
+        for i, query in enumerate(held)
+    ]
+
+    result = await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+        _examples(24, lambda i: "video"),
+        LABELS,
+        {**CONFIG, "epochs": 4, "learning_rate": 5e-3, "head_learning_rate": 5e-3},
+        validation,
+    )
+
+    scores = result["metrics"]["validation"]
+    assert [row["epoch"] for row in scores] == [0, 1, 2, 3, 4]
+    losses = [row["loss"] for row in scores]
+    assert losses == sorted(losses)
+    assert result["metrics"]["best_epoch"] == 1
+    reloaded = ClassifierFinetuner.predict(base, result["adapter_path"], held, LABELS)
+    loss = -sum(math.log(p["image"]) for p in reloaded) / len(held)
+    assert math.isclose(loss, scores[1]["loss"], abs_tol=1e-5)
+    assert not math.isclose(loss, scores[-1]["loss"], abs_tol=1e-3)
+
+
+async def test_an_empty_validation_set_is_refused(base, tmp_path):
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+            _examples(8, lambda i: "video"), LABELS, CONFIG, []
+        )
+
+    assert str(raised.value) == (
+        "router training needs validation examples to choose the best epoch"
+    )
+    assert not (tmp_path / "out").exists()
+
+
+async def test_validation_labels_outside_the_criteria_are_refused(base, tmp_path):
+    validation = [
+        RouterExample(
+            query="wiki page",
+            label="wiki",
+            source="annotated",
+            group="v0",
+            style="phrase",
+            origin="item:v0",
+        )
+    ]
+
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+            _examples(8, lambda i: "video"), LABELS, CONFIG, validation
+        )
+
+    assert str(raised.value) == (
+        "validation examples carry labels ['wiki'] outside "
+        "['video', 'image', 'audio', 'document']"
+    )
+
+
+async def test_validation_sharing_a_group_with_training_is_refused(base, tmp_path):
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+            _examples(8, lambda i: "video"),
+            LABELS,
+            CONFIG,
+            _examples(3, lambda i: "video") + VALIDATION,
+        )
+
+    assert str(raised.value) == (
+        "validation examples share groups ['g0', 'g1', 'g2'] with the training examples"
     )

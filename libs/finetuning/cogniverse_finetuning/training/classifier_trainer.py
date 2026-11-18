@@ -6,6 +6,8 @@ saved with the adapter, and the logit scale keeps its pretrained value.
 Training scores a batch exactly as serving does: the
 pipeline's prompt (labels, instruction, ``search: <query>``) and the model's
 logits over the label set, with cross-entropy against the example's label.
+Every epoch is scored on a validation set, and the saved adapter is the best
+epoch; comparing it with the starting weights is promotion's job.
 """
 
 from __future__ import annotations
@@ -65,31 +67,47 @@ class ClassifierFinetuner:
         examples: Sequence[RouterExample],
         labels: RouterLabels,
         config: Dict[str, Any],
+        validation: Sequence[RouterExample],
     ) -> Dict[str, Any]:
-        """Train on ``examples`` and save the adapter under
-        ``<output_dir>/adapter`` with ``router_labels.json`` beside it.
+        """Train on ``examples`` and save, under ``<output_dir>/adapter`` with
+        ``router_labels.json`` beside it, the trained epoch scoring best on
+        ``validation``: highest accuracy, then lowest mean cross-entropy, then
+        the earliest. Epoch 0, the starting weights, is scored too and is
+        saved only when ``epochs`` is 0.
 
-        Returns ``{"adapter_path", "metrics": {"epochs", "wrapped_linears",
-        "trainable_params", "head_params"}}``.
+        Returns ``{"adapter_path", "metrics": {"epochs", "validation",
+        "best_epoch", "wrapped_linears", "trainable_params", "head_params"}}``;
+        ``validation`` rows are ``{"epoch", "accuracy", "loss"}``.
         """
-        unknown = sorted({e.label for e in examples} - set(labels.criteria))
-        if unknown:
+        if not validation:
             raise ValueError(
-                f"examples carry labels {unknown} outside {list(labels.criteria)}"
+                "router training needs validation examples to choose the best epoch"
+            )
+        for name, rows in (("examples", examples), ("validation examples", validation)):
+            unknown = sorted({e.label for e in rows} - set(labels.criteria))
+            if unknown:
+                raise ValueError(
+                    f"{name} carry labels {unknown} outside {list(labels.criteria)}"
+                )
+        shared = sorted({e.group for e in validation} & {e.group for e in examples})
+        if shared:
+            raise ValueError(
+                f"validation examples share groups {shared} with the training examples"
             )
         return await asyncio.to_thread(
-            self._train_locked, list(examples), labels, config
+            self._train_locked, list(examples), labels, config, list(validation)
         )
 
-    def _train_locked(self, examples, labels, config):
+    def _train_locked(self, examples, labels, config, validation):
         with _TORCH_RNG_LOCK:
-            return self._train(examples, labels, config)
+            return self._train(examples, labels, config, validation)
 
     def _train(
         self,
         examples: List[RouterExample],
         labels: RouterLabels,
         config: Dict[str, Any],
+        validation: List[RouterExample],
     ) -> Dict[str, Any]:
         import torch
         from peft import LoraConfig, PeftModel, get_peft_model
@@ -157,6 +175,10 @@ class ClassifierFinetuner:
         rng = random.Random(seed)
         batch_size = int(config["batch_size"])
         epochs = []
+        scores = [
+            _validation_score(peft_model, pipe, validation, labels, batch_size, 0)
+        ]
+        best = _trainable_state(peft_model)
         for epoch in range(1, int(config["epochs"]) + 1):
             peft_model.train()
             order = list(range(len(examples)))
@@ -176,10 +198,23 @@ class ClassifierFinetuner:
                 optimizer.step()
                 total += loss.item() * len(batch)
             epochs.append({"epoch": epoch, "train_loss": round(total / len(order), 6)})
-            logger.info(
-                "router adapter epoch %d loss %.4f", epoch, epochs[-1]["train_loss"]
+            scores.append(
+                _validation_score(
+                    peft_model, pipe, validation, labels, batch_size, epoch
+                )
             )
+            logger.info(
+                "router adapter epoch %d loss %.4f validation accuracy %.4f loss %.4f",
+                epoch,
+                epochs[-1]["train_loss"],
+                scores[-1]["accuracy"],
+                scores[-1]["loss"],
+            )
+            if _best_epoch(scores) == epoch:
+                best = _trainable_state(peft_model)
 
+        best_epoch = _best_epoch(scores)
+        _restore_trainable_state(peft_model, best)
         peft_model.eval()
         adapter_path = Path(self.output_dir) / ADAPTER_DIR
         adapter_path.mkdir(parents=True, exist_ok=True)
@@ -192,6 +227,8 @@ class ClassifierFinetuner:
             "adapter_path": str(adapter_path),
             "metrics": {
                 "epochs": epochs,
+                "validation": scores,
+                "best_epoch": best_epoch,
                 "wrapped_linears": wrapped,
                 "trainable_params": sum(p.numel() for p in lora_params + head_params),
                 "head_params": sum(p.numel() for p in head_params),
@@ -289,6 +326,54 @@ def _logits(model, pipe, queries: Sequence[str], labels: RouterLabels):
         .logits[:, : len(criteria)]
         .float()
     )
+
+
+def _best_epoch(scores: Sequence[Dict[str, Any]]) -> int:
+    """The trained epoch with the highest validation accuracy, then the
+    lowest loss, then the earliest; epoch 0 when no epoch trained."""
+    trained = [s for s in scores if s["epoch"] > 0] or scores
+    return min(trained, key=lambda s: (-s["accuracy"], s["loss"], s["epoch"]))["epoch"]
+
+
+def _validation_score(model, pipe, validation, labels, batch_size, epoch):
+    import torch
+
+    label_order = list(labels.criteria)
+    model.eval()
+    right, loss = 0, 0.0
+    with torch.no_grad():
+        for start in range(0, len(validation), batch_size):
+            batch = validation[start : start + batch_size]
+            logits = _logits(model, pipe, [e.query for e in batch], labels)
+            targets = torch.tensor(
+                [label_order.index(e.label) for e in batch], device=logits.device
+            )
+            loss += torch.nn.functional.cross_entropy(
+                logits, targets, reduction="sum"
+            ).item()
+            right += int((logits.argmax(dim=-1) == targets).sum().item())
+    return {
+        "epoch": epoch,
+        "accuracy": round(right / len(validation), 6),
+        "loss": round(loss / len(validation), 6),
+    }
+
+
+def _trainable_state(model) -> Dict[str, Any]:
+    return {
+        name: param.detach().clone()
+        for name, param in model.named_parameters()
+        if param.requires_grad
+    }
+
+
+def _restore_trainable_state(model, state: Dict[str, Any]) -> None:
+    import torch
+
+    params = dict(model.named_parameters())
+    with torch.no_grad():
+        for name, value in state.items():
+            params[name].copy_(value)
 
 
 def _probabilities(model, pipe, queries, labels) -> List[Dict[str, float]]:

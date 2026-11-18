@@ -162,6 +162,26 @@ def group_split(
     return train, holdout
 
 
+def router_training_split(
+    reviewed: Sequence[RouterExample],
+    generated: Sequence[RouterExample],
+    opened: Sequence[RouterExample],
+    holdout_fraction: float,
+    validation_fraction: float,
+    seed: int,
+) -> tuple[list[RouterExample], list[RouterExample], list[RouterExample]]:
+    """Train, validation and holdout examples. The holdout, then the
+    validation set from what remains, are group splits of the reviewed
+    examples (of the generated ones when there are none, else of the open
+    ones); generated examples beside reviewed ones only train."""
+    source = list(reviewed or generated or opened)
+    rest, holdout = group_split(source, holdout_fraction, seed)
+    train, validation = group_split(rest, validation_fraction, seed)
+    if reviewed:
+        train += list(generated)
+    return train, validation, holdout
+
+
 def style_mix(examples: Sequence[RouterExample]) -> dict[str, dict[QueryStyle, int]]:
     """Per label, how many examples of each phrasing style."""
     mix: dict[str, dict[QueryStyle, int]] = {}

@@ -5,6 +5,7 @@ import pytest
 from cogniverse_finetuning.dataset.router_dataset import (
     RouterExample,
     group_split,
+    router_training_split,
     style_mix,
 )
 
@@ -88,3 +89,55 @@ def test_style_mix_counts_per_label_and_style():
         "image": {"phrase": 3, "question": 3, "description": 3},
         "video": {"phrase": 8, "question": 4, "description": 4},
     }
+
+
+def _generated() -> list[RouterExample]:
+    return [
+        RouterExample(
+            query=f"generated query {k}",
+            label="image",
+            source="generated",
+            group=f"g{k}",
+            style="phrase",
+            origin=f"item:g{k}",
+        )
+        for k in range(3)
+    ]
+
+
+@pytest.mark.unit
+def test_reviewed_examples_give_the_holdout_and_validation_and_generated_ones_train():
+    train, validation, holdout = router_training_split(
+        _examples(),
+        _generated(),
+        [],
+        holdout_fraction=0.3,
+        validation_fraction=0.15,
+        seed=13,
+    )
+
+    assert sorted({e.group for e in holdout}) == ["a1", "i3", "v1", "v4"]
+    assert sorted({e.group for e in validation}) == ["i1", "v2"]
+    assert sorted({e.group for e in train}) == ["a2", "g0", "g1", "g2", "i2", "v3"]
+    assert (len(train), len(validation), len(holdout)) == (12, 7, 14)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("position", ["generated", "open"])
+def test_without_reviewed_examples_the_next_source_is_split(position):
+    sources = {"generated": [], "open": []}
+    sources[position] = _examples()
+
+    train, validation, holdout = router_training_split(
+        [],
+        sources["generated"],
+        sources["open"],
+        holdout_fraction=0.3,
+        validation_fraction=0.15,
+        seed=13,
+    )
+
+    assert sorted({e.group for e in holdout}) == ["a1", "i3", "v1", "v4"]
+    assert sorted({e.group for e in validation}) == ["i1", "v2"]
+    assert sorted({e.group for e in train}) == ["a2", "i2", "v3"]
+    assert (len(train), len(validation), len(holdout)) == (9, 7, 14)

@@ -359,6 +359,7 @@ async def export_routing_instructions(
 ```text
 async routed_examples(provider, project, labels, start_time=None, end_time=None) -> list[RouterExample]
 group_split(examples, holdout_fraction, seed) -> tuple[list[RouterExample], list[RouterExample]]
+router_training_split(reviewed, generated, opened, holdout_fraction, validation_fraction, seed) -> tuple[train, validation, holdout]
 style_mix(examples) -> dict[str, dict[QueryStyle, int]]
 ```
 
@@ -369,7 +370,10 @@ approved review without one, with the index of the agent the decision chose.
 Unreviewed and undecided decisions, rejected ones without a suggestion, and
 labels outside `labels` give no example; store failures raise. `group_split`
 holds out whole groups per label until each label's holdout reaches the
-fraction; a label with one group stays in training.
+fraction; a label with one group stays in training. `router_training_split`
+takes the holdout, then the validation set from what remains, as group splits
+of the reviewed examples (of the generated ones when there are none, else of
+the open ones); generated examples beside reviewed ones only train.
 
 `dataset/open_router_corpus.py` reads `open` examples from public datasets
 listed in `dataset/open_router_corpus.json`. Each source names a Hugging Face
@@ -798,8 +802,8 @@ RemoteTrainingBackend(
 
 The remote backend rejects every provider other than `modal`.
 
-`LocalTrainingBackend.train_classifier(dataset, labels, base_model, output_dir,
-config)` trains a GLiClass router adapter (see Classifier training); it exists
+`LocalTrainingBackend.train_classifier(dataset, validation, labels, base_model,
+output_dir, config)` trains a GLiClass router adapter (see Classifier training); it exists
 only on the local backend.
 
 ### Modal surface
@@ -982,7 +986,7 @@ label's criterion text in label order.
 
 ```text
 ClassifierFinetuner(base_model: str, output_dir: str)
-async train(examples: Sequence[RouterExample], labels: RouterLabels, config: Dict) -> Dict
+async train(examples: Sequence[RouterExample], labels: RouterLabels, config: Dict, validation: Sequence[RouterExample]) -> Dict
 ClassifierFinetuner.predict(model_dir, adapter_dir, queries, labels, device="cpu") -> List[Dict[str, float]]
 ClassifierFinetuner.load(model_dir, adapter_dir, device="cpu")
 ```
@@ -996,9 +1000,16 @@ its config declares. AdamW uses `learning_rate` for LoRA and
 `head_learning_rate` for the heads; `epochs`, `batch_size`, `seed` and
 `device` complete the config. A batch is scored as serving scores it:
 `search: <query>` after the labels and instruction, cross-entropy over the
-label logits. The adapter is saved under `<output_dir>/adapter` with
+label logits. Every epoch, and the starting weights as epoch 0, are scored
+on `validation`; the saved adapter is the trained epoch with the highest
+accuracy, then the lowest mean cross-entropy, then the earliest (epoch 0 only
+when `epochs` is 0). An empty `validation`, a
+validation label outside `labels`, or a validation group that also trains
+raises `ValueError`. The adapter is saved under `<output_dir>/adapter` with
 `router_labels.json`; `train` returns `adapter_path` and `metrics`
-(`epochs`, `wrapped_linears`, `trainable_params`, `head_params`). Target
+(`epochs` rows `{epoch, train_loss}`, `validation` rows
+`{epoch, accuracy, loss}`, `best_epoch`, `wrapped_linears`,
+`trainable_params`, `head_params`). Target
 modules peft cannot attach raise `LoRAApplicationError`. `init_adapter_dir`
 in the config continues a saved adapter instead of starting new LoRA weights;
 its `lora_r`/`lora_alpha` and `router_labels.json` must match the run's, else
@@ -1170,6 +1181,7 @@ embedding path.
 | Storage | `hf_token` | `Optional[str]` | `None` |
 | Classifier | `min_router_examples` | `int` | `50` |
 | Classifier | `router_holdout_fraction` | `float` | `0.2` |
+| Classifier | `router_validation_fraction` | `float` | `0.15` |
 | Classifier | `head_learning_rate` | `float` | `1e-5` |
 | Classifier | `lora_r` / `lora_alpha` / `lora_dropout` | `int` / `int` / `float` | `16` / `32` / `0.05` |
 | Classifier | `seed` | `int` | `13` |
@@ -1192,8 +1204,9 @@ weights and scores the shared adapter in place of the bare base; the id must
 name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
 `metrics["shared_adapter_id"]`. A `__system__` run trains the shared adapter
 itself: it reads only `load_open_router_corpus(open_corpus_manifest,
-open_corpus_cache_dir)`, requests no synthetic examples, holds out a group
-split of the open examples, and refuses `shared_adapter_id`. A tenant run:
+open_corpus_cache_dir)`, requests no synthetic examples, takes its holdout
+and validation set as group splits of the open examples, and refuses
+`shared_adapter_id`. A tenant run:
 
 1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
    approved generated router queries;
@@ -1201,9 +1214,12 @@ split of the open examples, and refuses `shared_adapter_id`. A tenant run:
    shortfall from the `router_queries` generator through the approval
    workflow (batch id `synthetic_gateway_router_<hash>`); items still awaiting
    review raise `SyntheticApprovalPending`;
-3. holds out `router_holdout_fraction` of the reviewed examples by group (of
-   the generated ones when the tenant has no reviewed decisions) and trains on
-   the rest plus every generated example;
+3. splits with `router_training_split`: `router_holdout_fraction` of the
+   reviewed examples by group (of the generated ones when the tenant has no
+   reviewed decisions) is the holdout, `router_validation_fraction` of the
+   rest is the validation set that picks the best epoch, and the remainder
+   plus every generated example trains; an empty holdout or validation set
+   raises `ValueError`;
 4. scores the base, the active `gateway_router` adapter and the candidate on
    that holdout and calls `decide_promotion`;
 5. registers the adapter (`model_type="classifier"`,
@@ -1212,8 +1228,8 @@ split of the open examples, and refuses `shared_adapter_id`. A tenant run:
 
 `OrchestrationResult.promotion` carries the decision. `metrics` adds
 `counts` per source (`real`, `annotated`, `generated`, `open`),
-`generated_requested`, `train_examples`, `holdout_examples`, `style_mix` and
-`promotion` to the trainer's metrics.
+`generated_requested`, `train_examples`, `validation_examples`,
+`holdout_examples`, `style_mix` and `promotion` to the trainer's metrics.
 
 ### Practical starting values
 

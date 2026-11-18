@@ -270,10 +270,11 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         "generated": 0,
         "open": 0,
     }
-    assert (result.metrics["train_examples"], result.metrics["holdout_examples"]) == (
-        15,
-        5,
-    )
+    assert (
+        result.metrics["train_examples"],
+        result.metrics["validation_examples"],
+        result.metrics["holdout_examples"],
+    ) == (12, 3, 5)
     assert (
         result.promotion.decision,
         result.promotion.candidate_accuracy,
@@ -325,18 +326,19 @@ async def test_a_worse_router_adapter_is_registered_inactive_and_the_active_one_
     )
     assert len(await _settled_examples(provider, project, "video")) == len(QUERIES)
     base = str(tiny_gliclass(tmp_path / "base"))
+    reviewed = [
+        RouterExample(
+            query=query,
+            label="video",
+            source="annotated",
+            group=f"q{i}",
+            style="phrase",
+            origin=f"q{i}",
+        )
+        for i, query in enumerate(QUERIES)
+    ]
     serving = await ClassifierFinetuner(base, str(tmp_path / "serving")).train(
-        [
-            RouterExample(
-                query=query,
-                label="video",
-                source="annotated",
-                group=f"q{i}",
-                style="phrase",
-                origin=f"q{i}",
-            )
-            for i, query in enumerate(QUERIES)
-        ],
+        reviewed[:-4],
         RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
         {
             "epochs": 2,
@@ -349,6 +351,7 @@ async def test_a_worse_router_adapter_is_registered_inactive_and_the_active_one_
             "seed": 13,
             "device": "cpu",
         },
+        reviewed[-4:],
     )
     serving_id = registry.register_adapter(
         tenant_id=tenant_id,
@@ -567,12 +570,14 @@ async def test_below_the_floor_generated_examples_are_requested_through_approval
         result.synthetic_approval_count,
         result.metrics["counts"],
         result.metrics["train_examples"],
+        result.metrics["validation_examples"],
         result.metrics["holdout_examples"],
     ) == (
         40,
         40,
         {"real": 0, "annotated": 10, "generated": 40, "open": 0},
-        47,
+        45,
+        2,
         3,
     )
     (batch,) = await storage.get_batches()
@@ -707,18 +712,19 @@ async def _register_router_adapter(registry, tenant_id, base, out_dir, label):
         RouterLabels,
     )
 
+    examples = [
+        RouterExample(
+            query=query,
+            label=label,
+            source="open",
+            group=f"q{i}",
+            style="phrase",
+            origin=f"q{i}",
+        )
+        for i, query in enumerate(QUERIES)
+    ]
     trained = await ClassifierFinetuner(base, str(out_dir)).train(
-        [
-            RouterExample(
-                query=query,
-                label=label,
-                source="open",
-                group=f"q{i}",
-                style="phrase",
-                origin=f"q{i}",
-            )
-            for i, query in enumerate(QUERIES)
-        ],
+        examples[:-4],
         RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
         {
             "epochs": 6,
@@ -731,6 +737,7 @@ async def _register_router_adapter(registry, tenant_id, base, out_dir, label):
             "seed": 13,
             "device": "cpu",
         },
+        examples[-4:],
     )
     return registry.register_adapter(
         tenant_id=tenant_id,
@@ -911,7 +918,9 @@ async def test_the_shared_adapter_trains_on_open_examples_only(
         "open": len(expected),
     }
     assert (
-        result.metrics["train_examples"] + result.metrics["holdout_examples"]
+        result.metrics["train_examples"]
+        + result.metrics["validation_examples"]
+        + result.metrics["holdout_examples"]
     ) == len(expected)
     registered = registry.get_adapter(result.adapter_id)
     assert (

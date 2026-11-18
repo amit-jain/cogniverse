@@ -172,13 +172,15 @@ class LocalTrainingBackend(TrainingBackend):
     async def train_classifier(
         self,
         dataset: List["RouterExample"],
+        validation: List["RouterExample"],
         labels: "RouterLabels",
         base_model: str,
         output_dir: str,
         config: Dict,
     ) -> TrainingJobResult:
-        """Train a GLiClass router LoRA adapter locally; classifier training
-        runs only on this backend."""
+        """Train a GLiClass router LoRA adapter locally, keeping the epoch that
+        scores best on ``validation``; classifier training runs only on this
+        backend."""
         from cogniverse_finetuning.training.classifier_trainer import (
             ClassifierFinetuner,
         )
@@ -186,7 +188,7 @@ class LocalTrainingBackend(TrainingBackend):
         logger.info(f"Starting local classifier training: {len(dataset)} examples")
 
         trainer = ClassifierFinetuner(base_model=base_model, output_dir=output_dir)
-        result = await trainer.train(dataset, labels, config)
+        result = await trainer.train(dataset, labels, config, validation)
 
         return TrainingJobResult(
             job_id="local",
