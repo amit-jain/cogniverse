@@ -383,9 +383,14 @@ def test_installed_cli_resolves_every_consumer_to_the_packaged_assets(
         )
         pending.extend(_workspace_requirements(wheels[package]))
     assert sorted(wheels) == [
+        "cogniverse-agents",
         "cogniverse-cli",
+        "cogniverse-core",
+        "cogniverse-evaluation",
         "cogniverse-foundation",
         "cogniverse-sdk",
+        "cogniverse-synthetic",
+        "cogniverse-vespa",
     ]
 
     venv = tmp_path / "venv"
