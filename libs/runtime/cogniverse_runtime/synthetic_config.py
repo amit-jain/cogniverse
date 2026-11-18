@@ -36,6 +36,7 @@ _PROFILE_TYPED_FIELDS: dict[str, type] = {
 }
 _AGENT_KEYS = {
     "capabilities",
+    "description",
     "enabled",
     "modalities",
     "streams_answer_tokens",
@@ -390,6 +391,8 @@ def _validate_agents(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
             agent["streams_answer_tokens"], bool
         ):
             raise ValueError(f"agents.{name}.streams_answer_tokens must be a boolean")
+        if "description" in agent:
+            _require_string(agent["description"], f"agents.{name}.description")
         enabled = agent.get("enabled", _MISSING)
         if not isinstance(enabled, bool):
             raise ValueError(f"agents.{name}.enabled must be a boolean")

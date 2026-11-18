@@ -816,6 +816,21 @@ class TestSyntheticRuntimeConfig:
             "unknown=['silent_agent_typo']"
         )
 
+    @pytest.mark.parametrize("description", ["", "   ", 7, None])
+    def test_rejects_an_agent_description_that_is_not_text(self, description):
+        from cogniverse_runtime.synthetic_config import parse_synthetic_runtime_config
+
+        sections = _synthetic_runtime_sections()
+        sections["agents"]["search_agent"]["description"] = description
+
+        with pytest.raises(ValueError) as error:
+            parse_synthetic_runtime_config(sections, tenant_id="acme:invalid")
+
+        assert str(error.value) == (
+            "Invalid synthetic runtime configuration for tenant='acme:invalid': "
+            "agents.search_agent.description must be a non-empty string"
+        )
+
     @pytest.mark.parametrize("field_name", ["type", "schema_name"])
     def test_rejects_profile_missing_a_required_field(self, field_name):
         from cogniverse_runtime.synthetic_config import parse_synthetic_runtime_config

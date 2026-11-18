@@ -183,6 +183,40 @@ def test_every_mapped_agent_declares_the_modality_it_is_mapped_for(path: Path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.parent.name)
+def test_every_enabled_agent_tells_the_planner_what_it_does(path: Path):
+    """The planner is offered each agent with its description; an enabled
+    agent without one is offered as a bare name."""
+    agents = load_shipped_config(path)["agents"]
+
+    undescribed = sorted(
+        name
+        for name, agent in agents.items()
+        if agent.get("enabled", True) and not (agent.get("description") or "").strip()
+    )
+
+    assert undescribed == []
+
+
+@pytest.mark.unit
+def test_shared_agents_carry_identical_descriptions_across_shipped_configs():
+    shipped_agents = load_shipped_config(SHIPPED)["agents"]
+    chart_agents = load_shipped_config(CHART)["agents"]
+
+    drift = {
+        name: (
+            shipped_agents[name].get("description"),
+            chart_agents[name].get("description"),
+        )
+        for name in sorted(set(shipped_agents) & set(chart_agents))
+        if shipped_agents[name].get("description")
+        != chart_agents[name].get("description")
+    }
+
+    assert drift == {}
+
+
+@pytest.mark.unit
 def test_shared_agents_declare_identical_modalities_across_shipped_configs():
     shipped_agents = load_shipped_config(SHIPPED)["agents"]
     chart_agents = load_shipped_config(CHART)["agents"]

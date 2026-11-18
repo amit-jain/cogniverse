@@ -23,6 +23,7 @@
     "search_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Searches the tenant's videos for the clips and moments that show or say what the query describes.",
       "capabilities": [
         "search",
         "video_search",
@@ -35,6 +36,7 @@
     "text_analysis_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Analyses a given text for sentiment, category and other properties; it searches nothing.",
       "capabilities": [
         "text_analysis",
         "sentiment",
@@ -47,6 +49,7 @@
     "summarizer_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Summarizes the results of an earlier search step into a short answer.",
       "streams_answer_tokens": true,
       "capabilities": [
         "summarization",
@@ -61,6 +64,7 @@
     "detailed_report_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Writes a detailed report, with analysis and recommendations, from the results of an earlier search step.",
       "streams_answer_tokens": true,
       "capabilities": [
         "detailed_report",
@@ -75,6 +79,7 @@
     "image_search_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Searches the tenant's still images (photos and pictures) for what the query describes.",
       "capabilities": [
         "image_search",
         "visual_analysis"
@@ -86,6 +91,7 @@
     "audio_analysis_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Searches the tenant's audio recordings (speech, music and sounds) by what is said and by how it sounds.",
       "capabilities": [
         "audio_analysis",
         "transcription"
@@ -97,6 +103,7 @@
     "document_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Searches the tenant's documents and wiki pages (PDFs, scanned pages, text) for the passages that answer the query.",
       "capabilities": [
         "document_analysis",
         "pdf_processing"
@@ -109,6 +116,7 @@
     "deep_research_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Answers open research questions by searching in several rounds and gathering evidence across them.",
       "streams_answer_tokens": true,
       "capabilities": [
         "deep_research",
@@ -122,6 +130,7 @@
     "coding_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Plans and writes code, searching the tenant's indexed code and running it in a sandbox.",
       "capabilities": [
         "coding",
         "code_generation",
@@ -134,6 +143,7 @@
     "gateway_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
+      "description": "Classifies a query's modality and complexity and routes it; the entry point, never a plan step.",
       "capabilities": [
         "gateway",
         "classification"
@@ -142,6 +152,7 @@
     },
     "entity_extraction_agent": {
       "enabled": true,
+      "description": "Preprocessing: extracts the people, places and things a query names, and how they relate.",
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "capabilities": [
         "entity_extraction",
@@ -151,6 +162,7 @@
     },
     "query_enhancement_agent": {
       "enabled": true,
+      "description": "Preprocessing: rewrites the query for retrieval and adds expansion terms and alternative phrasings.",
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "capabilities": [
         "query_enhancement",
@@ -160,6 +172,7 @@
     },
     "profile_selection_agent": {
       "enabled": true,
+      "description": "Preprocessing: chooses which of the tenant's search profiles a query is searched with.",
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "capabilities": [
         "profile_selection"
@@ -168,6 +181,7 @@
     },
     "orchestrator_agent": {
       "enabled": true,
+      "description": "Plans and runs multi-agent workflows; it runs the plan, never a plan step.",
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "capabilities": [
         "orchestration",
