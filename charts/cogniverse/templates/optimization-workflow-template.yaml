@@ -615,6 +615,15 @@ spec:
     container:
       image: "{{ $gpuRunValues.image.repository }}:{{ $gpuRunValues.image.tag }}"
       imagePullPolicy: {{ $gpuRunValues.image.pullPolicy }}
+      # The ROCm access the vLLM pods get: without privileged the device
+      # cgroup refuses /dev/kfd although it is mounted and group-readable.
+      securityContext:
+        privileged: true
+        capabilities:
+          add:
+          - SYS_PTRACE
+        seccompProfile:
+          type: Unconfined
       command: ["python", "-m", "cogniverse_runtime.optimization_cli"]
       args:
         - "--mode"
@@ -676,6 +685,8 @@ spec:
         value: /adapter-cache
       - name: COGNIVERSE_OPEN_CORPUS_URI
         value: {{ include "cogniverse.openCorpusUri" . | quote }}
+      - name: COGNIVERSE_TRAINER_DEVICE
+        value: cuda
       resources:
         {{- toYaml $gpuRunValues.resources | nindent 8 }}
       volumeMounts:

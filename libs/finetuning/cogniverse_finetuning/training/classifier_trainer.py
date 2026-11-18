@@ -118,6 +118,11 @@ class ClassifierFinetuner:
         device = config.get("device") or (
             "cuda" if torch.cuda.is_available() else "cpu"
         )
+        if device.startswith("cuda") and not torch.cuda.is_available():
+            raise RuntimeError(
+                f"classifier training was given device {device!r}, but torch "
+                "sees no GPU"
+            )
         model, pipe = _load_base(self.base_model, device)
 
         targets = list(config.get("target_modules", LORA_TARGET_MODULES))
@@ -226,6 +231,7 @@ class ClassifierFinetuner:
         return {
             "adapter_path": str(adapter_path),
             "metrics": {
+                "device": device,
                 "epochs": epochs,
                 "validation": scores,
                 "best_epoch": best_epoch,

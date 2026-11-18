@@ -87,9 +87,11 @@ PHOENIX = {
     "http_endpoint": "http://localhost:33006",
 }
 VESPA = {"backend_url": "http://localhost", "backend_port": 33080}
-# Measured: about 8.5 minutes for this run, 12.5 for a scheduled one that also
-# generated examples. Restoring serving may wait up to teacherRun.readyTimeout
-# (30m) for the paused vLLM encoders, so the budget is that plus the rest.
+# Measured: about 8.5 minutes for a tenant run, 12.5 for a scheduled one that
+# also generated examples, 25.8 for a __system__ run on the GPU (19.7 of them
+# training 2991 open examples). Restoring serving may wait up to
+# teacherRun.readyTimeout (30m) for the paused vLLM encoders, so the budget is
+# that plus the rest.
 WORKFLOW_TIMEOUT_S = 3600.0
 # Reviewed decisions per index: 64 in all, above min_router_examples (50), so
 # the run trains on them alone and generates nothing.
@@ -326,6 +328,7 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
             "classifier",
             "active" if outcome["status"] == "promote" else "inactive",
         )
+        assert row.metrics["device"] == "cuda"
 
         defaults = OrchestrationConfig(
             tenant_id=SYSTEM_TENANT_ID,
@@ -441,6 +444,7 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             "classifier",
             "active" if outcome["status"] == "promote" else "inactive",
         )
+        assert row.metrics["device"] == "cuda"
 
         span = _experiment_span(
             cluster_telemetry.get_provider(

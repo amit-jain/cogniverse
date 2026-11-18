@@ -1215,8 +1215,10 @@ Trains the tenant's GLiClass router adapter
 `COGNIVERSE_ADAPTER_STORAGE_URI` (where adapters are published, e.g.
 `s3://<bucket>`), `COGNIVERSE_ADAPTER_CACHE` (where adapters another pod
 trained are downloaded to) and `COGNIVERSE_OPEN_CORPUS_URI` (the MinIO mirror
-of the open router corpus a `__system__` run trains from); a missing one fails
-the run naming it before any work. The chart's `open-corpus-mirror` Job (a
+of the open router corpus a `__system__` run trains from) and
+`COGNIVERSE_TRAINER_DEVICE` (`cuda` in the chart's GPU run, whose trainer pod
+gets the vLLM pods' ROCm access: privileged, `SYS_PTRACE`, unconfined
+seccomp); a missing one fails the run naming it before any work. The chart's `open-corpus-mirror` Job (a
 post-install and post-upgrade hook, rendered with a GPU run that trains
 `router-adapter`) fills that mirror from the Hub on every deploy, uploading only
 a source whose mirrored bytes differ from its pinned sha256. The `__system__`

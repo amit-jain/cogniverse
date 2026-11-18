@@ -1214,7 +1214,7 @@ embedding path.
 | Classifier | `head_learning_rate` | `float` | `1e-5` |
 | Classifier | `lora_r` / `lora_alpha` / `lora_dropout` | `int` / `int` / `float` | `16` / `32` / `0.05` |
 | Classifier | `seed` | `int` | `13` |
-| Classifier | `device` | `Optional[str]` | `None` (CUDA when available) |
+| Classifier | `device` | `Optional[str]` | `None` (CUDA when available); a CUDA device torch cannot see raises before training; the device trained on is `metrics["device"]` |
 | Classifier | `shared_adapter_id` | `Optional[str]` | `None` |
 | Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |

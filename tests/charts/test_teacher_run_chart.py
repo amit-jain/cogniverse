@@ -738,6 +738,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
         "COGNIVERSE_ADAPTER_STORAGE_URI",
         "COGNIVERSE_ADAPTER_CACHE",
         "COGNIVERSE_OPEN_CORPUS_URI",
+        "COGNIVERSE_TRAINER_DEVICE",
     }
     assert shared <= set(env)
     assert {
@@ -749,6 +750,7 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
             "COGNIVERSE_ADAPTER_STORAGE_URI",
             "COGNIVERSE_ADAPTER_CACHE",
             "COGNIVERSE_OPEN_CORPUS_URI",
+            "COGNIVERSE_TRAINER_DEVICE",
         )
     } == {
         "HF_HOME": "/hf-cache",
@@ -757,6 +759,12 @@ def test_a_gpu_mode_makes_room_trains_on_the_gpu_and_restores_under_the_mutex():
         "COGNIVERSE_ADAPTER_STORAGE_URI": "s3://cogniverse-adapters",
         "COGNIVERSE_ADAPTER_CACHE": "/adapter-cache",
         "COGNIVERSE_OPEN_CORPUS_URI": OPEN_CORPUS_URI,
+        "COGNIVERSE_TRAINER_DEVICE": "cuda",
+    }
+    assert container["securityContext"] == {
+        "privileged": True,
+        "capabilities": {"add": ["SYS_PTRACE"]},
+        "seccompProfile": {"type": "Unconfined"},
     }
     assert (
         env["MINIO_ACCESS_KEY"]["valueFrom"],

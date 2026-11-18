@@ -961,6 +961,7 @@ def router_env(monkeypatch):
     monkeypatch.setenv("COGNIVERSE_ADAPTER_STORAGE_URI", _ROUTER_STORAGE)
     monkeypatch.setenv("COGNIVERSE_ADAPTER_CACHE", _ROUTER_CACHE)
     monkeypatch.setenv("COGNIVERSE_OPEN_CORPUS_URI", _OPEN_CORPUS)
+    monkeypatch.setenv("COGNIVERSE_TRAINER_DEVICE", "cuda")
     resolved = []
 
     def pinned():
@@ -995,6 +996,7 @@ def test_router_adapter_dispatches_with_its_storage_base_and_options(
         "adapter_storage_uri": _ROUTER_STORAGE,
         "adapter_cache_dir": _ROUTER_CACHE,
         "open_corpus_uri": _OPEN_CORPUS,
+        "device": "cuda",
         "base_model": _ROUTER_BASE,
         "schemas_dir": Path("configs/schemas"),
         "options": RouterAdapterRunOptions(epochs=3, min_router_examples=80),
@@ -1019,6 +1021,7 @@ def test_every_router_adapter_decision_exits_0(monkeypatch, router_env, status):
         "COGNIVERSE_ADAPTER_STORAGE_URI",
         "COGNIVERSE_ADAPTER_CACHE",
         "COGNIVERSE_OPEN_CORPUS_URI",
+        "COGNIVERSE_TRAINER_DEVICE",
     ],
 )
 def test_router_adapter_without_its_storage_records_why_before_any_work(

@@ -84,6 +84,37 @@ def base(tmp_path, gliclass_loaded_from_checkpoint):
     return str(tiny_gliclass(tmp_path / "base"))
 
 
+def test_a_gpu_device_torch_cannot_see_is_refused_before_training(base, tmp_path):
+    """A pod without GPU access must not train for hours on CPU: a run given
+    a GPU device fails at once when torch sees no GPU (devices hidden here)."""
+    import os
+    import subprocess
+    import sys
+
+    script = f"""
+import asyncio, json
+from tests.finetuning.test_classifier_trainer import CONFIG, LABELS, VIDEO, VIDEO_VALIDATION
+from cogniverse_finetuning.training.classifier_trainer import ClassifierFinetuner
+finetuner = ClassifierFinetuner(base_model={base!r}, output_dir={str(tmp_path / "out")!r})
+try:
+    asyncio.run(finetuner.train(VIDEO, LABELS, {{**CONFIG, "device": "cuda"}}, VIDEO_VALIDATION))
+except RuntimeError as exc:
+    print(json.dumps(str(exc)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": ""},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert run.stdout.strip().splitlines()[-1] == json.dumps(
+        "classifier training was given device 'cuda', but torch sees no GPU"
+    ), run.stderr[-2000:]
+    assert not (tmp_path / "out").exists()
+
+
 async def test_lora_wraps_every_attention_and_dense_linear(base, tmp_path):
     import torch
     from gliclass import GLiClassModel
@@ -94,6 +125,7 @@ async def test_lora_wraps_every_attention_and_dense_linear(base, tmp_path):
 
     layers = GLiClassModel.from_pretrained(base).config.encoder_config.num_hidden_layers
     assert result["metrics"]["wrapped_linears"] == 6 * layers
+    assert result["metrics"]["device"] == "cpu"
     assert [e["epoch"] for e in result["metrics"]["epochs"]] == [1, 2]
     assert result["metrics"]["best_epoch"] == 2
     saved = load_file(f"{result['adapter_path']}/adapter_model.safetensors")
