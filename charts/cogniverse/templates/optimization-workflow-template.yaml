@@ -202,11 +202,13 @@ spec:
           parameters: {{- include "cogniverse.optimizerWorkflowArguments" . | nindent 10 }}
   {{- end }}
   {{- if $leases }}
-  # A run that did not succeed may have stopped before its own restore.
+  # Every lease-mode run restores again on exit: one stopped between its steps
+  # skips its own restore and still ends Succeeded. Each restore step is
+  # idempotent, and the mutex keeps it off a run that is still training.
   - name: restore-after-optimize
     steps:
     - - name: restore-serving
-        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $leaseModes }}' && '{{`{{workflow.status}}`}}' != 'Succeeded'"
+        when: "'{{`{{workflow.parameters.mode}}`}}' =~ '{{ $leaseModes }}'"
         templateRef:
           name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
           template: restore-serving

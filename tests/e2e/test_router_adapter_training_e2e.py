@@ -57,7 +57,7 @@ from tests.finetuning.integration.router_real import seed_routing_reviews
 from tests.utils.teacher_lease import (
     RUNNER_TEMPLATE,
     Kubectl,
-    ScaleStep,
+    serving_replicas,
     teacher_run_plan,
 )
 
@@ -249,18 +249,6 @@ def _experiment_span(provider, project: str, run_id: str) -> dict:
     }
 
 
-def _serving(kubectl: Kubectl, paused: tuple[ScaleStep, ...]) -> dict[str, tuple]:
-    """Per paused deployment: ``(spec replicas, ready replicas)``."""
-    result = {}
-    for step in paused:
-        deployment = kubectl.json("get", "deployment", step.deployment)
-        result[step.deployment] = (
-            deployment["spec"]["replicas"],
-            deployment["status"].get("readyReplicas", 0),
-        )
-    return result
-
-
 def _from_the_weekly_schedule(tenant_id: str) -> str:
     _require_cronworkflow(CRON)
     return _submit_workflow_from_cron(CRON, parameters={"tenant-id": tenant_id})
@@ -398,7 +386,7 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             outcome["promotion"]["base_accuracy"],
         )
 
-        assert _serving(kubectl, paused) == {
+        assert serving_replicas(kubectl, paused) == {
             step.deployment: (step.replicas, step.replicas) for step in paused
         }
         assert current_serving_pause(VespaConfigStore(**VESPA)) is None

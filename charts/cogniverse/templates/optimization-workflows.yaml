@@ -309,11 +309,12 @@ spec:
             - name: lookback-hours
               value: "48"
     {{- if $teacherOnDemand }}
-    # A run that did not succeed may have stopped before its own restore.
+    # Every run restores again on exit: one stopped between its steps skips
+    # its own restore and still ends Succeeded. Each restore step is
+    # idempotent, and the mutex keeps it off a run that is still training.
     - name: restore-serving
       steps:
       - - name: restore-serving
-          when: "'{{`{{workflow.status}}`}}' != 'Succeeded'"
           templateRef:
             name: {{ $fullName }}-optimization-runner
             template: restore-serving

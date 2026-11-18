@@ -557,3 +557,71 @@ class TestManualOptimizationDeepE2E:
                 "ArtifactManager. Log tail:\n"
                 f"{log[-2500:]}"
             )
+
+
+@pytest.mark.requires_teacher_model(owns_lease=True)
+def test_a_teacher_run_cancelled_after_making_room_restores_serving():
+    """A teacher-mode run cancelled once its make-room has stopped the
+    ingestor leaves every paused deployment at its chart replicas and ready,
+    and no serving pause on record: Argo skips the run's own restore and
+    reports the stopped run Succeeded, so the exit handler restores it."""
+    from cogniverse_core.query.serving_pause import current_serving_pause
+    from cogniverse_vespa.config.config_store import VespaConfigStore
+    from tests.utils.teacher_lease import (
+        RUNNER_TEMPLATE,
+        Kubectl,
+        serving_replicas,
+        teacher_run_plan,
+    )
+
+    kubectl = Kubectl()
+    paused = teacher_run_plan(
+        kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
+    ).paused
+    first_stopped = f"stop-{paused[0].deployment}"
+    tenant_id = f"{unique_id('opt_cancel')}:t1"
+    register_tenant_and_wait(tenant_id, created_by="e2e", timeout_s=600.0)
+
+    with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+        submitted = client.post(
+            f"/admin/tenant/{tenant_id}/optimize", json={"mode": "profile"}
+        )
+        assert submitted.status_code == 200, submitted.text
+        name = submitted.json()["workflow_name"]
+
+        deadline = time.monotonic() + 600.0
+        while True:
+            workflow = _kubectl_get_workflow(name)
+            assert workflow is not None, f"{name} disappeared before making room"
+            nodes = (workflow.get("status") or {}).get("nodes") or {}
+            if any(
+                node.get("displayName") == first_stopped
+                and node.get("phase") == "Succeeded"
+                for node in nodes.values()
+            ):
+                break
+            assert time.monotonic() < deadline, (
+                f"{name} never ran {first_stopped}: "
+                f"{(workflow.get('status') or {}).get('phase')}"
+            )
+            time.sleep(1.0)
+
+        cancelled = client.post(
+            f"/admin/tenant/{tenant_id}/optimize/runs/{name}/cancel"
+        )
+        assert cancelled.status_code == 200, cancelled.text
+
+    # Restoring waits for each paused deployment to report ready, bounded by
+    # teacherRun.readyTimeout (30m).
+    _wait_for_workflow_phase(
+        name, {"Succeeded", "Failed", "Error"}, deadline_seconds=1800.0
+    )
+    assert serving_replicas(kubectl, paused) == {
+        step.deployment: (step.replicas, step.replicas) for step in paused
+    }
+    assert (
+        current_serving_pause(
+            VespaConfigStore(backend_url="http://localhost", backend_port=33080)
+        )
+        is None
+    )

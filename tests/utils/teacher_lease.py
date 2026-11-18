@@ -530,6 +530,20 @@ class Kubectl:
         return json.loads(self.run(*args, "-o", "json"))
 
 
+def serving_replicas(
+    kubectl: Kubectl, paused: tuple[ScaleStep, ...]
+) -> dict[str, tuple[int, int]]:
+    """Per paused deployment: ``(spec replicas, ready replicas)``."""
+    result = {}
+    for step in paused:
+        deployment = kubectl.json("get", "deployment", step.deployment)
+        result[step.deployment] = (
+            deployment["spec"]["replicas"],
+            deployment["status"].get("readyReplicas", 0),
+        )
+    return result
+
+
 @dataclass
 class _State:
     workflow: str = ""

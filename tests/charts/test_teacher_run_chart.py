@@ -366,7 +366,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
         [
             {
                 "name": "restore-serving",
-                "when": MODE_IS_LEASE + " && '{{workflow.status}}' != 'Succeeded'",
+                "when": MODE_IS_LEASE,
                 "templateRef": {"name": RUNNER, "template": "restore-serving"},
             }
         ]
@@ -566,7 +566,6 @@ def test_the_weekly_optimization_labels_then_holds_the_teacher_until_restore():
         [
             {
                 "name": "restore-serving",
-                "when": "'{{workflow.status}}' != 'Succeeded'",
                 "templateRef": {"name": RUNNER, "template": "restore-serving"},
             }
         ]
