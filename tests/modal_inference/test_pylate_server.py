@@ -631,3 +631,66 @@ def test_bounds_are_configurable_per_service(monkeypatch):
 def test_build_app_rejects_unusable_bounds(bounds, match):
     with pytest.raises(ValueError, match=match):
         pylate_server.build_app(SPEC.model_id, SPEC.model_revision, "cpu", **bounds)
+
+
+class _SingleBorrowModel:
+    """Model whose tokenizer and encoder refuse a second concurrent caller,
+    as the Rust-backed tokenizer does."""
+
+    document_prefix = "[D] "
+    document_length = 10
+
+    def __init__(self):
+        self._guard = threading.Lock()
+        self._inside = 0
+        self.entries = 0
+        self.tokenizer = self._tokenize
+
+    def _borrow(self):
+        with self._guard:
+            if self._inside:
+                raise RuntimeError("Already borrowed")
+            self._inside += 1
+            self.entries += 1
+        time.sleep(0.01)
+        with self._guard:
+            self._inside -= 1
+
+    def _tokenize(self, text, add_special_tokens=True, return_offsets_mapping=False):
+        self._borrow()
+        offsets = [(i, i + 1) for i in range(len(text))]
+        ids = list(range(len(text) + (2 if add_special_tokens else 0)))
+        return {"input_ids": ids, "offset_mapping": offsets}
+
+    def encode(self, texts, is_query=False, show_progress_bar=None, batch_size=32):
+        self._borrow()
+        return [np.full((2, 4), float(len(text)), dtype=np.float32) for text in texts]
+
+
+def test_concurrent_pooling_and_windows_use_the_model_one_at_a_time(monkeypatch):
+    model = _SingleBorrowModel()
+    app, _, _ = _app_with_model(monkeypatch, model)
+
+    def call(index):
+        if index % 2:
+            return httpx.post(
+                f"{endpoint}/windows", json={"input": ["abcdefgh"]}, timeout=30
+            )
+        return httpx.post(
+            f"{endpoint}/pooling",
+            json={"input": ["abc"], "is_query": False},
+            timeout=30,
+        )
+
+    with _live_server(app) as endpoint:
+        with ThreadPoolExecutor(max_workers=16) as executor:
+            responses = list(executor.map(call, range(16)))
+
+    assert [response.status_code for response in responses] == [200] * 16
+    for index, response in enumerate(responses):
+        if index % 2:
+            assert response.json()["data"] == [
+                {"index": 0, "spans": [[0, 3], [3, 6], [6, 8]]}
+            ]
+        else:
+            assert response.json()["data"][0]["data"] == [[3.0] * 4] * 2
