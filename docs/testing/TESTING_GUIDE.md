@@ -185,6 +185,34 @@ context, host ports, seeded tenant), `tenants.py`, `sample_corpus.py`,
 `tests/common/unit/test_e2e_conftest_import_guard.py` fails any module outside
 `tests/e2e` that reaches the conftest, directly or through another module.
 
+### Query-path corpus
+
+`tests/e2e/data/query_path/` holds the corpus the query-path tests search:
+`manifest.json` names every item and pins every source by sha256;
+`queries.json` holds the queries with the item, passage or code unit each one
+expects; `notes/`, `code/` and `pdf_text/` are frozen copies of repository
+files. Video, audio, image and PDF files are not committed.
+
+| Step | Command | Effect |
+|---|---|---|
+| Build | `uv run python -m tests.e2e.query_path_media build` | Copies the sample videos, extracts audio tracks and stills from them, downloads the open-licence sound and video clips (videos are repackaged to `.mkv` without re-encoding), renders the PDFs; every source is checked against its sha256 first |
+| Check | `uv run python -m tests.e2e.query_path_media verify` | Lists what in the local cache differs from the manifest |
+| Publish | `uv run python -m tests.e2e.query_path_media publish` | Copies the checked cache to `query-path-corpus/` in the cluster's adapter bucket |
+
+The session fixture `query_path_tenants` reads the media from that mirror and
+seeds two tenants through the runtime: `qp:mixed` (video, image, audio,
+document, code, wiki) and `qp:notes` (the markdown notes only). An item's id
+is the sha256 of its uploaded bytes, so the fixture's map of item name to id
+is the same on every run, and a second seeding answers `existing: true` for
+every upload. The tenants are left in place between sessions. A missing
+mirror object fails the fixture with the object's name. Claim extraction
+runs after an item is indexed and keeps its ingest `running`; seeding a
+cluster that has never held the corpus takes hours.
+
+`tests/common/unit/test_e2e_query_path_manifest.py` pins the item names, the
+bytes of the committed files, the query counts and that every expected
+passage occurs in exactly one item.
+
 ### Shared e2e cluster lifecycle
 
 Tests that need the shared `cogniverse-e2e` cluster create it when absent and

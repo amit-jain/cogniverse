@@ -2318,6 +2318,21 @@ _TRACKED_E2E_VIDEO = (
 
 
 @pytest.fixture(scope="session")
+def query_path_tenants(tmp_path_factory) -> dict[str, dict[str, dict]]:
+    """The query-path corpus seeded into its two tenants from the cluster's
+    mirror of the media: tenant -> item name -> ``{"id", "source", "profile",
+    "existing"}``."""
+    from tests.e2e import query_path_corpus, query_path_media
+
+    manifest = query_path_media.load_manifest()
+    with query_path_corpus.mirror_store() as (s3, bucket):
+        media = query_path_media.fetch_mirror(
+            manifest, s3, bucket, tmp_path_factory.mktemp("query_path_media")
+        )
+    return query_path_corpus.seed(manifest, media)
+
+
+@pytest.fixture(scope="session")
 def real_document_path():
     path = DATA_ROOT / "testset" / "dataset_summary.md"
     if not path.exists():

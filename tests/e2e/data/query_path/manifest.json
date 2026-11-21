@@ -1,0 +1,842 @@
+{
+ "videos": [
+  {
+   "name": "v_-6dz6tBH77I",
+   "file": "v_-6dz6tBH77I.mp4",
+   "sha256": "dd95bb382700f5aa2f17a1d6a8163ffd6ce4057b3c108e077ed34efb08e67691"
+  },
+  {
+   "name": "v_-D1gdv_gQyw",
+   "file": "v_-D1gdv_gQyw.mp4",
+   "sha256": "7a3f548576b6e9070d4604e883c6a98c78e22c2862a21af70d57e887457f047d"
+  },
+  {
+   "name": "v_-HpCLXdtcas",
+   "file": "v_-HpCLXdtcas.mkv",
+   "sha256": "178dd6860d6bdc47cf1bd29a1ce6b29b684d8674a31fd58c9bb18e8b7064558c"
+  },
+  {
+   "name": "v_-IMXSEIabMM",
+   "file": "v_-IMXSEIabMM.mp4",
+   "sha256": "a1e071ec33a0937c3cb67ab4780f9c3214cf00c36fe4e0dbf9991fc679bf3b17"
+  },
+  {
+   "name": "v_-MbZ-W0AbN0",
+   "file": "v_-MbZ-W0AbN0.mp4",
+   "sha256": "5e3f9f1d23297fedcb299db028df201570bb660042dc45b04c7da6d5ef25d265"
+  },
+  {
+   "name": "v_-cAcA8dO7kA",
+   "file": "v_-cAcA8dO7kA.mp4",
+   "sha256": "6d09d90fd24ef30def30dd2a4d1215f104a9f058315cafaaf8af37655c3e07ac"
+  },
+  {
+   "name": "v_-nl4G-00PtA",
+   "file": "v_-nl4G-00PtA.mp4",
+   "sha256": "2bcd2065fc129a09fab242ad18e28055b4cfba93307dcd7808b23b1a68f969db"
+  },
+  {
+   "name": "v_-pkfcMUIEMo",
+   "file": "v_-pkfcMUIEMo.mp4",
+   "sha256": "ad10d4d00bde8e6aaf479ec572da90c3ea359446e64749bbe75158eb4c22c1e4"
+  },
+  {
+   "name": "v_-uJnucdW6DY",
+   "file": "v_-uJnucdW6DY.mp4",
+   "sha256": "739064ebcf629a4ca93a7bb50177ff6cdab0d539a8008bba1dae766b957f8f2d"
+  },
+  {
+   "name": "v_-vnSFKJNB94",
+   "file": "v_-vnSFKJNB94.mp4",
+   "sha256": "b8d503257e9423f0b022d57e94e2d7eaae7b22778c48bb588d74d1625d3c330c"
+  },
+  {
+   "name": "v_basketball_dribbling",
+   "file": "v_basketball_dribbling.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/3/35/Basketball-Basic_Types_of_Dribbling.webm",
+   "sha256": "1a592d92d8359729b679067977b295526fa376a9b15f92d3d7be3671941aa023",
+   "license": "cc-by-sa-3.0",
+   "attribution": "Mart570",
+   "page": "https://commons.wikimedia.org/wiki/File:Basketball-Basic_Types_of_Dribbling.webm",
+   "duration_s": 58.658
+  },
+  {
+   "name": "v_campfire_night",
+   "file": "v_campfire_night.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/a/aa/Campfire_at_night_-_Claytor_Lake_State_Park_-_video.webm",
+   "sha256": "e2f059cc9e92dcdb04f0e32ce87130659cdee1d1693c215cd0fed0b7bf5aea31",
+   "license": "cc-by-2.0",
+   "attribution": "Virginia State Parks",
+   "page": "https://commons.wikimedia.org/wiki/File:Campfire_at_night_-_Claytor_Lake_State_Park_-_video.webm",
+   "duration_s": 30.147
+  },
+  {
+   "name": "v_child_dishes",
+   "file": "v_child_dishes.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/9/9f/Child_washing_dishes.webm",
+   "sha256": "e78de6641de0130fc6bd222a52678066e0acb73ec133eebc95a6bb3aafc12dcb",
+   "license": "cc-by-2.0",
+   "attribution": "Bethany Sirles",
+   "page": "https://commons.wikimedia.org/wiki/File:Child_washing_dishes.webm",
+   "duration_s": 39.02
+  },
+  {
+   "name": "v_curling",
+   "file": "v_curling.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/a/a0/Curling_Geneva_2.ogv",
+   "sha256": "e3d8db2965f05ef86300c22f4ec74d28b58989cedaa89a0c53023bc06c8c6789",
+   "license": "cc-by-sa-3.0",
+   "attribution": "Fanny Schertzer",
+   "page": "https://commons.wikimedia.org/wiki/File:Curling_Geneva_2.ogv",
+   "duration_s": 27.52
+  },
+  {
+   "name": "v_deadlift_animation",
+   "file": "v_deadlift_animation.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/1/1d/PesoMuerto.webm",
+   "sha256": "6a7a2b1384353055f07b1a0f1a9e861cbcccc59e393fff054cce4e7729873735",
+   "license": "cc-by-sa-3.0",
+   "attribution": "Mariabeato4, derived from work by aaravanimates and Sandeep",
+   "page": "https://commons.wikimedia.org/wiki/File:PesoMuerto.webm",
+   "duration_s": 30.4
+  },
+  {
+   "name": "v_dirt_jump_bikes",
+   "file": "v_dirt_jump_bikes.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/c/c4/Dirt_jump_biking.webm",
+   "sha256": "68b94c8a7c38755b0394af728ac7f83446bef607d1faa37c38047f389870ddfb",
+   "license": "cc-by-3.0",
+   "attribution": "Henry Geer",
+   "page": "https://commons.wikimedia.org/wiki/File:Dirt_jump_biking.webm",
+   "duration_s": 53.019
+  },
+  {
+   "name": "v_dog_agility",
+   "file": "v_dog_agility.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/6/60/Dog-agility-06-05-28-luz-stp.ogv",
+   "sha256": "a2f7194321c0cb4fd16b00506d492bd59304cb398f808fe98735f6bbf1b66ee8",
+   "license": "cc-by-sa-2.5",
+   "attribution": "Eric Larson, Agility Vision",
+   "page": "https://commons.wikimedia.org/wiki/File:Dog-agility-06-05-28-luz-stp.ogv",
+   "duration_s": 47.916
+  },
+  {
+   "name": "v_field_archery",
+   "file": "v_field_archery.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/Field_Archery.webm",
+   "sha256": "20ac3d756e49747f651cfe06c5ec4fc69181b834736a595fc15762b19953c126",
+   "license": "cc-by-3.0",
+   "attribution": "Simon Allen",
+   "page": "https://commons.wikimedia.org/wiki/File:Field_Archery.webm",
+   "duration_s": 32.216
+  },
+  {
+   "name": "v_forging",
+   "file": "v_forging.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/b/b6/Smithy-_steel_forging_%282%29.webm",
+   "sha256": "fca5cda2468ba50fdc79c520a0903aff085715167f29dd58238211d8505719ff",
+   "license": "cc-by-3.0",
+   "attribution": "Museum of Municipal Engineering; sound recordist Monika Widzicka",
+   "page": "https://commons.wikimedia.org/wiki/File:Smithy-_steel_forging_%282%29.webm",
+   "duration_s": 31.648
+  },
+  {
+   "name": "v_gig_rowing",
+   "file": "v_gig_rowing.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/9/98/Gig-Rowing-Tom-Corser-2005.ogv",
+   "sha256": "fc4ae48c909b86f29d763a943d3c5aa7b7fe6357329b111e0ce2dfbe05102404",
+   "license": "cc-by-sa-2.0-uk",
+   "attribution": "Tom Corser",
+   "page": "https://commons.wikimedia.org/wiki/File:Gig-Rowing-Tom-Corser-2005.ogv",
+   "duration_s": 30.0
+  },
+  {
+   "name": "v_horse_jumping",
+   "file": "v_horse_jumping.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/5/55/Ing.Magda_%C5%A0kardov%C3%A1.ogv",
+   "sha256": "cd2cbf64199275e5547f8c150b45120917af962b127c1d6471f9c8d3ffd93972",
+   "license": "cc-by-sa-4.0",
+   "attribution": "Pohled 111",
+   "page": "https://commons.wikimedia.org/wiki/File:Ing.Magda_%C5%A0kardov%C3%A1.ogv",
+   "duration_s": 18.007
+  },
+  {
+   "name": "v_ice_rink_fall",
+   "file": "v_ice_rink_fall.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/e/ec/Ice_skating_in_France%2C_2008.webm",
+   "sha256": "0697f25a056d3f55d9195a96d79efd88c5a261190697fce3ce92621c1c9d8933",
+   "license": "cc0-1.0",
+   "attribution": "H3lla3x",
+   "page": "https://commons.wikimedia.org/wiki/File:Ice_skating_in_France%2C_2008.webm",
+   "duration_s": 31.12
+  },
+  {
+   "name": "v_javelin",
+   "file": "v_javelin.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Christa_Wittwer_EuroGames_2023.webm",
+   "sha256": "6f4e27f10e7b557b9567d0fb39448e5bc9e7ae849ed804c389197d1de0324b39",
+   "license": "cc-by-sa-4.0",
+   "attribution": "Hyruspex",
+   "page": "https://commons.wikimedia.org/wiki/File:Christa_Wittwer_EuroGames_2023.webm",
+   "duration_s": 17.736
+  },
+  {
+   "name": "v_kayaks",
+   "file": "v_kayaks.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/2/29/Kayaks_sur_la_Sa%C3%B4ne%2C_Gray_%28Haute-Sa%C3%B4ne%29.ogv",
+   "sha256": "8c084ad551bd95463c19cc0e0ec6998ef09110a27f09ff8fb2b25e3b40c41cd0",
+   "license": "cc-by-sa-3.0",
+   "attribution": "Prosopee",
+   "page": "https://commons.wikimedia.org/wiki/File:Kayaks_sur_la_Sa%C3%B4ne%2C_Gray_%28Haute-Sa%C3%B4ne%29.ogv",
+   "duration_s": 22.94
+  },
+  {
+   "name": "v_kettlebell_jerk",
+   "file": "v_kettlebell_jerk.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/e/ee/Double_Kettlebell_Clean_and_Jerk.webm",
+   "sha256": "a96146133e58232c0cb2a5c9386f3ffcdf3b5bd04d682c08ab52c3e15af85b8b",
+   "license": "cc-by-sa-4.0",
+   "attribution": "Taco fleur",
+   "page": "https://commons.wikimedia.org/wiki/File:Double_Kettlebell_Clean_and_Jerk.webm",
+   "duration_s": 28.692
+  },
+  {
+   "name": "v_kneading_dough",
+   "file": "v_kneading_dough.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/f/fd/KneadingDough.ogv",
+   "sha256": "49af9d38d34a328adf13c5b8d365e21d2c44bd742bee310df7d6dc46cce6ec68",
+   "license": "cc-by-sa-3.0",
+   "attribution": "ArielEBarry",
+   "page": "https://commons.wikimedia.org/wiki/File:KneadingDough.ogv",
+   "duration_s": 48.387
+  },
+  {
+   "name": "v_montreal_snow_shovels",
+   "file": "v_montreal_snow_shovels.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/0/0e/Shoveling-snow-removal-pelleter-neige-deneigement-2012-12-29.webm",
+   "sha256": "5d848e01dfe3812e686880f30c583891b935ac59ee7cd4926a0496b361ce54fd",
+   "license": "cc-by-sa-3.0",
+   "attribution": "Gates of Ale",
+   "page": "https://commons.wikimedia.org/wiki/File:Shoveling-snow-removal-pelleter-neige-deneigement-2012-12-29.webm",
+   "duration_s": 42.531
+  },
+  {
+   "name": "v_platform_diving_newsreel",
+   "file": "v_platform_diving_newsreel.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/Internationaal_torenspringen-International_platform_diving-515872.ogv",
+   "sha256": "22e39f8bb90c2439a114058c96e6077779d7402fc5d9182be52fec3042f2512c",
+   "license": "cc-by-sa-3.0-nl",
+   "attribution": "Polygoon-Profilti / Netherlands Institute for Sound and Vision",
+   "page": "https://commons.wikimedia.org/wiki/File:Internationaal_torenspringen-International_platform_diving-515872.ogv",
+   "duration_s": 54.654
+  },
+  {
+   "name": "v_pole_vault",
+   "file": "v_pole_vault.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Pole_vault_Athletissima_2012.ogv",
+   "sha256": "949d3e2b0f69f5f56a244f1f58562700d35daeb3b397e6bc93c3bb51dc616c33",
+   "license": "cc-by-3.0",
+   "attribution": "Fanny Schertzer",
+   "page": "https://commons.wikimedia.org/wiki/File:Pole_vault_Athletissima_2012.ogv",
+   "duration_s": 17.763
+  },
+  {
+   "name": "v_pottery_wheel",
+   "file": "v_pottery_wheel.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/2/2a/Opyshnja.ogv",
+   "sha256": "5059d95a819aff9136eb68b78fd44c7941362e27b241fc261ecf61c41b381293",
+   "license": "cc-by-3.0",
+   "attribution": "DenysZ",
+   "page": "https://commons.wikimedia.org/wiki/File:Opyshnja.ogv",
+   "duration_s": 56.984
+  },
+  {
+   "name": "v_sculpture_polish",
+   "file": "v_sculpture_polish.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/4/40/Wood_sculpture_polishing.ogv",
+   "sha256": "bb8367394020ff694e972e49d98fae1c37561f9c17b427afd0f1ff7fbdd6609d",
+   "license": "cc-by-sa-3.0",
+   "attribution": "Thamizhpparithi Maari",
+   "page": "https://commons.wikimedia.org/wiki/File:Wood_sculpture_polishing.ogv",
+   "duration_s": 21.011
+  },
+  {
+   "name": "v_shot_put",
+   "file": "v_shot_put.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/8/8f/EVD-bala-003.ogv",
+   "sha256": "ca841b4419c7545f5b5f15141b214243d8f58ce86ade44ecd17736bd627e1a38",
+   "license": "cc-by-sa-2.5-co",
+   "attribution": "Evdcoldeportes",
+   "page": "https://commons.wikimedia.org/wiki/File:EVD-bala-003.ogv",
+   "duration_s": 63.965
+  },
+  {
+   "name": "v_skateboard_rail",
+   "file": "v_skateboard_rail.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/5/57/Ollie_over_rail%2C_by_Mark_Donoher.ogv",
+   "sha256": "1ab945fec2023b9baa30ff2d86470ebc7169054eff5d63bd7eee2a7c0886f0b2",
+   "license": "cc-by-2.0",
+   "attribution": "Mark Donoher",
+   "page": "https://commons.wikimedia.org/wiki/File:Ollie_over_rail%2C_by_Mark_Donoher.ogv",
+   "duration_s": 28.66
+  },
+  {
+   "name": "v_sledding",
+   "file": "v_sledding.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/3/38/Central_Park_children_sledding_2012-1-21_1536_W64_jeh.ogv",
+   "sha256": "9a38317807063c1b66ba1b68d03bf28a3dc2af5544988e47004a8b1a98456ff9",
+   "license": "cc0-1.0",
+   "attribution": "Jim.henderson",
+   "page": "https://commons.wikimedia.org/wiki/File:Central_Park_children_sledding_2012-1-21_1536_W64_jeh.ogv",
+   "duration_s": 17.697
+  },
+  {
+   "name": "v_snow_plow",
+   "file": "v_snow_plow.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Snow_Plow_Passes_Followed_by_Snowmachine_in_Fairbanks.ogv",
+   "sha256": "a6b34528cab2a31b412ff0bf409aee6253da9216ff89cdfbca14a1e5c5e41e68",
+   "license": "cc-by-3.0",
+   "attribution": "Jeffrey Simonson",
+   "page": "https://commons.wikimedia.org/wiki/File:Snow_Plow_Passes_Followed_by_Snowmachine_in_Fairbanks.ogv",
+   "duration_s": 24.24
+  },
+  {
+   "name": "v_softball",
+   "file": "v_softball.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/7/7d/France_International_Fastpitch_Softball_Tournament_%E2%80%93_Achille_Challenge_2019_-_19.webm",
+   "sha256": "1781e9e04381eb82d657ca7d4182340884aab6ceb7d11fc1c3e83f60c92d79d3",
+   "license": "cc-by-sa-4.0",
+   "attribution": "DarDarCH",
+   "page": "https://commons.wikimedia.org/wiki/File:France_International_Fastpitch_Softball_Tournament_%E2%80%93_Achille_Challenge_2019_-_19.webm",
+   "duration_s": 23.288
+  },
+  {
+   "name": "v_street_juggling",
+   "file": "v_street_juggling.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/Juggling_on_the_street_-_slowmotion_-_yokohama_-_2026_Oct_11.webm",
+   "sha256": "b12c113de5178fdc795ede8e3318844e1ff346f914bc212f7de9d026e106abf2",
+   "license": "cc-by-sa-4.0",
+   "attribution": "Nesnad",
+   "page": "https://commons.wikimedia.org/wiki/File:Juggling_on_the_street_-_slowmotion_-_yokohama_-_2026_Oct_11.webm",
+   "duration_s": 27.9
+  },
+  {
+   "name": "v_surfing",
+   "file": "v_surfing.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Surfing_in_Hikkaduwa%2C_Sri_Lanka.webm",
+   "sha256": "ab068a4ce0c17470ba589a71f3a570949f37e39977b52ca3bca31eb7d8209d2e",
+   "license": "cc-by-sa-4.0",
+   "attribution": "Jan Kranendonk",
+   "page": "https://commons.wikimedia.org/wiki/File:Surfing_in_Hikkaduwa%2C_Sri_Lanka.webm",
+   "duration_s": 27.52
+  },
+  {
+   "name": "v_swimmer_interview",
+   "file": "v_swimmer_interview.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/f/f5/Adam_Brown_wins_50m_Freestyle_gold_at_the_2011_British_Gas_Swimming_Championships.webm",
+   "sha256": "3d42f7b92296a8ae5f1745ebe032b97659a006c7e692c0b6916038b59cf1ec93",
+   "license": "cc-by-3.0",
+   "attribution": "BritishSwimming",
+   "page": "https://commons.wikimedia.org/wiki/File:Adam_Brown_wins_50m_Freestyle_gold_at_the_2011_British_Gas_Swimming_Championships.webm",
+   "duration_s": 39.948
+  },
+  {
+   "name": "v_tailor_ironing",
+   "file": "v_tailor_ironing.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/7/7f/Tailor_21.webm",
+   "sha256": "66ca491b529294e990d6959133ccc850018e046d5e706cf8ab2acdf009c60e94",
+   "license": "cc-by-sa-4.0",
+   "attribution": "daSupremo",
+   "page": "https://commons.wikimedia.org/wiki/File:Tailor_21.webm",
+   "duration_s": 29.763
+  },
+  {
+   "name": "v_trampette",
+   "file": "v_trampette.mkv",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/5/55/Tranby_trampett.ogv",
+   "sha256": "ea527fa4a827c763059a52e4094cb6adc9a15d02839d2cb6b819f005f1fce40d",
+   "license": "cc-by-sa-3.0",
+   "attribution": "ChickenFalls",
+   "page": "https://commons.wikimedia.org/wiki/File:Tranby_trampett.ogv",
+   "duration_s": 24.8
+  }
+ ],
+ "still_sources": [
+  {
+   "name": "big_buck_bunny_clip",
+   "file": "big_buck_bunny_clip.mp4",
+   "sha256": "46f62396c755e1ed0ab856a1521378d54196e125ef1a1643a199af087a15046b"
+  },
+  {
+   "name": "elephant_dream_clip",
+   "file": "elephant_dream_clip.mp4",
+   "sha256": "fd6dc0e9da3a2f63487957325983f197f23c6ff1cd2b29bb71e64db567e0994c"
+  },
+  {
+   "name": "for_bigger_blazes",
+   "file": "for_bigger_blazes.mp4",
+   "sha256": "57985f49ebfe4e44292117b325f6504bf089c1cdcde8653548736b11b2a27f3a"
+  }
+ ],
+ "notes": [
+  {
+   "name": "approval-workflow",
+   "file": "notes/approval-workflow.md",
+   "sha256": "8b5666a98bc1d148a912800e3a1760fbfec98a7d6b52d4cf3df4abf7696ed8e9"
+  },
+  {
+   "name": "argo-workflows",
+   "file": "notes/argo-workflows.md",
+   "sha256": "34963373bb266208d53faf06e1df3dc03c18866d68787762f9470f5aac9ab335"
+  },
+  {
+   "name": "cache",
+   "file": "notes/cache.md",
+   "sha256": "b7c9bf62b0d6137fe289675340b9f0a2124b33088fc1a8bdfb19d6dc9f1f6fa4"
+  },
+  {
+   "name": "configuration",
+   "file": "notes/configuration.md",
+   "sha256": "8f8b5a62a3103965d81cc76148cfc344ea49e0063708e7b5393d785cd2e7fae4"
+  },
+  {
+   "name": "finetuning",
+   "file": "notes/finetuning.md",
+   "sha256": "968dfdc8d6853e7f506d5ff1429a4b4ca92ec134e17236713d4728d7ab996e2e"
+  },
+  {
+   "name": "models-and-inference",
+   "file": "notes/models-and-inference.md",
+   "sha256": "693d438403a10f19cee44d9b8f57fde80dc1d957413f22acfcae881e7be91bc0"
+  },
+  {
+   "name": "multi-tenant-ops",
+   "file": "notes/multi-tenant-ops.md",
+   "sha256": "e0678cc7ebf9dbae364de91da59c70bac8e755e0b756950f2c41f78544cd783d"
+  },
+  {
+   "name": "persistence-and-backup",
+   "file": "notes/persistence-and-backup.md",
+   "sha256": "3ce1cce62641eb7a1159646acf6e91d26c8304eed0281a48a03356e98c454ea4"
+  },
+  {
+   "name": "routing",
+   "file": "notes/routing.md",
+   "sha256": "657bba03744dae77997bff42967ceea695efd01c1cb300683ab2d8c70abf06b8"
+  },
+  {
+   "name": "search-reranking",
+   "file": "notes/search-reranking.md",
+   "sha256": "b29f2d3e6c3f6afe91bfc11210f4d239e8d77b98aa7ee581fb405182ef68decf"
+  },
+  {
+   "name": "synthetic",
+   "file": "notes/synthetic.md",
+   "sha256": "ab798f7c8243b754b3d3af60ac3bba308ae9ccdbf9ac52735946421aeb689ea0"
+  },
+  {
+   "name": "troubleshooting",
+   "file": "notes/troubleshooting.md",
+   "sha256": "339b5f89e2a772ff97dc81140875759caadca7d07ffa4674b8d894d399d2e3c1"
+  }
+ ],
+ "code": [
+  {
+   "name": "argo.py",
+   "file": "code/argo.py.txt",
+   "sha256": "28a844e8f51bb643dae4995e1360a2dd9bf11a98e90ea7e13769d79e30a65ce3"
+  },
+  {
+   "name": "gateway_agent.py",
+   "file": "code/gateway_agent.py.txt",
+   "sha256": "a773d74f31d2b312e25da9d8664b38fa2f452670fa986306148fed8c317d74fb"
+  },
+  {
+   "name": "gliclass.py",
+   "file": "code/gliclass.py.txt",
+   "sha256": "73af53bb036a4f554bdb746a1f71306a92300b8fc57d35139ef2fece5d3f1d68"
+  },
+  {
+   "name": "orchestrator.py",
+   "file": "code/orchestrator.py.txt",
+   "sha256": "4819611e5844ca7d611398c62dbb5cbd8f42ccb65bea3249bedfde2b5ca774a6"
+  },
+  {
+   "name": "promotion.py",
+   "file": "code/promotion.py.txt",
+   "sha256": "279b6aefe0647b5186067164578efb49b7abd25dbe72765d1e8ab5c8451ec19b"
+  },
+  {
+   "name": "router_vocabulary.py",
+   "file": "code/router_vocabulary.py.txt",
+   "sha256": "0b270aa0ffe6e702271ad7124a2d942f42961c17017e492ac45438deb130a261"
+  },
+  {
+   "name": "search_agent.py",
+   "file": "code/search_agent.py.txt",
+   "sha256": "4a99a949991f9976b8ff3b7de508c214946fbbf6e8ad00503d733c8da758b57f"
+  },
+  {
+   "name": "secrets.py",
+   "file": "code/secrets.py.txt",
+   "sha256": "0ac0142d6f25c3523645979f39a26e08876c95d5940969f370e55bbf65f05e99"
+  }
+ ],
+ "wiki": [
+  {
+   "name": "w_safety_reel",
+   "query": "Which snow clip goes in the winter safety reel?",
+   "answer": "The chiropractor's demonstration by the stone wall was chosen over the news report, because he shows the movement himself. Keep only the first 40 seconds, ending on his line about turning the whole body."
+  },
+  {
+   "name": "w_discus_caption",
+   "query": "What caption did we agree for the discus clip?",
+   "answer": "The caption is 'Eight seconds in the cage'. It was approved for the athletics page. The hills behind the field are not to be named because the location is unconfirmed."
+  },
+  {
+   "name": "w_fire_clip_rights",
+   "query": "Can we use the fire-starting clip in the outdoor skills course?",
+   "answer": "Yes, for internal training only. The presenter names a television survival host, so legal asked for the first four seconds to be cut before it is shown."
+  },
+  {
+   "name": "w_kickball_music",
+   "query": "Why is the night kickball video muted in the showcase?",
+   "answer": "The song over the game is commercial music with no licence. The showcase plays the clip silent with the caption 'Thursday league, under the lights'."
+  },
+  {
+   "name": "w_diver_contact",
+   "query": "Who do we contact about the diving showreel?",
+   "answer": "The diver's agent, through the contact card at the end of the reel. The request was sent on 14 May and a reply is expected within ten working days."
+  },
+  {
+   "name": "w_polish_advert_tags",
+   "query": "How is the furniture polish advert tagged?",
+   "answer": "It is tagged 'product demo' and 'household', not 'cleaning', after the tagging review. The presenter in the lab coat counts as an actor, not an expert."
+  },
+  {
+   "name": "w_barbell_coach_note",
+   "query": "What did the coach say about the barbell clip?",
+   "answer": "The coach called it a clean and jerk with a soft lockout and said it should not be shown as good technique. Use it only as an example of dropping the bar safely."
+  },
+  {
+   "name": "w_dirtbike_rating",
+   "query": "Is the dirt-bike crash clip suitable for the kids' channel?",
+   "answer": "No. It was rated 12+ because the rider falls hard and nobody is shown checking on him."
+  },
+  {
+   "name": "w_kitchen_clip_hidden",
+   "query": "Why was the kitchen sink clip pulled from customer demos?",
+   "answer": "The people in it could not be asked for consent and the man is shirtless, so it stays in the test corpus but is hidden from customer demos."
+  },
+  {
+   "name": "w_restore_drill",
+   "query": "How did the last restore drill go?",
+   "answer": "The September drill restored the object store in 41 minutes and the search index in 2 hours 10 minutes. Re-feeding was the slow step. The next drill is booked for December."
+  },
+  {
+   "name": "w_pilot_router_rollout",
+   "query": "Did we turn on the index router for the pilot tenant?",
+   "answer": "Yes, from 2 June, with the shared adapter only. The tenant's own adapter waits until it has 500 approved examples."
+  },
+  {
+   "name": "w_handbook_reranker_trial",
+   "query": "What came out of the reranker trial on the handbook?",
+   "answer": "Reranking moved the right page to first place for 7 of 9 failed questions and added about 180 ms. The team kept it on for documents and off for images."
+  },
+  {
+   "name": "w_dead_queue_cause",
+   "query": "What caused the jobs in the dead queue last week?",
+   "answer": "Eleven jobs landed there because one corrupt MP4 crashed the worker on every retry. The file was removed and the jobs were resubmitted."
+  },
+  {
+   "name": "w_legal_tenant",
+   "query": "What tenant did we create for the legal team?",
+   "answer": "It is northwind:legal, created on 9 April with documents and wiki only. No video profile was enabled for them."
+  },
+  {
+   "name": "w_snow_report_origin",
+   "query": "Where did the snow injuries news report come from?",
+   "answer": "It is a video release from a hospital press office. The doctor is an emergency physician and the piece was recorded for local television during a week of heavy snow."
+  }
+ ],
+ "audio": [
+  {
+   "name": "a_shovel_advice",
+   "file": "a_shovel_advice.wav",
+   "from_video": "v_-pkfcMUIEMo",
+   "duration_s": 104.49
+  },
+  {
+   "name": "a_snow_injuries_report",
+   "file": "a_snow_injuries_report.wav",
+   "from_video": "v_-IMXSEIabMM",
+   "duration_s": 126.386
+  },
+  {
+   "name": "a_fire_start",
+   "file": "a_fire_start.wav",
+   "from_video": "v_-D1gdv_gQyw",
+   "duration_s": 18.065
+  },
+  {
+   "name": "a_church_bell",
+   "file": "a_church_bell.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/55044.wav",
+   "sha256": "d43d894a52d3bebe86de14eb219ad1ac7fe2a3961cf9eaadccea76176aa51eac",
+   "license": "cc0-1.0",
+   "attribution": "suonidigenova",
+   "duration_s": 16.313
+  },
+  {
+   "name": "a_steam_train",
+   "file": "a_steam_train.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/188240.wav",
+   "sha256": "bc8fbae716f6b9fdb4c605999c4b54bc315c834259d545a1ba35201b13f55e99",
+   "license": "cc0-1.0",
+   "attribution": "gadzooks",
+   "duration_s": 16.666
+  },
+  {
+   "name": "a_recital_applause",
+   "file": "a_recital_applause.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/393571.wav",
+   "sha256": "37ffe8a6aa52e52a920ca3287a3bc76a4c9d91fb6510615275e6c68c353d167a",
+   "license": "cc0-1.0",
+   "attribution": "kijjaz",
+   "duration_s": 27.0
+  },
+  {
+   "name": "a_june_thunder",
+   "file": "a_june_thunder.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/432163.wav",
+   "sha256": "70112652c75663cea2f78d54f2bf97070a7ac8d1c90cd67a307a9da8f5587a57",
+   "license": "cc0-1.0",
+   "attribution": "toiletrolltube",
+   "duration_s": 9.95
+  },
+  {
+   "name": "a_dog_barking",
+   "file": "a_dog_barking.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/410555.wav",
+   "sha256": "4edb85fb0df204fd446fae1f351ee0c9710661cdc58bfd34736a1c5951c339e7",
+   "license": "cc0-1.0",
+   "attribution": "MichelleGrobler",
+   "duration_s": 16.486
+  },
+  {
+   "name": "a_rooster",
+   "file": "a_rooster.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/391313.wav",
+   "sha256": "1488477d4b861b872afe2bceb132a7e97201734cc51d4f96f19d9184bc0a1b32",
+   "license": "cc0-1.0",
+   "attribution": "cabled_mess",
+   "duration_s": 2.454
+  },
+  {
+   "name": "a_keyboard_typing",
+   "file": "a_keyboard_typing.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/400699.wav",
+   "sha256": "46006b19e1fb05d73a3e86ee96601d8404417715c3fc792357cf739e9c0f0b70",
+   "license": "cc0-1.0",
+   "attribution": "jameslovescode",
+   "duration_s": 15.077
+  },
+  {
+   "name": "a_door_knock",
+   "file": "a_door_knock.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/412856.wav",
+   "sha256": "18d70bb0c033bb59d22a4289238a481d8446cc7c3b4b1e1a50211c23e5f1d43a",
+   "license": "cc0-1.0",
+   "attribution": "SoundsForHim",
+   "duration_s": 4.833
+  },
+  {
+   "name": "a_ambulance",
+   "file": "a_ambulance.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/421017.wav",
+   "sha256": "88fd01ef843a3af8c5528f4272844f77241b7295714b7c5f2471426d7caba91f",
+   "license": "cc0-1.0",
+   "attribution": "GirlWithSoundRecorder",
+   "duration_s": 25.0
+  },
+  {
+   "name": "a_rain_garage",
+   "file": "a_rain_garage.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/398738.wav",
+   "sha256": "e2e533c73bf7fce5e620e8663693d31c3cb72ddf48bc997a957be8986fbf5ec5",
+   "license": "cc0-1.0",
+   "attribution": "Anthousai",
+   "duration_s": 14.0
+  },
+  {
+   "name": "a_cat_purr",
+   "file": "a_cat_purr.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/418160.wav",
+   "sha256": "8157feab543e46bd08f6bb8666fb0d5cb4f5834ef136810a52eb82ef531c2499",
+   "license": "cc0-1.0",
+   "attribution": "14FPanskaZummer_Jakub",
+   "duration_s": 6.44
+  },
+  {
+   "name": "a_beach_waves",
+   "file": "a_beach_waves.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/333923.wav",
+   "sha256": "6caa27b7431144721166fa5e04847d50acf063dde55fdbec42046fd5960cbb1b",
+   "license": "cc0-1.0",
+   "attribution": "norfolksoundman9",
+   "duration_s": 24.077
+  }
+ ],
+ "images": [
+  {
+   "name": "i_bunny_burrow",
+   "file": "i_bunny_burrow.png",
+   "from_video": "big_buck_bunny_clip",
+   "at_s": 0.5,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_bunny_flowers",
+   "file": "i_bunny_flowers.png",
+   "from_video": "big_buck_bunny_clip",
+   "at_s": 49.7,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_bunny_apples",
+   "file": "i_bunny_apples.png",
+   "from_video": "big_buck_bunny_clip",
+   "at_s": 198.8,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_bunny_skipping",
+   "file": "i_bunny_skipping.png",
+   "from_video": "big_buck_bunny_clip",
+   "at_s": 248.5,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_dream_old_man",
+   "file": "i_dream_old_man.png",
+   "from_video": "elephant_dream_clip",
+   "at_s": 0.5,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_dream_walkway",
+   "file": "i_dream_walkway.png",
+   "from_video": "elephant_dream_clip",
+   "at_s": 108.9,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_dream_doorway",
+   "file": "i_dream_doorway.png",
+   "from_video": "elephant_dream_clip",
+   "at_s": 217.9,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_dream_green_room",
+   "file": "i_dream_green_room.png",
+   "from_video": "elephant_dream_clip",
+   "at_s": 435.8,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_blazes_tablet",
+   "file": "i_blazes_tablet.png",
+   "from_video": "for_bigger_blazes",
+   "at_s": 0.5,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_blazes_dragon",
+   "file": "i_blazes_dragon.png",
+   "from_video": "for_bigger_blazes",
+   "at_s": 3.75,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_blazes_title",
+   "file": "i_blazes_title.png",
+   "from_video": "for_bigger_blazes",
+   "at_s": 6.25,
+   "size": [
+    640,
+    360
+   ]
+  },
+  {
+   "name": "i_blazes_price",
+   "file": "i_blazes_price.png",
+   "from_video": "for_bigger_blazes",
+   "at_s": 11.25,
+   "size": [
+    640,
+    360
+   ]
+  }
+ ],
+ "pdfs": [
+  {
+   "name": "p_events",
+   "file": "p_events.pdf",
+   "from_text": "pdf_text/events.md",
+   "sha256": "45d9a1aa140cb1e09af9bd95d60457d5de4519e7dcbff31bf8772201b4e41106",
+   "pages": 8
+  },
+  {
+   "name": "p_messaging",
+   "file": "p_messaging.pdf",
+   "from_text": "pdf_text/messaging.md",
+   "sha256": "bbfe133cc7e55a68d978999e8f03a6e0b47265d5b52007a6b54db917762a5b7b",
+   "pages": 8
+  },
+  {
+   "name": "p_serving_blob_ring_migration",
+   "file": "p_serving_blob_ring_migration.pdf",
+   "from_text": "pdf_text/serving-blob-ring-migration.md",
+   "sha256": "eff5f90ecb965df53272f26a60cd3fa05f003fabf907d5f097794c5078598cf5",
+   "pages": 2
+  },
+  {
+   "name": "p_web_client",
+   "file": "p_web_client.pdf",
+   "from_text": "pdf_text/web-client.md",
+   "sha256": "db64e3b9494c44913717f2747fcb4e17b24a4bb2db5da2e2659743ce8a4369bb",
+   "pages": 3
+  }
+ ]
+}
