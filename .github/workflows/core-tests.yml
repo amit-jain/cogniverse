@@ -147,6 +147,7 @@ jobs:
         uv run --no-sync python -m pytest \
           tests/core/unit tests/memory/unit \
           tests/utils/test_kg_lookup.py tests/utils/test_memory_store.py \
+          tests/utils/test_backend_registry_state.py \
           -m unit \
           -v --tb=short \
           --cov=libs/core/cogniverse_core \
