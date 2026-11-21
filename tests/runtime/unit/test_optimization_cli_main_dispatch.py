@@ -1288,3 +1288,25 @@ def test_schemas_dir_defaults_to_the_repository_schemas(monkeypatch, worker_attr
     monkeypatch.setattr(oc, worker_attr, rec)
     assert _run_main(monkeypatch, argv) == 0
     assert (rec.calls, rec.kwargs["schemas_dir"]) == (1, Path("configs/schemas"))
+
+
+def test_router_adapter_training_names_the_extra_it_needs(monkeypatch, tmp_path):
+    import asyncio
+
+    monkeypatch.setitem(sys.modules, "cogniverse_finetuning.orchestrator", None)
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(
+            oc.run_router_adapter_training(
+                "acme:acme",
+                base_model="knowledgator/gliclass-edge-v4.0",
+                adapter_storage_uri="s3://adapters",
+                adapter_cache_dir=str(tmp_path),
+                schemas_dir=tmp_path,
+            )
+        )
+
+    assert str(raised.value) == (
+        "router adapter training needs cogniverse-runtime[finetuning]"
+    )
+    assert isinstance(raised.value.__cause__, ImportError)

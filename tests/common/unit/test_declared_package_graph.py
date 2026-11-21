@@ -534,10 +534,12 @@ def test_declared_workspace_graph_is_acyclic() -> None:
 
 
 UNDECLARED_THIRD_PARTY = [
+    ("cogniverse-cli", "gliclass", "imported, not in the dependencies closure"),
     ("cogniverse-cli", "gliner", "imported, not in the dependencies closure"),
     ("cogniverse-cli", "insightface", "no installed distribution provides it"),
     ("cogniverse-cli", "librosa", "imported, not in the dependencies closure"),
     ("cogniverse-cli", "onnxruntime", "imported, not in the dependencies closure"),
+    ("cogniverse-cli", "peft", "imported, not in the dependencies closure"),
     ("cogniverse-cli", "pylate", "imported, not in the dependencies closure"),
     ("cogniverse-cli", "torch", "imported, not in the dependencies closure"),
     ("cogniverse-core", "colpali_engine", "imported, not in the dependencies closure"),

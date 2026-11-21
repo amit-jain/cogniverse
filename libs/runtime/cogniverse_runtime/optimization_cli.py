@@ -4972,11 +4972,17 @@ async def run_router_adapter_training(
 
     from cogniverse_agents.approval import HumanApprovalAgent
     from cogniverse_core.adapters import AdapterRegistry
-    from cogniverse_finetuning.orchestrator import (
-        FinetuningOrchestrator,
-        OrchestrationConfig,
-        SyntheticApprovalPending,
-    )
+
+    try:
+        from cogniverse_finetuning.orchestrator import (
+            FinetuningOrchestrator,
+            OrchestrationConfig,
+            SyntheticApprovalPending,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "router adapter training needs cogniverse-runtime[finetuning]"
+        ) from exc
     from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
     from cogniverse_foundation.config.llm_factory import create_dspy_lm
     from cogniverse_foundation.config.unified_config import ApprovalConfig

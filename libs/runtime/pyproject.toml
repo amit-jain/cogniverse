@@ -107,6 +107,8 @@ whisper-local = [
     "openai-whisper==20250625",
     "faster-whisper==1.2.1",
 ]
+# Router adapter training (`optimization_cli` mode that fine-tunes GLiClass).
+finetuning = ["cogniverse-finetuning"]
 all = ["cogniverse-agents"]
 
 [project.entry-points."cogniverse.ingestion.strategies"]
@@ -138,6 +140,7 @@ cogniverse-vespa = { workspace = true }
 cogniverse-agents = { workspace = true }
 cogniverse-telemetry-phoenix = { workspace = true }
 cogniverse-evaluation = { workspace = true }
+cogniverse-finetuning = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
