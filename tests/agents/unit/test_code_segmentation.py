@@ -2,7 +2,7 @@
 Unit tests for CodeSegmentationStrategy.
 
 Verifies tree-sitter AST parsing extracts functions, classes, methods,
-and top-level blocks correctly across Python, JavaScript, TypeScript, and Go.
+and top-level variables correctly across Python, JavaScript, TypeScript, and Go.
 """
 
 import textwrap
@@ -413,3 +413,154 @@ class TestCodeExtensionsMapping:
 
     def test_go_extensions(self):
         assert ".go" in CODE_EXTENSIONS["go"]
+
+
+def _variables(segments):
+    return [
+        (
+            s["metadata"]["name"],
+            s["metadata"]["line_start"],
+            s["metadata"]["line_end"],
+            s["content"],
+        )
+        for s in segments
+        if s["metadata"]["type"] == "variable"
+    ]
+
+
+class TestModuleVariables:
+    """Top-level assignments are segments of their own, in file order."""
+
+    def test_python_tables_and_constants(self, strategy, tmp_path):
+        p = tmp_path / "tables.py"
+        p.write_text(
+            textwrap.dedent('''\
+                """Module docstring."""
+
+                import os
+
+                ROUTES: dict[str, str] = {
+                    "search": "search_agent",
+                }
+                LIMIT = RETRIES = 3
+                low, high = 1, 2
+                count: int
+                ROUTES["wiki"] = "wiki_agent"
+                LIMIT += 1
+
+
+                def route(name):
+                    LOCAL = ROUTES[name]
+                    return LOCAL
+
+
+                class Settings:
+                    DEFAULT = 5
+
+
+                if os.name == "nt":
+                    SEP = ";"
+            ''')
+        )
+        segments = strategy.parse_file(p)
+        assert [(s["metadata"]["type"], s["metadata"]["name"]) for s in segments] == [
+            ("variable", "ROUTES"),
+            ("variable", "LIMIT"),
+            ("variable", "low"),
+            ("function", "route"),
+            ("class", "Settings"),
+        ]
+        assert _variables(segments) == [
+            (
+                "ROUTES",
+                5,
+                7,
+                'ROUTES: dict[str, str] = {\n    "search": "search_agent",\n}',
+            ),
+            ("LIMIT", 8, 8, "LIMIT = RETRIES = 3"),
+            ("low", 9, 9, "low, high = 1, 2"),
+        ]
+        assert segments[0]["metadata"] == {
+            "file": str(p),
+            "type": "variable",
+            "name": "ROUTES",
+            "signature": "ROUTES: dict[str, str] = {",
+            "line_start": 5,
+            "line_end": 7,
+            "language": "python",
+        }
+
+    def test_javascript_declarations_but_not_function_values(self, strategy, tmp_path):
+        p = tmp_path / "tables.js"
+        p.write_text(
+            textwrap.dedent("""\
+                const ROUTES = {
+                    search: "search_agent",
+                };
+                export const LIMIT = 3, RETRIES = 4;
+                let handler = () => 1;
+                var legacy = function () {};
+                function run() {
+                    const inner = 1;
+                    return inner;
+                }
+            """)
+        )
+        assert _variables(strategy.parse_file(p)) == [
+            ("ROUTES", 1, 3, 'const ROUTES = {\n    search: "search_agent",\n};'),
+            ("LIMIT", 4, 4, "export const LIMIT = 3, RETRIES = 4;"),
+        ]
+
+    def test_typescript_declarations(self, strategy, tmp_path):
+        p = tmp_path / "tables.ts"
+        p.write_text(
+            'export const ROUTES: Record<string, string> = { a: "b" };\n'
+            "function run(): number { const inner = 1; return inner; }\n"
+        )
+        assert _variables(strategy.parse_file(p)) == [
+            (
+                "ROUTES",
+                1,
+                1,
+                'export const ROUTES: Record<string, string> = { a: "b" };',
+            ),
+        ]
+
+    def test_go_var_and_const_blocks(self, strategy, tmp_path):
+        p = tmp_path / "tables.go"
+        p.write_text(
+            textwrap.dedent("""\
+                package tables
+
+                var Routes = map[string]string{"search": "search_agent"}
+
+                const (
+                \tLimit   = 3
+                \tRetries = 4
+                )
+
+                func Run() int {
+                \tvar inner = 1
+                \treturn inner
+                }
+            """)
+        )
+        assert _variables(strategy.parse_file(p)) == [
+            (
+                "Routes",
+                3,
+                3,
+                'var Routes = map[string]string{"search": "search_agent"}',
+            ),
+            ("Limit", 5, 8, "const (\n\tLimit   = 3\n\tRetries = 4\n)"),
+        ]
+
+    def test_a_file_of_only_variables_is_not_one_module_segment(
+        self, strategy, tmp_path
+    ):
+        p = tmp_path / "constants.py"
+        p.write_text("A = 1\nB = 2\n")
+        assert _variables(strategy.parse_file(p)) == [
+            ("A", 1, 1, "A = 1"),
+            ("B", 2, 2, "B = 2"),
+        ]

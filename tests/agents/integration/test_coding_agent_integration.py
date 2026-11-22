@@ -235,6 +235,7 @@ CODE_CORPUS = {
 
 # (file, chunk) of every chunk the corpus parses into, in parse order.
 CODE_CHUNKS = [
+    ("email_check.py", "EMAIL_PATTERN"),
     ("email_check.py", "validate_email"),
     ("ledger.py", "Ledger"),
     ("ledger.py", "__init__"),
@@ -248,6 +249,7 @@ CODE_CHUNKS = [
 # email-validation coding task.
 CONTEXT_RANKING = [
     ("email_check.py", "validate_email"),
+    ("email_check.py", "EMAIL_PATTERN"),
     ("tides.py", "parse_tide_table"),
     ("ledger.py", "Ledger"),
     ("tides.py", "tide_height_at"),
@@ -257,6 +259,7 @@ CONTEXT_RANKING = [
 ]
 EMAIL_TASK_RANKING = [
     ("email_check.py", "validate_email"),
+    ("email_check.py", "EMAIL_PATTERN"),
     ("ledger.py", "Ledger"),
     ("tides.py", "tide_height_at"),
     ("ledger.py", "__init__"),

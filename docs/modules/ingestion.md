@@ -1378,7 +1378,7 @@ strategy = DocumentVisualSegmentationStrategy(max_files=500, dpi=150)
 
 ### 14. CodeSegmentationStrategy
 
-**Purpose**: Parse source code files into AST-aware chunks using tree-sitter — function, method, class, and top-level block segments, each with name + signature + docstring + body (the same representation `colgrep` uses). Walks directories, respects `.gitignore`, filters by language extension.
+**Purpose**: Parse source code files into AST-aware chunks using tree-sitter — function, method, class, and top-level variable segments (module-level assignments and declarations; type `variable`), each with name + signature + docstring + body (the same representation `colgrep` uses). Walks directories, respects `.gitignore`, filters by language extension.
 
 **Parameters**:
 
@@ -1391,7 +1391,7 @@ strategy = CodeSegmentationStrategy(languages=["python", "go"], max_files=10000)
 # get_required_processors() -> {"code_file": {"languages": [...], "max_files": 10000}}
 ```
 
-**Additional Methods**: `get_supported_extensions()`, `parse_file(file_path)`, and internal AST-walking helpers (`_extract_segments`, `_extract_name`, `_extract_signature`) that back the tree-sitter parsing.
+**Additional Methods**: `get_supported_extensions()`, `parse_file(file_path)`, and internal AST-walking helpers (`_extract_segments`, `_module_variables`, `_extract_name`, `_extract_signature`) that back the tree-sitter parsing.
 
 ### 15. DocumentTextEmbeddingStrategy
 

@@ -61,7 +61,7 @@ class TestCodeSegmentationRoundTrip:
             meta = seg["metadata"]
             assert "file" in meta
             assert "type" in meta
-            assert meta["type"] in ("function", "class", "module")
+            assert meta["type"] in ("function", "class", "variable", "module")
             assert "name" in meta
             assert "signature" in meta
             assert "line_start" in meta

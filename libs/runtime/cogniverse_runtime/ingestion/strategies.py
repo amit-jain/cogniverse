@@ -406,7 +406,7 @@ class CodeSegmentationStrategy(BaseStrategy):
     """Parse source code files into AST-aware chunks using tree-sitter.
 
     Each source file is parsed into function, method, class, and top-level
-    block segments. The structured text per chunk includes: name + signature +
+    variable segments. The structured text per chunk includes: name + signature +
     docstring + body — the same representation colgrep uses.
 
     Walks directories, respects .gitignore, filters by language extensions.
@@ -489,9 +489,12 @@ class CodeSegmentationStrategy(BaseStrategy):
 
         segments = []
         self._extract_segments(tree.root_node, source_bytes, file_path, segments)
+        segments.extend(
+            self._module_variables(tree.root_node, source_bytes, file_path, lang_name)
+        )
+        segments.sort(key=lambda segment: segment["metadata"]["line_start"])
 
         if not segments:
-            # If no functions/classes found, treat entire file as one segment
             text = source_bytes.decode("utf-8", errors="replace")
             segments.append(
                 {
@@ -567,6 +570,76 @@ class CodeSegmentationStrategy(BaseStrategy):
 
         for child in node.children:
             self._extract_segments(child, source, file_path, segments)
+
+    _VARIABLE_STATEMENTS = {
+        "lexical_declaration",  # JS/TS
+        "variable_declaration",  # JS/TS
+        "var_declaration",  # Go
+        "const_declaration",  # Go
+    }
+    _VARIABLE_SPECS = {"variable_declarator", "var_spec", "const_spec"}
+    _FUNCTION_VALUES = {"arrow_function", "function_expression", "class"}
+
+    def _module_variables(
+        self, root, source: bytes, file_path: Path, lang_name: str
+    ) -> list[dict[str, Any]]:
+        """One segment per top-level assignment or variable declaration.
+        Declarations whose value is a function are left to the function walk."""
+        segments = []
+        for statement in root.children:
+            name = self._module_variable_name(statement)
+            if name is None:
+                continue
+            text = source[statement.start_byte : statement.end_byte].decode(
+                "utf-8", errors="replace"
+            )
+            segments.append(
+                {
+                    "content": text,
+                    "metadata": {
+                        "file": str(file_path),
+                        "type": "variable",
+                        "name": name,
+                        "signature": text.split("\n", 1)[0],
+                        "line_start": statement.start_point[0] + 1,
+                        "line_end": statement.end_point[0] + 1,
+                        "language": lang_name,
+                    },
+                }
+            )
+        return segments
+
+    @classmethod
+    def _module_variable_name(cls, statement) -> str | None:
+        """The first name a top-level statement binds, or None when it is not
+        a variable binding."""
+        node = statement
+        if node.type == "export_statement":
+            node = node.child_by_field_name("declaration")
+            if node is None:
+                return None
+        if node.type == "expression_statement" and node.named_child_count == 1:
+            assignment = node.named_children[0]
+            target = assignment.child_by_field_name("left")
+            if (
+                assignment.type != "assignment"
+                or assignment.child_by_field_name("right") is None
+                or target.type not in ("identifier", "pattern_list", "tuple_pattern")
+            ):
+                return None
+            first = target if target.type == "identifier" else target.named_children[0]
+            return first.text.decode("utf-8", errors="replace")
+        if node.type not in cls._VARIABLE_STATEMENTS:
+            return None
+        specs = [c for c in node.named_children if c.type in cls._VARIABLE_SPECS]
+        if not specs or any(
+            value is not None and value.type in cls._FUNCTION_VALUES
+            for value in (spec.child_by_field_name("value") for spec in specs)
+        ):
+            return None
+        return (
+            specs[0].child_by_field_name("name").text.decode("utf-8", errors="replace")
+        )
 
     @staticmethod
     def _extract_name(node) -> str:
