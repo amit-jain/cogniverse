@@ -1230,6 +1230,15 @@ E2E_DOCUMENT = (
     Path(__file__).resolve().parents[3] / "data" / "testset" / "dataset_summary.md"
 )
 
+OPERATIONS_NOTE = (
+    Path(__file__).resolve().parents[2]
+    / "e2e"
+    / "data"
+    / "query_path"
+    / "notes"
+    / "models-and-inference.md"
+)
+
 # GLiNER's per-chunk entity names for the document above; the first segment of
 # a source carries no prior-entity pool, so these are the exact hints the
 # ingest path passes for each chunk.
@@ -1303,3 +1312,62 @@ class TestClaimBudgetOnCorpusDocument:
             ), (index, recorded_lms[-1].kwargs)
 
         assert finish_reasons == ["stop", "stop", "stop"]
+
+    def test_the_densest_chunks_of_the_operations_note_end_inside_the_budget(
+        self, hermetic_test_lm, monkeypatch
+    ):
+        """Chunks 2 and 9 of the query-path operations note pack image tags and
+        revision hashes into their evidence spans, the densest claim output
+        measured; both must end on their own under the derived budget."""
+        from cogniverse_agents.graph.doc_extractor import DocExtractor
+        from cogniverse_agents.graph.graph_schema import DOCUMENT_MODALITY
+        from cogniverse_foundation.config import semantic_router
+        from cogniverse_foundation.config.llm_factory import create_budgeted_dspy_lm
+        from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+        from tests.utils.hermetic_llm import MODEL as SIDECAR_MODEL
+
+        recorded_lms: list = []
+
+        def _uncached_lm(endpoint):
+            lm = create_budgeted_dspy_lm(endpoint)
+            lm.cache = False
+            recorded_lms.append(lm)
+            return lm
+
+        monkeypatch.setattr(semantic_router, "create_budgeted_dspy_lm", _uncached_lm)
+
+        extractor = ClaimExtractor(
+            llm_config=LLMEndpointConfig(
+                model=f"openai/{SIDECAR_MODEL}",
+                api_base=hermetic_test_lm,
+                api_key=resolve_api_key(),
+                temperature=0.0,
+                max_tokens=8000,
+            )
+        )
+        chunks = DocExtractor._chunk_text(
+            DocExtractor.__new__(DocExtractor), OPERATIONS_NOTE.read_text()
+        )
+        assert [len(chunks[i]) for i in (2, 9)] == [1764, 1637]
+
+        finish_reasons: list[str] = []
+        for index in (2, 9):
+            extractor.extract(
+                text=chunks[index],
+                entity_hints=["vLLM", "gemma"],
+                modality_hint=DOCUMENT_MODALITY,
+                segment_anchor=Mention(
+                    source_doc_id="models-and-inference",
+                    segment_id="file_0",
+                    ts_start=0.0,
+                    ts_end=0.0,
+                    modality=DOCUMENT_MODALITY,
+                    evidence_span=chunks[index][:200],
+                ),
+                tenant_id=TENANT_ID,
+                source_doc_id="models-and-inference",
+            )
+            entry = recorded_lms[-1].history[-1]
+            finish_reasons.append(entry["response"].choices[0].finish_reason)
+
+        assert finish_reasons == ["stop", "stop"]

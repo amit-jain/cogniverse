@@ -13,10 +13,12 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 import threading
 from typing import Any, Dict, List, Optional
 
 import dspy
+from dspy.utils.exceptions import AdapterParseError
 
 from cogniverse_agents._confidence import parse_confidence
 from cogniverse_agents.graph.dspy_signatures import ClaimExtractionSignature
@@ -57,13 +59,14 @@ class RecursiveClaimBudgetError(RuntimeError):
 # transcript-segment sizes; long PDF / code chunks trip this.
 RLM_PROMOTION_TOKENS = 3000
 
-# Claim output budget: 4 claims * 128 tokens/claim + 256 reasoning = 768
-# tokens. A claim carrying the 200-char evidence span the signature allows
-# costs ~110 tokens in the adapter's pretty-printed JSON; the reasoning term
-# also covers the adapter's section markers. 768 / 11 tok/s ≈ 70s, inside
-# the 120s request timeout while still failing fast on runaway completions.
+# Claim output budget: 4 claims * 224 tokens/claim + 256 reasoning = 1152
+# tokens. A claim whose 200-char evidence span is identifier-dense (image
+# tags, hashes) measured 193 tokens in the adapter's pretty-printed JSON; the
+# reasoning term also covers the adapter's section markers. 1152 / 11 tok/s
+# ≈ 105s, inside the 120s request timeout while still failing fast on runaway
+# completions.
 CLAIM_EXTRACTION_MAX_CLAIMS = 4
-CLAIM_EXTRACTION_TOKENS_PER_CLAIM = 128
+CLAIM_EXTRACTION_TOKENS_PER_CLAIM = 224
 CLAIM_EXTRACTION_REASONING_TOKENS = 256
 CLAIM_EXTRACTION_MAX_OUTPUT_TOKENS = (
     CLAIM_EXTRACTION_MAX_CLAIMS * CLAIM_EXTRACTION_TOKENS_PER_CLAIM
@@ -85,6 +88,10 @@ RLM_TRANSCRIPT_CHARS_PER_TOKEN = 2
 # more than the client's estimate of the same messages; measured at 5.9% on the
 # served student model, held at twice that.
 PROMPT_TOKENIZER_MARGIN_SHARE = 0.10
+
+# Where the claims array opens in a completion, in the chat adapter's section
+# form and in the JSON adapter's object form.
+_CLAIMS_ARRAY_START = re.compile(r'(?:\[\[ ## claims ## \]\]|"claims"\s*:)\s*\[')
 
 # Hard cap on the verbatim evidence_span length stored on each Edge.
 _MAX_EVIDENCE_CHARS = 200
@@ -434,18 +441,38 @@ class ClaimExtractor:
                     modality_hint=modality_hint,
                 )
                 run_span.record(prediction)
-        else:
+            self._raise_if_length_truncated(
+                dspy.settings.lm,
+                source_doc_id=source_doc_id,
+                segment_anchor=segment_anchor,
+            )
+            return prediction
+        try:
             prediction = module(
                 text_segment=text_for_lm,
                 entity_hints=entity_hints,
                 modality_hint=modality_hint,
             )
-        self._raise_if_length_truncated(
-            dspy.settings.lm,
-            source_doc_id=source_doc_id,
-            segment_anchor=segment_anchor,
+        except AdapterParseError:
+            if self._response_finish_reason(dspy.settings.lm) != "length":
+                raise
+        if self._response_finish_reason(dspy.settings.lm) != "length":
+            return prediction
+        claims = self._claims_before_cut(self._response_text(dspy.settings.lm))
+        if not claims:
+            self._raise_if_length_truncated(
+                dspy.settings.lm,
+                source_doc_id=source_doc_id,
+                segment_anchor=segment_anchor,
+            )
+        logger.warning(
+            "Claim completion for source %r segment %r hit max_tokens; "
+            "kept the %d claims completed before the cut",
+            source_doc_id,
+            segment_anchor.segment_id,
+            len(claims),
         )
-        return prediction
+        return dspy.Prediction(claims=claims)
 
     def _serving_token_budget(self) -> TokenBudget:
         """The input allowance of the window serving this extractor's calls."""
@@ -590,6 +617,38 @@ class ClaimExtractor:
             if finish_reason == "length":
                 return finish_reason
         return None
+
+    @staticmethod
+    def _response_text(lm: object) -> str:
+        """The text of the latest LM completion."""
+        output = lm.history[-1]["outputs"][0]
+        if isinstance(output, dict):
+            output = output.get("text")
+        return output or ""
+
+    @staticmethod
+    def _claims_before_cut(text: str) -> List[dict]:
+        """The claim objects a length-capped completion finished writing.
+
+        Reads the claims array object by object and stops at the first one the
+        cut left incomplete.
+        """
+        marker = _CLAIMS_ARRAY_START.search(text)
+        if marker is None:
+            return []
+        decoder = json.JSONDecoder()
+        claims: List[dict] = []
+        position = marker.end()
+        while True:
+            while position < len(text) and text[position] in " \t\r\n,":
+                position += 1
+            if position >= len(text) or text[position] != "{":
+                return claims
+            try:
+                claim, position = decoder.raw_decode(text, position)
+            except json.JSONDecodeError:
+                return claims
+            claims.append(claim)
 
     @classmethod
     def _raise_if_length_truncated(

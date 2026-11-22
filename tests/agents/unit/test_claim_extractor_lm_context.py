@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -267,9 +268,9 @@ def test_signature_contract_is_reasoning_plus_claims_only() -> None:
         "claims",
     ]
     assert CLAIM_EXTRACTION_MAX_CLAIMS == 4
-    assert CLAIM_EXTRACTION_TOKENS_PER_CLAIM == 128
+    assert CLAIM_EXTRACTION_TOKENS_PER_CLAIM == 224
     assert CLAIM_EXTRACTION_REASONING_TOKENS == 256
-    assert CLAIM_EXTRACTION_MAX_OUTPUT_TOKENS == 768
+    assert CLAIM_EXTRACTION_MAX_OUTPUT_TOKENS == 1152
     assert (
         "Return at most four claims."
         in ClaimExtractionSignature.output_fields["claims"].json_schema_extra["desc"]
@@ -333,43 +334,89 @@ def test_extraction_decodes_greedily_regardless_of_tenant_temperature() -> None:
     assert greedy_extractor._llm_config.max_tokens == CLAIM_EXTRACTION_MAX_OUTPUT_TOKENS
 
 
-def test_length_capped_completion_raises_with_source_and_segment() -> None:
+_CUT_REASONING = "[[ ## reasoning ## ]]\nThe segment has two claims and the first"
+_CUT_FIRST_CLAIM = (
+    "[[ ## reasoning ## ]]\n"
+    "The segment has one claim.\n\n"
+    "[[ ## claims ## ]]\n"
+    '[{"subject":"Marie Curie","predicate":"discovered",'
+    '"object":"radium","evidence_span":"Marie Curie disc'
+)
+_CUT_SECOND_CLAIM = (
+    "[[ ## reasoning ## ]]\n"
+    "The segment has two claims.\n\n"
+    "[[ ## claims ## ]]\n"
+    '[{"subject":"Marie Curie","predicate":"discovered",'
+    '"object":"radium","evidence_span":"Marie Curie discovered radium",'
+    '"confidence":0.97},\n'
+    ' {"subject":"Marie Curie","predicate":"won","object":"Nobel Prize",'
+    '"evidence_span":"won the Nob'
+)
+
+
+def _extract_from_capped_completion(content: str):
     from cogniverse_agents.graph.claim_extractor import ClaimExtractor
     from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
-    content = (
-        "[[ ## reasoning ## ]]\n"
-        "The segment has one claim.\n\n"
-        "[[ ## claims ## ]]\n"
-        '[{"subject":"Marie Curie","predicate":"discovered",'
-        '"object":"radium","evidence_span":"Marie Curie discovered radium",'
-        '"confidence":0.97}]\n\n'
-        "[[ ## completed ## ]]\n"
-    )
     lm = _StaticCompletionLM(content, finish_reason="length")
     extractor = ClaimExtractor(
         llm_config=LLMEndpointConfig(model="openai/auto", max_tokens=512)
     )
-
     with patch(
         "cogniverse_foundation.config.semantic_router.create_budgeted_dspy_lm",
         return_value=lm,
     ):
-        with pytest.raises(
-            RuntimeError,
-            match=(
-                r"^Claim extraction failed for source 'doc1' segment 'seg1': "
-                r"LM response hit max_tokens for source 'doc1' segment 'seg1'$"
-            ),
-        ):
-            extractor.extract(
-                text="Marie Curie discovered radium.",
-                entity_hints=["Marie Curie", "radium"],
-                modality_hint="text",
-                segment_anchor=_anchor(),
-                tenant_id="acme:acme",
-                source_doc_id="doc1",
-            )
+        return extractor.extract(
+            text="Marie Curie discovered radium and won the Nobel Prize.",
+            entity_hints=["Marie Curie", "radium", "Nobel Prize"],
+            modality_hint="text",
+            segment_anchor=_anchor(),
+            tenant_id="acme:acme",
+            source_doc_id="doc1",
+        )
+
+
+@pytest.mark.parametrize("content", [_CUT_REASONING, _CUT_FIRST_CLAIM])
+def test_completion_capped_before_any_whole_claim_raises_with_source_and_segment(
+    content: str,
+) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            r"^Claim extraction failed for source 'doc1' segment 'seg1': "
+            r"LM response hit max_tokens for source 'doc1' segment 'seg1'$"
+        ),
+    ):
+        _extract_from_capped_completion(content)
+
+
+def test_completion_capped_inside_a_claim_keeps_the_claims_before_it() -> None:
+    edges = _extract_from_capped_completion(_CUT_SECOND_CLAIM)
+
+    assert [
+        (e.source, e.relation, e.target, e.evidence_span, e.confidence) for e in edges
+    ] == [
+        ("Marie Curie", "discovered", "radium", "Marie Curie discovered radium", 0.97)
+    ]
+
+
+def test_claims_before_cut_reads_whole_objects_only() -> None:
+    from cogniverse_agents.graph.claim_extractor import ClaimExtractor
+
+    braces = {"subject": "a", "evidence_span": 'x } ] , { "y', "confidence": 0.5}
+    whole = {"subject": "b", "nested": {"k": [1, 2]}}
+    array = json.dumps([braces, whole])
+
+    read = ClaimExtractor._claims_before_cut
+    assert read(f"[[ ## claims ## ]]\n{array}\n\n[[ ## completed ## ]]") == [
+        braces,
+        whole,
+    ]
+    assert read(f"[[ ## claims ## ]]\n{array[:-2]}") == [braces]
+    assert read(f'{{"reasoning": "r", "claims": {array[:-2]}') == [braces]
+    assert read(f"[[ ## claims ## ]]\n{array[:10]}") == []
+    assert read("[[ ## claims ## ]]\n[]") == []
+    assert read("[[ ## reasoning ## ]]\nno array yet") == []
 
 
 def test_well_formed_completion_parses_to_exact_edges() -> None:
