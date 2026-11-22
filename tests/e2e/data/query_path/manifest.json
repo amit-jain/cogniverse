@@ -562,25 +562,49 @@
  "audio": [
   {
    "name": "a_shovel_advice",
-   "file": "a_shovel_advice.wav",
+   "file": "rec_001.wav",
    "from_video": "v_-pkfcMUIEMo",
    "duration_s": 104.49
   },
   {
    "name": "a_snow_injuries_report",
-   "file": "a_snow_injuries_report.wav",
+   "file": "rec_002.wav",
    "from_video": "v_-IMXSEIabMM",
    "duration_s": 126.386
   },
   {
    "name": "a_fire_start",
-   "file": "a_fire_start.wav",
+   "file": "rec_003.wav",
    "from_video": "v_-D1gdv_gQyw",
    "duration_s": 18.065
   },
   {
+   "name": "a_swimmer_interview",
+   "file": "rec_004.wav",
+   "from_video": "v_swimmer_interview",
+   "duration_s": 39.915
+  },
+  {
+   "name": "a_dough_instructions",
+   "file": "rec_005.wav",
+   "from_video": "v_kneading_dough",
+   "duration_s": 48.385
+  },
+  {
+   "name": "a_archery_remark",
+   "file": "rec_006.wav",
+   "from_video": "v_field_archery",
+   "duration_s": 32.213
+  },
+  {
+   "name": "a_shot_put_lesson",
+   "file": "rec_007.wav",
+   "from_video": "v_shot_put",
+   "duration_s": 63.954
+  },
+  {
    "name": "a_church_bell",
-   "file": "a_church_bell.wav",
+   "file": "rec_008.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/55044.wav",
    "sha256": "d43d894a52d3bebe86de14eb219ad1ac7fe2a3961cf9eaadccea76176aa51eac",
    "license": "cc0-1.0",
@@ -589,7 +613,7 @@
   },
   {
    "name": "a_steam_train",
-   "file": "a_steam_train.wav",
+   "file": "rec_009.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/188240.wav",
    "sha256": "bc8fbae716f6b9fdb4c605999c4b54bc315c834259d545a1ba35201b13f55e99",
    "license": "cc0-1.0",
@@ -598,7 +622,7 @@
   },
   {
    "name": "a_recital_applause",
-   "file": "a_recital_applause.wav",
+   "file": "rec_010.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/393571.wav",
    "sha256": "37ffe8a6aa52e52a920ca3287a3bc76a4c9d91fb6510615275e6c68c353d167a",
    "license": "cc0-1.0",
@@ -607,7 +631,7 @@
   },
   {
    "name": "a_june_thunder",
-   "file": "a_june_thunder.wav",
+   "file": "rec_011.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/432163.wav",
    "sha256": "70112652c75663cea2f78d54f2bf97070a7ac8d1c90cd67a307a9da8f5587a57",
    "license": "cc0-1.0",
@@ -616,7 +640,7 @@
   },
   {
    "name": "a_dog_barking",
-   "file": "a_dog_barking.wav",
+   "file": "rec_012.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/410555.wav",
    "sha256": "4edb85fb0df204fd446fae1f351ee0c9710661cdc58bfd34736a1c5951c339e7",
    "license": "cc0-1.0",
@@ -625,7 +649,7 @@
   },
   {
    "name": "a_rooster",
-   "file": "a_rooster.wav",
+   "file": "rec_013.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/391313.wav",
    "sha256": "1488477d4b861b872afe2bceb132a7e97201734cc51d4f96f19d9184bc0a1b32",
    "license": "cc0-1.0",
@@ -634,7 +658,7 @@
   },
   {
    "name": "a_keyboard_typing",
-   "file": "a_keyboard_typing.wav",
+   "file": "rec_014.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/400699.wav",
    "sha256": "46006b19e1fb05d73a3e86ee96601d8404417715c3fc792357cf739e9c0f0b70",
    "license": "cc0-1.0",
@@ -643,7 +667,7 @@
   },
   {
    "name": "a_door_knock",
-   "file": "a_door_knock.wav",
+   "file": "rec_015.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/412856.wav",
    "sha256": "18d70bb0c033bb59d22a4289238a481d8446cc7c3b4b1e1a50211c23e5f1d43a",
    "license": "cc0-1.0",
@@ -652,7 +676,7 @@
   },
   {
    "name": "a_ambulance",
-   "file": "a_ambulance.wav",
+   "file": "rec_016.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/421017.wav",
    "sha256": "88fd01ef843a3af8c5528f4272844f77241b7295714b7c5f2471426d7caba91f",
    "license": "cc0-1.0",
@@ -661,7 +685,7 @@
   },
   {
    "name": "a_rain_garage",
-   "file": "a_rain_garage.wav",
+   "file": "rec_017.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/398738.wav",
    "sha256": "e2e533c73bf7fce5e620e8663693d31c3cb72ddf48bc997a957be8986fbf5ec5",
    "license": "cc0-1.0",
@@ -670,7 +694,7 @@
   },
   {
    "name": "a_cat_purr",
-   "file": "a_cat_purr.wav",
+   "file": "rec_018.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/418160.wav",
    "sha256": "8157feab543e46bd08f6bb8666fb0d5cb4f5834ef136810a52eb82ef531c2499",
    "license": "cc0-1.0",
@@ -679,12 +703,435 @@
   },
   {
    "name": "a_beach_waves",
-   "file": "a_beach_waves.wav",
+   "file": "rec_019.wav",
    "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/333923.wav",
    "sha256": "6caa27b7431144721166fa5e04847d50acf063dde55fdbec42046fd5960cbb1b",
    "license": "cc0-1.0",
    "attribution": "norfolksoundman9",
    "duration_s": 24.077
+  },
+  {
+   "name": "a_bicycle_bell",
+   "file": "rec_020.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/168709.wav",
+   "sha256": "bf9afea19448276b1e48a9da7c6d3e03b0a218166a3b281eec7a3b720065fd9d",
+   "license": "cc0-1.0",
+   "attribution": "qubodup",
+   "duration_s": 3.0
+  },
+  {
+   "name": "a_apartment_doorbell",
+   "file": "rec_021.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/242494.wav",
+   "sha256": "f378a819be956da678221464bf7e25ad01e21c032be093534f5cd31ca38f70ba",
+   "license": "cc0-1.0",
+   "attribution": "lwdickens",
+   "duration_s": 21.553
+  },
+  {
+   "name": "a_wind_chimes",
+   "file": "rec_022.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/398495.wav",
+   "sha256": "3f9f45c571999d194398429a53c43c0330bc38fab6424900a7f010e8d12fe7a6",
+   "license": "cc0-1.0",
+   "attribution": "Anthousai",
+   "duration_s": 26.22
+  },
+  {
+   "name": "a_small_church_bells",
+   "file": "rec_023.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/405029.wav",
+   "sha256": "c4f59cdbf9d4ebecfb3a1fb426e67f1eae769572a48ebda66005a304bae66b94",
+   "license": "cc0-1.0",
+   "attribution": "kyles",
+   "duration_s": 17.237
+  },
+  {
+   "name": "a_tam_tam",
+   "file": "rec_024.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/316642.wav",
+   "sha256": "0f6557e82e735f8e95c66dedb598507f39543cafdfd4aa61351e505c0b3e7d93",
+   "license": "cc0-1.0",
+   "attribution": "benjaminharveydesign",
+   "duration_s": 29.077
+  },
+  {
+   "name": "a_warning_siren_test",
+   "file": "rec_025.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/262278.wav",
+   "sha256": "80f07477401598d5ea7aef17ac30b2173016b5d3cbba56fce0015941a8e662d6",
+   "license": "cc0-1.0",
+   "attribution": "Ubehag",
+   "duration_s": 22.368
+  },
+  {
+   "name": "a_car_horn",
+   "file": "rec_026.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/162540.wav",
+   "sha256": "5559eef073496e8054ff71d2c4dc5a1f90c5702e25fcd9fce4482526af1491db",
+   "license": "cc0-1.0",
+   "attribution": "Chippy569",
+   "duration_s": 13.0
+  },
+  {
+   "name": "a_rotary_phone",
+   "file": "rec_027.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/112455.wav",
+   "sha256": "926de7f6718b0067bc0fda6f518d5fc4d06b6781fd1eee61639c5ddfd9bfe007",
+   "license": "cc0-1.0",
+   "attribution": "WolfNilson",
+   "duration_s": 24.78
+  },
+  {
+   "name": "a_train_passing",
+   "file": "rec_028.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/103025.wav",
+   "sha256": "05f1b08b74072079c0a59b4050e85cc5ebce52ff975d0ef5b262072bd29bebce",
+   "license": "cc0-1.0",
+   "attribution": "DjangoAltona",
+   "duration_s": 18.958
+  },
+  {
+   "name": "a_subway_doors",
+   "file": "rec_029.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/160517.wav",
+   "sha256": "fff19e2ed525f91d3cc0cd371a8862c96abf99276b3085845254e07dcf9da682",
+   "license": "cc0-1.0",
+   "attribution": "swelltoe77",
+   "duration_s": 13.824
+  },
+  {
+   "name": "a_woodland_stream",
+   "file": "rec_030.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/153329.wav",
+   "sha256": "ffb70431ada79d3d9c01fe48560972c01430eb51c4ee310a622251a5d8fdf94b",
+   "license": "cc0-1.0",
+   "attribution": "Ravetracer",
+   "duration_s": 17.859
+  },
+  {
+   "name": "a_toilet_flush",
+   "file": "rec_031.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/161874.wav",
+   "sha256": "fe522e544b843a9090b14b48d81e36ee85bb2bfa1e2e8c519432ebce88d95770",
+   "license": "cc0-1.0",
+   "attribution": "Worldsday",
+   "duration_s": 13.025
+  },
+  {
+   "name": "a_tap_running",
+   "file": "rec_032.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/202529.wav",
+   "sha256": "0614ef63bb51a23a134a159d859199676db0a9be61d4e169c1167c23015f6d54",
+   "license": "cc0-1.0",
+   "attribution": "peridactyloptrix",
+   "duration_s": 21.856
+  },
+  {
+   "name": "a_dripping_faucet",
+   "file": "rec_033.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/119938.wav",
+   "sha256": "e8f2fec6a1a8002ff81747a840bddbb20f4e6630cc009cad7484491bd49c5231",
+   "license": "cc0-1.0",
+   "attribution": "ftpalad",
+   "duration_s": 23.156
+  },
+  {
+   "name": "a_kettle_boiling",
+   "file": "rec_034.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/171248.wav",
+   "sha256": "5a0db8b787c36bc5445a9e876081251bb43f3a146fe83a4ecba163106875c4ec",
+   "license": "cc0-1.0",
+   "attribution": "Oddworld",
+   "duration_s": 13.56
+  },
+  {
+   "name": "a_thunder_window",
+   "file": "rec_035.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/353646.wav",
+   "sha256": "85d3ea07da293e38123e34b2332db9e836b2e544d9a848d0dc77967c9fdd6e48",
+   "license": "cc0-1.0",
+   "attribution": "soundatADM",
+   "duration_s": 11.686
+  },
+  {
+   "name": "a_dog_whimper",
+   "file": "rec_036.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/164311.wav",
+   "sha256": "1697e31e99edb63514a3b989b6dd21a454e22d3ba9eb09438e78bef02c6d45d4",
+   "license": "cc0-1.0",
+   "attribution": "martinimeniscus",
+   "duration_s": 11.712
+  },
+  {
+   "name": "a_puppies_growling",
+   "file": "rec_037.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/208032.wav",
+   "sha256": "dce00dfbd65024470f2ba9b091512ec2400a44ce029e98c324d4bbc99c5cc828",
+   "license": "cc0-1.0",
+   "attribution": "Mewsel",
+   "duration_s": 6.504
+  },
+  {
+   "name": "a_cat_angry_meow",
+   "file": "rec_038.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/120160.wav",
+   "sha256": "9e0ed895261e25b0accf8a53ef81f2f9efe44184f369d9552d1124eb7c4abf26",
+   "license": "cc0-1.0",
+   "attribution": "Oneirophile",
+   "duration_s": 9.819
+  },
+  {
+   "name": "a_crow",
+   "file": "rec_039.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/135777.wav",
+   "sha256": "4d95f973f974f35cf1a834949ee751b7cc40588f02dc20edced8b591389c6ada",
+   "license": "cc0-1.0",
+   "attribution": "echobones",
+   "duration_s": 8.886
+  },
+  {
+   "name": "a_seagulls",
+   "file": "rec_040.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/166709.wav",
+   "sha256": "8b67b0aea65a55d6d28f3b813aadf49ab125c7356646a8ae7847bd66eb22fa14",
+   "license": "cc0-1.0",
+   "attribution": "Snapper4298",
+   "duration_s": 15.499
+  },
+  {
+   "name": "a_frog",
+   "file": "rec_041.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/251495.wav",
+   "sha256": "b6507d4e2a7a03872fc8fc8a594991485a36b1aa63b5dcf06f57dc989440ec88",
+   "license": "cc0-1.0",
+   "attribution": "kayceemixer",
+   "duration_s": 16.767
+  },
+  {
+   "name": "a_cricket",
+   "file": "rec_042.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/134772.wav",
+   "sha256": "55c75ebcc95ec0ac2fe7c66e3d54f1b4b0c4cae4106933641d3cf5ac61686260",
+   "license": "cc0-1.0",
+   "attribution": "kvgarlic",
+   "duration_s": 22.562
+  },
+  {
+   "name": "a_hens",
+   "file": "rec_043.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/200330.wav",
+   "sha256": "5f390427228e12e063d4008a649ae403135fcc38476b95c261d049faed4647f2",
+   "license": "cc0-1.0",
+   "attribution": "jsbarrett",
+   "duration_s": 18.764
+  },
+  {
+   "name": "a_typewriter",
+   "file": "rec_044.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/204465.wav",
+   "sha256": "f8af6885bda7543c7cc4140904f67bc9a5320e0f2c94a61286e84d3fb6505d18",
+   "license": "cc0-1.0",
+   "attribution": "NHumphrey",
+   "duration_s": 8.0
+  },
+  {
+   "name": "a_pencil_sketch",
+   "file": "rec_045.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/17857.wav",
+   "sha256": "c3e74765827fb695082a77d5815b28834b74b57eebcb6ddbf01008b1a388a00d",
+   "license": "cc0-1.0",
+   "attribution": "sukaton",
+   "duration_s": 22.129
+  },
+  {
+   "name": "a_printer",
+   "file": "rec_046.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/145264.wav",
+   "sha256": "46f1711e0bea837a02d0c153cccb9741b51d467cdce5fb00a23974c86eff49a4",
+   "license": "cc0-1.0",
+   "attribution": "Zabuhailo",
+   "duration_s": 12.136
+  },
+  {
+   "name": "a_door_close",
+   "file": "rec_047.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/138084.wav",
+   "sha256": "510250e471c2d2f08829da7a1b8ca8dea666217d0cc3c85043ed517beefcbf35",
+   "license": "cc0-1.0",
+   "attribution": "daboy291",
+   "duration_s": 22.823
+  },
+  {
+   "name": "a_hammering",
+   "file": "rec_048.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/125531.wav",
+   "sha256": "b676e8c0c2db0d4997ce10bfed7c12daf0abcca424bb70ca4189a885bd37b1a0",
+   "license": "cc0-1.0",
+   "attribution": "krissyeliot",
+   "duration_s": 10.24
+  },
+  {
+   "name": "a_footsteps",
+   "file": "rec_049.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/119913.wav",
+   "sha256": "9acca921f988f084168370d3feabd88dacb74be740d59fabe129ffd7045e278a",
+   "license": "cc0-1.0",
+   "attribution": "ftpalad",
+   "duration_s": 4.238
+  },
+  {
+   "name": "a_cheering",
+   "file": "rec_050.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/139971.wav",
+   "sha256": "189b7faaa50411e92916ed0adf8b2b7f0a0f4bdafcbe26f1626cf2c5623427d4",
+   "license": "cc0-1.0",
+   "attribution": "jessepash",
+   "duration_s": 10.197
+  },
+  {
+   "name": "a_clapping_rhythm",
+   "file": "rec_051.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/125415.wav",
+   "sha256": "e204086dd60a33adbeb23b0fd341d72e0b0e172c9093ff0fce808582d7b1c134",
+   "license": "cc0-1.0",
+   "attribution": "jyoung20",
+   "duration_s": 11.168
+  },
+  {
+   "name": "a_laughter",
+   "file": "rec_052.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/118486.wav",
+   "sha256": "28e1b748e195da6f1579a129f4a993784d69fda3e5a5f9bc505754eef78df7f4",
+   "license": "cc0-1.0",
+   "attribution": "morningfrost",
+   "duration_s": 7.655
+  },
+  {
+   "name": "a_bacon_sizzling",
+   "file": "rec_053.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/239639.wav",
+   "sha256": "6f970edda5a1d74764bba0443e3762eb4ead4d55f0651a358c80f96ca4df7925",
+   "license": "cc0-1.0",
+   "attribution": "applauseav",
+   "duration_s": 14.907
+  },
+  {
+   "name": "a_fireworks",
+   "file": "rec_054.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/109734.wav",
+   "sha256": "9177b0a11aec3bac25ce9fc0dd07256d202b3660b65d082ef8ef00e85de22024",
+   "license": "cc0-1.0",
+   "attribution": "SoundCollectah",
+   "duration_s": 4.594
+  },
+  {
+   "name": "a_motorcycle_pass",
+   "file": "rec_055.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/3187.wav",
+   "sha256": "728a8a434b23d675bc616820dfe6edad553b44fcd9651bf2c672d7e533167e1f",
+   "license": "cc0-1.0",
+   "attribution": "Pingel",
+   "duration_s": 12.926
+  },
+  {
+   "name": "a_car_starting",
+   "file": "rec_056.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/116601.wav",
+   "sha256": "cac9d4e410ae041e77e04eef42b29c367bcc9b5c46abe38bd0f848063200ff26",
+   "license": "cc0-1.0",
+   "attribution": "mrmccormack",
+   "duration_s": 27.392
+  },
+  {
+   "name": "a_helicopter",
+   "file": "rec_057.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/181071.wav",
+   "sha256": "c3497e4f496266104c90f2ef1e63c8e8c930eab7e59af2c8ecfa176d320c21b4",
+   "license": "cc0-1.0",
+   "attribution": "dwareing",
+   "duration_s": 21.93
+  },
+  {
+   "name": "a_piano_scale",
+   "file": "rec_058.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/127909.wav",
+   "sha256": "4cfc9404a5966eae33270c333d7ee88d4a4bbc5eacca460f8d48d57b85d88568",
+   "license": "cc0-1.0",
+   "attribution": "-Hero_of_the_Winds-",
+   "duration_s": 10.0
+  },
+  {
+   "name": "a_harmonica",
+   "file": "rec_059.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/116869.wav",
+   "sha256": "2b1dc9b677be904375d024e11d00de54e716ef98fcba14d5f5eb3e4cbcd08a98",
+   "license": "cc0-1.0",
+   "attribution": "CBeeching",
+   "duration_s": 3.796
+  },
+  {
+   "name": "a_cough",
+   "file": "rec_060.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/155904.wav",
+   "sha256": "1e642ed8e094f0a4fc29d7e9d7777319ad522db421aa923f2b870e0feb016af5",
+   "license": "cc0-1.0",
+   "attribution": "tiptoe84",
+   "duration_s": 7.378
+  },
+  {
+   "name": "a_sneeze",
+   "file": "rec_061.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/142605.wav",
+   "sha256": "77f438e78cca32206701ea727822563366230c8ed0cf81c1a27f514312ae4823",
+   "license": "cc0-1.0",
+   "attribution": "loisgwenllian",
+   "duration_s": 5.088
+  },
+  {
+   "name": "a_baby_fussing",
+   "file": "rec_062.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/151081.wav",
+   "sha256": "35662de221471debcb30889690a340bd57215b13eb806bd2d69c86a98f792265",
+   "license": "cc0-1.0",
+   "attribution": "PickleJones",
+   "duration_s": 19.343
+  },
+  {
+   "name": "a_wall_clock",
+   "file": "rec_063.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/150363.wav",
+   "sha256": "11aff1696b59dfe4bc4d46329c5d4ef69a5c4c02a59e393c97def62c7ec199f1",
+   "license": "cc0-1.0",
+   "attribution": "Zbylut",
+   "duration_s": 29.723
+  },
+  {
+   "name": "a_backpack_zipper",
+   "file": "rec_064.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/125422.wav",
+   "sha256": "e15ce112df8ef0b38bd67d5d0a35be11cbdd6e63c542472c0ad974d302130d82",
+   "license": "cc0-1.0",
+   "attribution": "jyoung20",
+   "duration_s": 4.802
+  },
+  {
+   "name": "a_frame_shatter",
+   "file": "rec_065.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/156578.wav",
+   "sha256": "dc9a4d58173f633d58d8b2fddb60e85fa1cf7aebf670f4b779ba095dd00b11b9",
+   "license": "cc0-1.0",
+   "attribution": "SpliceSound",
+   "duration_s": 1.602
+  },
+  {
+   "name": "a_circular_saw",
+   "file": "rec_066.wav",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b/clips/dev/179662.wav",
+   "sha256": "c8d778f4a3a554ccad38126058f7119cb27eacbb5ecc0cc2ee040ec345e95563",
+   "license": "cc0-1.0",
+   "attribution": "wjoojoo",
+   "duration_s": 17.042
   }
  ],
  "images": [

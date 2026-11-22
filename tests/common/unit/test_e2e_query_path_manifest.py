@@ -119,6 +119,10 @@ class TestCorpusItems:
             "a_shovel_advice",
             "a_snow_injuries_report",
             "a_fire_start",
+            "a_swimmer_interview",
+            "a_dough_instructions",
+            "a_archery_remark",
+            "a_shot_put_lesson",
             "a_church_bell",
             "a_steam_train",
             "a_recital_applause",
@@ -131,6 +135,53 @@ class TestCorpusItems:
             "a_rain_garage",
             "a_cat_purr",
             "a_beach_waves",
+            "a_bicycle_bell",
+            "a_apartment_doorbell",
+            "a_wind_chimes",
+            "a_small_church_bells",
+            "a_tam_tam",
+            "a_warning_siren_test",
+            "a_car_horn",
+            "a_rotary_phone",
+            "a_train_passing",
+            "a_subway_doors",
+            "a_woodland_stream",
+            "a_toilet_flush",
+            "a_tap_running",
+            "a_dripping_faucet",
+            "a_kettle_boiling",
+            "a_thunder_window",
+            "a_dog_whimper",
+            "a_puppies_growling",
+            "a_cat_angry_meow",
+            "a_crow",
+            "a_seagulls",
+            "a_frog",
+            "a_cricket",
+            "a_hens",
+            "a_typewriter",
+            "a_pencil_sketch",
+            "a_printer",
+            "a_door_close",
+            "a_hammering",
+            "a_footsteps",
+            "a_cheering",
+            "a_clapping_rhythm",
+            "a_laughter",
+            "a_bacon_sizzling",
+            "a_fireworks",
+            "a_motorcycle_pass",
+            "a_car_starting",
+            "a_helicopter",
+            "a_piano_scale",
+            "a_harmonica",
+            "a_cough",
+            "a_sneeze",
+            "a_baby_fussing",
+            "a_wall_clock",
+            "a_backpack_zipper",
+            "a_frame_shatter",
+            "a_circular_saw",
         ]
         assert _names("images") == [
             "i_bunny_burrow",
@@ -214,7 +265,7 @@ class TestCorpusItems:
             for entry in MANIFEST[key]
             if "url" in entry
         ]
-        assert [d["name"] for d in downloads] == _names("audio")[3:]
+        assert [d["name"] for d in downloads] == _names("audio")[7:]
         videos = [v for v in MANIFEST["videos"] if "url" in v]
         assert [v["name"] for v in videos] == _names("videos")[10:]
         assert {v["license"] for v in videos} == {
@@ -251,6 +302,14 @@ class TestCorpusItems:
             for d in downloads
         )
 
+    def test_sound_files_are_named_without_describing_their_content(self):
+        assert [a["file"] for a in MANIFEST["audio"]] == [
+            f"rec_{n:03d}.wav" for n in range(1, 67)
+        ]
+        assert [a["name"] for a in MANIFEST["audio"] if "from_video" in a] == (
+            _names("audio")[:7]
+        )
+
     def test_a_source_with_other_bytes_is_refused(self, tmp_path):
         note = MANIFEST["notes"][0]
         changed = tmp_path / "note.md"
@@ -273,8 +332,8 @@ class TestQuerySet:
     def test_counts_per_kind_and_source_are_exact(self):
         by_kind = collections.Counter(row["kind"] for row in QUERIES)
         assert dict(by_kind) == {
-            "single": 244,
-            "look_alike": 29,
+            "single": 346,
+            "look_alike": 48,
             "multi_part": 31,
             "vague": 20,
             "cross_source": 30,
@@ -287,13 +346,13 @@ class TestQuerySet:
             "document": 38,
             "code": 30,
             "wiki": 30,
-            "audio": 30,
+            "audio": 132,
             "image": 24,
         }
 
     def test_ids_and_queries_are_distinct(self):
-        assert len({row["id"] for row in QUERIES}) == 354
-        assert len({row["query"] for row in QUERIES}) == 354
+        assert len({row["id"] for row in QUERIES}) == 475
+        assert len({row["query"] for row in QUERIES}) == 475
 
     def test_every_item_is_the_target_of_a_single_source_query(self):
         targeted = {
@@ -360,6 +419,7 @@ class TestExpectationCheckGoesRed:
         assert media.expectation_problems(QUERIES, manifest) == [
             "A17: a_rooster is not in the corpus",
             "A18: a_rooster is not in the corpus",
+            "L40: a_rooster is not in the corpus",
         ]
 
 
@@ -540,6 +600,55 @@ class TestOpenVideos:
             f"v_clip: lasts {built:.3f}s, the manifest says {lasts + 1}s"
         ]
 
+    def test_a_sound_clip_is_cut_from_a_repackaged_download(self, webm, tmp_path):
+        manifest = self._manifest(webm, media.media_duration_s(webm))
+        manifest["audio"] = [
+            {
+                "name": "a_clip",
+                "file": "rec_001.wav",
+                "from_video": "v_clip",
+                "duration_s": 2.0,
+            }
+        ]
+        cache = tmp_path / "cache"
+        source = media.open_video_source(manifest["videos"][0], cache)
+        source.parent.mkdir(parents=True)
+        shutil.copyfile(webm, source)
+        media.build(cache, manifest)
+        assert sorted(p.name for p in cache.iterdir()) == [
+            "rec_001.wav",
+            "sources",
+            "v_clip.mkv",
+        ]
+        probed = json.loads(
+            subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_name,sample_rate,channels",
+                    "-of",
+                    "json",
+                    str(cache / "rec_001.wav"),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+        assert probed["streams"] == [
+            {
+                "codec_name": "pcm_s16le",
+                "sample_rate": str(media.AUDIO_RATE_HZ),
+                "channels": 1,
+            }
+        ]
+        lasts = media.media_duration_s(cache / "rec_001.wav")
+        assert abs(lasts - media.media_duration_s(webm)) < 0.05
+        manifest["audio"][0]["duration_s"] = lasts
+        assert list(media.problems(cache, manifest)) == []
+
     def test_a_download_with_other_bytes_is_refused(self, webm, tmp_path):
         manifest = self._manifest(webm, 2.0)
         manifest["videos"][0]["sha256"] = "0" * 64
@@ -617,7 +726,7 @@ class TestTenantItems:
         assert collections.Counter(item.source for item in mixed) == {
             "video": 41,
             "image": 12,
-            "audio": 15,
+            "audio": 66,
             "code": 8,
             "document": 16,
         }

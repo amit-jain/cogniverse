@@ -291,6 +291,7 @@ def build(cache: Path, manifest: dict[str, Any]) -> None:
                 _fetch_open_item(video, open_video_source(video, cache)),
                 cache / video["file"],
             )
+            sources[video["name"]] = cache / video["file"]
         else:
             (cache / video["file"]).write_bytes(sources[video["name"]].read_bytes())
     for audio in manifest["audio"]:

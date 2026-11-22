@@ -2633,6 +2633,1128 @@
   ]
  },
  {
+  "id": "A31",
+  "kind": "single",
+  "query": "poolside interview with a swimmer who has just qualified for the world championships",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_swimmer_interview"
+   }
+  ]
+ },
+ {
+  "id": "A32",
+  "kind": "single",
+  "query": "swimmer talking about training in Auckland and getting aerobically fit",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_swimmer_interview"
+   }
+  ]
+ },
+ {
+  "id": "A33",
+  "kind": "single",
+  "query": "spoken instructions for kneading dough on a floured table",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dough_instructions"
+   }
+  ]
+ },
+ {
+  "id": "A34",
+  "kind": "single",
+  "query": "voice saying to push with the heels of your hands and fold the dough back",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dough_instructions"
+   }
+  ]
+ },
+ {
+  "id": "A35",
+  "kind": "single",
+  "query": "archer remarking that the arrow went low, exactly where he aimed",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_archery_remark"
+   }
+  ]
+ },
+ {
+  "id": "A36",
+  "kind": "single",
+  "query": "man saying he found a flat spot to stand on between some trees",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_archery_remark"
+   }
+  ]
+ },
+ {
+  "id": "A37",
+  "kind": "single",
+  "query": "Spanish narration explaining the starting position for putting the shot",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shot_put_lesson"
+   }
+  ]
+ },
+ {
+  "id": "A38",
+  "kind": "single",
+  "query": "narrator in Spanish describing a thrower standing with his back to the landing area",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shot_put_lesson"
+   }
+  ]
+ },
+ {
+  "id": "A39",
+  "kind": "single",
+  "query": "bicycle bell rung a few times",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bicycle_bell"
+   }
+  ]
+ },
+ {
+  "id": "A40",
+  "kind": "single",
+  "query": "short ding of a bell on a bike's handlebar",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bicycle_bell"
+   }
+  ]
+ },
+ {
+  "id": "A41",
+  "kind": "single",
+  "query": "mechanical doorbell of a flat being rung again and again",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_apartment_doorbell"
+   }
+  ]
+ },
+ {
+  "id": "A42",
+  "kind": "single",
+  "query": "old-fashioned door bell ringing several times",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_apartment_doorbell"
+   }
+  ]
+ },
+ {
+  "id": "A43",
+  "kind": "single",
+  "query": "wind chimes being shaken indoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wind_chimes"
+   }
+  ]
+ },
+ {
+  "id": "A44",
+  "kind": "single",
+  "query": "tinkling of hanging chimes",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wind_chimes"
+   }
+  ]
+ },
+ {
+  "id": "A45",
+  "kind": "single",
+  "query": "several small church bells rung fast and close by",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_small_church_bells"
+   }
+  ]
+ },
+ {
+  "id": "A46",
+  "kind": "single",
+  "query": "lively peal of little bells at a church",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_small_church_bells"
+   }
+  ]
+ },
+ {
+  "id": "A47",
+  "kind": "single",
+  "query": "large gong struck once with a long fading ring",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tam_tam"
+   }
+  ]
+ },
+ {
+  "id": "A48",
+  "kind": "single",
+  "query": "deep tam-tam hit that slowly dies away",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tam_tam"
+   }
+  ]
+ },
+ {
+  "id": "A49",
+  "kind": "single",
+  "query": "town warning siren being tested",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_warning_siren_test"
+   }
+  ]
+ },
+ {
+  "id": "A50",
+  "kind": "single",
+  "query": "rising and falling civil defence siren",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_warning_siren_test"
+   }
+  ]
+ },
+ {
+  "id": "A51",
+  "kind": "single",
+  "query": "car horn sounded in three short bursts",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_horn"
+   }
+  ]
+ },
+ {
+  "id": "A52",
+  "kind": "single",
+  "query": "driver beeping a horn up close",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_horn"
+   }
+  ]
+ },
+ {
+  "id": "A53",
+  "kind": "single",
+  "query": "picking up an old telephone and dialling on its rotary dial",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rotary_phone"
+   }
+  ]
+ },
+ {
+  "id": "A54",
+  "kind": "single",
+  "query": "1970s phone handset lifted, dialled and hung up",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rotary_phone"
+   }
+  ]
+ },
+ {
+  "id": "A55",
+  "kind": "single",
+  "query": "train going past on the tracks",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_train_passing"
+   }
+  ]
+ },
+ {
+  "id": "A56",
+  "kind": "single",
+  "query": "rumble of a passing modern train with no whistle",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_train_passing"
+   }
+  ]
+ },
+ {
+  "id": "A57",
+  "kind": "single",
+  "query": "metro operator announcing departure as the doors close",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_subway_doors"
+   }
+  ]
+ },
+ {
+  "id": "A58",
+  "kind": "single",
+  "query": "inside an underground train during the door-closing announcement",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_subway_doors"
+   }
+  ]
+ },
+ {
+  "id": "A59",
+  "kind": "single",
+  "query": "small stream rippling through the woods",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_woodland_stream"
+   }
+  ]
+ },
+ {
+  "id": "A60",
+  "kind": "single",
+  "query": "brook babbling over rocks",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_woodland_stream"
+   }
+  ]
+ },
+ {
+  "id": "A61",
+  "kind": "single",
+  "query": "toilet being flushed in a bathroom",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_toilet_flush"
+   }
+  ]
+ },
+ {
+  "id": "A62",
+  "kind": "single",
+  "query": "a flush and the cistern refilling",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_toilet_flush"
+   }
+  ]
+ },
+ {
+  "id": "A63",
+  "kind": "single",
+  "query": "tap running steadily into a ceramic sink",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tap_running"
+   }
+  ]
+ },
+ {
+  "id": "A64",
+  "kind": "single",
+  "query": "constant flow of water from a faucet onto a hard basin",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tap_running"
+   }
+  ]
+ },
+ {
+  "id": "A65",
+  "kind": "single",
+  "query": "tap dripping slowly into a pool of water",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dripping_faucet"
+   }
+  ]
+ },
+ {
+  "id": "A66",
+  "kind": "single",
+  "query": "single drops of water plinking one after another",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dripping_faucet"
+   }
+  ]
+ },
+ {
+  "id": "A67",
+  "kind": "single",
+  "query": "kettle coming to the boil and clicking off",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_kettle_boiling"
+   }
+  ]
+ },
+ {
+  "id": "A68",
+  "kind": "single",
+  "query": "water bubbling in an electric kettle in a kitchen",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_kettle_boiling"
+   }
+  ]
+ },
+ {
+  "id": "A69",
+  "kind": "single",
+  "query": "thunder heard from indoors beside a window",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_thunder_window"
+   }
+  ]
+ },
+ {
+  "id": "A70",
+  "kind": "single",
+  "query": "a clap of thunder recorded inside a room",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_thunder_window"
+   }
+  ]
+ },
+ {
+  "id": "A71",
+  "kind": "single",
+  "query": "dog barking over and over with a high whimper in the middle",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dog_whimper"
+   }
+  ]
+ },
+ {
+  "id": "A72",
+  "kind": "single",
+  "query": "barking dog that whines partway through",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dog_whimper"
+   }
+  ]
+ },
+ {
+  "id": "A73",
+  "kind": "single",
+  "query": "small puppies growling and play fighting",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_puppies_growling"
+   }
+  ]
+ },
+ {
+  "id": "A74",
+  "kind": "single",
+  "query": "chihuahua pups snarling at each other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_puppies_growling"
+   }
+  ]
+ },
+ {
+  "id": "A75",
+  "kind": "single",
+  "query": "cat meowing loudly and insistently for its food",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_angry_meow"
+   }
+  ]
+ },
+ {
+  "id": "A76",
+  "kind": "single",
+  "query": "angry meows from an adult cat with no purring",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_angry_meow"
+   }
+  ]
+ },
+ {
+  "id": "A77",
+  "kind": "single",
+  "query": "crow cawing with other birdsong behind it",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_crow"
+   }
+  ]
+ },
+ {
+  "id": "A78",
+  "kind": "single",
+  "query": "a crow calling on a summer walk with a wood pigeon in the background",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_crow"
+   }
+  ]
+ },
+ {
+  "id": "A79",
+  "kind": "single",
+  "query": "seagulls crying at a seaside town with children talking nearby",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_seagulls"
+   }
+  ]
+ },
+ {
+  "id": "A80",
+  "kind": "single",
+  "query": "gulls screeching by a harbour",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_seagulls"
+   }
+  ]
+ },
+ {
+  "id": "A81",
+  "kind": "single",
+  "query": "one frog croaking by itself",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frog"
+   }
+  ]
+ },
+ {
+  "id": "A82",
+  "kind": "single",
+  "query": "solo frog calling at night",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frog"
+   }
+  ]
+ },
+ {
+  "id": "A83",
+  "kind": "single",
+  "query": "single cricket chirping in the evening",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cricket"
+   }
+  ]
+ },
+ {
+  "id": "A84",
+  "kind": "single",
+  "query": "lone insect chirping steadily in a yard at dusk",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cricket"
+   }
+  ]
+ },
+ {
+  "id": "A85",
+  "kind": "single",
+  "query": "hens clucking and chattering to each other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hens"
+   }
+  ]
+ },
+ {
+  "id": "A86",
+  "kind": "single",
+  "query": "chickens murmuring with no crowing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hens"
+   }
+  ]
+ },
+ {
+  "id": "A87",
+  "kind": "single",
+  "query": "someone pounding away on a manual typewriter",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_typewriter"
+   }
+  ]
+ },
+ {
+  "id": "A88",
+  "kind": "single",
+  "query": "clacking of typewriter keys",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_typewriter"
+   }
+  ]
+ },
+ {
+  "id": "A89",
+  "kind": "single",
+  "query": "pencil scratching quickly across rough paper",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_pencil_sketch"
+   }
+  ]
+ },
+ {
+  "id": "A90",
+  "kind": "single",
+  "query": "fast sketching with a hard pencil on a board",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_pencil_sketch"
+   }
+  ]
+ },
+ {
+  "id": "A91",
+  "kind": "single",
+  "query": "office laser printer printing two pages",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_printer"
+   }
+  ]
+ },
+ {
+  "id": "A92",
+  "kind": "single",
+  "query": "fax printer whirring over ventilation noise",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_printer"
+   }
+  ]
+ },
+ {
+  "id": "A93",
+  "kind": "single",
+  "query": "wooden door being closed in a small room",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_door_close"
+   }
+  ]
+ },
+ {
+  "id": "A94",
+  "kind": "single",
+  "query": "a door shutting with a clunk",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_door_close"
+   }
+  ]
+ },
+ {
+  "id": "A95",
+  "kind": "single",
+  "query": "slow hammering on wood outdoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hammering"
+   }
+  ]
+ },
+ {
+  "id": "A96",
+  "kind": "single",
+  "query": "metal hammer hitting a wooden surface at a steady pace",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hammering"
+   }
+  ]
+ },
+ {
+  "id": "A97",
+  "kind": "single",
+  "query": "footsteps crossing from a wooden floor onto carpet",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_footsteps"
+   }
+  ]
+ },
+ {
+  "id": "A98",
+  "kind": "single",
+  "query": "someone walking indoors, the steps going from hard to soft",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_footsteps"
+   }
+  ]
+ },
+ {
+  "id": "A99",
+  "kind": "single",
+  "query": "about two dozen people cheering with a little clapping",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cheering"
+   }
+  ]
+ },
+ {
+  "id": "A100",
+  "kind": "single",
+  "query": "small indoor crowd whooping",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cheering"
+   }
+  ]
+ },
+ {
+  "id": "A101",
+  "kind": "single",
+  "query": "one person starts clapping and others join in at different rhythms",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_clapping_rhythm"
+   }
+  ]
+ },
+ {
+  "id": "A102",
+  "kind": "single",
+  "query": "a few people clapping out of time with each other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_clapping_rhythm"
+   }
+  ]
+ },
+ {
+  "id": "A103",
+  "kind": "single",
+  "query": "a boy and a girl suddenly bursting out laughing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_laughter"
+   }
+  ]
+ },
+ {
+  "id": "A104",
+  "kind": "single",
+  "query": "two young people laughing during an interview",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_laughter"
+   }
+  ]
+ },
+ {
+  "id": "A105",
+  "kind": "single",
+  "query": "bacon sizzling in a frying pan",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bacon_sizzling"
+   }
+  ]
+ },
+ {
+  "id": "A106",
+  "kind": "single",
+  "query": "close-up of food frying and spitting in a pan",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bacon_sizzling"
+   }
+  ]
+ },
+ {
+  "id": "A107",
+  "kind": "single",
+  "query": "two firework bangs with an orchestra playing far away",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fireworks"
+   }
+  ]
+ },
+ {
+  "id": "A108",
+  "kind": "single",
+  "query": "double explosion of fireworks at an outdoor concert",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fireworks"
+   }
+  ]
+ },
+ {
+  "id": "A109",
+  "kind": "single",
+  "query": "motorcycle riding past",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_motorcycle_pass"
+   }
+  ]
+ },
+ {
+  "id": "A110",
+  "kind": "single",
+  "query": "single motorbike approaching and fading away",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_motorcycle_pass"
+   }
+  ]
+ },
+ {
+  "id": "A111",
+  "kind": "single",
+  "query": "car engine being started and left idling",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_starting"
+   }
+  ]
+ },
+ {
+  "id": "A112",
+  "kind": "single",
+  "query": "ignition turning over and a small car's engine running",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_starting"
+   }
+  ]
+ },
+ {
+  "id": "A113",
+  "kind": "single",
+  "query": "helicopter hovering very close overhead",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_helicopter"
+   }
+  ]
+ },
+ {
+  "id": "A114",
+  "kind": "single",
+  "query": "police helicopter's rotor blades beating above",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_helicopter"
+   }
+  ]
+ },
+ {
+  "id": "A115",
+  "kind": "single",
+  "query": "C major scale played on a piano ending in a big chord",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_piano_scale"
+   }
+  ]
+ },
+ {
+  "id": "A116",
+  "kind": "single",
+  "query": "piano notes going up step by step and then a chord",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_piano_scale"
+   }
+  ]
+ },
+ {
+  "id": "A117",
+  "kind": "single",
+  "query": "short harmonica phrase recorded in a stairwell",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_harmonica"
+   }
+  ]
+ },
+ {
+  "id": "A118",
+  "kind": "single",
+  "query": "a mouth organ playing a few notes",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_harmonica"
+   }
+  ]
+ },
+ {
+  "id": "A119",
+  "kind": "single",
+  "query": "man coughing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cough"
+   }
+  ]
+ },
+ {
+  "id": "A120",
+  "kind": "single",
+  "query": "a few dry coughs from an adult male",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cough"
+   }
+  ]
+ },
+ {
+  "id": "A121",
+  "kind": "single",
+  "query": "young woman sneezing twice",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_sneeze"
+   }
+  ]
+ },
+ {
+  "id": "A122",
+  "kind": "single",
+  "query": "two sneezes one after the other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_sneeze"
+   }
+  ]
+ },
+ {
+  "id": "A123",
+  "kind": "single",
+  "query": "baby fussing and slowly calming down",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_baby_fussing"
+   }
+  ]
+ },
+ {
+  "id": "A124",
+  "kind": "single",
+  "query": "infant whimpering as it settles",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_baby_fussing"
+   }
+  ]
+ },
+ {
+  "id": "A125",
+  "kind": "single",
+  "query": "old wall clock ticking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wall_clock"
+   }
+  ]
+ },
+ {
+  "id": "A126",
+  "kind": "single",
+  "query": "steady tick-tock of a pendulum clock",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wall_clock"
+   }
+  ]
+ },
+ {
+  "id": "A127",
+  "kind": "single",
+  "query": "backpack zipper opened and then closed again",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_backpack_zipper"
+   }
+  ]
+ },
+ {
+  "id": "A128",
+  "kind": "single",
+  "query": "bag being unzipped and zipped up",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_backpack_zipper"
+   }
+  ]
+ },
+ {
+  "id": "A129",
+  "kind": "single",
+  "query": "picture frame falling and its glass shattering",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frame_shatter"
+   }
+  ]
+ },
+ {
+  "id": "A130",
+  "kind": "single",
+  "query": "something dropped on the floor and glass breaking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frame_shatter"
+   }
+  ]
+ },
+ {
+  "id": "A131",
+  "kind": "single",
+  "query": "circular saw cutting through wood",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_circular_saw"
+   }
+  ]
+ },
+ {
+  "id": "A132",
+  "kind": "single",
+  "query": "power saw whining as it cuts a plank in a yard",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_circular_saw"
+   }
+  ]
+ },
+ {
   "id": "I01",
   "kind": "single",
   "query": "tree on a grassy mound with a burrow under its roots",
@@ -4381,6 +5503,272 @@
    },
    {
     "item": "v_montreal_snow_shovels"
+   }
+  ]
+ },
+ {
+  "id": "L30",
+  "kind": "look_alike",
+  "query": "one big bell tolling slowly, not a peal of small ones",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_church_bell"
+   },
+   {
+    "item": "a_small_church_bells"
+   }
+  ]
+ },
+ {
+  "id": "L31",
+  "kind": "look_alike",
+  "query": "several small bells rung quickly, not a single slow toll",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_small_church_bells"
+   },
+   {
+    "item": "a_church_bell"
+   }
+  ]
+ },
+ {
+  "id": "L32",
+  "kind": "look_alike",
+  "query": "bell on a bicycle, not at a front door",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bicycle_bell"
+   },
+   {
+    "item": "a_apartment_doorbell"
+   }
+  ]
+ },
+ {
+  "id": "L33",
+  "kind": "look_alike",
+  "query": "steam engine whistling as it passes, not an electric train",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_steam_train"
+   },
+   {
+    "item": "a_train_passing"
+   }
+  ]
+ },
+ {
+  "id": "L34",
+  "kind": "look_alike",
+  "query": "siren fixed in one place being tested, not a vehicle driving by",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_warning_siren_test"
+   },
+   {
+    "item": "a_ambulance"
+   }
+  ]
+ },
+ {
+  "id": "L35",
+  "kind": "look_alike",
+  "query": "bangs from fireworks, not from a storm",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fireworks"
+   },
+   {
+    "item": "a_june_thunder"
+   }
+  ]
+ },
+ {
+  "id": "L36",
+  "kind": "look_alike",
+  "query": "sizzling in a pan that could be mistaken for rain",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bacon_sizzling"
+   },
+   {
+    "item": "a_rain_garage"
+   }
+  ]
+ },
+ {
+  "id": "L37",
+  "kind": "look_alike",
+  "query": "water falling drop by drop, not a running tap",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dripping_faucet"
+   },
+   {
+    "item": "a_tap_running"
+   }
+  ]
+ },
+ {
+  "id": "L38",
+  "kind": "look_alike",
+  "query": "running water from a tap, not a stream outdoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tap_running"
+   },
+   {
+    "item": "a_woodland_stream"
+   }
+  ]
+ },
+ {
+  "id": "L39",
+  "kind": "look_alike",
+  "query": "cat meowing angrily rather than purring",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_angry_meow"
+   },
+   {
+    "item": "a_cat_purr"
+   }
+  ]
+ },
+ {
+  "id": "L40",
+  "kind": "look_alike",
+  "query": "hens clucking, not a rooster crowing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hens"
+   },
+   {
+    "item": "a_rooster"
+   }
+  ]
+ },
+ {
+  "id": "L41",
+  "kind": "look_alike",
+  "query": "typing on an old typewriter, not a computer keyboard",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_typewriter"
+   },
+   {
+    "item": "a_keyboard_typing"
+   }
+  ]
+ },
+ {
+  "id": "L42",
+  "kind": "look_alike",
+  "query": "hammer blows on wood, not knuckles on a door",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hammering"
+   },
+   {
+    "item": "a_door_knock"
+   }
+  ]
+ },
+ {
+  "id": "L43",
+  "kind": "look_alike",
+  "query": "crowd cheering loudly rather than polite applause",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cheering"
+   },
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "L44",
+  "kind": "look_alike",
+  "query": "handful of people clapping raggedly, not a full audience",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_clapping_rhythm"
+   },
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "L45",
+  "kind": "look_alike",
+  "query": "puppies growling at each other, not a grown dog barking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_puppies_growling"
+   },
+   {
+    "item": "a_dog_barking"
+   }
+  ]
+ },
+ {
+  "id": "L46",
+  "kind": "look_alike",
+  "query": "motorbike passing, not a car being started",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_motorcycle_pass"
+   },
+   {
+    "item": "a_car_starting"
+   }
+  ]
+ },
+ {
+  "id": "L47",
+  "kind": "look_alike",
+  "query": "gulls by the sea rather than a crow inland",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_seagulls"
+   },
+   {
+    "item": "a_crow"
+   }
+  ]
+ },
+ {
+  "id": "L48",
+  "kind": "look_alike",
+  "query": "frog croaking, not a cricket chirping",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frog"
+   },
+   {
+    "item": "a_cricket"
    }
   ]
  }

@@ -130,7 +130,7 @@ def test_every_media_item_is_first_for_its_file_title(client, query_path_tenants
         )
         first[name] = results[0]["source_id"] if results else None
     assert first == {name: seeded[name]["id"] for name in first}
-    assert len(first) == 68
+    assert len(first) == 119
 
 
 def test_every_text_item_is_first_for_its_own_words(client, query_path_tenants):
