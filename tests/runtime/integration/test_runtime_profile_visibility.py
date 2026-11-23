@@ -249,7 +249,7 @@ def _profile_body(tenant_id: str, profile_name: str, *, deploy_schema: bool) -> 
         "embedding_type": "single_vector",
         "model_loader": "embeddinggemma2",
         "schema_config": {"embedding_dims": EMBEDDING_DIMS},
-        "extra_config": {"encoder": "denseon"},
+        "extra_config": {"encoder": "denseon", "default_ranking": "semantic_search"},
         "deploy_schema": deploy_schema,
     }
 

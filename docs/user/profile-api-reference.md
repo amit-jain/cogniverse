@@ -119,6 +119,7 @@ Create a new backend profile for a tenant.
   "model_loader": "string (required for embedded types, enum: colbert|colpali|colqwen|embeddinggemma2)",
   "process_type": "string (optional, enum: direct_video|frame_based|video_chunks)",
   "extra_config": {
+    "default_ranking": "default",
     "inference_services": {"embedding": "vllm_colpali"}
   },
   "deploy_schema": "boolean (optional, default: false)"
@@ -138,7 +139,7 @@ curl -X POST http://localhost:8000/admin/profiles \
     "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
     "embedding_type": "multi_vector",
     "model_loader": "colpali",
-    "extra_config": {"inference_services": {"embedding": "vllm_colpali"}},
+    "extra_config": {"default_ranking": "default", "inference_services": {"embedding": "vllm_colpali"}},
     "description": "ColPali model with frame-based embedding for video search",
     "strategies": {
       "segmentation": {
@@ -191,7 +192,7 @@ schema and the failure, for a deploy from the profile.
 - `schema_config`: Optional (defaults to empty dict); if it includes `embedding_dim`, the value must be an integer between 1 and 100000
 - `model_loader`: The loader ingestion embeds with: `colbert`, `colpali`, `colqwen` or `embeddinggemma2` (`EMBEDDING_MODEL_LOADERS`). Required when every shipped profile of the profile's `type` names one (today every type but `wiki`); a profile without it could be deployed but not ingested into
 - `process_type`: Optional (defaults to null, inferred by ingestion); one of `direct_video`, `frame_based`, `video_chunks` (`PROCESS_TYPES`)
-- `extra_config`: Optional (defaults to empty dict); further profile keys stored beside the named fields, such as `inference_services`, `model_config`, `result_granularity` or `semantic_model`. A key named like a profile field is refused. `default_ranking` must name a rank profile of the profile's schema, and `search_strategies` (the rank profiles an ensemble search runs as separate legs) must list two or more distinct ones
+- `extra_config`: Optional (defaults to empty dict); further profile keys stored beside the named fields, such as `inference_services`, `model_config`, `result_granularity` or `semantic_model`. A key named like a profile field is refused. `default_ranking` (the rank profile a search naming no strategy uses) is required when the profile's schema has several rank profiles and must name one of them, and `search_strategies` (the rank profiles an ensemble search runs as separate legs) must list two or more distinct ones
 - `deploy_schema`: Optional (defaults to false), boolean flag
 
 ---
@@ -354,7 +355,7 @@ curl "http://localhost:8000/admin/profiles/video_colpali_mv_frame?tenant_id=acme
   "model_specific": null,
   "model_loader": "colpali",
   "process_type": null,
-  "extra_config": {"inference_services": {"embedding": "vllm_colpali"}},
+  "extra_config": {"default_ranking": "default", "inference_services": {"embedding": "vllm_colpali"}},
   "schema_deployed": false,
   "tenant_schema_name": null,
   "created_at": "2024-01-15T10:00:00.000Z",
@@ -767,7 +768,8 @@ curl -X POST http://localhost:8000/admin/profiles \
     "schema_name": "video_colpali_smol500_mv_frame",
     "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
     "embedding_type": "multi_vector",
-    "description": "Test profile for development"
+    "description": "Test profile for development",
+    "extra_config": {"default_ranking": "default"}
   }'
 ```
 
@@ -886,7 +888,8 @@ profile = client.create_profile({
     "type": "video",
     "schema_name": "video_colpali_smol500_mv_frame",
     "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-    "embedding_type": "multi_vector"
+    "embedding_type": "multi_vector",
+    "extra_config": {"default_ranking": "default"}
 })
 ```
 
@@ -939,7 +942,8 @@ const profile = await client.createProfile({
   type: "video",
   schema_name: "video_colpali_smol500_mv_frame",
   embedding_model: "TomoroAI/tomoro-colqwen3-embed-4b",
-  embedding_type: "multi_vector"
+  embedding_type: "multi_vector",
+  extra_config: { default_ranking: "default" }
 });
 ```
 

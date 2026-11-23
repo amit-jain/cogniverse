@@ -22,6 +22,7 @@ from cogniverse_agents.audio_analysis_agent import (
 )
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
+from tests.fixtures.shipped_config import load_shipped_config
 from tests.utils.memory_store import InMemoryConfigStore
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -77,12 +78,25 @@ HIT = {
 }
 
 
+def _shipped_profile() -> dict:
+    return load_shipped_config(Path("configs/config.json"))["backend"]["profiles"][
+        "audio_embeddinggemma2"
+    ]
+
+
 def _agent(
-    omni_url: str, vespa_url: str, schema_loader=None, audio_schema=None
+    omni_url: str,
+    vespa_url: str,
+    schema_loader=None,
+    audio_schema=None,
+    profiles=None,
 ) -> AudioAnalysisAgent:
+    if profiles is None:
+        profiles = {"audio_embeddinggemma2": _shipped_profile()}
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
             tenant_id="acme:prod",
+            backend_config={"backend": {"profiles": profiles}},
             vespa_endpoint=vespa_url,
             audio_profile="audio_embeddinggemma2",
             audio_schema=audio_schema or "audio_embeddinggemma2",
@@ -135,8 +149,7 @@ async def test_acoustic_search_embeds_with_the_profile_service_and_its_schema():
 
 
 async def test_a_search_naming_no_mode_ranks_the_omni_profile_acoustically():
-    # The omni audio schema has no transcript-embedding rank profile, so the
-    # mode a caller leaves unset is the acoustic one its schema ranks with.
+    # The shipped profile's default_ranking is its acoustic rank profile.
     with (
         _JsonServer(
             lambda body: {"data": [{"index": 0, "embedding": QUERY_VECTOR}]}
@@ -155,23 +168,68 @@ async def test_a_search_naming_no_mode_ranks_the_omni_profile_acoustically():
     assert [r.audio_id for r in output.results] == ["rain"]
 
 
-async def test_a_profile_ranking_with_no_default_mode_is_refused(tmp_path):
+def _bare_schema_loader(tmp_path) -> FilesystemSchemaLoader:
     (tmp_path / "audio_bare_schema.json").write_text(
-        json.dumps({"name": "audio_bare", "rank_profiles": [{"name": "default"}]})
+        json.dumps(
+            {
+                "name": "audio_bare",
+                "rank_profiles": [{"name": "default"}, {"name": "transcript_search"}],
+            }
+        )
     )
+    return FilesystemSchemaLoader(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("profile", "message"),
+    [
+        (
+            {"type": "audio"},
+            "Profile 'audio_embeddinggemma2' declares no default_ranking; name a "
+            "strategy. Available strategies: ['default', 'transcript_search']",
+        ),
+        (
+            {"type": "audio", "default_ranking": "acoustic_similarity"},
+            "default_ranking 'acoustic_similarity' of profile "
+            "'audio_embeddinggemma2' is not one of its strategies. Available "
+            "strategies: ['default', 'transcript_search']",
+        ),
+    ],
+)
+async def test_a_search_naming_no_mode_refuses_an_unusable_default(
+    tmp_path, profile, message
+):
+    with _JsonServer(lambda body: {"root": {"children": [HIT]}}) as vespa:
+        agent = _agent(
+            "http://127.0.0.1:1",
+            vespa.url,
+            _bare_schema_loader(tmp_path),
+            audio_schema="audio_bare",
+            profiles={"audio_embeddinggemma2": profile},
+        )
+
+        with pytest.raises(ValueError) as caught:
+            await agent.search_audio("rain", limit=3)
+
+    assert str(caught.value) == message
+    assert vespa.posts == []
+
+
+async def test_a_search_naming_no_mode_needs_its_profile_configured(tmp_path):
     agent = _agent(
         "http://127.0.0.1:1",
         "http://127.0.0.1:1",
-        FilesystemSchemaLoader(tmp_path),
+        _bare_schema_loader(tmp_path),
         audio_schema="audio_bare",
+        profiles={"other_audio": {"type": "audio"}},
     )
 
     with pytest.raises(ValueError) as caught:
         await agent.search_audio("rain", limit=3)
 
     assert str(caught.value) == (
-        "Audio profile 'audio_embeddinggemma2' (schema 'audio_bare') ranks with "
-        "none of ['phased_semantic', 'acoustic_similarity']; name a search mode"
+        "Audio profile 'audio_embeddinggemma2' is not in the agent's backend "
+        "config: ['other_audio']"
     )
 
 
@@ -183,7 +241,7 @@ async def test_a_search_naming_no_mode_needs_a_schema_loader():
 
     assert str(caught.value) == (
         "Audio search on profile 'audio_embeddinggemma2' names no mode and the "
-        "agent has no schema loader to choose one"
+        "agent has no schema loader to resolve its default ranking"
     )
 
 

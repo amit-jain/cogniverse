@@ -17,6 +17,7 @@ import pytest
 import requests
 
 from cogniverse_agents.document_agent import DocumentAgent
+from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
@@ -81,6 +82,9 @@ def agent(doctext_schema):
     a = DocumentAgent.__new__(DocumentAgent)
     a._vespa_endpoint = f"http://localhost:{doctext_schema['http_port']}"
     a._tenant_id = TENANT
+    a._encoder_config = shipped_profiles_config()
+    a._text_profile = "document_text_semantic"
+    a._visual_profile = "document_visual_colpali"
     # Controlled ColBERT query embedding aligned with doc_ml.
     a._text_query_encoder = SimpleNamespace(
         encode=lambda q: np.array([_MATCH], dtype=np.float32)

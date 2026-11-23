@@ -29,6 +29,7 @@ from cogniverse_runtime.ingestion.strategies import (
     NoTranscriptionStrategy,
 )
 from cogniverse_vespa.ingestion_client import VespaPyClient
+from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
 pytestmark = [
@@ -175,6 +176,8 @@ async def test_search_visual_retrieves_ingested_pages(ingested, tomoro_url):
     agent = DocumentAgent.__new__(DocumentAgent)
     agent._vespa_endpoint = f"http://localhost:{ingested['http_port']}"
     agent._tenant_id = TENANT
+    agent._encoder_config = shipped_profiles_config()
+    agent._visual_profile = "document_visual_colpali"
     agent._query_encoder = ColPaliQueryEncoder(
         model_name=COLPALI_MODEL, inference_service_url=tomoro_url
     )

@@ -4,6 +4,7 @@ Unit tests for Document Agent
 Tests dual-strategy document search with ColPali and text embeddings.
 """
 
+import copy
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import numpy as np
@@ -14,6 +15,8 @@ from cogniverse_agents.document_agent import (
     DocumentAgentDeps,
     DocumentResult,
 )
+from cogniverse_foundation.config.utils import RankingUnavailableError
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -78,6 +81,7 @@ class TestDocumentAgent:
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
+                encoder_config=shipped_profiles_config(),
             ),
             port=8007,
         )
@@ -199,6 +203,89 @@ class TestDocumentAgent:
         )
         assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "str(" not in str(sent["input.query(qt)"])
+
+    def _default_ranking(self, profile: str, ranking: str) -> None:
+        config = copy.deepcopy(shipped_profiles_config())
+        config["backend"]["profiles"][profile]["default_ranking"] = ranking
+        self.agent._encoder_config = config
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ranking", "inputs"),
+        [
+            ("binary_binary", ["input.query(qtb)"]),
+            ("float_float", ["input.query(qt)"]),
+            ("phased", ["input.query(qt)", "input.query(qtb)"]),
+        ],
+    )
+    @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_visual_ranks_with_the_visual_profiles_default(
+        self, mock_post, mock_query_encoder, ranking, inputs
+    ):
+        self._default_ranking("document_visual_colpali", ranking)
+        mock_query_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=np.ones((2, 320), dtype=np.float32))
+        )
+        mock_post.return_value = MagicMock(
+            status_code=200, json=MagicMock(return_value=_grouped_response())
+        )
+
+        await self.agent._search_visual("q", limit=5)
+
+        sent = mock_post.call_args.kwargs["json"]
+        assert sent["ranking.profile"] == ranking
+        assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ranking", "inputs"),
+        [
+            ("bm25_only", []),
+            ("hybrid_float_bm25", ["input.query(qt)"]),
+            ("hybrid_binary_bm25", ["input.query(qtb)"]),
+        ],
+    )
+    @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_text_ranks_with_the_text_profiles_default(
+        self, mock_post, mock_text_encoder, ranking, inputs
+    ):
+        self._default_ranking("document_text_semantic", ranking)
+        mock_text_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=np.ones((2, 128), dtype=np.float32))
+        )
+        mock_post.return_value = MagicMock(
+            status_code=200, json=MagicMock(return_value=_grouped_response())
+        )
+
+        await self.agent._search_text("q", limit=5)
+
+        sent = mock_post.call_args.kwargs["json"]
+        assert sent["ranking.profile"] == ranking
+        assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+
+    @pytest.mark.asyncio
+    @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_text_refuses_a_default_the_schema_lacks(
+        self, mock_post, mock_text_encoder
+    ):
+        self._default_ranking("document_text_semantic", "acoustic_similarity")
+        mock_text_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=np.ones((2, 128), dtype=np.float32))
+        )
+
+        with pytest.raises(RankingUnavailableError) as refused:
+            await self.agent._search_text("q", limit=5)
+
+        assert str(refused.value) == (
+            "default_ranking 'acoustic_similarity' of profile "
+            "'document_text_semantic' is not one of its strategies. Available "
+            "strategies: ['default', 'bm25_only', 'float_float', 'binary_binary', "
+            "'float_binary', 'phased', 'hybrid_float_bm25', 'hybrid_binary_bm25']"
+        )
+        mock_post.assert_not_called()
 
     @pytest.mark.asyncio
     @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
@@ -504,6 +591,7 @@ class TestSearchDocumentsEventLoop:
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
+                encoder_config=shipped_profiles_config(),
             ),
             port=8007,
         )

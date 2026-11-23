@@ -616,6 +616,7 @@
       "video_colpali_smol500_mv_frame": {
         "type": "video",
         "description": "Frame-based ColPali for patch-level visual search with multi-vector embeddings. Extracts keyframes and generates 320-dim patch embeddings for fine-grained matching.",
+        "default_ranking": "default",
         "schema_name": "video_colpali_smol500_mv_frame",
         "result_granularity": "source",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
@@ -721,9 +722,9 @@
         }
       },
       "audio_clap_semantic": {
-        "search_strategies": ["phased_semantic", "acoustic_similarity"],
         "type": "audio",
         "description": "Audio ingestion with CLAP acoustic embeddings (512-dim) and LateOn semantic embeddings (128-dim multi-vector) from transcripts.",
+        "default_ranking": "acoustic_similarity",
         "schema_name": "audio_content",
         "result_granularity": "source",
         "embedding_model": "laion/clap-htsat-unfused",
@@ -768,6 +769,7 @@
       "audio_embeddinggemma2": {
         "type": "audio",
         "description": "EmbeddingGemma 2 acoustic embeddings (768-dim), one document per audio window of at most 10 s, in one space with text so a text query retrieves sounds directly. Served by the vllm_omni_embed service.",
+        "default_ranking": "acoustic_similarity",
         "schema_name": "audio_embeddinggemma2",
         "result_granularity": "source",
         "embedding_model": "google/embeddinggemma-2",
@@ -910,6 +912,7 @@
       "lateon_mv": {
         "type": "document",
         "description": "General text retrieval with LateOn multi-vector embeddings (128-dim per token). Binary-first MaxSim with bfloat16 rerank.",
+        "default_ranking": "default",
         "schema_name": "lateon_mv",
         "result_granularity": "source",
         "embedding_model": "lightonai/LateOn",
@@ -953,6 +956,7 @@
       "video_colqwen_omni_mv_chunk_30s": {
         "type": "video",
         "description": "ColQwen3 visual document retrieval served by the Cogniverse ColPali service. 320-dim per-patch multi-vector embeddings.",
+        "default_ranking": "default",
         "schema_name": "video_colqwen_omni_mv_chunk_30s",
         "result_granularity": "source",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
@@ -1011,6 +1015,7 @@
       "video_embeddinggemma2_sv_chunk_6s": {
         "type": "video",
         "description": "EmbeddingGemma 2 6-second chunk single-vector embeddings, 768-dim. Each chunk's frames (1 fps) and audio track are embedded together into one space with text, so a text query retrieves clips directly. Served by the vllm_omni_embed service.",
+        "default_ranking": "default",
         "schema_name": "video_embeddinggemma2_sv_chunk_6s",
         "result_granularity": "source",
         "embedding_model": "google/embeddinggemma-2",
@@ -1067,6 +1072,7 @@
       "code_lateon_mv": {
         "type": "code",
         "description": "Source code semantic search with LateOn-Code-edge multi-vector embeddings (48-dim). Tree-sitter AST chunking by function/class/method.",
+        "default_ranking": "float_float",
         "schema_name": "code_lateon_mv",
         "result_granularity": "source",
         "embedding_model": "lightonai/LateOn-Code-edge",
@@ -1117,6 +1123,7 @@
       "wiki_semantic": {
         "type": "wiki",
         "description": "Wiki page hybrid search: DenseOn 768-d dense closeness + BM25 over title/content. Pages are fed directly by WikiManager (not the ingestion pipeline); the hybrid ranking strategy comes from the wiki_pages schema.",
+        "default_ranking": "hybrid",
         "schema_name": "wiki_pages",
         "embedding_model": "lightonai/DenseOn",
         "embedding_type": "single_vector",

@@ -16,6 +16,9 @@ from pydantic import Field
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    maxsim_profile_ranking,
+    maxsim_query_inputs,
+    ranking_scores_text,
     vespa_error_detail,
     vespa_search_children,
 )
@@ -25,6 +28,9 @@ from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import get_backend_registry
 
 logger = logging.getLogger(__name__)
+
+# The rank profile each search mode ranks with.
+SEARCH_MODE_RANKINGS = {"semantic": "float_float", "hybrid": "hybrid_float_bm25"}
 
 
 class ImageResult(AgentOutput):
@@ -50,7 +56,13 @@ class ImageSearchInput(AgentInput):
     """Type-safe input for image search"""
 
     query: str = Field(..., description="Search query")
-    search_mode: str = Field("semantic", description="Search mode: semantic, hybrid")
+    search_mode: Optional[str] = Field(
+        None,
+        description=(
+            "Search mode: semantic, hybrid; omitted ranks with the image "
+            "profile's default_ranking"
+        ),
+    )
     limit: int = Field(20, description="Number of results")
     visual_filters: Optional[Dict[str, Any]] = Field(None, description="Visual filters")
 
@@ -192,7 +204,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
     async def search_images(
         self,
         query: str,
-        search_mode: str = "semantic",
+        search_mode: Optional[str] = None,
         limit: int = 20,
         visual_filters: Optional[Dict[str, Any]] = None,
     ) -> List[ImageResult]:
@@ -201,7 +213,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
         Args:
             query: Text query
-            search_mode: "semantic" (ColPali only) or "hybrid" (BM25 + ColPali)
+            search_mode: "semantic" (ColPali only) or "hybrid" (BM25 + ColPali);
+                None ranks with the image profile's ``default_ranking``
             limit: Number of results
             visual_filters: Optional filters (objects, scenes)
 
@@ -220,11 +233,10 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
                 lambda: self.query_encoder.encode(query)
             )
 
-            # Search Vespa
             results = await self._search_vespa(
                 query_embedding=query_embedding,
                 query_text=query,
-                search_mode=search_mode,
+                ranking=self._ranking(search_mode),
                 limit=limit,
                 filters=visual_filters,
             )
@@ -266,7 +278,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
             results = await self._search_vespa(
                 query_embedding=image_embedding,
                 query_text="",
-                search_mode="semantic",
+                ranking=SEARCH_MODE_RANKINGS["semantic"],
                 limit=limit,
             )
 
@@ -313,11 +325,23 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         """
         return self.query_encoder.encode_image(image)
 
+    def _ranking(self, search_mode: Optional[str]) -> str:
+        """The rank profile ``search_mode`` names, or the image profile's
+        ``default_ranking`` when no mode is named."""
+        if search_mode is None:
+            return maxsim_profile_ranking(self._image_profile, self._encoder_config)
+        if search_mode not in SEARCH_MODE_RANKINGS:
+            raise ValueError(
+                f"Unknown image search mode {search_mode!r}; expected one of "
+                f"{sorted(SEARCH_MODE_RANKINGS)}"
+            )
+        return SEARCH_MODE_RANKINGS[search_mode]
+
     async def _search_vespa(
         self,
         query_embedding: np.ndarray,
         query_text: str,
-        search_mode: str,
+        ranking: str,
         limit: int,
         filters: Optional[Dict] = None,
     ) -> List[ImageResult]:
@@ -327,7 +351,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         Args:
             query_embedding: Tomoro ColQwen3 query embedding [patches, 320]
             query_text: Original text query
-            search_mode: "semantic" or "hybrid"
+            ranking: Rank profile of the image schema
             limit: Number of results
             filters: Optional filters
 
@@ -359,20 +383,14 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
         schema = f"image_colpali_mv_{safe_tenant}"
-        if search_mode == "hybrid" and query_text:
-            yql = f"select * from {schema} where ({where_clause}) or userQuery()"
+        scores_text = ranking_scores_text(ranking) and bool(query_text)
+        if scores_text:
+            yql = (
+                f"select * from {schema} where ({where_clause}) "
+                "and (userQuery() or true)"
+            )
         else:
             yql = f"select * from {schema} where {where_clause}"
-
-        rank_profile = (
-            "float_float" if search_mode == "semantic" else "hybrid_float_bm25"
-        )
-
-        # querytoken{} mapped tensor takes {token_index: vector}.
-        if query_embedding.ndim == 2:
-            qt_value = {str(i): row.tolist() for i, row in enumerate(query_embedding)}
-        else:
-            qt_value = query_embedding.tolist()
 
         params = {
             "yql": yql,
@@ -381,11 +399,11 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
             # query-tensor dim, which Vespa otherwise can't disambiguate.
             "model.restrict": schema,
             "hits": limit,
-            "ranking.profile": rank_profile,
-            "input.query(qt)": qt_value,
+            "ranking.profile": ranking,
+            **maxsim_query_inputs(ranking, query_embedding),
         }
 
-        if search_mode == "hybrid" and query_text:
+        if scores_text:
             params["query"] = query_text
 
         # Execute search off the event loop — the POST is blocking. Retries

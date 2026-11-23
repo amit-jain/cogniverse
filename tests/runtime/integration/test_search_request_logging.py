@@ -155,10 +155,9 @@ def test_a_search_logs_one_info_line_with_its_stage_timings(runtime, caplog):
         for record in _search_path_records(caplog, logging.DEBUG)
         if record.getMessage().startswith(f"[{line['cid']}] ")
     ]
-    assert [message.split("] ", 1)[1].split(":")[0] for message in debug[:5]] == [
+    assert [message.split("] ", 1)[1].split(":")[0] for message in debug[:4]] == [
         "Using requested profile",
         "Applied tenant scoping",
-        "Using requested strategy",
         "Query resolved",
         "Search request",
     ]

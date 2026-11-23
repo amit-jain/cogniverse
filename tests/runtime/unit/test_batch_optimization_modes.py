@@ -465,9 +465,7 @@ def _synthetic_runtime_sections(*, marker: str = "fixture") -> dict[str, Any]:
                     "schema_config": {"embedding_dim": 320},
                 }
             },
-            "default_profiles": {
-                "video": {"profile": "video_fixture", "strategy": "segmentation"}
-            },
+            "default_profiles": {"video": {"profile": "video_fixture"}},
             "metadata": {"marker": marker},
         },
         "synthetic": {
@@ -739,7 +737,7 @@ class TestSyntheticRuntimeConfig:
         }
         assert parsed.agents_config is not sections["agents"]
         assert parsed.backend_default_profiles == {
-            "video": {"profile": "video_fixture", "strategy": "segmentation"}
+            "video": {"profile": "video_fixture"}
         }
 
     @pytest.mark.parametrize(
@@ -918,6 +916,13 @@ class TestSyntheticRuntimeConfig:
                 ].update({"legacy_profile": "video_fixture"}),
                 "backend.default_profiles.video has invalid keys: "
                 "missing=[] unknown=['legacy_profile']",
+            ),
+            (
+                lambda sections: sections["backend"]["default_profiles"][
+                    "video"
+                ].update({"strategy": "hybrid"}),
+                "backend.default_profiles.video has invalid keys: "
+                "missing=[] unknown=['strategy']",
             ),
             (
                 lambda sections: sections["backend"]["default_profiles"][

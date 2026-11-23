@@ -213,6 +213,7 @@ def test_admin_profile_post_makes_search_route_return_ingested_doc(
             "extra_config": {
                 "encoder": "denseon",
                 "inference_services": {"embedding": "denseon"},
+                "default_ranking": "hybrid",
             },
             "deploy_schema": True,
         },

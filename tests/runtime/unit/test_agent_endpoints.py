@@ -1792,12 +1792,17 @@ class TestGetAgentCard:
 
 @pytest.mark.unit
 class TestAudioTextSearchBackendContract:
-    """Audio text search uses the backend even when clap_embed is unset."""
+    """An audio search needs clap_embed only when its ranking is acoustic."""
 
-    def test_audio_dispatch_succeeds_without_clap_embed_for_text_search(
-        self, dispatcher, monkeypatch
-    ):
+    QUERY = "listen to podcasts about deep learning run 4"
+
+    def _without_clap_embed(self, dispatcher, monkeypatch) -> MagicMock:
+        """A runtime with no clap_embed service and no in-process CLAP, whose
+        tenant has an audio schema; returns the search backend."""
         import importlib.util as _importlib_util
+        from pathlib import Path
+
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
         real_find_spec = _importlib_util.find_spec
 
@@ -1813,49 +1818,56 @@ class TestAudioTextSearchBackendContract:
             "cogniverse_agents.audio_analysis_agent.AudioAnalysisAgent._get_backend",
             lambda self: search_backend,
         )
-
-        # The tenant has an audio schema; the text-search path should not
-        # require clap_embed or in-process CLAP.
         tenant_backend = MagicMock()
         tenant_backend.schema_exists = MagicMock(return_value=True)
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend",
             lambda: tenant_backend,
         )
-
-        # The deployed runtime carried no clap_embed entry at all.
-        assert (
+        assert "clap_embed" not in (
             dispatcher._config_manager.get_system_config().inference_service_urls or {}
-        ).get("clap_embed") is None
-        # The agent picks the default mode from the profile's shipped schema.
-        from pathlib import Path
-
-        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-
+        )
         monkeypatch.setattr(
             dispatcher,
             "_schema_loader",
             FilesystemSchemaLoader(Path("configs/schemas")),
         )
+        return search_backend
 
+    def test_audio_dispatch_succeeds_without_clap_embed_for_text_search(
+        self, dispatcher, monkeypatch
+    ):
         import asyncio as _asyncio
+        import copy
+
+        from cogniverse_foundation.config import utils as config_utils
+
+        search_backend = self._without_clap_embed(dispatcher, monkeypatch)
+        shipped_get_config = config_utils.get_config
+
+        def _speech_default(**kwargs):
+            backend = copy.deepcopy(shipped_get_config(**kwargs).get("backend", {}))
+            backend["profiles"]["audio_clap_semantic"]["default_ranking"] = (
+                "phased_semantic"
+            )
+            return {"backend": backend}
+
+        monkeypatch.setattr(config_utils, "get_config", _speech_default)
 
         result = _asyncio.run(
-            dispatcher._execute_audio_search_task(
-                "listen to podcasts about deep learning run 4", "acme:prod", 3
-            )
+            dispatcher._execute_audio_search_task(self.QUERY, "acme:prod", 3)
         )
 
         assert result == {
             "status": "success",
             "agent": "audio_analysis_agent",
-            "message": "Found 0 audio results for 'listen to podcasts about deep learning run 4'",
+            "message": f"Found 0 audio results for '{self.QUERY}'",
             "results_count": 0,
             "results": [],
         }
         search_backend.search.assert_called_once_with(
             {
-                "query": "listen to podcasts about deep learning run 4",
+                "query": self.QUERY,
                 "type": "audio",
                 "profile": "audio_clap_semantic",
                 "strategy": "phased_semantic",
@@ -1863,6 +1875,31 @@ class TestAudioTextSearchBackendContract:
                 "top_k": 3,
             }
         )
+
+    def test_audio_dispatch_on_the_shipped_acoustic_default_names_missing_clap_embed(
+        self, dispatcher, monkeypatch
+    ):
+        import asyncio as _asyncio
+
+        from cogniverse_foundation.config.inference_service import (
+            InferenceServiceUnavailableError,
+        )
+
+        search_backend = self._without_clap_embed(dispatcher, monkeypatch)
+
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            _asyncio.run(
+                dispatcher._execute_audio_search_task(self.QUERY, "acme:prod", 3)
+            )
+
+        assert caught.value.service == "clap_embed"
+        assert str(caught.value) == (
+            "clap_embed inference service is not configured and its in-process "
+            "backend is unavailable in this image (no module named 'torch'). Set "
+            "INFERENCE_SERVICE_URLS['clap_embed'] to the clap_embed sidecar URL, "
+            "or install 'torch' to run clap_embed in-process."
+        )
+        search_backend.search.assert_not_called()
 
     def test_process_route_maps_unconfigured_service_to_503(self, monkeypatch):
         """The route names the missing service instead of a bare 500."""

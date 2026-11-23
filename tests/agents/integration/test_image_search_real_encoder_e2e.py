@@ -163,6 +163,7 @@ def searchable_images(shared_memory_vespa, real_encoder):
         deps=ImageSearchDeps(
             vespa_endpoint=f"http://localhost:{http_port}",
             tenant_id=tenant,
+            deployed_image_schema=True,
         )
     )
     agent._query_encoder = real_encoder
@@ -175,7 +176,7 @@ def searchable_images(shared_memory_vespa, real_encoder):
             agent._search_vespa(
                 query_embedding=embeddings["img-split"],
                 query_text="",
-                search_mode="semantic",
+                ranking="float_float",
                 limit=10,
             )
         )

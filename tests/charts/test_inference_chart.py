@@ -966,8 +966,8 @@ def test_base_values_select_no_video_profile():
 
 
 def test_rocm_overlay_selects_the_shipped_default_video_profile():
-    """The selection names the profile only. Search resolves the ranking from
-    the profile's schema when default_profiles carries no strategy."""
+    """The selection names the profile only; the ranking is the profile's
+    default_ranking."""
     config = _chart_config(_render(values="values.rocm.yaml"))
 
     assert _shipped_default_video_selection()["profile"] == (

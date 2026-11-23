@@ -257,7 +257,8 @@ curl -X POST http://localhost:8000/admin/profiles \
     "type": "video",
     "schema_name": "video_colpali_smol500_mv_frame",
     "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-    "embedding_type": "multi_vector"
+    "embedding_type": "multi_vector",
+    "extra_config": {"default_ranking": "default"}
   }'
 ```
 

@@ -139,6 +139,7 @@ def image_backend(shared_memory_vespa):
         deps=ImageSearchDeps(
             vespa_endpoint=f"http://localhost:{http_port}",
             tenant_id=tenant,
+            deployed_image_schema=True,
         )
     )
 
@@ -151,7 +152,7 @@ def image_backend(shared_memory_vespa):
             agent._search_vespa(
                 query_embedding=_axis_embedding(ALPHA_AXIS),
                 query_text="",
-                search_mode="semantic",
+                ranking="float_float",
                 limit=10,
             )
         )
@@ -172,7 +173,7 @@ class TestImageToImageRanking:
         results = await agent._search_vespa(
             query_embedding=_axis_embedding(ALPHA_AXIS),
             query_text="",
-            search_mode="semantic",
+            ranking="float_float",
             limit=10,
         )
 
@@ -201,13 +202,13 @@ class TestImageToImageRanking:
         alpha_first = await agent._search_vespa(
             query_embedding=_axis_embedding(ALPHA_AXIS),
             query_text="",
-            search_mode="semantic",
+            ranking="float_float",
             limit=10,
         )
         beta_first = await agent._search_vespa(
             query_embedding=_axis_embedding(BETA_AXIS),
             query_text="",
-            search_mode="semantic",
+            ranking="float_float",
             limit=10,
         )
 

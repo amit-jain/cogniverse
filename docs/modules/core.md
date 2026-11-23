@@ -2788,7 +2788,8 @@ so a profile ingestion cannot embed with is refused at creation.
 `process_type`, when set, must be one of `unified_config.PROCESS_TYPES`
 (`direct_video`, `frame_based`, `video_chunks`), and `extra_config` keys may
 not name a profile field. `default_ranking` must name a rank profile of the
-profile's schema template, and `search_strategies` must list two or more
+profile's schema template and is required when the template has several, and
+`search_strategies` must list two or more
 distinct ones (the legs an ensemble search runs for the profile).
 
 ### FilesystemSchemaLoader (schemas/filesystem_loader.py)

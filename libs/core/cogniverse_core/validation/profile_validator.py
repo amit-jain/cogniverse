@@ -168,12 +168,11 @@ class ProfileValidator:
         return errors
 
     def _validate_rankings(self, profile: "BackendProfileConfig") -> List[str]:
-        """``default_ranking`` and every ``search_strategies`` entry name a rank
-        profile of the profile's schema; ``search_strategies`` lists two or
-        more distinct ones (one is ``default_ranking``)."""
+        """A profile whose schema has several rank profiles declares
+        ``default_ranking``. It and every ``search_strategies`` entry name a
+        rank profile of the schema; ``search_strategies`` lists two or more
+        distinct ones (one is ``default_ranking``)."""
         extra = profile.extra_config
-        if "default_ranking" not in extra and "search_strategies" not in extra:
-            return []
         schema_file = self.schema_templates_dir / f"{profile.schema_name}_schema.json"
         try:
             schema_json = json.loads(schema_file.read_text())
@@ -187,6 +186,11 @@ class ProfileValidator:
         }
         errors = []
         default_ranking = extra.get("default_ranking")
+        if "default_ranking" not in extra and len(declared) > 1:
+            errors.append(
+                f"default_ranking is required: schema {profile.schema_name!r} "
+                f"has several rank profiles: {sorted(declared)}"
+            )
         if "default_ranking" in extra and default_ranking not in declared:
             errors.append(
                 f"default_ranking {default_ranking!r} is not a rank profile of "

@@ -516,15 +516,25 @@ class TestAudioAnalysisAgent:
         self.agent._embedding_generator.generate_acoustic_text_embedding.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_search_audio_default_mode_is_semantic(self):
-        # audio_content's schema ranks with phased_semantic, the first
-        # default mode a profile's schema can serve.
+    @pytest.mark.parametrize(
+        "ranking", ["phased_semantic", "hybrid_semantic_bm25", "transcript_search"]
+    )
+    async def test_search_audio_naming_no_mode_ranks_with_a_configured_speech_default(
+        self, ranking
+    ):
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
         backend = MagicMock()
         backend.search = MagicMock(return_value=[])
         self.agent._get_backend = MagicMock(return_value=backend)
         self.agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+        self.agent._backend_config = {
+            "backend": {
+                "profiles": {
+                    "audio_clap_semantic": {"type": "audio", "default_ranking": ranking}
+                }
+            }
+        }
         self.agent._embedding_generator = MagicMock(
             generate_acoustic_text_embedding=MagicMock(
                 side_effect=AssertionError("acoustic embedding should not be used")
@@ -539,12 +549,43 @@ class TestAudioAnalysisAgent:
                 "query": "machine learning",
                 "type": "audio",
                 "profile": "audio_clap_semantic",
-                "strategy": "phased_semantic",
+                "strategy": ranking,
                 "tenant_id": "test_tenant",
                 "top_k": 10,
             }
         )
         self.agent._embedding_generator.generate_acoustic_text_embedding.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_search_audio_naming_no_mode_ranks_the_shipped_profile_acoustically(
+        self,
+    ):
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        self.agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+        self.agent._backend_config = {
+            "backend": load_shipped_config(Path("configs/config.json"))["backend"]
+        }
+        self.agent._embedding_generator = MagicMock()
+        self.agent._embedding_generator.generate_acoustic_text_embedding.return_value = np.ones(
+            512, dtype=np.float32
+        )
+        self.agent._search_by_acoustic_embedding = AsyncMock(return_value=[])
+        self.agent._get_backend = MagicMock(
+            side_effect=AssertionError("backend should not be used")
+        )
+
+        results = await self.agent.search_audio(query="glass breaking", limit=4)
+
+        assert results == []
+        self.agent._embedding_generator.generate_acoustic_text_embedding.assert_called_once_with(
+            "glass breaking"
+        )
+        call_args = self.agent._search_by_acoustic_embedding.await_args.args
+        assert call_args[0].shape == (512,)
+        assert call_args[1] == 4
+        self.agent._get_backend.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_search_audio_semantic_mode_maps_backend_hits_exactly(self):

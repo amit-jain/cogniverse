@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any, Dict, Optional
 
 import requests
 
@@ -111,3 +112,70 @@ def vespa_search_post(
             f"Vespa search returned {resp.status_code}: {resp.text[:200]}"
         )
     return resp
+
+
+# Query tensors each rank profile of a MaxSim schema (image_colpali_mv,
+# document_text, document_visual) reads.
+MAXSIM_RANKING_INPUTS: Dict[str, tuple] = {
+    "default": ("qtb",),
+    "bm25_only": (),
+    "float_float": ("qt",),
+    "binary_binary": ("qtb",),
+    "float_binary": ("qt",),
+    "phased": ("qtb", "qt"),
+    "hybrid_float_bm25": ("qt",),
+    "hybrid_binary_bm25": ("qtb",),
+}
+
+
+def maxsim_profile_ranking(
+    profile_name: str, config: Any, requested: Optional[str] = None
+) -> str:
+    """The rank profile an agent's own MaxSim query of ``profile_name`` ranks
+    with: ``requested``, else the profile's ``default_ranking``.
+
+    ``config`` holds ``backend.profiles``. Raises ``ValueError`` when the
+    profile is not configured and ``RankingUnavailableError`` when the ranking
+    is not one of ``MAXSIM_RANKING_INPUTS``.
+    """
+    from cogniverse_foundation.config.utils import rank_profile_for
+
+    profiles = {}
+    if config is not None:
+        profiles = (config.get("backend") or {}).get("profiles") or {}
+    if profile_name not in profiles:
+        raise ValueError(
+            f"Profile '{profile_name}' is not configured; its ranking cannot be "
+            f"resolved. Configured profiles: {sorted(profiles)}"
+        )
+    return rank_profile_for(
+        profile_name, profiles[profile_name], MAXSIM_RANKING_INPUTS, requested
+    )
+
+
+def ranking_scores_text(ranking: str) -> bool:
+    """Whether ``ranking`` scores the query's words (a bm25 term)."""
+    return "bm25" in ranking
+
+
+def maxsim_query_inputs(ranking: str, query_embedding: Any) -> Dict[str, Any]:
+    """The ``input.query(...)`` parameters ``ranking`` reads, built from a
+    float query embedding: ``qt`` as given, ``qtb`` sign-binarized and packed.
+    A 2-D embedding becomes a mapped ``{token: vector}`` tensor."""
+    import numpy as np
+
+    def cells(tensor: Any) -> Any:
+        if tensor.ndim == 2:
+            return {str(i): row.tolist() for i, row in enumerate(tensor)}
+        return tensor.tolist()
+
+    params: Dict[str, Any] = {}
+    for name in MAXSIM_RANKING_INPUTS[ranking]:
+        if name == "qt":
+            params["input.query(qt)"] = cells(query_embedding)
+        else:
+            binary = np.packbits(
+                np.where(query_embedding > 0, 1, 0).astype(np.uint8), axis=-1
+            ).astype(np.int8)
+            params["input.query(qtb)"] = cells(binary)
+    return params

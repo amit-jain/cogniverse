@@ -39,6 +39,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 SHIPPED = json.loads(Path("configs/config.json").read_text())["backend"]
 SHIPPED_PROFILES: dict[str, dict] = SHIPPED["profiles"]
+# The shipped audio profile searched as a transcript leg and a sound leg, the
+# several-leg arrangement ``search_strategies`` configures.
+ENSEMBLE_PROFILE = "audio_clap_semantic"
+ENSEMBLE_LEGS = ["phased_semantic", "acoustic_similarity"]
+SHIPPED_PROFILES[ENSEMBLE_PROFILE]["search_strategies"] = ENSEMBLE_LEGS
 ACTIVE_PROFILE = SHIPPED["default_profiles"]["video"]["profile"]
 DENSE_SERVICE = "denseon"
 TENANT = f"fanout{uuid.uuid4().hex[:8]}:unit"
@@ -331,22 +336,9 @@ def test_a_fan_out_leg_encodes_as_the_search_route_does(
 
 def _default_strategy(profile: dict) -> str:
     """The strategy the backend runs when a search names none: the
-    profile's ``default_ranking``, else the schema's default."""
-    available = list(_embedding_strategies(profile))
-    if profile.get("default_ranking"):
-        assert profile["default_ranking"] in available
-        return profile["default_ranking"]
-    schema_strategies = list(
-        RankingStrategyExtractor().extract_from_schema(
-            Path("configs/schemas") / f"{profile['schema_name']}_schema.json"
-        )
-    )
-    chosen = next(
-        (s for s in ("default", "hybrid") if s in schema_strategies),
-        schema_strategies[0],
-    )
-    assert chosen in available
-    return chosen
+    profile's ``default_ranking``."""
+    assert profile["default_ranking"] in _embedding_strategies(profile)
+    return profile["default_ranking"]
 
 
 def _leg_strategies(profile: dict) -> list[str]:
@@ -375,7 +367,8 @@ def _default_encodes(profile: dict) -> set[tuple[str, str | None]]:
     )
 
 
-def test_the_shipped_legs_are_the_audio_profiles_transcript_and_sound():
+def test_the_only_several_leg_profile_is_the_audio_ensemble():
+    assert SHIPPED_PROFILES[ENSEMBLE_PROFILE]["default_ranking"] == ENSEMBLE_LEGS[1]
     assert {
         name: _leg_keys([name])
         for name in SHIPPED_PROFILES

@@ -16,6 +16,7 @@ from cogniverse_agents.audio_analysis_agent import AudioAnalysisAgent
 from cogniverse_agents.document_agent import DocumentAgent
 from cogniverse_agents.image_search_agent import ImageSearchAgent
 from cogniverse_agents.search.vespa_query import VespaSearchError
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -70,7 +71,7 @@ async def test_image_search_raises_on_4xx(patch_vespa_400):
         await agent._search_vespa(
             query_embedding=np.zeros((2, 3), dtype=np.float32),
             query_text="q",
-            search_mode="semantic",
+            ranking="float_float",
             limit=5,
         )
 
@@ -82,6 +83,8 @@ async def test_document_text_search_raises_on_4xx(patch_vespa_400, monkeypatch):
     agent = DocumentAgent.__new__(DocumentAgent)
     agent._tenant_id = "acme:acme"
     agent._vespa_endpoint = "http://vespa:8080"
+    agent._encoder_config = shipped_profiles_config()
+    agent._text_profile = "document_text_semantic"
     with pytest.raises(VespaSearchError, match="400"):
         await agent._search_text("q", 5)
 

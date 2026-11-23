@@ -296,6 +296,7 @@ class TestProfilesAcrossWorkers:
                     "embedding_model": "vidore/colsmol-500m",
                     "embedding_type": "multi_vector",
                     "model_loader": "colpali",
+                    "extra_config": {"default_ranking": "default"},
                     "deploy_schema": False,
                 },
             )
@@ -747,6 +748,7 @@ class TestProfileRecreateAcrossWorkers:
             "embedding_model": "vidore/colsmol-500m",
             "embedding_type": "multi_vector",
             "model_loader": "colpali",
+            "extra_config": {"default_ranking": "default"},
             "deploy_schema": False,
         }
         pinned = _pinned(runtime, 1)
@@ -793,6 +795,7 @@ def _profile_body(tenant: str, name: str) -> dict:
         "embedding_model": "vidore/colsmol-500m",
         "embedding_type": "multi_vector",
         "model_loader": "colpali",
+        "extra_config": {"default_ranking": "default"},
         "deploy_schema": False,
     }
 

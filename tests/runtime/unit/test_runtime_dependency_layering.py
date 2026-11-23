@@ -22,11 +22,13 @@ RUNTIME_DEPS = {
     "cogniverse-telemetry-phoenix",
     "cogniverse-evaluation",
 }
+# Imported only by router adapter training, behind the finetuning extra.
+RUNTIME_EXTRA_DEPS = {"cogniverse-finetuning"}
 
 
 def test_runtime_declares_exactly_the_packages_it_imports() -> None:
     assert declared_firstparty_deps("runtime") == RUNTIME_DEPS
-    assert imported_firstparty_packages("runtime") == RUNTIME_DEPS
+    assert imported_firstparty_packages("runtime") == RUNTIME_DEPS | RUNTIME_EXTRA_DEPS
 
 
 def test_vespa_is_not_offered_as_an_extra() -> None:
@@ -34,4 +36,5 @@ def test_vespa_is_not_offered_as_an_extra() -> None:
         "all": {"cogniverse-agents"},
         "agents": {"cogniverse-agents"},
         "torch-local": {"cogniverse-agents"},
+        "finetuning": {"cogniverse-finetuning"},
     }

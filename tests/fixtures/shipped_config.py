@@ -36,3 +36,11 @@ def load_shipped_config(path: Path) -> dict:
         if doc["metadata"]["name"] == "cogniverse-config"
     )
     return json.loads(configmap["data"]["config.json"])
+
+
+def shipped_profiles_config() -> dict:
+    """The shipped ``backend`` section under the key the search agents read
+    their profiles from."""
+    repo_root = Path(__file__).resolve().parents[2]
+    backend = load_shipped_config(repo_root / "configs" / "config.json")["backend"]
+    return {"backend": backend}

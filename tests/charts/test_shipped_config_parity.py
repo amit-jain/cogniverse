@@ -83,9 +83,8 @@ _SELECTED = {**_SELECTED_VIDEO, **_SELECTED_AUDIO}
 def test_local_configs_select_the_default_video_profile_by_name_only(
     path: Path, expected: dict
 ):
-    """The Vespa search backend reads default_profiles.<type>.strategy as a
-    ranking-strategy name ahead of the profile's own default_ranking, so a
-    value no schema ranks with only hides that default."""
+    """A default selection names a profile; the ranking is the profile's own
+    default_ranking."""
     config = json.loads(path.read_text())
 
     assert config["backend"]["default_profiles"] == expected
@@ -614,6 +613,7 @@ def test_the_omni_video_profile_is_pinned_whole(path: Path):
             "Served by the vllm_omni_embed service."
         ),
         "schema_name": "video_embeddinggemma2_sv_chunk_6s",
+        "default_ranking": "default",
         "result_granularity": "source",
         "embedding_model": "google/embeddinggemma-2",
         "pipeline_config": {

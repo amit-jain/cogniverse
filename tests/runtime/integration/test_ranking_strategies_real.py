@@ -20,8 +20,13 @@ the proper integration test the dormant scripts intended to be.
 
 from __future__ import annotations
 
+import json
 import logging
+import socket
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -31,7 +36,7 @@ from PIL import Image
 from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
 from cogniverse_core.registries.schema_registry import DeployedSchemaNames
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
-from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.config.utils import RankingUnavailableError, get_config
 from cogniverse_vespa.search_backend import VespaSearchBackend
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_tensor_dim
 
@@ -496,40 +501,179 @@ class TestRankingStrategiesReal:
         _assert_results_well_formed(results, strategy)
 
 
+FLOAT_ORDER = ["default_rank_high", "default_rank_mid", "default_rank_low"]
+BINARY_ORDER = ["default_rank_low", "default_rank_mid", "default_rank_high"]
+RANKED_FLOAT = "ranked_float"
+RANKED_BINARY = "ranked_binary"
+UNRANKED = "ranked_by_nothing"
+MISRANKED = "ranked_by_a_missing_profile"
+
+
+def _shipped_rank_profiles() -> list[str]:
+    schema = json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "configs"
+            / "schemas"
+            / "video_colpali_smol500_mv_frame_schema.json"
+        ).read_text()
+    )
+    return [profile["name"] for profile in schema["rank_profiles"]]
+
+
+def _default_ranking_backend(vespa_instance, config_manager, schema_loader, port=None):
+    """A backend whose profiles share the seeded schema and differ only in
+    ``default_ranking``."""
+    base = get_config(tenant_id=TENANT_ID, config_manager=config_manager).get(
+        "backend", {}
+    )["profiles"][PROFILE_NAME]
+    return VespaSearchBackend(
+        config={
+            "url": "http://localhost",
+            "port": port or vespa_instance["http_port"],
+            "profiles": {
+                RANKED_FLOAT: {**base, "default_ranking": "float_float"},
+                RANKED_BINARY: {**base, "default_ranking": "binary_binary"},
+                UNRANKED: {k: v for k, v in base.items() if k != "default_ranking"},
+                MISRANKED: {**base, "default_ranking": "acoustic_similarity"},
+            },
+            "default_profiles": {},
+        },
+        config_manager=config_manager,
+        schema_loader=schema_loader,
+        is_schema_deployed=DeployedSchemaNames(config_manager),
+    )
+
+
+def _owned_order(results) -> list[str]:
+    owned = set(FLOAT_ORDER)
+    return [
+        r.document.metadata["source_id"]
+        for r in results
+        if r.document.metadata["source_id"] in owned
+    ]
+
+
+def _query(profile: str, **extra) -> dict:
+    return {
+        "query": "",
+        "type": "video",
+        "profile": profile,
+        "top_k": 50,
+        "tenant_id": TENANT_ID,
+        "query_embeddings": np.ones((1, 320), dtype=np.float32),
+        **extra,
+    }
+
+
 @pytest.mark.integration
 @pytest.mark.requires_vespa
-@pytest.mark.requires_inference("vllm_colpali")
-class TestAutoSelectDefaultRanking:
-    """Omitting ``strategy`` must auto-resolve the schema's default rank profile
-    and return results — the contract SearchAgent now relies on after dropping
-    its hardcoded ``binary_binary`` (which was invalid for audio). Before the
-    backend fallback this raised "no default configured" on the 15-strategy
-    video profile."""
+class TestProfileDefaultRanking:
+    """A search naming no strategy ranks with its profile's ``default_ranking``.
 
-    def test_search_without_strategy_auto_selects(
-        self, search_backend, colpali_client, seeded_ranking_corpus
+    The corpus orders one way under the float rank profile and the opposite
+    way under the binary one, so the order returned names the ranking used.
+    """
+
+    @pytest.fixture(scope="class")
+    def backend(self, vespa_instance, config_manager, schema_loader):
+        return _default_ranking_backend(vespa_instance, config_manager, schema_loader)
+
+    @pytest.mark.parametrize(
+        ("profile", "ranking", "order"),
+        [
+            (RANKED_FLOAT, "float_float", FLOAT_ORDER),
+            (RANKED_BINARY, "binary_binary", BINARY_ORDER),
+        ],
+    )
+    def test_an_unnamed_strategy_ranks_with_the_profile_default(
+        self, backend, phased_default_ranking_corpus, profile, ranking, order
     ):
-        result = colpali_client.process_queries(
-            ["ocean waves coastal"], model_name=COLPALI_MODEL_NAME
-        )
-        embeddings = np.asarray(result["embeddings"]).astype(np.float32)
-        if embeddings.ndim == 3:
-            embeddings = embeddings.squeeze(0)
+        results = backend.search(_query(profile))
 
-        results = search_backend.search(
-            {
-                "query": "ocean waves",
-                "type": "video",
-                "profile": PROFILE_NAME,
-                "top_k": 10,
-                "tenant_id": TENANT_ID,
-                "query_embeddings": embeddings,
-            }
+        assert results.ranking_strategy == ranking
+        assert _owned_order(results) == order
+
+    def test_a_named_strategy_wins_over_the_profile_default(
+        self, backend, phased_default_ranking_corpus
+    ):
+        results = backend.search(_query(RANKED_BINARY, strategy="float_float"))
+
+        assert results.ranking_strategy == "float_float"
+        assert _owned_order(results) == FLOAT_ORDER
+
+    @pytest.mark.parametrize(
+        ("query", "message"),
+        [
+            (
+                _query(UNRANKED),
+                f"Profile '{UNRANKED}' declares no default_ranking; name a "
+                f"strategy. Available strategies: {_shipped_rank_profiles()}",
+            ),
+            (
+                _query(MISRANKED),
+                f"default_ranking 'acoustic_similarity' of profile '{MISRANKED}' "
+                "is not one of its strategies. Available strategies: "
+                f"{_shipped_rank_profiles()}",
+            ),
+            (
+                _query(RANKED_FLOAT, strategy="acoustic_similarity"),
+                "Requested strategy 'acoustic_similarity' not found in profile "
+                f"'{RANKED_FLOAT}'. Available strategies: {_shipped_rank_profiles()}",
+            ),
+        ],
+        ids=["no-default", "default-not-in-schema", "requested-not-in-schema"],
+    )
+    def test_a_ranking_the_schema_lacks_is_refused(
+        self, backend, phased_default_ranking_corpus, query, message
+    ):
+        with pytest.raises(RankingUnavailableError) as refused:
+            backend.search(query)
+
+        assert str(refused.value) == message
+
+    def test_concurrent_searches_each_rank_with_their_own_profile_default(
+        self, backend, phased_default_ranking_corpus
+    ):
+        searches = 16
+        barrier = threading.Barrier(searches)
+        expected = {RANKED_FLOAT: FLOAT_ORDER, RANKED_BINARY: BINARY_ORDER}
+        profiles = [RANKED_FLOAT, RANKED_BINARY] * (searches // 2)
+
+        def search(profile: str) -> tuple[str, str, list[str]]:
+            barrier.wait(timeout=30)
+            results = backend.search(_query(profile))
+            return profile, results.ranking_strategy, _owned_order(results)
+
+        with ThreadPoolExecutor(max_workers=searches) as pool:
+            answers = list(pool.map(search, profiles))
+
+        assert answers == [
+            (
+                profile,
+                "float_float" if profile == RANKED_FLOAT else "binary_binary",
+                expected[profile],
+            )
+            for profile in profiles
+        ]
+
+    def test_an_unreachable_backend_raises_instead_of_answering_empty(
+        self, vespa_instance, config_manager, schema_loader
+    ):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            dead_port = probe.getsockname()[1]
+        backend = _default_ranking_backend(
+            vespa_instance, config_manager, schema_loader, port=dead_port
         )
-        assert isinstance(results, list)
-        assert len(results) > 0, "auto-select returned no results"
-        for r in results:
-            assert r.document.metadata.get("source_id", "").startswith("ranking_")
+
+        with pytest.raises(Exception) as failure:
+            backend.search(_query(RANKED_FLOAT))
+
+        assert (type(failure.value).__name__, str(failure.value)) == (
+            "ConnectError",
+            f"error sending request for url (http://localhost:{dead_port}/search/)",
+        )
 
 
 @pytest.mark.integration

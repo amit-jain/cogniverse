@@ -185,7 +185,6 @@ def _validate_backend(
         _require_keys(
             selection,
             required={"profile"},
-            optional={"strategy"},
             source=f"backend.default_profiles.{modality}",
         )
         profile_name = _require_string(
@@ -196,11 +195,6 @@ def _validate_backend(
             raise ValueError(
                 f"backend.default_profiles.{modality}.profile references "
                 f"unknown profile {profile_name!r}"
-            )
-        if "strategy" in selection:
-            _require_string(
-                selection["strategy"],
-                f"backend.default_profiles.{modality}.strategy",
             )
 
     raw["tenant_id"] = tenant_id

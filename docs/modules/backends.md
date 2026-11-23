@@ -1068,6 +1068,12 @@ query_dict = {
 results = backend.search(query_dict)
 ```
 
+A query naming no `strategy` ranks with its profile's `default_ranking`, or the
+schema's only rank profile (`cogniverse_foundation.config.utils.rank_profile_for`).
+A named strategy or a `default_ranking` the schema lacks, and a profile with
+several rank profiles and no `default_ranking`, raise `RankingUnavailableError`
+(a `ValueError`) naming the profile and its rank profiles.
+
 #### Benefits
 
 1. **Flexibility**: Clients can control or let backend auto-select

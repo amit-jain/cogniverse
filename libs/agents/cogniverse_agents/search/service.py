@@ -216,11 +216,9 @@ class SearchService:
             tenant_id: Tenant identifier
             top_k: Number of results to return
             filters: Optional filters (date range, etc.)
-            ranking_strategy: Rank profile to search with. ``None`` lets the
-                backend pick: the content type's ``default_profiles``
-                strategy, else the profile's ``default_ranking``, else the
-                schema's ``default`` rank profile, else ``hybrid``, else its
-                first.
+            ranking_strategy: Rank profile to search with. ``None`` takes
+                the profile's ``default_ranking``, or the schema's only rank
+                profile.
             result_granularity: Optional collapse mode. ``source`` returns one
                 result per source content item; ``segment`` preserves today's
                 document-level behavior.

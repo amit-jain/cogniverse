@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from cogniverse_agents.document_agent import DocumentAgent
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -48,6 +49,9 @@ def _bare_agent() -> DocumentAgent:
     agent = DocumentAgent.__new__(DocumentAgent)
     agent._vespa_endpoint = "http://fake-vespa:8080"
     agent._tenant_id = "test:test"
+    agent._encoder_config = shipped_profiles_config()
+    agent._text_profile = "document_text_semantic"
+    agent._visual_profile = "document_visual_colpali"
     # query_encoder / text_query_encoder are lazy properties; set the backing
     # attrs so the real (heavy) encoders are never constructed.
     agent._query_encoder = SimpleNamespace(encode=lambda q: np.zeros((2, 3)))

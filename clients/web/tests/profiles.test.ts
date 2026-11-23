@@ -70,6 +70,7 @@ describe('BLANK_PROFILE', () => {
       pipeline: JSON.parse(BLANK_PROFILE.pipeline),
       strategies: JSON.parse(BLANK_PROFILE.strategies),
       schemaConfig: JSON.parse(BLANK_PROFILE.schemaConfig),
+      extraConfig: JSON.parse(BLANK_PROFILE.extraConfig),
     }).toEqual({
       type: 'video',
       description: '',
@@ -90,7 +91,7 @@ describe('BLANK_PROFILE', () => {
         binary_dim: 40,
       },
       modelSpecific: '{}',
-      extraConfig: '',
+      extraConfig: { default_ranking: 'default' },
     });
   });
 });

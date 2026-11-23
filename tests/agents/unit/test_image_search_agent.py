@@ -5,6 +5,7 @@ Tests ColPali-based image search with Vespa integration.
 """
 
 import asyncio
+import copy
 import json
 import threading
 from pathlib import Path
@@ -22,6 +23,7 @@ from cogniverse_agents.image_search_agent import (
 )
 from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -436,7 +438,7 @@ class TestImageSearchFilterEscaping:
         await agent._search_vespa(
             np.zeros((2, 320), dtype=np.float32),
             "",
-            "semantic",
+            "float_float",
             5,
             {"detected_objects": val},
         )
@@ -488,7 +490,7 @@ class TestImageSearchEventLoop:
         results, _ = await asyncio.wait_for(
             asyncio.gather(
                 agent._search_vespa(
-                    np.zeros((2, 320), dtype=np.float32), "q", "semantic", 5, None
+                    np.zeros((2, 320), dtype=np.float32), "q", "float_float", 5, None
                 ),
                 releaser(),
             ),
@@ -515,6 +517,8 @@ async def test_search_images_offloads_blocking_encode(monkeypatch):
     agent = object.__new__(ImageSearchAgent)
     agent._tenant_id = "acme:acme"
     agent._query_encoder = SimpleNamespace(encode=blocking_encode)
+    agent._encoder_config = shipped_profiles_config()
+    agent._image_profile = "image_colpali_mv"
     agent._deployed_image_schema = None
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
@@ -575,3 +579,115 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
         call("image_colpali_mv", tenant_id="acme:acme")
     ]
     assert resolved == [(True, True)]
+
+
+class TestImageSearchRanking:
+    """A text search ranks with the named mode, else the image profile's
+    ``default_ranking``."""
+
+    def _agent(self, monkeypatch, default_ranking: str) -> tuple:
+        config = copy.deepcopy(shipped_profiles_config())
+        config["backend"]["profiles"]["image_colpali_mv"]["default_ranking"] = (
+            default_ranking
+        )
+        agent = object.__new__(ImageSearchAgent)
+        agent._tenant_id = "acme:acme"
+        agent._vespa_endpoint = "http://vespa:8080"
+        agent._deployed_image_schema = True
+        agent._encoder_config = config
+        agent._image_profile = "image_colpali_mv"
+        agent._query_encoder = SimpleNamespace(
+            encode=lambda query: np.ones((2, 320), dtype=np.float32)
+        )
+        sent = []
+
+        class _Resp:
+            status_code = 200
+            text = ""
+
+            @staticmethod
+            def json():
+                return {"root": {"children": []}}
+
+        def post(url, json=None, timeout=None):
+            sent.append(json)
+            return _Resp()
+
+        monkeypatch.setattr("requests.post", post)
+        return agent, sent
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("default_ranking", "search_mode", "ranking", "yql", "inputs"),
+        [
+            (
+                "hybrid_binary_bm25",
+                None,
+                "hybrid_binary_bm25",
+                "select * from image_colpali_mv_acme_acme where (true) "
+                "and (userQuery() or true)",
+                ["input.query(qtb)"],
+            ),
+            (
+                "phased",
+                None,
+                "phased",
+                "select * from image_colpali_mv_acme_acme where true",
+                ["input.query(qt)", "input.query(qtb)"],
+            ),
+            (
+                "phased",
+                "semantic",
+                "float_float",
+                "select * from image_colpali_mv_acme_acme where true",
+                ["input.query(qt)"],
+            ),
+            (
+                "phased",
+                "hybrid",
+                "hybrid_float_bm25",
+                "select * from image_colpali_mv_acme_acme where (true) "
+                "and (userQuery() or true)",
+                ["input.query(qt)"],
+            ),
+        ],
+    )
+    async def test_the_search_ranks_with_the_mode_or_the_profile_default(
+        self, monkeypatch, default_ranking, search_mode, ranking, yql, inputs
+    ):
+        agent, sent = self._agent(monkeypatch, default_ranking)
+
+        await agent.search_images("red bicycle", search_mode=search_mode, limit=3)
+
+        [search] = sent
+        assert search["ranking.profile"] == ranking
+        assert search["yql"] == yql
+        assert sorted(k for k in search if k.startswith("input.query")) == inputs
+        assert search.get("query") == ("red bicycle" if "userQuery" in yql else None)
+
+    @pytest.mark.asyncio
+    async def test_a_filtered_text_ranking_keeps_the_filter(self, monkeypatch):
+        agent, sent = self._agent(monkeypatch, "hybrid_float_bm25")
+
+        await agent.search_images(
+            "red bicycle", limit=3, visual_filters={"detected_objects": "bicycle"}
+        )
+
+        [search] = sent
+        assert search["yql"] == (
+            "select * from image_colpali_mv_acme_acme where "
+            '(contains(detected_objects, "bicycle")) and (userQuery() or true)'
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_mode_is_refused_before_any_search(self, monkeypatch):
+        agent, sent = self._agent(monkeypatch, "phased")
+
+        with pytest.raises(ValueError) as refused:
+            await agent.search_images("red bicycle", search_mode="acoustic")
+
+        assert str(refused.value) == (
+            "Unknown image search mode 'acoustic'; expected one of "
+            "['hybrid', 'semantic']"
+        )
+        assert sent == []

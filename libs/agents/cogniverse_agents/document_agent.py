@@ -13,12 +13,13 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import dspy
-import numpy as np
 from pydantic import Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    maxsim_profile_ranking,
+    maxsim_query_inputs,
     vespa_error_detail,
     vespa_search_children,
 )
@@ -508,27 +509,13 @@ class DocumentAgent(
         logger.info("🖼️  Using visual strategy (ColPali page-as-image)")
 
         # ColPali per-token (patch) query embedding (matches document_visual
-        # ingestion). The phased profile does binary hamming recall then a float
-        # MaxSim rerank, so send both the float (qt) and binarized (qtb) query
-        # tensors the schema declares. The encode is a blocking HTTP/model call
-        # — run it off the loop like the Vespa post below (the lambda keeps the
-        # lazy encoder build off it too).
+        # ingestion). The encode is a blocking HTTP/model call — run it off the
+        # loop like the Vespa post below (the lambda keeps the lazy encoder
+        # build off it too).
         query_embedding = await asyncio.to_thread(
             lambda: self.query_encoder.encode(query)
         )
-        # querytoken{} mapped tensor takes {token_index: vector}; a single
-        # (dim,) vector stays a flat list.
-        if query_embedding.ndim == 2:
-            qt_value = {str(i): row.tolist() for i, row in enumerate(query_embedding)}
-        else:
-            qt_value = query_embedding.tolist()
-        binary_query = np.packbits(
-            np.where(query_embedding > 0, 1, 0).astype(np.uint8), axis=-1
-        ).astype(np.int8)
-        if binary_query.ndim == 2:
-            qtb_value = {str(i): row.tolist() for i, row in enumerate(binary_query)}
-        else:
-            qtb_value = binary_query.tolist()
+        ranking = maxsim_profile_ranking(self._visual_profile, self._encoder_config)
 
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
         schema = f"document_visual_{safe_tenant}"
@@ -540,9 +527,8 @@ class DocumentAgent(
             # profile; sibling tenant schemas share the profile name with a
             # different query-tensor dim, which Vespa otherwise can't resolve.
             "model.restrict": schema,
-            "ranking.profile": "phased",
-            "input.query(qt)": qt_value,
-            "input.query(qtb)": qtb_value,
+            "ranking.profile": ranking,
+            **maxsim_query_inputs(ranking, query_embedding),
         }
 
         results = []
@@ -583,12 +569,7 @@ class DocumentAgent(
         query_embedding = await asyncio.to_thread(
             lambda: self.text_query_encoder.encode(query)
         )
-        # querytoken{} mapped tensor takes {token_index: vector}; a single
-        # (dim,) vector stays a flat list.
-        if query_embedding.ndim == 2:
-            qt_value = {str(i): row.tolist() for i, row in enumerate(query_embedding)}
-        else:
-            qt_value = query_embedding.tolist()
+        ranking = maxsim_profile_ranking(self._text_profile, self._encoder_config)
 
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
         schema = f"document_text_{safe_tenant}"
@@ -601,8 +582,8 @@ class DocumentAgent(
             # query-tensor dim, which Vespa otherwise can't disambiguate.
             "model.restrict": schema,
             "query": query,
-            "ranking.profile": "hybrid_float_bm25",
-            "input.query(qt)": qt_value,
+            "ranking.profile": ranking,
+            **maxsim_query_inputs(ranking, query_embedding),
         }
 
         results = []

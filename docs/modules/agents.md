@@ -2017,11 +2017,9 @@ SearchAgent was enhanced to support ensemble mode, allowing it to query multiple
 - Supports both single-profile and multi-profile (ensemble) mode
 
 A leg is one profile under one rank profile (`search_legs`): a profile whose
-config lists `search_strategies` (two or more of its schema's rank profiles,
-e.g. `audio_clap_semantic`'s `phased_semantic` transcript leg and
-`acoustic_similarity` CLAP sound leg) runs one leg per entry, keyed
-`profile:strategy`; any other profile runs one leg, keyed by its name, on its
-resolved ranking (`default_ranking`, else the schema's default). A single
+config lists `search_strategies` (two or more of its schema's rank profiles)
+runs one leg per entry, keyed `profile:strategy`; any other profile runs one
+leg, keyed by its name, on its `default_ranking`. A single
 profile with several legs runs as an ensemble too. Hits fuse on `source_id`
 when their profile returns one result per source, so a source found by two
 legs adds up, and on `id` otherwise (`result_fusion_field`); a multi-query
@@ -2543,6 +2541,11 @@ each carrying its best-scoring window or page (that hit's score, page number
 and text preview), ordered by that score. Hybrid fuses the two per-document
 rankings with Reciprocal Rank Fusion and keeps the top `limit`.
 
+The visual and text searches rank with the `default_ranking` of the agent's
+visual and text profiles (`search/vespa_query.py` `maxsim_profile_ranking`),
+and send the query tensors that rank profile reads (`maxsim_query_inputs`,
+from `MAXSIM_RANKING_INPUTS`). The image agent builds its queries the same way.
+
 **Input Fields:**
 | Field | Type | Description |
 |-------|------|-------------|
@@ -2624,7 +2627,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 | Field | Type | Description |
 |-------|------|-------------|
 | `query` | str | Search query |
-| `search_mode` | str | Mode: semantic, hybrid |
+| `search_mode` | Optional[str] | `semantic` (`float_float`) or `hybrid` (`hybrid_float_bm25`); unset ranks with the image profile's `default_ranking` |
 | `limit` | int | Number of results (default: 20) |
 | `visual_filters` | Dict | Optional visual filters |
 
@@ -2639,7 +2642,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
 | Method | Description |
 |-------|-------------|
-| `search_images(query, search_mode="semantic", limit=20, visual_filters=None)` | Text query encoded via `query_encoder.encode` |
+| `search_images(query, search_mode=None, limit=20, visual_filters=None)` | Text query encoded via `query_encoder.encode` |
 | `search_by_image(image_bytes, limit=20)` | Decodes raw bytes to a PIL image and runs image-to-image search; raises `ValueError` on empty or undecodable bytes rather than returning an empty result |
 | `find_similar_images(reference_image, limit=20)` | Same path from an already-decoded PIL image |
 
@@ -2808,10 +2811,11 @@ class AudioAnalysisAgent(A2AAgent[AudioSearchInput, AudioSearchOutput, AudioAnal
 - `hybrid` - Every clip ranked by ColBERT binary MaxSim plus `nativeRank` of `audio_title` and `audio_transcript` (`hybrid_semantic_bm25`)
 - `acoustic` - Text-to-audio similarity over `acoustic_embedding` (`acoustic_similarity`), embedded by the profile's `acoustic_service`; the query is restricted (`model.restrict`) to the profile's schema, since another audio schema of the tenant may declare `acoustic_query` at another width
 
-A search that names no mode takes the first of `semantic` and `acoustic` whose
-rank profile the audio profile's schema declares (`DEFAULT_SEARCH_MODES`):
-`semantic` on `audio_content`, `acoustic` on `audio_embeddinggemma2`. A schema
-with neither raises `ValueError` naming the profile.
+A search that names no mode ranks with the audio profile's `default_ranking`
+(`acoustic_similarity` on both shipped audio profiles): the acoustic path when
+it is `acoustic_similarity`, the shared search backend with that rank profile
+otherwise. A profile missing from the agent's backend config, or one whose
+`default_ranking` its schema lacks, raises `ValueError` naming the profile.
 
 Text modes go through the shared search backend with `type="audio"`; the
 backend selects the tenant's audio profile and encodes the query on demand.

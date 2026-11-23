@@ -114,6 +114,7 @@ def vespa_instance(shared_vespa):
             type="video",
             schema_name="video_colpali_smol500_mv_frame",
             embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+            extra_config={"default_ranking": "default"},
         ),
         tenant_id="test:unit",
     )

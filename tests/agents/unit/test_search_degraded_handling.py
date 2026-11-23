@@ -89,6 +89,7 @@ async def test_document_text_search_raises_on_degraded_body(monkeypatch):
     import numpy as np
 
     from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
+    from tests.fixtures.shipped_config import shipped_profiles_config
 
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
@@ -99,6 +100,7 @@ async def test_document_text_search_raises_on_degraded_body(monkeypatch):
             tenant_id="t1",
             vespa_endpoint="http://localhost:1",
             deployed_document_schemas=("document_text",),
+            encoder_config=shipped_profiles_config(),
         )
     )
     # Bypass the lazy ColBERT load — the seam under test is the Vespa response.

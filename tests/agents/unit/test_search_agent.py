@@ -3124,9 +3124,7 @@ class TestSearchAgentResolvesItsTenantsProfiles:
         ``active_video_profile``, which still names the shipped profile."""
         config_manager = self._config_manager_with_tenant_profile()
         backend = config_manager.get_backend_config("acme:acme")
-        backend.default_profiles = {
-            "video": {"profile": "acme_frames", "strategy": "segmentation"}
-        }
+        backend.default_profiles = {"video": {"profile": "acme_frames"}}
         config_manager.set_backend_config(backend, tenant_id="acme:acme")
         with patch(
             "cogniverse_core.query.encoders.QueryEncoderFactory.create_encoder"
@@ -3186,9 +3184,7 @@ class TestSearchAgentResolvesItsTenantsProfiles:
             tenant_id=SYSTEM_TENANT_ID,
         )
         backend = config_manager.get_backend_config(SYSTEM_TENANT_ID)
-        backend.default_profiles = {
-            "video": {"profile": "system_frames", "strategy": "segmentation"}
-        }
+        backend.default_profiles = {"video": {"profile": "system_frames"}}
         config_manager.set_backend_config(backend, tenant_id=SYSTEM_TENANT_ID)
         monkeypatch.setenv("BACKEND_URL", "http://localhost")
         monkeypatch.setattr(

@@ -869,9 +869,10 @@ the streamed `final` event's `data`, carry `source_search_incomplete`.
 `source`; other profiles keep `segment` unless their config opts into a
 different default.
 
-An omitted `strategy` searches with the profile's own default rank profile:
-the content type's `default_profiles` strategy, else the profile's
-`default_ranking`, else the schema's `default`, `hybrid` or first rank profile.
+An omitted `strategy` searches with the profile's `default_ranking`, or the
+schema's only rank profile when it has one. A profile whose schema has several
+rank profiles and no `default_ranking`, and a `strategy` the profile's schema
+does not have, answer 400 naming the profile and its rank profiles.
 The response's `strategy` names the rank profile the search ran with; an error
 body's `strategy` is the one requested (`null` when none was).
 The profile's query encoder is built only when the resolved strategy needs

@@ -205,9 +205,9 @@ class WikiManager:
         query_vec = np.asarray(
             self._generate_embedding(query, is_query=True), dtype=np.float32
         )
-        # ``hybrid`` combines closeness(embedding) with bm25(title/content).
-        # A backend failure raises — flattening it to [] made an outage
-        # indistinguishable from a wiki with no matching pages.
+        # Ranked by the wiki profile's default_ranking. A backend failure
+        # raises — flattening it to [] made an outage indistinguishable from a
+        # wiki with no matching pages.
         with leased_backend(self._resolve_backend) as backend:
             results = backend.search(
                 {
@@ -215,7 +215,6 @@ class WikiManager:
                     "type": "wiki",
                     "top_k": top_k,
                     "tenant_id": self._tenant_id,
-                    "strategy": "hybrid",
                     "query_embeddings": query_vec,
                 }
             )

@@ -1654,51 +1654,14 @@ class VespaSearchBackend(SearchBackend):
                 f"Available schemas: {list(cache.keys())}"
             )
 
-        # Strategy resolution
-        requested_strategy = query_dict.get("strategy")
+        from cogniverse_foundation.config.utils import rank_profile_for
 
-        if requested_strategy:
-            # 1. Use explicitly requested strategy
-            if requested_strategy not in available_strategies:
-                raise ValueError(
-                    f"Requested strategy '{requested_strategy}' not found in profile '{profile_name}'. "
-                    f"Available strategies: {list(available_strategies.keys())}"
-                )
-            strategy_name = requested_strategy
-            logger.debug(
-                f"[{correlation_id}] Using requested strategy: {strategy_name}"
-            )
-        else:
-            # 2. Auto-select based on profile
-            if len(available_strategies) == 1:
-                # Only one strategy - auto-select
-                strategy_name = list(available_strategies.keys())[0]
-                logger.debug(
-                    f"[{correlation_id}] Auto-selected single strategy: {strategy_name}"
-                )
-            elif len(available_strategies) > 1:
-                # 3. Check default_profiles for strategy
-                default_config = default_profiles_snapshot.get(content_type, {})
-                strategy_name = default_config.get("strategy")
-
-                if not strategy_name:
-                    # Fall back to profile's default_ranking
-                    strategy_name = profile_config.get("default_ranking")
-
-                if not strategy_name or strategy_name not in available_strategies:
-                    # Fall back to the schema's conventional default profile,
-                    # mirroring how the profile registry derives a default
-                    # (default → hybrid → first available).
-                    strategy_name = next(
-                        (s for s in ("default", "hybrid") if s in available_strategies),
-                        next(iter(available_strategies)),
-                    )
-
-                logger.debug(
-                    f"[{correlation_id}] Using default strategy: {strategy_name}"
-                )
-            else:
-                raise ValueError(f"No strategies found in profile '{profile_name}'")
+        strategy_name = rank_profile_for(
+            profile_name,
+            profile_config,
+            available_strategies,
+            query_dict.get("strategy"),
+        )
 
         self.schema_name = schema_name
 

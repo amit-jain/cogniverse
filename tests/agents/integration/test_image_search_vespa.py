@@ -97,7 +97,7 @@ async def test_search_vespa_retrieves_and_ranks_matching_image(agent):
     results = await agent._search_vespa(
         query_embedding=query_embedding,
         query_text="sunset over mountains",
-        search_mode="semantic",
+        ranking="float_float",
         limit=5,
         filters=None,
     )
@@ -126,7 +126,7 @@ async def test_hybrid_search_adds_native_rank_to_visual_similarity(agent):
     results = await agent._search_vespa(
         query_embedding=query_embedding,
         query_text="sunset mountains",
-        search_mode="hybrid",
+        ranking="hybrid_float_bm25",
         limit=5,
         filters=None,
     )

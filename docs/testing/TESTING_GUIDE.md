@@ -191,7 +191,9 @@ context, host ports, seeded tenant), `tenants.py`, `sample_corpus.py`,
 `manifest.json` names every item and pins every source by sha256;
 `queries.json` holds the queries with the item, passage or code unit each one
 expects; `notes/`, `code/` and `pdf_text/` are frozen copies of repository
-files. Video, audio, image and PDF files are not committed.
+files. Video, audio, image and PDF files are not committed. Each sound clip's
+manifest `file` is a neutral `rec_NNN.wav`, the name it uploads under, so a
+file name never answers a query about what a clip sounds like.
 
 | Step | Command | Effect |
 |---|---|---|

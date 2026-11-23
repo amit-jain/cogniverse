@@ -1103,10 +1103,16 @@ class TestWikiFailureContract:
         backend.search.return_value = []
         mgr = _wired_manager(backend)
         mgr.search("colpali")
-        query_dict = backend.search.call_args.args[0]
-        assert "schema" not in query_dict
-        assert query_dict["type"] == "wiki"
-        assert query_dict["strategy"] == "hybrid"
+        query_dict = dict(backend.search.call_args.args[0])
+        embedding = query_dict.pop("query_embeddings")
+        assert query_dict == {
+            "query": "colpali",
+            "type": "wiki",
+            "top_k": 5,
+            "tenant_id": "t:t",
+        }
+        assert str(embedding.dtype) == "float32"
+        assert embedding.ndim == 1
 
     def test_get_topic_outage_raises_not_none(self):
         backend = MagicMock()

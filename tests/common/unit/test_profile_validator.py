@@ -869,6 +869,24 @@ class TestRankingValidation:
         )
         assert ranked_validator._validate_rankings(profile) == []
 
+    def test_a_missing_default_ranking_is_refused_when_the_schema_has_several(
+        self, ranked_validator: ProfileValidator
+    ):
+        assert ranked_validator._validate_rankings(self._profile()) == [
+            "default_ranking is required: schema 'audio_test' has several rank "
+            "profiles: ['acoustic_similarity', 'default', 'phased_semantic']"
+        ]
+
+    def test_a_schema_with_one_rank_profile_needs_no_default_ranking(
+        self, ranked_validator: ProfileValidator
+    ):
+        schema_file = ranked_validator.schema_templates_dir / "audio_test_schema.json"
+        schema = json.loads(schema_file.read_text())
+        schema["rank_profiles"] = [{"name": "default"}]
+        schema_file.write_text(json.dumps(schema))
+
+        assert ranked_validator._validate_rankings(self._profile()) == []
+
     def test_an_undeclared_default_ranking_is_refused(
         self, ranked_validator: ProfileValidator
     ):
@@ -881,7 +899,10 @@ class TestRankingValidation:
     def test_an_undeclared_search_strategy_is_refused(
         self, ranked_validator: ProfileValidator
     ):
-        profile = self._profile(search_strategies=["phased_semantic", "bm25_only"])
+        profile = self._profile(
+            default_ranking="phased_semantic",
+            search_strategies=["phased_semantic", "bm25_only"],
+        )
         assert ranked_validator._validate_rankings(profile) == [
             "search_strategies ['bm25_only'] are not rank profiles of schema "
             "'audio_test': ['acoustic_similarity', 'default', 'phased_semantic']"
@@ -894,7 +915,9 @@ class TestRankingValidation:
     def test_search_strategies_need_two_distinct_rank_profiles(
         self, ranked_validator: ProfileValidator, strategies
     ):
-        profile = self._profile(search_strategies=strategies)
+        profile = self._profile(
+            default_ranking="phased_semantic", search_strategies=strategies
+        )
         assert ranked_validator._validate_rankings(profile) == [
             "search_strategies must list two or more distinct rank profiles "
             f"(one is default_ranking), got {strategies!r}"
@@ -911,7 +934,6 @@ class TestRankingValidation:
         ranked = {
             name: BackendProfileConfig.from_dict(name, data)
             for name, data in shipped["backend"]["profiles"].items()
-            if "default_ranking" in data or "search_strategies" in data
         }
         assert {
             name: (
@@ -920,13 +942,17 @@ class TestRankingValidation:
             )
             for name, profile in ranked.items()
         } == {
+            "video_colpali_smol500_mv_frame": ("default", None),
             "image_colpali_mv": ("float_float", None),
-            "audio_clap_semantic": (
-                None,
-                ["phased_semantic", "acoustic_similarity"],
-            ),
+            "audio_clap_semantic": ("acoustic_similarity", None),
+            "audio_embeddinggemma2": ("acoustic_similarity", None),
             "document_text_semantic": ("hybrid_float_bm25", None),
             "document_visual_colpali": ("phased", None),
+            "lateon_mv": ("default", None),
+            "video_colqwen_omni_mv_chunk_30s": ("default", None),
+            "video_embeddinggemma2_sv_chunk_6s": ("default", None),
+            "code_lateon_mv": ("float_float", None),
+            "wiki_semantic": ("hybrid", None),
         }
         assert {
             name: validator._validate_rankings(profile)

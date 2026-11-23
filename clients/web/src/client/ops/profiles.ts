@@ -82,7 +82,7 @@ export const BLANK_PROFILE: ProfileFields = {
     binary_dim: 40,
   }),
   modelSpecific: '{}',
-  extraConfig: '',
+  extraConfig: jsonText({ default_ranking: 'default' }),
 };
 
 /** The values the create form's choice fields take, as the runtime lists

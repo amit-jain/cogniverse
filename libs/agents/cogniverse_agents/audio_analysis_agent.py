@@ -107,8 +107,6 @@ SEARCH_MODE_STRATEGIES = {
     "hybrid": "hybrid_semantic_bm25",
     "acoustic": "acoustic_similarity",
 }
-# A search naming no mode takes the first of these its profile's schema has.
-DEFAULT_SEARCH_MODES = ("semantic", "acoustic")
 
 
 class AudioAnalysisDeps(AgentDeps):
@@ -588,18 +586,21 @@ class AudioAnalysisAgent(
         Args:
             query: Text query
             search_mode: "acoustic", "transcript", "semantic", or "hybrid";
-                None takes the first of ``DEFAULT_SEARCH_MODES`` the profile's
-                schema ranks with
+                None ranks with the profile's ``default_ranking``
             limit: Number of results
 
         Returns:
             List of AudioResult with relevance scores
         """
         try:
-            if search_mode is None:
-                search_mode = await asyncio.to_thread(self._default_search_mode)
             logger.info(f"🔍 Searching audio: query='{query}', mode={search_mode}")
-            if search_mode == "acoustic":
+            if search_mode is None:
+                ranking = await asyncio.to_thread(self._default_ranking)
+                if ranking == SEARCH_MODE_STRATEGIES["acoustic"]:
+                    results = await self._search_acoustic(query, limit)
+                else:
+                    results = await self._search_backend_mode(query, ranking, limit)
+            elif search_mode == "acoustic":
                 results = await self._search_acoustic(query, limit)
             elif search_mode == "transcript":
                 results = await self._search_transcript(query, limit)
@@ -773,22 +774,26 @@ class AudioAnalysisAgent(
         )
         return backend.schema_exists(self._audio_schema, tenant_id=self._tenant_id)
 
-    def _default_search_mode(self) -> str:
+    def _default_ranking(self) -> str:
+        """The rank profile a search naming no mode ranks with."""
+        from cogniverse_foundation.config.utils import rank_profile_for
+
         if self.schema_loader is None:
             raise ValueError(
                 f"Audio search on profile {self._audio_profile!r} names no mode "
-                "and the agent has no schema loader to choose one"
+                "and the agent has no schema loader to resolve its default ranking"
+            )
+        profiles = (self._backend_config.get("backend") or {}).get("profiles") or {}
+        if self._audio_profile not in profiles:
+            raise ValueError(
+                f"Audio profile {self._audio_profile!r} is not in the agent's "
+                f"backend config: {sorted(profiles)}"
             )
         schema = self.schema_loader.load_schema(self._audio_schema)
-        rank_profiles = {profile["name"] for profile in schema["rank_profiles"]}
-        for mode in DEFAULT_SEARCH_MODES:
-            if SEARCH_MODE_STRATEGIES[mode] in rank_profiles:
-                return mode
-        raise ValueError(
-            f"Audio profile {self._audio_profile!r} (schema {self._audio_schema!r}) "
-            "ranks with none of "
-            f"{[SEARCH_MODE_STRATEGIES[mode] for mode in DEFAULT_SEARCH_MODES]}; "
-            "name a search mode"
+        return rank_profile_for(
+            self._audio_profile,
+            profiles[self._audio_profile],
+            [profile["name"] for profile in schema["rank_profiles"]],
         )
 
     def _build_backend_query(
