@@ -1139,7 +1139,7 @@
    "name": "i_bunny_burrow",
    "file": "i_bunny_burrow.png",
    "from_video": "big_buck_bunny_clip",
-   "at_s": 0.5,
+   "at_s": 24.0,
    "size": [
     640,
     360
@@ -1149,7 +1149,7 @@
    "name": "i_bunny_flowers",
    "file": "i_bunny_flowers.png",
    "from_video": "big_buck_bunny_clip",
-   "at_s": 49.7,
+   "at_s": 74.0,
    "size": [
     640,
     360
@@ -1159,15 +1159,15 @@
    "name": "i_bunny_apples",
    "file": "i_bunny_apples.png",
    "from_video": "big_buck_bunny_clip",
-   "at_s": 198.8,
+   "at_s": 93.0,
    "size": [
     640,
     360
    ]
   },
   {
-   "name": "i_bunny_skipping",
-   "file": "i_bunny_skipping.png",
+   "name": "i_bunny_vine",
+   "file": "i_bunny_vine.png",
    "from_video": "big_buck_bunny_clip",
    "at_s": 248.5,
    "size": [
@@ -1179,7 +1179,7 @@
    "name": "i_dream_old_man",
    "file": "i_dream_old_man.png",
    "from_video": "elephant_dream_clip",
-   "at_s": 0.5,
+   "at_s": 347.5,
    "size": [
     640,
     360
@@ -1189,7 +1189,7 @@
    "name": "i_dream_walkway",
    "file": "i_dream_walkway.png",
    "from_video": "elephant_dream_clip",
-   "at_s": 108.9,
+   "at_s": 132.0,
    "size": [
     640,
     360
@@ -1199,7 +1199,7 @@
    "name": "i_dream_doorway",
    "file": "i_dream_doorway.png",
    "from_video": "elephant_dream_clip",
-   "at_s": 217.9,
+   "at_s": 233.5,
    "size": [
     640,
     360
@@ -1209,7 +1209,7 @@
    "name": "i_dream_green_room",
    "file": "i_dream_green_room.png",
    "from_video": "elephant_dream_clip",
-   "at_s": 435.8,
+   "at_s": 432.5,
    "size": [
     640,
     360
@@ -1229,7 +1229,7 @@
    "name": "i_blazes_dragon",
    "file": "i_blazes_dragon.png",
    "from_video": "for_bigger_blazes",
-   "at_s": 3.75,
+   "at_s": 4.5,
    "size": [
     640,
     360
@@ -1249,7 +1249,7 @@
    "name": "i_blazes_price",
    "file": "i_blazes_price.png",
    "from_video": "for_bigger_blazes",
-   "at_s": 11.25,
+   "at_s": 12.0,
    "size": [
     640,
     360

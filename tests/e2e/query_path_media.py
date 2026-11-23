@@ -38,6 +38,8 @@ SOURCES_DIR = "sources"
 
 AUDIO_RATE_HZ = 16000
 STILL_WIDTH = 640
+# A still darker than this is a fade or a blank frame, which no query can describe.
+MIN_STILL_BRIGHTNESS = 10.0
 PDF_PAGE = (612, 792)
 PDF_MARGIN = 54
 PDF_FONT_SIZE = 10
@@ -323,7 +325,7 @@ def pdf_text(path: Path) -> str:
 
 def problems(cache: Path, manifest: dict[str, Any]) -> Iterator[str]:
     """What in ``cache`` differs from the manifest; empty when it matches."""
-    from PIL import Image
+    from PIL import Image, ImageStat
 
     expected = cache_files(manifest)
     for name, file in expected.items():
@@ -356,6 +358,13 @@ def problems(cache: Path, manifest: dict[str, Any]) -> Iterator[str]:
                     yield (
                         f"{image['name']}: is {list(opened.size)}, "
                         f"the manifest says {image['size']}"
+                    )
+                brightness = ImageStat.Stat(opened.convert("L")).mean[0]
+                if brightness < MIN_STILL_BRIGHTNESS:
+                    yield (
+                        f"{image['name']}: mean brightness {brightness:.1f} of 255 "
+                        f"is below {MIN_STILL_BRIGHTNESS}; at {image['at_s']}s the "
+                        f"source shows no picture"
                     )
     for pdf in manifest["pdfs"]:
         path = cache / pdf["file"]

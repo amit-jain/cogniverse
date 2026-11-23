@@ -187,7 +187,7 @@ class TestCorpusItems:
             "i_bunny_burrow",
             "i_bunny_flowers",
             "i_bunny_apples",
-            "i_bunny_skipping",
+            "i_bunny_vine",
             "i_dream_old_man",
             "i_dream_walkway",
             "i_dream_doorway",
@@ -648,6 +648,25 @@ class TestOpenVideos:
         assert abs(lasts - media.media_duration_s(webm)) < 0.05
         manifest["audio"][0]["duration_s"] = lasts
         assert list(media.problems(cache, manifest)) == []
+
+    def test_a_still_cut_from_a_blank_moment_is_named(self, webm, tmp_path):
+        from PIL import Image
+
+        manifest = self._manifest(webm, 2.0)
+        manifest["videos"] = []
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        manifest["images"] = [
+            {"name": name, "file": f"{name}.png", "at_s": at_s, "size": [64, 48]}
+            for name, at_s in (("i_fade", 0.5), ("i_dim", 3.0), ("i_scene", 9.0))
+        ]
+        for name, grey in (("i_fade", 3), ("i_dim", 10), ("i_scene", 120)):
+            Image.new("RGB", (64, 48), (grey, grey, grey)).save(cache / f"{name}.png")
+        assert media.MIN_STILL_BRIGHTNESS == 10.0
+        assert list(media.problems(cache, manifest)) == [
+            "i_fade: mean brightness 3.0 of 255 is below 10.0; at 0.5s the "
+            "source shows no picture"
+        ]
 
     def test_a_download_with_other_bytes_is_refused(self, webm, tmp_path):
         manifest = self._manifest(webm, 2.0)

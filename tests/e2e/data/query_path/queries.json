@@ -3801,7 +3801,7 @@
  {
   "id": "I05",
   "kind": "single",
-  "query": "fat rabbit standing among fallen red apples",
+  "query": "fat rabbit holding a red apple in a meadow",
   "source": "image",
   "expected": [
    {
@@ -3812,7 +3812,7 @@
  {
   "id": "I06",
   "kind": "single",
-  "query": "cartoon rabbit looking surprised in a field with fruit on the ground",
+  "query": "white cartoon rabbit standing in a field with a piece of fruit in its hand",
   "source": "image",
   "expected": [
    {
@@ -3823,22 +3823,22 @@
  {
   "id": "I07",
   "kind": "single",
-  "query": "rabbit using a vine as a skipping rope in a forest",
+  "query": "rabbit gripping a hanging vine in a forest",
   "source": "image",
   "expected": [
    {
-    "item": "i_bunny_skipping"
+    "item": "i_bunny_vine"
    }
   ]
  },
  {
   "id": "I08",
   "kind": "single",
-  "query": "cartoon rabbit jumping rope between big tree roots",
+  "query": "scowling grey cartoon rabbit holding a green vine under big trees",
   "source": "image",
   "expected": [
    {
-    "item": "i_bunny_skipping"
+    "item": "i_bunny_vine"
    }
   ]
  },
@@ -3889,7 +3889,7 @@
  {
   "id": "I13",
   "kind": "single",
-  "query": "two animated figures on a ledge next to a lit doorway, one leaning on a cane",
+  "query": "two animated figures in front of a lit doorway, a bald old man leaning forward",
   "source": "image",
   "expected": [
    {
@@ -3900,7 +3900,7 @@
  {
   "id": "I14",
   "kind": "single",
-  "query": "man with a walking stick standing beside a bright door in a dark hall",
+  "query": "bald man in a dark coat with a thin man behind him at a bright door in a dark hall",
   "source": "image",
   "expected": [
    {
@@ -3911,7 +3911,7 @@
  {
   "id": "I15",
   "kind": "single",
-  "query": "man holding his cheek in a green tiled room",
+  "query": "two men in a green tiled room beside a round fan in the wall",
   "source": "image",
   "expected": [
    {
@@ -3922,7 +3922,7 @@
  {
   "id": "I16",
   "kind": "single",
-  "query": "animated man looking shocked with a hand on his face, green walls",
+  "query": "wide shot of a dim green room, an old man bowing toward a thin man",
   "source": "image",
   "expected": [
    {
@@ -3955,7 +3955,7 @@
  {
   "id": "I19",
   "kind": "single",
-  "query": "dragon breathing fire over a courtyard, shown on a television",
+  "query": "fire sweeping across a sandstone courtyard, shown on a television",
   "source": "image",
   "expected": [
    {
@@ -3966,7 +3966,7 @@
  {
   "id": "I20",
   "kind": "single",
-  "query": "TV showing a winged creature setting fire near sandstone walls",
+  "query": "TV showing flames near sandstone walls and a red awning",
   "source": "image",
   "expected": [
    {
@@ -5258,7 +5258,7 @@
  {
   "id": "L11",
   "kind": "look_alike",
-  "query": "still picture of a dragon breathing fire on a television",
+  "query": "still picture of the fire in the courtyard on a television",
   "source": "image",
   "expected": [
    {
@@ -5269,11 +5269,11 @@
  {
   "id": "L12",
   "kind": "look_alike",
-  "query": "single frame of the cartoon rabbit skipping rope",
+  "query": "single frame of the cartoon rabbit holding the vine",
   "source": "image",
   "expected": [
    {
-    "item": "i_bunny_skipping"
+    "item": "i_bunny_vine"
    }
   ]
  },
