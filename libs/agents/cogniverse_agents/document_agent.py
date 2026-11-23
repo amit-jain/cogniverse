@@ -300,6 +300,8 @@ class DocumentAgent(
         # Auto-select strategy if needed
         if strategy == "auto":
             strategy = self._select_strategy(query)
+            if _STRATEGY_SCHEMAS.get(strategy) not in self._deployed_document_schemas:
+                strategy = "hybrid"
             logger.info(f"📊 Auto-selected strategy: {strategy}")
 
         strategy = self._deployed_strategy(strategy)

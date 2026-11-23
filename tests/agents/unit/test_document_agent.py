@@ -707,6 +707,35 @@ class TestDeployedStrategy:
         assert "document_visual" in str(excinfo.value)
         assert "test_tenant" in str(excinfo.value)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("deployed", "query", "searched"),
+        [
+            (("document_text",), "knowledge-graph agents enabled", ["text"]),
+            (("document_visual",), "explain the summary section", ["visual"]),
+            (
+                ("document_text", "document_visual"),
+                "knowledge-graph agents enabled",
+                ["visual"],
+            ),
+        ],
+    )
+    async def test_an_automatic_strategy_searches_only_what_is_deployed(
+        self, deployed, query, searched
+    ):
+        agent = self._agent(deployed)
+        calls = []
+
+        async def record(name, limit):
+            calls.append(name)
+            return []
+
+        agent._search_visual = lambda q, limit: record("visual", limit)
+        agent._search_text = lambda q, limit: record("text", limit)
+
+        assert await agent.search_documents(query, strategy="auto", limit=3) == []
+        assert calls == searched
+
     def test_a_tenant_with_no_document_schema_raises(self):
         agent = self._agent(())
 

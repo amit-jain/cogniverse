@@ -2531,7 +2531,7 @@ class DocumentAgent(MemoryAwareMixin, A2AAgent[DocumentSearchInput, DocumentSear
 - **Visual (ColPali):** Treats document pages as images for visual understanding
 - **Text:** Traditional text extraction + semantic embeddings
 - **Hybrid:** Combines both strategies with fusion
-- **Auto:** Automatically selects best strategy based on query type
+- **Auto:** Automatically selects best strategy based on query type; a choice whose schema the tenant has not deployed searches what is deployed instead
 
 Each result is one document. Ingestion stores a text file as several windows
 and a PDF as several pages, all sharing `document_id`; the visual and text
