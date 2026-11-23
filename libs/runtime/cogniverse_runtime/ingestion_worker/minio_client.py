@@ -115,6 +115,7 @@ def upload_bytes(
     filename: Optional[str],
     content_type: Optional[str] = None,
     bucket: Optional[str] = None,
+    replace: bool = False,
 ) -> str:
     """Upload ``content`` to MinIO under a tenant-scoped key, return s3:// URL.
 
@@ -124,23 +125,27 @@ def upload_bytes(
     unique, defeating dedup: re-uploads re-ran the whole pipeline and doubled
     the index. ``filename`` is used to derive the suffix and, when present, is
     preserved as object metadata for downstream title reconstruction.
+
+    Bytes already stored keep the object and file name they have; ``replace``
+    writes them again, so the object carries the name of this upload.
     """
     bucket_name = bucket or _default_bucket()
     suffix = Path(filename).suffix if filename else ""
     key = f"{tenant_id}/{hashlib.sha256(content).hexdigest()}{suffix}"
 
     client = _client()
-    try:
-        client.head_object(Bucket=bucket_name, Key=key)
-        return f"s3://{bucket_name}/{key}"
-    except Exception as exc:
-        from botocore.exceptions import ClientError
+    if not replace:
+        try:
+            client.head_object(Bucket=bucket_name, Key=key)
+            return f"s3://{bucket_name}/{key}"
+        except Exception as exc:
+            from botocore.exceptions import ClientError
 
-        if not isinstance(exc, ClientError):
-            raise
-        code = str(exc.response.get("Error", {}).get("Code", ""))
-        if code not in {"404", "NoSuchKey", "NotFound"}:
-            raise
+            if not isinstance(exc, ClientError):
+                raise
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code not in {"404", "NoSuchKey", "NotFound"}:
+                raise
     extra: dict = {}
     if content_type:
         extra["ContentType"] = content_type

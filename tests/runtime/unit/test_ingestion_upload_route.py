@@ -440,6 +440,28 @@ def test_lost_status_stream_during_wait_returns_503(upload_client, monkeypatch):
     }
 
 
+def test_force_replaces_the_stored_object_and_the_default_does_not(upload_client):
+    client, _, state = upload_client
+
+    assert _post(client).status_code == 200
+    assert _post(client, query="?force=true").status_code == 200
+
+    assert [kwargs for _, kwargs in state["uploads"]] == [
+        {
+            "tenant_id": "acme:acme",
+            "filename": "v.mp4",
+            "content_type": "video/mp4",
+            "replace": False,
+        },
+        {
+            "tenant_id": "acme:acme",
+            "filename": "v.mp4",
+            "content_type": "video/mp4",
+            "replace": True,
+        },
+    ]
+
+
 def test_wait_and_force_as_form_fields_are_ignored(upload_client):
     """Contract guard: wait/force are Query params. Posting them as form fields
     applies the defaults (the route runs async, force off) — send them in the

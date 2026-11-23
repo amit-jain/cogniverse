@@ -72,6 +72,63 @@ def test_identical_bytes_dedup_preserves_first_filename(fake_client):
     assert stored["Metadata"]["original_filename"] == "first_name.mp4"
 
 
+def test_replace_stores_the_new_filename_on_the_same_object(fake_client):
+    content = b"the same audio bytes"
+    first = minio_client.upload_bytes(
+        content, tenant_id="acme:acme", filename="first_name.wav"
+    )
+    second = minio_client.upload_bytes(
+        content,
+        tenant_id="acme:acme",
+        filename="second_name.wav",
+        content_type="audio/wav",
+        replace=True,
+    )
+
+    digest = hashlib.sha256(content).hexdigest()
+    assert (first, second) == (f"s3://media/acme:acme/{digest}.wav",) * 2
+    assert list(fake_client.objects) == [("media", f"acme:acme/{digest}.wav")]
+    assert [
+        (call["Body"], call["Metadata"], call.get("ContentType"))
+        for call in fake_client.put_calls
+    ] == [
+        (content, {"original_filename": "first_name.wav"}, None),
+        (content, {"original_filename": "second_name.wav"}, "audio/wav"),
+    ]
+    assert minio_client.get_original_filename(second) == "second_name.wav"
+
+
+def test_replace_of_bytes_never_stored_writes_them_once(fake_client):
+    url = minio_client.upload_bytes(
+        b"new bytes", tenant_id="acme:acme", filename="only.wav", replace=True
+    )
+
+    assert [call["Metadata"] for call in fake_client.put_calls] == [
+        {"original_filename": "only.wav"}
+    ]
+    assert minio_client.get_original_filename(url) == "only.wav"
+
+
+def test_a_failed_replace_raises_and_keeps_the_stored_filename(fake_client):
+    content = b"the same audio bytes"
+    url = minio_client.upload_bytes(
+        content, tenant_id="acme:acme", filename="first_name.wav"
+    )
+
+    def _refuse(**kw):
+        raise ClientError(
+            {"Error": {"Code": "SlowDown", "Message": "reduce your request rate"}},
+            "PutObject",
+        )
+
+    fake_client.put_object = _refuse
+    with pytest.raises(ClientError, match="SlowDown"):
+        minio_client.upload_bytes(
+            content, tenant_id="acme:acme", filename="second_name.wav", replace=True
+        )
+    assert minio_client.get_original_filename(url) == "first_name.wav"
+
+
 def test_different_bytes_map_to_different_keys(fake_client):
     url_a = minio_client.upload_bytes(b"aaa", tenant_id="acme:acme", filename="v.mp4")
     url_b = minio_client.upload_bytes(b"bbb", tenant_id="acme:acme", filename="v.mp4")

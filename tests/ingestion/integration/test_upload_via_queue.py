@@ -2262,6 +2262,194 @@ class TestUploadGraphCounts:
         assert body["graph_edges"] == 3
 
 
+@pytest.fixture
+def stored_names(minio_container, monkeypatch):
+    """The upload helper bound to this module's MinIO, and a reader of what
+    the bucket holds for a tenant: ``{key: (stored file name, bytes)}``."""
+    import boto3
+    from botocore.client import Config
+
+    from cogniverse_runtime.ingestion_worker import minio_client
+
+    monkeypatch.setenv("MINIO_ENDPOINT", minio_container["endpoint"])
+    monkeypatch.setenv("MINIO_ACCESS_KEY", minio_container["access_key"])
+    monkeypatch.setenv("MINIO_SECRET_KEY", minio_container["secret_key"])
+    monkeypatch.setenv("MINIO_DEFAULT_BUCKET", minio_container["bucket"])
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=minio_container["endpoint"],
+        aws_access_key_id=minio_container["access_key"],
+        aws_secret_access_key=minio_container["secret_key"],
+        config=Config(signature_version="s3v4"),
+        region_name="us-east-1",
+    )
+    bucket = minio_container["bucket"]
+
+    def held(tenant_id: str) -> dict:
+        listed = s3.list_objects_v2(Bucket=bucket, Prefix=f"{tenant_id}/")
+        return {
+            entry["Key"]: (
+                s3.head_object(Bucket=bucket, Key=entry["Key"])["Metadata"][
+                    "original_filename"
+                ],
+                s3.get_object(Bucket=bucket, Key=entry["Key"])["Body"].read(),
+            )
+            for entry in listed.get("Contents", [])
+        }
+
+    return minio_client, held
+
+
+@pytest.mark.integration
+class TestReplacedUploadName:
+    """Re-uploading the same bytes keeps the stored file name; replacing them
+    stores the name they arrive under."""
+
+    def test_replace_renames_the_stored_object_and_a_plain_reupload_does_not(
+        self, stored_names
+    ):
+        minio_client, held = stored_names
+        tenant = f"rename_{os.urandom(4).hex()}:t"
+        content = b"renamed-" + os.urandom(12)
+        key = f"{tenant}/{hashlib.sha256(content).hexdigest()}.wav"
+
+        first = minio_client.upload_bytes(content, tenant_id=tenant, filename="a.wav")
+        assert held(tenant) == {key: ("a.wav", content)}
+
+        plain = minio_client.upload_bytes(content, tenant_id=tenant, filename="b.wav")
+        assert held(tenant) == {key: ("a.wav", content)}
+
+        replaced = minio_client.upload_bytes(
+            content, tenant_id=tenant, filename="c.wav", replace=True
+        )
+        assert held(tenant) == {key: ("c.wav", content)}
+        assert {first, plain, replaced} == {
+            f"s3://{os.environ['MINIO_DEFAULT_BUCKET']}/{key}"
+        }
+        assert minio_client.get_original_filename(replaced) == "c.wav"
+
+    def test_concurrent_replaces_leave_one_whole_object_under_one_of_the_names(
+        self, stored_names
+    ):
+        import threading
+
+        minio_client, held = stored_names
+        tenant = f"rename_{os.urandom(4).hex()}:t"
+        content = b"raced-" + os.urandom(4096)
+        key = f"{tenant}/{hashlib.sha256(content).hexdigest()}.wav"
+        names = [f"take_{n}.wav" for n in range(8)]
+        barrier = threading.Barrier(len(names))
+        urls, errors = [], []
+
+        def replace(name: str) -> None:
+            barrier.wait()
+            try:
+                urls.append(
+                    minio_client.upload_bytes(
+                        content, tenant_id=tenant, filename=name, replace=True
+                    )
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=replace, args=(name,)) for name in names]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert len(urls) == 8
+        stored = held(tenant)
+        assert list(stored) == [key]
+        assert stored[key][1] == content
+        assert names.count(stored[key][0]) == 1
+
+    def test_a_replace_against_a_dead_store_raises_and_the_name_survives(
+        self, stored_names, monkeypatch
+    ):
+        from botocore.exceptions import EndpointConnectionError
+
+        minio_client, held = stored_names
+        tenant = f"rename_{os.urandom(4).hex()}:t"
+        content = b"kept-" + os.urandom(12)
+        key = f"{tenant}/{hashlib.sha256(content).hexdigest()}.wav"
+        minio_client.upload_bytes(content, tenant_id=tenant, filename="a.wav")
+
+        live = os.environ["MINIO_ENDPOINT"]
+        monkeypatch.setenv("MINIO_ENDPOINT", f"http://127.0.0.1:{_free_port()}")
+        with pytest.raises(EndpointConnectionError):
+            minio_client.upload_bytes(
+                content, tenant_id=tenant, filename="b.wav", replace=True
+            )
+        monkeypatch.setenv("MINIO_ENDPOINT", live)
+
+        assert held(tenant) == {key: ("a.wav", content)}
+
+    @pytest.mark.asyncio
+    async def test_a_forced_upload_under_a_new_name_reaches_the_worker_as_that_name(
+        self, real_stack, http_client, monkeypatch
+    ):
+        from cogniverse_core.redis_client import get_redis
+        from cogniverse_runtime.ingestion_worker import minio_client
+        from cogniverse_runtime.ingestion_worker.worker import (
+            WorkerConfig,
+            _claim_loop,
+        )
+
+        seen: list[str] = []
+
+        async def _name_recording_processor(job) -> dict:
+            seen.append(
+                await asyncio.to_thread(
+                    minio_client.get_original_filename, job.source_url
+                )
+            )
+            return {"video_id": "renamed", "documents_fed": 1, "results": {}}
+
+        stop = asyncio.Event()
+        config = WorkerConfig()
+        config.claim_block_ms = 200
+        redis = await get_redis(os.environ["REDIS_URL"])
+        worker = asyncio.create_task(
+            _claim_loop(redis, config, stop, processor=_name_recording_processor)
+        )
+        content = b"route-renamed-" + os.urandom(12)
+        data = {"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID}
+        try:
+            bodies = []
+            for name, force in (
+                ("old_name.mp4", "false"),
+                ("new_name.mp4", "true"),
+                ("third_name.mp4", "false"),
+            ):
+                resp = await http_client.post(
+                    "/ingestion/upload",
+                    params={"wait": "true", "wait_timeout": 60, "force": force},
+                    files={"file": (name, io.BytesIO(content), "video/mp4")},
+                    data=data,
+                )
+                assert resp.status_code == 200, f"{resp.status_code}: {resp.text[:500]}"
+                bodies.append(resp.json())
+        finally:
+            stop.set()
+            try:
+                await asyncio.wait_for(worker, timeout=5)
+            except asyncio.TimeoutError:
+                worker.cancel()
+
+        assert [(b["state"], b["existing"]) for b in bodies] == [
+            ("complete", False),
+            ("complete", False),
+            ("complete", True),
+        ]
+        assert seen == ["old_name.mp4", "new_name.mp4"]
+        assert len({b["source_url"] for b in bodies}) == 1
+        assert minio_client.get_original_filename(bodies[0]["source_url"]) == (
+            "new_name.mp4"
+        )
+
+
 @pytest.mark.integration
 class TestMinioOffload:
     """The sync MinIO put_object must run off the event loop so a large

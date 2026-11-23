@@ -539,7 +539,10 @@ async def upload_video(
     ),
     force: bool = Query(
         default=False,
-        description="Bypass idempotency and re-enqueue even on a cache hit.",
+        description=(
+            "Bypass idempotency: re-enqueue even on a cache hit and store the "
+            "file under the name of this upload."
+        ),
     ),
     config_manager: ConfigManager = Depends(get_config_manager_dependency),
 ) -> Dict[str, Any]:
@@ -549,7 +552,8 @@ async def upload_video(
     long-polls the status stream: a terminal event returns the synchronous
     result (200); a wait that lapses first returns 202 with
     ``status: wait_timeout`` and the state the stream last showed.
-    ``force=true`` bypasses idempotency.
+    ``force=true`` bypasses idempotency: the file is indexed again, under the
+    name of this upload.
     """
     # A client may send org_id separately with a simple tenant_id; combine them
     # into the canonical org:tenant form (matching the admin tenant route).
@@ -671,6 +675,7 @@ async def upload_video(
             tenant_id=upload_tenant_id,
             filename=file.filename,
             content_type=file.content_type,
+            replace=force,
         )
     except RuntimeError as exc:
         # SystemConfig advertises MinIO but the process env lacks its bucket
