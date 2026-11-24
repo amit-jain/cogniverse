@@ -86,11 +86,13 @@ libs/vespa/cogniverse_vespa/
 ├── json_schema_parser.py           # JSON schema parsing
 ├── memory_config.py                # Memory configuration
 ├── metadata_schemas.py             # Metadata schema definitions
+├── query_inputs.py                 # Query input tensor construction
 ├── ranking_strategy_extractor.py   # Ranking strategy extraction
 ├── registry/
 │   ├── __init__.py
 │   └── adapter_store.py            # Adapter registry storage
 ├── search_backend.py               # Tenant-scoped search backend (VespaSearchBackend)
+├── search_timeout.py               # SearchTimedOut and the timeout check on Vespa answers
 ├── strategy_aware_processor.py     # Strategy-aware processing
 └── vespa_schema_manager.py         # Multi-tenant schema management
 ```
@@ -704,6 +706,26 @@ the requesting tenant has nothing to read. `VespaSearchBackend.search` raises
 tenant, the tenant-scoped schema, the base schema and the profile, before any
 query is issued. Returning an empty result made a never-deployed schema
 indistinguishable from a corpus with no match.
+
+### Queries Out of Time and the Search Breaker
+
+`VespaSearchBackend.search` runs through a breaker per Vespa endpoint
+(`vespa_search:<url>:<port>`, shared by every tenant): 5 counted failures in
+60 s open it for 15 s, during which every search raises `CircuitOpenError`
+without calling Vespa; its `retry_after_s` is the time left. Each search is
+retried up to 3 times first. Counted and retried: httpr transport errors (a
+refused, reset or hung connection), `requests` errors and builtin connection
+and timeout errors,
+and `VespaError` (an error answer, or an answer `_healthy_response_root`
+reads `root.errors` or degraded coverage in).
+
+A query that runs out of its time budget is not an endpoint fault. Vespa
+answers it with HTTP 504 and only code-12 errors; `vespa_timed_out`
+(`cogniverse_vespa.search_timeout`) recognises that answer, and the backend
+raises `SearchTimedOut` after one attempt, with `schema`, `ranking`,
+`timeout_s` (the strategy's budget) and `correlation_id`. It is neither
+retried nor counted. The media agents' `vespa_search_post` raises the same
+type for the same answer, with `timeout_s=None` when the query set no budget.
 
 ### Query Encoder Faults
 

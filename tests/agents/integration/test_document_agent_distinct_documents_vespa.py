@@ -537,9 +537,9 @@ async def test_concurrent_searches_each_get_their_own_documents(
     barrier = threading.Barrier(requests_in_flight, timeout=120)
     real_post = vespa_query_module.vespa_search_post
 
-    def _post_after_all_arrive(endpoint, params, timeout=10.0):
+    def _post_after_all_arrive(endpoint, params, timeout, correlation_id):
         barrier.wait()
-        return real_post(endpoint, params, timeout)
+        return real_post(endpoint, params, timeout, correlation_id=correlation_id)
 
     monkeypatch.setattr(vespa_query_module, "vespa_search_post", _post_after_all_arrive)
     agent = _agent(corpus["http_port"], encoder_config)

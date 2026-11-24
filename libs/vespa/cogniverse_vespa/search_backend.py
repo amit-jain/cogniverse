@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Deque, Dict, Iterator, List, Optional, Sequence, Union
 
+import httpr
 import ijson
 import numpy as np
 import requests
@@ -48,15 +49,18 @@ from cogniverse_sdk.interfaces.backend import (
 from cogniverse_vespa._vespa_factory import apply_failfast_timeouts, make_vespa_app
 from cogniverse_vespa._yql import nearest_neighbor as yql_nearest_neighbor
 from cogniverse_vespa._yql import yql_quote
+from cogniverse_vespa.search_timeout import SearchTimedOut, vespa_timed_out
 
 logger = logging.getLogger(__name__)
 
 # Transient search failures: retried and counted by the circuit breaker.
-# VespaError is a bare Exception (not a requests.RequestException) — pyvespa
-# raises it for 4xx/5xx error bodies, and _process_results raises it for
-# HTTP-200 soft timeouts (root.errors); excluding it left the most common
-# Vespa error shape unretried and invisible to the breaker.
+# pyvespa's sync client raises httpr transport errors for a refused, reset or
+# hung connection, and VespaError (a bare Exception) for 4xx/5xx error bodies;
+# _healthy_response_root raises VespaError for degraded answers. A query that
+# ran out of its time budget is raised as SearchTimedOut instead, which is
+# neither.
 _TRANSIENT_SEARCH_ERRORS = (
+    httpr.TransportError,
     requests.RequestException,
     ConnectionError,
     TimeoutError,
@@ -1202,7 +1206,9 @@ class VespaSearchBackend(SearchBackend):
         """Search, guarding the retried path with the per-endpoint breaker.
 
         Vespa is load-bearing, so an open breaker propagates ``CircuitOpenError``
-        (the caller surfaces it) rather than degrading to empty results.
+        (the caller surfaces it) rather than degrading to empty results. A
+        query that ran out of its time budget raises ``SearchTimedOut`` after
+        one attempt and does not count against the breaker.
         """
         if self._closed:
             raise BackendClosedError(
@@ -1769,7 +1775,17 @@ class VespaSearchBackend(SearchBackend):
                     f"[{correlation_id}] Query has embeddings: {'input.query(q)' in body or 'input.query(qt)' in body}"
                 )
 
-                return self._send_query(body)
+                try:
+                    return self._send_query(body)
+                except VespaError as exc:
+                    if exc.args and vespa_timed_out(exc.args[0]):
+                        raise SearchTimedOut(
+                            schema=schema_name,
+                            ranking=strategy_name,
+                            timeout_s=rank_config.get("timeout"),
+                            correlation_id=correlation_id,
+                        ) from exc
+                    raise
 
             if result_granularity == "source":
                 # Vespa groups every match by source; nearestNeighbor still

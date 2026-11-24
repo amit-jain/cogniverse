@@ -15,6 +15,7 @@ def test_vespa_package_declares_every_direct_runtime_dependency():
         "cogniverse-core",
         "cogniverse-foundation",
         "cogniverse-sdk",
+        "httpr",
         "ijson",
         "numpy",
         "pydantic",

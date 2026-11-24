@@ -574,7 +574,9 @@ class WikiManager:
             "ranking": "unranked",
             "model.restrict": self._schema_name,
         }
-        resp = vespa_search_post(endpoint, body, 15)
+        resp = vespa_search_post(
+            endpoint, body, 15, correlation_id=f"wiki_manager:{self._tenant_id}"
+        )
         if resp.status_code != 200:
             raise RuntimeError(
                 f"Wiki page enumeration failed ({resp.status_code}): {resp.text[:200]}"

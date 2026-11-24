@@ -41,6 +41,7 @@ from cogniverse_runtime.http_errors import (
     failure_response,
     query_encoder_failure,
     record_failure,
+    search_timed_out_failure,
     serving_paused_failure,
 )
 from cogniverse_runtime.llm_dependency import llm_dependency_failure
@@ -54,6 +55,7 @@ from cogniverse_runtime.task_events import (
     TaskEventsUnavailable,
 )
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 
 async def _resolve_inbound_registry():
@@ -794,6 +796,13 @@ async def process_agent_task(
             e, agent=agent_name, request_id=dispatch_context["request_id"]
         )
         raise HTTPException(status_code=status, detail=body)
+    except SearchTimedOut as e:
+        raise HTTPException(
+            status_code=504,
+            detail=search_timed_out_failure(
+                e, agent=agent_name, request_id=dispatch_context["request_id"]
+            ),
+        )
     except VespaSearchDegraded as e:
         # Vespa soft-timeout (HTTP 200 + root.errors): the backend is up but
         # degraded — 503 tells the caller to retry, instead of an opaque 500.

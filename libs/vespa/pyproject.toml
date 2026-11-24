@@ -13,6 +13,7 @@ dependencies = [
     "cogniverse-sdk",
     "cogniverse-core",
     "cogniverse-foundation",
+    "httpr==0.4.1",
     "ijson==3.5.0",
     "pyvespa==1.1.2",
     "numpy==2.4.4",

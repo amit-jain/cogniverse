@@ -411,8 +411,13 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         # returning empty results.
         from cogniverse_agents.search.vespa_query import vespa_search_post
 
+        correlation_id = f"image_search_agent:{self._tenant_id}"
         response = await asyncio.to_thread(
-            vespa_search_post, self._vespa_endpoint, params, 10
+            vespa_search_post,
+            self._vespa_endpoint,
+            params,
+            10,
+            correlation_id=correlation_id,
         )
 
         if response.status_code != 200:
@@ -425,9 +430,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         results = []
         data = response.json()
 
-        for hit in vespa_search_children(
-            data, correlation_id=f"image_search_agent:{self._tenant_id}"
-        ):
+        for hit in vespa_search_children(data, correlation_id=correlation_id):
             fields = hit.get("fields", {})
             results.append(
                 ImageResult(

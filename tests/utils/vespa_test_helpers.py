@@ -316,12 +316,16 @@ def schema_tensor_dim(base_schema_name: str, field_name: str) -> int:
 
 @contextlib.contextmanager
 def serve_search_route(
-    config_manager: ConfigManager, *, tenants: Iterable[str]
+    config_manager: ConfigManager,
+    *,
+    tenants: Iterable[str],
+    schemas_dir: Path = _SCHEMAS_DIR,
 ) -> Iterator[str]:
     """Serve the runtime ``/search`` router over a real socket.
 
-    The router reads ``config_manager`` and the shipped schemas; a request for
-    a tenant outside ``tenants`` fails the tenant-existence check. Yields the
+    The router reads ``config_manager`` and the schemas in ``schemas_dir``
+    (the shipped ones by default); a request for a tenant outside ``tenants``
+    fails the tenant-existence check. Yields the
     base URL. Callers that switch ``config_manager``'s system config between
     tests also clear ``BackendRegistry`` instances, since the shared search
     backend keeps the manager it was first built with.
@@ -345,7 +349,7 @@ def serve_search_route(
         config_manager
     )
     app.dependency_overrides[search.get_schema_loader_dependency] = lambda: (
-        FilesystemSchemaLoader(_SCHEMAS_DIR)
+        FilesystemSchemaLoader(schemas_dir)
     )
 
     with socket.socket() as probe:

@@ -95,3 +95,60 @@ def test_breaker_counts_vespa_error():
     with pytest.raises(CircuitOpenError):
         backend.search({"query": "x"})
     assert calls["n"] == 5
+
+
+def _production_backend() -> VespaSearchBackend:
+    from unittest.mock import patch
+
+    with (
+        patch("cogniverse_vespa.search_backend.ConnectionPool"),
+        patch("cogniverse_vespa.search_backend.SearchMetrics"),
+    ):
+        return VespaSearchBackend(
+            config={"url": "http://localhost", "port": 1},
+            is_schema_deployed=lambda _tenant_id, _base: False,
+        )
+
+
+def test_breaker_counts_a_refused_connection():
+    """pyvespa's sync client raises httpr transport errors for a refused or
+    hung connection; neither is a requests or builtin connection error, so
+    the production breaker must name them or a down Vespa never trips it."""
+    import httpr
+
+    backend = _production_backend()
+    calls = {"n": 0}
+
+    def refused(_qd):
+        calls["n"] += 1
+        raise httpr.ConnectError("error sending request for url")
+
+    backend._search_retried = refused
+    for _ in range(5):
+        with pytest.raises(httpr.ConnectError):
+            backend.search({"query": "x"})
+    with pytest.raises(CircuitOpenError):
+        backend.search({"query": "x"})
+    assert calls["n"] == 5
+
+
+def test_breaker_does_not_count_a_query_out_of_time():
+    from cogniverse_vespa.search_timeout import SearchTimedOut
+
+    backend = _production_backend()
+    calls = {"n": 0}
+
+    def out_of_time(_qd):
+        calls["n"] += 1
+        raise SearchTimedOut(
+            schema="image_colpali_mv",
+            ranking="float_float",
+            timeout_s=2.0,
+            correlation_id="c",
+        )
+
+    backend._search_retried = out_of_time
+    for _ in range(12):
+        with pytest.raises(SearchTimedOut):
+            backend.search({"query": "x"})
+    assert calls["n"] == 12

@@ -1759,7 +1759,7 @@ async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda endpoint, params, timeout: _EmptyVespaResp(),
+        lambda endpoint, params, timeout, correlation_id: _EmptyVespaResp(),
     )
 
     async def releaser():

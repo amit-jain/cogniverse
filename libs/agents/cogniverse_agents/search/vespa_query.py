@@ -18,6 +18,11 @@ from typing import Any, Dict, Optional
 import requests
 
 from cogniverse_core.common.utils.retry import RetryConfig, retry_with_backoff
+from cogniverse_vespa.search_timeout import (
+    SearchTimedOut,
+    query_timeout_s,
+    vespa_timed_out,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +104,30 @@ def vespa_hit_fields(hit: dict, required: tuple) -> dict:
 
 @retry_with_backoff(config=_SEARCH_RETRY)
 def vespa_search_post(
-    endpoint: str, params: dict, timeout: float = 10.0
+    endpoint: str, params: dict, timeout: float = 10.0, correlation_id: str = ""
 ) -> requests.Response:
-    """POST ``params`` to ``{endpoint}/search/``, retrying transient failures."""
+    """POST ``params`` to ``{endpoint}/search/``, retrying transient failures.
+
+    Raises:
+        SearchTimedOut: Vespa answered that the query ran out of its time
+            budget; not retried.
+        requests.HTTPError: Vespa answered 5xx on every attempt.
+    """
     resp = requests.post(
         f"{endpoint.rstrip('/')}/search/", json=params, timeout=timeout
     )
+    if resp.status_code == 504:
+        try:
+            root = resp.json().get("root") or {}
+        except ValueError:
+            root = {}
+        if vespa_timed_out(root.get("errors"), root.get("coverage")):
+            raise SearchTimedOut(
+                schema=params["model.restrict"],
+                ranking=params.get("ranking.profile", params.get("ranking", "default")),
+                timeout_s=query_timeout_s(params.get("timeout")),
+                correlation_id=correlation_id,
+            )
     if resp.status_code >= 500:
         # Server/backend error — raise so the retry wrapper backs off and, if it
         # persists, propagates instead of being flattened to no-results.

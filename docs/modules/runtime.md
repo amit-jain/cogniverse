@@ -812,8 +812,10 @@ A route taking a tenant ID in its path, query or body canonicalizes it with
 store is read.
 
 Codes by router: search `search_failed`, `search_degraded`,
+`search_timed_out`, `search_unavailable`,
 `invalid_search_request`, `invalid_tenant_id`, `query_encoder_not_configured`,
 `query_encoder_unavailable`, `rerank_failed`; agents `search_degraded`,
+`search_timed_out`,
 `query_encoder_paused`, `inference_service_unavailable`, `no_execution_path`,
 `agent_registry_unavailable`, `annotation_queue_unavailable`,
 `session_state_unavailable`; admin
@@ -836,9 +838,11 @@ tenant management `organization_create_failed`, `organization_list_failed`,
 optimization `argo_unavailable`, `argo_rejected`, `argo_no_workflow_name`;
 wiki `wiki_delete_failed`; synthetic `profile_selection_timeout`.
 
-Two typed failures are mapped app-wide, for routes without a mapping of their
-own: Vespa's degraded coverage (`VespaSearchDegraded`) is a 503
-`search_degraded`, and a request reaching a tenant marked deleted
+Three typed failures are mapped app-wide, for routes without a mapping of
+their own: Vespa's degraded coverage (`VespaSearchDegraded`) is a 503
+`search_degraded`, a query that ran out of its time budget (`SearchTimedOut`)
+is a 504 `search_timed_out` with `strategy` and `timeout_s`, and a request
+reaching a tenant marked deleted
 (`TenantDeletedError`, raised by the tenant's first schema deploy or a memory
 write) is a 410 `tenant_deleted` with `tenant_id`.
 
@@ -890,8 +894,12 @@ answers with a `detail` built from typed fields, never the exception text
   strategy, service, failure, retry_after_s, message}`, where `failure` names
   the underlying error type.
 
-Any other failure is typed the same way (see Failure Bodies): Vespa's
-degraded coverage is a 503 `search_degraded`, request input the profile or
+Any other failure is typed the same way (see Failure Bodies): a query that
+ran out of its ranking's time budget is a 504 `search_timed_out`, its
+`strategy` the ranking that ran out and `timeout_s` its budget; an open search
+breaker (Vespa failed 5 times within 60 s) is a 503 `search_unavailable` with
+`Retry-After` and `retry_after_s`, the whole seconds until the breaker admits a
+trial search; Vespa's degraded coverage is a 503 `search_degraded`, request input the profile or
 schema cannot serve (an unknown profile or strategy) a 400
 `invalid_search_request`, a missing tenant a 400 `invalid_tenant_id`, and
 anything else a 500 `search_failed`; each carries `profile` and `strategy`.
@@ -1063,7 +1071,7 @@ curl -X DELETE http://localhost:8000/agents/video-search-agent
 
 `context.max_output_tokens`, when set, caps the completion every LM call of the dispatch may produce; the endpoint's configured `max_tokens` still applies when smaller. A value that is not a positive integer returns 400 before any generation.
 
-Error mapping: `VespaSearchDegraded` returns 503 `search_degraded`; `InferenceServiceUnavailableError` returns 503 `inference_service_unavailable` with `service` and `module` — either an unconfigured service missing its in-process backend (an audio query with no `clap_embed` sidecar) or a configured sidecar that is unreachable (ColBERT pooling when the `colbert-pylate` pod is down); both bodies carry `agent` and `request_id` (see Failure Bodies). A query encoder failure answers like `POST /search`: `EncoderNotConfiguredError` a 500 `query_encoder_not_configured`, `EncoderUnavailableError` a 503 `query_encoder_unavailable` with `Retry-After`, each with `agent` and `request_id`. `ServingPausedError` (an optimization run stopped the encoder) returns a 503 `query_encoder_paused` with `profile`, `service`, `run`, the pause message, `agent` and `request_id`, and no `Retry-After`: the encoder returns when the run ends. `ValueError` returns 404 or 400 by message, and 501 `no_execution_path` for a capability with no execution path. A failure on the chat LLM (`llm_dependency_failure` in `cogniverse_runtime/llm_dependency.py`: a `RoutedLMCallFailed`, an `LMEndpointNotServing`, a litellm provider error or a prompt-sizing failure, the raised exception itself or its `__cause__` chain) returns 503 when the LLM is unavailable — nothing deployed (`UpstreamNotServing`, `LMEndpointNotServing`), not answering, overloaded, rate-limited, its context window or tokenizer unreadable (`ContextWindowUnavailableError`, `TokenCountUnavailableError`) — and 502 when it rejected the request (`UpstreamAuthRejected`, `RouterDecodeFailed`, another 4xx) or the prompt cannot fit its window (`PromptBudgetExceededError`). Its `detail` is `{error: "llm_unavailable" | "llm_request_rejected", dependency: "llm", agent, failure, upstream_status, model, retry_after_s, request_id, message}`, built from the failure's typed fields; a not-serving endpoint also answers `Retry-After` with the seconds until it is rechecked. A complex query whose orchestrator cannot plan because the LLM is undeployed therefore gets a 503 within milliseconds once the first 404 has been seen. Any other failure returns 500 with a JSON `detail` naming the agent, the exception type and the `request_id` — the traceback and the exception text stay in the runtime log, since backend URLs there can carry credentials.
+Error mapping: `VespaSearchDegraded` returns 503 `search_degraded`; `SearchTimedOut` returns 504 `search_timed_out` with `strategy`, `timeout_s`, `agent` and `request_id`; `InferenceServiceUnavailableError` returns 503 `inference_service_unavailable` with `service` and `module` — either an unconfigured service missing its in-process backend (an audio query with no `clap_embed` sidecar) or a configured sidecar that is unreachable (ColBERT pooling when the `colbert-pylate` pod is down); both bodies carry `agent` and `request_id` (see Failure Bodies). A query encoder failure answers like `POST /search`: `EncoderNotConfiguredError` a 500 `query_encoder_not_configured`, `EncoderUnavailableError` a 503 `query_encoder_unavailable` with `Retry-After`, each with `agent` and `request_id`. `ServingPausedError` (an optimization run stopped the encoder) returns a 503 `query_encoder_paused` with `profile`, `service`, `run`, the pause message, `agent` and `request_id`, and no `Retry-After`: the encoder returns when the run ends. `ValueError` returns 404 or 400 by message, and 501 `no_execution_path` for a capability with no execution path. A failure on the chat LLM (`llm_dependency_failure` in `cogniverse_runtime/llm_dependency.py`: a `RoutedLMCallFailed`, an `LMEndpointNotServing`, a litellm provider error or a prompt-sizing failure, the raised exception itself or its `__cause__` chain) returns 503 when the LLM is unavailable — nothing deployed (`UpstreamNotServing`, `LMEndpointNotServing`), not answering, overloaded, rate-limited, its context window or tokenizer unreadable (`ContextWindowUnavailableError`, `TokenCountUnavailableError`) — and 502 when it rejected the request (`UpstreamAuthRejected`, `RouterDecodeFailed`, another 4xx) or the prompt cannot fit its window (`PromptBudgetExceededError`). Its `detail` is `{error: "llm_unavailable" | "llm_request_rejected", dependency: "llm", agent, failure, upstream_status, model, retry_after_s, request_id, message}`, built from the failure's typed fields; a not-serving endpoint also answers `Retry-After` with the seconds until it is rechecked. A complex query whose orchestrator cannot plan because the LLM is undeployed therefore gets a 503 within milliseconds once the first 404 has been seen. Any other failure returns 500 with a JSON `detail` naming the agent, the exception type and the `request_id` — the traceback and the exception text stay in the runtime log, since backend URLs there can carry credentials.
 
 **POST /agents/{agent_name}/message** - Enqueue an inbound message for a running agent session (202 on success)
 ```bash

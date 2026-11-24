@@ -145,6 +145,40 @@ def test_half_open_admits_only_max_trials():
 
 @pytest.mark.unit
 @pytest.mark.ci_fast
+def test_an_open_breaker_names_the_seconds_until_its_trial():
+    clock = _Clock()
+    br = CircuitBreaker(
+        _cfg(clock, name="vespa_search:x", failure_threshold=1, reset_timeout_s=15.0)
+    )
+    with pytest.raises(ConnectionError):
+        br.call(_fail)
+    clock.advance(4.5)
+    with pytest.raises(CircuitOpenError) as raised:
+        br.call(lambda: "rejected")
+    assert (raised.value.name, raised.value.retry_after_s) == ("vespa_search:x", 10.5)
+    assert str(raised.value) == (
+        "Circuit 'vespa_search:x' is open; call rejected, retry after 10.5s"
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+def test_a_rejection_while_the_trial_runs_names_no_wait():
+    clock = _Clock()
+    br = CircuitBreaker(
+        _cfg(clock, failure_threshold=1, reset_timeout_s=15.0, half_open_max_calls=1)
+    )
+    with pytest.raises(ConnectionError):
+        br.call(_fail)
+    clock.advance(15.0)
+    br._before_call()  # the trial holds the single half-open slot
+    with pytest.raises(CircuitOpenError) as raised:
+        br.call(lambda: "second trial rejected")
+    assert raised.value.retry_after_s == 0.0
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
 def test_uncounted_exception_does_not_trip():
     clock = _Clock()
     br = CircuitBreaker(

@@ -2104,16 +2104,28 @@ app.add_middleware(
 app.add_middleware(PublicPrefix, prefix=ROOT_PATH)
 
 
-def register_degraded_search_handler(app: FastAPI) -> None:
-    """Map VespaSearchDegraded from any route to a typed 503.
+def register_search_failure_handlers(app: FastAPI) -> None:
+    """Map VespaSearchDegraded from any route to a typed 503 and
+    SearchTimedOut to a typed 504.
 
-    Search consumers (media agents, graph manager) raise it on a Vespa
-    soft-timeout; without this handler those raises surface as opaque 500s.
-    Its text carries Vespa's error list, which names internal hosts, so the
-    body is built from typed fields and the text goes to the log.
+    Search consumers (media agents, graph and wiki managers) raise them;
+    without these handlers those raises surface as opaque 500s. Their text
+    carries Vespa's error list, which names internal hosts, so the body is
+    built from typed fields and the text goes to the log.
     """
     from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-    from cogniverse_runtime.http_errors import failure_body, record_failure
+    from cogniverse_runtime.http_errors import (
+        failure_body,
+        record_failure,
+        search_timed_out_failure,
+    )
+    from cogniverse_vespa.search_timeout import SearchTimedOut
+
+    @app.exception_handler(SearchTimedOut)
+    async def _timed_out_search_to_504(request, exc: SearchTimedOut):
+        return JSONResponse(
+            status_code=504, content={"detail": search_timed_out_failure(exc)}
+        )
 
     @app.exception_handler(VespaSearchDegraded)
     async def _degraded_search_to_503(request, exc: VespaSearchDegraded):
@@ -2155,7 +2167,7 @@ def register_tenant_deleted_handler(app: FastAPI) -> None:
         )
 
 
-register_degraded_search_handler(app)
+register_search_failure_handlers(app)
 register_tenant_deleted_handler(app)
 
 # Include routers

@@ -26,6 +26,7 @@ from cogniverse_core.query.encoders import (
     EncoderUnavailableError,
 )
 from cogniverse_core.query.serving_pause import ServingPausedError
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,29 @@ def failure_response(
         status_code=status_code,
         detail=failure_body(error, message, exc, **fields),
         headers=headers,
+    )
+
+
+SEARCH_TIMED_OUT = "search_timed_out"
+
+
+def search_timed_out_failure(exc: SearchTimedOut, **fields: Any) -> Dict[str, Any]:
+    """Record a query that ran out of its time budget and return the body of
+    its 504: the ranking that ran out, and its budget (``None`` for Vespa's
+    default)."""
+    record_failure(exc, SEARCH_TIMED_OUT, level=logging.WARNING)
+    budget = (
+        "Vespa's default time budget"
+        if exc.timeout_s is None
+        else f"its {exc.timeout_s:g} s budget"
+    )
+    return failure_body(
+        SEARCH_TIMED_OUT,
+        f"Ranking '{exc.ranking}' ran out of {budget} for this query.",
+        exc,
+        **fields,
+        strategy=exc.ranking,
+        timeout_s=exc.timeout_s,
     )
 
 

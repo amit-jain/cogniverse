@@ -121,7 +121,7 @@ async def test_search_hybrid_runs_both_concurrently(monkeypatch):
 def _patch_vespa_seam(monkeypatch):
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda endpoint, params, timeout: _FakeResp(),
+        lambda endpoint, params, timeout, correlation_id: _FakeResp(),
     )
 
 

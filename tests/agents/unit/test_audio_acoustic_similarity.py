@@ -93,8 +93,9 @@ async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch):
     monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     captured = {}
 
-    def fake_post(endpoint, params, timeout):
+    def fake_post(endpoint, params, timeout, correlation_id):
         captured.update(params)
+        captured["correlation_id"] = correlation_id
         return _vespa_response(["x"])
 
     with patch(
@@ -103,6 +104,7 @@ async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch):
         await agent._search_by_acoustic_embedding(np.ones(512, dtype=np.float32), 3)
 
     assert captured["ranking.profile"] == "acoustic_similarity"
+    assert captured["correlation_id"] == "audio_analysis_agent:acme:acme"
     assert "nearestNeighbor(acoustic_embedding, acoustic_query)" in captured["yql"]
     assert len(captured["input.query(acoustic_query)"]) == 512
     # The query must target the tenant-scoped schema ingestion feeds into,

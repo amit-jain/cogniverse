@@ -1167,14 +1167,59 @@ class TestProcessRouteDegradedMapping:
         }
         assert "code 12" not in resp.text
 
+    def test_process_route_maps_a_timed_out_query_to_504(self, monkeypatch):
+        from cogniverse_vespa.search_timeout import SearchTimedOut
+
+        stub_dispatcher = MagicMock()
+        stub_dispatcher.dispatch = AsyncMock(
+            side_effect=SearchTimedOut(
+                schema="document_visual_acme_prod",
+                ranking="phased",
+                timeout_s=None,
+                correlation_id="document_agent:acme:prod",
+            )
+        )
+        monkeypatch.setattr(
+            agents_router, "_ensure_dispatcher", lambda: stub_dispatcher
+        )
+
+        test_app = FastAPI()
+        test_app.include_router(agents_router.router, prefix="/agents")
+        with TestClient(test_app) as client:
+            resp = client.post(
+                "/agents/document_agent/process",
+                json={
+                    "agent_name": "document_agent",
+                    "query": "quarterly report",
+                    "context": {"tenant_id": "acme:prod", "request_id": "req-13"},
+                },
+            )
+
+        assert resp.status_code == 504
+        assert resp.json() == {
+            "detail": {
+                "error": "search_timed_out",
+                "message": (
+                    "Ranking 'phased' ran out of Vespa's default time budget "
+                    "for this query."
+                ),
+                "failure": "SearchTimedOut",
+                "agent": "document_agent",
+                "request_id": "req-13",
+                "strategy": "phased",
+                "timeout_s": None,
+            }
+        }
+        assert "document_visual_acme_prod" not in resp.text
+
     def test_app_level_handler_maps_degraded_to_503(self):
         """Routes without their own mapping (graph, wiki) get the app-level
         VespaSearchDegraded -> 503 handler registered by main.py."""
         from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-        from cogniverse_runtime.main import register_degraded_search_handler
+        from cogniverse_runtime.main import register_search_failure_handlers
 
         test_app = FastAPI()
-        register_degraded_search_handler(test_app)
+        register_search_failure_handlers(test_app)
 
         @test_app.get("/boom")
         async def boom():
@@ -1195,6 +1240,42 @@ class TestProcessRouteDegradedMapping:
         }
         assert "code 12" not in resp.text
 
+    def test_app_level_handler_maps_a_timed_out_query_to_504(self):
+        """Routes without their own mapping (graph, wiki) answer a query that
+        ran out of its time budget with the app-level 504."""
+        from cogniverse_runtime.main import register_search_failure_handlers
+        from cogniverse_vespa.search_timeout import SearchTimedOut
+
+        test_app = FastAPI()
+        register_search_failure_handlers(test_app)
+
+        @test_app.get("/boom")
+        async def boom():
+            raise SearchTimedOut(
+                schema="wiki_pages_acme_prod",
+                ranking="unranked",
+                timeout_s=None,
+                correlation_id="wiki_manager:acme:prod",
+            )
+
+        with TestClient(test_app) as client:
+            resp = client.get("/boom")
+
+        assert resp.status_code == 504
+        assert resp.json() == {
+            "detail": {
+                "error": "search_timed_out",
+                "message": (
+                    "Ranking 'unranked' ran out of Vespa's default time budget "
+                    "for this query."
+                ),
+                "failure": "SearchTimedOut",
+                "strategy": "unranked",
+                "timeout_s": None,
+            }
+        }
+        assert "wiki_pages_acme_prod" not in resp.text
+
     def test_the_runtime_app_registers_its_typed_failure_handlers(self):
         """The served app maps each typed failure a route can raise without
         its own mapping; a missing registration answers an opaque 500."""
@@ -1207,12 +1288,14 @@ class TestProcessRouteDegradedMapping:
         from cogniverse_agents.search.vespa_query import VespaSearchDegraded
         from cogniverse_core.common.tenant_utils import TenantDeletedError
         from cogniverse_runtime.main import app
+        from cogniverse_vespa.search_timeout import SearchTimedOut
 
         assert set(app.exception_handlers) == {
             StarletteHTTPException,
             RequestValidationError,
             WebSocketRequestValidationError,
             VespaSearchDegraded,
+            SearchTimedOut,
             TenantDeletedError,
         }
 

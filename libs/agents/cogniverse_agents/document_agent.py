@@ -453,6 +453,7 @@ class DocumentAgent(
 
         Raises:
             VespaSearchError: Vespa answered with a non-200 status.
+            SearchTimedOut: The query ran out of Vespa's time budget.
             VespaSearchDegraded: The query carried ``root.errors`` or a hit
                 came back without its document id.
             VespaError: The grouping is missing or inconsistent.
@@ -474,8 +475,13 @@ class DocumentAgent(
         grouped["hits"] = 0
         grouped["grouping.globalMaxGroups"] = source_grouping_rows(limit, 1)
 
+        correlation_id = f"document_agent:{self._tenant_id}"
         response = await asyncio.to_thread(
-            vespa_search_post, self._vespa_endpoint, grouped, 10
+            vespa_search_post,
+            self._vespa_endpoint,
+            grouped,
+            10,
+            correlation_id=correlation_id,
         )
         if response.status_code != 200:
             raise VespaSearchError(
@@ -483,7 +489,6 @@ class DocumentAgent(
                 f"{vespa_error_detail(response)}"
             )
 
-        correlation_id = f"document_agent:{self._tenant_id}"
         data = response.json()
         vespa_search_children(data, correlation_id=correlation_id)
         _, groups = source_group_hits(

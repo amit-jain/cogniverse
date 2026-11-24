@@ -1011,8 +1011,9 @@ class TestWikiPageEnumeration:
     def test_rebuild_index_lists_pages_without_embeddings(self, monkeypatch):
         calls = {}
 
-        def fake_post(endpoint, params, timeout=10.0):
+        def fake_post(endpoint, params, timeout, correlation_id):
             calls["params"] = params
+            calls["correlation_id"] = correlation_id
             return _PagesResponse([_TOPIC, _SESSION, _INDEX])
 
         monkeypatch.setattr(
@@ -1023,6 +1024,7 @@ class TestWikiPageEnumeration:
         mgr._rebuild_index()
 
         assert calls["params"]["ranking"] == "unranked"
+        assert calls["correlation_id"] == "wiki_manager:t:t"
         assert not any(k.startswith("input.query") for k in calls["params"])
         assert 'tenant_id contains "t:t"' in calls["params"]["yql"]
 
