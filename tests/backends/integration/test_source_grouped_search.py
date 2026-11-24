@@ -27,10 +27,12 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
 from cogniverse_vespa.search_backend import VespaSearchBackend
+from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
     make_config_manager,
+    schema_full_name,
     schema_tensor_dim,
 )
 
@@ -913,13 +915,50 @@ def _grouped_body(total_count: int, root_children: list, **root) -> dict:
 
 
 @pytest.mark.parametrize(
+    "body",
+    [
+        _grouped_body(
+            3,
+            [{"id": "group:root:0", "relevance": 1.0}],
+            coverage={"coverage": 40, "degraded": {"timeout": True}},
+        ),
+        _grouped_body(
+            3,
+            [{"id": "group:root:0", "relevance": 1.0}],
+            errors=[{"code": 12, "summary": "Timed out"}],
+        ),
+    ],
+    ids=["degraded_by_timeout", "timeout_errors"],
+)
+def test_a_grouped_answer_out_of_time_raises_once(
+    vespa_instance, config_manager, mv_corpus, body
+):
+    def intercept(method, path, _body):
+        return (200, body) if path.startswith("/search/") else None
+
+    backend, proxy = _fault_backend(config_manager, vespa_instance, intercept)
+    try:
+        with pytest.raises(SearchTimedOut) as raised:
+            backend.search(_mv_query(10, "bigcorpus"))
+        assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+            schema_full_name(MV_PROFILE, MV_TENANT),
+            "float_float",
+            2.0,
+        )
+        assert _search_requests(proxy) == 1
+    finally:
+        backend.close()
+        proxy.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize(
     ("body", "message"),
     [
         (
             _grouped_body(
                 3,
                 [{"id": "group:root:0", "relevance": 1.0}],
-                coverage={"coverage": 40, "degraded": {"timeout": True}},
+                coverage={"coverage": 40, "degraded": {"non-ideal-state": True}},
             ),
             "Vespa query coverage degraded",
         ),
@@ -927,7 +966,7 @@ def _grouped_body(total_count: int, root_children: list, **root) -> dict:
             _grouped_body(
                 3,
                 [{"id": "group:root:0", "relevance": 1.0}],
-                errors=[{"code": 12, "summary": "Timed out"}],
+                errors=[{"code": 10, "summary": "Backend communication error"}],
             ),
             "Vespa query returned errors",
         ),

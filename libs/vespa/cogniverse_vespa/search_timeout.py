@@ -1,8 +1,11 @@
 """A Vespa query that ran out of its time budget.
 
-Vespa answers such a query with HTTP 504 and ``root.errors`` holding only
-code-12 ("Timed out") entries. The endpoint answered, so the query's own cost
-is the cause: callers neither retry it nor count it against the endpoint.
+Vespa answers such a query in one of two ways: HTTP 504 with ``root.errors``
+holding only code-12 ("Timed out") entries, or, when ranking ran out of time
+and Vespa kept the hits it had ranked, HTTP 200 with no errors and coverage
+degraded by timeout alone. Either way the endpoint answered, so the query's
+own cost is the cause: callers neither retry it nor count it against the
+endpoint.
 """
 
 from __future__ import annotations
@@ -47,21 +50,23 @@ class SearchTimedOut(RuntimeError):
 
 def vespa_timed_out(errors: Any, coverage: Any = None) -> bool:
     """Whether a Vespa answer's only fault is that the query ran out of time:
-    ``errors`` is a non-empty list of code-12 entries and ``coverage``, when
-    given and degraded, is degraded by timeout alone."""
-    if not isinstance(errors, list) or not errors:
-        return False
-    if not all(
+    every entry of ``errors`` (absent or a list) is code 12, ``coverage``,
+    when degraded, is degraded by timeout alone, and at least one of the two
+    reports the timeout."""
+    if errors is None:
+        errors = []
+    if not isinstance(errors, list) or not all(
         isinstance(error, Mapping) and error.get("code") == VESPA_TIMEOUT_CODE
         for error in errors
     ):
         return False
     degraded = coverage.get("degraded") if isinstance(coverage, Mapping) else None
     if degraded is None:
-        return True
+        degraded = {}
     if not isinstance(degraded, Mapping):
         return False
-    return all(name in _TIMEOUT_DEGRADATIONS for name, on in degraded.items() if on)
+    flags = {name for name, on in degraded.items() if on}
+    return flags <= _TIMEOUT_DEGRADATIONS and bool(errors or flags)
 
 
 def query_timeout_s(value: Any) -> Optional[float]:

@@ -5,7 +5,10 @@ Real Vespa, reached through a recording proxy so every query that reaches it
 is counted. Both tenants search the shipped video schema. This module's copy
 of the schema folder gives ``bm25_only`` a 1 ms budget, which Vespa answers
 with its timeout (HTTP 504, only error code 12), and leaves
-``bm25_no_description`` at the shipped 2 s.
+``bm25_no_description`` at the shipped 2 s. Vespa's other timeout answer, HTTP
+200 with the hits ranked before a heavy ranking ran out of time, needs a
+corpus far larger than a test feeds; the proxy replays the one recorded from
+the cluster (SOFT_TIMEOUT_ANSWER).
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.vespa_test_helpers import (
     NON_IDEAL_STATE_ANSWER,
+    SOFT_TIMEOUT_ANSWER,
     deploy_tenant_schema,
     make_config_manager,
     schema_full_name,
@@ -316,6 +320,88 @@ def test_the_agent_path_raises_a_timed_out_query_once(stack):
         timed_out.timeout_s,
         timed_out.correlation_id,
     ) == (SLOW_SCHEMA, OUT_OF_TIME, BUDGET_S, "image_search_agent:slow")
+    assert _queries_reaching(proxy, SLOW_SCHEMA) - before == 1
+
+
+@pytest.fixture
+def ranking_out_of_time(stack):
+    """Every query on the slow tenant's schema answered with Vespa's partial
+    answer for a ranking that ran out of time."""
+    proxy = stack["proxy"]
+
+    def partial(method, path, body):
+        if method != "POST" or not path.startswith("/search/"):
+            return None
+        if f" from {SLOW_SCHEMA} " not in json.loads(body or b"{}").get("yql", ""):
+            return None
+        return 200, SOFT_TIMEOUT_ANSWER
+
+    proxy.intercept = partial
+    yield proxy
+    proxy.intercept = None
+
+
+def test_a_partial_answer_out_of_time_raises_once_and_leaves_others_served(
+    stack, ranking_out_of_time
+):
+    proxy = ranking_out_of_time
+    before = _queries_reaching(proxy, SLOW_SCHEMA)
+    raised = []
+    for _ in range(6):
+        with pytest.raises(SearchTimedOut) as timed_out:
+            _search(stack, SLOW_TENANT, IN_TIME)
+        raised.append(timed_out.value)
+
+    assert [(e.schema, e.ranking, e.timeout_s) for e in raised] == [
+        (SLOW_SCHEMA, IN_TIME, 2.0)
+    ] * 6
+    assert _queries_reaching(proxy, SLOW_SCHEMA) - before == 6
+    assert _source_ids(_search(stack, OTHER_TENANT, IN_TIME)) == OTHER_RANKING
+    response = _route(stack["url"], SLOW_TENANT, IN_TIME)
+    assert (response.status_code, response.json()) == (
+        504,
+        {
+            "detail": {
+                "error": "search_timed_out",
+                "message": (
+                    "Ranking 'bm25_no_description' ran out of its 2 s budget for "
+                    "this query."
+                ),
+                "failure": "SearchTimedOut",
+                "profile": PROFILE,
+                "strategy": IN_TIME,
+                "timeout_s": 2.0,
+            }
+        },
+    )
+
+
+def test_the_agent_path_raises_a_partial_answer_out_of_time_once(
+    stack, ranking_out_of_time
+):
+    proxy = ranking_out_of_time
+    before = _queries_reaching(proxy, SLOW_SCHEMA)
+
+    with pytest.raises(SearchTimedOut) as raised:
+        vespa_search_post(
+            proxy.url,
+            {
+                "yql": f"select * from {SLOW_SCHEMA} where true",
+                "hits": 3,
+                "model.restrict": SLOW_SCHEMA,
+                "ranking.profile": IN_TIME,
+            },
+            10,
+            correlation_id="image_search_agent:slow",
+        )
+
+    timed_out = raised.value
+    assert (
+        timed_out.schema,
+        timed_out.ranking,
+        timed_out.timeout_s,
+        timed_out.correlation_id,
+    ) == (SLOW_SCHEMA, IN_TIME, None, "image_search_agent:slow")
     assert _queries_reaching(proxy, SLOW_SCHEMA) - before == 1
 
 

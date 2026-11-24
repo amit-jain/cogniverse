@@ -68,6 +68,17 @@ _TRANSIENT_SEARCH_ERRORS = (
 )
 
 
+def _answer_root(response: Any) -> Mapping:
+    """The ``root`` of a Vespa answer, or ``{}`` when the answer has none;
+    ``_healthy_response_root`` names a malformed answer."""
+    try:
+        body = response.get_json()
+    except AttributeError:
+        return {}
+    root = body.get("root") if isinstance(body, Mapping) else None
+    return root if isinstance(root, Mapping) else {}
+
+
 _SEARCH_CONTENT_TYPES = {
     "audio": ContentType.AUDIO,
     "code": ContentType.DOCUMENT,
@@ -1775,17 +1786,24 @@ class VespaSearchBackend(SearchBackend):
                     f"[{correlation_id}] Query has embeddings: {'input.query(q)' in body or 'input.query(qt)' in body}"
                 )
 
+                def out_of_time() -> SearchTimedOut:
+                    return SearchTimedOut(
+                        schema=schema_name,
+                        ranking=strategy_name,
+                        timeout_s=rank_config.get("timeout"),
+                        correlation_id=correlation_id,
+                    )
+
                 try:
-                    return self._send_query(body)
+                    response = self._send_query(body)
                 except VespaError as exc:
                     if exc.args and vespa_timed_out(exc.args[0]):
-                        raise SearchTimedOut(
-                            schema=schema_name,
-                            ranking=strategy_name,
-                            timeout_s=rank_config.get("timeout"),
-                            correlation_id=correlation_id,
-                        ) from exc
+                        raise out_of_time() from exc
                     raise
+                root = _answer_root(response)
+                if vespa_timed_out(root.get("errors"), root.get("coverage")):
+                    raise out_of_time()
+                return response
 
             if result_granularity == "source":
                 # Vespa groups every match by source; nearestNeighbor still

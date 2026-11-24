@@ -116,11 +116,12 @@ def vespa_search_post(
     resp = requests.post(
         f"{endpoint.rstrip('/')}/search/", json=params, timeout=timeout
     )
-    if resp.status_code == 504:
+    if resp.status_code in (200, 504):
         try:
-            root = resp.json().get("root") or {}
+            body = resp.json()
         except ValueError:
-            root = {}
+            body = None
+        root = (body.get("root") if isinstance(body, dict) else None) or {}
         if vespa_timed_out(root.get("errors"), root.get("coverage")):
             raise SearchTimedOut(
                 schema=params["model.restrict"],

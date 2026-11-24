@@ -720,12 +720,14 @@ and `VespaError` (an error answer, or an answer `_healthy_response_root`
 reads `root.errors` or degraded coverage in).
 
 A query that runs out of its time budget is not an endpoint fault. Vespa
-answers it with HTTP 504 and only code-12 errors; `vespa_timed_out`
-(`cogniverse_vespa.search_timeout`) recognises that answer, and the backend
-raises `SearchTimedOut` after one attempt, with `schema`, `ranking`,
-`timeout_s` (the strategy's budget) and `correlation_id`. It is neither
-retried nor counted. The media agents' `vespa_search_post` raises the same
-type for the same answer, with `timeout_s=None` when the query set no budget.
+answers it with HTTP 504 and only code-12 errors, or, when ranking ran out of
+time and it kept the hits ranked so far, with HTTP 200, no errors and coverage
+degraded by timeout alone. `vespa_timed_out`
+(`cogniverse_vespa.search_timeout`) recognises both, and the backend raises
+`SearchTimedOut` after one attempt, with `schema`, `ranking`, `timeout_s` (the
+strategy's budget) and `correlation_id`. It is neither retried nor counted. The
+media agents' `vespa_search_post` raises the same type for the same answers,
+with `timeout_s=None` when the query set no budget.
 
 ### Query Encoder Faults
 

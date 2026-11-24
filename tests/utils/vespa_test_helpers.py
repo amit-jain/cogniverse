@@ -448,6 +448,74 @@ NON_IDEAL_STATE_ANSWER = {
 }
 
 
+# A float_float query on 1,000 DOCCI images (tenant qp:docci) whose ranking
+# outran its 2 s budget: HTTP 200, no errors, coverage degraded by timeout
+# alone, the hits ranked before the soft timeout. Recorded from Vespa 8.668.5
+# on 2026-11-24 with a 200-token query.
+SOFT_TIMEOUT_ANSWER = {
+    "root": {
+        "id": "toplevel",
+        "relevance": 1.0,
+        "fields": {"totalCount": 319},
+        "coverage": {
+            "coverage": 32,
+            "documents": 319,
+            "degraded": {
+                "match-phase": False,
+                "timeout": True,
+                "adaptive-timeout": False,
+                "non-ideal-state": False,
+            },
+            "full": False,
+            "nodes": 1,
+            "results": 1,
+            "resultsFull": 0,
+        },
+        "children": [
+            {
+                "id": "id:content:image_colpali_mv_qp_docci::0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882_seg_0",
+                "relevance": 30.434998102486134,
+                "source": "cogniverse_content",
+                "fields": {
+                    "sddocname": "image_colpali_mv_qp_docci",
+                    "documentid": "id:content:image_colpali_mv_qp_docci::0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882_seg_0",
+                    "image_id": "0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882",
+                    "image_title": "test_03969.jpg",
+                    "source_url": "s3://cogniverse-ingest/qp:docci/0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882.jpg",
+                    "creation_timestamp": 1795507080927,
+                },
+            },
+            {
+                "id": "id:content:image_colpali_mv_qp_docci::d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6_seg_0",
+                "relevance": 30.31982032954693,
+                "source": "cogniverse_content",
+                "fields": {
+                    "sddocname": "image_colpali_mv_qp_docci",
+                    "documentid": "id:content:image_colpali_mv_qp_docci::d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6_seg_0",
+                    "image_id": "d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6",
+                    "image_title": "test_00432.jpg",
+                    "source_url": "s3://cogniverse-ingest/qp:docci/d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6.jpg",
+                    "creation_timestamp": 1795507080269,
+                },
+            },
+            {
+                "id": "id:content:image_colpali_mv_qp_docci::19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093_seg_0",
+                "relevance": 29.60606314241886,
+                "source": "cogniverse_content",
+                "fields": {
+                    "sddocname": "image_colpali_mv_qp_docci",
+                    "documentid": "id:content:image_colpali_mv_qp_docci::19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093_seg_0",
+                    "image_id": "19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093",
+                    "image_title": "test_03118.jpg",
+                    "source_url": "s3://cogniverse-ingest/qp:docci/19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093.jpg",
+                    "creation_timestamp": 1795507018143,
+                },
+            },
+        ],
+    }
+}
+
+
 class DegradeConfigQueries:
     """An ``InterceptFaultProxy`` intercept answering every search query on
     ``config_metadata`` with ``NON_IDEAL_STATE_ANSWER``, as Vespa answers

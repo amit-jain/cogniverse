@@ -9,13 +9,13 @@ mirroring the base search_backend._process_results contract.
 from __future__ import annotations
 
 import pytest
-from vespa.exceptions import VespaError
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchDegraded,
     vespa_hit_fields,
     vespa_search_children,
 )
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -113,7 +113,8 @@ async def test_document_text_search_raises_on_degraded_body(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_audio_transcript_search_raises_on_degraded_body(monkeypatch):
-    """search_audio must surface a soft-timeout through both except layers."""
+    """search_audio surfaces a soft timeout through both except layers as the
+    query that ran out of its ranking's budget."""
     from pathlib import Path
 
     from cogniverse_agents.audio_analysis_agent import (
@@ -188,10 +189,15 @@ async def test_audio_transcript_search_raises_on_degraded_body(monkeypatch):
         lambda: _ConnCtx(_DegradedHTTPResponse()),
     )
     backend._vespa_search_backend = search_backend
-    with pytest.raises(VespaError, match="errors"):
+    with pytest.raises(SearchTimedOut) as raised:
         await agent.search_audio(
             query="keynote speech", search_mode="transcript", limit=3
         )
+    assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+        "audio_content_t1_t1",
+        "transcript_search",
+        2.0,
+    )
 
 
 def test_a_hit_without_fields_raises_degraded_naming_the_hit():

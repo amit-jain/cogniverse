@@ -344,6 +344,10 @@ SCHEMA_REFERENCE_FIXTURES = {
         "Backend double registration and mutation fixtures",
         "audio_segment changed_after_registration mock_full test_schema video_frame workflow_test",
     ),
+    "tests/utils/vespa_test_helpers.py": (
+        "Vespa answer recorded from the cluster tenant qp:docci's image schema",
+        "image_colpali_mv_qp_docci",
+    ),
     "tests/utils/test_vllm_sidecar.py": (
         "Injected deployment return values for fixture wiring checks",
         "video_colpali_smol500_mv_frame_bright_probe_test video_colpali_smol500_mv_frame_bright_probe_test_bright_probe_test video_colpali_smol500_mv_frame_test_tenant",

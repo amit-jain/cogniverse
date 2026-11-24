@@ -1,8 +1,9 @@
 """Which Vespa answers mean "this query ran out of its time budget".
 
-The three timeout answers are verbatim from Vespa 8.668.5 (cluster probe
-2026-11-24, budgets 1 ms, 3 ms and 5 ms); the others mutate one property of
-them away.
+The three HTTP 504 timeout answers are verbatim from Vespa 8.668.5 (cluster
+probe 2026-11-24, budgets 1 ms, 3 ms and 5 ms), as is the HTTP 200 answer
+whose ranking outran its budget (SOFT_TIMEOUT_ANSWER); the others mutate one
+property of them away.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from cogniverse_vespa.search_timeout import (
     query_timeout_s,
     vespa_timed_out,
 )
-from tests.utils.vespa_test_helpers import NON_IDEAL_STATE_ANSWER
+from tests.utils.vespa_test_helpers import NON_IDEAL_STATE_ANSWER, SOFT_TIMEOUT_ANSWER
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -105,8 +106,28 @@ def test_vespas_timeout_answers_are_timeouts(answer):
     assert vespa_timed_out(answer["root"]["errors"]) is True
 
 
-def test_an_answer_with_no_errors_is_not_a_timeout():
+def test_a_partial_answer_whose_ranking_ran_out_of_time_is_a_timeout():
+    assert SOFT_TIMEOUT_ANSWER["root"].get("errors") is None
+    assert _timed_out(SOFT_TIMEOUT_ANSWER) is True
+
+
+def test_a_partial_answer_from_a_node_outside_its_ideal_state_is_not_a_timeout():
     assert _timed_out(NON_IDEAL_STATE_ANSWER) is False
+    answer = copy.deepcopy(SOFT_TIMEOUT_ANSWER)
+    answer["root"]["coverage"]["degraded"]["non-ideal-state"] = True
+    assert _timed_out(answer) is False
+
+
+def test_a_partial_answer_degraded_by_nothing_is_not_a_timeout():
+    answer = copy.deepcopy(SOFT_TIMEOUT_ANSWER)
+    answer["root"]["coverage"]["degraded"]["timeout"] = False
+    assert _timed_out(answer) is False
+
+
+def test_a_partial_answer_cut_by_match_phase_limits_is_not_a_timeout():
+    answer = copy.deepcopy(SOFT_TIMEOUT_ANSWER)
+    answer["root"]["coverage"]["degraded"]["match-phase"] = True
+    assert _timed_out(answer) is False
 
 
 def test_a_timeout_on_a_node_outside_its_ideal_state_is_an_endpoint_fault():
