@@ -28,6 +28,10 @@ from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
 from .token_pooling import pool_document_tokens
 
+# Most documents held before a feed when a source becomes one document per
+# frame, chunk or page.
+FEED_BATCH_SIZE = 50
+
 
 class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
     """
@@ -373,9 +377,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         documents_fed = 0
         errors = []
 
-        # Accumulate documents and feed in batches: one feed per ~50 segments
-        # instead of one Vespa round-trip (+ index-wait) per segment.
-        _FEED_BATCH_SIZE = 50
+        # One feed per FEED_BATCH_SIZE segments instead of one Vespa
+        # round-trip (+ index-wait) per segment.
         batch: list[Document] = []
 
         def _flush_batch() -> None:
@@ -437,14 +440,14 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 documents_processed += 1
 
                 # Queue for the next batch feed; flush at the batch boundary so
-                # at most _FEED_BATCH_SIZE documents are held at once.
+                # at most FEED_BATCH_SIZE documents are held at once.
                 batch.append(doc)
 
                 # Drop the per-segment embedding now — the document keeps the
                 # copy it needs; ColPali multi-vector output is ~370 KB/frame.
                 del embeddings
 
-                if len(batch) >= _FEED_BATCH_SIZE:
+                if len(batch) >= FEED_BATCH_SIZE:
                     _flush_batch()
                     gc.collect()
                 elif (idx + 1) % 20 == 0:
@@ -685,12 +688,15 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
         documents_processed = 0
         documents_fed = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
+        # A page holds about a thousand 320-dim patch vectors, so a book is fed
+        # FEED_BATCH_SIZE pages at a time rather than held whole.
         feed_batch: list[Document] = []
         errors = []
 
         for idx, page in enumerate(segments):
+            if len(feed_batch) >= FEED_BATCH_SIZE:
+                documents_fed += self._feed_documents(feed_batch, errors=errors)
+                feed_batch = []
             try:
                 page_path = Path(page.get("path", ""))
                 if not page_path.exists():

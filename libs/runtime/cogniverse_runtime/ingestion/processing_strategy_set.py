@@ -6,6 +6,8 @@ Container for processing strategies that works with any number and type of strat
 """
 
 import asyncio
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,33 @@ from cogniverse_core.ingestion.exceptions import (
 
 from .processor_base import BaseStrategy
 from .strategies import AUDIO_EXTENSIONS, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS
+
+
+def render_pdf_pages(pdf_path: Path, out_dir: Path, dpi: int) -> list[Path]:
+    """Render every page of ``pdf_path`` to ``out_dir/page_NNNN.png`` and
+    return the paths in page order.
+
+    poppler writes each page straight to disk, so no page image is held in
+    memory whatever the page count.
+    """
+    from pdf2image import convert_from_path
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pages = []
+    with tempfile.TemporaryDirectory(dir=out_dir) as rendering:
+        rendered = convert_from_path(
+            str(pdf_path),
+            dpi=dpi,
+            fmt="png",
+            output_folder=rendering,
+            output_file="page",
+            paths_only=True,
+        )
+        for page_number, path in enumerate(rendered, 1):
+            page_path = out_dir / f"page_{page_number:04d}.png"
+            os.replace(path, page_path)
+            pages.append(page_path)
+    return pages
 
 
 class ProcessingStrategySet:
@@ -575,8 +604,6 @@ class ProcessingStrategySet:
             return {"code_files": code_file_list}
 
         elif "document_page" in requirements:
-            from pdf2image import convert_from_path
-
             content_path = video_path
 
             if content_path.is_dir():
@@ -600,14 +627,11 @@ class ProcessingStrategySet:
             document_pages = []
             for pdf_path in pdf_files:
                 document_id = pdf_path.stem
-                out_dir = pages_dir / document_id
-                out_dir.mkdir(parents=True, exist_ok=True)
-                page_images = convert_from_path(str(pdf_path), dpi=dpi)
-                page_count = len(page_images)
-                for page_index, page_image in enumerate(page_images):
-                    page_number = page_index + 1
-                    page_path = out_dir / f"page_{page_number:04d}.png"
-                    page_image.save(page_path, format="PNG")
+                page_paths = await asyncio.to_thread(
+                    render_pdf_pages, pdf_path, pages_dir / document_id, dpi
+                )
+                page_count = len(page_paths)
+                for page_number, page_path in enumerate(page_paths, 1):
                     document_pages.append(
                         {
                             "document_id": document_id,

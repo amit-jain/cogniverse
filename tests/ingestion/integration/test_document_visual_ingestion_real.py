@@ -13,6 +13,7 @@ import asyncio
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 from cogniverse_agents.document_agent import DocumentAgent
@@ -20,6 +21,7 @@ from cogniverse_core.query.encoders import ColPaliQueryEncoder
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
+    FEED_BATCH_SIZE,
     EmbeddingGeneratorImpl,
 )
 from cogniverse_runtime.ingestion.strategies import (
@@ -28,7 +30,7 @@ from cogniverse_runtime.ingestion.strategies import (
     NoDescriptionStrategy,
     NoTranscriptionStrategy,
 )
-from cogniverse_vespa.ingestion_client import VespaPyClient
+from cogniverse_vespa.ingestion_client import VespaPyClient, document_namespace
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
@@ -169,6 +171,147 @@ def test_all_pages_embedded_and_fed(ingested):
     assert result.errors == [], result.errors
     assert result.documents_processed == 2
     assert result.documents_fed == 2
+
+
+FEED_TENANT = "docvis_feed_batches"
+BOOK_PAGES = 2 * FEED_BATCH_SIZE + 3
+
+
+class _RecordingFeeds(_BackendAdapter):
+    """Feeds through the real client and records each feed's size; feed
+    number ``refused`` goes to a schema the live Vespa does not have."""
+
+    def __init__(self, client: VespaPyClient, unknown: VespaPyClient, refused=None):
+        super().__init__(client)
+        self._live = client
+        self._unknown = unknown
+        self._refused = refused
+        self.batches: list[int] = []
+
+    def ingest_documents(self, documents, schema_name):
+        self.batches.append(len(documents))
+        refused = len(self.batches) == self._refused
+        self._client = self._unknown if refused else self._live
+        return super().ingest_documents(documents, schema_name)
+
+
+def _stored_ids(http_port: int, schema: str) -> set[str]:
+    ids, continuation = set(), None
+    while True:
+        params = {"wantedDocumentCount": 500, "fieldSet": "[id]"}
+        if continuation:
+            params["continuation"] = continuation
+        r = httpx.get(
+            f"http://localhost:{http_port}/document/v1/"
+            f"{document_namespace(schema)}/{schema}/docid",
+            params=params,
+            timeout=30,
+        )
+        r.raise_for_status()
+        body = r.json()
+        ids |= {d["id"].rsplit("::", 1)[-1] for d in body.get("documents", [])}
+        continuation = body.get("continuation")
+        if not continuation:
+            return ids
+
+
+def test_a_book_feeds_fifty_pages_at_a_time_and_names_a_refused_feed(
+    shared_vespa, tmp_path, tomoro_url
+):
+    """A refused feed names exactly its pages while the other feeds land; a
+    repeat stores every page once."""
+    from PIL import Image
+
+    full = deploy_tenant_schema(
+        shared_vespa, tenant_id=FEED_TENANT, base_schema_name="document_visual"
+    )
+    http_port = shared_vespa["http_port"]
+    book = tmp_path / "book.pdf"
+    shades = [
+        Image.new("RGB", (320, 440), color=(i, 255 - i, 128)) for i in range(BOOK_PAGES)
+    ]
+    shades[0].save(book, format="PDF", save_all=True, append_images=shades[1:])
+
+    seg = DocumentVisualSegmentationStrategy(max_files=10, dpi=72)
+    strategy_set = ProcessingStrategySet(
+        segmentation=seg,
+        transcription=NoTranscriptionStrategy(),
+        description=NoDescriptionStrategy(),
+        embedding=DocumentVisualEmbeddingStrategy(),
+    )
+
+    class Ctx:
+        profile_output_dir = tmp_path / "out"
+        logger = type(
+            "L",
+            (),
+            {
+                "info": staticmethod(lambda m: None),
+                "warning": staticmethod(lambda m: None),
+                "error": staticmethod(lambda m: None),
+            },
+        )()
+
+    pages = asyncio.run(strategy_set._process_segmentation(seg, book, None, Ctx()))[
+        "document_pages"
+    ]
+
+    def client(schema: str) -> VespaPyClient:
+        feeder = VespaPyClient(
+            config={
+                "schema_name": schema,
+                "base_schema_name": "document_visual",
+                "url": "http://localhost",
+                "port": http_port,
+                "schema_loader": FilesystemSchemaLoader(SCHEMAS_DIR),
+            }
+        )
+        feeder.connect()
+        return feeder
+
+    live = client(full)
+    unknown = client(schema_full_name("document_visual", "nosuch_feed_tenant"))
+
+    def generator(feeds: _RecordingFeeds) -> EmbeddingGeneratorImpl:
+        return EmbeddingGeneratorImpl(
+            config={
+                "embedding_model": COLPALI_MODEL,
+                "embedding_type": "multi_vector",
+                "model_loader": "colpali",
+                "schema_name": full,
+                "remote_inference_url": tomoro_url,
+            },
+            backend_client=feeds,
+        )
+
+    page_ids = [f"book_book_p{n}" for n in range(1, BOOK_PAGES + 1)]
+    second_feed = page_ids[FEED_BATCH_SIZE : 2 * FEED_BATCH_SIZE]
+
+    refusing = _RecordingFeeds(live, unknown, refused=2)
+    result = generator(refusing).generate_embeddings(
+        {"video_id": "book", "document_pages": pages}, output_dir=tmp_path
+    )
+    assert refusing.batches == [FEED_BATCH_SIZE, FEED_BATCH_SIZE, 3]
+    assert [(e["segment_id"], e["error_type"]) for e in result.errors] == [
+        (page_id, "FeedRejected") for page_id in second_feed
+    ]
+    assert (result.documents_processed, result.documents_fed) == (
+        BOOK_PAGES,
+        BOOK_PAGES - FEED_BATCH_SIZE,
+    )
+    assert _stored_ids(http_port, full) == set(page_ids) - set(second_feed)
+
+    healthy = _RecordingFeeds(live, unknown)
+    result = generator(healthy).generate_embeddings(
+        {"video_id": "book", "document_pages": pages}, output_dir=tmp_path
+    )
+    assert healthy.batches == [FEED_BATCH_SIZE, FEED_BATCH_SIZE, 3]
+    assert (result.errors, result.documents_processed, result.documents_fed) == (
+        [],
+        BOOK_PAGES,
+        BOOK_PAGES,
+    )
+    assert _stored_ids(http_port, full) == set(page_ids)
 
 
 @pytest.mark.asyncio

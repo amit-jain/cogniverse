@@ -10,7 +10,11 @@ Validates:
 6. Text extraction for PDF, TXT, and MD files
 """
 
+import asyncio
 import json
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -295,6 +299,170 @@ class TestDocumentVisualSegmentationDispatch:
             assert page["document_type"] == "pdf"
             assert Path(page["path"]).exists()
             assert page["filename"] == f"page_{page['page_number']:04d}.png"
+
+    @pytest.mark.asyncio
+    async def test_every_page_of_a_long_pdf_lands_under_its_own_number(self, tmp_path):
+        book = _write_pdf(tmp_path / "pdfs" / "book.pdf", BOOK_PAGES)
+
+        pages = await _render_pages(book, tmp_path / "out", dpi=20)
+
+        assert [(p["page_number"], p["page_count"], p["filename"]) for p in pages] == [
+            (n, BOOK_PAGES, f"page_{n:04d}.png") for n in range(1, BOOK_PAGES + 1)
+        ]
+        assert sorted(
+            p.name for p in (tmp_path / "out/document_pages/book").iterdir()
+        ) == [f"page_{n:04d}.png" for n in range(1, BOOK_PAGES + 1)]
+        assert [_nearest_page_colour(Path(p["path"])) for p in pages] == list(
+            range(BOOK_PAGES)
+        )
+
+    def test_rendering_a_long_pdf_holds_no_page_image_in_memory(self, tmp_path):
+        """60 letter pages at 150 dpi are about 6 MB each as pixels; holding
+        them all grows the process by about 1 GB."""
+        book = _write_pdf(tmp_path / "pdfs" / "book.pdf", BOOK_PAGES, (612, 792))
+
+        run = subprocess.run(
+            [sys.executable, "-c", _RENDER_AND_REPORT_GROWTH, str(book), str(tmp_path)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+
+        assert run.returncode == 0, run.stderr
+        pages, grown_kb = map(int, run.stdout.split())
+        assert pages == BOOK_PAGES
+        assert grown_kb < 50 * 1024, f"rendering grew the process by {grown_kb} KB"
+
+    @pytest.mark.asyncio
+    async def test_two_pdfs_render_at_once_without_blocking_the_loop(self, tmp_path):
+        book = _write_pdf(tmp_path / "pdfs" / "book.pdf", BOOK_PAGES, (612, 792))
+        leaflet = _write_pdf(tmp_path / "pdfs" / "leaflet.pdf", 3, (612, 792))
+        gaps, ticking = [], True
+
+        async def tick():
+            last = time.monotonic()
+            while ticking:
+                await asyncio.sleep(0.005)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        ticker = asyncio.create_task(tick())
+        rendered = await asyncio.gather(
+            _render_pages(book, tmp_path / "out", dpi=150),
+            _render_pages(leaflet, tmp_path / "out", dpi=150),
+        )
+        ticking = False
+        await ticker
+
+        assert [
+            [(p["document_id"], p["page_number"]) for p in r] for r in rendered
+        ] == [
+            [("book", n) for n in range(1, BOOK_PAGES + 1)],
+            [("leaflet", n) for n in (1, 2, 3)],
+        ]
+        assert [_nearest_page_colour(Path(p["path"])) for p in rendered[1]] == [
+            0,
+            1,
+            2,
+        ]
+        assert max(gaps) < 0.25, f"the event loop stalled for {max(gaps):.2f}s"
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_pdf_raises_and_leaves_no_page(self, tmp_path):
+        from pdf2image.exceptions import PDFPageCountError
+
+        broken = tmp_path / "pdfs" / "broken.pdf"
+        broken.parent.mkdir()
+        broken.write_bytes(b"not a pdf at all")
+
+        with pytest.raises(PDFPageCountError, match="Unable to get page count"):
+            await _render_pages(broken, tmp_path / "out", dpi=72)
+
+        assert list((tmp_path / "out/document_pages/broken").iterdir()) == []
+
+
+BOOK_PAGES = 60
+
+_RENDER_AND_REPORT_GROWTH = """
+import asyncio, resource, sys
+from pathlib import Path
+from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
+from cogniverse_runtime.ingestion.strategies import (
+    DocumentVisualEmbeddingStrategy, DocumentVisualSegmentationStrategy,
+    NoDescriptionStrategy, NoTranscriptionStrategy,
+)
+
+class Context:
+    profile_output_dir = Path(sys.argv[2]) / "out"
+    logger = type("L", (), {"info": staticmethod(lambda m: None),
+                            "warning": staticmethod(lambda m: None),
+                            "error": staticmethod(lambda m: None)})()
+
+strategy = DocumentVisualSegmentationStrategy(max_files=10, dpi=150)
+strategy_set = ProcessingStrategySet(
+    segmentation=strategy, transcription=NoTranscriptionStrategy(),
+    description=NoDescriptionStrategy(), embedding=DocumentVisualEmbeddingStrategy(),
+)
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+pages = asyncio.run(strategy_set._process_segmentation(strategy, Path(sys.argv[1]), None, Context()))
+after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(len(pages["document_pages"]), after - before)
+"""
+
+
+def _page_colour(index: int) -> tuple[int, int, int]:
+    """64 colours 80 apart on every channel, one per page."""
+    return (index % 4 * 80, index // 4 % 4 * 80, index // 16 % 4 * 80)
+
+
+def _write_pdf(path: Path, pages: int, size: tuple[int, int] = (300, 400)) -> Path:
+    from PIL import Image
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    images = [Image.new("RGB", size, color=_page_colour(i)) for i in range(pages)]
+    images[0].save(
+        path, format="PDF", save_all=True, append_images=images[1:], resolution=72
+    )
+    return path
+
+
+def _nearest_page_colour(page_png: Path) -> int:
+    """The page index whose colour the rendered page's centre is closest to."""
+    from PIL import Image
+
+    with Image.open(page_png) as image:
+        rgb = image.convert("RGB")
+        centre = rgb.getpixel((rgb.width // 2, rgb.height // 2))
+    return min(
+        range(64),
+        key=lambda i: sum((a - b) ** 2 for a, b in zip(centre, _page_colour(i))),
+    )
+
+
+async def _render_pages(pdf: Path, out_dir: Path, dpi: int) -> list[dict]:
+    strategy = DocumentVisualSegmentationStrategy(max_files=10, dpi=dpi)
+
+    class Context:
+        profile_output_dir = out_dir
+        logger = type(
+            "L",
+            (),
+            {
+                "info": staticmethod(lambda msg: None),
+                "warning": staticmethod(lambda msg: None),
+                "error": staticmethod(lambda msg: None),
+            },
+        )()
+
+    strategy_set = ProcessingStrategySet(
+        segmentation=strategy,
+        transcription=NoTranscriptionStrategy(),
+        description=NoDescriptionStrategy(),
+        embedding=DocumentVisualEmbeddingStrategy(),
+    )
+    result = await strategy_set._process_segmentation(strategy, pdf, None, Context())
+    return result["document_pages"]
 
 
 class TestDocumentSegmentationDispatch:
