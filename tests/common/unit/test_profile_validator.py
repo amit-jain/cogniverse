@@ -943,7 +943,7 @@ class TestRankingValidation:
             for name, profile in ranked.items()
         } == {
             "video_colpali_smol500_mv_frame": ("default", None),
-            "image_colpali_mv": ("float_float", None),
+            "image_colpali_mv": ("phased", None),
             "audio_clap_semantic": ("acoustic_similarity", None),
             "audio_embeddinggemma2": ("acoustic_similarity", None),
             "document_text_semantic": ("hybrid_float_bm25", None),

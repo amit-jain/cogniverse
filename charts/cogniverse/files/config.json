@@ -674,7 +674,7 @@
         }
       },
       "image_colpali_mv": {
-        "default_ranking": "float_float",
+        "default_ranking": "phased",
         "type": "image",
         "description": "ColPali multi-vector embeddings for image search. Loads images directly and generates 320-dim patch embeddings for fine-grained visual matching.",
         "schema_name": "image_colpali_mv",
