@@ -171,6 +171,51 @@ class IngestionBackendAdapter:
         }
 
 
+class RecordingFeeds(IngestionBackendAdapter):
+    """Feeds through ``client`` and records each feed's document ids in
+    order; feed number ``refused`` goes to ``unknown``, a client of a schema
+    the live Vespa does not have, which refuses every document."""
+
+    def __init__(self, client, unknown, refused: int | None = None):
+        super().__init__(client)
+        self._live = client
+        self._unknown = unknown
+        self._refused = refused
+        self.batches: List[List[str]] = []
+
+    def ingest_documents(self, documents, schema_name):
+        self.batches.append([document.id for document in documents])
+        refused = len(self.batches) == self._refused
+        self._client = self._unknown if refused else self._live
+        return super().ingest_documents(documents, schema_name)
+
+
+def stored_document_ids(http_port: int, schema: str) -> set:
+    """Every document id ``schema`` holds on the test Vespa, by visiting
+    document/v1 to the end."""
+    import httpx
+
+    from cogniverse_vespa.ingestion_client import document_namespace
+
+    ids, continuation = set(), None
+    while True:
+        params = {"wantedDocumentCount": 500, "fieldSet": "[id]"}
+        if continuation:
+            params["continuation"] = continuation
+        response = httpx.get(
+            f"http://localhost:{http_port}/document/v1/"
+            f"{document_namespace(schema)}/{schema}/docid",
+            params=params,
+            timeout=30,
+        )
+        response.raise_for_status()
+        body = response.json()
+        ids |= {d["id"].rsplit("::", 1)[-1] for d in body.get("documents", [])}
+        continuation = body.get("continuation")
+        if not continuation:
+            return ids
+
+
 def feed_text_documents(
     *,
     backend_client,

@@ -13,7 +13,6 @@ import asyncio
 import time
 from pathlib import Path
 
-import httpx
 import pytest
 
 from cogniverse_agents.document_agent import DocumentAgent
@@ -30,9 +29,14 @@ from cogniverse_runtime.ingestion.strategies import (
     NoDescriptionStrategy,
     NoTranscriptionStrategy,
 )
-from cogniverse_vespa.ingestion_client import VespaPyClient, document_namespace
+from cogniverse_vespa.ingestion_client import VespaPyClient
 from tests.fixtures.shipped_config import shipped_profiles_config
-from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
+from tests.utils.vespa_test_helpers import (
+    RecordingFeeds,
+    deploy_tenant_schema,
+    schema_full_name,
+    stored_document_ids,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -177,44 +181,6 @@ FEED_TENANT = "docvis_feed_batches"
 BOOK_PAGES = 2 * FEED_BATCH_SIZE + 3
 
 
-class _RecordingFeeds(_BackendAdapter):
-    """Feeds through the real client and records each feed's size; feed
-    number ``refused`` goes to a schema the live Vespa does not have."""
-
-    def __init__(self, client: VespaPyClient, unknown: VespaPyClient, refused=None):
-        super().__init__(client)
-        self._live = client
-        self._unknown = unknown
-        self._refused = refused
-        self.batches: list[int] = []
-
-    def ingest_documents(self, documents, schema_name):
-        self.batches.append(len(documents))
-        refused = len(self.batches) == self._refused
-        self._client = self._unknown if refused else self._live
-        return super().ingest_documents(documents, schema_name)
-
-
-def _stored_ids(http_port: int, schema: str) -> set[str]:
-    ids, continuation = set(), None
-    while True:
-        params = {"wantedDocumentCount": 500, "fieldSet": "[id]"}
-        if continuation:
-            params["continuation"] = continuation
-        r = httpx.get(
-            f"http://localhost:{http_port}/document/v1/"
-            f"{document_namespace(schema)}/{schema}/docid",
-            params=params,
-            timeout=30,
-        )
-        r.raise_for_status()
-        body = r.json()
-        ids |= {d["id"].rsplit("::", 1)[-1] for d in body.get("documents", [])}
-        continuation = body.get("continuation")
-        if not continuation:
-            return ids
-
-
 def test_a_book_feeds_fifty_pages_at_a_time_and_names_a_refused_feed(
     shared_vespa, tmp_path, tomoro_url
 ):
@@ -272,7 +238,7 @@ def test_a_book_feeds_fifty_pages_at_a_time_and_names_a_refused_feed(
     live = client(full)
     unknown = client(schema_full_name("document_visual", "nosuch_feed_tenant"))
 
-    def generator(feeds: _RecordingFeeds) -> EmbeddingGeneratorImpl:
+    def generator(feeds: RecordingFeeds) -> EmbeddingGeneratorImpl:
         return EmbeddingGeneratorImpl(
             config={
                 "embedding_model": COLPALI_MODEL,
@@ -287,11 +253,17 @@ def test_a_book_feeds_fifty_pages_at_a_time_and_names_a_refused_feed(
     page_ids = [f"book_book_p{n}" for n in range(1, BOOK_PAGES + 1)]
     second_feed = page_ids[FEED_BATCH_SIZE : 2 * FEED_BATCH_SIZE]
 
-    refusing = _RecordingFeeds(live, unknown, refused=2)
+    feeds = [
+        page_ids[:FEED_BATCH_SIZE],
+        second_feed,
+        page_ids[2 * FEED_BATCH_SIZE :],
+    ]
+
+    refusing = RecordingFeeds(live, unknown, refused=2)
     result = generator(refusing).generate_embeddings(
         {"video_id": "book", "document_pages": pages}, output_dir=tmp_path
     )
-    assert refusing.batches == [FEED_BATCH_SIZE, FEED_BATCH_SIZE, 3]
+    assert refusing.batches == feeds
     assert [(e["segment_id"], e["error_type"]) for e in result.errors] == [
         (page_id, "FeedRejected") for page_id in second_feed
     ]
@@ -299,19 +271,19 @@ def test_a_book_feeds_fifty_pages_at_a_time_and_names_a_refused_feed(
         BOOK_PAGES,
         BOOK_PAGES - FEED_BATCH_SIZE,
     )
-    assert _stored_ids(http_port, full) == set(page_ids) - set(second_feed)
+    assert stored_document_ids(http_port, full) == set(page_ids) - set(second_feed)
 
-    healthy = _RecordingFeeds(live, unknown)
+    healthy = RecordingFeeds(live, unknown)
     result = generator(healthy).generate_embeddings(
         {"video_id": "book", "document_pages": pages}, output_dir=tmp_path
     )
-    assert healthy.batches == [FEED_BATCH_SIZE, FEED_BATCH_SIZE, 3]
+    assert healthy.batches == feeds
     assert (result.errors, result.documents_processed, result.documents_fed) == (
         [],
         BOOK_PAGES,
         BOOK_PAGES,
     )
-    assert _stored_ids(http_port, full) == set(page_ids)
+    assert stored_document_ids(http_port, full) == set(page_ids)
 
 
 @pytest.mark.asyncio

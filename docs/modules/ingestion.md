@@ -454,7 +454,7 @@ sequenceDiagram
     deactivate Generator
 
     Generator->>Generator: _create_segment_document(video_id, segment, embeddings, transcript, description, source_url) -> Document
-    Generator->>Generator: batch.append(doc)
+    Generator->>Generator: FeedBatches.add(doc)
 
     opt batch reaches FEED_BATCH_SIZE (50) or loop ends
         Generator->>Backend: _feed_documents(batch, errors) -> backend_client.ingest_documents(documents, schema_name)
@@ -469,9 +469,15 @@ sequenceDiagram
 
 - **Frame/Chunk/Window** (`_process_multi_documents` / `_process_single_document`, default path): ColPali multi-vector per frame, ColQwen multi-vector per chunk, or EmbeddingGemma 2 single-vector per chunk — dispatch is by `storage_mode` (`multi_doc` vs `single_doc`), not a `processing_type` field
 - **Document ColBERT** (`document_files` present → `_process_document_segments`): ColBERT 128-dim per-token multi-vector for text documents
-- **Document Visual ColPali** (`document_pages` present → `_process_document_visual_segments`): ColPali (Tomoro ColQwen3) 320-dim per-patch multi-vector for PDF pages rendered to images (`DocumentVisualSegmentationStrategy` → `DocumentVisualEmbeddingStrategy`), fed `FEED_BATCH_SIZE` pages at a time
+- **Document Visual ColPali** (`document_pages` present → `_process_document_visual_segments`): ColPali (Tomoro ColQwen3) 320-dim per-patch multi-vector for PDF pages rendered to images (`DocumentVisualSegmentationStrategy` → `DocumentVisualEmbeddingStrategy`)
 - **Code ColBERT** (`code_files` present → `_process_code_segments`): LateOn-Code-edge 48-dim per-token multi-vector for source-code chunks (`CodeSegmentationStrategy` → `CodeTextEmbeddingStrategy`)
 - **Audio Dual** (`audio_files` present → `_process_audio_segments`): CLAP 512-dim acoustic single-vector + ColBERT 128-dim semantic multi-vector for audio content. The transcription result also supplies `audio_language` and `audio_duration`, which land in the schema fields of the same names. A profile that binds `inference_services.acoustic_embedding` fails the document when that service errors; without a bound service the acoustic vector is absent and the semantic document still feeds. A clip whose transcript is empty (no speech) feeds one document carrying the acoustic vector alone, with an empty `audio_transcript` and no semantic tensor, so it is found by sound; with neither a transcript nor an acoustic vector the clip fails, naming that nothing could index it.
+
+Every path feeds through `FeedBatches`: a source's documents go to the backend
+`FEED_BATCH_SIZE` (50) at a time, so a source that becomes many documents (a
+long text or transcript split into windows, a book's pages, a video's frames)
+holds at most one batch. Each document the backend rejects is recorded as a
+`FeedRejected` error under its id, and the other feeds still land.
 
 ---
 

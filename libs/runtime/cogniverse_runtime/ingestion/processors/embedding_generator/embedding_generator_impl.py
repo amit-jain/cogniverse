@@ -29,8 +29,35 @@ from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
 from .token_pooling import pool_document_tokens
 
 # Most documents held before a feed when a source becomes one document per
-# frame, chunk or page.
+# frame, chunk, page or window.
 FEED_BATCH_SIZE = 50
+
+
+class FeedBatches:
+    """A source's documents, fed FEED_BATCH_SIZE at a time, so a source that
+    becomes many documents never holds more than one batch. ``feed`` records
+    the documents the backend rejects into ``errors``."""
+
+    def __init__(self, feed: Callable[..., int], errors: list):
+        self._feed = feed
+        self._errors = errors
+        self._batch: list[Document] = []
+        self.fed = 0
+
+    def add(self, document: Document) -> bool:
+        """Queue ``document``; feed the batch once it is full. True when this
+        call fed."""
+        self._batch.append(document)
+        if len(self._batch) < FEED_BATCH_SIZE:
+            return False
+        self.flush()
+        return True
+
+    def flush(self) -> None:
+        """Feed whatever is queued."""
+        if self._batch:
+            batch, self._batch = self._batch, []
+            self.fed += self._feed(batch, errors=self._errors)
 
 
 class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
@@ -374,18 +401,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         )
 
         documents_processed = 0
-        documents_fed = 0
         errors = []
-
-        # One feed per FEED_BATCH_SIZE segments instead of one Vespa
-        # round-trip (+ index-wait) per segment.
-        batch: list[Document] = []
-
-        def _flush_batch() -> None:
-            nonlocal documents_fed
-            if batch:
-                documents_fed += self._feed_documents(batch, errors=errors)
-                batch.clear()
+        feeds = FeedBatches(self._feed_documents, errors)
 
         # Get additional data
         transcript_data = video_data.get("transcript", {})
@@ -439,16 +456,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
                 documents_processed += 1
 
-                # Queue for the next batch feed; flush at the batch boundary so
-                # at most FEED_BATCH_SIZE documents are held at once.
-                batch.append(doc)
-
                 # Drop the per-segment embedding now — the document keeps the
                 # copy it needs; ColPali multi-vector output is ~370 KB/frame.
                 del embeddings
 
-                if len(batch) >= FEED_BATCH_SIZE:
-                    _flush_batch()
+                if feeds.add(doc):
                     gc.collect()
                 elif (idx + 1) % 20 == 0:
                     # Force a cycle collection so generational GC reclaims any
@@ -462,14 +474,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     segment_failure(self._segment_document_id(video_id, idx), e)
                 )
 
-        # Flush any remaining documents from the final partial batch.
-        _flush_batch()
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=video_id,
             total_documents=len(segments),
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,  # Set by caller
             errors=errors,
             metadata={"num_segments": len(segments)},
@@ -585,11 +596,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             )
 
         documents_processed = 0
-        documents_fed = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         total_documents = 0
 
@@ -649,7 +657,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("source_url", video_data["source_url"])
 
                     documents_processed += 1
-                    feed_batch.append(doc)
+                    feeds.add(doc)
 
             except Exception as e:
                 total_documents += 1
@@ -660,13 +668,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     )
                 )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_documents": len(segments), "num_windows": total_documents},
@@ -687,16 +695,10 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         content_id = video_data.get("video_id", "unknown")
 
         documents_processed = 0
-        documents_fed = 0
-        # A page holds about a thousand 320-dim patch vectors, so a book is fed
-        # FEED_BATCH_SIZE pages at a time rather than held whole.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         for idx, page in enumerate(segments):
-            if len(feed_batch) >= FEED_BATCH_SIZE:
-                documents_fed += self._feed_documents(feed_batch, errors=errors)
-                feed_batch = []
             try:
                 page_path = Path(page.get("path", ""))
                 if not page_path.exists():
@@ -743,7 +745,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 doc.add_metadata("page_count", page.get("page_count", len(segments)))
 
                 documents_processed += 1
-                feed_batch.append(doc)
+                feeds.add(doc)
 
             except Exception as e:
                 self.logger.error(f"Error processing page {idx}: {e}")
@@ -755,13 +757,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     )
                 )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=len(segments),
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_pages": len(segments)},
@@ -790,11 +792,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             )
 
         documents_processed = 0
-        documents_fed = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         total_documents = 0
 
@@ -847,7 +846,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     doc.add_metadata("chunk_end", end)
 
                     documents_processed += 1
-                    feed_batch.append(doc)
+                    feeds.add(doc)
 
             except Exception as e:
                 total_documents += 1
@@ -856,13 +855,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     segment_failure(f"{content_id}_{seg.get('document_id', idx)}", e)
                 )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_documents": len(segments), "num_windows": total_documents},
@@ -934,12 +933,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         transcript_text = transcript_data.get("full_text", "")
 
         documents_processed = 0
-        documents_fed = 0
         total_documents = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         for idx, audio_info in enumerate(segments):
             try:
@@ -1030,7 +1026,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("source_url", video_data["source_url"])
 
                     documents_processed += 1
-                    feed_batch.append(doc)
+                    feeds.add(doc)
 
             except Exception as e:
                 total_documents += 1
@@ -1041,13 +1037,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     )
                 )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_audio_files": len(segments), "num_windows": total_documents},
@@ -1073,8 +1069,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         transcript_data = video_data.get("transcript") or {}
         spoken = transcript_data.get("segments") or []
 
-        feed_batch: list[Document] = []
         errors: list[dict[str, str]] = []
+        feeds = FeedBatches(self._feed_documents, errors)
         total_documents = 0
         documents_processed = 0
         for idx, audio_info in enumerate(segments):
@@ -1136,7 +1132,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("audio_language", str(language))
                     if video_data.get("source_url"):
                         doc.add_metadata("source_url", video_data["source_url"])
-                    feed_batch.append(doc)
+                    feeds.add(doc)
                     documents_processed += 1
             except Exception as e:
                 total_documents += 1
@@ -1147,12 +1143,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     )
                 )
 
-        documents_fed = self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_audio_files": len(segments), "num_windows": total_documents},
