@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -802,6 +803,204 @@ async def upload_video(
         response["status"] = "queued"
         response["wait_timed_out"] = False
     return response
+
+
+_ITEM_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def _tenant_content_schemas(tenant_id: str, config_manager: ConfigManager) -> tuple:
+    """The tenant's profile names and the base schemas they store into."""
+    config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    backend = config.get("backend", {})
+    profiles = backend.get("profiles", {}) if isinstance(backend, dict) else {}
+    if not isinstance(profiles, dict):
+        raise _UploadProfileConfigurationError(
+            f"tenant {tenant_id!r} has no usable backend profile catalog"
+        )
+    schemas = sorted(
+        {
+            profile["schema_name"]
+            for profile in profiles.values()
+            if isinstance(profile, dict) and profile.get("schema_name")
+        }
+    )
+    return sorted(profiles), schemas
+
+
+def _delete_item_documents(
+    tenant_id: str,
+    item_id: str,
+    backend_name: str,
+    schemas: list,
+    config_manager: ConfigManager,
+    schema_loader: SchemaLoader,
+) -> Dict[str, int]:
+    """Delete the item's documents from each deployed schema of the tenant;
+    the count per schema that held any."""
+    backend = BackendRegistry.get_instance().get_ingestion_backend(
+        backend_name,
+        tenant_id=tenant_id,
+        config_manager=config_manager,
+        schema_loader=schema_loader,
+    )
+    removed: Dict[str, int] = {}
+    for schema in schemas:
+        if not backend.schema_exists(schema_name=schema, tenant_id=tenant_id):
+            continue
+        count = backend.delete_item_documents(schema, item_id)
+        if count:
+            removed[schema] = count
+    return removed
+
+
+@router.delete("/items/{item_id}")
+async def delete_item(
+    item_id: str,
+    tenant_id: str = Query(..., description="Tenant that stores the item."),
+    config_manager: ConfigManager = Depends(get_config_manager_dependency),
+    schema_loader: SchemaLoader = Depends(get_schema_loader_dependency),
+) -> Dict[str, Any]:
+    """Delete one uploaded item of ``tenant_id``: its documents in every
+    profile's schema, the graph edges extracted from it, its idempotency
+    markers and its stored file and keyframes. ``item_id`` is the sha256 of
+    the uploaded bytes, the source id its search results carry.
+
+    409 while an ingest of the item is in flight. 404 when the tenant stores
+    nothing under the id. A store that fails mid-way answers 503 naming the
+    step and what was already removed; a repeat of the call removes the rest.
+    Afterwards the same file uploads as new. Graph nodes are kept: a node is
+    shared by every item naming its entity.
+    """
+    try:
+        tenant = require_tenant_id(tenant_id, source="/ingestion/items")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not _ITEM_ID.fullmatch(item_id):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Item id {item_id!r} is not the sha256 of an upload "
+            "(64 lowercase hex characters).",
+        )
+    await assert_tenant_exists(tenant)
+
+    from botocore.exceptions import BotoCoreError, ClientError
+    from redis.exceptions import RedisError
+
+    from cogniverse_core.redis_client import get_redis
+    from cogniverse_runtime.ingestion_worker import idempotency, minio_client
+    from cogniverse_runtime.routers.graph import get_graph_manager
+
+    removed: Dict[str, Any] = {
+        "documents": {},
+        "graph_edges": 0,
+        "markers": 0,
+        "objects": 0,
+    }
+
+    def incomplete(step: str, exc: BaseException) -> HTTPException:
+        return failure_response(
+            503,
+            "item_delete_incomplete",
+            f"Deleting item {item_id} of tenant {tenant} stopped at step "
+            f"'{step}'; repeat the call to remove the rest.",
+            exc,
+            tenant_id=tenant,
+            item_id=item_id,
+            step=step,
+            removed=removed,
+        )
+
+    try:
+        sys_cfg = await asyncio.to_thread(config_manager.get_system_config)
+        profiles, schemas = await asyncio.to_thread(
+            _tenant_content_schemas, tenant, config_manager
+        )
+    except Exception as exc:
+        raise _upload_profile_unavailable(exc, tenant) from exc
+    if not sys_cfg.redis_url or not sys_cfg.minio_endpoint:
+        raise HTTPException(
+            status_code=503,
+            detail="/ingestion/items requires the redis queue and MinIO "
+            "object store to be deployed.",
+        )
+
+    try:
+        upload_urls = await asyncio.to_thread(
+            minio_client.item_upload_urls, tenant, item_id
+        )
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
+        raise incomplete("list_objects", exc) from exc
+    marker_keys = [
+        idempotency.compute_sha(url, profile, tenant)
+        for url in upload_urls
+        for profile in profiles
+    ]
+    try:
+        redis = await get_redis(sys_cfg.redis_url)
+        in_flight = await idempotency.inflight_ingest_ids(redis, marker_keys)
+    except RedisError as exc:
+        raise incomplete("check_in_flight", exc) from exc
+    if in_flight:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "item_ingest_in_flight",
+                "message": f"Item {item_id} of tenant {tenant} is being "
+                "ingested; delete it once the ingest has finished.",
+                "ingest_ids": in_flight,
+            },
+        )
+
+    try:
+        removed["documents"] = await asyncio.to_thread(
+            _delete_item_documents,
+            tenant,
+            item_id,
+            sys_cfg.search_backend or "vespa",
+            schemas,
+            config_manager,
+            schema_loader,
+        )
+    except Exception as exc:
+        raise incomplete("documents", exc) from exc
+
+    try:
+        graph = await asyncio.to_thread(get_graph_manager, tenant, deploy=False)
+        removed["graph_edges"] = await asyncio.to_thread(
+            graph.delete_edges_from, item_id
+        )
+    except Exception as exc:
+        raise incomplete("graph_edges", exc) from exc
+
+    try:
+        removed["markers"] = await idempotency.clear_markers(redis, marker_keys)
+    except RedisError as exc:
+        raise incomplete("markers", exc) from exc
+
+    try:
+        removed["objects"], refused = await asyncio.to_thread(
+            minio_client.delete_item_objects, tenant, item_id
+        )
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
+        raise incomplete("objects", exc) from exc
+    if refused:
+        raise incomplete(
+            "objects",
+            RuntimeError(f"object store refused {len(refused)} deletes: {refused}"),
+        )
+
+    if not (
+        removed["documents"]
+        or removed["graph_edges"]
+        or removed["markers"]
+        or removed["objects"]
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Tenant {tenant} stores no item {item_id}.",
+        )
+    logger.info("Deleted item %s of tenant %s: %s", item_id, tenant, removed)
+    return {"tenant_id": tenant, "item_id": item_id, **removed}
 
 
 # Hard cap on the verbatim evidence_span captured per SegmentRecord.

@@ -2477,10 +2477,6 @@ class VespaSearchBackend(SearchBackend):
             RuntimeError: A page could not be read in full
         """
         target_schema = schema or self.schema_name
-        visit_url = (
-            f"{self.backend_url}:{self.backend_port}"
-            f"/document/v1/content/{target_schema}/docid"
-        )
         # Each filter value is escaped via _yql_scalar (yql_quote for strings,
         # a finite-checked literal for numbers), so a value with an embedded
         # quote can't break the selection expression or inject into it.
@@ -2494,6 +2490,37 @@ class VespaSearchBackend(SearchBackend):
         }
         if fields:
             params["fieldSet"] = f"{target_schema}:{','.join(fields)}"
+        yield from self._visit_documents(target_schema, params, max_documents)
+
+    def iter_document_ids(self, schema: str, id_prefix: str) -> Iterator[str]:
+        """Yield the id of every document of ``schema`` whose id is
+        ``id_prefix`` or starts with ``id_prefix`` and an underscore: the
+        documents one ingested item is stored as.
+
+        Raises:
+            RuntimeError: A page could not be read in full
+        """
+        if not id_prefix:
+            raise ValueError("iter_document_ids requires a non-empty id_prefix")
+        pattern = f"^{re.escape(id_prefix)}(_|$)"
+        params = {
+            "selection": f"id.specific =~ {yql_quote(pattern)}",
+            "fieldSet": "[id]",
+        }
+        for document in self._visit_documents(schema, params, None):
+            yield document["id"].rsplit("::", 1)[-1]
+
+    def _visit_documents(
+        self,
+        target_schema: str,
+        params: Dict[str, Any],
+        max_documents: Optional[int],
+    ) -> Iterator[Dict[str, Any]]:
+        """Page through a Document v1 visit of ``target_schema``."""
+        visit_url = (
+            f"{self.backend_url}:{self.backend_port}"
+            f"/document/v1/content/{target_schema}/docid"
+        )
         remaining = max_documents
         continuation = None
         while remaining is None or remaining > 0:

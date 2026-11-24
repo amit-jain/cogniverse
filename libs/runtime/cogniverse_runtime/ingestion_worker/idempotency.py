@@ -240,6 +240,28 @@ async def clear_done(redis: aioredis.Redis, sha: str) -> None:
     await redis.delete(f"{DONE_KEY_PREFIX}{sha}", f"{INFLIGHT_KEY_PREFIX}{sha}")
 
 
+async def inflight_ingest_ids(redis: aioredis.Redis, shas: list[str]) -> list[str]:
+    """The ingest ids in flight for any of ``shas``, in the order given."""
+    if not shas:
+        return []
+    held = await redis.mget([f"{INFLIGHT_KEY_PREFIX}{sha}" for sha in shas])
+    return [ingest_id for ingest_id in held if ingest_id]
+
+
+async def clear_markers(redis: aioredis.Redis, shas: list[str]) -> int:
+    """Remove the done, in-flight and submitted markers of ``shas`` so each
+    submission they key ingests afresh. Returns how many keys were removed."""
+    if not shas:
+        return 0
+    return await redis.delete(
+        *[
+            f"{prefix}{sha}"
+            for sha in shas
+            for prefix in (DONE_KEY_PREFIX, INFLIGHT_KEY_PREFIX, SUBMITTED_KEY_PREFIX)
+        ]
+    )
+
+
 async def delete_tenant_state(redis: aioredis.Redis, tenant_id: str) -> int:
     """Mark ``tenant_id`` deleted, then remove its ingest state: the status
     stream and terminal record of every ingest in its index, the index, its

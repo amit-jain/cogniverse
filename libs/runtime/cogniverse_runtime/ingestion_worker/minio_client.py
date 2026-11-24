@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
+import re
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
@@ -32,6 +33,7 @@ _REMOVAL_TIMEOUTS = {
     "retries": {"max_attempts": 2, "mode": "standard"},
 }
 _DELETE_BATCH = 1000
+_ITEM_ID = re.compile(r"[0-9a-f]{64}")
 
 
 def _client(**client_config):
@@ -261,6 +263,68 @@ def delete_tenant_objects(
         for error in answer.get("Errors", []):
             refused[error["Key"]] = f"{error.get('Code')}: {error.get('Message')}"
     return len(keys) - len(refused), refused
+
+
+def item_upload_urls(
+    tenant_id: str, item_id: str, *, bucket: Optional[str] = None
+) -> list[str]:
+    """The ``s3://`` URL of every stored upload of ``item_id`` (the sha256 of
+    its bytes): one per file suffix it was uploaded with."""
+    bucket_name = bucket or _default_bucket()
+    prefix = f"{_tenant_prefix(tenant_id)}{_item_stem(item_id)}"
+    client = _client(**_REMOVAL_TIMEOUTS)
+    return [
+        f"s3://{bucket_name}/{key}"
+        for key, _ in _objects_under(client, bucket_name, prefix)
+        if Path(key).stem == item_id
+    ]
+
+
+def delete_item_objects(
+    tenant_id: str, item_id: str, *, bucket: Optional[str] = None
+) -> tuple[int, dict[str, str]]:
+    """Delete the stored uploads and keyframes of ``item_id`` (the sha256 of
+    its bytes) under ``tenant_id``.
+
+    Returns how many objects were deleted and, for each one the store refused
+    to delete, its key and the store's reason. A store that cannot be listed
+    or reached raises; a repeat of the call deletes the rest.
+    """
+    bucket_name = bucket or _default_bucket()
+    tenant_prefix = _tenant_prefix(tenant_id)
+    stem = _item_stem(item_id)
+    client = _client(**_REMOVAL_TIMEOUTS)
+    keys = [
+        key
+        for key, _ in _objects_under(client, bucket_name, f"{tenant_prefix}{stem}")
+        if Path(key).stem == item_id
+    ]
+    keys += [
+        key
+        for key, _ in _objects_under(
+            client, bucket_name, f"{tenant_prefix}keyframes/{stem}/"
+        )
+    ]
+    refused: dict[str, str] = {}
+    for start in range(0, len(keys), _DELETE_BATCH):
+        answer = client.delete_objects(
+            Bucket=bucket_name,
+            Delete={
+                "Objects": [
+                    {"Key": key} for key in keys[start : start + _DELETE_BATCH]
+                ],
+                "Quiet": True,
+            },
+        )
+        for error in answer.get("Errors", []):
+            refused[error["Key"]] = f"{error.get('Code')}: {error.get('Message')}"
+    return len(keys) - len(refused), refused
+
+
+def _item_stem(item_id: str) -> str:
+    if not _ITEM_ID.fullmatch(item_id or ""):
+        raise ValueError(f"{item_id!r} is not a sha256 item id")
+    return item_id
 
 
 def tenant_prefix_usage(*, bucket: Optional[str] = None) -> dict[str, tuple[int, int]]:

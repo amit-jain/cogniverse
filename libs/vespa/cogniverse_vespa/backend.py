@@ -711,6 +711,25 @@ class VespaBackend(Backend):
             return True
         raise RuntimeError(f"Failed to delete {route}: Vespa returned HTTP {status}")
 
+    def delete_item_documents(self, schema_name: str, item_id: str) -> int:
+        """Delete every document one ingested item is stored as in this
+        tenant's ``schema_name``: those whose id is ``item_id`` or starts
+        with ``item_id`` and an underscore. Returns how many were deleted.
+
+        Nothing is deployed. A visit or a delete that fails raises; the
+        documents deleted before it stay deleted and a repeat deletes the
+        rest.
+        """
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            target, _ = self._live_route(schema_name)
+            document_ids = list(
+                self._initialize_search_backend().iter_document_ids(target, item_id)
+            )
+            for document_id in document_ids:
+                self.delete_live_document(document_id, schema_name)
+        return len(document_ids)
+
     def get_schema_info(self) -> Dict[str, Any]:
         """
         Get Vespa schema information.

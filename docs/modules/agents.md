@@ -3343,6 +3343,11 @@ take a zero-arg callable resolving the tenant's backend through
 down that resolver, so a manager cached for the process never holds an
 instance the registry may close.
 
+`GraphManager.delete_edges_from(source_doc_id)` deletes every edge extracted
+from one source and returns the count; nodes stay, since a node is shared by
+every source naming its entity. A failed query or delete raises and a repeat
+deletes the rest.
+
 ### Document graph extraction
 
 **Location**: `libs/agents/cogniverse_agents/graph/doc_extractor.py`

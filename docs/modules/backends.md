@@ -1773,6 +1773,12 @@ raises `RuntimeError` naming the visit route and continuation instead of ending
 the read early. `export_embeddings()` collects `iter_documents()` into a list,
 leaving out tensor fields when `include_embeddings` is False.
 
+`delete_item_documents(schema_name, item_id)` deletes every document one
+ingested item is stored as in the tenant's schema — ids equal to `item_id` or
+beginning with it and an underscore, found with
+`VespaSearchBackend.iter_document_ids` — and returns the count. It deploys
+nothing; a failed visit or delete raises and a repeat deletes the rest.
+
 Search retries use the `RetryConfig` supplied to the constructor, including
 after `initialize()` is called. Reconstructed results retain the query content
 type; memory, wiki, and code profiles produce `ContentType.DOCUMENT`, not

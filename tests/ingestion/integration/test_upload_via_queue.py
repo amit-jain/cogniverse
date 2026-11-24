@@ -2488,3 +2488,495 @@ class TestMinioOffload:
         assert set(recorded) == {"thread"}
         # to_thread offload => real MinIO put ran on a worker thread, not the loop.
         assert recorded["thread"] != loop_thread
+
+
+SECOND_UPLOAD_FILENAME = "second-real-video.mp4"
+SECOND_EXPECTED_CHUNKS = 2
+OTHER_TENANT_ID = "test_upload_queue_other"
+
+
+@pytest.fixture(scope="module")
+def second_video_path(tmp_path_factory) -> Path:
+    """A 45-second cut of the tracked video: other bytes than
+    ``upload_video_path``, two 30-second chunks."""
+    output_path = tmp_path_factory.mktemp("upload-second-video") / (
+        SECOND_UPLOAD_FILENAME
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-stream_loop",
+            "-1",
+            "-i",
+            str(SOURCE_VIDEO_PATH),
+            "-t",
+            "45",
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-y",
+            str(output_path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return output_path
+
+
+@pytest_asyncio.fixture
+async def graph_factory(real_stack, upload_config_manager, monkeypatch):
+    """The worker's GraphManager factory on the graph router, as a running
+    worker installs it."""
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_runtime.ingestion_worker import worker
+    from cogniverse_runtime.routers import graph as graph_router
+
+    monkeypatch.setattr(worker, "_GRAPH_FACTORY_INSTALLED", False)
+    monkeypatch.setattr(graph_router, "_graph_manager_factory", None)
+    worker._ensure_graph_manager_factory(
+        upload_config_manager, FilesystemSchemaLoader(Path("configs/schemas"))
+    )
+    return graph_router
+
+
+def _stored_keys(real_stack, tenant: str, item_ids: set) -> set:
+    """Every object key under ``tenant`` naming one of ``item_ids``."""
+    pages = (
+        real_stack["s3"]
+        .get_paginator("list_objects_v2")
+        .paginate(Bucket=real_stack["bucket"], Prefix=f"{tenant}/")
+    )
+    return {
+        entry["Key"]
+        for page in pages
+        for entry in page.get("Contents", [])
+        if any(item_id in entry["Key"] for item_id in item_ids)
+    }
+
+
+async def _upload_stub_item(http_client, name: str) -> dict:
+    """Upload random bytes through the stub worker; the item's id, object key
+    and idempotency key."""
+    content = b"delete-item-" + os.urandom(16)
+    response = await http_client.post(
+        "/ingestion/upload",
+        params={"wait": "true", "wait_timeout": 60},
+        files={"file": (name, io.BytesIO(content), "video/mp4")},
+        data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["state"] == "complete", body
+    item_id = hashlib.sha256(content).hexdigest()
+    return {
+        "item_id": item_id,
+        "key": f"{TENANT_ID}:{TENANT_ID}/{item_id}.mp4",
+        "sha": body["sha"],
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.requires_docker
+class TestDeleteItem:
+    """``DELETE /ingestion/items/{item_id}`` against real Redis, MinIO, Vespa."""
+
+    @pytest.mark.slow
+    @pytest.mark.requires_inference("vllm_colpali")
+    @pytest.mark.requires_inference("vllm_asr")
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.asyncio
+    async def test_a_delete_removes_one_item_and_the_same_file_uploads_as_new(
+        self,
+        real_stack,
+        worker_task,
+        http_client,
+        upload_video_path,
+        second_video_path,
+        upload_config_manager,
+    ):
+        from cogniverse_core.registries.backend_registry import BackendRegistry
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from cogniverse_runtime.admin import tenant_manager
+        from cogniverse_runtime.admin.models import CreateTenantRequest
+        from cogniverse_runtime.ingestion_worker import idempotency
+
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        port = real_stack["vespa_http_port"]
+        redis = real_stack["redis"]
+
+        async def upload(path: Path) -> dict:
+            response = await http_client.post(
+                "/ingestion/upload",
+                params={"wait": "true", "wait_timeout": 600},
+                files={"file": (path.name, io.BytesIO(path.read_bytes()), "video/mp4")},
+                data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        def edges() -> dict:
+            schema = f"knowledge_graph_{TENANT_ID}_{TENANT_ID}"
+            response = requests.get(
+                f"http://localhost:{port}/search/",
+                params={
+                    "yql": f'select * from {schema} where doc_type contains "edge"',
+                    "hits": 400,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            return {
+                child["fields"]["doc_id"]: child["fields"]["source_doc_id"]
+                for child in response.json()["root"].get("children", [])
+            }
+
+        kept_id = hashlib.sha256(second_video_path.read_bytes()).hexdigest()
+        gone_id = hashlib.sha256(upload_video_path.read_bytes()).hexdigest()
+        kept_documents = {f"{kept_id}_seg_{i}" for i in range(SECOND_EXPECTED_CHUNKS)}
+        gone_documents = {f"{gone_id}_seg_{i}" for i in range(EXPECTED_CHUNKS)}
+
+        kept = await upload(second_video_path)
+        first = await upload(upload_video_path)
+        assert (kept["state"], first["state"]) == ("complete", "complete")
+        documents_before = _vespa_document_ids(port, PROFILE, TENANT_ID)
+        assert {
+            d for d in documents_before if d.startswith((kept_id, gone_id))
+        } == kept_documents | gone_documents
+        edges_before = edges()
+        gone_edges = {d for d, source in edges_before.items() if source == gone_id}
+        assert _stored_keys(real_stack, canonical, {kept_id, gone_id}) == {
+            f"{canonical}/{kept_id}.mp4",
+            f"{canonical}/{gone_id}.mp4",
+        }
+
+        deleted = await http_client.delete(
+            f"/ingestion/items/{gone_id}", params={"tenant_id": TENANT_ID}
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json() == {
+            "tenant_id": canonical,
+            "item_id": gone_id,
+            "documents": {PROFILE: EXPECTED_CHUNKS},
+            "graph_edges": len(gone_edges),
+            "markers": 1,
+            "objects": 1,
+        }
+        assert (
+            _vespa_document_ids(port, PROFILE, TENANT_ID)
+            == documents_before - gone_documents
+        )
+        assert set(edges()) == set(edges_before) - gone_edges
+        assert _stored_keys(real_stack, canonical, {kept_id, gone_id}) == {
+            f"{canonical}/{kept_id}.mp4"
+        }
+        assert [
+            await redis.exists(f"{idempotency.DONE_KEY_PREFIX}{sha}")
+            for sha in (first["sha"], kept["sha"])
+        ] == [0, 1]
+
+        again = await http_client.delete(
+            f"/ingestion/items/{gone_id}", params={"tenant_id": TENANT_ID}
+        )
+        assert (again.status_code, again.json()) == (
+            404,
+            {"detail": f"Tenant {canonical} stores no item {gone_id}."},
+        )
+        malformed = await http_client.delete(
+            "/ingestion/items/not-a-sha", params={"tenant_id": TENANT_ID}
+        )
+        assert malformed.status_code == 422
+
+        # Another tenant naming the kept item's id reaches nothing of it.
+        other = f"{OTHER_TENANT_ID}:{OTHER_TENANT_ID}"
+        await tenant_manager.create_tenant(
+            CreateTenantRequest(tenant_id=OTHER_TENANT_ID, created_by="test")
+        )
+        try:
+            foreign = await http_client.delete(
+                f"/ingestion/items/{kept_id}", params={"tenant_id": OTHER_TENANT_ID}
+            )
+        finally:
+            backend = tenant_manager.get_backend()
+            for schema, doc_id in (
+                ("tenant_metadata", other),
+                ("organization_metadata", OTHER_TENANT_ID),
+            ):
+                backend.delete_metadata_document(schema=schema, doc_id=doc_id)
+        assert (foreign.status_code, foreign.json()) == (
+            404,
+            {"detail": f"Tenant {other} stores no item {kept_id}."},
+        )
+        assert (
+            _vespa_document_ids(port, PROFILE, TENANT_ID)
+            == documents_before - gone_documents
+        )
+
+        second = await upload(upload_video_path)
+        assert (
+            second["existing"],
+            second["state"],
+            second["documents_fed"],
+            second["video_id"],
+            second["sha"],
+        ) == (False, "complete", EXPECTED_CHUNKS, gone_id, first["sha"])
+        assert second["ingest_id"] != first["ingest_id"]
+        assert _vespa_document_ids(port, PROFILE, TENANT_ID) == documents_before
+
+        # The id match is the item id or the item id and an underscore: a
+        # regex-special id reaches neither the id it would match as a pattern
+        # nor a longer id it begins.
+        schema = f"{PROFILE}_{TENANT_ID}_{TENANT_ID}"
+        planted = ["a.c", "a.c_seg_0", "abc_seg_0", "a.cd_seg_0"]
+        for document_id in planted:
+            requests.post(
+                f"http://localhost:{port}/document/v1/content/{schema}/docid/"
+                f"{document_id}",
+                json={"fields": {}},
+                timeout=15,
+            ).raise_for_status()
+        ingestion_backend = BackendRegistry.get_instance().get_ingestion_backend(
+            "vespa",
+            tenant_id=canonical,
+            config_manager=upload_config_manager,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+        try:
+            removed = ingestion_backend.delete_item_documents(PROFILE, "a.c")
+            left = {
+                requests.get(
+                    f"http://localhost:{port}/document/v1/content/{schema}/docid/"
+                    f"{document_id}",
+                    timeout=15,
+                ).status_code
+                for document_id in ("abc_seg_0", "a.cd_seg_0")
+            }
+            gone = {
+                requests.get(
+                    f"http://localhost:{port}/document/v1/content/{schema}/docid/"
+                    f"{document_id}",
+                    timeout=15,
+                ).status_code
+                for document_id in ("a.c", "a.c_seg_0")
+            }
+        finally:
+            for document_id in planted:
+                requests.delete(
+                    f"http://localhost:{port}/document/v1/content/{schema}/docid/"
+                    f"{document_id}",
+                    timeout=15,
+                )
+        assert (removed, left, gone) == (2, {200}, {404})
+
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.asyncio
+    async def test_edges_of_one_source_are_deleted_and_the_rest_stay(
+        self, real_stack, http_client, graph_factory
+    ):
+        from cogniverse_agents.graph.graph_schema import Edge, ExtractionResult
+
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        manager = await asyncio.to_thread(
+            graph_factory.get_graph_manager, canonical, True
+        )
+        gone_source, kept_source = os.urandom(32).hex(), os.urandom(32).hex()
+
+        def edges_of(source: str, count: int) -> list:
+            return [
+                Edge(
+                    tenant_id=canonical,
+                    source=f"alpha {source[:8]}",
+                    target=f"beta {source[:8]}",
+                    relation="next_to",
+                    evidence_span="alpha stands next to beta",
+                    segment_id=f"{source}_seg_{index}",
+                    ts_start=float(index),
+                    ts_end=float(index + 1),
+                    modality="video",
+                    source_doc_id=source,
+                )
+                for index in range(count)
+            ]
+
+        gone_edges, kept_edges = edges_of(gone_source, 3), edges_of(kept_source, 2)
+        for source, batch in ((gone_source, gone_edges), (kept_source, kept_edges)):
+            await asyncio.to_thread(
+                manager.upsert, ExtractionResult(source_doc_id=source, edges=batch)
+            )
+
+        def listed(source: str) -> set:
+            return {
+                hit["doc_id"]
+                for hit in manager._visit("edge", top_k=400, source_doc_id=source)
+            }
+
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and (
+            len(listed(gone_source)),
+            len(listed(kept_source)),
+        ) != (3, 2):
+            await asyncio.sleep(1)
+        assert listed(gone_source) == {edge.doc_id for edge in gone_edges}
+
+        removed = await asyncio.to_thread(manager.delete_edges_from, gone_source)
+
+        assert removed == 3
+        assert listed(gone_source) == set()
+        assert listed(kept_source) == {edge.doc_id for edge in kept_edges}
+        assert await asyncio.to_thread(manager.delete_edges_from, gone_source) == 0
+
+    @pytest.mark.asyncio
+    async def test_an_item_being_ingested_is_refused_and_left_whole(
+        self, real_stack, http_client
+    ):
+        from cogniverse_runtime.ingestion_worker import idempotency
+
+        content = b"in-flight-" + os.urandom(16)
+        item_id = hashlib.sha256(content).hexdigest()
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        queued = await http_client.post(
+            "/ingestion/upload",
+            files={"file": ("queued.mp4", io.BytesIO(content), "video/mp4")},
+            data={"profile": PROFILE, "backend": "vespa", "tenant_id": TENANT_ID},
+        )
+        assert queued.status_code == 200, queued.text
+        ingest = queued.json()
+
+        refused = await http_client.delete(
+            f"/ingestion/items/{item_id}", params={"tenant_id": TENANT_ID}
+        )
+
+        assert (refused.status_code, refused.json()) == (
+            409,
+            {
+                "detail": {
+                    "error": "item_ingest_in_flight",
+                    "message": f"Item {item_id} of tenant {canonical} is being "
+                    "ingested; delete it once the ingest has finished.",
+                    "ingest_ids": [ingest["ingest_id"]],
+                }
+            },
+        )
+        assert _stored_keys(real_stack, canonical, {item_id}) == {
+            f"{canonical}/{item_id}.mp4"
+        }
+        assert (
+            await real_stack["redis"].get(
+                f"{idempotency.INFLIGHT_KEY_PREFIX}{ingest['sha']}"
+            )
+            == ingest["ingest_id"]
+        )
+
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.asyncio
+    async def test_a_failed_store_stops_the_delete_and_a_repeat_finishes_it(
+        self, real_stack, graph_stub_worker, http_client, graph_factory, monkeypatch
+    ):
+        from cogniverse_runtime.ingestion_worker import idempotency
+
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        item = await _upload_stub_item(http_client, "fault.mp4")
+        url = f"/ingestion/items/{item['item_id']}"
+        done_key = f"{idempotency.DONE_KEY_PREFIX}{item['sha']}"
+        nothing = {"documents": {}, "graph_edges": 0, "markers": 0, "objects": 0}
+
+        def state() -> tuple:
+            return _stored_keys(real_stack, canonical, {item["item_id"]})
+
+        # Object store unreachable: nothing is removed.
+        live_endpoint = os.environ["MINIO_ENDPOINT"]
+        monkeypatch.setenv("MINIO_ENDPOINT", "http://127.0.0.1:1")
+        store_down = await http_client.delete(url, params={"tenant_id": TENANT_ID})
+        monkeypatch.setenv("MINIO_ENDPOINT", live_endpoint)
+        detail = store_down.json()["detail"]
+        assert (
+            store_down.status_code,
+            detail["error"],
+            detail["step"],
+            detail["removed"],
+        ) == (503, "item_delete_incomplete", "list_objects", nothing)
+        assert (state(), await real_stack["redis"].exists(done_key)) == (
+            {item["key"]},
+            1,
+        )
+
+        # Graph unavailable: the steps after it have not run.
+        with monkeypatch.context() as patch:
+            patch.setattr(graph_factory, "_graph_manager_factory", None)
+            graph_down = await http_client.delete(url, params={"tenant_id": TENANT_ID})
+        detail = graph_down.json()["detail"]
+        assert (
+            graph_down.status_code,
+            detail["error"],
+            detail["step"],
+            detail["removed"],
+        ) == (503, "item_delete_incomplete", "graph_edges", nothing)
+        assert (state(), await real_stack["redis"].exists(done_key)) == (
+            {item["key"]},
+            1,
+        )
+
+        repeat = await http_client.delete(url, params={"tenant_id": TENANT_ID})
+        assert (repeat.status_code, repeat.json()) == (
+            200,
+            {
+                "tenant_id": canonical,
+                "item_id": item["item_id"],
+                "documents": {},
+                "graph_edges": 0,
+                "markers": 1,
+                "objects": 1,
+            },
+        )
+        assert (state(), await real_stack["redis"].exists(done_key)) == (set(), 0)
+
+    @pytest.mark.requires_inference("gliner")
+    @pytest.mark.requires_inference("colbert_pylate")
+    @pytest.mark.asyncio
+    async def test_concurrent_deletes_of_one_item_remove_it_once(
+        self, real_stack, graph_stub_worker, http_client, graph_factory
+    ):
+        from cogniverse_runtime.ingestion_worker import idempotency
+
+        canonical = f"{TENANT_ID}:{TENANT_ID}"
+        gone = await _upload_stub_item(http_client, "gone.mp4")
+        kept = await _upload_stub_item(http_client, "kept.mp4")
+        start = asyncio.Barrier(8)
+
+        async def delete() -> httpx.Response:
+            await start.wait()
+            return await http_client.delete(
+                f"/ingestion/items/{gone['item_id']}", params={"tenant_id": TENANT_ID}
+            )
+
+        answers = await asyncio.gather(*(delete() for _ in range(8)))
+
+        assert {answer.status_code for answer in answers} - {200, 404} == set()
+        assert (
+            sum(
+                answer.json()["markers"]
+                for answer in answers
+                if answer.status_code == 200
+            )
+            == 1
+        )
+        assert _stored_keys(
+            real_stack, canonical, {gone["item_id"], kept["item_id"]}
+        ) == {kept["key"]}
+        assert [
+            await real_stack["redis"].exists(f"{idempotency.DONE_KEY_PREFIX}{sha}")
+            for sha in (gone["sha"], kept["sha"])
+        ] == [0, 1]
