@@ -2627,7 +2627,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 | Field | Type | Description |
 |-------|------|-------------|
 | `query` | str | Search query |
-| `search_mode` | Optional[str] | `semantic` (`float_float`) or `hybrid` (`hybrid_float_bm25`); unset ranks with the image profile's `default_ranking` |
+| `search_mode` | Optional[str] | `hybrid` (`hybrid_float_bm25`); `semantic` or unset ranks with the image profile's `default_ranking` |
 | `limit` | int | Number of results (default: 20) |
 | `visual_filters` | Dict | Optional visual filters |
 
@@ -2644,7 +2644,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 |-------|-------------|
 | `search_images(query, search_mode=None, limit=20, visual_filters=None)` | Text query encoded via `query_encoder.encode` |
 | `search_by_image(image_bytes, limit=20)` | Decodes raw bytes to a PIL image and runs image-to-image search; raises `ValueError` on empty or undecodable bytes rather than returning an empty result |
-| `find_similar_images(reference_image, limit=20)` | Same path from an already-decoded PIL image |
+| `find_similar_images(reference_image, limit=20)` | Same path from an already-decoded PIL image; both rank with the image profile's `default_ranking` |
 
 `_encode_image` delegates to `query_encoder.encode_image`, so the query image is embedded by the deployed encoder (the image profile's sidecar via `QueryEncoderFactory`) — the same model that embedded the stored images, which is what makes MaxSim between them meaningful. Query patches are not padded; MaxSim ranks over the real patch count, as on the text side.
 

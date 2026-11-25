@@ -195,15 +195,22 @@ class TestImageSearchAgent:
         # Tenant-scoped deployed schema, not the non-existent image_content.
         assert "image_colpali_mv_test_tenant_test_tenant" in params["yql"]
         assert "image_content" not in params["yql"]
-        # Real semantic rank profile + the float multi-vector query input.
-        assert params["ranking.profile"] == "float_float"
-        assert "input.query(qt)" in params
-        assert "input.query(q)" not in params
-        # Dict-of-vectors mapped tensor (querytoken{}), not a stringified list.
+        # Semantic ranks with the image profile's default ranking, which reads
+        # the float and the packed-binary multi-vector query inputs.
+        default = _CONFIG["backend"]["profiles"]["image_colpali_mv"]["default_ranking"]
+        assert params["ranking.profile"] == default == "phased"
+        assert sorted(k for k in params if k.startswith("input.query")) == [
+            "input.query(qt)",
+            "input.query(qtb)",
+        ]
+        # Dict-of-vectors mapped tensors (querytoken{}), not stringified lists.
         qt = params["input.query(qt)"]
         assert isinstance(qt, dict)
         assert len(qt) == 1024  # one entry per ColPali patch token
         assert len(qt["0"]) == 320
+        qtb = params["input.query(qtb)"]
+        assert len(qtb) == 1024
+        assert len(qtb["0"]) == 40  # 320 sign bits packed into 40 bytes
         assert self._schema_backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="test_tenant"),
             call("image_colpali_mv", tenant_id="test_tenant"),
@@ -319,6 +326,17 @@ class TestImageSearchAgent:
 
         assert seen["image"] is reference_image
         mock_post.assert_called_once()
+        params = mock_post.call_args.kwargs["json"]
+        assert params["ranking.profile"] == "phased"
+        assert params["yql"] == (
+            "select * from image_colpali_mv_test_tenant_test_tenant where true"
+        )
+        assert sorted(k for k in params if k.startswith("input.query")) == [
+            "input.query(qt)",
+            "input.query(qtb)",
+        ]
+        assert len(params["input.query(qt)"]) == 12
+        assert "query" not in params
         assert self._schema_backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="test_tenant"),
             call("image_colpali_mv", tenant_id="test_tenant"),
@@ -556,12 +574,16 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
     agent = object.__new__(ImageSearchAgent)
     agent._tenant_id = "acme:acme"
     agent._encode_image = blocking_encode_image
+    agent._encoder_config = shipped_profiles_config()
+    agent._image_profile = "image_colpali_mv"
     agent._deployed_image_schema = None
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
     resolved = _bind_metadata_backend(monkeypatch, agent, backend)
+    rankings = []
 
     async def fake_search_vespa(**kwargs):
+        rankings.append(kwargs["ranking"])
         return []
 
     agent._search_vespa = fake_search_vespa
@@ -575,6 +597,7 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
         timeout=5,
     )
     assert results == []
+    assert rankings == ["phased"]
     assert backend.schema_exists.call_args_list == [
         call("image_colpali_mv", tenant_id="acme:acme")
     ]
@@ -638,9 +661,24 @@ class TestImageSearchRanking:
             (
                 "phased",
                 "semantic",
-                "float_float",
+                "phased",
                 "select * from image_colpali_mv_acme_acme where true",
-                ["input.query(qt)"],
+                ["input.query(qt)", "input.query(qtb)"],
+            ),
+            (
+                "binary_binary",
+                "semantic",
+                "binary_binary",
+                "select * from image_colpali_mv_acme_acme where true",
+                ["input.query(qtb)"],
+            ),
+            (
+                "hybrid_binary_bm25",
+                "semantic",
+                "hybrid_binary_bm25",
+                "select * from image_colpali_mv_acme_acme where (true) "
+                "and (userQuery() or true)",
+                ["input.query(qtb)"],
             ),
             (
                 "phased",
@@ -680,8 +718,37 @@ class TestImageSearchRanking:
         )
 
     @pytest.mark.asyncio
-    async def test_an_unknown_mode_is_refused_before_any_search(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("default_ranking", "inputs"),
+        [
+            ("phased", ["input.query(qt)", "input.query(qtb)"]),
+            ("binary_binary", ["input.query(qtb)"]),
+            ("hybrid_float_bm25", ["input.query(qt)"]),
+        ],
+    )
+    async def test_a_search_by_picture_ranks_with_the_profile_default(
+        self, monkeypatch, default_ranking, inputs
+    ):
+        agent, sent = self._agent(monkeypatch, default_ranking)
+        agent._query_encoder = SimpleNamespace(
+            encode_image=lambda image: np.ones((5, 320), dtype=np.float32)
+        )
+
+        await agent.find_similar_images(Image.new("RGB", (4, 4)), limit=3)
+
+        [search] = sent
+        assert search["ranking.profile"] == default_ranking
+        assert search["yql"] == "select * from image_colpali_mv_acme_acme where true"
+        assert sorted(k for k in search if k.startswith("input.query")) == inputs
+        assert "query" not in search
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_mode_is_refused_before_any_encode_or_search(
+        self, monkeypatch
+    ):
         agent, sent = self._agent(monkeypatch, "phased")
+        encoded = []
+        agent._query_encoder = SimpleNamespace(encode=encoded.append)
 
         with pytest.raises(ValueError) as refused:
             await agent.search_images("red bicycle", search_mode="acoustic")
@@ -690,4 +757,5 @@ class TestImageSearchRanking:
             "Unknown image search mode 'acoustic'; expected one of "
             "['hybrid', 'semantic']"
         )
+        assert encoded == []
         assert sent == []

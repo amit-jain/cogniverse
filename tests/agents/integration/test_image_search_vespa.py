@@ -18,6 +18,7 @@ import pytest
 import requests
 
 from cogniverse_agents.image_search_agent import ImageSearchAgent
+from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
@@ -153,6 +154,8 @@ async def test_search_images_propagates_vespa_outage():
     a._tenant_id = TENANT
     a._vespa_endpoint = "http://127.0.0.1:1"  # closed port -> ConnectionError
     a._deployed_image_schema = True
+    a._encoder_config = shipped_profiles_config()
+    a._image_profile = "image_colpali_mv"
     a._query_encoder = SimpleNamespace(
         encode=lambda q: np.zeros((1, 320), dtype=np.float32)
     )

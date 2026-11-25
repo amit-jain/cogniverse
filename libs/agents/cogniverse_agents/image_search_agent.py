@@ -29,8 +29,12 @@ from cogniverse_core.registries.backend_registry import get_backend_registry
 
 logger = logging.getLogger(__name__)
 
-# The rank profile each search mode ranks with.
-SEARCH_MODE_RANKINGS = {"semantic": "float_float", "hybrid": "hybrid_float_bm25"}
+# The rank profile each search mode ranks with; None is the image profile's
+# default_ranking.
+SEARCH_MODE_RANKINGS: Dict[str, Optional[str]] = {
+    "semantic": None,
+    "hybrid": "hybrid_float_bm25",
+}
 
 
 class ImageResult(AgentOutput):
@@ -213,8 +217,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
         Args:
             query: Text query
-            search_mode: "semantic" (ColPali only) or "hybrid" (BM25 + ColPali);
-                None ranks with the image profile's ``default_ranking``
+            search_mode: "hybrid" (BM25 + ColPali); "semantic" or None ranks
+                with the image profile's ``default_ranking``
             limit: Number of results
             visual_filters: Optional filters (objects, scenes)
 
@@ -224,6 +228,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         logger.info(f"🔍 Searching images: query='{query}', mode={search_mode}")
 
         try:
+            ranking = self._ranking(search_mode)
             if not await asyncio.to_thread(self._image_schema_exists):
                 return []
 
@@ -236,7 +241,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
             results = await self._search_vespa(
                 query_embedding=query_embedding,
                 query_text=query,
-                ranking=self._ranking(search_mode),
+                ranking=ranking,
                 limit=limit,
                 filters=visual_filters,
             )
@@ -254,7 +259,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         limit: int = 20,
     ) -> List[ImageResult]:
         """
-        Find visually similar images using ColPali
+        Find visually similar images using ColPali, ranked with the image
+        profile's ``default_ranking``
 
         Args:
             reference_image: PIL Image object
@@ -266,6 +272,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         logger.info("🔍 Finding similar images")
 
         try:
+            ranking = self._ranking(None)
             if not await asyncio.to_thread(self._image_schema_exists):
                 return []
 
@@ -278,7 +285,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
             results = await self._search_vespa(
                 query_embedding=image_embedding,
                 query_text="",
-                ranking=SEARCH_MODE_RANKINGS["semantic"],
+                ranking=ranking,
                 limit=limit,
             )
 
@@ -327,15 +334,16 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
     def _ranking(self, search_mode: Optional[str]) -> str:
         """The rank profile ``search_mode`` names, or the image profile's
-        ``default_ranking`` when no mode is named."""
-        if search_mode is None:
-            return maxsim_profile_ranking(self._image_profile, self._encoder_config)
-        if search_mode not in SEARCH_MODE_RANKINGS:
+        ``default_ranking`` for "semantic" and for no mode."""
+        if search_mode is not None and search_mode not in SEARCH_MODE_RANKINGS:
             raise ValueError(
                 f"Unknown image search mode {search_mode!r}; expected one of "
                 f"{sorted(SEARCH_MODE_RANKINGS)}"
             )
-        return SEARCH_MODE_RANKINGS[search_mode]
+        named = SEARCH_MODE_RANKINGS.get(search_mode)
+        if named is None:
+            return maxsim_profile_ranking(self._image_profile, self._encoder_config)
+        return named
 
     async def _search_vespa(
         self,

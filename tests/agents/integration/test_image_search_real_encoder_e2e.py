@@ -36,6 +36,7 @@ from cogniverse_core.query.encoders import ColPaliFamilyQueryEncoder
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [
     pytest.mark.integration,
@@ -164,6 +165,7 @@ def searchable_images(shared_memory_vespa, real_encoder):
             vespa_endpoint=f"http://localhost:{http_port}",
             tenant_id=tenant,
             deployed_image_schema=True,
+            encoder_config=shipped_profiles_config(),
         )
     )
     agent._query_encoder = real_encoder
