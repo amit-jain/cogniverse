@@ -313,14 +313,16 @@ runtime:
       requests:
         memory: "1Gi"
 
-# Peak 5.85 GiB through the 2026-11-04 walkthrough's 44 ingests. 12Gi keeps
-# twice that and leaves this host room for a teacher run.
+# The content node refuses feeds once its search process passes
+# FEED_BLOCK_MEMORY_LIMIT (0.65) of this, leaving the pod's other Vespa
+# services (3.65 GiB measured) their share plus 1 GiB. 13.5Gi fills the
+# cluster-services share of test_gpu_memory_budget.
 vespa:
   resources:
     limits:
-      memory: "12Gi"
+      memory: "13.5Gi"
     requests:
-      memory: "12Gi"
+      memory: "13.5Gi"
 
 llm:
   engine: vllm

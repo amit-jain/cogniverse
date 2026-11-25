@@ -18,6 +18,7 @@ from cogniverse_foundation.config.unified_config import BackendConfig
 from cogniverse_vespa.backend import VespaBackend
 from cogniverse_vespa.vespa_schema_manager import (
     FEED_BLOCK_DISK_LIMIT,
+    FEED_BLOCK_MEMORY_LIMIT,
     FLUSH_COMPONENT_MAXAGE_S,
 )
 from tests.utils.vespa_test_helpers import make_config_manager, schema_full_name
@@ -39,7 +40,7 @@ _TENANTS = {
     "test_metadata_bootstrap_sets_production_flush_maxage": "bootstrap",
     "test_tenant_schema_deploy_sets_production_flush_maxage": "tenant",
     "test_config_generations_of_document_less_db_are_pruned_after_maxage": "prune",
-    "test_tenant_schema_deploy_sets_feed_block_disk_limit": "feedblock",
+    "test_tenant_schema_deploy_sets_feed_block_limits": "feedblock",
 }
 _GENERATIONS = 3
 _PRUNE_BUDGET_S = 120
@@ -100,7 +101,7 @@ def _effective_maxage(vespa: dict) -> int:
     return json.loads(raw)["flush"]["memory"]["maxage"]["time"]
 
 
-def _feed_block_disk_limit(vespa: dict) -> float:
+def _feed_block_limits(vespa: dict) -> dict:
     raw = _docker_exec(
         vespa["container_name"],
         "vespa-get-config",
@@ -110,7 +111,8 @@ def _feed_block_disk_limit(vespa: dict) -> float:
         "-i",
         _FLEETCONTROLLER_CONFIG_ID,
     )
-    return json.loads(raw)["cluster_feed_block_limit"]["disk"]
+    limits = json.loads(raw)["cluster_feed_block_limit"]
+    return {resource: limits[resource] for resource in ("disk", "memory")}
 
 
 def _proton_log(container: str) -> list[str]:
@@ -206,11 +208,14 @@ def test_tenant_schema_deploy_sets_production_flush_maxage(
     assert _effective_maxage(shared_vespa) == FLUSH_COMPONENT_MAXAGE_S
 
 
-def test_tenant_schema_deploy_sets_feed_block_disk_limit(shared_vespa, tenant_backend):
+def test_tenant_schema_deploy_sets_feed_block_limits(shared_vespa, tenant_backend):
     tenant_backend["backend"].schema_registry.deploy_schema(
         tenant_id=tenant_backend["tenant_id"], base_schema_name=_BASE_SCHEMA
     )
-    assert _feed_block_disk_limit(shared_vespa) == FEED_BLOCK_DISK_LIMIT
+    assert _feed_block_limits(shared_vespa) == {
+        "disk": FEED_BLOCK_DISK_LIMIT,
+        "memory": FEED_BLOCK_MEMORY_LIMIT,
+    }
 
 
 def test_config_generations_of_document_less_db_are_pruned_after_maxage(

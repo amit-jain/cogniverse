@@ -18,3 +18,12 @@ import pytest
 @pytest.fixture(scope="session", autouse=True)
 def backend_config_env(seeded_config_vespa):  # noqa: F811
     yield
+
+
+@pytest.fixture(autouse=True)
+def seeded_vespa_env(seeded_config_vespa, monkeypatch):
+    """Point each backend test at the seeded Vespa: another package's
+    per-test env restore may run between this session's tests and drop the
+    values ``seeded_config_vespa`` set once."""
+    monkeypatch.setenv("BACKEND_URL", "http://localhost")
+    monkeypatch.setenv("BACKEND_PORT", str(seeded_config_vespa["http_port"]))

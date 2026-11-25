@@ -37,6 +37,7 @@ def test_shared_vespa_package_has_exact_test_disk_limit_and_schemas() -> None:
     content = root.find("./content[@id='cogniverse_content']")
     assert content is not None
     assert content.findtext("tuning/resource-limits/disk") == "0.90"
+    assert content.findtext("tuning/resource-limits/memory") == "0.65"
     assert [
         (document.attrib["type"], document.attrib["mode"])
         for document in content.findall("documents/document")

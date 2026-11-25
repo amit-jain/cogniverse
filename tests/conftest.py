@@ -1375,6 +1375,7 @@ def _shared_vespa_application_package(metadata_schemas):
         document_api,
         document_processing,
         documents,
+        memory,
         node,
         nodes,
         redundancy,
@@ -1385,7 +1386,10 @@ def _shared_vespa_application_package(metadata_schemas):
     )
     from vespa.package import ApplicationPackage, ServicesConfiguration
 
-    from cogniverse_vespa.vespa_schema_manager import FEED_BLOCK_DISK_LIMIT
+    from cogniverse_vespa.vespa_schema_manager import (
+        FEED_BLOCK_DISK_LIMIT,
+        FEED_BLOCK_MEMORY_LIMIT,
+    )
 
     services_vt = services(
         container(id="cogniverse_container", version="1.0")(
@@ -1402,7 +1406,12 @@ def _shared_vespa_application_package(metadata_schemas):
                 ]
             ),
             nodes(node(distribution_key="0", hostalias="node1")),
-            tuning(resource_limits(disk(f"{FEED_BLOCK_DISK_LIMIT:.2f}"))),
+            tuning(
+                resource_limits(
+                    disk(f"{FEED_BLOCK_DISK_LIMIT:.2f}"),
+                    memory(f"{FEED_BLOCK_MEMORY_LIMIT:.2f}"),
+                )
+            ),
         ),
         version="1.0",
     )

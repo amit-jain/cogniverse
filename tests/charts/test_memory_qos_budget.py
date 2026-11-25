@@ -314,9 +314,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert total == 93.375, (
+    assert total == 94.875, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 93.375Gi"
+        "not the pinned 94.875Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -337,9 +337,9 @@ def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert local == 117.375, (
+    assert local == 118.875, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 117.375Gi"
+        "not the pinned 118.875Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -483,11 +483,11 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     step_gib, _ = _step(documents)
     budget = _host_budget(total, _trainer_gib(documents), step_gib)
 
-    assert (total, _trainer_gib(documents), step_gib) == (117.375, 5813 / 1024, 0.75)
+    assert (total, _trainer_gib(documents), step_gib) == (118.875, 5813 / 1024, 0.75)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 120.262,
-        "teacher run": 100.262,
-        "router run": 85.188,
+        "serving": 121.762,
+        "teacher run": 101.762,
+        "router run": 86.688,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
@@ -533,7 +533,7 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
         _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
     )
 
-    assert round(budget["router run"], 3) == 239.512
+    assert round(budget["router run"], 3) == 241.012
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -564,3 +564,65 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
         "router run": 103.512,
     }
     assert max(budget.values()) > SYSTEM_RAM_GIB
+
+
+# Memory the Vespa pod's services other than the search process hold
+# (container JVM 2.01, config server 0.59, config proxy, cluster controller,
+# metrics, logserver and distributor 1.05), measured on cogniverse-vespa-0
+# 2026-11-24; the search process's feed-block limit counts only itself
+# against the whole pod.
+VESPA_OTHER_SERVICES_GIB = 3.65
+# Room above the block for feed-time spikes and config-server heap growth.
+VESPA_FEED_BLOCK_MARGIN_GIB = 1.0
+
+
+def _vespa_memory_limit_gib(documents: list[dict]) -> float:
+    (vespa,) = [
+        d
+        for d in documents
+        if d["kind"] == "StatefulSet" and d["metadata"]["name"] == "cogniverse-vespa"
+    ]
+    (container,) = vespa["spec"]["template"]["spec"]["containers"]
+    return _quantity_gib(container["resources"]["limits"]["memory"])
+
+
+def _room_above_the_feed_block_gib(limit_gib: float) -> float:
+    from cogniverse_vespa.vespa_schema_manager import FEED_BLOCK_MEMORY_LIMIT
+
+    return limit_gib * (1 - FEED_BLOCK_MEMORY_LIMIT) - (
+        VESPA_OTHER_SERVICES_GIB + VESPA_FEED_BLOCK_MARGIN_GIB
+    )
+
+
+def test_the_index_refuses_feeds_before_its_pod_runs_out_of_memory():
+    """Vespa blocks feeding when its search process reaches
+    FEED_BLOCK_MEMORY_LIMIT of the pod limit; the rest of the pod must hold
+    every other Vespa service plus the margin, or the pod is killed first."""
+    limit = _vespa_memory_limit_gib(_render_as_deployed())
+
+    assert limit == 13.5
+    assert round(_room_above_the_feed_block_gib(limit), 3) == 0.075
+
+
+def test_a_vespa_pod_too_small_for_the_feed_block_is_caught(tmp_path):
+    override = tmp_path / "vespa-12gi.yaml"
+    override.write_text(
+        yaml.safe_dump(
+            {
+                "vespa": {
+                    "resources": {
+                        "limits": {"memory": "12Gi"},
+                        "requests": {"memory": "12Gi"},
+                    }
+                }
+            }
+        )
+    )
+    limit = _vespa_memory_limit_gib(
+        _render_overlays(
+            CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", override
+        )
+    )
+
+    assert limit == 12.0
+    assert round(_room_above_the_feed_block_gib(limit), 3) == -0.45

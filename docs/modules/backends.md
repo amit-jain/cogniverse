@@ -1619,8 +1619,17 @@ without a services tree gets pyvespa's default layout (one container
 cluster, one `cogniverse_content` content cluster with every schema in
 `index` mode); a package that already carries one keeps it. Either way the
 content cluster's `tuning/resource-limits/disk` is `FEED_BLOCK_DISK_LIMIT`
-(0.90), the disk fraction at which the cluster controller blocks feeding,
-unless the package declares its own, and its
+(0.90) and its `tuning/resource-limits/memory` is `FEED_BLOCK_MEMORY_LIMIT`
+(0.65), the fractions at which the cluster controller blocks feeding, unless
+the package declares its own. Proton counts only its own memory against the
+whole pod limit, which it shares with the container, the config server and
+the other Vespa services; the chart sizes the Vespa pod so their measured
+3.65 GiB plus 1 GiB fits above the memory limit. Past it the node refuses
+every document write with Vespa's `NO_SPACE` "External feed is blocked due
+to resource exhaustion ... memory" error, which ingestion records per
+document as `FeedRejected`, while search keeps answering. Config-store
+writes, and so the deployment lease and schema deploys, are refused too;
+deleting stored items still works and is how a full index makes room. Its
 `engine/proton/tuning/searchnode/flushstrategy/native/component/maxage`
 is `FLUSH_COMPONENT_MAXAGE_S` (1800 s), which bounds how long a
 document-less DocumentDB retains config operations in its transaction log
