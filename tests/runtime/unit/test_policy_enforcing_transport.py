@@ -19,7 +19,7 @@ SEARCH_AGENT_POLICY: Dict[str, Any] = {
     "network_policies": {
         "egress": [
             {"host": "localhost", "port": 8080, "protocol": "tcp"},
-            {"host": "localhost", "port": 11434, "protocol": "tcp"},
+            {"host": "cogniverse-vllm-llm-student", "port": 8000, "protocol": "tcp"},
         ],
         "deny_all_other": True,
     }
@@ -27,7 +27,9 @@ SEARCH_AGENT_POLICY: Dict[str, Any] = {
 
 SUMMARIZER_POLICY: Dict[str, Any] = {
     "network_policies": {
-        "egress": [{"host": "localhost", "port": 11434, "protocol": "tcp"}],
+        "egress": [
+            {"host": "cogniverse-vllm-llm-student", "port": 8000, "protocol": "tcp"}
+        ],
         "deny_all_other": True,
     }
 }
@@ -36,7 +38,7 @@ ORCHESTRATOR_POLICY: Dict[str, Any] = {
     "network_policies": {
         "egress": [
             {"host": "localhost", "port": 8000, "protocol": "tcp"},
-            {"host": "localhost", "port": 11434, "protocol": "tcp"},
+            {"host": "cogniverse-vllm-llm-student", "port": 8000, "protocol": "tcp"},
         ],
         "deny_all_other": True,
     }
@@ -87,7 +89,7 @@ class TestAllowList:
         inner = _RecordingTransport()
         transport = PolicyEnforcingTransport(SEARCH_AGENT_POLICY, inner=inner)
         async with httpx.AsyncClient(transport=transport) as client:
-            resp = await client.get("http://localhost:11434/api/tags")
+            resp = await client.get("http://cogniverse-vllm-llm-student:8000/v1/models")
             assert resp.status_code == 200
 
     async def test_explicit_port_in_url_must_match_rule_port(self):
@@ -115,8 +117,7 @@ class TestAllowList:
         async with httpx.AsyncClient(transport=transport) as client:
             with pytest.raises(EgressDeniedError):
                 await client.get("http://localhost:8080/")
-            # local LM endpoint still allowed.
-            resp = await client.get("http://localhost:11434/")
+            resp = await client.get("http://cogniverse-vllm-llm-student:8000/")
             assert resp.status_code == 200
 
 
@@ -245,7 +246,7 @@ class TestEndpointBindings:
         assert inner.requests == []
         assert (
             "Allow-listed: [localhost:8000/tcp (bound to cogniverse-runtime:8000), "
-            "localhost:11434/tcp]" in str(excinfo.value)
+            "cogniverse-vllm-llm-student:8000/tcp]" in str(excinfo.value)
         )
 
     async def test_without_bindings_the_deployed_address_is_denied(self):
@@ -315,7 +316,7 @@ class TestErrorMessage:
         msg = str(excinfo.value)
         assert "denied.example" in msg
         assert "localhost:8080" in msg  # listed allowed endpoints
-        assert "localhost:11434" in msg
+        assert "cogniverse-vllm-llm-student:8000" in msg
 
 
 @pytest.mark.asyncio

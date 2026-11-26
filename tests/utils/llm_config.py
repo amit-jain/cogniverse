@@ -45,12 +45,12 @@ def get_llm_model() -> str:
 
 def get_llm_base_url() -> str:
     """Return the LM base URL with /v1 suffix for OpenAI compatibility."""
-    api_base = (
-        _load_config()
-        .get("llm_config", {})
-        .get("primary", {})
-        .get("api_base", "http://localhost:11434")
-    )
+    api_base = _load_config().get("llm_config", {}).get("primary", {}).get("api_base")
+    if not api_base:
+        raise RuntimeError(
+            "llm_config.primary.api_base missing from configs/config.json — "
+            "tests must source the LM endpoint from config, not a fallback default"
+        )
     return api_base if api_base.endswith("/v1") else f"{api_base}/v1"
 
 

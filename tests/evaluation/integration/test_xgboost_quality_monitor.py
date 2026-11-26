@@ -73,7 +73,7 @@ def monitor_with_xgboost(phoenix_container, tmp_path):
         tenant_id="xgboost_test",
         runtime_url="http://testserver",
         phoenix_http_endpoint=phoenix_url,
-        llm_base_url="http://localhost:11434",
+        llm_base_url="http://cogniverse-vllm-llm-student:8000",
         llm_model=get_llm_model(),
         golden_dataset_path=str(golden_path),
         telemetry_provider=provider,

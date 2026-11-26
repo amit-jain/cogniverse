@@ -66,7 +66,7 @@ class TestConfigAPIMixin:
             skills=[],
             module_config=module_config,
             llm_model="gpt-4",
-            llm_base_url="http://localhost:11434",
+            llm_base_url="http://cogniverse-vllm-llm-student:8000",
         )
 
     @pytest.fixture

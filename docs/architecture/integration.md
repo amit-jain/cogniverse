@@ -98,9 +98,6 @@ The workspace has 12 packages total (`libs/*`); all are shown above. `cogniverse
 - `test_wiki_e2e.py`, `test_provenance_e2e.py`, `test_trust_ranking_e2e.py`, `test_pinning_quotas_e2e.py` - memory/knowledge layer
 - See `tests/e2e/` for the complete set
 
-Note: `tests/agents/e2e/` contains only test configuration (`test_config.py`) — the real
-agent end-to-end suite lives in `tests/e2e/`.
-
 ---
 
 ## Integration Test Patterns

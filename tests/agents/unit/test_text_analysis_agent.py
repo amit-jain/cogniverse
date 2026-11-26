@@ -37,7 +37,7 @@ class TestTextAnalysisAgent:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -73,7 +73,7 @@ class TestTextAnalysisAgent:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         agent = TextAnalysisAgent(
             tenant_id="acme:acme", config_manager=config_manager_memory
@@ -123,7 +123,7 @@ class TestTextAnalysisAgent:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -212,7 +212,7 @@ class TestTextAnalysisAgent:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         agent = TextAnalysisAgent(
             tenant_id="test_tenant", config_manager=config_manager_memory
@@ -250,7 +250,7 @@ class TestTextAnalysisAgent:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -347,7 +347,7 @@ class TestTextAnalysisEndpoints:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -385,7 +385,7 @@ class TestTextAnalysisEndpoints:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -421,7 +421,7 @@ class TestTextAnalysisEndpoints:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -460,7 +460,7 @@ class TestTextAnalysisEndpoints:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
 
         with TestClient(app, raise_server_exceptions=False) as client:
@@ -529,7 +529,7 @@ class TestTextAnalysisEndpoints:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         custom_config = AgentConfig(
             agent_name="text_analysis_agent",

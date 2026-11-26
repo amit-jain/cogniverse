@@ -19,7 +19,6 @@ Tests validate proper usage of layer dependencies and multi-modal processing acr
 tests/agents/
 ├── unit/                    # Unit tests - fast, isolated, mocked
 ├── integration/             # Integration tests - component interactions
-├── e2e/                     # End-to-end settings (test_config.py)
 └── README.md               # This documentation
 ```
 
@@ -173,10 +172,8 @@ timeout 120 uv run python -m pytest tests/agents/integration/test_gateway_agent_
 uv run python -m pytest tests/agents/integration/ -m integration -v
 ```
 
-## End-to-End Settings (`tests/agents/e2e/`)
+## Real-LM and End-to-End Tests
 
-`tests/agents/e2e/test_config.py` holds env-driven settings (`E2E_CONFIG`,
-`MODEL_CONFIGS`, `is_service_available`); the directory has no test module.
 Agent tests that call a real LM live in `tests/agents/integration/`, carry the
 `requires_lm` marker, and get the LM from the `cogniverse-e2e` cluster (see
 "Model endpoints" in `docs/testing/TESTING_GUIDE.md`). Full-stack end-to-end

@@ -35,7 +35,7 @@ def _incomplete_generation() -> LMOutputIncomplete:
 
 # Endpoint the agent routes per request when _initialize_vlm_client is mocked.
 _GATEWAY_TEST_ENDPOINT = LLMEndpointConfig(
-    model="openai/test-model", api_base="http://localhost:11434/v1"
+    model="openai/test-model", api_base="http://cogniverse-vllm-llm-student:8000/v1"
 )
 
 
@@ -96,7 +96,7 @@ def mock_config():
     return {
         "llm": {
             "model_name": "test-model",
-            "base_url": "http://localhost:11434",
+            "base_url": "http://cogniverse-vllm-llm-student:8000",
             "api_key": None,
         }
     }
@@ -117,7 +117,7 @@ class TestVLMInterface:
         mock_llm_config = Mock()
         mock_endpoint = Mock()
         mock_endpoint.model = "test-model"
-        mock_endpoint.api_base = "http://localhost:11434"
+        mock_endpoint.api_base = "http://cogniverse-vllm-llm-student:8000"
         mock_llm_config.resolve.return_value = mock_endpoint
         mock_config.get_llm_config.return_value = mock_llm_config
         mock_get_config.return_value = mock_config
@@ -159,7 +159,7 @@ class TestDetailedReportAgent:
         mock_llm_config = Mock()
         mock_endpoint = Mock()
         mock_endpoint.model = "test-model"
-        mock_endpoint.api_base = "http://localhost:11434"
+        mock_endpoint.api_base = "http://cogniverse-vllm-llm-student:8000"
         mock_llm_config.resolve.return_value = mock_endpoint
         mock_sys_config.get_llm_config.return_value = mock_llm_config
         mock_get_config.return_value = mock_sys_config
@@ -187,7 +187,7 @@ class TestDetailedReportAgent:
         mock_llm_config = Mock()
         mock_endpoint = Mock()
         mock_endpoint.model = "test-model"
-        mock_endpoint.api_base = "http://localhost:11434"
+        mock_endpoint.api_base = "http://cogniverse-vllm-llm-student:8000"
         mock_llm_config.resolve.return_value = mock_endpoint
         mock_sys_config.get_llm_config.return_value = mock_llm_config
         mock_get_config.return_value = mock_sys_config

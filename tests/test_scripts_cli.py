@@ -399,7 +399,7 @@ def test_ci_local_runs_a_selection_under_its_ci_environment(monkeypatch):
         "paths": ["tests/synth/integration"],
         "ignores": [],
         "marker": None,
-        "env": {"TEST_LLM_MODEL": "qwen2.5:0.5b"},
+        "env": {"TEST_LLM_MODEL": "google/gemma-4-e4b-it"},
         "unit": False,
     }
     monkeypatch.setattr(ci_local, "discover", lambda: [selection])
@@ -417,7 +417,12 @@ def test_ci_local_runs_a_selection_under_its_ci_environment(monkeypatch):
     monkeypatch.setattr(ci_local.subprocess, "run", record)
     assert ci_local.main() == 0
     assert launched == [
-        (ci_local.build_argv(selection), ci_local.REPO, "qwen2.5:0.5b", "unset")
+        (
+            ci_local.build_argv(selection),
+            ci_local.REPO,
+            "google/gemma-4-e4b-it",
+            "unset",
+        )
     ]
 
 
