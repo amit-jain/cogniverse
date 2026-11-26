@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import string
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -27,7 +28,11 @@ from cogniverse_finetuning.dataset.router_dataset import RouterExample
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_LICENSES = frozenset({"cc0-1.0", "cc-by-3.0", "cc-by-4.0", "mit", "apache-2.0"})
+# C-UDA 1.0 places no restriction on Results, which include models trained on
+# the data (sections 2.2 and 5.5).
+ALLOWED_LICENSES = frozenset(
+    {"cc0-1.0", "cc-by-3.0", "cc-by-4.0", "mit", "apache-2.0", "c-uda-1.0"}
+)
 MANIFEST = Path(__file__).with_name("open_router_corpus.json")
 PHRASES = Path(__file__).with_name("open_router_phrases.json")
 WRITTEN = Path(__file__).with_name("open_router_written.json")
@@ -49,7 +54,10 @@ class OpenRouterSource:
     columns to the generator's item fields. ``group_field`` groups rows of one
     item; the first ``limit`` rows matching ``where`` and, with
     ``row_license_field``, carrying an allowed license are taken.
-    ``attribution_field`` credits each row in its origin."""
+    ``attribution_field`` credits each row in its origin. ``drop_words`` are
+    removed from a query source's text as whole words, case-insensitively:
+    words nearly every query of the source carries, which would teach the
+    router the word instead of the kind of query."""
 
     name: str
     hf_id: str
@@ -66,9 +74,22 @@ class OpenRouterSource:
     where: Dict[str, Any] = field(default_factory=dict)
     row_license_field: Optional[str] = None
     attribution_field: Optional[str] = None
+    drop_words: List[str] = field(default_factory=list)
 
 
 Fetch = Callable[[OpenRouterSource, str], str]
+
+
+def query_text(source: OpenRouterSource, text: Any) -> str:
+    """A query source's text as a query: ``drop_words`` removed (a word with
+    punctuation around it, such as a quote, included) and the spacing
+    collapsed."""
+    dropped = {word.lower() for word in source.drop_words}
+    return " ".join(
+        word
+        for word in str(text).split()
+        if word.strip(string.punctuation).lower() not in dropped
+    )
 
 
 def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSource]:
@@ -279,7 +300,7 @@ def load_open_router_corpus(
             if isinstance(texts, str):
                 texts = [texts]
             for text in list(texts)[: source.per_row]:
-                query = " ".join(str(text).split())
+                query = query_text(source, text)
                 keep(
                     RouterExample(
                         query=query,

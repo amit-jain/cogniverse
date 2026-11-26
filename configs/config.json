@@ -638,7 +638,9 @@
           {"condition": {"field": "type", "equals": "video"}, "score_adjustment": 1.0, "reason": "video index"},
           {"condition": {"field": "type", "equals": "image"}, "score_adjustment": 1.0, "reason": "image index"},
           {"condition": {"field": "type", "equals": "audio"}, "score_adjustment": 1.0, "reason": "audio index"},
-          {"condition": {"field": "type", "equals": "document"}, "score_adjustment": 1.0, "reason": "document index"}
+          {"condition": {"field": "type", "equals": "document"}, "score_adjustment": 1.0, "reason": "document index"},
+          {"condition": {"field": "type", "equals": "code"}, "score_adjustment": 1.0, "reason": "code source"},
+          {"condition": {"field": "type", "equals": "wiki"}, "score_adjustment": 1.0, "reason": "wiki source"}
         ]
       },
       "query_enhancement": {

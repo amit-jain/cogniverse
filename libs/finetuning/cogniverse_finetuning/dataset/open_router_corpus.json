@@ -228,6 +228,25 @@
         "transcript": "raw_text"
       },
       "limit": 25
+    },
+    {
+      "name": "cosqa",
+      "hf_id": "CoIR-Retrieval/cosqa",
+      "revision": "0846fa3b963a21bead36e9fab61451fc83b777a6",
+      "license": "c-uda-1.0",
+      "label": "code",
+      "file": "queries/queries-00000-of-00001.parquet",
+      "sha256": "052b54069b0553ea89e61a15bdce26f35265adeec337c0d9b7e30c2d4d1e1d30",
+      "text_field": "text",
+      "group_field": "_id",
+      "limit": 750,
+      "per_row": 1,
+      "drop_words": [
+        "python",
+        "python2",
+        "python3",
+        "pythong"
+      ]
     }
   ],
   "phrases": "open_router_phrases.json",

@@ -102,14 +102,15 @@ class InferAgentFromModality(dspy.Signature):
 
 
 class WriteRouterQueries(dspy.Signature):
-    """Write search queries that real users type into a media search app.
+    """Write search queries that real users type into a search app.
     The app's collection holds the item described below. Write four queries
     from a user looking for THIS item or for something in it. Use only what
     the content states. Never use file names or ids. Name the medium only
     where a user naturally would."""
 
     medium: str = dspy.InputField(
-        desc="What the item is: video, photo, sound recording or document"
+        desc="What the item is: video, photo, sound recording, document, code file "
+        "or wiki page"
     )
     content: str = dspy.InputField(desc="What the item shows or says")
 
