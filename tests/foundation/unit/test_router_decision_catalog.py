@@ -88,12 +88,14 @@ class TestTheCatalogCoversTheShippedAgents:
     def test_the_bounded_output_agents_are_exactly_these(self):
         assert CLASSIFICATION_CALL_SITES == frozenset(
             {
+                "code_search_agent",
                 "entity_extraction_agent",
                 "gateway_agent",
                 "orchestrator_agent",
                 "profile_selection_agent",
                 "query_enhancement_agent",
                 "search_agent",
+                "wiki_search_agent",
             }
         )
 

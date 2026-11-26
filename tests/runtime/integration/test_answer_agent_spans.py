@@ -273,11 +273,28 @@ class TestDocumentHitsCarryTheirSearchSpan:
 class TestAnswerAgentsAreTraced:
     @pytest.fixture(autouse=True)
     def _lm(self, ensure_host_ollama):
-        """The served runtime binds its LM at startup; deep research plans
-        through it. The root conftest clears it after each test."""
-        from tests.fixtures.llm import make_dspy_lm
+        """The LM the served runtime binds at startup, built as it builds it
+        from the primary endpoint; deep research plans through it. The root
+        conftest clears it after each test."""
+        from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+        from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+        from cogniverse_foundation.config.llm_factory import create_dspy_lm
+        from cogniverse_foundation.config.utils import (
+            create_default_config_manager,
+            get_config,
+        )
 
-        dspy.configure(lm=make_dspy_lm())
+        primary = (
+            get_config(
+                tenant_id=SYSTEM_TENANT_ID,
+                config_manager=create_default_config_manager(),
+            )
+            .get_llm_config()
+            .primary
+        )
+        lm = create_dspy_lm(primary)
+        assert type(lm) is BodyBoundedLM
+        dspy.configure(lm=lm)
 
     async def test_a_summary_leaves_its_summarizer_span(
         self, dispatcher, real_telemetry

@@ -51,12 +51,14 @@ if TYPE_CHECKING:
 # promote the request to the reasoning model.
 CLASSIFICATION_CALL_SITES: frozenset[str] = frozenset(
     {
+        "code_search_agent",
         "entity_extraction_agent",
         "gateway_agent",
         "orchestrator_agent",
         "profile_selection_agent",
         "query_enhancement_agent",
         "search_agent",
+        "wiki_search_agent",
     }
 )
 
