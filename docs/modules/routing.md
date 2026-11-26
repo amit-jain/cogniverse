@@ -315,7 +315,7 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 
     Process:
     1. Extract entities with GLiNER (or keyword fallback)
-    2. Decide the modality with the index router when one is bound, else from
+    2. Decide the modality with the router when one is bound, else from
        entity/keyword labels; classify generation_type from the entities
     3. Determine complexity via _is_complex() (always complex when the router is unsure)
     4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP or "orchestrator_agent")

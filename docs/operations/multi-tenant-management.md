@@ -683,7 +683,7 @@ parse_tenant_id("acme:")     # ValueError: both org and tenant parts must be non
 
 **Purpose**: Tenant-aware agent instantiation and dispatch.
 
-Cogniverse ships 23 agents (`configs/config.json` `agents.*`). All 23 enforce
+Cogniverse ships 25 agents (`configs/config.json` `agents.*`). All 25 enforce
 tenant isolation, but via one of two patterns:
 
 | Pattern | Agents | How tenant_id is enforced | Instance lifecycle |
@@ -947,4 +947,4 @@ tenant's request: both agents ship disabled (`enabled: false` in
 - [Configuration Guide](configuration.md) - Multi-tenant configuration spanning foundation and core layers
 - [Multi-Tenant Operations](multi-tenant-ops.md) - Day-to-day tenant operations, including orphan reconciliation
 - [Architecture Documentation](../architecture/sdk-architecture.md) - layered architecture
-- [Agents Module Guide](../modules/agents.md) - full roster and per-agent implementation detail for all 23 agents
+- [Agents Module Guide](../modules/agents.md) - full roster and per-agent implementation detail for all 25 agents

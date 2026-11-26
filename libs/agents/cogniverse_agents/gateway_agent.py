@@ -427,7 +427,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         self._router: Optional[RouterBinding] = None
 
     def set_router(self, binding: Optional[RouterBinding]) -> None:
-        """Serve this tenant's index decisions from ``binding`` (None: GLiNER
+        """Serve this tenant's source decisions from ``binding`` (None: GLiNER
         decides). Published in one assignment; a request reads it once."""
         self._router = binding
 

@@ -436,7 +436,7 @@ cluster's gliner pod: the baked export's `source.json` names the pinned
 checkpoint, the server runs it on ONNX Runtime with as many threads as the
 pod's CPU limit, and its entities match the PyTorch checkpoint's.
 
-### GLiClass (index router, `gliclass` sidecar)
+### GLiClass (source router, `gliclass` sidecar)
 
 | Field | Value |
 |---|---|

@@ -88,8 +88,7 @@ Every configured backend-profile modality must have one mapping before the
 service can access the backend. Mapping targets must exist in `agents_config`,
 be explicitly enabled, declare the mapped modality, and provide its canonical
 capability: `video_search`, `document_analysis`, `image_search`, or
-`audio_analysis`; code requires `coding`, while wiki uses the document agent's
-`document_analysis` capability.
+`audio_analysis`; code and wiki require `search`.
 
 `SyntheticDataRequest` canonicalizes a simple tenant such as `acme` to
 `acme:acme` and rejects empty, reserved, or schema-unsafe identifiers. Its
@@ -565,8 +564,8 @@ async def generate_examples(documents: list[dict], agents_config: dict):
                 AgentMappingRule(modality="DOCUMENT", agent_name="document_agent"),
                 AgentMappingRule(modality="IMAGE", agent_name="image_search_agent"),
                 AgentMappingRule(modality="AUDIO", agent_name="audio_analysis_agent"),
-                AgentMappingRule(modality="CODE", agent_name="coding_agent"),
-                AgentMappingRule(modality="WIKI", agent_name="document_agent"),
+                AgentMappingRule(modality="CODE", agent_name="code_search_agent"),
+                AgentMappingRule(modality="WIKI", agent_name="wiki_search_agent"),
             ],
         )
     )

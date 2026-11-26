@@ -109,7 +109,7 @@ cogniverse_core/
 │   ├── dynamic_dspy_mixin.py    # Dynamic DSPy mixin
 │   ├── health_mixin.py          # Health check mixin
 │   ├── agent_models.py          # AgentEndpoint and shared agent models
-│   ├── router_vocabulary.py     # Router indexes, query kinds and query_style()
+│   ├── router_vocabulary.py     # Router sources, query kinds and query_style()
 │   └── vlm_interface.py         # Vision Language Model interface
 ├── events/                      # Real-time event notification system (see Event System section)
 │   ├── types.py                 # Event type definitions (StatusEvent, ProgressEvent, etc.)

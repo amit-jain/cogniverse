@@ -352,7 +352,7 @@ async def export_routing_instructions(
 
 ### Router examples
 
-`dataset/router_dataset.py` holds index-router training examples:
+`dataset/router_dataset.py` holds router training examples:
 `RouterExample(query, label, source, group, style, origin)` with `source` one of
 `real`, `annotated`, `generated`, `open`.
 

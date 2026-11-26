@@ -1151,10 +1151,11 @@ the above).
 
 The deployed `synthetic.optimizer_configs.modality.agent_mappings` must cover
 every configured backend profile type. The canonical routes are `VIDEO` to
-`search_agent`, `DOCUMENT` and `WIKI` to `document_agent`, `IMAGE` to
-`image_search_agent`, `AUDIO` to `audio_analysis_agent`, and `CODE` to
-`coding_agent`. Each target must be enabled and declare both the mapped
-modality and its required capability; startup rejects an incomplete or
+`search_agent`, `DOCUMENT` to `document_agent`, `IMAGE` to
+`image_search_agent`, `AUDIO` to `audio_analysis_agent`, `CODE` to
+`code_search_agent`, and `WIKI` to `wiki_search_agent`. Each target must be
+enabled and declare both the mapped modality and its required capability;
+startup rejects an incomplete or
 contradictory mapping before it accesses the backend.
 
 ### Core Layer (cogniverse-core)
