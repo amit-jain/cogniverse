@@ -55,8 +55,7 @@ def tiny_gliclass_config(tokenizer):
         num_hidden_layers=2,
         num_attention_heads=2,
         intermediate_size=64,
-        # A prompt holding every router label runs past 128 tokens.
-        max_position_embeddings=256,
+        max_position_embeddings=128,
         relative_attention=True,
         position_buckets=16,
         pos_att_type=["p2c", "c2p"],
@@ -85,6 +84,37 @@ def tiny_gliclass_config(tokenizer):
     )
 
 
+# A prompt holding every router label runs past the 128 positions the
+# weights are drawn with.
+PROMPT_POSITIONS = 256
+
+
+def _grow_positions(model, positions: int, seed: int) -> None:
+    """Extend the encoder's absolute position table to ``positions`` rows,
+    keeping its first rows and every other weight as drawn, with the new rows
+    from their own generator."""
+    import torch
+    from transformers.models.deberta_v2.modeling_deberta_v2 import (
+        DebertaV2Embeddings,
+    )
+
+    (embeddings,) = [m for m in model.modules() if isinstance(m, DebertaV2Embeddings)]
+    old = embeddings.position_embeddings
+    grown = torch.nn.Embedding(positions, old.embedding_dim)
+    extra = torch.randn(
+        positions - old.num_embeddings,
+        old.embedding_dim,
+        generator=torch.Generator().manual_seed(seed),
+    )
+    with torch.no_grad():
+        grown.weight.copy_(torch.cat([old.weight, extra * 0.02]))
+    embeddings.position_embeddings = grown
+    embeddings.register_buffer(
+        "position_ids", torch.arange(positions).expand((1, -1)), persistent=False
+    )
+    model.config.encoder_config.max_position_embeddings = positions
+
+
 def tiny_gliclass(path: Path, seed: int = 13) -> Path:
     """Save a tiny GLiClass checkpoint (config, weights, tokenizer) to ``path``."""
     import torch
@@ -93,6 +123,7 @@ def tiny_gliclass(path: Path, seed: int = 13) -> Path:
     torch.manual_seed(seed)
     tokenizer = tiny_gliclass_tokenizer()
     model = GLiClassModel(tiny_gliclass_config(tokenizer))
+    _grow_positions(model, PROMPT_POSITIONS, seed)
     path.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(path)
     tokenizer.save_pretrained(path)
