@@ -12,6 +12,7 @@ parse).
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Dict, List
 
 import dspy
@@ -21,6 +22,7 @@ from fastapi import FastAPI
 
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.dspy import LenientJSONAdapter
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
@@ -64,7 +66,11 @@ def dispatcher(ensure_served_llms):
         )
     )
     dispatcher = AgentDispatcher(
-        agent_registry=registry, config_manager=config_manager, schema_loader=None
+        agent_registry=registry,
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(
+            Path(__file__).resolve().parents[3] / "configs" / "schemas"
+        ),
     )
     dispatcher._conversation_store_factory = lambda tenant_id: None
     return dispatcher
