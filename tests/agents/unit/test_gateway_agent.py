@@ -943,9 +943,9 @@ class TestDecideIndex:
     def test_the_decision_follows_the_calibrated_thresholds(
         self, bind, top2_floor, expected
     ):
-        from cogniverse_agents.gateway_agent import decide_index
+        from cogniverse_agents.gateway_agent import decide_source
 
-        assert decide_index(self.PROBS, bind, top2_floor) == expected
+        assert decide_source(self.PROBS, bind, top2_floor) == expected
 
 
 class TestIndexRouter:
@@ -1099,7 +1099,7 @@ class TestIndexRouter:
             out.confidence,
             out.router_decision,
             out.router_probabilities,
-        ) == ("video", ["video"], "search_agent", 1.0, "single_index", {"video": 1.0})
+        ) == ("video", ["video"], "search_agent", 1.0, "single_source", {"video": 1.0})
 
     @pytest.mark.parametrize(
         "unavailable, decision",
@@ -1221,3 +1221,72 @@ class TestIndexRouter:
         assert [(out.query, out.modality) for out in outs] == list(
             zip(queries, winners)
         )
+
+
+class TestSources:
+    """Each source has one retrieval agent, and the keyword fallback names
+    sources only among the tenant's."""
+
+    def test_each_source_has_its_own_retrieval_agent(self):
+        from cogniverse_agents.gateway_agent import (
+            RETRIEVAL_AGENT_OF_SOURCE,
+            SOURCE_OF_AGENT,
+        )
+        from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
+
+        assert RETRIEVAL_AGENT_OF_SOURCE == {
+            "video": "search_agent",
+            "image": "image_search_agent",
+            "audio": "audio_analysis_agent",
+            "document": "document_agent",
+            "code": "code_search_agent",
+            "wiki": "wiki_search_agent",
+        }
+        assert SOURCE_OF_AGENT == {
+            agent: source for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
+        }
+        assert SIMPLE_ROUTE_MAP == {
+            **{
+                (source, "raw_results"): RETRIEVAL_AGENT_OF_SOURCE[source]
+                for source in ROUTER_SOURCES
+            },
+            **{(source, "summary"): "summarizer_agent" for source in ROUTER_SOURCES},
+            **{
+                (source, "detailed_report"): "detailed_report_agent"
+                for source in ROUTER_SOURCES
+            },
+        }
+
+    def test_keywords_name_code_wiki_and_documents_in_source_order(self):
+        from cogniverse_agents.gateway_agent import keyword_modalities
+
+        assert [
+            keyword_modalities(query)
+            for query in (
+                "show me the wiki page about the safety reel",
+                "which function parses the config file",
+                "the text of the article on backups",
+                "the code that cuts the video clips",
+                "a yellow t",
+            )
+        ] == [("wiki",), ("code",), ("document",), ("video", "code"), ()]
+
+    def test_the_fallback_keeps_to_the_tenants_sources(self):
+        from cogniverse_agents.gateway_agent import (
+            detected_modalities,
+            modality_scores,
+        )
+
+        video_entity = [{"label": "video_content", "score": 0.8}]
+
+        assert modality_scores(video_entity, "the wiki page", ("code", "wiki")) == {
+            "wiki": 0.5
+        }
+        assert modality_scores(video_entity, "the wiki page") == {
+            "video": 0.8,
+            "wiki": 0.5,
+        }
+        assert detected_modalities(video_entity, "", ("code", "wiki")) == []
+        assert detected_modalities(
+            [{"label": "text_information", "score": 0.6}], "", None
+        ) == ["document"]

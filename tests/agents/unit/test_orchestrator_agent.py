@@ -16,7 +16,6 @@ import httpx
 import pytest
 
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
-from cogniverse_agents.gateway_agent import MODALITY_LABELS
 from cogniverse_agents.orchestrator_agent import (
     AccumulatedEvidence,
     AgentStep,
@@ -31,6 +30,7 @@ from cogniverse_agents.orchestrator_agent import (
     OrchestratorOutput,
     _search_results_from_completed,
 )
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 from cogniverse_core.events import (
     InMemoryEventQueue,
     TaskCancelled,
@@ -740,6 +740,8 @@ class TestDetectedModalityCoverage:
             "image_search_agent",
             "audio_analysis_agent",
             "document_agent",
+            "code_search_agent",
+            "wiki_search_agent",
         ]
         endpoints = {}
         for idx, agent_name in enumerate(endpoint_names):
@@ -781,14 +783,15 @@ class TestDetectedModalityCoverage:
         orchestrator_agent._http_client_override = client
 
         coverage = await orchestrator_agent._collect_detected_modality_evidence(
-            query="compare videos, documents, audio, image, and text",
+            query="compare videos, documents, audio, image, code and the wiki",
             tenant_id="test:unit",
             detected_modalities=[
                 "video",
                 "document",
                 "audio",
                 "image",
-                "text",
+                "code",
+                "wiki",
             ],
             top_k=2,
         )
@@ -800,7 +803,8 @@ class TestDetectedModalityCoverage:
             "document",
             "audio",
             "image",
-            "text",
+            "code",
+            "wiki",
         ]
         assert [
             call.kwargs["json"]["agent_name"] for call in client.post.await_args_list
@@ -809,24 +813,25 @@ class TestDetectedModalityCoverage:
             "document_agent",
             "audio_analysis_agent",
             "image_search_agent",
-            "document_agent",
+            "code_search_agent",
+            "wiki_search_agent",
         ]
         assert {snippet["modality"] for snippet in coverage.evidence} == {
             "video",
             "document",
             "audio",
             "image",
-            "text",
+            "code",
+            "wiki",
         }
         assert coverage.legs == [
             {"modality": "video", "agent": "search_agent", "status": "success"},
             {"modality": "document", "agent": "document_agent", "status": "success"},
             {"modality": "audio", "agent": "audio_analysis_agent", "status": "success"},
             {"modality": "image", "agent": "image_search_agent", "status": "success"},
-            {"modality": "text", "agent": "document_agent", "status": "success"},
+            {"modality": "code", "agent": "code_search_agent", "status": "success"},
+            {"modality": "wiki", "agent": "wiki_search_agent", "status": "success"},
         ]
-        # The document agent answered twice (document, then text); its first
-        # answer is the one recorded.
         assert {
             name: [hit["document_id"] for hit in result["results"]]
             for name, result in coverage.agent_results.items()
@@ -835,6 +840,8 @@ class TestDetectedModalityCoverage:
             "document_agent": ["document-doc"],
             "audio_analysis_agent": ["audio-doc"],
             "image_search_agent": ["image-doc"],
+            "code_search_agent": ["code-doc"],
+            "wiki_search_agent": ["wiki-doc"],
         }
 
     @pytest.mark.asyncio
@@ -847,14 +854,15 @@ class TestDetectedModalityCoverage:
             )
         )
         agents_config = shipped_config["agents"]
-        gateway_modalities = list(MODALITY_LABELS)
-        assert gateway_modalities, "Gateway modality set must not be empty"
+        gateway_modalities = list(ROUTER_SOURCES)
 
         endpoint_names = [
             "search_agent",
             "image_search_agent",
             "audio_analysis_agent",
             "document_agent",
+            "code_search_agent",
+            "wiki_search_agent",
         ]
         endpoints = {}
         for idx, agent_name in enumerate(endpoint_names):
@@ -880,10 +888,11 @@ class TestDetectedModalityCoverage:
 
         assert resolved == {
             "video": "search_agent",
-            "text": "document_agent",
-            "audio": "audio_analysis_agent",
             "image": "image_search_agent",
+            "audio": "audio_analysis_agent",
             "document": "document_agent",
+            "code": "code_search_agent",
+            "wiki": "wiki_search_agent",
         }
 
 
