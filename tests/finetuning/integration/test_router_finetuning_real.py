@@ -370,9 +370,8 @@ async def test_a_tenant_with_one_source_is_refused_router_training(
         )
 
     assert str(raised.value) == (
-        f"gateway_router training for {tenant_id} needs two or more sources, it "
-        "serves ['audio']: a tenant with one source is routed there without the "
-        "router"
+        f"gateway_router training for {tenant_id} needs two or more sources to "
+        "route between, it serves ['audio']"
     )
     assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []
     assert not (tmp_path / "out").exists()

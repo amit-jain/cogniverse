@@ -998,8 +998,7 @@ class FinetuningOrchestrator:
             if len(serving) < 2:
                 raise ValueError(
                     f"gateway_router training for {config.tenant_id} needs two or "
-                    f"more sources, it serves {serving}: a tenant with one source "
-                    "is routed there without the router"
+                    f"more sources to route between, it serves {serving}"
                 )
         shared = await self._shared_router_adapter(config)
         if config.tenant_id == SYSTEM_TENANT_ID:

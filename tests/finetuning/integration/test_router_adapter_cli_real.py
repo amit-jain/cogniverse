@@ -6,6 +6,7 @@ GLiClass base."""
 
 from __future__ import annotations
 
+import json
 import re
 import socket
 import uuid
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from cogniverse_agents.gateway_agent import served_sources
 from cogniverse_core.adapters.storage import (
     S3StorageConfig,
     configure_adapter_storage_defaults,
@@ -22,6 +24,7 @@ from cogniverse_foundation.common.tenant_utils import (
     SYSTEM_TENANT_ID,
     canonical_tenant_id,
 )
+from cogniverse_foundation.config.unified_config import BackendProfileConfig
 from cogniverse_runtime.optimization_cli import run_router_adapter_training
 from cogniverse_runtime.optimization_options import RouterAdapterRunOptions
 from tests.finetuning.integration.router_real import (
@@ -31,6 +34,7 @@ from tests.finetuning.integration.router_real import (
     settled_examples,
 )
 from tests.system.minio_test_manager import MinIOTestManager
+from tests.utils.memory_store import register_deployed_schema
 from tests.utils.tiny_gliclass import tiny_gliclass
 from tests.utils.vespa_test_helpers import make_config_manager
 
@@ -117,9 +121,20 @@ def cli_telemetry(phoenix_container):
     get_telemetry_registry().clear_cache()
 
 
+SHIPPED_PROFILES = json.loads(Path("configs/config.json").read_text())["backend"][
+    "profiles"
+]
+# The services the shipped video and audio profiles embed with; a tenant's
+# profile counts among its sources only when its services resolve.
+SOURCE_SERVICES = {
+    service: "http://inference.invalid"
+    for service in ("vllm_colpali", "colbert_pylate", "clap_embed")
+}
+
+
 @pytest.fixture
 def config_manager(shared_vespa, phoenix_container, approval_redis_url):
-    manager = make_config_manager(shared_vespa)
+    manager = make_config_manager(shared_vespa, inference_service_urls=SOURCE_SERVICES)
     system = manager.get_system_config()
     system.redis_url = approval_redis_url
     system.telemetry_collector_endpoint = phoenix_container["grpc_endpoint"]
@@ -153,18 +168,26 @@ def _keys(client, bucket: str) -> list[str]:
     )
 
 
-async def _tenant(cli_telemetry, phoenix_container):
+async def _tenant(cli_telemetry, phoenix_container, config_manager):
     """A tenant, in the canonical form the CLI's main hands its worker and the
-    runtime writes spans under, with reviewed decisions in its default
-    project."""
+    runtime writes spans under, serving video and audio, with reviewed
+    decisions in its default project."""
     tenant_id, project, provider = await seed_reviewed_decisions(
         cli_telemetry,
         phoenix_container,
         project_name=None,
         tenant_id=canonical_tenant_id(f"acme_router_{uuid.uuid4().hex[:8]}"),
     )
+    audio = SHIPPED_PROFILES["audio_clap_semantic"]
+    config_manager.add_backend_profile(
+        BackendProfileConfig.from_dict("audio_clap_semantic", audio),
+        tenant_id=tenant_id,
+    )
+    for schema in ("video_colpali_smol500_mv_frame", audio["schema_name"]):
+        register_deployed_schema(config_manager, tenant_id, schema)
     assert project == f"cogniverse-{tenant_id}"
     assert len(await settled_examples(provider, project)) == len(QUERIES)
+    assert served_sources(config_manager, tenant_id) == ("video", "audio")
     return tenant_id
 
 
@@ -202,7 +225,7 @@ async def test_a_run_writes_its_outcome_and_registers_the_adapter(
     minio,
     adapter_bucket,
 ):
-    tenant_id = await _tenant(cli_telemetry, phoenix_container)
+    tenant_id = await _tenant(cli_telemetry, phoenix_container, config_manager)
     base = str(tiny_gliclass(tmp_path / "base"))
 
     outcome = await _run(
@@ -257,7 +280,7 @@ async def test_a_tenant_run_starts_from_the_active_system_adapter(
     gliclass_loaded_from_checkpoint,
     adapter_bucket,
 ):
-    tenant_id = await _tenant(cli_telemetry, phoenix_container)
+    tenant_id = await _tenant(cli_telemetry, phoenix_container, config_manager)
     base = str(tiny_gliclass(tmp_path / "base"))
     shared_id = await register_router_adapter(
         registry, SYSTEM_TENANT_ID, base, tmp_path / "shared", "audio"
@@ -302,7 +325,7 @@ async def test_a_run_with_storage_down_raises_naming_it_and_registers_nothing(
     gliclass_loaded_from_checkpoint,
     adapter_bucket,
 ):
-    tenant_id = await _tenant(cli_telemetry, phoenix_container)
+    tenant_id = await _tenant(cli_telemetry, phoenix_container, config_manager)
     base = str(tiny_gliclass(tmp_path / "base"))
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
