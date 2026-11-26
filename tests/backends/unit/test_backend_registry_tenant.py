@@ -466,6 +466,22 @@ class TestBackendRegistrySingleton:
 
         assert registry1 is registry2
 
+    def test_every_accessor_hands_out_one_registry_after_a_reset(self):
+        original = BackendRegistry._instance
+        try:
+            BackendRegistry._instance = None
+            via_function = get_backend_registry()
+            identities = (
+                via_function is BackendRegistry.get_instance(),
+                via_function is BackendRegistry(),
+                via_function is BackendRegistry._instance,
+                via_function is original,
+            )
+        finally:
+            BackendRegistry._instance = original
+
+        assert identities == (True, True, True, False)
+
     def test_singleton_preserves_shared_search_cache(
         self, config_manager, schema_loader
     ):

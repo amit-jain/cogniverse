@@ -650,13 +650,9 @@ class BackendRegistry:
             )
 
 
-# Global registry instance
-_backend_registry = BackendRegistry()
-
-
 def get_backend_registry() -> BackendRegistry:
-    """Get the global BackendRegistry instance."""
-    return _backend_registry
+    """Get the BackendRegistry singleton."""
+    return BackendRegistry.get_instance()
 
 
 def register_ingestion_backend(
@@ -669,7 +665,7 @@ def register_ingestion_backend(
         name: Backend name
         backend_class: Backend class implementing IngestionBackend
     """
-    _backend_registry.register_ingestion(name, backend_class)
+    BackendRegistry.register_ingestion(name, backend_class)
 
 
 def register_search_backend(name: str, backend_class: Type[SearchBackend]) -> None:
@@ -680,7 +676,7 @@ def register_search_backend(name: str, backend_class: Type[SearchBackend]) -> No
         name: Backend name
         backend_class: Backend class implementing SearchBackend
     """
-    _backend_registry.register_search(name, backend_class)
+    BackendRegistry.register_search(name, backend_class)
 
 
 def register_backend(name: str, backend_class: Type[Backend]) -> None:
@@ -691,4 +687,4 @@ def register_backend(name: str, backend_class: Type[Backend]) -> None:
         name: Backend name
         backend_class: Backend class implementing Backend
     """
-    _backend_registry.register_backend(name, backend_class)
+    BackendRegistry.register_backend(name, backend_class)
