@@ -41,13 +41,18 @@ def inferrer() -> AgentInferrer:
             },
             "document_agent": {
                 "enabled": True,
-                "modalities": ["DOCUMENT", "WIKI"],
+                "modalities": ["DOCUMENT"],
                 "capabilities": ["document_analysis"],
             },
-            "coding_agent": {
+            "code_search": {
                 "enabled": True,
                 "modalities": ["CODE"],
-                "capabilities": ["coding"],
+                "capabilities": ["search", "retrieval"],
+            },
+            "wiki_search": {
+                "enabled": True,
+                "modalities": ["WIKI"],
+                "capabilities": ["search", "retrieval"],
             },
             "image_search": {
                 "enabled": True,
@@ -77,8 +82,8 @@ def inferrer() -> AgentInferrer:
             _mapping("DOCUMENT", "document_agent"),
             _mapping("IMAGE", "image_search"),
             _mapping("AUDIO", "audio_analysis"),
-            _mapping("CODE", "coding_agent"),
-            _mapping("WIKI", "document_agent"),
+            _mapping("CODE", "code_search"),
+            _mapping("WIKI", "wiki_search"),
         ],
     )
 
@@ -94,8 +99,8 @@ def test_configured_modality_mappings_are_authoritative(
         "DOCUMENT": "document_agent",
         "IMAGE": "image_search",
         "AUDIO": "audio_analysis",
-        "CODE": "coding_agent",
-        "WIKI": "document_agent",
+        "CODE": "code_search",
+        "WIKI": "wiki_search",
     }
 
 
@@ -259,13 +264,13 @@ def test_code_and_wiki_characteristics_route_to_canonical_agents(
         inferrer.infer_from_characteristics(
             {"profile_type": "code", "modality": "CODE"}
         )
-        == "coding_agent"
+        == "code_search"
     )
     assert (
         inferrer.infer_from_characteristics(
             {"profile_type": "wiki", "modality": "WIKI"}
         )
-        == "document_agent"
+        == "wiki_search"
     )
 
 
@@ -278,7 +283,7 @@ def test_code_and_wiki_characteristics_route_to_canonical_agents(
             ["CODE"],
             ["code_search"],
             "agent 'coding_agent' does not declare required capability "
-            "'coding' for modality 'CODE'",
+            "'search' for modality 'CODE'",
         ),
         (
             "WIKI",

@@ -408,11 +408,11 @@
           },
           {
             "modality": "CODE",
-            "agent_name": "coding_agent"
+            "agent_name": "code_search_agent"
           },
           {
             "modality": "WIKI",
-            "agent_name": "document_agent"
+            "agent_name": "wiki_search_agent"
           }
         ]
       },
