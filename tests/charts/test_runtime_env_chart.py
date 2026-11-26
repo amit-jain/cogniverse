@@ -128,7 +128,7 @@ class TestIngestorMinioEnv:
         assert ingestor["MINIO_DEFAULT_BUCKET"] == runtime.get("MINIO_DEFAULT_BUCKET")
 
     def test_ingestor_llm_env_and_config_track_primary_endpoint(self):
-        manifests = _render_chart("llm.engine=vllm")
+        manifests = _render_chart()
         ingestor = _ingestor_container_env(manifests)
         runtime = _runtime_container_env(manifests)
         config_json = _config_json(manifests)

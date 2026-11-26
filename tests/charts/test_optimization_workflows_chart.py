@@ -24,6 +24,7 @@ EXPECTED_INFERENCE_SERVICE_URLS = {
     "denseon": "http://cogniverse-denseon:8000",
     "gliner": "http://cogniverse-gliner:8080",
     "vllm_asr": "http://cogniverse-vllm-asr:8000",
+    "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
 }
 
 pytestmark = pytest.mark.skipif(
@@ -351,7 +352,7 @@ def test_a_serving_pause_pod_carries_the_optimizers_backend_and_inference_env(
             "COGNIVERSE_INFERENCE_API_KEY",
         )
     }
-    assert set(optimizer) - set(pause) == {"LLM_ENDPOINT", "LLM_ENGINE", "LLM_MODEL"}
+    assert set(optimizer) - set(pause) == {"LLM_ENDPOINT", "LLM_MODEL"}
 
 
 def test_job_workflow_template_carries_inference_service_urls():

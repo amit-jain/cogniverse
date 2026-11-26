@@ -164,13 +164,15 @@ def test_default_runs_colbert_pylate_and_denseon_services():
     torch+gliner, and the default video-ingestion profiles hard-require
     vllm_asr for transcription, so all four ship enabled by default. The
     teacher (vllm_llm_teacher) also renders by default, at scale-to-zero,
-    because the semantic router serves pro-reasoning from it."""
+    because the semantic router serves pro-reasoning from it. The student
+    (vllm_llm_student) serves the chat model."""
     deps = _inference_deployments(_render())
     assert set(deps.keys()) == {
         "colbert_pylate",
         "denseon",
         "gliner",
         "vllm_asr",
+        "vllm_llm_student",
         "vllm_llm_teacher",
     }
     assert deps["colbert_pylate"]["metadata"]["name"] == "cogniverse-colbert-pylate"
@@ -179,6 +181,8 @@ def test_default_runs_colbert_pylate_and_denseon_services():
     assert deps["vllm_asr"]["metadata"]["name"] == "cogniverse-vllm-asr"
     assert deps["vllm_llm_teacher"]["metadata"]["name"] == "cogniverse-vllm-llm-teacher"
     assert deps["vllm_llm_teacher"]["spec"]["replicas"] == 0
+    assert deps["vllm_llm_student"]["metadata"]["name"] == "cogniverse-vllm-llm-student"
+    assert deps["vllm_llm_student"]["spec"]["replicas"] == 1
 
 
 def test_default_gliner_deployment_uses_the_pinned_production_model():
@@ -489,6 +493,7 @@ def test_default_inference_service_urls_contains_colbert_pylate_and_denseon():
         "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
+        "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
     }
 
 
@@ -501,6 +506,7 @@ def test_enabling_code_runs_three_parallel_services():
         "denseon",
         "gliner",
         "vllm_asr",
+        "vllm_llm_student",
         "vllm_llm_teacher",
         "code_colbert_pylate",
     }
@@ -519,6 +525,7 @@ def test_enabling_code_adds_to_url_map():
         "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
+        "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
     }
 
 
@@ -610,9 +617,9 @@ def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
     )
 
     assert images == {
-        "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 5,
+        "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 4,
         "values.cpu.yaml": [],
-        "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)],
+        "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 2,
         "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 5,
     }
     assert audio_bases == [
@@ -1123,7 +1130,11 @@ def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...]):
     assert "active_video_profile" not in config
     assert resolve_default_profile(config) is None
     assert "vllm_colpali" not in _service_urls(docs)
-    assert _VISUAL_SERVICES & set(_inference_deployments(docs)) == {"vllm_asr"}
+    deployments = _inference_deployments(docs)
+    assert _VISUAL_SERVICES & set(deployments) == {"vllm_asr", "vllm_llm_student"}
+    assert deployments["vllm_llm_student"]["spec"]["template"]["spec"]["containers"][
+        0
+    ]["image"] == (f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}")
 
 
 _CUDA_STACKS = pytest.mark.parametrize(
@@ -1138,18 +1149,21 @@ _CUDA_STACKS = pytest.mark.parametrize(
 
 
 @_CUDA_STACKS
-def test_cuda_composition_without_a_student_endpoint_is_refused(
+def test_cuda_composition_serves_the_student_on_the_gpu(
     values: tuple[str, ...],
 ):
-    stderr = _composition_failure(values, *_PROD_SECRETS)
+    docs = _render(*_PROD_SECRETS, values=values)
+    config = _chart_config(docs)
+    student = _inference_deployments(docs)["vllm_llm_student"]["spec"]["template"][
+        "spec"
+    ]
 
-    assert stderr == (
-        f"config.defaultProfiles.video={_SELECTED_VIDEO_PROFILE} describes frames "
-        "with VLMDescriptionStrategy at http://cogniverse-vllm-llm-student:8000/v1, "
-        "the in-cluster vllm_llm_student Service: set "
-        "inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase "
-        "at a served endpoint"
-    ), stderr
+    assert student["containers"][0]["image"] == f"vllm/vllm-openai:{VLLM_IMAGE_TAG}"
+    assert student["nodeSelector"] == {"nvidia.com/gpu.present": "true"}
+    assert (
+        _video_description_endpoint(config, _SELECTED_VIDEO_PROFILE)
+        == "http://cogniverse-vllm-llm-student:8000/v1"
+    )
 
 
 @_CUDA_STACKS
@@ -1159,6 +1173,7 @@ def test_cuda_composition_with_an_explicit_student_endpoint_renders(
     docs = _render(
         *_PROD_SECRETS,
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
+        "inference.vllm_llm_student.enabled=false",
         values=values,
     )
     config = _chart_config(docs)
@@ -1191,10 +1206,7 @@ def test_fully_external_composition_renders_without_local_model_pods():
         "inference.vllm_asr.enabled=false",
         "inference.vllm_asr.externalUrl=https://asr.example.com",
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
-        "llm.engine=external",
-        "llm.builtin.enabled=false",
-        "llm.external.enabled=true",
-        "llm.external.url=https://llm.example.com/v1",
+        "inference.vllm_llm_student.enabled=false",
         values=_cli_values_stack(None, use_k3d=False),
     )
     config = _chart_config(docs)
@@ -1266,17 +1278,29 @@ def test_an_unknown_selected_profile_is_refused():
 
 
 def test_a_selected_vlm_profile_without_a_student_endpoint_is_refused():
-    stderr = _composition_failure(
-        ("values.rocm.yaml",), "inference.vllm_llm_student.enabled=false"
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "cogniverse",
+            str(CHART_PATH),
+            "-f",
+            str(CHART_PATH / "values.rocm.yaml"),
+            "--set",
+            "runtime.qualityMonitor.tenantId=test-tenant",
+            "--set",
+            "inference.vllm_llm_student.enabled=false",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
-    assert stderr == (
-        f"config.defaultProfiles.video={_SELECTED_VIDEO_PROFILE} describes frames "
-        "with VLMDescriptionStrategy at http://cogniverse-vllm-llm-student:8000/v1, "
-        "the in-cluster vllm_llm_student Service: set "
-        "inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase "
-        "at a served endpoint"
-    ), stderr
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.strip().splitlines()[0].endswith(
+        "inference.vllm_llm_student.enabled=false needs runtime.primaryLLM.apiBase: "
+        "the chat model is served by the student pod or off-cluster"
+    ), result.stderr
 
 
 @pytest.mark.parametrize(
@@ -2223,6 +2247,7 @@ def test_external_url_replaces_the_cluster_internal_url_in_both_url_maps():
         "denseon": "http://cogniverse-denseon:8000",
         "gliner": "http://cogniverse-gliner:8080",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
+        "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
     }
     assert _service_urls(docs) == expected
     assert json.loads(_ingestor_env(docs)["INFERENCE_SERVICE_URLS"]) == expected
@@ -2234,12 +2259,14 @@ def test_external_url_skips_the_local_deployment_and_service():
         "denseon",
         "gliner",
         "vllm_asr",
+        "vllm_llm_student",
         "vllm_llm_teacher",
     }
     assert set(_inference_services(docs)) == {
         "denseon",
         "gliner",
         "vllm_asr",
+        "vllm_llm_student",
         "vllm_llm_teacher",
     }
 
@@ -2253,7 +2280,8 @@ def test_no_external_url_renders_the_default_env_byte_identical():
         '  "colbert_pylate": "http://cogniverse-colbert-pylate:8000",\n'
         '  "denseon": "http://cogniverse-denseon:8000",\n'
         '  "gliner": "http://cogniverse-gliner:8080",\n'
-        '  "vllm_asr": "http://cogniverse-vllm-asr:8000"}'
+        '  "vllm_asr": "http://cogniverse-vllm-asr:8000",\n'
+        '  "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000"}'
     )
     assert _runtime_env(docs)["INFERENCE_SERVICE_URLS"] == expected
     assert _ingestor_env(docs)["INFERENCE_SERVICE_URLS"] == expected
@@ -2631,6 +2659,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "denseon": "vllm-embed",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
+            "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
         },
         "devMode": {
@@ -2638,6 +2667,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "denseon": "vllm-embed",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
+            "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
         },
         "k3s": {
@@ -2647,6 +2677,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "gliclass": "gliclass",
             "gliner": "gliner",
             "vllm_asr": "vllm-transcription",
+            "vllm_llm_student": "vllm-chat",
             "vllm_llm_teacher": "vllm-chat",
         },
         "modal-llm": {

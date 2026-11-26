@@ -44,7 +44,6 @@ EXPECTED_ENV_NAMES = frozenset(
         "INFERENCE_SERVICE_URLS",
         "COGNIVERSE_INFERENCE_API_KEY",
         "LLM_ENDPOINT",
-        "LLM_ENGINE",
         "LLM_MODEL",
     }
 )

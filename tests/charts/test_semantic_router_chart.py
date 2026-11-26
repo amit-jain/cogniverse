@@ -164,25 +164,20 @@ def _envoy_service(docs: list[dict]) -> dict:
     raise AssertionError("semantic-router envoy Service not rendered")
 
 
-def test_vllm_engine_routes_to_student_service():
-    cfg = _sr_config(_render("llm.engine=vllm"))
+def test_chat_routes_to_student_service():
+    cfg = _sr_config(_render())
     assert _backend_endpoints(cfg) == {
         "basic-chat": "cogniverse-vllm-llm-student:8000",
         "pro-reasoning": TEACHER_IN_CLUSTER,
     }
 
 
-def test_ollama_engine_routes_to_llm_service():
-    cfg = _sr_config(_render("llm.engine=ollama"))
-    assert _backend_endpoints(cfg) == {
-        "basic-chat": "cogniverse-llm:11434",
-        "pro-reasoning": TEACHER_IN_CLUSTER,
-    }
-
-
-def test_external_engine_parses_configured_url():
+def test_off_cluster_api_base_parses_configured_url():
     cfg = _sr_config(
-        _render("llm.engine=external", "llm.external.url=http://my-llm:9000/v1")
+        _render(
+            "runtime.primaryLLM.apiBase=http://my-llm:9000/v1",
+            "inference.vllm_llm_student.enabled=false",
+        )
     )
     assert _backend_endpoints(cfg) == {
         "basic-chat": "my-llm:9000",
@@ -190,8 +185,18 @@ def test_external_engine_parses_configured_url():
     }
 
 
+def test_chart_refuses_a_chat_model_served_nowhere():
+    result = _helm_template(*TEACHER_SERVED, "inference.vllm_llm_student.enabled=false")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert (
+        "inference.vllm_llm_student.enabled=false needs runtime.primaryLLM.apiBase: "
+        "the chat model is served by the student pod or off-cluster"
+    ) in result.stderr
+
+
 def test_envoy_upstream_matches_sr_backend_for_vllm():
-    docs = _render("llm.engine=vllm")
+    docs = _render()
     assert _envoy_upstream(docs) == "cogniverse-vllm-llm-student:8000"
     assert _backend_endpoints(_sr_config(docs))["basic-chat"] == (
         "cogniverse-vllm-llm-student:8000"
@@ -202,7 +207,7 @@ def test_each_catalog_model_serves_its_own_shipped_model_id():
     """basic-chat is the student the chart serves and pro-reasoning the
     teacher, both read from the values the pods themselves are rendered
     from, so a model bump in values moves the router with it."""
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     inference = _chart_values()["inference"]
     assert _provider_model_ids(cfg) == {
         "basic-chat": inference["vllm_llm_student"]["model"],
@@ -220,7 +225,7 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
     cluster whatever the router config said."""
 
     def test_the_teacher_route_precedes_the_catch_all(self):
-        docs = _render("llm.engine=vllm")
+        docs = _render()
         routes = _envoy_routes(docs)
         assert [route["route"]["cluster"] for route in routes] == [
             "llm_teacher",
@@ -236,7 +241,7 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
         assert [route["route"]["timeout"] for route in routes] == ["300s", "300s"]
 
     def test_the_matched_value_is_the_model_every_pro_decision_serves(self):
-        docs = _render("llm.engine=vllm")
+        docs = _render()
         (header,) = _envoy_routes(docs)[0]["match"]["headers"]
         cfg = _sr_config(docs)
         pro_models = {
@@ -260,7 +265,7 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
         }
 
     def test_in_cluster_teacher_is_plain_http_with_no_host_rewrite(self):
-        docs = _render("llm.engine=vllm")
+        docs = _render()
         cluster = _envoy_cluster(docs, "llm_teacher")
         assert _cluster_address(cluster) == TEACHER_IN_CLUSTER
         assert "transport_socket" not in cluster
@@ -401,12 +406,12 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             "llm_upstream",
         ]
         assert _backend_endpoints(cfg) == {
-            "basic-chat": "cogniverse-llm:11434",
-            "pro-reasoning": "cogniverse-llm:11434",
+            "basic-chat": "cogniverse-vllm-llm-student:8000",
+            "pro-reasoning": "cogniverse-vllm-llm-student:8000",
         }
         assert _provider_model_ids(cfg) == {
-            "basic-chat": "gemma3:4b",
-            "pro-reasoning": "gemma3:4b",
+            "basic-chat": "google/gemma-4-e4b-it",
+            "pro-reasoning": "google/gemma-4-e4b-it",
         }
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == [
             "# " + self.ON_DEMAND_WARNING
@@ -516,7 +521,7 @@ def test_response_cache_store_is_memory_backed_with_the_configured_bounds():
     bounds = yaml.safe_load((CHART_PATH / "values.yaml").read_text())["semanticRouter"][
         "router"
     ]["responseCache"]
-    stores = _sr_config(_render("llm.engine=vllm"))["global"]["stores"]
+    stores = _sr_config(_render())["global"]["stores"]
     assert stores == {
         "response_cache": {
             "backend_type": "memory",
@@ -550,7 +555,7 @@ def test_the_agent_side_cache_reads_the_same_bounds():
 def test_semantic_cache_embedding_runtime_configured():
     # Without mmbert_model_path + preload the embedding runtime never reaches
     # ready and the router silently bypasses the cache.
-    semantic = _sr_config(_render("llm.engine=vllm"))["global"]["model_catalog"][
+    semantic = _sr_config(_render())["global"]["model_catalog"][
         "embeddings"
     ]["semantic"]
     assert semantic["mmbert_model_path"] == "models/mmbert-embed-32k-2d-matryoshka"
@@ -562,7 +567,7 @@ def test_providers_are_declared_in_the_canonical_shape_the_router_loads():
     """The pinned router refuses to start on the legacy provider keys
     (``defaults.default_model``, ``defaults.reasoning_families``,
     ``models[].reasoning_family``, ``backend_refs[].type``)."""
-    providers = _sr_config(_render("llm.engine=vllm"))["providers"]
+    providers = _sr_config(_render())["providers"]
     assert providers["defaults"] == {"model": "basic-chat", "reasoning_effort": "low"}
     assert [model["name"] for model in providers["models"]] == [
         "basic-chat",
@@ -581,7 +586,7 @@ def test_only_the_multimodal_student_declares_image_input():
     """The pinned router refuses a request carrying an image part with 400
     ``unsupported_capability`` unless the model it dispatches to declares
     ``image_input``; the vision recipe serves every tier from basic-chat."""
-    cards = _sr_config(_render("llm.engine=vllm"))["routing"]["modelCards"]
+    cards = _sr_config(_render())["routing"]["modelCards"]
     assert {card["name"]: card["capabilities"] for card in cards} == {
         "basic-chat": ["chat", "image_input"],
         "pro-reasoning": ["chat", "reasoning"],
@@ -592,7 +597,7 @@ def test_every_decision_caches_on_exact_request_identity_only():
     """The cache is gated per-decision: a decision without the plugin never
     caches, and a decision whose plugin omits ``mode`` falls back to similarity
     matching at 0.8 - which answers one query out of another query's entry."""
-    decisions = _sr_config(_render("llm.engine=vllm"))["routing"]["decisions"]
+    decisions = _sr_config(_render())["routing"]["decisions"]
     assert [decision["name"] for decision in decisions] == [
         "pro-technical-keyword",
         "pro-technical-domain",
@@ -608,7 +613,7 @@ def test_every_decision_caches_on_exact_request_identity_only():
 def test_decisions_declare_their_model_reasoning_and_admitting_tier_exactly():
     """Which catalog model each decision serves, whether it reasons, and the
     condition that admits it - a tier change is a deliberate edit here."""
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     decisions = cfg["routing"]["decisions"]
     assert [decision["priority"] for decision in decisions] == [300, 250, 200, 100, 50]
     assert [
@@ -641,7 +646,7 @@ def test_the_vision_entrypoint_serves_the_multimodal_student_for_every_tier():
     """A call carrying image parts enters on cogniverse-vision; its recipe
     tests the tier only and serves basic-chat - the multimodal student - for
     every tier, because the teacher is a text-only model."""
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     (vision,) = [e for e in cfg["entrypoints"] if e["recipe"] == "vision"]
     assert vision == {"model_names": ["cogniverse-vision"], "recipe": "vision"}
     (recipe,) = [r for r in cfg["recipes"] if r["name"] == "vision"]
@@ -676,7 +681,7 @@ def test_the_classification_entrypoint_selects_the_tier_only_recipe():
     must test the tenant tier and nothing else. One ``domain`` or ``keyword``
     condition anywhere in it puts the classifier back on the request, which is
     the cost the entrypoint exists to remove."""
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     assert cfg["entrypoints"] == [
         {"model_names": ["cogniverse-classification"], "recipe": "classification"},
         {"model_names": ["cogniverse-vision"], "recipe": "vision"},
@@ -720,7 +725,7 @@ def test_the_short_reasoning_entrypoint_serves_each_tiers_auto_choice():
     tests the tier only and serves what the auto alias served every measured
     short call on that tier: the teacher with reasoning on for pro, the
     student with reasoning off for free and base."""
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     (entry,) = [e for e in cfg["entrypoints"] if e["recipe"] == "short-reasoning"]
     assert entry == {
         "model_names": ["cogniverse-short-reasoning"],
@@ -754,7 +759,7 @@ def test_the_short_reasoning_entrypoint_serves_each_tiers_auto_choice():
 
 
 def test_the_short_reasoning_recipe_caches_exactly_as_the_auto_alias_does():
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     (recipe,) = [r for r in cfg["recipes"] if r["name"] == "short-reasoning"]
     auto_plugins = [d["plugins"] for d in cfg["routing"]["decisions"]]
     assert [d["plugins"] for d in recipe["routing"]["decisions"]] == [
@@ -766,7 +771,7 @@ def test_the_short_reasoning_recipe_caches_exactly_as_the_auto_alias_does():
 def test_the_classification_recipe_caches_on_exact_request_identity_only():
     """The recipe's decisions are named, so their plugins run - which is what
     naming a catalog model directly would have given up."""
-    recipe = _sr_config(_render("llm.engine=vllm"))["recipes"][0]
+    recipe = _sr_config(_render())["recipes"][0]
     assert [decision["plugins"] for decision in recipe["routing"]["decisions"]] == [
         [_EXACT_CACHE_PLUGIN]
     ] * 3
@@ -777,7 +782,7 @@ def test_no_decision_in_any_routing_profile_matches_on_similarity():
     embedding model the highest similarity between requests about different
     content (0.9932) exceeds the lowest between equivalent requests (0.9867),
     so any similarity threshold answers one request out of another's entry."""
-    cfg = _sr_config(_render("llm.engine=vllm"))
+    cfg = _sr_config(_render())
     profiles = [cfg["routing"]] + [recipe["routing"] for recipe in cfg["recipes"]]
     modes = {
         plugin["configuration"]["mode"]
@@ -804,7 +809,7 @@ def test_the_rewrite_budget_fires_before_the_ext_proc_message_timeout():
 
     envoys = [
         yaml.safe_load(d["data"]["envoy.yaml"])
-        for d in _render("llm.engine=vllm")
+        for d in _render()
         if d.get("kind") == "ConfigMap"
         and d.get("metadata", {}).get("name") == "cogniverse-semantic-router-envoy"
     ]
@@ -825,7 +830,7 @@ def test_the_rewrite_budget_fires_before_the_ext_proc_message_timeout():
 def test_router_image_pinned_by_digest():
     # A moving `latest` left an older image cached whose embedding runtime never
     # reached ready; the digest pin makes the deployed router reproducible.
-    image = _router_image(_render("llm.engine=vllm"))
+    image = _router_image(_render())
     assert "@sha256:" in image, f"router image not digest-pinned: {image}"
 
 
@@ -836,13 +841,13 @@ def test_router_image_falls_back_to_tag_when_digest_cleared():
     values = yaml.safe_load((CHART_PATH / "values.yaml").read_text())
     image = values["semanticRouter"]["router"]["image"]
     fallen_back = _router_image(
-        _render("llm.engine=vllm", "semanticRouter.router.image.digest=")
+        _render("semanticRouter.router.image.digest=")
     )
     assert fallen_back == f"{image['repository']}:{image['tag']}"
 
 
 def test_router_cold_download_has_thirty_minute_startup_budget():
-    docs = _render("llm.engine=vllm")
+    docs = _render()
     deployment = next(
         doc
         for doc in docs
@@ -1056,7 +1061,7 @@ class TestModalUpstreamsShareOneConnection:
         """Envoy keeps a connection pool per worker and starts a worker per host
         core whatever its CPU limit: the cluster's ran 32 workers, so calls on
         different client connections each opened their own upstream one."""
-        docs = _render("llm.engine=vllm")
+        docs = _render()
         (deployment,) = [
             doc
             for doc in docs
@@ -1075,7 +1080,7 @@ class TestModalUpstreamsShareOneConnection:
         assert container["resources"]["limits"]["cpu"] == "1"
 
     def test_an_in_cluster_upstream_keeps_per_address_balancing_over_http1(self):
-        docs = _render("llm.engine=vllm")
+        docs = _render()
         for name in ("llm_upstream", "llm_teacher"):
             cluster = _envoy_cluster(docs, name)
             assert cluster["type"] == "STRICT_DNS"
