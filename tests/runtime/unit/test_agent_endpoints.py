@@ -52,31 +52,19 @@ def dispatcher():
     """Create an AgentDispatcher with mock dependencies."""
     registry = MagicMock()
     registry.refresh = AsyncMock()
-    config_manager = MagicMock()
-    from cogniverse_foundation.config.unified_config import (
-        BackendConfig,
-        RoutingConfigUnified,
-    )
+    from cogniverse_foundation.config.unified_config import SystemConfig
+    from tests.utils.stub_search import memory_config_manager
 
-    # Production dispatch reads backend_url + backend_port from
-    # get_system_config() to build URLs; bare MagicMocks would yield
-    # a MagicMock port that urllib.parse can't cast to int.
-    sys_cfg = MagicMock()
-    sys_cfg.backend_url = "http://localhost"
-    sys_cfg.backend_port = 8080
-    sys_cfg.search_backend = "vespa"
-    # _resolve_gliner_url reads inference_service_urls; a bare MagicMock
-    # would return another MagicMock from .get("gliner"), which then fails
-    # GatewayDeps pydantic validation (Optional[str] rejects a MagicMock).
-    sys_cfg.inference_service_urls = None
-    config_manager.get_system_config.return_value = sys_cfg
-    config_manager.get_backend_config.side_effect = (
-        lambda tenant_id, service="backend": BackendConfig(tenant_id=tenant_id)
-    )
-    # The gateway build reads the tenant's routing config, router_model included.
-    config_manager.get_routing_config.side_effect = (
-        lambda tenant_id, service="gateway_agent": RoutingConfigUnified(
-            tenant_id=tenant_id
+    # The production ConfigManager over an in-memory store: the gateway build
+    # reads the tenant's routing config and its servable profiles (its
+    # sources), and dispatch reads the backend URL and the inference services.
+    config_manager = memory_config_manager()
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=8080,
+            search_backend="vespa",
+            inference_service_urls={},
         )
     )
     schema_loader = MagicMock()
@@ -593,8 +581,43 @@ class TestAgentDispatcherCapabilityRouting:
             conversation_history=[],
             enrichment=None,
             context={"tenant_id": "t1"},
+            modality="video",
         )
         assert result["status"] == "success"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "agent_name, source",
+        [("code_search_agent", "code"), ("wiki_search_agent", "wiki")],
+    )
+    async def test_a_source_search_agent_searches_its_source(
+        self, dispatcher, agent_name, source
+    ):
+        agent_ep = MagicMock()
+        agent_ep.capabilities = ["search", "retrieval"]
+        dispatcher._registry.get_agent.return_value = agent_ep
+
+        with patch.object(
+            dispatcher,
+            "_execute_search_task",
+            new_callable=AsyncMock,
+            return_value={"status": "success", "agent": agent_name},
+        ) as mock_search:
+            await dispatcher.dispatch(
+                agent_name=agent_name,
+                query="find the retry budget",
+                context={"tenant_id": "t1"},
+            )
+
+        mock_search.assert_called_once_with(
+            "find the retry budget",
+            "t1:t1",
+            10,
+            conversation_history=[],
+            enrichment=None,
+            context={"tenant_id": "t1"},
+            modality=source,
+        )
 
 
 @pytest.mark.unit

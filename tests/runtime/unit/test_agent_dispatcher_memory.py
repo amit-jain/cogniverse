@@ -17,7 +17,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from tests.utils.stub_search import memory_config_manager
 
 
 @pytest.fixture
@@ -295,6 +297,11 @@ class TestGatewayAgentCaching:
         )
         monkeypatch.setattr(mock_dispatcher, "_resolve_gliner_url", lambda: None)
         monkeypatch.setattr(mock_dispatcher, "_get_rail_chains", lambda t: None)
+        # The gateway build reads the tenant's sources from its servable
+        # profiles, through the production ConfigManager.
+        config_manager = memory_config_manager()
+        config_manager.set_system_config(SystemConfig(inference_service_urls={}))
+        monkeypatch.setattr(mock_dispatcher, "_config_manager", config_manager)
         # Gateway's "simple" path dispatches downstream — stub it so the test
         # stays focused on the cache, not on a real downstream agent.
         monkeypatch.setattr(

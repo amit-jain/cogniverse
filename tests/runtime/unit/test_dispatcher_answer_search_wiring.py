@@ -2036,16 +2036,19 @@ class TestGroundingFollowsTenantServableProfiles:
             top_k=10,
         )
 
-        assert captured["profiles"] == _profile_names_of_type("document", "wiki")
+        assert captured["profiles"] == _profile_names_of_type("document")
         assert out.modalities == ("document",)
-        assert out.profiles == tuple(_profile_names_of_type("document", "wiki"))
+        assert out.profiles == tuple(_profile_names_of_type("document"))
 
     async def test_profiles_whose_inference_service_is_undeployed_are_skipped(self):
         dispatcher = self._dispatcher(service_urls={})
         captured = self._record_search(dispatcher, [])
 
         out = await dispatcher._resolve_answer_search_results(
-            "summarize the documents about robotics", "acme:acme", None, top_k=10
+            "summarize the documents and wiki pages about robotics",
+            "acme:acme",
+            None,
+            top_k=10,
         )
 
         servable_without_service = [
@@ -2961,10 +2964,12 @@ class TestRoutedModalitySelectsItsProfile:
     @pytest.mark.parametrize(
         "modality, profile, searched_as",
         [
-            ("text", "document_text_semantic", "document"),
+            ("document", "document_text_semantic", "document"),
+            ("code", "code_lateon_mv", "code"),
+            ("wiki", "wiki_semantic", "wiki"),
             ("video", "video_custom_mv_frame", "video"),
         ],
-        ids=["text", "video"],
+        ids=["document", "code", "wiki", "video"],
     )
     async def test_the_routed_modality_searches_its_default_profile(
         self, dispatcher, monkeypatch, modality, profile, searched_as
@@ -2973,6 +2978,8 @@ class TestRoutedModalitySelectsItsProfile:
             monkeypatch,
             video="video_custom_mv_frame",
             document="document_text_semantic",
+            code="code_lateon_mv",
+            wiki="wiki_semantic",
         )
         captured = self._capturing(dispatcher)
 
@@ -2982,21 +2989,21 @@ class TestRoutedModalitySelectsItsProfile:
 
         assert (captured["built"], captured["modality"]) == ([profile], searched_as)
 
-    async def test_a_text_route_for_a_tenant_without_documents_answers_why(
+    async def test_a_code_route_for_a_tenant_without_code_answers_why(
         self, dispatcher, monkeypatch
     ):
         self._profiles_config(monkeypatch, video="video_custom_mv_frame")
         captured = self._capturing(dispatcher)
 
         answer = await dispatcher._execute_search_task(
-            "quarterly earnings", "acme:acme", top_k=5, modality="text"
+            "quarterly earnings", "acme:acme", top_k=5, modality="code"
         )
 
         assert captured["built"] == []
         assert answer == {
             "status": "success",
             "agent": "search_agent",
-            "message": "No document content indexed for tenant 'acme:acme'",
+            "message": "No code content indexed for tenant 'acme:acme'",
             "results_count": 0,
             "results": [],
         }
@@ -3008,19 +3015,20 @@ class TestRoutedModalitySelectsItsProfile:
             monkeypatch,
             video="video_custom_mv_frame",
             document="document_text_semantic",
+            wiki="wiki_semantic",
         )
         captured = self._capturing(dispatcher)
         dispatcher._registry.get_agent.return_value = MagicMock(capabilities=["search"])
 
         await dispatcher._execute_downstream_agent(
-            agent_name="search_agent",
+            agent_name="wiki_search_agent",
             query="quarterly earnings",
             tenant_id="acme:acme",
             top_k=5,
-            modality="text",
+            modality="wiki",
         )
 
         assert (captured["built"], captured["modality"]) == (
-            ["document_text_semantic"],
-            "document",
+            ["wiki_semantic"],
+            "wiki",
         )
