@@ -1,5 +1,5 @@
-"""The dispatcher binds each tenant's gateway to the index router through the
-tenant's servable indexes and its calibrated router adapter.
+"""The dispatcher binds each tenant's gateway to its sources and, when the
+router is on, to the router with the tenant's calibrated router adapter.
 
 Real Vespa holds the tenants' config, their deployed-schema rows and the
 adapter registry; the router and GLiNER services answer from recordings
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -17,7 +18,8 @@ from pathlib import Path
 import pytest
 
 from cogniverse_agents.adapter_loader import ActiveAdapterResolver, AdapterLookupError
-from cogniverse_agents.gateway_agent import GatewayInput
+from cogniverse_agents.gateway_agent import GatewayInput, RouterBinding
+from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
     ROUTER_INSTRUCTION,
@@ -63,15 +65,36 @@ THRESHOLDS = {
     "top2": 6,
     "top2_right": 6,
 }
-VIDEO_PROBS = {"video": 0.95, "document": 0.05}
+# The shipped profile each source is served from in these tenants.
+PROFILE_OF_SOURCE = {
+    "document": "document_text_semantic",
+    "code": "code_lateon_mv",
+    "wiki": "wiki_semantic",
+}
+CODE_QUERY = "where is the search rewrite time budget defined"
+WIKI_QUERY = "which snow video did we choose for the safety reel"
+ANSWERS = {
+    f"{ROUTER_QUERY_PREFIX}man lifting": {"video": 0.95, "document": 0.05},
+    f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}": {
+        "video": 0.01,
+        "document": 0.02,
+        "code": 0.96,
+        "wiki": 0.01,
+    },
+    f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}": {
+        "video": 0.03,
+        "document": 0.01,
+        "code": 0.01,
+        "wiki": 0.95,
+    },
+}
 _REGISTERED: list[tuple[str, str]] = []
 
 
 @pytest.fixture(scope="module")
 def services():
-    answers = {f"{ROUTER_QUERY_PREFIX}man lifting": VIDEO_PROBS}
     with (
-        recorded_gliclass_router(answers) as (router, sent),
+        recorded_gliclass_router(ANSWERS) as (router, sent),
         recorded_gliner_client([], model_name="urchade/gliner_large-v2.1") as gliner,
     ):
         yield {"router_url": router._url, "gliner_url": gliner._url, "sent": sent}
@@ -112,29 +135,34 @@ def registry(shared_vespa):
     )
 
 
-def _tenant(config_manager, *, document: bool, router: bool = True) -> str:
-    """A tenant with the built-in video schema deployed and, when asked, a
-    stored and deployed document profile; its routing config names the
-    router model when ``router``."""
+def _tenant(
+    config_manager,
+    sources: tuple[str, ...] = ("video", "document"),
+    *,
+    router: bool | None = None,
+) -> str:
+    """A tenant serving ``sources``: the built-in video schema deployed for
+    video, the shipped profile stored and its schema deployed for any other.
+    ``router`` stores a routing config switching the router on or off; None
+    stores none, so the defaults apply."""
     tenant_id = f"router_{uuid.uuid4().hex[:8]}"
-    register_deployed_schema(
-        config_manager, tenant_id, "video_colpali_smol500_mv_frame"
-    )
-    _REGISTERED.append((tenant_id, "video_colpali_smol500_mv_frame"))
-    if document:
-        data = _SHIPPED["backend"]["profiles"]["document_text_semantic"]
-        config_manager.add_backend_profile(
-            BackendProfileConfig.from_dict("document_text_semantic", data),
+    for source in sources:
+        if source == "video":
+            schema = "video_colpali_smol500_mv_frame"
+        else:
+            name = PROFILE_OF_SOURCE[source]
+            data = _SHIPPED["backend"]["profiles"][name]
+            config_manager.add_backend_profile(
+                BackendProfileConfig.from_dict(name, data), tenant_id=tenant_id
+            )
+            schema = data["schema_name"]
+        register_deployed_schema(config_manager, tenant_id, schema)
+        _REGISTERED.append((tenant_id, schema))
+    if router is not None:
+        config_manager.set_routing_config(
+            RoutingConfigUnified(tenant_id=tenant_id, router_enabled=router),
             tenant_id=tenant_id,
         )
-        register_deployed_schema(config_manager, tenant_id, data["schema_name"])
-        _REGISTERED.append((tenant_id, data["schema_name"]))
-    config_manager.set_routing_config(
-        RoutingConfigUnified(
-            tenant_id=tenant_id, router_model=GLICLASS_MODEL if router else None
-        ),
-        tenant_id=tenant_id,
-    )
     return tenant_id
 
 
@@ -170,16 +198,27 @@ def _dispatcher(config_manager, tenant_id: str, registry) -> AgentDispatcher:
 
 
 def _binding(agent) -> tuple:
+    """``(sources, router on, adapter, bind, top2_floor)`` the gateway holds."""
     router = agent._router
     if router is None:
         return None
-    return (list(router.labels), router.adapter, router.bind, router.top2_floor)
+    return (
+        list(router.labels),
+        router.client is not None,
+        router.adapter,
+        router.bind,
+        router.top2_floor,
+    )
 
 
-async def test_the_gateway_routes_with_the_tenants_indexes_and_calibrated_adapter(
+def _routed(out) -> tuple:
+    return (out.router_decision, out.modality, out.complexity, out.routed_to)
+
+
+async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapter(
     config_manager, registry, services
 ):
-    tenant_id = _tenant(config_manager, document=True)
+    tenant_id = _tenant(config_manager, router=True)
     adapter_id = _adapter(registry, tenant_id)
     adapter = registry.get_adapter(adapter_id)
     dispatcher = _dispatcher(config_manager, tenant_id, registry)
@@ -192,6 +231,7 @@ async def test_the_gateway_routes_with_the_tenants_indexes_and_calibrated_adapte
 
     assert _binding(agent) == (
         ["video", "document"],
+        True,
         (adapter_id, adapter.adapter_uri),
         0.9,
         0.3,
@@ -208,11 +248,195 @@ async def test_the_gateway_routes_with_the_tenants_indexes_and_calibrated_adapte
             "model": GLICLASS_MODEL,
         }
     ]
-    assert (out.router_decision, out.modality, out.routed_to) == (
-        "bound",
-        "video",
-        "search_agent",
+    assert _routed(out) == ("bound", "video", "simple", "search_agent")
+
+
+async def test_the_router_is_on_for_a_tenant_with_no_routing_config(
+    config_manager, registry, services
+):
+    tenant_id = _tenant(config_manager)
+    adapter_id = _adapter(registry, tenant_id)
+    services["sent"].clear()
+
+    agent = await _dispatcher(
+        config_manager, tenant_id, registry
+    )._get_or_build_gateway_agent(tenant_id)
+    out = await agent._process_impl(
+        GatewayInput(query="man lifting", tenant_id=tenant_id)
     )
+
+    assert _binding(agent)[:3] == (
+        ["video", "document"],
+        True,
+        (adapter_id, registry.get_adapter(adapter_id).adapter_uri),
+    )
+    assert [request["queries"] for request in services["sent"]] == [
+        [f"{ROUTER_QUERY_PREFIX}man lifting"]
+    ]
+    assert _routed(out) == ("bound", "video", "simple", "search_agent")
+
+
+async def test_code_and_wiki_queries_route_to_their_search_agents(
+    config_manager, registry, services
+):
+    tenant_id = _tenant(config_manager, ("video", "code", "wiki"))
+    _adapter(registry, tenant_id)
+    services["sent"].clear()
+
+    agent = await _dispatcher(
+        config_manager, tenant_id, registry
+    )._get_or_build_gateway_agent(tenant_id)
+    code = await agent._process_impl(
+        GatewayInput(query=CODE_QUERY, tenant_id=tenant_id)
+    )
+    wiki = await agent._process_impl(
+        GatewayInput(query=WIKI_QUERY, tenant_id=tenant_id)
+    )
+
+    assert [request["labels"] for request in services["sent"]] == [
+        {source: ROUTER_CRITERIA[source] for source in ("video", "code", "wiki")}
+    ] * 2
+    assert (_routed(code), _routed(wiki)) == (
+        ("bound", "code", "simple", "code_search_agent"),
+        ("bound", "wiki", "simple", "wiki_search_agent"),
+    )
+    assert (code.router_probabilities, wiki.router_probabilities) == (
+        {"video": 0.01, "code": 0.96, "wiki": 0.01},
+        {"video": 0.03, "code": 0.01, "wiki": 0.95},
+    )
+
+
+async def test_a_notes_only_tenant_searches_its_documents_without_the_router(
+    config_manager, registry, services
+):
+    tenant_id = _tenant(config_manager, ("document",))
+    services["sent"].clear()
+
+    agent = await _dispatcher(
+        config_manager, tenant_id, registry
+    )._get_or_build_gateway_agent(tenant_id)
+    out = await agent._process_impl(
+        GatewayInput(
+            query="what memory limit does the router sidecar get", tenant_id=tenant_id
+        )
+    )
+
+    assert _binding(agent) == (["document"], False, None, None, None)
+    assert services["sent"] == []
+    assert _routed(out) == ("single_source", "document", "simple", "document_agent")
+
+
+@pytest.mark.parametrize(
+    "router, calibrated",
+    [(True, False), (False, True)],
+    ids=["uncalibrated-adapter", "router-turned-off"],
+)
+async def test_with_the_router_off_gliner_decides_among_the_tenants_sources(
+    config_manager, registry, services, router, calibrated
+):
+    tenant_id = _tenant(config_manager, ("code", "wiki"), router=router)
+    _adapter(registry, tenant_id, calibrated=calibrated)
+    services["sent"].clear()
+
+    agent = await _dispatcher(
+        config_manager, tenant_id, registry
+    )._get_or_build_gateway_agent(tenant_id)
+    named = await agent._process_impl(
+        GatewayInput(query="the wiki page about the reel", tenant_id=tenant_id)
+    )
+    unnamed = await agent._process_impl(
+        GatewayInput(query="a yellow t", tenant_id=tenant_id)
+    )
+
+    assert _binding(agent) == (["code", "wiki"], False, None, None, None)
+    assert services["sent"] == []
+    assert (_routed(named), _routed(unnamed)) == (
+        ("router_off", "wiki", "simple", "wiki_search_agent"),
+        ("router_off", "code", "complex", "orchestrator_agent"),
+    )
+
+
+async def test_a_dead_router_leaves_gliner_deciding_among_the_tenants_sources(
+    config_manager, registry
+):
+    tenant_id = _tenant(config_manager, ("code", "wiki"))
+    adapter_id = _adapter(registry, tenant_id)
+    agent = await _dispatcher(
+        config_manager, tenant_id, registry
+    )._get_or_build_gateway_agent(tenant_id)
+    live = agent._router
+    agent.set_router(
+        RouterBinding(
+            RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL),
+            live.labels,
+            live.adapter,
+            live.bind,
+            live.top2_floor,
+        )
+    )
+
+    out = await agent._process_impl(
+        GatewayInput(query="a yellow t", tenant_id=tenant_id)
+    )
+
+    assert live.adapter[0] == adapter_id
+    assert _routed(out) == (
+        "router_unavailable",
+        "code",
+        "complex",
+        "orchestrator_agent",
+    )
+
+
+async def test_concurrent_tenants_each_route_over_their_own_sources(
+    config_manager, registry, services
+):
+    first = _tenant(config_manager, ("video", "document"))
+    second = _tenant(config_manager, ("video", "code", "wiki"))
+    for tenant_id in (first, second):
+        _adapter(registry, tenant_id)
+    dispatcher = _dispatcher(config_manager, first, registry)
+    agents = {
+        tenant_id: await dispatcher._get_or_build_gateway_agent(tenant_id)
+        for tenant_id in (first, second)
+    }
+    client = agents[first]._router.client
+    classify = client.classify
+    barrier = threading.Barrier(12)
+    entered = []
+
+    def classify_together(*args):
+        entered.append(args[0][0])
+        barrier.wait(timeout=30)
+        return classify(*args)
+
+    client.classify = classify_together
+    services["sent"].clear()
+    asked = [(first, "man lifting")] * 6 + [(second, CODE_QUERY)] * 6
+    try:
+        outs = await asyncio.gather(
+            *(
+                agents[tenant_id]._process_impl(
+                    GatewayInput(query=query, tenant_id=tenant_id)
+                )
+                for tenant_id, query in asked
+            )
+        )
+    finally:
+        client.classify = classify
+
+    assert agents[second]._router.client is client
+    assert len(entered) == 12
+    assert sorted(
+        (request["queries"][0], tuple(request["labels"]))
+        for request in services["sent"]
+    ) == sorted(
+        [(f"{ROUTER_QUERY_PREFIX}man lifting", ("video", "document"))] * 6
+        + [(f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}", ("video", "code", "wiki"))] * 6
+    )
+    assert [(out.modality, out.routed_to) for out in outs] == [
+        ("video", "search_agent")
+    ] * 6 + [("code", "code_search_agent")] * 6
 
 
 async def test_a_tenant_without_its_own_adapter_routes_with_the_shared_one(
@@ -221,7 +445,7 @@ async def test_a_tenant_without_its_own_adapter_routes_with_the_shared_one(
     previous = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_router")
     shared_id = _adapter(registry, SYSTEM_TENANT_ID)
     try:
-        tenant_id = _tenant(config_manager, document=True)
+        tenant_id = _tenant(config_manager)
         agent = await _dispatcher(
             config_manager, tenant_id, registry
         )._get_or_build_gateway_agent(tenant_id)
@@ -233,37 +457,17 @@ async def test_a_tenant_without_its_own_adapter_routes_with_the_shared_one(
 
     assert _binding(agent) == (
         ["video", "document"],
+        True,
         (shared_id, shared.adapter_uri),
         0.9,
         0.3,
     )
 
 
-@pytest.mark.parametrize(
-    "router, calibrated",
-    [(True, False), (False, True)],
-    ids=["uncalibrated-adapter", "no-router-model"],
-)
-async def test_without_a_router_model_or_calibration_gliner_decides(
-    config_manager, registry, router, calibrated
-):
-    tenant_id = _tenant(config_manager, document=True, router=router)
-    _adapter(registry, tenant_id, calibrated=calibrated)
-
-    agent = await _dispatcher(
-        config_manager, tenant_id, registry
-    )._get_or_build_gateway_agent(tenant_id)
-    out = await agent._process_impl(
-        GatewayInput(query="man lifting", tenant_id=tenant_id)
-    )
-
-    assert (_binding(agent), out.router_decision) == (None, None)
-
-
-async def test_a_single_index_tenant_routes_there_without_an_adapter(
+async def test_a_single_source_tenant_routes_there_without_an_adapter(
     config_manager, registry
 ):
-    tenant_id = _tenant(config_manager, document=False)
+    tenant_id = _tenant(config_manager, ("video",))
 
     agent = await _dispatcher(
         config_manager, tenant_id, registry
@@ -272,12 +476,8 @@ async def test_a_single_index_tenant_routes_there_without_an_adapter(
         GatewayInput(query="a yellow t", tenant_id=tenant_id)
     )
 
-    assert _binding(agent) == (["video"], None, None, None)
-    assert (out.router_decision, out.modality, out.routed_to) == (
-        "single_index",
-        "video",
-        "search_agent",
-    )
+    assert _binding(agent) == (["video"], False, None, None, None)
+    assert _routed(out) == ("single_source", "video", "simple", "search_agent")
 
 
 async def test_an_unreadable_adapter_registry_fails_the_build_by_name(
@@ -286,7 +486,7 @@ async def test_an_unreadable_adapter_registry_fails_the_build_by_name(
     from cogniverse_core.adapters import AdapterRegistry
     from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
 
-    tenant_id = _tenant(config_manager, document=True)
+    tenant_id = _tenant(config_manager)
     dead = AdapterRegistry(
         store=VespaAdapterStore(backend_url="http://127.0.0.1", backend_port=29071)
     )
@@ -303,7 +503,7 @@ async def test_an_unreadable_adapter_registry_fails_the_build_by_name(
 
 
 async def test_a_reload_routes_with_a_newly_activated_adapter(config_manager, registry):
-    tenant_id = _tenant(config_manager, document=True)
+    tenant_id = _tenant(config_manager)
     first = _adapter(registry, tenant_id)
     dispatcher = _dispatcher(config_manager, tenant_id, registry)
     agent = await dispatcher._get_or_build_gateway_agent(tenant_id)
@@ -317,7 +517,7 @@ async def test_a_reload_routes_with_a_newly_activated_adapter(config_manager, re
 
 
 async def test_concurrent_tenants_share_one_router_client(config_manager, registry):
-    tenants = [_tenant(config_manager, document=True) for _ in range(4)]
+    tenants = [_tenant(config_manager) for _ in range(4)]
     for tenant_id in tenants:
         _adapter(registry, tenant_id)
     dispatcher = _dispatcher(config_manager, tenants[0], registry)
