@@ -1957,6 +1957,7 @@ class AgentDispatcher:
                 enrichment=enrichment or None,
                 context=context,
                 modality=SOURCE_OF_AGENT.get(agent_name, "video"),
+                agent_name=agent_name,
             )
         elif capabilities & {"image_search", "visual_analysis"}:
             result = await self._execute_image_search_task(
@@ -3175,9 +3176,11 @@ class AgentDispatcher:
         query_rewrite_timeout_s: Optional[float] = None,
         modality: str = "video",
         search_deadline: Optional[float] = None,
+        agent_name: str = "search_agent",
     ) -> Dict[str, Any]:
         """Search ``query`` on the tenant's default profile for ``modality``
-        (the source the gateway routed it to).
+        (the source the gateway routed it to), answering as ``agent_name``,
+        the search agent the request was dispatched to.
 
         ``search_deadline`` is the ``time.monotonic()`` instant the caller's
         budget ends; an ensemble returns the legs finished by then and names
@@ -3217,7 +3220,7 @@ class AgentDispatcher:
         if profile is None:
             return {
                 "status": "success",
-                "agent": "search_agent",
+                "agent": agent_name,
                 "message": f"No {modality} content indexed for tenant '{tenant_id}'",
                 "results_count": 0,
                 "results": [],
@@ -3280,7 +3283,7 @@ class AgentDispatcher:
 
         response: Dict[str, Any] = {
             "status": "success",
-            "agent": "search_agent",
+            "agent": agent_name,
             "message": message,
             "results_count": result_count,
             "results": result_list,
@@ -3294,8 +3297,7 @@ class AgentDispatcher:
                 "degraded": output.degraded_query_rewrite,
             },
             "search_mode": output.search_mode,
-            # The content type the search ran over (video, image, audio,
-            # document or text).
+            # The source the search ran over.
             "modality": output.modality,
             # The search's telemetry span, which a client annotates to rate
             # the results (None when telemetry is off).
@@ -4118,6 +4120,7 @@ class AgentDispatcher:
                 enrichment=enrichment,
                 context=context,
                 modality=modality or "video",
+                agent_name=agent_name,
             )
         elif capabilities & {"image_search", "visual_analysis"}:
             return await self._execute_image_search_task(

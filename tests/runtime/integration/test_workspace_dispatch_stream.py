@@ -409,6 +409,7 @@ async def test_dispatch_prepares_attachment_at_answer_module(
         query_rewrite_timeout_s=None,
         modality="video",
         search_deadline=None,
+        agent_name="search_agent",
     ):
         return {"results": []}
 

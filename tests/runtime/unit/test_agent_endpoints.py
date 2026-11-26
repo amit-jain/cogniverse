@@ -582,6 +582,7 @@ class TestAgentDispatcherCapabilityRouting:
             enrichment=None,
             context={"tenant_id": "t1"},
             modality="video",
+            agent_name="search_agent",
         )
         assert result["status"] == "success"
 
@@ -617,6 +618,7 @@ class TestAgentDispatcherCapabilityRouting:
             enrichment=None,
             context={"tenant_id": "t1"},
             modality=source,
+            agent_name=agent_name,
         )
 
 

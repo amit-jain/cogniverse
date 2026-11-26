@@ -1111,9 +1111,11 @@ class TestHistoryRewriteOnModalityBranches:
             enrichment=None,
             context=None,
             modality="video",
+            agent_name="search_agent",
         ):
             seen["enrichment"] = enrichment
             seen["modality"] = modality
+            seen["agent_name"] = agent_name
             return {"status": "success", "message": "ok"}
 
         d._execute_search_task = _search
@@ -1127,6 +1129,7 @@ class TestHistoryRewriteOnModalityBranches:
         )
         assert seen["enrichment"] == enrichment
         assert seen["modality"] == "video"
+        assert seen["agent_name"] == "search_agent"
 
 
 @pytest.mark.unit
@@ -2924,8 +2927,9 @@ class TestTenantTierResolutionRunsOffTheEventLoop:
 
 
 class TestRoutedModalitySelectsItsProfile:
-    """The gateway's routed modality picks the profile a search runs on: a
-    text query searches the tenant's default document profile, not video."""
+    """The gateway's routed source picks the profile a search runs on: a code
+    question searches the tenant's default code profile, not video, and the
+    answer names the search agent it was routed to."""
 
     def _profiles_config(self, monkeypatch, **active):
         fake_config = MagicMock()
@@ -2994,15 +2998,22 @@ class TestRoutedModalitySelectsItsProfile:
     ):
         self._profiles_config(monkeypatch, video="video_custom_mv_frame")
         captured = self._capturing(dispatcher)
+        dispatcher._registry.get_agent.return_value = MagicMock(
+            capabilities=["search", "retrieval"]
+        )
 
-        answer = await dispatcher._execute_search_task(
-            "quarterly earnings", "acme:acme", top_k=5, modality="code"
+        answer = await dispatcher._execute_downstream_agent(
+            agent_name="code_search_agent",
+            query="quarterly earnings",
+            tenant_id="acme:acme",
+            top_k=5,
+            modality="code",
         )
 
         assert captured["built"] == []
         assert answer == {
             "status": "success",
-            "agent": "search_agent",
+            "agent": "code_search_agent",
             "message": "No code content indexed for tenant 'acme:acme'",
             "results_count": 0,
             "results": [],
@@ -3020,7 +3031,7 @@ class TestRoutedModalitySelectsItsProfile:
         captured = self._capturing(dispatcher)
         dispatcher._registry.get_agent.return_value = MagicMock(capabilities=["search"])
 
-        await dispatcher._execute_downstream_agent(
+        answer = await dispatcher._execute_downstream_agent(
             agent_name="wiki_search_agent",
             query="quarterly earnings",
             tenant_id="acme:acme",
@@ -3028,7 +3039,8 @@ class TestRoutedModalitySelectsItsProfile:
             modality="wiki",
         )
 
-        assert (captured["built"], captured["modality"]) == (
+        assert (captured["built"], captured["modality"], answer["agent"]) == (
             ["wiki_semantic"],
             "wiki",
+            "wiki_search_agent",
         )
