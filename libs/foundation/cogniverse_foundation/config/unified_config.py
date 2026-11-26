@@ -552,9 +552,10 @@ class RoutingConfigUnified:
     gliner_model: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
-    # The index router the gateway decides modality with (the gliclass
-    # inference service's pinned model); None leaves the decision to GLiNER.
-    router_model: Optional[str] = None
+    # Route this tenant's queries with the router (the gliclass inference
+    # service) when the deployment runs it; False leaves the source decision
+    # to GLiNER over the tenant's sources.
+    router_enabled: bool = True
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -614,7 +615,7 @@ class RoutingConfigUnified:
             "gliner_model": self.gliner_model,
             "gliner_threshold": self.gliner_threshold,
             "gliner_device": self.gliner_device,
-            "router_model": self.router_model,
+            "router_enabled": self.router_enabled,
             "enable_auto_optimization": self.enable_auto_optimization,
             "optimization_interval_seconds": self.optimization_interval_seconds,
             "min_samples_for_optimization": self.min_samples_for_optimization,
@@ -652,7 +653,7 @@ class RoutingConfigUnified:
             gliner_model=data.get("gliner_model", "urchade/gliner_large-v2.1"),
             gliner_threshold=data.get("gliner_threshold", 0.3),
             gliner_device=data.get("gliner_device", "cpu"),
-            router_model=data.get("router_model"),
+            router_enabled=data.get("router_enabled", True),
             enable_auto_optimization=data.get("enable_auto_optimization", True),
             optimization_interval_seconds=data.get(
                 "optimization_interval_seconds", 3600

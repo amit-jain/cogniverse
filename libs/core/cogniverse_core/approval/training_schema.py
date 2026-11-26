@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Mapping, get_args
 
-from cogniverse_core.common.router_vocabulary import ROUTER_INDEXES
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 from cogniverse_foundation.common.entity_types import ENTITY_TYPES
 
 APPROVED_SYNTHETIC_AGENT_TYPES = frozenset(
@@ -210,9 +210,9 @@ def validate_approved_training_values(
         _validate_query_enhancement(values, context, query)
     elif agent_type == "gateway_router":
         label = _non_empty_string(values, "label", context)
-        if label not in ROUTER_INDEXES:
+        if label not in ROUTER_SOURCES:
             raise ValueError(
-                f"{context} label {label!r} is not one of {list(ROUTER_INDEXES)}"
+                f"{context} label {label!r} is not one of {list(ROUTER_SOURCES)}"
             )
     else:
         _non_empty_string(values, "chosen_agent", context)

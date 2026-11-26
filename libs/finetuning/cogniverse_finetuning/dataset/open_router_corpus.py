@@ -20,7 +20,7 @@ import pandas as pd
 
 from cogniverse_core.common.router_vocabulary import (
     QUERY_KINDS,
-    ROUTER_INDEXES,
+    ROUTER_SOURCES,
     query_style,
 )
 from cogniverse_finetuning.dataset.router_dataset import RouterExample
@@ -97,10 +97,10 @@ def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSou
                 f"open router source {name} is licensed {entry['license']!r}, "
                 f"not one of {sorted(ALLOWED_LICENSES)}"
             )
-        if entry["label"] not in ROUTER_INDEXES:
+        if entry["label"] not in ROUTER_SOURCES:
             raise ValueError(
                 f"open router source {name} has label {entry['label']!r}, not one "
-                f"of {list(ROUTER_INDEXES)}"
+                f"of {list(ROUTER_SOURCES)}"
             )
         has_text, has_items = (
             bool(entry.get("text_field")),
@@ -454,10 +454,10 @@ def load_recorded_router_queries(
                 f"recorded query {row['query']!r} comes from {source}, which is "
                 "not a source in the open router manifest"
             )
-        if row["label"] not in ROUTER_INDEXES:
+        if row["label"] not in ROUTER_SOURCES:
             raise ValueError(
                 f"recorded query {row['query']!r} has label {row['label']!r}, "
-                f"not one of {list(ROUTER_INDEXES)}"
+                f"not one of {list(ROUTER_SOURCES)}"
             )
         recorded.append(
             RouterExample(

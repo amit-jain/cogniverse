@@ -1,13 +1,16 @@
-"""The index router's vocabulary: the indexes it chooses between and how a
-search query is phrased."""
+"""The router's vocabulary: the content sources it chooses between and how a
+search query is phrased.
+
+A source is the ``type`` of a backend profile; a tenant's sources are the
+types of the profiles it can serve, in ``ROUTER_SOURCES`` order."""
 
 from __future__ import annotations
 
 import re
 from typing import Literal, get_args
 
-RouterIndex = Literal["video", "image", "audio", "document"]
-ROUTER_INDEXES: tuple[RouterIndex, ...] = get_args(RouterIndex)
+RouterSource = Literal["video", "image", "audio", "document", "code", "wiki"]
+ROUTER_SOURCES: tuple[RouterSource, ...] = get_args(RouterSource)
 
 QueryStyle = Literal["phrase", "question", "description"]
 QUERY_STYLES: tuple[QueryStyle, ...] = get_args(QueryStyle)
@@ -21,13 +24,17 @@ ROUTER_QUERY_PREFIX = "search: "
 ROUTER_INSTRUCTION = (
     "Which collection should be searched to find what this search is looking for?"
 )
-ROUTER_CRITERIA: dict[RouterIndex, str] = {
+ROUTER_CRITERIA: dict[RouterSource, str] = {
     "video": "Videos: recordings with motion over time, showing actions and "
     "events, often with speech and sound",
     "image": "Photos and images: single still pictures",
     "audio": "Audio: sound recordings, music, podcasts and speech, with no pictures",
     "document": "Documents: PDFs and scanned pages such as forms, letters, reports "
     "and papers, with text, tables and charts",
+    "code": "Code: a software project's source files, with functions, classes, "
+    "settings and comments",
+    "wiki": "Wiki: the team's own pages recording decisions, plans and summaries "
+    "of its content",
 }
 
 _INTERROGATIVES = frozenset(

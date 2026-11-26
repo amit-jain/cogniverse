@@ -31,6 +31,30 @@
         "VIDEO"
       ]
     },
+    "code_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's code files for the functions, classes and settings the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "CODE"
+      ]
+    },
+    "wiki_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "WIKI"
+      ]
+    },
     "text_analysis_agent": {
       "url": "http://localhost:8003",
       "enabled": true,
@@ -101,14 +125,13 @@
     "document_agent": {
       "url": "http://localhost:8008",
       "enabled": true,
-      "description": "Searches the tenant's documents and wiki pages (PDFs, scanned pages, text) for the passages that answer the query.",
+      "description": "Searches the tenant's documents (PDFs, scanned pages, notes and text) for the passages that answer the query.",
       "capabilities": [
         "document_analysis",
         "pdf_processing"
       ],
       "modalities": [
-        "DOCUMENT",
-        "WIKI"
+        "DOCUMENT"
       ]
     },
     "deep_research_agent": {
@@ -1229,6 +1252,12 @@
       },
       "audio": {
         "profile": "audio_clap_semantic"
+      },
+      "code": {
+        "profile": "code_lateon_mv"
+      },
+      "wiki": {
+        "profile": "wiki_semantic"
       }
     }
   },

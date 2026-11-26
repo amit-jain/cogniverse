@@ -1869,6 +1869,8 @@ config:
   defaultProfiles:
     video: ""
     audio: audio_clap_semantic
+    code: code_lateon_mv
+    wiki: wiki_semantic
 
   # Model configuration
   models:

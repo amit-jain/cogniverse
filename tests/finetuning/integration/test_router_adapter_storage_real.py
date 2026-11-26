@@ -24,8 +24,8 @@ from cogniverse_core.adapters.storage import (
 )
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
-    ROUTER_INDEXES,
     ROUTER_INSTRUCTION,
+    ROUTER_SOURCES,
 )
 from cogniverse_finetuning.dataset.router_dataset import (
     routed_examples,
@@ -325,7 +325,7 @@ async def test_a_new_pod_scores_the_active_adapter_from_its_uri(
     downloaded = Path(config.adapter_cache_dir) / _run_name(first)
     assert sorted(p.name for p in downloaded.iterdir()) == ADAPTER_FILES
     _, _, holdout = router_training_split(
-        await routed_examples(provider, project, ROUTER_INDEXES),
+        await routed_examples(provider, project, ROUTER_SOURCES),
         [],
         [],
         config.router_holdout_fraction,

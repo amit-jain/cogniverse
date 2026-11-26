@@ -33,8 +33,8 @@ from cogniverse_core.approval.training_schema import (
 )
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
-    ROUTER_INDEXES,
     ROUTER_INSTRUCTION,
+    ROUTER_SOURCES,
 )
 from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
@@ -1004,7 +1004,7 @@ class FinetuningOrchestrator:
         else:
             opened = []
             reviewed = await routed_examples(
-                self.provider, config.project, ROUTER_INDEXES
+                self.provider, config.project, ROUTER_SOURCES
             )
             generated = _generated_router_examples(
                 await self._load_approved_synthetic(config)

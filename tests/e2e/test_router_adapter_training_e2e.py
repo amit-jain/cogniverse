@@ -20,12 +20,13 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
+from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 from cogniverse_core.adapters import AdapterRegistry
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
-    ROUTER_INDEXES,
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
+    ROUTER_SOURCES,
 )
 from cogniverse_core.query.serving_pause import current_serving_pause
 from cogniverse_finetuning.dataset.open_router_corpus import (
@@ -36,7 +37,6 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     read_open_router_manifest,
 )
 from cogniverse_finetuning.dataset.router_dataset import (
-    INDEX_OF_AGENT,
     routed_examples,
     router_training_split,
 )
@@ -101,10 +101,10 @@ PER_INDEX = 16
 def _decisions() -> list[tuple[str, str, str]]:
     """``(query, chosen_agent, modality)``: the first ``PER_INDEX`` open-corpus
     queries of each router index, routed to that index's agent."""
-    agent_of = {index: agent for agent, index in INDEX_OF_AGENT.items()}
+    agent_of = RETRIEVAL_AGENT_OF_SOURCE
     corpus = json.loads(PHRASES.read_text()) + json.loads(WRITTEN.read_text())
     decisions = []
-    for index in ROUTER_INDEXES:
+    for index in ROUTER_SOURCES:
         queries = [row["query"] for row in corpus if row["label"] == index]
         decisions += [(q, agent_of[index], index) for q in queries[:PER_INDEX]]
     return decisions
@@ -488,7 +488,7 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             model_type="classifier",
             agent_type="gateway_router",
         )
-        reviewed = asyncio.run(routed_examples(provider, project, ROUTER_INDEXES))
+        reviewed = asyncio.run(routed_examples(provider, project, ROUTER_SOURCES))
         _, _, holdout = router_training_split(
             reviewed,
             [],

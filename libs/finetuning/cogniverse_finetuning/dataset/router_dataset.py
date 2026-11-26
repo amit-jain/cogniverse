@@ -11,7 +11,7 @@ from typing import Literal, Optional, Sequence
 
 import pandas as pd
 
-from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
+from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
 from cogniverse_agents.routing.annotation_storage import review_annotation_name
 from cogniverse_core.common.router_vocabulary import (
     QUERY_STYLES,
@@ -25,23 +25,15 @@ from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
 from cogniverse_foundation.telemetry.providers.base import TelemetryProvider
 from cogniverse_foundation.telemetry.span_contract import read_span_id, read_span_io
 
-RouterSource = Literal["real", "annotated", "generated", "open"]
+ExampleOrigin = Literal["real", "annotated", "generated", "open"]
 ROUTING_AGENT_TYPE = "routing"
-
-# The agent a simple raw-results route sends each index to; "text" routes to
-# the video search agent too, so the video entry is the one kept.
-INDEX_OF_AGENT = {
-    agent: modality
-    for (modality, generation), agent in SIMPLE_ROUTE_MAP.items()
-    if generation == "raw_results" and modality != "text"
-}
 
 
 @dataclass(frozen=True)
 class RouterExample:
     query: str
     label: str
-    source: RouterSource
+    source: ExampleOrigin
     group: str
     style: QueryStyle
     origin: str
@@ -118,15 +110,15 @@ def _reviewed_index(review: pd.Series, decision: dict) -> Optional[str]:
     metadata = review.get("metadata")
     suggested = metadata.get("suggested_agent") if isinstance(metadata, dict) else None
     if suggested:
-        if suggested not in INDEX_OF_AGENT:
+        if suggested not in SOURCE_OF_AGENT:
             raise ValueError(
                 f"routing review on span {review['span_id']} suggests "
-                f"{suggested!r}, not one of {sorted(INDEX_OF_AGENT)}"
+                f"{suggested!r}, not one of {sorted(SOURCE_OF_AGENT)}"
             )
-        return INDEX_OF_AGENT[suggested]
+        return SOURCE_OF_AGENT[suggested]
     if verdict != "approved":
         return None
-    return INDEX_OF_AGENT.get(decision["chosen_agent"])
+    return SOURCE_OF_AGENT.get(decision["chosen_agent"])
 
 
 def group_split(

@@ -176,13 +176,9 @@ _COVERAGE_CAPABILITIES_BY_MODALITY: Dict[str, frozenset[str]] = {
     "image": frozenset({"image_search", "visual_analysis"}),
     "audio": frozenset({"audio_analysis", "transcription"}),
     "document": frozenset({"document_analysis", "pdf_processing"}),
+    "code": frozenset({"search", "retrieval"}),
+    "wiki": frozenset({"search", "retrieval"}),
 }
-
-# Gateway labels can be coarser than the shipped config's canonical
-# modality vocabulary. Keep the carrier label intact, but resolve
-# `text` onto the DOCUMENT retrieval family because the shipped config
-# declares text-bearing retrieval agents under DOCUMENT.
-_COVERAGE_MODALITY_ALIASES: Dict[str, str] = {"text": "document"}
 
 # Seconds a tenant's inventory (distinct sources per retrieval modality) is
 # reused for planning before it is counted again.
@@ -192,6 +188,8 @@ _HELD_NOUNS: Dict[str, Tuple[str, str]] = {
     "image": ("image", "images"),
     "audio": ("audio recording", "audio recordings"),
     "document": ("document", "documents"),
+    "code": ("code file", "code files"),
+    "wiki": ("wiki page", "wiki pages"),
 }
 
 
@@ -543,27 +541,25 @@ def bind_retrieval(
     router_decision: Optional[str],
     routed_modalities: Sequence[str],
 ) -> OrchestrationPlan:
-    """The plan with its retrieval steps bound by the index router.
+    """The plan with its retrieval steps bound by the router.
 
-    A ``bound`` decision makes every retrieval step the routed modality's
+    A ``bound`` decision makes every retrieval step the routed source's
     retrieval agent; a ``top2`` decision keeps a retrieval step for either of
-    the two routed modalities and makes any other the first one's. A step
-    that would repeat a retrieval agent already in the plan is dropped and
-    what depended on it depends on the one kept. Any other decision leaves
-    the planner's choice.
+    the two routed sources and makes any other the first one's. A step that
+    would repeat a retrieval agent already in the plan is dropped and what
+    depended on it depends on the one kept. Any other decision leaves the
+    planner's choice.
     """
-    from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
+    from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
-    retrieval_of = {
-        modality: SIMPLE_ROUTE_MAP[(modality, "raw_results")]
-        for modality in ("video", "image", "audio", "document")
-    }
     count = {"bound": 1, "top2": 2}.get(router_decision or "")
-    routed = [m for m in routed_modalities if m in retrieval_of][: count or 0]
+    routed = [m for m in routed_modalities if m in RETRIEVAL_AGENT_OF_SOURCE][
+        : count or 0
+    ]
     if not count or len(routed) != count:
         return plan
-    allowed = [retrieval_of[m] for m in routed]
-    retrieval_agents = set(retrieval_of.values())
+    allowed = [RETRIEVAL_AGENT_OF_SOURCE[m] for m in routed]
+    retrieval_agents = set(RETRIEVAL_AGENT_OF_SOURCE.values())
     steps: List[AgentStep] = []
     new_index: Dict[int, int] = {}
     kept_retrieval: Dict[str, int] = {}
@@ -1676,14 +1672,16 @@ class OrchestratorAgent(
         served modalities come from its servable profiles, so a store or
         registry outage raises rather than planning against a guess.
         """
-        from cogniverse_agents.gateway_agent import served_modalities
+        from cogniverse_agents.gateway_agent import served_sources
         from cogniverse_foundation.config.utils import get_config
 
         def read() -> tuple[Dict[str, Any], frozenset[str]]:
             agents_config = get_config(
                 tenant_id=tenant_id, config_manager=self._config_manager
             ).get("agents", {})
-            return agents_config, served_modalities(self._config_manager, tenant_id)
+            return agents_config, frozenset(
+                served_sources(self._config_manager, tenant_id)
+            )
 
         try:
             agents_config, served = await asyncio.to_thread(read)
@@ -1785,7 +1783,6 @@ class OrchestratorAgent(
         servable, else every servable profile of that modality, keeping the
         largest (profiles index the same content).
         """
-        from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
         from cogniverse_foundation.config.utils import (
             get_config,
             resolve_default_profile,
@@ -1805,9 +1802,8 @@ class OrchestratorAgent(
                 self._config_manager, tenant_id
             ):
                 profile_type = (profile.type or "").lower()
-                for modality in _HELD_NOUNS:
-                    if profile_type in MODALITY_PROFILE_TYPES[modality]:
-                        profiles.setdefault(modality, []).append(name)
+                if profile_type in _HELD_NOUNS:
+                    profiles.setdefault(profile_type, []).append(name)
             config = get_config(
                 tenant_id=tenant_id, config_manager=self._config_manager
             )
@@ -1923,12 +1919,7 @@ class OrchestratorAgent(
 
         unavailable_agents = []
         withheld_agents = withheld_agents or {}
-        requested = {
-            _COVERAGE_MODALITY_ALIASES.get(modality, modality)
-            for modality in self._normalize_detected_modalities(
-                list(requested_modalities)
-            )
-        }
+        requested = set(self._normalize_detected_modalities(list(requested_modalities)))
         # Build lookup for agent name normalization (LLM may add/omit _agent suffix)
         _agent_lookup = {name: name for name in registered_agents}
         for name in registered_agents:
@@ -2496,22 +2487,16 @@ class OrchestratorAgent(
         declared_modalities: set[str],
         capabilities: set[str],
     ) -> bool:
-        """Return True when a tenant agent can retrieve the given modality.
-
-        Gateway labels can differ from the config's canonical modality
-        vocabulary. Resolve the label to the canonical retrieval family
-        first, then require both a matching declared modality and a
-        retrieval-capability family. That keeps the consumer aligned with the
-        shipped config instead of the stale ``*_search`` convention.
+        """Return True when a tenant agent can retrieve the given source: it
+        declares the source and has a capability of the source's retrieval
+        family. That keeps the consumer aligned with the shipped config
+        instead of the stale ``*_search`` convention.
         """
-        resolved_modality = _COVERAGE_MODALITY_ALIASES.get(modality, modality)
-
-        if resolved_modality not in declared_modalities:
+        if modality not in declared_modalities:
             return False
 
         return bool(
-            capabilities
-            & _COVERAGE_CAPABILITIES_BY_MODALITY.get(resolved_modality, set())
+            capabilities & _COVERAGE_CAPABILITIES_BY_MODALITY.get(modality, set())
         )
 
     def _resolve_detected_modality_endpoint(

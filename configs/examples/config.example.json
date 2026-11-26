@@ -17,6 +17,30 @@
         "VIDEO"
       ]
     },
+    "code_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's code files for the functions, classes and settings the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "CODE"
+      ]
+    },
+    "wiki_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "WIKI"
+      ]
+    },
     "text_analysis_agent": {
       "url": "http://localhost:8003",
       "enabled": true,
@@ -85,8 +109,7 @@
         "pdf_processing"
       ],
       "modalities": [
-        "DOCUMENT",
-        "WIKI"
+        "DOCUMENT"
       ]
     },
     "deep_research_agent": {
@@ -818,6 +841,9 @@
     "default_profiles": {
       "video": {
         "profile": "video_colpali_smol500_mv_frame"
+      },
+      "code": {
+        "profile": "code_lateon_mv"
       }
     }
   },

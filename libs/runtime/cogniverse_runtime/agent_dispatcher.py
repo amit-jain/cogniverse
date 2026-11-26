@@ -665,10 +665,6 @@ GROUNDING_SEARCH_TIMEOUT_KEY = "answer_grounding_search_timeout_seconds"
 GROUNDING_SEARCH_RESERVE_S = 2.0
 
 
-# The index a routed modality is searched in: a text query searches documents.
-_SEARCH_INDEX_OF_MODALITY = {"text": "document"}
-
-
 def dispatched_query_rewrite_budget_s(search_budget_s: float) -> float:
     """The rewrite bound a dispatched search gets out of its search budget:
     the measured rewrite budget, never more than what the budget leaves after
@@ -931,39 +927,33 @@ class AgentDispatcher:
             return client
 
     def _router_binding(self, tenant_id: str, routing_cfg: Any) -> Optional[Any]:
-        """The index router ``tenant_id``'s gateway decides modality with, or
-        None when GLiNER decides: no router model configured, no servable
-        router index, or no calibrated ``gateway_router`` adapter for the
-        tenant or ``__system__``. A tenant serving one index binds to it
-        without an adapter. Blocking: config-store and registry reads; a
-        registry that cannot be read raises."""
-        if not routing_cfg.router_model:
-            return None
+        """What ``tenant_id``'s gateway routes with: its sources and, when the
+        router is on, the router client with the calibrated ``gateway_router``
+        adapter (the tenant's, else ``__system__``'s). The router is off when
+        the tenant turned it off, the deployment runs no gliclass service, or
+        neither tenant has a calibrated adapter; GLiNER then decides among the
+        tenant's sources. A tenant with one source needs neither. None when
+        the tenant serves no source. Blocking: config-store and registry
+        reads; a registry that cannot be read raises."""
         from cogniverse_agents.adapter_loader import active_adapter_resolver
-        from cogniverse_agents.gateway_agent import RouterBinding, served_modalities
-        from cogniverse_core.common.router_vocabulary import (
-            ROUTER_CRITERIA,
-            ROUTER_INDEXES,
-        )
+        from cogniverse_agents.gateway_agent import RouterBinding, served_sources
+        from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA
         from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+        from cogniverse_foundation.inference_specs import get_inference_service_spec
 
+        sources = served_sources(self._config_manager, tenant_id)
+        if not sources:
+            return None
+        labels = {source: ROUTER_CRITERIA[source] for source in sources}
+        router_off = RouterBinding(None, labels, None, None, None)
+        if len(labels) == 1 or not routing_cfg.router_enabled:
+            return router_off
         url = (
             self._config_manager.get_system_config().inference_service_urls or {}
         ).get("gliclass")
         if not url:
-            raise RuntimeError(
-                f"tenant {tenant_id} routes with {routing_cfg.router_model}, but no "
-                "gliclass inference service is configured"
-            )
-        served = served_modalities(self._config_manager, tenant_id)
-        labels = {
-            index: ROUTER_CRITERIA[index] for index in ROUTER_INDEXES if index in served
-        }
-        if not labels:
-            return None
-        client = self._router_client(url, routing_cfg.router_model)
-        if len(labels) == 1:
-            return RouterBinding(client, labels, None, None, None)
+            logger.info("No gliclass inference service; GLiNER routes %s", tenant_id)
+            return router_off
         resolver = self._adapter_resolver or active_adapter_resolver()
         adapter = resolver.resolve(tenant_id, "gateway_router") or resolver.resolve(
             SYSTEM_TENANT_ID, "gateway_router"
@@ -977,9 +967,9 @@ class AgentDispatcher:
                 tenant_id,
                 SYSTEM_TENANT_ID,
             )
-            return None
+            return router_off
         return RouterBinding(
-            client,
+            self._router_client(url, get_inference_service_spec("gliclass").model_id),
             labels,
             (
                 adapter.adapter_id,
@@ -1957,6 +1947,8 @@ class AgentDispatcher:
         elif "orchestration" in capabilities:
             result = await self._execute_orchestration_task(query, context, tenant_id)
         elif capabilities & {"search", "video_search", "retrieval"}:
+            from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
+
             result = await self._execute_search_task(
                 query,
                 tenant_id,
@@ -1964,6 +1956,7 @@ class AgentDispatcher:
                 conversation_history=conversation_history,
                 enrichment=enrichment or None,
                 context=context,
+                modality=SOURCE_OF_AGENT.get(agent_name, "video"),
             )
         elif capabilities & {"image_search", "visual_analysis"}:
             result = await self._execute_image_search_task(
@@ -3183,8 +3176,8 @@ class AgentDispatcher:
         modality: str = "video",
         search_deadline: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Search ``query`` on the tenant's profile for ``modality`` (the
-        gateway's routed modality; a text query searches documents).
+        """Search ``query`` on the tenant's default profile for ``modality``
+        (the source the gateway routed it to).
 
         ``search_deadline`` is the ``time.monotonic()`` instant the caller's
         budget ends; an ensemble returns the legs finished by then and names
@@ -3218,15 +3211,14 @@ class AgentDispatcher:
                 logger.info(f"Query rewritten: '{query}' -> '{resolved_query}'")
 
         enrichment = enrichment or {}
-        index = _SEARCH_INDEX_OF_MODALITY.get(modality, modality)
         profile = await self._resolve_search_profile(
-            enrichment.get("profiles"), tenant_id, index
+            enrichment.get("profiles"), tenant_id, modality
         )
         if profile is None:
             return {
                 "status": "success",
                 "agent": "search_agent",
-                "message": f"No {index} content indexed for tenant '{tenant_id}'",
+                "message": f"No {modality} content indexed for tenant '{tenant_id}'",
                 "results_count": 0,
                 "results": [],
             }
@@ -3245,7 +3237,7 @@ class AgentDispatcher:
         input_data = SearchInput(
             query=resolved_query,
             tenant_id=tenant_id,
-            modality=index,
+            modality=modality,
             top_k=top_k,
             enhanced_query=enrichment.get("enhanced_query"),
             entities=enrichment.get("entities") or [],
@@ -3394,7 +3386,6 @@ class AgentDispatcher:
         every profile qualifies. Blocking (config + schema registry reads) —
         the caller offloads it.
         """
-        from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
         from cogniverse_foundation.config.unified_config import (
             PROFILE_SCHEMA_NOT_DEPLOYED,
             PROFILE_SERVABLE,
@@ -3410,9 +3401,7 @@ class AgentDispatcher:
         ]
         if not modalities:
             return GroundingCandidates(servable, servable, undeployed, undeployed)
-        wanted: set[str] = set()
-        for modality in modalities:
-            wanted |= MODALITY_PROFILE_TYPES.get(modality, frozenset())
+        wanted = set(modalities)
         of_modality = [
             row for row in rows if (row.profile.type or "").lower() in wanted
         ]

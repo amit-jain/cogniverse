@@ -16,8 +16,8 @@ import pytest
 
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
-    ROUTER_INDEXES,
     ROUTER_INSTRUCTION,
+    ROUTER_SOURCES,
 )
 from cogniverse_finetuning.dataset.router_dataset import (
     routed_examples,
@@ -76,7 +76,7 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         result.metrics["holdout_examples"],
     ) == (12, 3, 5)
     _, _, holdout = router_training_split(
-        await routed_examples(provider, project, ROUTER_INDEXES),
+        await routed_examples(provider, project, ROUTER_SOURCES),
         [],
         [],
         config.router_holdout_fraction,

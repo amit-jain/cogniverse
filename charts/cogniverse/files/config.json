@@ -33,6 +33,30 @@
         "VIDEO"
       ]
     },
+    "code_search_agent": {
+      "url": "{{ include "cogniverse.runtimeUrl" . }}",
+      "enabled": true,
+      "description": "Searches the tenant's code files for the functions, classes and settings the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "CODE"
+      ]
+    },
+    "wiki_search_agent": {
+      "url": "{{ include "cogniverse.runtimeUrl" . }}",
+      "enabled": true,
+      "description": "Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "WIKI"
+      ]
+    },
     "text_analysis_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
@@ -103,14 +127,13 @@
     "document_agent": {
       "url": "{{ include "cogniverse.runtimeUrl" . }}",
       "enabled": true,
-      "description": "Searches the tenant's documents and wiki pages (PDFs, scanned pages, text) for the passages that answer the query.",
+      "description": "Searches the tenant's documents (PDFs, scanned pages, notes and text) for the passages that answer the query.",
       "capabilities": [
         "document_analysis",
         "pdf_processing"
       ],
       "modalities": [
-        "DOCUMENT",
-        "WIKI"
+        "DOCUMENT"
       ]
     },
     "deep_research_agent": {
@@ -1135,7 +1158,7 @@
     },
     "default_profiles": {
 {{- $selected := list }}
-{{- range $modality := list "video" "audio" }}
+{{- range $modality := list "video" "audio" "code" "wiki" }}
 {{- with index $.Values.config.defaultProfiles $modality }}
 {{- $selected = append $selected (dict "modality" $modality "profile" .) }}
 {{- end }}

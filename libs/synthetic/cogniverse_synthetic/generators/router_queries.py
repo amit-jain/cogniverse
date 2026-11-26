@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from cogniverse_core.common.router_vocabulary import (
     QUERY_KINDS,
-    ROUTER_INDEXES,
+    ROUTER_SOURCES,
     query_style,
 )
 from cogniverse_synthetic.generators.base import (
@@ -159,10 +159,10 @@ class RouterQueryGenerator(BaseGenerator):
                 f"{item['profile_name']} items are pages written from other "
                 "indexes' results",
             )
-        if profile_type not in ROUTER_INDEXES:
+        if profile_type not in ROUTER_SOURCES:
             raise ContentRejection(
                 "invalid_label",
-                f"profile type {profile_type!r} is not one of {list(ROUTER_INDEXES)}",
+                f"profile type {profile_type!r} is not one of {list(ROUTER_SOURCES)}",
             )
         return profile_type
 
