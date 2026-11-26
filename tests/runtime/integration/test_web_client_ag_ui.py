@@ -443,6 +443,7 @@ def live_runtime(session_state_lifespan):
                 streams_answer_tokens=_TOKEN_STREAMING[agent_name],
             )
         )
+    replaced = dict(ConfigLoader.AGENT_CLASSES)
     ConfigLoader.AGENT_CLASSES.update(_AGENT_CLASSES)
     dispatcher = AgentDispatcher(
         agent_registry=registry, config_manager=config_manager, schema_loader=None
@@ -463,8 +464,8 @@ def live_runtime(session_state_lifespan):
         yield SimpleNamespace(url=url, keys=keys)
 
     openai_compat.set_dispatcher_provider(None)
-    for agent_name in _AGENT_CLASSES:
-        ConfigLoader.AGENT_CLASSES.pop(agent_name, None)
+    ConfigLoader.AGENT_CLASSES.clear()
+    ConfigLoader.AGENT_CLASSES.update(replaced)
 
 
 @pytest.fixture(scope="module")

@@ -206,6 +206,7 @@ def runtime_url(telemetry, workflow_state_redis_url):
             capabilities=["web_summary"],
         )
     )
+    replaced = dict(ConfigLoader.AGENT_CLASSES)
     ConfigLoader.AGENT_CLASSES["summarizer_agent"] = f"{__name__}:GroundedSummarizer"
     dispatcher = AgentDispatcher(
         agent_registry=registry,
@@ -255,7 +256,8 @@ def runtime_url(telemetry, workflow_state_redis_url):
         yield url
     openai_compat.set_dispatcher_provider(None)
     openai_compat.set_api_keys({})
-    ConfigLoader.AGENT_CLASSES.pop("summarizer_agent", None)
+    ConfigLoader.AGENT_CLASSES.clear()
+    ConfigLoader.AGENT_CLASSES.update(replaced)
 
 
 @pytest.fixture()

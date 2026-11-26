@@ -245,6 +245,7 @@ BATCH2=(
   tests/e2e/test_inbound_redis_replay_e2e.py
   tests/e2e/test_ingestion_pipeline_telemetry.py
   tests/e2e/test_ingestion_upload_e2e.py
+  tests/e2e/test_query_path_corpus_e2e.py
   tests/e2e/test_manual_optimization_e2e.py
   tests/e2e/test_router_adapter_training_e2e.py
   tests/e2e/test_messaging_gateway_e2e.py
