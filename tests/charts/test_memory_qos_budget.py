@@ -429,10 +429,11 @@ TEACHER_RUN_FREES_GIB = 40.0
 TEACHER_GIB = 20.0
 
 
-def _render_overlays(*files: str) -> list[dict]:
+def _render_overlays(*files: str, set_args: tuple[str, ...] = ()) -> list[dict]:
     command = ["helm", "template", "cogniverse", str(CHART_PATH)]
     for name in files:
         command += ["-f", str(name)]
+    command += set_args
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     return [d for d in yaml.safe_load_all(result.stdout) if d]
@@ -594,14 +595,46 @@ def _room_above_the_feed_block_gib(limit_gib: float) -> float:
     )
 
 
-def test_the_index_refuses_feeds_before_its_pod_runs_out_of_memory():
+# Every values stack a deployment ships with, the Vespa pod limit it renders
+# and the room that leaves above the feed block. The CUDA overlay deploys no
+# chat student, so it ships with the Modal LLM overlay.
+VESPA_STACKS = {
+    "base": ((), 13.5, 0.075),
+    "prod": (("values.prod.yaml",), 13.5, 0.075),
+    "cpu": (("values.cpu.yaml",), 13.5, 0.075),
+    "cuda+modal-llm": (("values.cuda.yaml", "values.modal-llm.yaml"), 13.5, 0.075),
+    "rocm": (("values.rocm.yaml",), 13.5, 0.075),
+    "k3s": (("values.k3s.yaml",), 16.0, 0.95),
+    "k3s+cpu": (("values.k3s.yaml", "values.cpu.yaml"), 16.0, 0.95),
+    "k3s+cuda+modal-llm": (
+        ("values.k3s.yaml", "values.cuda.yaml", "values.modal-llm.yaml"),
+        16.0,
+        0.95,
+    ),
+    "k3s+rocm": (("values.k3s.yaml", "values.rocm.yaml"), 13.5, 0.075),
+    "k3s+rocm+modal-llm": (
+        ("values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"),
+        13.5,
+        0.075,
+    ),
+}
+
+
+@pytest.mark.parametrize("stack", sorted(VESPA_STACKS))
+def test_the_index_refuses_feeds_before_its_pod_runs_out_of_memory(stack):
     """Vespa blocks feeding when its search process reaches
     FEED_BLOCK_MEMORY_LIMIT of the pod limit; the rest of the pod must hold
     every other Vespa service plus the margin, or the pod is killed first."""
-    limit = _vespa_memory_limit_gib(_render_as_deployed())
+    overlays, expected_limit, expected_room = VESPA_STACKS[stack]
+    documents = _render_overlays(
+        *(CHART_PATH / name for name in overlays),
+        set_args=("--set", "runtime.qualityMonitor.tenantId=test-tenant")
+        + PROD_SECRETS,
+    )
+    limit = _vespa_memory_limit_gib(documents)
 
-    assert limit == 13.5
-    assert round(_room_above_the_feed_block_gib(limit), 3) == 0.075
+    assert limit == expected_limit
+    assert round(_room_above_the_feed_block_gib(limit), 3) == expected_room
 
 
 def test_a_vespa_pod_too_small_for_the_feed_block_is_caught(tmp_path):

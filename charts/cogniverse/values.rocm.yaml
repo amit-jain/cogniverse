@@ -313,10 +313,8 @@ runtime:
       requests:
         memory: "1Gi"
 
-# The content node refuses feeds once its search process passes
-# FEED_BLOCK_MEMORY_LIMIT (0.65) of this, leaving the pod's other Vespa
-# services (3.65 GiB measured) their share plus 1 GiB. 13.5Gi fills the
-# cluster-services share of test_gpu_memory_budget.
+# values.k3s.yaml's 16Gi does not fit the cluster-services share of
+# test_gpu_memory_budget; 13.5Gi fills it.
 vespa:
   resources:
     limits:

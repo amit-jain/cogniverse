@@ -1623,8 +1623,8 @@ content cluster's `tuning/resource-limits/disk` is `FEED_BLOCK_DISK_LIMIT`
 (0.65), the fractions at which the cluster controller blocks feeding, unless
 the package declares its own. Proton counts only its own memory against the
 whole pod limit, which it shares with the container, the config server and
-the other Vespa services; the chart sizes the Vespa pod so their measured
-3.65 GiB plus 1 GiB fits above the memory limit. Past it the node refuses
+the other Vespa services; every values stack sizes the Vespa pod so their
+measured 3.65 GiB plus 1 GiB fits above the memory limit. Past it the node refuses
 every document write with Vespa's `NO_SPACE` "External feed is blocked due
 to resource exhaustion ... memory" error, which ingestion records per
 document as `FeedRejected`, while search keeps answering. Config-store

@@ -327,13 +327,16 @@ vespa:
   # (370s RPC timeout) then searchnode prepareRestart (600s).
   terminationGracePeriodSeconds: 1200
 
+  # The content node refuses feeds once its search process passes
+  # FEED_BLOCK_MEMORY_LIMIT (0.65) of the pod limit; the other 0.35 holds the
+  # pod's other Vespa services (3.65 GiB measured) plus 1 GiB.
   resources:
     limits:
       cpu: "8"
-      memory: "10Gi"
+      memory: "13.5Gi"
     requests:
       cpu: "4"
-      memory: "10Gi"
+      memory: "13.5Gi"
 
   persistence:
     enabled: true
