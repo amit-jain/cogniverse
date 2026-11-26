@@ -28,8 +28,9 @@ def gateway_dispatcher(monkeypatch):
     """A fully constructed AgentDispatcher with a stubbed GatewayAgent."""
     import cogniverse_agents.gateway_agent as gw
     import cogniverse_foundation.telemetry.manager as tm_mod
-    from cogniverse_foundation.config.unified_config import RoutingConfigUnified
+    from cogniverse_foundation.config.unified_config import SystemConfig
     from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    from tests.utils.stub_search import memory_config_manager
 
     monkeypatch.setattr(
         tm_mod,
@@ -46,10 +47,10 @@ def gateway_dispatcher(monkeypatch):
         gw.GatewayAgent, "_load_artifact", lambda self: None, raising=False
     )
 
-    config_manager = SimpleNamespace(
-        get_system_config=lambda: SimpleNamespace(inference_service_urls={}),
-        get_routing_config=lambda tid: RoutingConfigUnified(tenant_id=tid),
-    )
+    # The production ConfigManager over an in-memory store: default routing
+    # configs and no servable profiles, which the gateway build reads.
+    config_manager = memory_config_manager()
+    config_manager.set_system_config(SystemConfig(inference_service_urls={}))
     return AgentDispatcher(
         agent_registry=SimpleNamespace(),
         config_manager=config_manager,

@@ -81,9 +81,9 @@ EXPECTED_RATCHET_KEYS = {
 }
 
 EXPECTED_KEY_COUNTS = {
-    CONFIG_PATHS[0]: 250,
-    CONFIG_PATHS[1]: 234,
-    CONFIG_PATHS[2]: 205,
+    CONFIG_PATHS[0]: 254,
+    CONFIG_PATHS[1]: 238,
+    CONFIG_PATHS[2]: 208,
 }
 
 EXPECTED_AGENT_MAPPINGS = {
@@ -91,8 +91,8 @@ EXPECTED_AGENT_MAPPINGS = {
     "DOCUMENT": "document_agent",
     "IMAGE": "image_search_agent",
     "AUDIO": "audio_analysis_agent",
-    "CODE": "coding_agent",
-    "WIKI": "document_agent",
+    "CODE": "code_search_agent",
+    "WIKI": "wiki_search_agent",
 }
 
 
