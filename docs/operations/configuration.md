@@ -212,11 +212,13 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 }
 ```
 
-**Full roster (all 23 agents, grouped by function):**
+**Full roster (all 25 agents, grouped by function):**
 
 | Group | Agent key | Port | Enabled | Capabilities |
 |---|---|---|---|---|
 | Search & Analysis | `search_agent` | 8002 | true | search, video_search, retrieval |
+| Search & Analysis | `code_search_agent` | 8002 | true | search, retrieval |
+| Search & Analysis | `wiki_search_agent` | 8002 | true | search, retrieval |
 | Search & Analysis | `text_analysis_agent` | 8003 | true | text_analysis, sentiment, classification |
 | Search & Analysis | `image_search_agent` | 8006 | true | image_search, visual_analysis |
 | Search & Analysis | `audio_analysis_agent` | 8007 | true | audio_analysis, transcription |

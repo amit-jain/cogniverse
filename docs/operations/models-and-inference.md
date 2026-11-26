@@ -629,7 +629,9 @@ CUDA composition sets `runtime.primaryLLM.apiBase` or composes
 `config.defaultProfiles.audio` (`audio_clap_semantic` in the base values)
 names the profile `backend.default_profiles.audio` selects when an audio search
 names none; with two shipped audio profiles a type-only search has no other
-way to pick one.
+way to pick one. `config.defaultProfiles.code` (`code_lateon_mv`) and
+`config.defaultProfiles.wiki` (`wiki_semantic`) are the profiles
+`code_search_agent` and `wiki_search_agent` search.
 
 ---
 
