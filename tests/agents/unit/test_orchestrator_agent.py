@@ -855,6 +855,14 @@ class TestDetectedModalityCoverage:
         )
         agents_config = shipped_config["agents"]
         gateway_modalities = list(ROUTER_SOURCES)
+        assert gateway_modalities == [
+            "video",
+            "image",
+            "audio",
+            "document",
+            "code",
+            "wiki",
+        ]
 
         endpoint_names = [
             "search_agent",
