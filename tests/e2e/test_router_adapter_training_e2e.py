@@ -41,6 +41,10 @@ from cogniverse_finetuning.dataset.router_dataset import (
     router_training_split,
 )
 from cogniverse_finetuning.orchestrator import OrchestrationConfig
+from cogniverse_finetuning.training.classifier_trainer import (
+    RouterLabels,
+    holdout_label_sets,
+)
 from cogniverse_foundation.common.tenant_utils import (
     SYSTEM_TENANT_ID,
     canonical_tenant_id,
@@ -49,6 +53,7 @@ from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_MODE
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+from tests.e2e import query_path_corpus
 from tests.e2e.cluster import KUBECTL_CONTEXT, RUNTIME
 from tests.e2e.tenants import unique_id
 from tests.e2e.test_cronworkflow_execution_e2e import (
@@ -93,20 +98,27 @@ VESPA = {"backend_url": "http://localhost", "backend_port": 33080}
 # teacherRun.readyTimeout (30m) for the paused vLLM encoders, so the budget is
 # that plus the rest.
 WORKFLOW_TIMEOUT_S = 3600.0
-# Reviewed decisions per index: 64 in all, above min_router_examples (50), so
+# Reviewed decisions per source: 64 in all, above min_router_examples (50), so
 # the run trains on them alone and generates nothing.
 PER_INDEX = 16
+_OPEN_ROWS = json.loads(PHRASES.read_text()) + json.loads(WRITTEN.read_text())
+# The sources the tenant run's tenant holds: the ones the committed open
+# corpus phrases and written queries are labelled with, in router order.
+TENANT_SOURCES = tuple(
+    s for s in ROUTER_SOURCES if s in {row["label"] for row in _OPEN_ROWS}
+)
+LABELS = RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA))
+CONFIG = json.loads(query_path_corpus.CONFIG_PATH.read_text())
 
 
 def _decisions() -> list[tuple[str, str, str]]:
     """``(query, chosen_agent, modality)``: the first ``PER_INDEX`` open-corpus
-    queries of each router index, routed to that index's agent."""
+    queries of each tenant source, routed to that source's agent."""
     agent_of = RETRIEVAL_AGENT_OF_SOURCE
-    corpus = json.loads(PHRASES.read_text()) + json.loads(WRITTEN.read_text())
     decisions = []
-    for index in ROUTER_SOURCES:
-        queries = [row["query"] for row in corpus if row["label"] == index]
-        decisions += [(q, agent_of[index], index) for q in queries[:PER_INDEX]]
+    for source in TENANT_SOURCES:
+        queries = [row["query"] for row in _OPEN_ROWS if row["label"] == source]
+        decisions += [(q, agent_of[source], source) for q in queries[:PER_INDEX]]
     return decisions
 
 
@@ -192,16 +204,46 @@ print(json.dumps(keys))
 """
 
 # The gliclass service the runtime's gateway routes with, called through the
-# runtime's own client.
-_CLASSIFY = """
+# runtime's own client, once per group of queries sharing a label set.
+_CLASSIFY_SETS = """
 import json, os, sys
 from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 from cogniverse_foundation.config.inference_service import parse_inference_service_urls
-model, queries, instruction, labels, adapter = json.loads(sys.argv[1])
+model, instruction, groups, adapter = json.loads(sys.argv[1])
 url = parse_inference_service_urls(os.environ["INFERENCE_SERVICE_URLS"])["gliclass"]
 client = RemoteGliclassClient(url, model)
-print(json.dumps(client.classify(queries, instruction, labels, tuple(adapter) if adapter else None)))
+adapter = tuple(adapter) if adapter else None
+print(json.dumps([client.classify(queries, instruction, labels, adapter) for queries, labels in groups]))
 """
+
+
+def _served(
+    model: str,
+    queries: list[str],
+    label_sets: list[tuple[str, ...]],
+    adapter: list[str] | None,
+) -> list[dict[str, float]]:
+    """Per query, the gliclass service's probabilities over its own label
+    set, as the run scored it."""
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for position, label_set in enumerate(label_sets):
+        groups.setdefault(label_set, []).append(position)
+    answered = _runtime_python(
+        _CLASSIFY_SETS,
+        model,
+        ROUTER_INSTRUCTION,
+        [
+            [[queries[i] for i in positions], dict(LABELS.subset(label_set).criteria)]
+            for label_set, positions in groups.items()
+        ],
+        adapter,
+        timeout=900,
+    )
+    predictions: list[dict[str, float]] = [{} for _ in queries]
+    for positions, scored in zip(groups.values(), answered):
+        for position, prediction in zip(positions, scored):
+            predictions[position] = prediction
+    return predictions
 
 
 def _gliclass_restarts(kubectl: Kubectl) -> int:
@@ -335,11 +377,18 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
             "counts": {"real": 0, "annotated": 0, "generated": 0, "open": len(opened)},
             "router_thresholds": row.metrics["router_thresholds"],
         }
-        assert (row.tenant_id, row.agent_type, row.model_type, row.status) == (
+        assert (
+            row.tenant_id,
+            row.agent_type,
+            row.model_type,
+            row.status,
+            row.metrics["router_sources"],
+        ) == (
             SYSTEM_TENANT_ID,
             "gateway_router",
             "classifier",
             "active" if outcome["status"] == "promote" else "inactive",
+            None,
         )
         assert row.metrics["device"] == "cuda"
 
@@ -359,18 +408,12 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
         )
         queries = [f"{ROUTER_QUERY_PREFIX}{e.query}" for e in holdout]
         labels = [e.label for e in holdout]
+        label_sets = holdout_label_sets(holdout, LABELS, None, defaults.seed + 2)
         model = get_inference_service_spec("gliclass").model_id
+        assert set(row.metrics["holdout_accuracy_by_source"]) == set(labels)
 
         def served(adapter):
-            return _runtime_python(
-                _CLASSIFY,
-                model,
-                queries,
-                ROUTER_INSTRUCTION,
-                dict(ROUTER_CRITERIA),
-                adapter,
-                timeout=900,
-            )
+            return _served(model, queries, label_sets, adapter)
 
         restarts = _gliclass_restarts(kubectl)
         assert (
@@ -413,6 +456,12 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
     ).paused
     shared = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_router")
     tenant_id = canonical_tenant_id(unique_id("e2e_router"))
+    with httpx.Client(base_url=RUNTIME) as client:
+        query_path_corpus.ensure_tenant(
+            client,
+            tenant_id,
+            query_path_corpus.tenant_base_schemas(CONFIG, TENANT_SOURCES),
+        )
     decisions = _decisions()
     _, project, provider = asyncio.run(
         seed_routing_reviews(cluster_telemetry, PHOENIX, tenant_id, decisions)
@@ -454,11 +503,18 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             },
             "router_thresholds": row.metrics["router_thresholds"],
         }
-        assert (row.tenant_id, row.agent_type, row.model_type, row.status) == (
+        assert (
+            row.tenant_id,
+            row.agent_type,
+            row.model_type,
+            row.status,
+            row.metrics["router_sources"],
+        ) == (
             tenant_id,
             "gateway_router",
             "classifier",
             "active" if outcome["status"] == "promote" else "inactive",
+            list(TENANT_SOURCES),
         )
         assert row.metrics["device"] == "cuda"
 
@@ -488,7 +544,7 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             model_type="classifier",
             agent_type="gateway_router",
         )
-        reviewed = asyncio.run(routed_examples(provider, project, ROUTER_SOURCES))
+        reviewed = asyncio.run(routed_examples(provider, project, TENANT_SOURCES))
         _, _, holdout = router_training_split(
             reviewed,
             [],
@@ -500,17 +556,13 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
         # The text the gateway sends the service for a query.
         queries = [f"{ROUTER_QUERY_PREFIX}{e.query}" for e in holdout]
         labels = [e.label for e in holdout]
+        label_sets = holdout_label_sets(
+            holdout, LABELS, list(TENANT_SOURCES), defaults.seed + 2
+        )
         model = get_inference_service_spec("gliclass").model_id
 
         def served(adapter):
-            return _runtime_python(
-                _CLASSIFY,
-                model,
-                queries,
-                ROUTER_INSTRUCTION,
-                dict(ROUTER_CRITERIA),
-                adapter,
-            )
+            return _served(model, queries, label_sets, adapter)
 
         base = [shared.adapter_id, shared.adapter_uri] if shared else None
         restarts = _gliclass_restarts(kubectl)
@@ -532,3 +584,4 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
         for adapter in registry.list_adapters(tenant_id, agent_type="gateway_router"):
             registry.delete_adapter(adapter.adapter_id)
         _runtime_python(_MINIO, ADAPTER_BUCKET, f"{tenant_id}/", True)
+        httpx.delete(f"{RUNTIME}/admin/tenants/{tenant_id}", timeout=300)
