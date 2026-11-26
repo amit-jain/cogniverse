@@ -8,10 +8,16 @@ from pathlib import Path
 
 import pytest
 
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_CRITERIA,
+    ROUTER_INSTRUCTION,
+)
 from cogniverse_finetuning.dataset.router_dataset import RouterExample
 from cogniverse_finetuning.training.classifier_trainer import (
     ClassifierFinetuner,
     RouterLabels,
+    holdout_label_sets,
+    random_label_set,
 )
 from cogniverse_finetuning.training.errors import LoRAApplicationError
 from tests.utils.tiny_gliclass import tiny_gliclass
@@ -473,7 +479,13 @@ async def test_the_saved_adapter_is_the_best_validation_epoch(base, tmp_path):
     result = await ClassifierFinetuner(base, str(tmp_path / "out")).train(
         _examples(24, lambda i: "video"),
         LABELS,
-        {**CONFIG, "epochs": 4, "learning_rate": 5e-3, "head_learning_rate": 5e-3},
+        {
+            **CONFIG,
+            "epochs": 4,
+            "learning_rate": 5e-3,
+            "head_learning_rate": 5e-3,
+            "serving_labels": list(LABELS.criteria),
+        },
         validation,
     )
 
@@ -535,3 +547,138 @@ async def test_validation_sharing_a_group_with_training_is_refused(base, tmp_pat
     assert str(raised.value) == (
         "validation examples share groups ['g0', 'g1', 'g2'] with the training examples"
     )
+
+
+SIX = RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA))
+
+
+def test_a_random_label_set_holds_the_needed_labels_in_label_order():
+    import random
+
+    rng = random.Random(7)
+    drawn = [random_label_set(["audio"], SIX, rng) for _ in range(400)]
+
+    assert [s for s in drawn if "audio" not in s] == []
+    assert [s for s in drawn if list(s) != [n for n in SIX.criteria if n in s]] == []
+    assert sorted({len(s) for s in drawn}) == [2, 3, 4, 5, 6]
+    assert random_label_set(["video", "wiki"], SIX, random.Random(3)) == (
+        "video",
+        "code",
+        "wiki",
+    )
+    assert [random_label_set(["audio"], SIX, random.Random(s)) for s in (1, 2)] == [
+        ("audio", "code", "wiki"),
+        ("audio", "code"),
+    ]
+
+
+def test_holdout_label_sets_are_the_tenants_sources_or_hold_each_label():
+    examples = [
+        RouterExample(
+            query=query,
+            label=label,
+            source="generated",
+            group=f"g{i}",
+            style="phrase",
+            origin=f"item:g{i}",
+        )
+        for i, (query, label) in enumerate(
+            [("man lifting", "video"), ("retry budget", "code"), ("the reel", "wiki")]
+        )
+    ]
+
+    assert (
+        holdout_label_sets(examples, SIX, ["wiki", "video", "code"], 5)
+        == [("video", "code", "wiki")] * 3
+    )
+    assert holdout_label_sets(examples, SIX, None, 5) == [
+        ("video", "image", "audio", "document", "code", "wiki"),
+        ("audio", "document", "code"),
+        ("document", "wiki"),
+    ]
+
+
+def test_a_label_subset_outside_the_labels_is_refused():
+    with pytest.raises(ValueError) as raised:
+        SIX.subset(["video", "notes"])
+
+    assert str(raised.value) == (
+        "labels ['notes'] are not among "
+        "['video', 'image', 'audio', 'document', 'code', 'wiki']"
+    )
+
+
+async def test_a_tenant_run_trains_and_validates_over_its_sources(base, tmp_path):
+    """Validation scored over the tenant's two sources gives the loss the saved
+    adapter gives over those two, which a score over all four would not."""
+    import math
+
+    serving = ["video", "document"]
+    validation = _examples(4, lambda i: serving[i % 2], group="v")
+
+    result = await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+        _examples(16, lambda i: serving[i % 2]),
+        LABELS,
+        {**CONFIG, "serving_labels": serving},
+        validation,
+    )
+
+    queries = [e.query for e in validation]
+    over_sources = ClassifierFinetuner.predict_sets(
+        base, result["adapter_path"], queries, [tuple(serving)] * 4, LABELS
+    )
+    over_all = ClassifierFinetuner.predict(
+        base, result["adapter_path"], queries, LABELS
+    )
+    best = result["metrics"]["validation"][result["metrics"]["best_epoch"]]
+
+    def loss(predictions):
+        return -sum(math.log(p[e.label]) for p, e in zip(predictions, validation)) / 4
+
+    assert [list(p) for p in over_sources] == [serving] * 4
+    assert math.isclose(loss(over_sources), best["loss"], abs_tol=1e-5)
+    assert not math.isclose(loss(over_all), best["loss"], abs_tol=1e-3)
+    assert (
+        best["accuracy"]
+        == sum(max(p, key=p.get) == e.label for p, e in zip(over_sources, validation))
+        / 4
+    )
+
+
+async def test_a_tenant_example_outside_its_sources_is_refused(base, tmp_path):
+    with pytest.raises(ValueError) as raised:
+        await ClassifierFinetuner(base, str(tmp_path / "out")).train(
+            _examples(8, lambda i: ["video", "image"][i % 2]),
+            LABELS,
+            {**CONFIG, "serving_labels": ["video", "document"]},
+            _examples(2, lambda i: "video", group="v"),
+        )
+
+    assert str(raised.value) == (
+        "examples carry labels ['image'] outside ['video', 'document']"
+    )
+    assert not (tmp_path / "out").exists()
+
+
+def test_each_query_is_scored_over_its_own_label_set(base):
+    import torch
+
+    queries = ["man lifting", "music speech", "forms reports"]
+    sets = [("video", "image"), ("video", "audio", "document"), ("video", "image")]
+
+    predictions = ClassifierFinetuner.predict_sets(base, None, queries, sets, LABELS)
+
+    assert [tuple(p) for p in predictions] == sets
+    for label_set, positions in ((sets[0], [0, 2]), (sets[1], [1])):
+        alone = ClassifierFinetuner.predict(
+            base, None, [queries[i] for i in positions], LABELS.subset(label_set)
+        )
+        for i, expected in zip(positions, alone):
+            assert torch.allclose(
+                torch.tensor(list(predictions[i].values())),
+                torch.tensor(list(expected.values())),
+                atol=1e-6,
+            )
+    with pytest.raises(ValueError) as raised:
+        ClassifierFinetuner.predict_sets(base, None, queries, sets[:2], LABELS)
+    assert str(raised.value) == "2 label sets for 3 queries"

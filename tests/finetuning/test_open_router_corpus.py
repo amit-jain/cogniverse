@@ -263,16 +263,59 @@ def test_a_license_outside_the_allowed_set_is_refused(tmp_path):
     )
 
 
-def test_a_label_outside_the_router_indexes_is_refused(tmp_path):
-    manifest = _manifest(tmp_path, [_source(label="wiki")])
+def test_a_label_outside_the_router_sources_is_refused(tmp_path):
+    manifest = _manifest(tmp_path, [_source(label="notes")])
 
     with pytest.raises(ValueError) as raised:
         read_open_router_manifest(manifest)
 
     assert str(raised.value) == (
-        "open router source clips has label 'wiki', not one of "
-        "['video', 'image', 'audio', 'document']"
+        "open router source clips has label 'notes', not one of "
+        "['video', 'image', 'audio', 'document', 'code', 'wiki']"
     )
+
+
+def test_drop_words_leave_the_query_without_them(tmp_path):
+    queries = tmp_path / "queries.parquet"
+    pd.DataFrame(
+        {
+            "_id": ["q1", "q2", "q3"],
+            "text": [
+                '"python how to manipulate clipboard"',
+                "how to use range with a dictionary Python",
+                "get local path in python2",
+            ],
+        }
+    ).to_parquet(queries)
+    files = {"acme/queries": str(queries)}
+    manifest = _manifest(
+        tmp_path,
+        [
+            _source(
+                name="queries",
+                hf_id="acme/queries",
+                license="c-uda-1.0",
+                label="code",
+                file="queries.parquet",
+                text_field="text",
+                group_field="_id",
+                limit=3,
+                per_row=1,
+                drop_words=["python", "python2"],
+            )
+        ],
+        files,
+    )
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local(files)
+    )
+
+    assert [(e.query, e.label, e.group) for e in examples] == [
+        ('how to manipulate clipboard"', "code", "queries:q1"),
+        ("how to use range with a dictionary", "code", "queries:q2"),
+        ("get local path in", "code", "queries:q3"),
+    ]
 
 
 def test_a_failed_fetch_raises_naming_the_source(tmp_path):
@@ -325,6 +368,7 @@ def test_the_shipped_manifest_pins_every_source():
             "cc-by-4.0",
         ),
         ("voxpopuli_en", "facebook/voxpopuli", "audio", "cc0-1.0"),
+        ("cosqa", "CoIR-Retrieval/cosqa", "code", "c-uda-1.0"),
     ]
 
 
