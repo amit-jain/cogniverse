@@ -161,7 +161,7 @@ flowchart TD
 - `libs/agents/cogniverse_agents/search_agent.py` — SearchAgent
 - `libs/agents/cogniverse_agents/orchestrator_agent.py` — OrchestratorAgent (A2A entry point with DSPy planning)
 
-**Full roster (23 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 14 group as follows:
+**Full roster (25 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 16 group as follows:
 
 *Generation + Routing*:
 - `gateway_agent.py` — LLM-free entry triage (GLiNER + deterministic rules), hands off to the orchestrator or a direct execution agent
@@ -174,6 +174,7 @@ flowchart TD
 
 *Search & Analysis*:
 - `search_agent.py` — multi-modal Vespa retrieval with query rewriting and RRF ensemble fusion
+- `code_search_agent` / `wiki_search_agent` — `SearchAgent` instances searching the tenant's code (`code_lateon_mv`) and wiki (`wiki_semantic`) profiles
 - `image_search_agent.py` — ColPali multi-vector image similarity search (semantic/hybrid)
 - `document_agent.py` — ColPali visual + ColBERT/BM25 text document search with auto strategy selection
 - `text_analysis_agent.py` — runtime-configurable DSPy sentiment/summary/entity analysis

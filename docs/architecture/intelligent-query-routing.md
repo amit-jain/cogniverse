@@ -326,13 +326,15 @@ sequenceDiagram
 
 ## Agent Registry
 
-`libs/agents/cogniverse_agents/` implements 23 agents, declared in `configs/config.json` under `agents.*` (url, capabilities, modalities, `enabled`). Ports below are the `configs/config.json` URLs actually used at runtime; several in-process helper agents share port 8000 because they run in-runtime rather than as independently deployed services.
+`libs/agents/cogniverse_agents/` implements 25 agents, declared in `configs/config.json` under `agents.*` (url, capabilities, modalities, `enabled`). Ports below are the `configs/config.json` URLs actually used at runtime; several in-process helper agents share port 8000 because they run in-runtime rather than as independently deployed services.
 
 ### Search & Analysis Agents
 
 | Agent | Port | Enabled | Role |
 |---|---|---|---|
 | `search_agent` | 8002 | yes | Multi-modal retrieval across video/image/text/audio/document via Vespa; DSPy query-rewrite on the plain-text path, RRF ensemble fusion across profiles or query variants |
+| `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance |
+| `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
 | `image_search_agent` | 8006 | yes | ColPali multi-vector image similarity search (semantic and hybrid BM25+ColPali modes) plus image-to-image lookup |
 | `text_analysis_agent` | 8003 | yes | Runtime-configurable DSPy text analysis (sentiment/summary/entities) with per-tenant persisted config and a `/analyze` endpoint |
 | `audio_analysis_agent` | 8007 | yes | Whisper transcription + Vespa audio search: transcript (BM25), acoustic (CLAP nearest-neighbor), or hybrid |
@@ -378,7 +380,7 @@ sequenceDiagram
 | `cross_tenant_comparison_agent` | 8023 | no | Compares per-tenant views of one subject across all tenants in an org via the federation read path (role- and org-scoped ACL checks) |
 | `federated_query_agent` | 8024 | no | Answers a free-text query by aggregating federated reads across tenants in the same org, with an optional RLM summarizer |
 
-The 14 agents in Search & Analysis, Generation & Routing, and Research & Coding are reachable through the request-routing system described above — via `GatewayAgent`'s `SIMPLE_ROUTE_MAP`, direct `AgentDispatcher.dispatch()` calls, or as steps in an `OrchestratorAgent`-planned workflow. The remaining 9 (Knowledge-Graph & Reasoning, Multi-Tenant & Federation) sit outside that dispatch path entirely: they're invoked directly via dedicated REST routes under `/admin/tenants/{tenant_id}/knowledge/*` (`libs/runtime/cogniverse_runtime/routers/knowledge.py`), and all but `audit_explanation_agent` are `enabled: false` in `configs/config.json`.
+The 16 agents in Search & Analysis, Generation & Routing, and Research & Coding are reachable through the request-routing system described above — via `GatewayAgent`'s `SIMPLE_ROUTE_MAP`, direct `AgentDispatcher.dispatch()` calls, or as steps in an `OrchestratorAgent`-planned workflow. The remaining 9 (Knowledge-Graph & Reasoning, Multi-Tenant & Federation) sit outside that dispatch path entirely: they're invoked directly via dedicated REST routes under `/admin/tenants/{tenant_id}/knowledge/*` (`libs/runtime/cogniverse_runtime/routers/knowledge.py`), and all but `audit_explanation_agent` are `enabled: false` in `configs/config.json`.
 
 ---
 

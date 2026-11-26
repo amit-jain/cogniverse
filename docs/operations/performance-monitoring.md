@@ -300,8 +300,8 @@ selection.
 
 ### Container Resources
 
-Values below are the `charts/cogniverse/values.yaml` defaults. All 23 agents
-(routing, search, image search, document, KG/reasoning, federation, research,
+Values below are the `charts/cogniverse/values.yaml` defaults. All 25 agents
+(routing, search, code and wiki search, image search, document, KG/reasoning, federation, research,
 coding, etc.) run inside the single `runtime` deployment via the unified
 agent dispatcher — there is no per-agent container or replica count.
 

@@ -82,7 +82,7 @@ cogniverse/
 │   │       ├── __init__.py
 │   │       ├── provider.py     # PhoenixProvider (telemetry entry point)
 │   │       └── evaluation/     # PhoenixEvaluationProvider
-│   ├── agents/            # cogniverse_agents (23 A2A agents; see docs/modules/agents.md)
+│   ├── agents/            # cogniverse_agents (25 A2A agents; see docs/modules/agents.md)
 │   │   ├── pyproject.toml
 │   │   ├── README.md
 │   │   └── cogniverse_agents/

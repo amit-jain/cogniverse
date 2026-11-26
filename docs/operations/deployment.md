@@ -97,15 +97,15 @@ flowchart TB
 ```
 
 The diagram above shows the core dispatch path with a representative
-subset of agents. All 23 registered agent classes are dispatched the
+subset of agents. All 25 registered agents are dispatched the
 same way, through the in-process `AgentRegistry` — none of them run as
 separate deployments.
 
 ### Complete Agent Roster
 
-`configs/config.json` `agents.*` registers 23 agents. 14 are enabled
-by default; the 9 disabled ones are knowledge-graph and multi-tenant
-federation agents still under active development.
+`configs/config.json` `agents.*` registers 25 agents. 17 are enabled
+by default; the 8 disabled ones are knowledge-graph and multi-tenant
+federation agents.
 
 **Generation + Routing Agents**
 
@@ -124,6 +124,8 @@ federation agents still under active development.
 | Agent | Enabled | Purpose |
 |-------|---------|---------|
 | `search_agent` | yes | Multi-modal retrieval agent that searches Vespa across video/image/text/audio/document modalities with DSPy query rewriting and RRF ensemble fusion. |
+| `code_search_agent` | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance. |
+| `wiki_search_agent` | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance. |
 | `image_search_agent` | yes | ColPali multi-vector image similarity search against Vespa, with semantic and hybrid (BM25+ColPali) modes and image-to-image lookup. |
 | `document_agent` | yes | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection. |
 | `text_analysis_agent` | yes | Runtime-configurable DSPy text analysis agent (sentiment/summary/entities) with per-tenant persisted config and its own FastAPI `/analyze` endpoint. |
@@ -155,7 +157,7 @@ federation agents still under active development.
 | `cross_tenant_comparison_agent` | no | Read-only A2A agent that compares per-tenant views of one subject across all tenants in an org via the federation read path. |
 | `federated_query_agent` | no | Read-only A2A agent that answers a free-text query by aggregating federated reads across multiple tenants in the same org, with an optional RLM summariser. |
 
-None of the 23 agents run on their own port in a deployed cluster —
+None of the 25 agents run on their own port in a deployed cluster —
 they are all dispatched in-process by the Runtime. See
 [Runtime and Agents](#runtime-and-agents) above for which ones also
 expose a standalone dev-mode FastAPI server.
@@ -214,7 +216,7 @@ curl http://localhost:11434/api/tags         # Ollama
 | **Ollama** | 11434 | HTTP | LLM inference API |
 | **Runtime** | 8000 | HTTP | REST API + in-process A2A JSON-RPC entry point |
 
-None of the 23 agents registered under `configs/config.json`
+None of the 25 agents registered under `configs/config.json`
 `agents.*` (see [Complete Agent Roster](#complete-agent-roster) above)
 have their own port in a deployed cluster — all are dispatched
 in-process by the Runtime. Only `search_agent.py`, `summarizer_agent.py`,

@@ -13,7 +13,7 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 | **Routing Decision** | < 10ms | < 25ms | < 50ms |
 | **Result Aggregation** | < 20ms | < 50ms | < 100ms |
 
-> **Note**: All 23 agents in the roster (`configs/config.json` → `agents.*`) run as
+> **Note**: All 25 agents in the roster (`configs/config.json` → `agents.*`) run as
 > handlers inside one unified `runtime` deployment (`libs/runtime/cogniverse_runtime/`),
 > not as separate per-agent containers — see [Full Agent Roster](#full-agent-roster)
 > below and [Container Resources](#container-resources) for the actual deployment
@@ -26,6 +26,8 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 | **gateway_agent** (`GatewayAgent`) | 8000 | enabled | GatewayAgent tier above |
 | **orchestrator_agent** (`OrchestratorAgent`) | 8013 | enabled | OrchestratorAgent tier above |
 | **search_agent** (`SearchAgent`) | 8002 | enabled | SearchAgent tier above |
+| **code_search_agent** (`SearchAgent`) | 8002 | enabled | SearchAgent tier above |
+| **wiki_search_agent** (`SearchAgent`) | 8002 | enabled | SearchAgent tier above |
 | **image_search_agent** (`ImageSearchAgent`) | 8006 | enabled | Simple Text / Complex Multi-Modal (Query Performance) |
 | **document_agent** (`DocumentAgent`) | 8008 | enabled | Simple Text / Complex Multi-Modal (Query Performance) |
 | **text_analysis_agent** (`TextAnalysisAgent`) | 8003 | enabled | Simple Text / Complex Multi-Modal (Query Performance) |
@@ -213,7 +215,7 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 ### Container Resources
 | Service | CPU Request / Limit | Memory Request / Limit | Replicas |
 |---------|---------------------|-------------------------|----------|
-| **runtime** (all 23 agents, unified deployment) | 2 / 4 cores | 4Gi / 8Gi | 2 (autoscales 2–10) |
+| **runtime** (all 25 agents, unified deployment) | 2 / 4 cores | 4Gi / 8Gi | 2 (autoscales 2–10) |
 | **vespa** | 4 / 8 cores | 8Gi / 20Gi | 1 |
 | **phoenix** | 1 / 2 cores | 2Gi / 4Gi | 1 |
 
@@ -273,7 +275,7 @@ Performance benchmarks and targets for the Cogniverse multi-agent video search s
 ### Horizontal Scaling
 | Component | Auto-scale Trigger | Min | Max |
 |-----------|-------------------|-----|-----|
-| **runtime** (all 23 agents) | CPU > 70% or memory > 80% | 2 | 10 |
+| **runtime** (all 25 agents) | CPU > 70% or memory > 80% | 2 | 10 |
 | **vespa** | Not autoscaled — fixed single node | 1 | 1 |
 | **phoenix** | Not autoscaled — fixed single replica | 1 | 1 |
 

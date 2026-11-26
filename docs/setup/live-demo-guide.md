@@ -415,7 +415,7 @@ The routing system uses a DSPy-powered decision pipeline with an A2A agent archi
 
 ### Full Agent Roster
 
-The system ships 23 agents (`configs/config.json` `agents.*`); most run
+The system ships 25 agents (`configs/config.json` `agents.*`); most run
 in-process inside the unified Runtime and share port 8000 internally
 (`28000` on the host under `cogniverse up`). See
 [Agents Module](../modules/agents.md) for full architecture detail.
@@ -435,6 +435,8 @@ in-process inside the unified Runtime and share port 8000 internally
 | Agent | Port | Purpose |
 |-------|------|---------|
 | `search_agent` | 8002 | Multi-modal Vespa retrieval with DSPy query rewriting and RRF ensemble fusion |
+| `code_search_agent` | 8002 | Code search over the tenant's code files (`SearchAgent`) |
+| `wiki_search_agent` | 8002 | Wiki search over the tenant's wiki pages (`SearchAgent`) |
 | `image_search_agent` | 8006 | ColPali multi-vector image similarity search, semantic/hybrid modes |
 | `document_agent` | 8008 | Dual-strategy document search: ColPali visual, ColBERT/BM25 text, or hybrid |
 | `text_analysis_agent` | 8003 | Runtime-configurable DSPy sentiment/summary/entity analysis |

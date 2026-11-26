@@ -547,7 +547,7 @@ flowchart TB
 
 ### Agent Catalog
 
-Cogniverse ships **23 agents** across five groups. Ports are the operational
+Cogniverse ships **25 agents** across five groups. Ports are the operational
 values from `configs/config.json` `agents.*.url`; several in-process helpers
 share port 8000 with the gateway. "Enabled" reflects `agents.*.enabled` in
 that same config.
@@ -557,6 +557,8 @@ that same config.
 | Agent | Port | Enabled | Description |
 |-------|------|---------|-------------|
 | `search_agent` | 8002 | Yes | Multi-modal retrieval across video/image/text/audio/document via Vespa, with DSPy query rewriting, multi-query and multi-profile RRF ensemble fusion, and optional RLM synthesis over large result sets |
+| `code_search_agent` | 8002 | Yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance |
+| `wiki_search_agent` | 8002 | Yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
 | `image_search_agent` | 8006 | Yes | ColPali multi-vector image similarity search (semantic or hybrid BM25+ColPali), plus image-to-image lookup |
 | `document_agent` | 8008 | Yes | Dual-strategy document search — ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid — with keyword-based auto strategy selection |
 | `text_analysis_agent` | 8003 | Yes | Runtime-configurable DSPy text analysis (sentiment/summary/entities) with per-tenant persisted config |
