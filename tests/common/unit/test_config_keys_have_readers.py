@@ -29,6 +29,7 @@ COMMON_RATCHET_KEYS = {
     "annotation_lookback_hours",
     "annotation_thresholds",
     "base_path",
+    "bge",
     "blocked_patterns",
     "boundary_high",
     "boundary_low",
@@ -48,8 +49,7 @@ COMMON_RATCHET_KEYS = {
     "min_annotations_for_update",
     "min_days_between_optimizations",
     "modal_visual_judge",
-    "ollama_bge",
-    "ollama_mxbai",
+    "mxbai",
     "output_rails",
     "persist_scores",
     "poll_interval_minutes",
@@ -169,3 +169,12 @@ def test_shipped_configs_pass_system_tenant_startup_parse(path: Path):
         agent = parsed.agents_config[agent_name]
         assert agent["enabled"] is True
         assert modality in agent["modalities"]
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+@pytest.mark.parametrize("path", CONFIG_PATHS, ids=lambda p: p.name)
+def test_system_base_url_is_the_primary_llm_endpoint(path: Path):
+    config = load_shipped_config(path)
+
+    assert config["base_url"] == config["llm_config"]["primary"]["api_base"]

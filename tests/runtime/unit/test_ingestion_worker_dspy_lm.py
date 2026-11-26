@@ -126,14 +126,14 @@ class TestWorkerDspyLmResolution:
         self, tmp_path, monkeypatch, factory_capture
     ):
         _config_json(tmp_path, monkeypatch, {})
-        monkeypatch.setenv("LLM_ENDPOINT", "http://ollama:11434")
-        monkeypatch.setenv("LLM_MODEL", "ollama_chat/llama3")
+        monkeypatch.setenv("LLM_ENDPOINT", "http://cogniverse-vllm-llm-student:8000/v1")
+        monkeypatch.setenv("LLM_MODEL", "hosted_vllm/google/gemma-4-e4b-it")
 
         _worker_dspy_lm(MagicMock(name="config_manager"))
 
         assert factory_capture["config"] == LLMEndpointConfig(
-            model="ollama_chat/llama3",
-            api_base="http://ollama:11434",
+            model="hosted_vllm/google/gemma-4-e4b-it",
+            api_base="http://cogniverse-vllm-llm-student:8000/v1",
             temperature=0.0,
         )
 

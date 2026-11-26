@@ -125,7 +125,7 @@ def test_ensure_memory_for_tenant_inits_once_under_concurrency(monkeypatch):
         lambda **k: SimpleNamespace(
             get_llm_config=lambda: SimpleNamespace(
                 resolve=lambda name: SimpleNamespace(
-                    model="ollama/x", api_base="http://lm:1"
+                    model="openai/x", api_base="http://lm:1"
                 )
             )
         ),

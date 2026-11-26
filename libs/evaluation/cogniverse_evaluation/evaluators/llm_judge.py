@@ -47,7 +47,7 @@ class LLMJudgeCore:
     def __init__(
         self,
         model_name: str,
-        base_url: str = "http://localhost:11434",
+        base_url: str,
         api_key: str | None = None,
     ):
         """

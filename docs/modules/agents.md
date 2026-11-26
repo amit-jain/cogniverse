@@ -3274,10 +3274,10 @@ class MemoryAwareMixin:
         embedder_base_url: str,      # Required — OpenAI-compatible /v1/embeddings endpoint
         *,
         llm_model: str,              # Required — no default
+        llm_base_url: str,           # Required — the chat model's api_base
         backend_host: str = "localhost",
         backend_port: int = 8080,
         embedding_model: str = "lightonai/DenseOn",
-        llm_base_url: str = "http://localhost:11434",
         llm_api_key: Optional[str] = None,
         config_manager=None,
         schema_loader=None,
@@ -3930,8 +3930,8 @@ memory.initialize(
     backend_port=8080,
     llm_model="google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
-    embedder_base_url="http://localhost:29010/v1",
+    llm_base_url="http://localhost:29010/v1",
+    embedder_base_url="http://localhost:29006",
     config_manager=config_manager,
     schema_loader=schema_loader,
     base_schema_name="agent_memories",
@@ -5690,13 +5690,13 @@ event_queue.cancel("User requested cancellation")
 ### Model String Format
 
 `RLMInference` receives an `LLMEndpointConfig` whose `model` field is a
-litellm-prefixed model id. The Cogniverse chart always emits `openai/<bare>`
-for every engine (vLLM, Ollama, external); `api_base` selects the actual
+litellm-prefixed model id. The Cogniverse chart emits `openai/<bare>` for the
+primary LLM, in-cluster or off-cluster; `api_base` selects the actual
 destination. External SaaS providers use their own litellm prefix:
 
 | Provider | Model format | Example |
 |----------|--------------|---------|
-| In-cluster vLLM / Ollama (chart) | `openai/{model}` | `openai/google/gemma-4-e4b-it` |
+| vLLM (chart) | `openai/{model}` | `openai/google/gemma-4-e4b-it` |
 | OpenAI (SaaS) | `openai/{model}` | `openai/gpt-4o` |
 | Anthropic | `anthropic/{model}` | `anthropic/claude-3-5-sonnet-20241022` |
 | Together, Anyscale, etc. | Provider-prefixed | `together/meta-llama/Llama-3-70b` |

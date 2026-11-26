@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
 from cogniverse_runtime.sandbox_manager import SandboxManager, SandboxPolicy
 
 GATEWAY_NAME = "cogniverse-test-gw"
@@ -337,9 +338,11 @@ class TestSandboxManagerIntegration:
 
         search_policy = manager.get_policy("search_agent")
         egress = search_policy["network_policies"]["egress"]
-        ports = {rule["port"] for rule in egress}
-        assert 8080 in ports, "Search agent must reach Vespa"
-        assert 11434 in ports, "Search agent must reach Ollama"
+        addresses = {(rule["host"], rule["port"]) for rule in egress}
+        assert ("localhost", 8080) in addresses, "Search agent must reach Vespa"
+        assert addresses == {("localhost", 8080), DEFAULT_LLM_ADDRESS}, (
+            "Search agent must reach Vespa and the chat LLM, nothing else"
+        )
         assert search_policy["network_policies"]["deny_all_other"] is True
 
         summarizer_policy = manager.get_policy("summarizer_agent")

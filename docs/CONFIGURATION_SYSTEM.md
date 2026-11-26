@@ -54,7 +54,7 @@ flowchart LR
 
 Global, deployment-wide infrastructure settings shared across all agents (`SystemConfig` in `cogniverse_foundation.config.unified_config` — one instance for the whole deployment, not per-tenant):
 
-- LLM model/engine and endpoint (`llm_model`, `llm_engine`, `base_url`, `llm_api_key`), plus opt-in `semantic_router` settings
+- LLM model and endpoint (`llm_model`, `base_url`, `llm_api_key`), plus opt-in `semantic_router` settings
 - Backend connection settings (`search_backend`, `backend_url`, `backend_port`, `application_name`)
 - Telemetry endpoints (`telemetry_url`, `telemetry_collector_endpoint`)
 - Agent service URLs and registry (`agents` dict, `agent_registry_url`, `summarizer_agent_url`, `ingestion_api_url`)
@@ -190,14 +190,13 @@ Monitor configuration (Helm values under `runtime.qualityMonitor.*`):
 | `liveIntervalSeconds` | `14400` | Seconds between live traffic evaluations (4h) |
 | `liveSampleCount` | `20` | Number of spans sampled per agent for live eval |
 | `goldenDatasetPath` | `/app/data/quality-monitor/golden_dataset.json` | Path to golden evaluation dataset JSON, mounted from a ConfigMap |
-| `llmModel` | `qwen3:4b` | Bare model id passed to `--llm-model` (must match `evaluators.llm_judge.model` in `config.json`) |
 
 CLI equivalent:
 
 ```bash
 uv run python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id default \
-  --llm-model qwen3:4b \
+  --llm-model google/gemma-4-e4b-it \
   --golden-interval 7200 \
   --live-interval 14400 \
   --live-sample-count 20 \
@@ -638,7 +637,7 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
   "llm_config": {
     "primary": {
       "model": "openai/google/gemma-4-e4b-it",
-      "api_base": "http://localhost:11434/v1",
+      "api_base": "http://localhost:29010/v1",
       "api_key": "placeholder-no-auth-needed"
     },
     "teacher": {
@@ -647,8 +646,8 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
     },
     "overrides": {
       "orchestrator_agent": {
-        "model": "openai/qwen3:8b",
-        "api_base": "http://localhost:11434/v1",
+        "model": "openai/Qwen/Qwen3-14B-AWQ",
+        "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
       }
     }
@@ -677,18 +676,18 @@ with dspy.context(lm=lm):
     result = module(query="machine learning videos")
 ```
 
-- `LLMEndpointConfig`: Dataclass with `model` (required), `api_base`, `api_key`, `temperature` (default `0.1`), `max_tokens` (default `1000`), `adapter_path` (bookkeeping only — LM construction never reads it, vLLM serves adapters server-side by model name), `extra_body` (provider-specific request params, e.g., `{"think": False}` for qwen3), `extra_headers` (static HTTP headers forwarded to litellm as `extra_headers`, used for semantic-router authz), `seed` (vLLM sampling seed, forwarded into `extra_body`), `request_timeout` (default `120.0`), `num_retries` (default `1`). Provider is encoded in the model string using litellm's provider prefix (e.g., `"openai/google/gemma-4-e4b-it"` for vLLM/Ollama via OpenAI-compat wire, `"anthropic/claude-3-5-sonnet-20241022"` for Anthropic SaaS). The chart always emits `openai/` for in-cluster backends; `api_base` selects the actual destination.
+- `LLMEndpointConfig`: Dataclass with `model` (required), `api_base`, `api_key`, `temperature` (default `0.1`), `max_tokens` (default `1000`), `adapter_path` (bookkeeping only — LM construction never reads it, vLLM serves adapters server-side by model name), `extra_body` (provider-specific request params, e.g., `{"think": False}` for qwen3), `extra_headers` (static HTTP headers forwarded to litellm as `extra_headers`, used for semantic-router authz), `seed` (vLLM sampling seed, forwarded into `extra_body`), `request_timeout` (default `120.0`), `num_retries` (default `1`). Provider is encoded in the model string using litellm's provider prefix (e.g., `"openai/google/gemma-4-e4b-it"` for vLLM via the OpenAI-compatible wire, `"anthropic/claude-3-5-sonnet-20241022"` for Anthropic SaaS). The chart always emits `openai/` for in-cluster backends; `api_base` selects the actual destination.
 - `LLMConfig`: Holds required `primary`, optional `teacher`, and the `overrides` dict. `resolve(component_name)` returns a copy of `primary` with the component's override fields applied on the dataclass (the real `api_key` is preserved — the merge never routes through the masking `to_dict()`). `resolve_teacher()` returns an isolated copy of `teacher`; if that role is absent it raises instead of using `primary`. Teacher-dependent DSPy optimizers pass the resolved endpoint to `BootstrapFewShot(teacher_settings={"lm": ...})` so bootstrap demo generation runs on the separately verified teacher model.
-- `create_dspy_lm(config: LLMEndpointConfig) -> dspy.LM`: Factory that creates a DSPy LM from endpoint config. All DSPy LM creation goes through this factory. When `api_base` is set and `api_key` is `None`, the factory fills the placeholder key `not-required` — the OpenAI client refuses to construct without one, while self-hosted OAI-compat servers (vLLM, Ollama) ignore its value. Endpoints that enforce auth need an explicit `api_key`.
+- `create_dspy_lm(config: LLMEndpointConfig) -> dspy.LM`: Factory that creates a DSPy LM from endpoint config. All DSPy LM creation goes through this factory. When `api_base` is set and `api_key` is `None`, the factory fills the placeholder key `not-required` — the OpenAI client refuses to construct without one, while self-hosted vLLM ignores its value. Endpoints that enforce auth need an explicit `api_key`.
 
 **Chart helpers — prefixed vs. bare model id**
 
 The chart resolves the primary model into two templates in `charts/cogniverse/templates/_helpers.tpl`:
 
 - `cogniverse.primaryLLMModel` — `openai/<bare-model>` (or `<provider>/<id>` when overridden via `runtime.primaryLLM.model`). Written into `config.json` and consumed by `create_dspy_lm()` / litellm, where the prefix selects provider routing.
-- `cogniverse.primaryLLMModelBare` — same id **without** the provider prefix. OpenAI-compatible `/v1/chat/completions` servers (vLLM, llama.cpp, Ollama) serve the bare name and reject the prefixed form with 404. Used by the `quality-monitor` Deployment and the `cogniverse-scheduled-distillation` cron (both call vLLM directly over HTTP rather than through DSPy).
+- `cogniverse.primaryLLMModelBare` — same id **without** the provider prefix. vLLM serves the bare name on `/v1/chat/completions` and rejects the prefixed form with 404. Used by the `quality-monitor` Deployment and the `cogniverse-scheduled-distillation` cron (both call vLLM directly over HTTP rather than through DSPy).
 
-Both resolve in the same order: `runtime.primaryLLM.model` if set, else engine-derived (`inference.vllm_llm_student.model` when `llm.engine: vllm`, else `llm.model`).
+Both resolve to `runtime.primaryLLM.model` when set, else `inference.vllm_llm_student.model`.
 
 ### Opt-in Semantic Router
 

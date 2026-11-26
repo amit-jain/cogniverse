@@ -272,7 +272,7 @@ class TestDocumentHitsCarryTheirSearchSpan:
 @pytest.mark.asyncio
 class TestAnswerAgentsAreTraced:
     @pytest.fixture(autouse=True)
-    def _lm(self, ensure_host_ollama):
+    def _lm(self, ensure_served_llms):
         """The LM the served runtime binds at startup, built as it builds it
         from the primary endpoint; deep research plans through it. The root
         conftest clears it after each test."""

@@ -122,7 +122,8 @@ def patched(monkeypatch):
     return monkeypatch
 
 
-_BASE = ["--tenant-id", "acme", "--llm-model", "gemma"]
+JUDGE_URL = "http://cogniverse-vllm-llm-student:8000/v1"
+_BASE = ["--tenant-id", "acme", "--llm-model", "gemma", "--llm-base-url", JUDGE_URL]
 
 
 def _main_exit(monkeypatch, argv):
@@ -188,6 +189,25 @@ def test_annotation_feedback_errored_agents_exits_1(patched):
         patched, [*_BASE, "--annotation-feedback", "--argo-url", "http://argo"]
     )
     assert code == 1
+
+
+def test_the_judge_endpoint_reaches_the_monitor(patched):
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    kwargs = _StubMonitor.instances[-1].kwargs
+    assert (kwargs["llm_base_url"], kwargs["llm_model"]) == (JUDGE_URL, "gemma")
+
+
+def test_a_run_without_the_judge_endpoint_exits_2_naming_the_flag(patched, capsys):
+    code = _main_exit(
+        patched, ["--tenant-id", "acme", "--llm-model", "gemma", "--once"]
+    )
+
+    assert code == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "quality_monitor_cli.py: error: the following arguments are required: "
+        "--llm-base-url"
+    )
+    assert _StubMonitor.instances == []
 
 
 def test_once_status_ok_exits_0_and_closes(patched):
@@ -632,6 +652,8 @@ class TestConfigErrorExitsCleanly:
                 "acme:acme",
                 "--llm-model",
                 "test-model",
+                "--llm-base-url",
+                JUDGE_URL,
                 "--once",
             ],
             capture_output=True,

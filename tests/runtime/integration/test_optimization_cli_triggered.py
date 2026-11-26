@@ -152,7 +152,7 @@ class TestTriggeredOptimization:
     @pytest.mark.asyncio
     async def test_strategy_distillation_from_trigger_dataset(
         self,
-        ensure_host_ollama,
+        ensure_served_llms,
         trigger_dataset_in_phoenix,
         memory_manager,
         phoenix_container,

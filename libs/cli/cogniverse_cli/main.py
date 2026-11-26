@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 
 import click
-import httpx
 from rich.console import Console
 from rich.table import Table
 
@@ -45,6 +44,7 @@ from cogniverse_cli.constants import NAMESPACE
 from cogniverse_cli.deploy import helm_install, helm_uninstall
 from cogniverse_cli.health import check_service_health, wait_for_url
 from cogniverse_cli.images import (
+    LLM_STUDENT_SERVICE,
     build_images,
     detect_torch_backend,
     dev_image_set_values,
@@ -102,7 +102,6 @@ SERVICE_HEALTH_URLS: dict[str, str] = {
     "Runtime": "http://localhost:28000/health",
     "Web": "http://localhost:28400/healthz",
     "Phoenix": "http://localhost:26006/health",
-    "LLM": "http://localhost:11434/api/tags",
     "Argo": "https://localhost:2746/api/v1/info",
 }
 
@@ -111,7 +110,6 @@ SERVICE_ENDPOINTS: dict[str, str] = {
     "Runtime": "http://localhost:28000",
     "Web": "http://localhost:28400",
     "Phoenix": "http://localhost:26006",
-    "LLM": "http://localhost:11434",
     "Argo": "http://localhost:2746",
 }
 
@@ -119,49 +117,11 @@ SERVICE_ENDPOINTS: dict[str, str] = {
 _SERVICE_KUBECTL_RESOURCE: dict[str, str] = {
     "vespa": "statefulset/cogniverse-vespa",
     "phoenix": "statefulset/cogniverse-phoenix",
-    "llm": "statefulset/cogniverse-llm",
+    "llm": "deployment/cogniverse-vllm-llm-student",
     "runtime": "deployment/cogniverse-runtime",
     "web": "deployment/cogniverse-web",
     "argo": "deployment/argo-server",
 }
-
-
-def _probe_host_llm(base: str = "http://localhost:11434") -> bool:
-    """Return True if any OAI-compatible LM endpoint responds at *base*.
-
-    Probes the native ``/api/tags`` listing endpoint (common on local LM
-    servers) and falls back to ``/v1/models`` (pure OAI-compat). Either
-    returning HTTP 200 within 3 seconds is treated as "local LM is up".
-    """
-    base = base.rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    for path in ("/api/tags", "/v1/models"):
-        try:
-            resp = httpx.get(f"{base}{path}", timeout=3)
-            if resp.status_code == 200:
-                return True
-        except (httpx.HTTPError, OSError):
-            continue
-    return False
-
-
-def _llm_statefulset_exists() -> bool:
-    """Return True if the cogniverse-llm statefulset exists in the cluster."""
-    result = subprocess.run(
-        [
-            "kubectl",
-            "get",
-            "statefulset",
-            "cogniverse-llm",
-            "-n",
-            NAMESPACE,
-        ],
-        capture_output=True,
-        check=False,
-        timeout=10,
-    )
-    return result.returncode == 0
 
 
 def _run_kubectl_logs(cmd: list[str]) -> int:
@@ -197,11 +157,18 @@ def cli() -> None:
 @click.option(
     "--llm",
     "llm_mode",
-    type=click.Choice(["auto", "builtin", "external"]),
-    default="auto",
-    help="LLM deployment mode.",
+    type=click.Choice(["builtin", "external"]),
+    default="builtin",
+    help=(
+        "Where the chat model is served: 'builtin' runs the in-cluster vLLM "
+        "student; 'external' uses --llm-url and disables the student."
+    ),
 )
-@click.option("--llm-url", default=None, help="External LLM endpoint URL.")
+@click.option(
+    "--llm-url",
+    default=None,
+    help="OpenAI-compatible chat endpoint (api base) for --llm external.",
+)
 @click.option(
     "--image-source",
     default=None,
@@ -237,6 +204,17 @@ def up(
     sandbox_endpoint: str | None,
 ) -> None:
     """Deploy the full Cogniverse stack."""
+    llm_overrides: dict[str, str] = {}
+    if llm_mode == "external":
+        if not llm_url:
+            raise click.UsageError("--llm-url is required with --llm external.")
+        llm_overrides = {
+            "runtime.primaryLLM.apiBase": llm_url,
+            f"inference.{LLM_STUDENT_SERVICE}.enabled": "false",
+        }
+    elif llm_url:
+        raise click.UsageError("--llm-url requires --llm external.")
+
     # 1. Detect environment — a running k3d cluster counts as local, not prod
     try:
         k3d_cluster_name = discover_cluster_name()
@@ -274,14 +252,7 @@ def up(
             sys.exit(1)
         console.print("[green]Prerequisites installed[/green]")
 
-    # 3. Detect LLM BEFORE creating cluster (cluster binds port 11434)
-    host_llm_detected = False
-    if llm_mode == "auto" and use_k3d and not k3d_running:
-        host_llm_detected = _probe_host_llm()
-        if host_llm_detected:
-            console.print("[cyan]Detected host LLM, will use external mode.[/cyan]")
-
-    # 4. Resolve project root (needed for cluster volume mount and image build)
+    # 3. Resolve project root (needed for cluster volume mount and image build)
     project_root = resolve_project_root()
     build_root = Path(image_source).resolve() if image_source else project_root
     if image_source and not has_workspace_source(build_root):
@@ -291,16 +262,13 @@ def up(
         )
         sys.exit(1)
 
-    # 5. Create k3d cluster if needed (local mode only)
+    # 4. Create k3d cluster if needed (local mode only)
     if use_k3d:
         if not k3d_running:
             console.print("[cyan]Creating k3d cluster...[/cyan]")
-            # Exclude LLM port if host LLM is running (avoids port conflict)
-            exclude = [11434] if host_llm_detected else None
             try:
                 create_cluster(
                     name=resolved_cluster_name,
-                    exclude_ports=exclude,
                     workspace_path=str(project_root) if project_root else None,
                 )
             except ClusterStartError as exc:
@@ -396,42 +364,9 @@ def up(
             torch_backend=image_backend,
         )
 
-    # 6. Detect LLM mode and build Helm set_values overrides. The dev-image
-    # overrides point the chart at the git-tagged images just built + imported.
-    set_values: dict[str, str] = dict(dev_image_overrides)
-    if llm_mode == "auto":
-        if host_llm_detected or _probe_host_llm():
-            console.print("[cyan]Using host LLM endpoint (external mode).[/cyan]")
-            external_url = (
-                "http://host.k3d.internal:11434"
-                if use_k3d
-                else "http://localhost:11434"
-            )
-            # Don't override llm.engine — the chart helper renders the
-            # canonical litellm model id (and api_base) per engine choice.
-            set_values["llm.builtin.enabled"] = "false"
-            set_values["llm.external.enabled"] = "true"
-            set_values["llm.external.url"] = external_url
-        else:
-            console.print(
-                "[cyan]No local LM detected on :11434, using builtin LLM.[/cyan]"
-            )
-    elif llm_mode == "external":
-        if llm_url:
-            resolved_url = llm_url
-        elif use_k3d:
-            resolved_url = "http://host.k3d.internal:11434"
-        else:
-            console.print(
-                "[red]--llm-url is required when using --llm=external "
-                "with an existing Kubernetes cluster.[/red]"
-            )
-            sys.exit(1)
-        set_values["llm.engine"] = "external"
-        set_values["llm.builtin.enabled"] = "false"
-        set_values["llm.external.enabled"] = "true"
-        set_values["llm.external.url"] = resolved_url
-    # llm_mode == "builtin" requires no overrides (chart defaults)
+    # 5. Helm set_values overrides. The dev-image overrides point the chart at
+    # the git-tagged images just built + imported.
+    set_values: dict[str, str] = {**dev_image_overrides, **llm_overrides}
 
     # Messaging gateway
     if messaging:
@@ -442,20 +377,16 @@ def up(
         set_values["messaging.enabled"] = "true"
         console.print("[cyan]Messaging gateway enabled (Telegram).[/cyan]")
 
-    # 5a. Device overrides were composed above (before the image build); keep
-    # the llm-external flag for the third-party pre-pull below.
-    llm_is_external = set_values.get("llm.external.enabled") == "true"
-
-    # 5b. Pre-pull third-party images from every values file so GB-scale
+    # 5a. Pre-pull third-party images from every values file so GB-scale
     # GPU images don't blow the helm-install timeout at pod start.
     if use_k3d:
         console.print("[cyan]Pre-pulling third-party images...[/cyan]")
         pull_and_import_third_party(
             resolved_cluster_name,
             [chart_path / "values.yaml", *values_files],
-            skip_llm=llm_is_external,
+            skip_llm_student=llm_mode == "external",
         )
-    # 5c. Bootstrap secrets the chart references by name. Must happen
+    # 5b. Bootstrap secrets the chart references by name. Must happen
     # BEFORE helm install so gated-model pods (e.g. the vLLM Gemma LLM
     # student/teacher pods) find hf-token at startup.
     from cogniverse_cli.secrets import (
@@ -565,12 +496,7 @@ def up(
     # 11. Verify services via HTTP health checks
     # With NodePort services on k3d, ports are directly reachable via loadbalancer.
     console.print("[cyan]Verifying service health...[/cyan]")
-    health_urls = {
-        name: url
-        for name, url in SERVICE_HEALTH_URLS.items()
-        if not (llm_is_external and name == "LLM")
-    }
-    for name, url in health_urls.items():
+    for name, url in SERVICE_HEALTH_URLS.items():
         ok = wait_for_url(url, timeout=60, interval=5)
         if ok:
             console.print(f"  [green]{name}[/green] ready")
@@ -1240,11 +1166,6 @@ def index(
 @click.option("--follow", "-f", is_flag=True, help="Follow log output.")
 def logs(service: str, follow: bool) -> None:
     """View logs for a service."""
-    # Guard: if service is "llm", check if the builtin statefulset exists
-    if service == "llm" and not _llm_statefulset_exists():
-        console.print("[yellow]No builtin LLM pod found (external LLM mode).[/yellow]")
-        return
-
     resource = _SERVICE_KUBECTL_RESOURCE[service]
     # Argo server lives in the "argo" namespace
     namespace = "argo" if service == "argo" else NAMESPACE

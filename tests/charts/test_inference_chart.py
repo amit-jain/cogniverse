@@ -1132,9 +1132,9 @@ def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...]):
     assert "vllm_colpali" not in _service_urls(docs)
     deployments = _inference_deployments(docs)
     assert _VISUAL_SERVICES & set(deployments) == {"vllm_asr", "vllm_llm_student"}
-    assert deployments["vllm_llm_student"]["spec"]["template"]["spec"]["containers"][
-        0
-    ]["image"] == (f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}")
+    assert deployments["vllm_llm_student"]["spec"]["template"]["spec"]["containers"][0][
+        "image"
+    ] == (f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}")
 
 
 _CUDA_STACKS = pytest.mark.parametrize(
@@ -1297,9 +1297,13 @@ def test_a_selected_vlm_profile_without_a_student_endpoint_is_refused():
     )
 
     assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr.strip().splitlines()[0].endswith(
-        "inference.vllm_llm_student.enabled=false needs runtime.primaryLLM.apiBase: "
-        "the chat model is served by the student pod or off-cluster"
+    assert (
+        result.stderr.strip()
+        .splitlines()[0]
+        .endswith(
+            "inference.vllm_llm_student.enabled=false needs runtime.primaryLLM.apiBase: "
+            "the chat model is served by the student pod or off-cluster"
+        )
     ), result.stderr
 
 

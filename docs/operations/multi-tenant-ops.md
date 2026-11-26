@@ -120,7 +120,7 @@ tenant_id = "acme_corp"
 # SystemConfig is NOT per-tenant — it holds deployment-wide infrastructure settings.
 system_config = SystemConfig(
     llm_model="openai/google/gemma-4-e4b-it",
-    base_url="http://localhost:11434",
+    base_url="http://localhost:29010/v1",
     backend_url="http://localhost",
     backend_port=8080,
     telemetry_url="http://localhost:6006",
@@ -140,7 +140,7 @@ memory_manager.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -778,7 +778,7 @@ memory_acme.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -790,7 +790,7 @@ memory_globex.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,

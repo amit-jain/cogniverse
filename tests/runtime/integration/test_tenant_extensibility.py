@@ -28,7 +28,7 @@ TENANT_ID = "test_extensibility:test_extensibility"
 
 def _llm_available():
     """Cheap reachability probe for the test LM provisioned by the
-    session-scoped ``ensure_host_ollama`` fixture (tests/conftest.py).
+    session-scoped ``ensure_served_llms`` fixture (tests/conftest.py).
 
     MUST NOT spawn: this feeds a module-level ``skipif`` evaluated at
     collection time, so a model-loading call here would block collection."""

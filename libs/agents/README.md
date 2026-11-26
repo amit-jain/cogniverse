@@ -319,20 +319,14 @@ result = await orchestrator.process(
 from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.telemetry.config import TelemetryConfig
 
 config_manager = create_default_config_manager()
 registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
 
-# Initialize orchestrator with A2A registry
-deps = OrchestratorDeps(
-    telemetry_config=TelemetryConfig(),
-    llm_config=LLMEndpointConfig(
-        model="ollama/qwen3:4b",
-        api_base="http://localhost:11434",
-    ),
-)
+# Initialize orchestrator with A2A registry. Its LM resolves from config.json
+# llm_config (the orchestrator_agent override, else primary).
+deps = OrchestratorDeps(telemetry_config=TelemetryConfig())
 orchestrator = OrchestratorAgent(deps=deps, registry=registry)
 
 # Orchestrator routes and delegates via A2A protocol

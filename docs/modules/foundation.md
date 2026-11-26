@@ -1285,7 +1285,7 @@ with dspy.context(adapter=StructuredJSONAdapter()):
 
 **`bare_model_name(model)`** / **`ensure_provider_prefix(model, default_provider="openai")`**
 (`cogniverse_foundation.dspy.model_format`) — strip or add a litellm provider
-prefix (`ollama`, `ollama_chat`, `hosted_vllm`, `openai`) on a model id, for
+prefix (`hosted_vllm`, `openai`) on a model id, for
 sites that talk to an OpenAI-compatible HTTP API directly and need a bare
 model name (Mem0's embedder/LLM wiring) versus
 sites that need litellm's required `provider/model` form.
@@ -1294,7 +1294,7 @@ sites that need litellm's required `provider/model` form.
 from cogniverse_foundation.dspy.model_format import bare_model_name, ensure_provider_prefix
 
 bare_model_name("hosted_vllm/Qwen/Qwen2.5-7B-Instruct")  # "Qwen/Qwen2.5-7B-Instruct"
-ensure_provider_prefix("gemma3:4b")                       # "openai/gemma3:4b"
+ensure_provider_prefix("google/gemma-4-e4b-it")           # "openai/google/gemma-4-e4b-it"
 ```
 
 ---

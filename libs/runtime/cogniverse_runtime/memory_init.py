@@ -47,7 +47,7 @@ def lazy_init_memory(
     Returns True if the manager ended up with ``mgr.memory`` populated
     (already-initialised counts as True). Raises RuntimeError with the
     underlying cause if initialisation fails for any reason (missing
-    system config, missing llm model id, missing denseon URL,
+    system config, missing llm model id or endpoint, missing denseon URL,
     Mem0/Vespa init failure).
 
     ``auto_create_schema`` MUST be False on read-only paths. Schema
@@ -81,10 +81,12 @@ def lazy_init_memory(
         if "/" in model:
             model = model.split("/", 1)[1]
 
-        llm_base_url = os.environ.get(
-            "LLM_ENDPOINT",
-            llm_cfg.get("api_base") or "http://localhost:11434",
-        )
+        llm_base_url = os.environ.get("LLM_ENDPOINT") or llm_cfg.get("api_base")
+        if not llm_base_url:
+            raise RuntimeError(
+                "Mem0 lazy-init needs the LLM endpoint: set "
+                "llm_config.primary.api_base or LLM_ENDPOINT"
+            )
         denseon_url = sc.inference_service_urls.get("denseon")
         if not denseon_url:
             raise RuntimeError(

@@ -22,8 +22,8 @@ Cogniverse runs five classes of inference services:
 | **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), GLiClass index routing with per-tenant LoRA adapters, InsightFace face embeddings (knowledge-graph face clustering). |
 
 Each service lives in `charts/cogniverse/values.yaml` under the
-`inference:` block (or under top-level `llm:` for the LLM serving
-path). The chart renders one Deployment + Service per enabled service.
+`inference:` block. The chart renders one Deployment + Service per enabled
+service.
 
 ---
 
@@ -50,21 +50,16 @@ diverge.
 | Image (CPU / CUDA) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` / `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | NodePort | 29010 |
-| Default state | **`enabled: false`** in base `values.yaml` — turned on by the ROCm overlay (`values.rocm.yaml` sets `enabled: true`, `llm.engine: vllm`, `llm.builtin.enabled: false`) |
+| Default state | **`enabled: true`** in base `values.yaml` (CPU); `values.rocm.yaml` moves it to ROCm; `values.modal-llm.yaml` disables it and serves the chat model off-cluster |
 | ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
 | Multimodal processor cache | off (`--mm-processor-cache-gb 0`): every described keyframe is a new image, so the cache never hits |
 
-The **base default LLM engine is Ollama**, not the vLLM student (see
-[Optional: Ollama instead of vLLM](#optional-ollama-instead-of-vllm) below —
-despite the name, Ollama is what a fresh CPU install and the local k3d dev
-overlay (`values.k3s.yaml`) actually run). The vLLM student pod is the
-production path used once a ROCm (or manually configured CUDA) GPU is
-available: when enabled, it becomes the primary chat LLM used by every agent
-for DSPy/litellm calls. The Helm template (`cogniverse.primaryLLMModel` in
-`templates/_helpers.tpl`) always prepends the `openai/` provider prefix
-and writes the resulting model id verbatim into `config.json`;
+The student is the primary chat LLM every agent, judge and DSPy module
+calls. The Helm template (`cogniverse.primaryLLMModel` in
+`templates/_helpers.tpl`) writes `runtime.primaryLLM.model` when set, else
+`openai/` plus the student's model, verbatim into `config.json`;
 `create_dspy_lm()` passes it through unchanged. The actual destination
-is determined by `api_base`, not the prefix.
+is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 
 ### Teacher (DSPy optimization only)
 
@@ -100,32 +95,13 @@ by `cogniverse_runtime.optimization_cli`. See the
 [ColPali/ColQwen embedding flow](#visual-embeddings) for the runtime
 side that consumes the optimized program.
 
-### Optional: Ollama instead of vLLM
+### Off-cluster chat model
 
-| Field | Value |
-|---|---|
-| Chart key | `llm.ollama` (active when `llm.engine: ollama`) |
-| Model | `gemma3:4b` (configurable via `llm.model`) |
-| Image | `ollama/ollama:0.20.5` (official) |
-| Deployment style | StatefulSet + PVC for the model cache |
-| Default state | **the base default** — `values.yaml` and the local k3d dev overlay (`values.k3s.yaml`) both ship `llm.engine: ollama`, `llm.builtin.enabled: true` (implicit default) |
-
-Ollama is what a fresh CPU install and local development actually run;
-"instead of vLLM" here means instead of the `vllm_llm_student` pod described
-above, which is disabled until the ROCm (or a manually configured CUDA)
-overlay turns it on. Use Ollama on machines without a vLLM-ready GPU.
-The Helm template (`cogniverse.primaryLLMModel`) writes `openai/<model>`
-into `config.json` regardless of engine; `llm.engine` only selects the
-`api_base` URL (pointing at the in-cluster Ollama `/v1` endpoint in this
-case). Modern Ollama exposes `/v1/chat/completions`, so the OpenAI-compat
-wire contract routes to it unchanged.
-
-### Optional: external LLM endpoint
-
-Set `llm.engine: external` and `llm.external.url: <your-endpoint>` to
-deploy nothing and route runtime LLM calls to a host-side or
-third-party endpoint (e.g. `http://host.k3d.internal:11434` for a
-host-running Ollama).
+Set `runtime.primaryLLM.apiBase` to an OpenAI-compatible `/v1` URL (and
+`runtime.primaryLLM.model` when it serves another model id) with
+`inference.vllm_llm_student.enabled=false` to route every chat call there
+and deploy no student; `values.modal-llm.yaml` does this for Modal. The chart
+refuses to render with the student disabled and `apiBase` unset.
 
 ### Route through the vLLM Semantic Router
 
@@ -134,9 +110,8 @@ in front of the LLM backend, and the runtime routes every agent's LLM call
 through it. Envoy has one cluster per backend and routes on the catalog model
 the router selected (`x-selected-model`): `basic-chat` goes to the same LLM the
 runtime would otherwise call directly — the chart's `srUpstream*` helpers derive
-its host/port from `primaryLLMEndpoint`, so it tracks the `llm.engine` in use
-(ollama → the `-llm` service, vllm → the `-vllm-llm-student` service, external →
-the configured URL) — and `pro-reasoning` goes to the teacher, whose `srTeacher*`
+its host/port from `primaryLLMEndpoint` (the `-vllm-llm-student` Service, or
+`runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the teacher, whose `srTeacher*`
 helpers derive from `llmTeacherEndpoint` (`inference.vllm_llm_teacher`, or its
 `externalUrl`). A render with the router on and no served teacher fails. Claim
 extraction during ingestion keeps the direct primary LLM endpoint. The division
@@ -215,7 +190,8 @@ real router+Envoy+stub via `docker run` (on the image digests
 `deployed_stack` fixture (its own isolated k3d cluster running the full chart)
 and asserts the routing *decision* per tenant tier + content against the
 deployed router's `llm_decision_match_total` metric; `tests/charts/test_semantic_router_chart.py`
-pins the rendered upstream endpoint and served model per `llm.engine`.
+pins the rendered upstream endpoint and served model for the student Service
+and for an off-cluster `runtime.primaryLLM.apiBase`.
 
 ---
 
@@ -530,7 +506,6 @@ keyframes`.
 | `gliner` | `cogniverse/gliner` | **Yes** (`deploy/gliner/Dockerfile`) |
 | `gliclass` | `cogniverse/gliclass` | **Yes** (`deploy/gliclass/`) |
 | `face_embed` | `cogniverse/face-embed` | **Yes** (`deploy/face_embed/`) |
-| `llm.builtin` (Ollama) | `ollama/ollama` | No (official) |
 
 The trainer an `argo.optimization.gpuRun` step runs is
 `cogniverse/finetuning-rocm` (`deploy/finetuning/Dockerfile`): the runtime and
@@ -622,9 +597,7 @@ and `values.cuda.yaml` select `video_colpali_smol500_mv_frame`. The render
 fails, naming the profile and key, unless every service in the selected
 profile's `inference_services` has `enabled: true` or an `externalUrl`, and
 unless a description `vlm_endpoint` on the in-cluster `vllm_llm_student`
-Service has that service enabled. `values.cuda.yaml` deploys no student, so a
-CUDA composition sets `runtime.primaryLLM.apiBase` or composes
-`values.modal-llm.yaml`.
+Service has that service enabled.
 
 `config.defaultProfiles.audio` (`audio_clap_semantic` in the base values)
 names the profile `backend.default_profiles.audio` selects when an audio search

@@ -262,10 +262,10 @@ class MemoryAwareMixin(ConfigManagerAware):
         embedder_base_url: str,
         *,
         llm_model: str,
+        llm_base_url: str,
         backend_host: str = "localhost",
         backend_port: int = 8080,
         embedding_model: str = "lightonai/DenseOn",
-        llm_base_url: str = "http://localhost:11434",
         llm_api_key: Optional[str] = None,
         config_manager=None,
         schema_loader=None,
@@ -282,11 +282,11 @@ class MemoryAwareMixin(ConfigManagerAware):
                 the denseon sidecar (separate from the LLM endpoint).
             llm_model: LLM model name for memory extraction (REQUIRED - must
                 come from llm_config.primary, no fallback default).
+            llm_base_url: OpenAI-compatible LLM endpoint (REQUIRED). ``/v1``
+                suffix added automatically when missing.
             backend_host: Backend endpoint host
             backend_port: Backend endpoint port
             embedding_model: Embedding model name for memory search
-            llm_base_url: OpenAI-compatible LLM endpoint. ``/v1`` suffix
-                added automatically when missing.
             llm_api_key: Explicit key for ``llm_base_url``; None resolves
                 the shared inference bearer exactly as ``create_dspy_lm`` does.
             config_manager: ConfigManager instance (REQUIRED for dependency injection)

@@ -31,10 +31,10 @@ SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture(autouse=True)
-def dspy_lm(ensure_host_ollama):
+def dspy_lm(ensure_served_llms):
     """Configure DSPy with the configured test LM for integration tests.
 
-    Depends on the session-scoped ``ensure_host_ollama`` provisioner
+    Depends on the session-scoped ``ensure_served_llms`` provisioner
     (tests/conftest.py) so ``TEST_LLM_*`` is exported before the env
     read below; here we only resolve and configure the LM.
     """

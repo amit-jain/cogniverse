@@ -15,7 +15,7 @@ This guide covers verified, implemented deployment patterns:
 ### Core Services
 - **Vespa**: Multi-tenant vector database (ports 8080, 19071)
 - **Phoenix**: Telemetry dashboard + OTLP collector (ports 6006, 4317)
-- **Ollama**: Local LLM inference (port 11434)
+- **vLLM student**: chat model `google/gemma-4-e4b-it` for DSPy, agents and judges (port 8000; host port 29010 on k3d)
 
 ### Runtime and Agents
 The deployed system runs a single **Runtime** process (port 8000) that
@@ -73,11 +73,11 @@ flowchart TB
 
     Search --> Vespa["<span style='color:#000'>Vespa<br/>Port 8080, 19071<br/>Vector Database</span>"]
     Runtime -.-> Phoenix["<span style='color:#000'>Phoenix<br/>Port 6006, 4317<br/>Telemetry</span>"]
-    Summarizer --> Ollama["<span style='color:#000'>Ollama<br/>Port 11434<br/>Local LLM</span>"]
+    Summarizer --> Student["<span style='color:#000'>vLLM student<br/>Port 8000<br/>Chat LLM</span>"]
 
     Vespa --> VespaData[("<span style='color:#000'>Video Embeddings</span>")]
     Phoenix --> PhoenixData[("<span style='color:#000'>Experiments</span>")]
-    Ollama --> OllamaData[("<span style='color:#000'>Models</span>")]
+    Student --> StudentData[("<span style='color:#000'>Models</span>")]
 
     style Client fill:#90caf9,stroke:#1565c0,color:#000
     style Runtime fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -90,10 +90,10 @@ flowchart TB
     style EntityExt fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Vespa fill:#a5d6a7,stroke:#388e3c,color:#000
     style Phoenix fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Ollama fill:#a5d6a7,stroke:#388e3c,color:#000
+    style Student fill:#a5d6a7,stroke:#388e3c,color:#000
     style VespaData fill:#b0bec5,stroke:#546e7a,color:#000
     style PhoenixData fill:#b0bec5,stroke:#546e7a,color:#000
-    style OllamaData fill:#b0bec5,stroke:#546e7a,color:#000
+    style StudentData fill:#b0bec5,stroke:#546e7a,color:#000
 ```
 
 The diagram above shows the core dispatch path with a representative
@@ -190,20 +190,16 @@ docker run -d --name phoenix \
   -e PHOENIX_WORKING_DIR=/data \
   arizephoenix/phoenix:latest
 
-# Start Ollama
-docker run -d --name ollama \
-  -p 11434:11434 \
-  -v ollama-data:/root/.ollama \
-  ollama/ollama:latest
-
-# Pull required Ollama models
-docker exec ollama ollama pull gemma3:4b
-
 # Verify services
 curl http://localhost:8080/ApplicationStatus  # Vespa
 curl http://localhost:6006/health            # Phoenix
-curl http://localhost:11434/api/tags         # Ollama
+curl http://localhost:29010/v1/models        # chat LLM
 ```
+
+The chat LLM is the endpoint at `llm_config.primary.api_base` in
+`configs/config.json` (`http://localhost:29010/v1`, the vLLM student of a
+`cogniverse up` cluster); point it at any OpenAI-compatible endpoint
+serving `google/gemma-4-e4b-it`.
 
 ### Service Ports
 
@@ -213,7 +209,7 @@ curl http://localhost:11434/api/tags         # Ollama
 | **Vespa Config** | 19071 | HTTP | Schema deployment |
 | **Phoenix** | 6006 | HTTP | Telemetry & experiments dashboard |
 | **Phoenix OTLP** | 4317 | gRPC | OTLP span collection (served by Phoenix) |
-| **Ollama** | 11434 | HTTP | LLM inference API |
+| **vLLM student** | 8000 (k3d host: 29010) | HTTP | OpenAI-compatible chat completions |
 | **Runtime** | 8000 | HTTP | REST API + in-process A2A JSON-RPC entry point |
 
 None of the 25 agents registered under `configs/config.json`
@@ -287,14 +283,13 @@ any tool-specific location.
 #### Strategy A — fully local
 
 ```bash
-cogniverse up          # flags: --llm auto|builtin|external, --llm-url,
+cogniverse up          # flags: --llm builtin|external, --llm-url,
                        # --image-source, --messaging, --sandbox, --sandbox-endpoint
 cogniverse status
 ```
 
 `cogniverse up` runs, in order: environment detection (a running k3d
-cluster counts as local); prerequisite check; host-LLM probe on `:11434`
-(`--llm auto`); k3d cluster create with NodePort range `1-65535`, workspace
+cluster counts as local); prerequisite check; k3d cluster create with NodePort range `1-65535`, workspace
 / HF-cache / host-storage mounts and AMD GPU device mounts, then CoreDNS
 upstreams pinned to `1.1.1.1 8.8.8.8` (cluster start fails if pinning
 fails); image build + `k3d image import` + prune of the superseded
@@ -305,8 +300,12 @@ warn-and-skip when the local value is absent); Argo controller install;
 sandbox wiring; `helm install/upgrade` of release `cogniverse` into
 namespace `cogniverse`; workflow-template deploy; `kubectl wait` for pod
 readiness (300s); port-forwards and HTTP health checks (Vespa `:19071`,
-Runtime `:28000`, Web client `:28400`, Phoenix `:26006`, LLM `:11434`, Argo
-`:2746`).
+Runtime `:28000`, Web client `:28400`, Phoenix `:26006`, Argo `:2746`).
+
+`--llm builtin` (the default) serves the chat model from the in-cluster
+vLLM student. `--llm external --llm-url <url>` sets
+`runtime.primaryLLM.apiBase` to that OpenAI-compatible endpoint and
+disables the student.
 
 Re-sync cluster Secrets later with `cogniverse secrets sync`
 (`--required` fails instead of warning).
@@ -655,17 +654,6 @@ curl -s http://localhost:4317 || echo "Phoenix OTLP not reachable"
 
 # Check Phoenix logs
 docker logs phoenix
-```
-
-### Ollama Model Issues
-
-```bash
-# List installed models
-docker exec ollama ollama list
-
-# Remove and re-pull model
-docker exec ollama ollama rm gemma3:4b
-docker exec ollama ollama pull gemma3:4b
 ```
 
 ---

@@ -216,9 +216,9 @@ def configured_dspy_lm(hermetic_test_lm):
     from tests.utils.hermetic_llm import MODEL as SIDECAR_MODEL
 
     # Pin model + base to the sidecar the goldens were recorded against.
-    # The session test-config fixture rewrites the resolver chain to
-    # whatever live OAI server it detects (e.g. host ollama), which would
-    # silently swap the model under the locked goldens.
+    # The session test-config fixture rewrites the resolver chain to the
+    # served chat LM it provisions, which would silently swap the model under
+    # the locked goldens.
     endpoint = LLMEndpointConfig(
         model=f"openai/{SIDECAR_MODEL}",
         api_base=hermetic_test_lm,

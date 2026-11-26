@@ -1010,7 +1010,13 @@ class OrchestratorAgent(
             llm_model = resolved.model
             if "/" in llm_model:
                 llm_model = llm_model.split("/", 1)[1]
-            llm_base_url = resolved.api_base or "http://localhost:11434"
+            llm_base_url = resolved.api_base
+            if not llm_base_url:
+                raise ValueError(
+                    "orchestrator_agent memory needs the LLM endpoint: set "
+                    "llm_config.primary.api_base or "
+                    "llm_config.overrides.orchestrator_agent.api_base"
+                )
 
             sys_cfg = self._config_manager.get_system_config()
             denseon_url = sys_cfg.inference_service_urls.get("denseon")

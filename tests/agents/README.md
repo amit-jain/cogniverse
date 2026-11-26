@@ -19,7 +19,7 @@ Tests validate proper usage of layer dependencies and multi-modal processing acr
 tests/agents/
 ├── unit/                    # Unit tests - fast, isolated, mocked
 ├── integration/             # Integration tests - component interactions
-├── e2e/                     # End-to-end tests - full system, real services
+├── e2e/                     # End-to-end settings (test_config.py)
 └── README.md               # This documentation
 ```
 
@@ -27,7 +27,7 @@ tests/agents/
 
 1. **Unit Tests**: Fast, isolated tests with comprehensive mocking
 2. **Integration Tests**: Test component interactions with selective mocking
-3. **E2E Tests**: Real system tests using actual services (Ollama, Vespa)
+3. **E2E Tests**: Real system tests against the `cogniverse-e2e` cluster (`tests/e2e/`)
 
 ## Unit Tests (`tests/agents/unit/`)
 
@@ -173,133 +173,14 @@ timeout 120 uv run python -m pytest tests/agents/integration/test_gateway_agent_
 uv run python -m pytest tests/agents/integration/ -m integration -v
 ```
 
-## End-to-End Tests (`tests/agents/e2e/`)
+## End-to-End Settings (`tests/agents/e2e/`)
 
-### Purpose
-Test complete system functionality using real external services.
-
-### Key Features
-- **Real service integration** (Ollama, Vespa, Phoenix)
-- **Complete workflow testing**
-- **Service availability checks**
-- **Graceful degradation** when services unavailable
-
-### Prerequisites
-
-#### Required Services
-1. **Ollama** (for local LLM inference)
-   ```bash
-   # Install Ollama
-   curl -fsSL https://ollama.ai/install.sh | sh
-   
-   # Pull required models
-   ollama pull smollm3:8b
-   ollama pull llama3.2:3b
-   ollama pull qwen2.5:3b
-   ```
-
-2. **Vespa** (for video search backend)
-   ```bash
-   # Start Vespa container
-   ./scripts/start_vespa.sh
-   ```
-
-3. **Phoenix** (optional - for telemetry)
-   ```bash
-   # Start Phoenix server
-   ./scripts/start_phoenix.sh
-   ```
-
-#### Environment Variables
-```bash
-export LLM_BASE_URL="http://localhost:11434/v1"
-export LLM_MODEL="smollm3:8b"
-export VESPA_URL="http://localhost:8080"
-export PHOENIX_URL="http://localhost:6006"
-export ENABLE_VESPA_TESTS="true"
-export ENABLE_PHOENIX_TESTS="true"
-export E2E_TEST_TIMEOUT="300"
-```
-
-### Test Configuration (`tests/agents/e2e/test_config.py`)
-
-The E2E tests use a centralized configuration system:
-```python
-E2E_CONFIG = {
-    "llm_base_url": "http://localhost:11434/v1",
-    "llm_model": "smollm3:8b",
-    "vespa_url": "http://localhost:8080",
-    "test_timeout": 300,
-    "enable_vespa_tests": False,  # Set to True when Vespa available
-}
-```
-
-### Test Files
-
-#### `test_real_multi_agent_integration.py`
-Comprehensive real-world testing of the multi-agent system:
-
-```python
-class TestLLMAvailability:
-    def test_llm_service_available(self)
-    def test_llm_model_available(self)
-
-class TestRealQueryAnalysis:
-    def test_real_query_analysis_with_local_llm(self)
-    def test_query_analysis_different_types(self)
-
-class TestRealAgentRouting:
-    def test_real_routing_decisions(self)
-    def test_agent_communication_flow(self)
-
-class TestRealSpecializedAgents:
-    def test_real_summarizer_agent(self)
-    def test_real_detailed_report_agent(self)
-
-class TestRealDSPyIntegration:
-    def test_real_dspy_optimization_pipeline(self)
-    def test_dspy_with_training_data(self)
-
-class TestRealEndToEndWorkflow:
-    def test_complete_video_search_workflow(self)
-    def test_multi_agent_collaboration(self)
-
-class TestRealPerformanceAndReliability:
-    def test_agent_response_times(self)
-    def test_error_handling_with_real_services(self)
-```
-
-### Running E2E Tests
-
-#### Prerequisites Check
-```bash
-# Check service availability
-uv run python -c "
-from tests.agents.e2e.test_config import is_service_available
-print('LLM:', is_service_available('llm'))
-print('Vespa:', is_service_available('vespa'))
-print('Phoenix:', is_service_available('phoenix'))
-"
-```
-
-#### Basic E2E Tests
-```bash
-# Run all E2E tests (skips unavailable services)
-timeout 600 uv run python -m pytest tests/agents/e2e/ -v
-
-# Run only LLM availability tests
-timeout 300 uv run python -m pytest tests/agents/e2e/test_real_multi_agent_integration.py::TestLLMAvailability -v
-
-# Run with specific timeout
-timeout 900 uv run python -m pytest tests/agents/e2e/ -v --tb=short
-```
-
-#### Full System Tests (requires all services)
-```bash
-# Enable all services and run complete tests
-ENABLE_VESPA_TESTS=true ENABLE_PHOENIX_TESTS=true \
-timeout 1800 uv run python -m pytest tests/agents/e2e/ -v
-```
+`tests/agents/e2e/test_config.py` holds env-driven settings (`E2E_CONFIG`,
+`MODEL_CONFIGS`, `is_service_available`); the directory has no test module.
+Agent tests that call a real LM live in `tests/agents/integration/`, carry the
+`requires_lm` marker, and get the LM from the `cogniverse-e2e` cluster (see
+"Model endpoints" in `docs/testing/TESTING_GUIDE.md`). Full-stack end-to-end
+tests live in `tests/e2e/`.
 
 ## Test Markers and Configuration
 
@@ -346,14 +227,6 @@ The tests are integrated into CI with different strategies:
     timeout 600 uv run python -m pytest tests/agents/integration/ -v
 ```
 
-#### E2E Tests (Optional/Manual)
-```yaml
-- name: Run E2E Tests
-  if: env.RUN_E2E_TESTS == 'true'
-  run: |
-    timeout 1800 uv run python -m pytest tests/agents/e2e/ -v
-```
-
 ## Performance Benchmarks
 
 ### Test Execution Times
@@ -370,35 +243,7 @@ The tests are integrated into CI with different strategies:
 
 ### Common Issues
 
-#### 1. Ollama Service Not Available
-```bash
-# Check Ollama status
-curl http://localhost:11434/api/tags
-
-# Start Ollama if needed
-ollama serve
-```
-
-#### 2. Model Not Found
-```bash
-# Pull required models
-ollama pull smollm3:8b
-ollama pull llama3.2:3b
-```
-
-#### 3. Test Timeouts
-```bash
-# Increase timeout for slow models
-E2E_TEST_TIMEOUT=600 uv run python -m pytest tests/agents/e2e/ -v
-```
-
-#### 4. Memory Issues with Large Models
-```bash
-# Use smaller models for testing
-LLM_MODEL=smollm3:8b uv run python -m pytest tests/agents/e2e/ -v
-```
-
-#### 5. DSPy Configuration Issues
+#### DSPy Configuration Issues
 ```bash
 # Check DSPy async context
 import dspy
@@ -414,9 +259,6 @@ import logging
 logging.basicConfig(level=logging.DEBUG)
 # Run specific test
 "
-
-# Run single test with full output
-uv run python -m pytest tests/agents/e2e/test_real_multi_agent_integration.py::TestLLMAvailability::test_llm_model_available -v -s --tb=long
 ```
 
 ## Best Practices

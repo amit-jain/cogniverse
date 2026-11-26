@@ -51,7 +51,7 @@ TOOL_RESULT = "wrote hello.txt (24 bytes)"
 
 
 @pytest.fixture
-def dispatcher(ensure_host_ollama):
+def dispatcher(ensure_served_llms):
     store = InMemoryConfigStore()
     store.initialize()
     config_manager = ConfigManager(store=store)

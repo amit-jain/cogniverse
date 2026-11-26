@@ -325,7 +325,7 @@ rejects any unregistered marker) plus a per-package override in
 - `no_shared_vespa` — runtime integration module owns another real boundary;
   its module fixture leaves the dead backend sentinel in place and does not
   start the shared Vespa container
-- `requires_vespa`, `requires_docker`, `requires_gpu`, `requires_ollama`,
+- `requires_vespa`, `requires_docker`, `requires_gpu`, `requires_lm`,
   `requires_gliner`, `requires_models`, `requires_cv2`, `requires_ffmpeg` —
   infrastructure/model dependencies
 - `requires_inference("vllm_colpali")` — exact ColPali/ColQwen HTTP embedding
@@ -370,8 +370,8 @@ uv run pytest -m local_only \
 # Run only the fast CI subset
 uv run pytest tests/agents/integration/ -m ci_fast -v
 
-# Run integration tests but skip anything needing Ollama
-uv run pytest tests/agents/integration/ -m "integration and not requires_ollama" -v
+# Run integration tests but skip anything needing the test LM
+uv run pytest tests/agents/integration/ -m "integration and not requires_lm" -v
 ```
 
 ### With Timeout
@@ -800,11 +800,11 @@ endpoint from, in order:
    prefixes are mapped today; a matching ``*_API_KEY`` of ``"not-required"``
    is also injected so Inspect AI's provider client doesn't refuse to
    initialize against a keyless local endpoint. ``TEST_LLM_MODEL`` /
-   ``TEST_LLM_API_BASE`` (as set by the ``ensure_host_ollama`` fixture in
+   ``TEST_LLM_API_BASE`` (as set by the ``ensure_served_llms`` fixture in
    ``tests/conftest.py``) are also accepted as a same-priority alternative.
 2. JSON file at ``tests/evaluation/integration/resources/test_llm.json``
    (gitignored; a ``test_llm.example.json`` is checked in).
-3. ``llm_config.primary`` of the session config ``ensure_host_ollama``
+3. ``llm_config.primary`` of the session config ``ensure_served_llms``
    writes, which points at the resolved Gemma (see "Model endpoints" below).
 4. Otherwise, the fixture fails the test with a message explaining how to
    configure an endpoint.
@@ -823,14 +823,14 @@ before the session config is materialized.
 
 ### Model endpoints
 
-No test starts a model on this host: no model container, no vLLM, Ollama or
+No test starts a model on this host: no model container, no vLLM or other
 model-server process. Parallel test runs share the host's memory, and a local
 model copy holds gigabytes of it. Every model a test uses, chat LLMs included,
 is served by the ``cogniverse-e2e`` cluster; Modal is used only for a model
 the cluster does not serve:
 
 - **Chat LLMs** (the Gemma student, the Qwen teacher). ``ensure_llm``
-  (``tests/utils/hermetic_llm.py``), which ``ensure_host_ollama``,
+  (``tests/utils/hermetic_llm.py``), which ``ensure_served_llms``,
   ``gemma_inference_endpoint`` and ``requires_inference("vllm_llm_student")``
   use, resolves a role's service in order: an ``INFERENCE_SERVICE_URLS``
   entry for ``vllm_llm_student`` or ``vllm_llm_teacher``; the cluster's host
@@ -875,7 +875,7 @@ the cluster does not serve:
   exits, or clear the pause before every paused deployment is ready. It holds the template's ``optimization-teacher`` mutex through
   a suspended holder Workflow (label ``cogniverse.io/teacher-lease``), and
   refuses with ``TeacherLeaseRefused`` when any other Workflow holds or
-  waits on that mutex. At session end (``ensure_host_ollama`` finalizer,
+  waits on that mutex. At session end (``ensure_served_llms`` finalizer,
   ``pytest_sessionfinish``, ``atexit``, SIGTERM/SIGHUP) it runs
   ``restore-serving``: teacher to 0 and its pod gone, paused deployments
   back to their template counts and ready (model services, then the ingestor),
@@ -925,7 +925,7 @@ push it into the block; free space (``docker builder prune -f``) and rerun.
 The cluster is deployed through the e2e path (``tests/e2e/deployment``), not a
 plain ``cogniverse up``. ``tests/common/unit/test_no_local_model_servers.py``
 fails any test code that runs a model image's container, launches a
-vLLM/Ollama server, or loads a model in-process (``SentenceTransformer``,
+model-server process, or loads a model in-process (``SentenceTransformer``,
 PyLate ``ColBERT``, ``from_pretrained`` on a model class, Whisper,
 faster-whisper, ``FaceAnalysis``).
 
@@ -976,7 +976,7 @@ COGNIVERSE_TEST_LLM_PROVIDER_URI="vllm/Qwen/Qwen2.5-7B-Instruct" \
 COGNIVERSE_TEST_LLM_BASE_URL="http://vllm.internal:8000/v1" \
 uv run pytest tests/evaluation/integration/
 
-# No env vars set: the fixture uses the Gemma ensure_host_ollama resolves.
+# No env vars set: the fixture uses the Gemma ensure_served_llms resolves.
 uv run pytest tests/evaluation/integration/test_visual_judge_e2e.py
 ```
 
@@ -1071,7 +1071,7 @@ and two manual/release workflows not tied to a single module:
 | `vespa-tests.yml` | cogniverse-vespa | unit + integration | Vespa |
 | `docs.yml` | Documentation | mkdocs build + deploy to GitHub Pages | None |
 | `publish-packages.yml` | Package publishing (PyPI/TestPyPI) | N/A | None |
-| `mirror-third-party.yml` | Air-gapped support (`workflow_dispatch` only) | Mirrors third-party images (Vespa, Phoenix, Ollama, …) to a target registry | None |
+| `mirror-third-party.yml` | Air-gapped support (`workflow_dispatch` only) | Mirrors third-party images (Vespa, Phoenix, vLLM, …) to a target registry | None |
 | `release-images.yml` | Release (`v*` tag push or `workflow_dispatch`) | Builds/pushes every first-party image + Helm chart OCI artifact | None |
 
 ### Workflow Structure
@@ -1400,7 +1400,6 @@ scenarios and fixtures:
 
 - `tests/README.md` / `tests/CONSOLIDATED_TEST_README.md` — full test suite overview
 - `tests/agents/README.md` — multi-agent routing, A2A protocol, DSPy/GEPA testing
-- `tests/agents/e2e/README.md` — real-LLM end-to-end tests (Ollama, Vespa, Phoenix)
 - `tests/ingestion/README.md` — ingestion pipeline test suite
 - `tests/routing/README.md` — query routing and classification test suite
 

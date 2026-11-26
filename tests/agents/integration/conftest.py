@@ -124,7 +124,7 @@ def _gemma_llm_config(
 def is_llm_available() -> bool:
     """Cheap reachability probe for the test LM.
 
-    The LM is provisioned by the session-scoped ``ensure_host_ollama``
+    The LM is provisioned by the session-scoped ``ensure_served_llms``
     fixture (tests/conftest.py); this only probes whether it answers.
     Called per test by ``pytest_runtest_setup`` for ``requires_lm``-marked
     tests, so it must stay cheap (no model loading, no spawning).

@@ -330,8 +330,8 @@ which builds and publishes everything at `0.2.0`:
 Each release image also gets an **SBOM + build provenance** attached and is
 **signed** (keyless cosign / Sigstore) in the same job, so consumers can scan
 and verify it. For **air-gapped** clusters, `mirror-third-party.yml`
-(`workflow_dispatch`) copies the third-party images (vespa/phoenix/ollama/redis/
-minio/vllm/envoy/…) — enumerated from a chart render — into a registry you name.
+(`workflow_dispatch`) copies the third-party images (vespa/phoenix/redis/minio/
+vllm/envoy/…) — enumerated from a chart render — into a registry you name.
 
 ### Image tags: release vs. dev
 

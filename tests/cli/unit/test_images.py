@@ -17,6 +17,7 @@ import cogniverse_cli.images as images_mod
 import pytest
 import yaml
 from cogniverse_cli.images import (
+    LLM_STUDENT_SERVICE,
     _read_third_party_images,
     build_images,
     detect_torch_backend,
@@ -2103,9 +2104,9 @@ class TestDetectTorchBackend:
 
 class TestReadThirdPartyImages:
     """`_read_third_party_images` walks the values file the way the chart
-    resolves images: vespa/phoenix, semantic-router, optional llm.builtin,
-    then each enabled inference.<svc> including imagesByDevice; pullPolicy
-    Never and enabled:false are skipped."""
+    resolves images: vespa/phoenix, semantic-router, then each enabled
+    inference.<svc> including imagesByDevice; pullPolicy Never, enabled:false
+    and, under skip_llm_student, the chat-model student are skipped."""
 
     @pytest.mark.parametrize(
         "device_overlay", ["values.cpu.yaml", "values.rocm.yaml", "values.cuda.yaml"]
@@ -2121,13 +2122,13 @@ class TestReadThirdPartyImages:
         data = {
             "vespa": {"image": {"repository": "vespaengine/vespa", "tag": "8.1"}},
             "phoenix": {"image": {"repository": "arizephoenix/phoenix", "tag": "5.0"}},
-            "llm": {
-                "builtin": {
-                    "image": {"repository": "vllm/vllm-openai-cpu", "tag": "0.6"}
-                }
-            },
             "semanticRouter": {"enabled": False},
             "inference": {
+                # The chat-model student pre-pulls like any enabled service.
+                "vllm_llm_student": {
+                    "enabled": True,
+                    "image": {"repository": "vllm/vllm-openai-cpu", "tag": "0.6"},
+                },
                 # Locally-built image (pullPolicy Never) -> never pulled.
                 "gliner": {
                     "enabled": True,
@@ -2161,13 +2162,15 @@ class TestReadThirdPartyImages:
     def test_resolves_core_device_and_skips_never_and_disabled(
         self, tmp_path: Path
     ) -> None:
-        result = _read_third_party_images([self._values_file(tmp_path)], skip_llm=False)
+        result = _read_third_party_images(
+            [self._values_file(tmp_path)], skip_llm_student=False
+        )
         assert result == [
             "vespaengine/vespa:8.1",
             "arizephoenix/phoenix:5.0",
-            "vllm/vllm-openai-cpu:0.6",
             "cogniverse/clap-rocm:r1",
             "cogniverse/clap:base",
+            "vllm/vllm-openai-cpu:0.6",
         ]
         # pullPolicy Never (gliner) and enabled:false (face_embed) never appear.
         assert "cogniverse/gliner:dev" not in result
@@ -2175,14 +2178,95 @@ class TestReadThirdPartyImages:
         # The non-selected device variant (cpu) is not pulled.
         assert "cogniverse/clap-cpu:c1" not in result
 
-    def test_skip_llm_omits_builtin_llm_image(self, tmp_path: Path) -> None:
-        result = _read_third_party_images([self._values_file(tmp_path)], skip_llm=True)
+    def test_skip_llm_student_omits_the_student_image(self, tmp_path: Path) -> None:
+        result = _read_third_party_images(
+            [self._values_file(tmp_path)], skip_llm_student=True
+        )
         assert result == [
             "vespaengine/vespa:8.1",
             "arizephoenix/phoenix:5.0",
             "cogniverse/clap-rocm:r1",
             "cogniverse/clap:base",
         ]
+
+    def test_skip_llm_student_keeps_an_image_another_service_runs(
+        self, tmp_path: Path
+    ) -> None:
+        """Skipping the student drops the service, not the image: a second
+        enabled service on the same image still needs it pulled."""
+        vf = tmp_path / "shared.yaml"
+        shared = {"repository": "vllm/vllm-openai-cpu", "tag": "0.6"}
+        vf.write_text(
+            yaml.safe_dump(
+                {
+                    "semanticRouter": {"enabled": False},
+                    "inference": {
+                        "denseon": {"enabled": True, "image": shared},
+                        LLM_STUDENT_SERVICE: {
+                            "enabled": True,
+                            "image": {"repository": "vllm/student", "tag": "1"},
+                        },
+                        "vllm_asr": {"enabled": True, "image": shared},
+                    },
+                }
+            )
+        )
+        assert _read_third_party_images([vf], skip_llm_student=True) == [
+            "vllm/vllm-openai-cpu:0.6"
+        ]
+        assert _read_third_party_images([vf], skip_llm_student=False) == [
+            "vllm/vllm-openai-cpu:0.6",
+            "vllm/student:1",
+        ]
+
+    @pytest.mark.parametrize(
+        "device_overlay", ["values.cpu.yaml", "values.rocm.yaml", "values.cuda.yaml"]
+    )
+    def test_the_chart_student_images_come_from_the_inference_walk(
+        self, device_overlay: str, tmp_path: Path
+    ) -> None:
+        """With every other inference service off (each shares the student's
+        vLLM image in the shipped chart, which would mask the student), the
+        student's device and base images are exactly what skipping it
+        removes from the pre-pull set."""
+        chart = Path(__file__).resolve().parents[3] / "charts" / "cogniverse"
+        files = [
+            chart / "values.yaml",
+            chart / "values.k3s.yaml",
+            chart / device_overlay,
+        ]
+        merged: dict = {}
+        for values_file in files:
+            images_mod._deep_merge(merged, yaml.safe_load(values_file.read_text()))
+        only_student = tmp_path / "only-student.yaml"
+        only_student.write_text(
+            yaml.safe_dump(
+                {
+                    "inference": {
+                        name: {"enabled": False}
+                        for name in merged["inference"]
+                        if name != LLM_STUDENT_SERVICE
+                    }
+                }
+            )
+        )
+        student = merged["inference"][LLM_STUDENT_SERVICE]
+        student_images = [
+            f"{block['repository']}:{block['tag']}"
+            for block in (
+                (student.get("imagesByDevice") or {}).get(student["device"]),
+                student["image"],
+            )
+            if block
+        ]
+
+        kept = _read_third_party_images([*files, only_student], skip_llm_student=False)
+        skipped = _read_third_party_images(
+            [*files, only_student], skip_llm_student=True
+        )
+
+        assert [image for image in kept if image not in skipped] == student_images
+        assert [image for image in skipped if image not in kept] == []
 
     def test_semantic_router_images_included_when_enabled(self, tmp_path: Path) -> None:
         vf = tmp_path / "sr.yaml"
@@ -2201,7 +2285,7 @@ class TestReadThirdPartyImages:
                 }
             )
         )
-        assert _read_third_party_images([vf], skip_llm=True) == [
+        assert _read_third_party_images([vf]) == [
             "envoyproxy/envoy:1.29",
             "cogniverse/sr:2.0",
         ]
@@ -2217,7 +2301,7 @@ class TestReadThirdPartyImages:
                 }
             )
         )
-        assert _read_third_party_images([vf], skip_llm=True) == ["shared/img:1"]
+        assert _read_third_party_images([vf]) == ["shared/img:1"]
 
     def test_missing_tag_defaults_to_latest(self, tmp_path: Path) -> None:
         vf = tmp_path / "notag.yaml"
@@ -2229,9 +2313,7 @@ class TestReadThirdPartyImages:
                 }
             )
         )
-        assert _read_third_party_images([vf], skip_llm=True) == [
-            "vespaengine/vespa:latest"
-        ]
+        assert _read_third_party_images([vf]) == ["vespaengine/vespa:latest"]
 
 
 class TestPullAndImportThirdParty:
@@ -2260,7 +2342,7 @@ class TestPullAndImportThirdParty:
             )
         )
 
-        pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+        pull_and_import_third_party("cogniverse", [vf])
 
         calls = [c.args[0] for c in mock_run.call_args_list]  # type: ignore[attr-defined]
         assert calls == [
@@ -2310,7 +2392,7 @@ class TestPullAndImportThirdParty:
         )  # type: ignore[attr-defined]
 
         with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+            pull_and_import_third_party("cogniverse", [vf])
 
         assert exc_info.value.cmd == failed_command
         assert [call.args[0] for call in mock_run.call_args_list] == [failed_command]  # type: ignore[attr-defined]
@@ -2351,7 +2433,7 @@ class TestPullAndImportThirdParty:
         ]
 
         with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+            pull_and_import_third_party("cogniverse", [vf])
 
         assert exc_info.value.cmd == failed_command
         import_commands = [
@@ -2378,7 +2460,7 @@ class TestPullAndImportThirdParty:
         vf = tmp_path / "empty.yaml"
         vf.write_text(yaml.safe_dump({"semanticRouter": {"enabled": False}}))
 
-        pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+        pull_and_import_third_party("cogniverse", [vf])
 
         mock_run.assert_not_called()  # type: ignore[attr-defined]
 
@@ -2770,8 +2852,7 @@ class TestMinioImagesArePrePulled:
     def test_pre_pull_set_carries_both_pinned_minio_images(self) -> None:
         minio = self._chart_minio()
         images = _read_third_party_images(
-            [self.CHART / "values.yaml", self.CHART / "values.k3s.yaml"],
-            skip_llm=True,
+            [self.CHART / "values.yaml", self.CHART / "values.k3s.yaml"]
         )
 
         repositories = (minio["image"]["repository"], minio["mcImage"]["repository"])

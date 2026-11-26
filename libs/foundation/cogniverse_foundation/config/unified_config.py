@@ -373,12 +373,9 @@ class SystemConfig:
     application_name: str = "cogniverse"  # Vespa application package name
 
     # LLM configuration
-    # ``llm_model`` is the bare model id (e.g. "google/gemma-4-e4b-it" or
-    # "Qwen/Qwen2.5-7B-Instruct"); ``llm_engine`` picks the DSPy/litellm
-    # prefix at call time via ``cogniverse_foundation.llm.dspy_format``.
-    # Both are populated from chart env (LLM_MODEL / LLM_ENGINE).
+    # The runtime sets ``llm_model`` from chart env LLM_MODEL with its litellm
+    # provider prefix, and ``base_url`` from LLM_ENDPOINT.
     llm_model: str = "google/gemma-4-e4b-it"
-    llm_engine: str = "vllm"
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
@@ -460,7 +457,6 @@ class SystemConfig:
             "backend_port": self.backend_port,
             "application_name": self.application_name,
             "llm_model": self.llm_model,
-            "llm_engine": self.llm_engine,
             "base_url": self.base_url,
             "llm_api_key": ("***" if redact and self.llm_api_key else self.llm_api_key),
             "semantic_router": self.semantic_router.to_dict(),
@@ -494,7 +490,6 @@ class SystemConfig:
             backend_port=data.get("backend_port", 8080),
             application_name=data.get("application_name", "cogniverse"),
             llm_model=data.get("llm_model", "google/gemma-4-e4b-it"),
-            llm_engine=data.get("llm_engine", "vllm"),
             base_url=data.get("base_url", "http://localhost:8101/v1"),
             llm_api_key=data.get("llm_api_key"),
             semantic_router=SemanticRouterConfig.from_dict(

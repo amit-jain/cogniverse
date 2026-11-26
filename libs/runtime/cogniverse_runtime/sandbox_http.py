@@ -105,8 +105,8 @@ def _url_address(url: str) -> Address:
     return parsed.hostname or "", 443 if parsed.scheme == "https" else 80
 
 
-# The address policy rules name the chat LLM at.
-DEFAULT_LLM_ADDRESS: Address = ("localhost", 11434)
+# The address policy rules name the chat LLM at: the chart's student Service.
+DEFAULT_LLM_ADDRESS: Address = ("cogniverse-vllm-llm-student", 8000)
 
 
 def default_service_addresses() -> Dict[str, Address]:

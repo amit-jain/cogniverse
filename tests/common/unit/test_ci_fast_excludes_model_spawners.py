@@ -25,7 +25,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 # Fixtures that resolve a model server. Every fixture that needs one does so
 # through one of these, and pytest resolves the whole closure, so naming the
 # roots catches a test that reaches them through any chain of intermediates.
-MODEL_SPAWNING_FIXTURES = frozenset({"remote_inference", "ensure_host_ollama"})
+MODEL_SPAWNING_FIXTURES = frozenset({"remote_inference", "ensure_served_llms"})
 
 _PLUGIN = """
 import json, pytest

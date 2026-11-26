@@ -56,7 +56,7 @@ Before using Cogniverse, ensure you have:
 
 - **Python 3.12+** installed
 - **16GB+ RAM** (32GB recommended for large video libraries)
-- **Docker** for running Vespa, Phoenix, and Ollama
+- **Docker** for the k3d cluster that runs Vespa, Phoenix and the vLLM chat model
 - **GPU** (optional but recommended for video processing)
 - **uv package manager**: `pip install uv`
 
@@ -87,8 +87,8 @@ curl http://localhost:8080/ApplicationStatus
 # Check Phoenix (should return "ok")
 curl http://localhost:26006/health
 
-# Check Ollama (should return list of models)
-curl http://localhost:11434/api/tags
+# Check the vLLM chat model (should list google/gemma-4-e4b-it)
+curl http://localhost:29010/v1/models
 ```
 
 #### 3. Ingest Sample Videos
@@ -330,7 +330,7 @@ memory.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -1320,7 +1320,7 @@ memory.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:29006",
     config_manager=config_manager,
     schema_loader=schema_loader,

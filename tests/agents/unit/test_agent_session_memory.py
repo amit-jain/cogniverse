@@ -40,12 +40,13 @@ class MockAgent(MemoryAwareMixin):
         tenant_id,
         embedder_base_url="http://denseon-test:8000",
         llm_model="test-llm",
+        llm_base_url="http://llm-test:8000/v1",
         **kwargs,
     ):
         """Test wrapper that supplies sane defaults for required init args.
 
-        ``embedder_base_url`` (positional-required in the real signature) and
-        ``llm_model`` (keyword-only required) get test
+        ``embedder_base_url`` (positional-required in the real signature),
+        ``llm_model`` and ``llm_base_url`` (keyword-only required) get test
         defaults here so individual tests can focus on the behaviour they
         exercise without re-typing infrastructure plumbing.
         """
@@ -54,6 +55,7 @@ class MockAgent(MemoryAwareMixin):
             tenant_id=tenant_id,
             embedder_base_url=embedder_base_url,
             llm_model=llm_model,
+            llm_base_url=llm_base_url,
             **kwargs,
         )
 

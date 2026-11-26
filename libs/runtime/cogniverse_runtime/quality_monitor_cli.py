@@ -786,8 +786,8 @@ def main():
     )
     parser.add_argument(
         "--llm-base-url",
-        default="http://localhost:11434",
-        help="LLM API base URL for LLM judge",
+        required=True,
+        help="OpenAI-compatible base URL of the LLM judge endpoint",
     )
     parser.add_argument(
         "--llm-model",

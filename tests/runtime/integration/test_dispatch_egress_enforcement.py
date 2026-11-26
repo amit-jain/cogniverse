@@ -45,6 +45,7 @@ import pytest
 
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
 
 pytestmark = pytest.mark.integration
 
@@ -186,12 +187,14 @@ class TestRealPolicyShape:
             policy = yaml.safe_load(f)
         dispatcher = _build_dispatcher({"search_agent": policy})
 
-        # The shipped policy allows localhost:8080 (Vespa) + localhost:11434 (LLM).
+        # The shipped policy allows Vespa and the chat LLM at their default
+        # addresses.
+        llm_host, llm_port = DEFAULT_LLM_ADDRESS
         violations = dispatcher.validate_dispatch_endpoints(
             "search_agent",
             [
                 {"host": "localhost", "port": 8080, "protocol": "tcp"},
-                {"host": "localhost", "port": 11434, "protocol": "tcp"},
+                {"host": llm_host, "port": llm_port, "protocol": "tcp"},
             ],
         )
         assert violations == [], (

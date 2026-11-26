@@ -44,13 +44,13 @@ graph TB
         RUNTIME["<span style='color:#000'>Runtime (FastAPI)<br/>container :8000<br/>host :28000</span>"]
         WEB["<span style='color:#000'>Web client (Node)<br/>container :4000<br/>host :28400</span>"]
         PHOENIX["<span style='color:#000'>Phoenix (Arize)<br/>container :6006, OTLP gRPC :4317<br/>host :26006, :4317</span>"]
-        OLLAMA["<span style='color:#000'>Ollama<br/>:11434</span>"]
+        LLM["<span style='color:#000'>vLLM student (gemma-4-e4b-it)<br/>container :8000<br/>host :29010</span>"]
     end
 
     RUNTIME -->|"Query/Ingest"| VESPA
     RUNTIME -->|"Telemetry (OTLP gRPC :4317)"| PHOENIX
     WEB -->|"AG-UI runs, admin API"| RUNTIME
-    RUNTIME -->|"LLM inference"| OLLAMA
+    RUNTIME -->|"LLM inference"| LLM
 
     USER(("<span style='color:#000'>User</span>")) --> WEB
     USER --> RUNTIME
@@ -59,15 +59,14 @@ graph TB
     style RUNTIME fill:#a5d6a7,stroke:#388e3c,color:#000
     style WEB fill:#ffcc80,stroke:#ef6c00,color:#000
     style PHOENIX fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style OLLAMA fill:#ffcc80,stroke:#ef6c00,color:#000
+    style LLM fill:#ffcc80,stroke:#ef6c00,color:#000
 ```
 
-Runtime, the web client, and Phoenix each listen on the port shown above
-*inside* their container. `cogniverse up` creates the k3d cluster with a
+Runtime, the web client, Phoenix and the vLLM student each listen on the port
+shown above *inside* their container. `cogniverse up` creates the k3d cluster with a
 host-port mapping per service (`libs/cli/cogniverse_cli/cluster.py`
 `DEFAULT_PORTS`), so from your host machine you reach them on different,
-higher-numbered ports. Vespa and Ollama's host ports match their
-container ports. There is no separate OTel Collector — Runtime exports
+higher-numbered ports. Vespa's host ports match its container ports. There is no separate OTel Collector — Runtime exports
 spans directly to Phoenix's built-in OTLP gRPC receiver on `:4317`.
 
 ### Port Reference
@@ -83,7 +82,7 @@ All commands below assume the stack is running via `cogniverse up` (k3d) and use
 | **Web client** | 28400 | The Cogniverse UI — container port 4000 | `curl http://localhost:28400/healthz` |
 | **Phoenix** | 26006 | Evaluation & observability UI — container port 6006 | — |
 | **Phoenix** | 4317 | OTLP gRPC span receiver (Runtime sends telemetry here directly) | — |
-| **Ollama** | 11434 | Local LLM inference | `curl http://localhost:11434/api/tags` |
+| **vLLM student** | 29010 | Chat LLM inference (`google/gemma-4-e4b-it`) — container port 8000 | `curl http://localhost:29010/health` |
 | **Argo** | 2746 | Argo Workflows API (optimization CronWorkflows) | — |
 
 Tenant management is not a separate service in the k3d stack — it's

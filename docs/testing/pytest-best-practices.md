@@ -122,10 +122,9 @@ uv run pytest -m "not slow"
 
 # Run tests declaring an exact inference service
 uv run pytest -m requires_inference
-uv run pytest -m requires_ollama
 
-# Skip tests requiring Ollama (for CI)
-uv run pytest -m "not requires_ollama"
+# Skip tests requiring the test LM
+uv run pytest -m "not requires_lm"
 ```
 
 ### Available Markers
@@ -138,8 +137,7 @@ markers =
     unit: Unit tests for individual components
     integration: Integration tests with multiple components
     slow: Slow tests that take significant time
-    requires_ollama: Tests that require Ollama to be running
-    requires_lm: Tests that require the configured test LM endpoint
+    requires_lm: Tests that require the configured test LM endpoint (probed at runtime)
     requires_gliner: Tests that require GLiNER models
     phoenix: Tests requiring Phoenix
     inspect: Tests requiring Inspect AI
@@ -151,9 +149,11 @@ markers =
     ingestion: Tests for ingestion pipeline
     requires_vespa: Tests that require Vespa backend to be running
     no_shared_vespa: Integration modules that own a non-Vespa boundary
+    no_shared_memory_vespa: Agent integration modules that own a non-Vespa boundary
     requires_docker: Tests that require Docker
     requires_gpu: Tests that require GPU availability
     requires_whisper: Tests that require Whisper models
+    requires_telegram_bot: Tests that require live Telegram bot credentials
     requires_teacher_model: Tests that scale up the vllm-llm-teacher pod (long-running, off by default)
     requires_optimizer_data: Tests that exercise non-router optimizers (workflow / modality / xgboost) end-to-end against the live cluster (slow, off by default)
     requires_cv2: Tests that require OpenCV
@@ -166,6 +166,7 @@ markers =
     browser: Browser-based E2E tests requiring Playwright
     system: System-level end-to-end tests with full infrastructure
     telemetry: Tests for telemetry and observability system
+    isolated_install: Each workspace package installed alone with its declared dependencies (fresh virtualenv per package; own CI job)
 ```
 
 Exact inference markers are registered by `tests/fixtures/inference.py`, not
@@ -216,7 +217,7 @@ class TestSchemaRegistryDeployment:
 
 - Complete in under 2 minutes
 
-- No external API calls (Ollama, OpenAI, etc.)
+- No LM or other external API calls
 
 - Can use Docker containers (Vespa, Phoenix)
 
@@ -424,7 +425,7 @@ def test_agents_depends_on_foundation_and_core():
         telemetry_config=telemetry_config,
         llm_config=LLMEndpointConfig(
             model="openai/google/gemma-4-e4b-it",
-            api_base="http://localhost:11434/v1",
+            api_base="http://localhost:29010/v1",
         ),
     )
 
@@ -570,8 +571,8 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
         backend_port=8080,
         llm_model="openai/google/gemma-4-e4b-it",
         embedding_model="lightonai/DenseOn",
-        llm_base_url="http://localhost:11434",
-        embedder_base_url="http://localhost:11434",
+        llm_base_url="http://localhost:29010",
+        embedder_base_url="http://localhost:29006",
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
@@ -582,8 +583,8 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
         backend_port=8080,
         llm_model="openai/google/gemma-4-e4b-it",
         embedding_model="lightonai/DenseOn",
-        llm_base_url="http://localhost:11434",
-        embedder_base_url="http://localhost:11434",
+        llm_base_url="http://localhost:29010",
+        embedder_base_url="http://localhost:29006",
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
@@ -652,7 +653,7 @@ def tenant_agent():
         telemetry_config=TelemetryConfig(),
         llm_config=LLMEndpointConfig(
             model="openai/google/gemma-4-e4b-it",
-            api_base="http://localhost:11434/v1",
+            api_base="http://localhost:29010/v1",
         ),
     )
     registry = AgentRegistry(tenant_id="test-tenant", config_manager=config_manager)
@@ -725,14 +726,15 @@ What it does:
 1. Clones `configs/config.json` unchanged into a tmpdir and links its sibling
    `schemas/` directory so relative schema discovery still works.
 2. Sets `COGNIVERSE_CONFIG=<tmpdir>/config.json` for the session.
-3. Tests that request `ensure_host_ollama` then require the production Gemma
-   primary model and, when marked, the distinct teacher model, both served on
-   Modal. The resolver accepts an endpoint only when its authenticated
+3. Tests that request `ensure_served_llms` then require the production Gemma
+   primary model and, when marked, the distinct teacher model, both served by
+   the `cogniverse-e2e` cluster (Modal only when the cluster does not serve
+   one). The resolver accepts an endpoint only when its authenticated
    `/v1/models` lists the exact model and revision, and publishes the verified
    endpoints in a second temporary config. Nothing is started on this host; see
    "Model endpoints" in `docs/testing/TESTING_GUIDE.md`.
 
-Override the Modal lookup via env vars **before pytest starts**:
+Override the endpoint lookup via env vars **before pytest starts**:
 
 ```bash
 INFERENCE_SERVICE_URLS='{"vllm_llm_student":"https://my-gemma.example"}' \

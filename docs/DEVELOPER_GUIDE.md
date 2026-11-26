@@ -249,13 +249,13 @@ source .venv/bin/activate  # macOS/Linux
 #### 3. Start Infrastructure Services
 
 ```bash
-# Start Vespa, Phoenix, Ollama
+# Start Vespa, Phoenix and the vLLM chat model
 cogniverse up
 
 # Verify services
 curl http://localhost:8080/ApplicationStatus  # Vespa
 curl http://localhost:6006/health             # Phoenix
-curl http://localhost:11434/api/tags          # Ollama
+curl http://localhost:29010/v1/models        # vLLM chat model
 ```
 
 #### 4. Verify Installation
@@ -1119,7 +1119,7 @@ source .venv/bin/activate
 **Issue**: Tests failing
 ```bash
 # Check services are running
-docker ps | grep -E "vespa|phoenix|ollama"
+kubectl get pods -n cogniverse
 
 # Restart a single component (dev mounts serve your working tree)
 kubectl rollout restart deployment/cogniverse-runtime -n cogniverse

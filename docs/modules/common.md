@@ -253,7 +253,6 @@ class SystemConfig:
 
     # LLM configuration
     llm_model: str = "google/gemma-4-e4b-it"
-    llm_engine: str = "vllm"
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
@@ -1218,7 +1217,7 @@ def initialize_dynamic_dspy(self, config: AgentConfig):
                     agent_url="http://localhost:8000",
                     capabilities=["text_processing"],
                     skills=[],
-                    llm_model="ollama/llama3.2",
+                    llm_model="openai/google/gemma-4-e4b-it",
                     module_config=ModuleConfig(
                         module_type=DSPyModuleType.CHAIN_OF_THOUGHT,
                         signature="default"
@@ -1319,7 +1318,7 @@ def create_optimizer(
     """
 ```
 
-**Complete usage pattern:** The configured Ollama endpoint must be reachable
+**Complete usage pattern:** The configured LLM endpoint must be reachable
 when `analyze_query()` performs inference.
 ```text
 from cogniverse_core.common.dynamic_dspy_mixin import DynamicDSPyMixin
@@ -1337,8 +1336,8 @@ class SmartAgent(DynamicDSPyMixin):
             agent_url="http://localhost:8000",
             capabilities=["query_analysis"],
             skills=[],
-            llm_model="ollama/llama3.2",
-            llm_base_url="http://localhost:11434",
+            llm_model="openai/google/gemma-4-e4b-it",
+            llm_base_url="http://localhost:29010/v1",
             module_config=ModuleConfig(
                 module_type=DSPyModuleType.CHAIN_OF_THOUGHT,
                 signature="analyze",

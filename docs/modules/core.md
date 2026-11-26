@@ -422,10 +422,10 @@ def initialize_memory(
     embedder_base_url: str,          # Required — DenseOn /v1/embeddings endpoint
     *,
     llm_model: str,                  # Required — no fallback default
+    llm_base_url: str,               # Required — the chat model's api_base
     backend_host: str = "localhost",
     backend_port: int = 8080,
     embedding_model: str = "lightonai/DenseOn",
-    llm_base_url: str = "http://localhost:11434",
     llm_api_key: Optional[str] = None,
     config_manager=None,             # Required for schema deployment
     schema_loader=None,              # Required for schema templates
@@ -1407,7 +1407,7 @@ memory.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,

@@ -127,7 +127,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig, LLMCo
 # Primary (student) LLM — used at runtime by all agents
 primary = LLMEndpointConfig(
     model="openai/google/gemma-4-e4b-it",
-    api_base="http://localhost:11434/v1",   # in-cluster vLLM or Ollama
+    api_base="http://localhost:29010/v1",   # vLLM student (k3d host port)
     temperature=0.1,
     max_tokens=1000,
     request_timeout=120.0,   # fail-fast timeout in seconds (default: 120.0)
@@ -786,8 +786,8 @@ config = {"llm_model": "gpt-4"}  # No validation
 # (SystemConfig is global — no tenant_id)
 TEMPLATES = {
     "development": SystemConfig(
-        llm_model="gpt-3.5-turbo",
-        base_url="http://localhost:11434",
+        llm_model="openai/google/gemma-4-e4b-it",
+        base_url="http://localhost:29010/v1",
         backend_url="http://localhost",
         backend_port=8080,
         telemetry_url="http://localhost:6006"

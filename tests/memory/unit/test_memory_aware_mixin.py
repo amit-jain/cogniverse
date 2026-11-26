@@ -89,6 +89,26 @@ class TestMemoryAwareMixin:
         assert agent._memory_initialized is True
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
+    def test_initialize_memory_requires_the_llm_endpoint(
+        self, mock_manager_class, agent
+    ):
+        """Mem0's fact extraction calls the LLM endpoint; a caller that names
+        none is refused before any manager is built."""
+        without_llm = {
+            k: v for k, v in MEMORY_INIT_DEFAULTS.items() if k != "llm_base_url"
+        }
+
+        with pytest.raises(TypeError) as excinfo:
+            agent.initialize_memory("test_agent", "test_tenant", **without_llm)
+
+        assert str(excinfo.value) == (
+            "MemoryAwareMixin.initialize_memory() missing 1 required "
+            "keyword-only argument: 'llm_base_url'"
+        )
+        assert mock_manager_class.call_args_list == []
+        assert agent.is_memory_enabled() is False
+
+    @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
     def test_initialize_memory_with_vespa_config(self, mock_manager_class, agent):
         """Test memory initialization with Vespa configuration"""
         from cogniverse_core.memory.schema import KnowledgeRegistry

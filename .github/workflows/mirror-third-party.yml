@@ -1,7 +1,7 @@
 name: Mirror Third-Party Images
 
 # Air-gapped support only: copy the third-party images the chart deploys
-# (vespa, phoenix, ollama, redis, minio, vllm, envoy, semantic-router, …) into a
+# (vespa, phoenix, redis, minio, vllm, envoy, semantic-router, …) into a
 # registry an offline cluster can reach. Enumerated from an actual `helm
 # template` render so it matches what the chart pulls; first-party
 # cogniverse/* images are excluded (they're published by release.yml).

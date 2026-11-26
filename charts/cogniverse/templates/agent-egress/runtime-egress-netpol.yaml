@@ -19,9 +19,9 @@ spec:
           kubernetes.io/metadata.name: cogniverse
       podSelector:
         matchLabels:
-          app: ollama-service
+          app: cogniverse-vllm-llm-student
     ports:
-    - port: 11434
+    - port: 8000
       protocol: TCP
   - to:
     - namespaceSelector:

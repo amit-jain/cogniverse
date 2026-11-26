@@ -141,7 +141,7 @@ async def test_runtime_synthetic_config_is_isolated_across_concurrent_tenants():
 class TestLifespanWiresSyntheticBackend:
     @pytest.mark.asyncio
     async def test_synthetic_service_configured_with_backend(
-        self, monkeypatch, ensure_host_ollama, workflow_state_redis_url
+        self, monkeypatch, ensure_served_llms, workflow_state_redis_url
     ):
         # Keep the boot light: skip the sandbox connect and the memory
         # lifecycle scheduler; neither is needed for the synthetic wiring.

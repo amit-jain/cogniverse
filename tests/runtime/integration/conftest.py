@@ -460,7 +460,7 @@ def memory_manager(
     config_manager,
     schema_loader,
     shared_denseon,
-    ensure_host_ollama,
+    ensure_served_llms,
 ):
     """Real Mem0MemoryManager backed by test Vespa Docker + denseon.
 
@@ -469,7 +469,7 @@ def memory_manager(
     for Mem0's LLM-based memory extraction; embeddings go through the
     denseon sidecar (DenseOn / 768-dim) at shared_denseon.
 
-    ``ensure_host_ollama`` is requested here, not left to the ``requires_lm``
+    ``ensure_served_llms`` is requested here, not left to the ``requires_lm``
     marker: the marker's provisioner is appended to the item's fixture closure
     after it has been scope-sorted, so it would run *after* this fixture reads
     ``get_llm_base_url()`` and Mem0 would be built against whatever endpoint
@@ -615,7 +615,7 @@ def health_client(vespa_instance, config_manager):
 
 def _is_llm_available() -> bool:
     """Cheap reachability probe for the test LM provisioned by the
-    session-scoped ``ensure_host_ollama`` fixture (tests/conftest.py).
+    session-scoped ``ensure_served_llms`` fixture (tests/conftest.py).
 
     MUST NOT spawn: the ``skip_if_no_lm`` marker below calls it at module
     import (collection) time, so a model-loading call here would block
@@ -632,7 +632,7 @@ skip_if_no_lm = pytest.mark.requires_lm
 
 
 @pytest.fixture
-def teacher_role_on_test_lm(ensure_host_ollama, tmp_path, monkeypatch):
+def teacher_role_on_test_lm(ensure_served_llms, tmp_path, monkeypatch):
     """Serve the teacher role from the provisioned test LM.
 
     ``BootstrapFewShot`` generates its demos on ``llm_config.teacher``, so a

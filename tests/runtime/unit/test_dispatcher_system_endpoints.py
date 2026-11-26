@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -58,9 +59,9 @@ def _dispatcher(monkeypatch, api_base, denseon_url):
             8000,
         ),
         (
-            "amit-jain--cogniverse-vllm-llm-student-inference.modal.run/v1",
+            "amit-jain--cogniverse-vllm-llm-student-inference.modal.run:9443/v1",
             "denseon.internal:9100",
-            11434,
+            9443,
             9100,
         ),
         (f"{MODAL_LM}:8443/v1", "https://denseon.internal:8001", 8443, 8001),
@@ -84,6 +85,32 @@ def test_port_comes_from_the_url_then_its_scheme_then_the_service_default(
             "protocol": "tcp",
         },
     }
+
+
+def test_an_lm_url_naming_no_scheme_or_port_is_dropped_naming_its_key(
+    monkeypatch, caplog
+):
+    """The LM client cannot dial a URL with neither, so the pre-flight checks
+    no guessed port and says which key to fix."""
+    api_base = "amit-jain--cogniverse-vllm-llm-student-inference.modal.run/v1"
+    dispatcher = _dispatcher(monkeypatch, api_base, "denseon.internal:9100")
+
+    with caplog.at_level(logging.WARNING, logger="cogniverse_runtime.agent_dispatcher"):
+        endpoints = dispatcher._system_endpoints(TENANT)
+
+    assert endpoints == {
+        "vespa": {"host": "vespa.internal", "port": 8080, "protocol": "tcp"},
+        "denseon": {"host": "denseon.internal", "port": 9100, "protocol": "tcp"},
+    }
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "cogniverse_runtime.agent_dispatcher"
+    ] == [
+        f"LLM endpoint resolution failed for tenant {TENANT} (egress allow-list "
+        f"will not include the LLM endpoint): llm_config.primary.api_base "
+        f"{api_base!r} names neither a scheme nor a port"
+    ]
 
 
 def test_https_lm_on_its_allowlisted_port_is_not_drift(monkeypatch):
@@ -209,7 +236,21 @@ def test_policy_rules_name_services_at_these_default_addresses():
         ),
         "llm": DEFAULT_LLM_ADDRESS,
     }
-    assert DEFAULT_LLM_ADDRESS == ("localhost", 11434)
+    assert DEFAULT_LLM_ADDRESS == ("cogniverse-vllm-llm-student", 8000)
+
+
+def test_shipped_policies_name_each_service_at_its_default_address():
+    vespa = default_service_addresses()["vespa"]
+    runtime_url = urlparse(SystemConfig().agent_registry_url)
+    runtime = (runtime_url.hostname, runtime_url.port)
+
+    assert {name: _rule_addresses(p) for name, p in SHIPPED_POLICIES.items()} == {
+        "coding_agent": {DEFAULT_LLM_ADDRESS},
+        "orchestrator_agent": {runtime, DEFAULT_LLM_ADDRESS},
+        "routing_agent": {vespa, DEFAULT_LLM_ADDRESS},
+        "search_agent": {vespa, DEFAULT_LLM_ADDRESS},
+        "summarizer_agent": {DEFAULT_LLM_ADDRESS},
+    }
 
 
 def test_the_llm_endpoint_is_the_router_when_calls_are_routed(monkeypatch):

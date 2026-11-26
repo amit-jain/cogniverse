@@ -314,8 +314,7 @@ export TELEMETRY_OTLP_ENDPOINT="cogniverse-phoenix:4317"
 export TELEMETRY_HTTP_ENDPOINT="http://localhost:6006"
 export REDIS_URL="redis://localhost:6379"
 export MINIO_ENDPOINT="http://localhost:9000"
-export LLM_ENGINE="ollama"
-export LLM_MODEL="gemma-4-e4b-it"
+export LLM_MODEL="google/gemma-4-e4b-it"
 ```
 
 ---

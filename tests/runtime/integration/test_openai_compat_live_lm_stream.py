@@ -299,7 +299,7 @@ def _config_with_primary(api_base: str, directory: Path) -> Path:
 
 
 @pytest.fixture(scope="module")
-def upstream_base(ensure_host_ollama) -> str:
+def upstream_base(ensure_served_llms) -> str:
     return os.environ["TEST_LLM_API_BASE"]
 
 

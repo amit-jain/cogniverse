@@ -57,7 +57,7 @@ tests/
 ├── agents/                     # Implementation layer - agents
 │   ├── unit/                  # Unit tests (mocked, fast)
 │   ├── integration/           # Integration tests (selective mocking)
-│   └── e2e/                   # E2E tests (real Ollama, Vespa, Phoenix)
+│   └── e2e/                   # E2E test settings (test_config.py)
 ├── routing/                    # Routing and optimization
 │   ├── unit/                  # Strategy unit tests
 │   └── integration/           # Tiered routing integration
@@ -104,7 +104,6 @@ The test suite validates all content modalities:
 - `@pytest.mark.requires_docker` - Needs Docker daemon
 - `@pytest.mark.requires_modal_inference("vllm_llm_student")` - Explicitly
   provisions that exact service on Modal and requires the configured API token
-- `@pytest.mark.requires_ollama` - Needs Ollama service (localhost:11434)
 
 #### Model Requirements
 - `@pytest.mark.requires_inference("vllm_colpali")` - Exact ColPali/ColQwen
@@ -151,7 +150,6 @@ uv run pytest tests/memory/ -v
 # Agents with DSPy 3.0 optimization
 uv run pytest tests/agents/unit/ -m "unit and ci_fast" -v
 uv run pytest tests/agents/integration/ -v
-timeout 600 uv run pytest tests/agents/e2e/ -v
 
 # Routing system (GLiNER, LLM, GEPA)
 uv run pytest tests/routing/unit/ -v
@@ -255,7 +253,6 @@ export RUN_HEAVY_TESTS=false            # Skip heavy model tests in CI
 # Local development
 export ENABLE_INTEGRATION_TESTS=true
 export VESPA_HOST=localhost
-export OLLAMA_HOST=localhost:11434
 export PHOENIX_HOST=localhost:6006
 ```
 
@@ -436,13 +433,6 @@ uv run python -c "import cogniverse_core; import cogniverse_agents"
 # Check Vespa is running
 docker ps | grep vespa
 curl http://localhost:8080/ApplicationStatus
-```
-
-**Model download failures**
-```bash
-# Pre-download Ollama models
-ollama pull qwen2.5:3b
-ollama pull llama3.2:3b
 ```
 
 **CI test failures**

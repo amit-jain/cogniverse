@@ -33,8 +33,7 @@ export UV_NO_SYNC=1
 
 ```bash
 # Deploy the full stack (Vespa, Phoenix, LLM, Runtime, Web client) via k3d.
-# By default the LLM is vLLM gemma-4-e4b-it on ROCm hosts, Ollama gemma3:4b on
-# CPU and CUDA hosts.
+# The LLM is google/gemma-4-e4b-it served by the vLLM student pod.
 cogniverse up
 
 # Wait for services to be ready (~30 seconds). k3d's loadbalancer publishes
@@ -261,7 +260,8 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id quickstart \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
-  --llm-model qwen3:4b
+  --llm-base-url http://localhost:29010/v1 \
+  --llm-model google/gemma-4-e4b-it
 
 # Enabled by default in Helm (runtime.qualityMonitor.enabled: true)
 ```

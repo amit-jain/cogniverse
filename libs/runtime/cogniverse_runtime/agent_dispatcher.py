@@ -1272,6 +1272,12 @@ class AgentDispatcher:
             return
 
         try:
+            llm_base_url = llm_primary.api_base or sys_cfg.base_url
+            if not llm_base_url:
+                raise ValueError(
+                    "memory needs the LLM endpoint: set "
+                    "llm_config.primary.api_base or base_url"
+                )
             agent.initialize_memory(
                 agent_name=agent_name,
                 tenant_id=tenant_id,
@@ -1279,8 +1285,7 @@ class AgentDispatcher:
                 backend_port=sys_cfg.backend_port,
                 llm_model=model_name,
                 embedding_model="lightonai/DenseOn",
-                llm_base_url=llm_primary.api_base
-                or getattr(sys_cfg, "base_url", "http://localhost:11434"),
+                llm_base_url=llm_base_url,
                 embedder_base_url=denseon_url,
                 config_manager=self._config_manager,
                 schema_loader=self._schema_loader,
@@ -1368,7 +1373,7 @@ class AgentDispatcher:
 
         out: Dict[str, Dict[str, Any]] = {}
 
-        def _add(name: str, url: Optional[str], default_port: int) -> None:
+        def _add(name: str, url: Optional[str], default_port: Optional[int]) -> None:
             if not url:
                 return
             try:
@@ -1402,18 +1407,30 @@ class AgentDispatcher:
             from cogniverse_foundation.config.semantic_router import (
                 resolve_semantic_router_config,
             )
-            from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
 
             # LM calls dial the semantic router when it is enabled, the
             # configured endpoint otherwise.
             router = resolve_semantic_router_config(cfg)
+            routed = bool(router.enabled and router.semantic_router_url)
             llm_base = (
                 router.semantic_router_url
-                if router.enabled and router.semantic_router_url
+                if routed
                 else cfg.get_llm_config().primary.api_base
             )
             if llm_base:
-                _add("llm", llm_base, DEFAULT_LLM_ADDRESS[1])
+                if (
+                    "://" not in llm_base
+                    and urlparse(f"http://{llm_base}").port is None
+                ):
+                    key = (
+                        "semantic_router.semantic_router_url"
+                        if routed
+                        else "llm_config.primary.api_base"
+                    )
+                    raise ValueError(
+                        f"{key} {llm_base!r} names neither a scheme nor a port"
+                    )
+                _add("llm", llm_base, None)
         except Exception as exc:  # noqa: BLE001 — log + degrade
             # Failure here silently drops the LLM endpoint from the
             # egress allow-list the surrounding code uses to authorize

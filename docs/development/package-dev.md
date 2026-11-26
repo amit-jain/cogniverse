@@ -1080,7 +1080,7 @@ deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
         model='openai/google/gemma-4-e4b-it',
-        api_base='http://localhost:11434/v1',
+        api_base='http://localhost:29010/v1',
     ),
 )
 config_manager = create_default_config_manager()

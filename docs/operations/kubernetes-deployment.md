@@ -9,15 +9,13 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 - **Helm Chart**: `charts/cogniverse/` (plus the bundled `openshell`
   subchart at `charts/cogniverse/charts/openshell`)
 
-- **StatefulSets** (persistent storage): Vespa, Phoenix, and LLM — only
-  when `llm.engine: ollama` (the chart default); `llm.engine: vllm`
-  deploys the LLM as a Deployment instead (see LLM serving below)
+- **StatefulSets** (persistent storage): Vespa, Phoenix
 
 - **Deployments**: Runtime (with an optional in-pod `quality-monitor`
   sidecar container), Web client, Ingestor workers (dequeue ingestion
   jobs from Redis), MinIO, Redis, Semantic Router (`Envoy` +
   `vllm-sr` router), Messaging Gateway (Telegram/Slack, disabled by
-  default), LLM (only when `llm.engine: vllm`), and one Deployment per
+  default), and one Deployment per
   entry under `inference.*` — `vllm_colpali` (ColQwen3 token-embed),
   `colbert_pylate`, `code_colbert_pylate`, `denseon` (dense
   single-vector embeddings), `gliner` (zero-shot NER), `clap_embed`
@@ -25,17 +23,16 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
   `vllm_omni_embed` (EmbeddingGemma 2 text/video/audio embeddings),
   `vllm_llm_student`, and `vllm_llm_teacher`
 
-- **LLM serving**: `llm.engine: ollama` is the chart default (deploys
-  `Ollama` as a StatefulSet). Set `llm.engine: vllm` to deploy a
-  built-in vLLM Deployment instead (the ROCm GPU overlay,
-  `values.rocm.yaml`, switches to `vllm` by default) — or
-  `llm.engine: external` to point at an existing endpoint with no pod.
-  Configure once via `llm.builtin.enabled` and `llm.engine` in your
-  values file.
+- **LLM serving**: the chat model is served by the `vllm_llm_student`
+  Deployment (enabled by default). To serve it off-cluster, set
+  `runtime.primaryLLM.apiBase` (and optionally `runtime.primaryLLM.model`)
+  with `inference.vllm_llm_student.enabled=false`, as
+  `values.modal-llm.yaml` does; the chart refuses to render with the
+  student disabled and `apiBase` unset.
 
 > See [`models-and-inference.md`](./models-and-inference.md) for the
 > canonical list of every model, image source, and deployment style
-> (custom-built sidecars vs official vLLM/Ollama images, CPU vs ROCm,
+> (custom-built sidecars vs official vLLM images, CPU vs ROCm,
 > student vs teacher LLM).
 
 - **Argo Workflows**: chart-managed `WorkflowTemplate`s (`job-runner`,
@@ -48,7 +45,7 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 
 - **Ingress**: NGINX (Traefik on K3s) with TLS/SSL
 
-- **Init Jobs**: Schema deployment, model pulling — plus the optional
+- **Init Jobs**: Schema deployment — plus the optional
   HF-cache MinIO-populate Job and openshell mTLS-cert Job when their
   features are enabled
 
@@ -80,7 +77,7 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 
 - 64GB RAM per node
 
-- GPU nodes for vLLM inference sidecars (or for Ollama if used)
+- GPU nodes for vLLM inference sidecars
 
 - NVMe/SSD storage
 
@@ -218,13 +215,17 @@ ingress:
       hosts:
         - cogniverse.your-domain.com
 
-# GPU configuration for LLM (nodeSelector, tolerations, and the
-# nvidia.com/gpu or amd.com/gpu resource request are all wired
-# automatically off llm.device — no manual resource block needed)
-llm:
-  engine: vllm
-  device: cuda
-  gpuCount: 1
+# GPU for the chat LLM: nodeSelector and tolerations follow device;
+# useDevicePlugin adds the nvidia.com/gpu resource request
+inference:
+  vllm_llm_student:
+    device: cuda
+    gpuCount: 1
+    useDevicePlugin: true
+    imagesByDevice:
+      cuda:
+        repository: vllm/vllm-openai
+        tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
 ```
 
 ### Deploy to Production
@@ -472,26 +473,6 @@ phoenix:
       cpu: "1"
       memory: "2Gi"
 
-llm:
-  engine: ollama
-  device: cpu
-  nodeSelector: {}
-  tolerations: []
-  ollama:
-    persistence:
-      enabled: true
-      storageClass: "local-path"
-      size: "20Gi"
-    resources:
-      requests:
-        cpu: "1"
-        memory: "4Gi"
-      limits:
-        cpu: "2"
-        memory: "8Gi"
-    models:
-      - "gemma3:4b"
-
 # Ingress with Traefik (K3s default)
 ingress:
   enabled: true
@@ -514,14 +495,10 @@ config:
   tenants:
     - id: "default"
       name: "Default Tenant"
-  llmModels:
-    - "gemma3:4b"
 
 # Enable init jobs
 initJobs:
   schemaDeployment:
-    enabled: true
-  modelPulling:
     enabled: true
 ```
 
@@ -959,22 +936,21 @@ multiTenant:
 
 ### GPU Configuration
 
-For a GPU-backed LLM pod, set `llm.device` — the chart wires the
-matching `nodeSelector`, `tolerations`, and `nvidia.com/gpu` /
-`amd.com/gpu` resource request automatically:
+For a GPU-backed student, set `inference.vllm_llm_student.device` — the
+chart wires the matching `nodeSelector` and `tolerations`, and with
+`useDevicePlugin: true` the `nvidia.com/gpu` / `amd.com/gpu` resource
+request:
 
 ```yaml
-llm:
-  engine: ollama          # or vllm
-  device: cuda            # cpu | cuda | rocm | mps (vllm only)
-  gpuCount: 1
-  ollama:
-    resources:
-      limits:
-        memory: "16Gi"
-      requests:
-        cpu: "4"
-        memory: "8Gi"
+inference:
+  vllm_llm_student:
+    device: cuda            # cpu | cuda | rocm
+    gpuCount: 1
+    useDevicePlugin: true
+    imagesByDevice:
+      cuda:
+        repository: vllm/vllm-openai
+        tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
 ```
 
 ### Persistent Storage

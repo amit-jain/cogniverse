@@ -1096,7 +1096,7 @@ curl "http://localhost:8000/agents/routing_agent/sessions/sess-123?tenant_id=acm
 
 #### AgentDispatcher and egress enforcement
 
-`AgentDispatcher` (`agent_dispatcher.py`) is the class behind `/agents/{agent_name}/process` — it holds the per-capability dispatch logic described above. Before dispatching to `search_agent`, `routing_agent`, `summarizer_agent`, `coding_agent`, or `orchestrator_agent` it calls `consult_egress_policy(agent_name)` to look up that agent's OpenShell egress allow-list (from `configs/agent_policies/`), then `_verify_egress(agent_name, tenant_id)` to confirm every resolved endpoint (LLM, inference service, etc.) the agent is about to call is within that allow-list. Both run on a worker thread (`asyncio.to_thread`): `_verify_egress` reads the system and tenant config, from the store when the process holds no copy within its staleness bound. Which endpoint kinds an agent may reach is derived from the capabilities it is registered with: every agent reaches the LM, and a retrieval or coding capability adds Vespa (`egress_endpoint_kinds()` returns the map). The LLM endpoint checked is the semantic router's address when LM calls are routed, the configured `llm_config.primary.api_base` otherwise. Policy rules name each service at its default address (`sandbox_http.default_service_addresses()`: Vespa at the `SystemConfig` default, the LLM at `DEFAULT_LLM_ADDRESS`, `localhost:11434`), and a rule for a default address admits the address the deployment serves that service at, as the policy-enforcing transport does. A resolved endpoint outside the allow-list logs an "egress policy DRIFT" warning rather than failing the request — the check is a drift detector for policy authors, not a hard block. An address with no explicit port resolves to its scheme's default (443 for `https`, 80 for `http`), and a bare host with no scheme to the service's own default port. An unreadable system config or an address that does not parse logs the skip and drops that endpoint from the check, so the pre-flight never turns a dispatch into an error. The runtime response's `gateway` block carries `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, and `router_decision` (the GLiClass router's decision, `RouterDecisionName`, or null when the tenant routes without the router); the orchestrated path's `gateway_context` carries `modality`, `generation_type`, `confidence` and `router_decision`.
+`AgentDispatcher` (`agent_dispatcher.py`) is the class behind `/agents/{agent_name}/process` — it holds the per-capability dispatch logic described above. Before dispatching to `search_agent`, `routing_agent`, `summarizer_agent`, `coding_agent`, or `orchestrator_agent` it calls `consult_egress_policy(agent_name)` to look up that agent's OpenShell egress allow-list (from `configs/agent_policies/`), then `_verify_egress(agent_name, tenant_id)` to confirm every resolved endpoint (LLM, inference service, etc.) the agent is about to call is within that allow-list. Both run on a worker thread (`asyncio.to_thread`): `_verify_egress` reads the system and tenant config, from the store when the process holds no copy within its staleness bound. Which endpoint kinds an agent may reach is derived from the capabilities it is registered with: every agent reaches the LM, and a retrieval or coding capability adds Vespa (`egress_endpoint_kinds()` returns the map). The LLM endpoint checked is the semantic router's address when LM calls are routed, the configured `llm_config.primary.api_base` otherwise. Policy rules name each service at its default address (`sandbox_http.default_service_addresses()`: Vespa at the `SystemConfig` default, the LLM at `DEFAULT_LLM_ADDRESS`, `cogniverse-vllm-llm-student:8000`), and a rule for a default address admits the address the deployment serves that service at, as the policy-enforcing transport does. A resolved endpoint outside the allow-list logs an "egress policy DRIFT" warning rather than failing the request — the check is a drift detector for policy authors, not a hard block. An address with no explicit port resolves to its scheme's default (443 for `https`, 80 for `http`), and a bare host with no scheme or port is skipped with a warning naming the config key. An unreadable system config or an address that does not parse logs the skip and drops that endpoint from the check, so the pre-flight never turns a dispatch into an error. The runtime response's `gateway` block carries `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, and `router_decision` (the GLiClass router's decision, `RouterDecisionName`, or null when the tenant routes without the router); the orchestrated path's `gateway_context` carries `modality`, `generation_type`, `confidence` and `router_decision`.
 
 Each dispatch binds the canonical request tenant through
 `cogniverse_foundation.telemetry.tenant_context.tenant_span_context`, so DSPy
@@ -1984,9 +1984,8 @@ export BACKEND_PORT="8080"
 
 # Deployment overrides applied to SystemConfig at startup (all optional;
 # absent env leaves the config.json value in place)
-export LLM_ENDPOINT="http://llm-service:11434"
-export LLM_ENGINE="ollama"
-export LLM_MODEL="qwen2.5:7b"                    # bare model id; provider prefix attached automatically
+export LLM_ENDPOINT="http://cogniverse-vllm-llm-student:8000/v1"
+export LLM_MODEL="google/gemma-4-e4b-it"         # bare model id; provider prefix attached automatically
 export TELEMETRY_HTTP_ENDPOINT="http://phoenix:6006"
 export TELEMETRY_OTLP_ENDPOINT="http://phoenix:4317"
 export TELEMETRY_REQUIRED="false"                # "true" fails startup if Phoenix is unreachable
@@ -2705,8 +2704,8 @@ python -m cogniverse_runtime.quality_monitor_cli \
     --tenant-id acme:production \
     --runtime-url http://cogniverse-runtime:28000 \
     --phoenix-url http://cogniverse-phoenix:6006 \
-    --llm-base-url http://localhost:11434 \
-    --llm-model qwen2.5:7b \
+    --llm-base-url http://cogniverse-vllm-llm-student:8000/v1 \
+    --llm-model google/gemma-4-e4b-it \
     --argo-url http://argo-server:2746 --argo-namespace cogniverse \
     --golden-interval 7200 --live-interval 14400 --live-sample-count 20
 ```

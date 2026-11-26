@@ -43,6 +43,21 @@ def _backend_url_from_shared_vespa(shared_vespa, monkeypatch):
     monkeypatch.setenv("BACKEND_PORT", str(shared_vespa["http_port"]))
 
 
+def _destinations(doc: dict) -> list:
+    """Each egress rule's (namespace, app, port, protocol), in emitted order."""
+    return [
+        (
+            peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            next(iter(peer["podSelector"]["matchLabels"].values())),
+            port["port"],
+            port["protocol"],
+        )
+        for rule in doc["spec"]["egress"]
+        for peer in rule["to"]
+        for port in rule["ports"]
+    ]
+
+
 def _run_cli(args: list) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["BACKEND_URL"] = os.environ["BACKEND_URL"]  # set by the
@@ -116,7 +131,7 @@ class TestEmitFromRealRepo:
                 "--service-map",
                 "vespa=cogniverse/vespa-service:8080",
                 "--service-map",
-                "ollama=cogniverse/ollama-service:11434",
+                "llm=cogniverse/cogniverse-vllm-llm-student:8000",
                 "--service-map",
                 "runtime=cogniverse/cogniverse-runtime:8000",
                 "--netpol-namespace",
@@ -167,44 +182,60 @@ class TestEmitFromRealRepo:
                 f"{path.name}: must have at least one egress rule (plus DNS)"
             )
 
-    def test_search_agent_netpol_includes_vespa_and_ollama(self, emit_dir: Path):
+    def test_search_agent_netpol_includes_vespa_and_llm(self, emit_dir: Path):
         with open(emit_dir / "search_agent-egress-netpol.yaml") as f:
             doc = yaml.safe_load(f)
-        # Pull out (port, protocol) tuples from the egress rules.
         port_protocols = set()
         for rule in doc["spec"]["egress"]:
             for p in rule.get("ports", []):
                 port_protocols.add((p["port"], p["protocol"]))
-        # search_agent.yaml allows vespa:8080 + ollama:11434 + DNS 53.
+        # search_agent.yaml allows vespa:8080 + the chat LLM on 8000 + DNS 53.
         assert (8080, "TCP") in port_protocols, (
             "search_agent NetworkPolicy must allow Vespa (8080/TCP); "
             f"got {port_protocols}"
         )
-        assert (11434, "TCP") in port_protocols, (
-            "search_agent NetworkPolicy must allow Ollama (11434/TCP); "
-            f"got {port_protocols}"
-        )
+        assert _destinations(doc) == [
+            ("cogniverse", "vespa-service", 8080, "TCP"),
+            ("cogniverse", "cogniverse-vllm-llm-student", 8000, "TCP"),
+            ("kube-system", "kube-dns", 53, "UDP"),
+            ("kube-system", "kube-dns", 53, "TCP"),
+        ]
         # DNS is always added.
         assert (53, "UDP") in port_protocols, (
             "DNS must be allowed in every NetworkPolicy or service-name "
             "resolution will fail"
         )
 
-    def test_summarizer_agent_netpol_omits_vespa(self, emit_dir: Path):
-        # summarizer_agent.yaml only declares ollama:11434 — Vespa
-        # must not slip into its NetworkPolicy.
+    def test_summarizer_agent_netpol_reaches_only_the_llm(self, emit_dir: Path):
+        # summarizer_agent.yaml only declares the chat LLM — neither Vespa nor
+        # the runtime, which shares the LLM's port, may slip in.
         with open(emit_dir / "summarizer_agent-egress-netpol.yaml") as f:
             doc = yaml.safe_load(f)
         port_protocols = set()
         for rule in doc["spec"]["egress"]:
             for p in rule.get("ports", []):
                 port_protocols.add((p["port"], p["protocol"]))
-        assert (11434, "TCP") in port_protocols
+        assert _destinations(doc) == [
+            ("cogniverse", "cogniverse-vllm-llm-student", 8000, "TCP"),
+            ("kube-system", "kube-dns", 53, "UDP"),
+            ("kube-system", "kube-dns", 53, "TCP"),
+        ]
         assert (8080, "TCP") not in port_protocols, (
             "summarizer must NOT have Vespa egress allowed — its YAML "
-            "only declares Ollama. Cross-contamination across agent "
+            "only declares the chat LLM. Cross-contamination across agent "
             "policies would defeat the per-agent allow-list contract."
         )
+
+    def test_orchestrator_netpol_reaches_the_runtime_and_the_llm(self, emit_dir: Path):
+        """Both share port 8000; each rule reaches its own service."""
+        with open(emit_dir / "orchestrator_agent-egress-netpol.yaml") as f:
+            doc = yaml.safe_load(f)
+        assert _destinations(doc) == [
+            ("cogniverse", "cogniverse-runtime", 8000, "TCP"),
+            ("cogniverse", "cogniverse-vllm-llm-student", 8000, "TCP"),
+            ("kube-system", "kube-dns", 53, "UDP"),
+            ("kube-system", "kube-dns", 53, "TCP"),
+        ]
 
     def test_pod_selector_scopes_to_specific_agent(self, emit_dir: Path):
         # Each NetworkPolicy must select only its own agent's pods.
@@ -225,6 +256,75 @@ class TestEmitFromRealRepo:
             doc2["spec"]["podSelector"]["matchLabels"]["cogniverse-agent"]
             == "summarizer_agent"
         )
+
+
+class TestAddressResolution:
+    """A rule naming a service reaches that service; a ``localhost`` rule
+    reaches the services on its port that no rule names."""
+
+    def _emit(self, tmp_path: Path, egress: str, *service_map: str) -> dict:
+        policy_dir = tmp_path / "policies"
+        policy_dir.mkdir()
+        (policy_dir / "probe_agent.yaml").write_text(
+            f"network_policies:\n  egress:\n{egress}  deny_all_other: true\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / "netpols"
+        args = [
+            "--mode",
+            "egress-netpol",
+            "--tenant-id",
+            "any",
+            "--policy-dir",
+            str(policy_dir),
+            "--output-dir",
+            str(out),
+        ]
+        for entry in service_map:
+            args += ["--service-map", entry]
+        result = _run_cli(args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    def test_rules_sharing_a_port_reach_their_own_services(self, tmp_path: Path):
+        summary = self._emit(
+            tmp_path,
+            "    - {host: cogniverse-vllm-llm-student, port: 8000}\n"
+            "    - {host: localhost, port: 8000}\n",
+            "llm=cogniverse/cogniverse-vllm-llm-student:8000",
+            "runtime=cogniverse/cogniverse-runtime:8000",
+        )
+
+        assert summary["skipped"] == []
+        doc = yaml.safe_load(
+            (tmp_path / "netpols" / "probe_agent-egress-netpol.yaml").read_text()
+        )
+        assert _destinations(doc) == [
+            ("cogniverse", "cogniverse-vllm-llm-student", 8000, "TCP"),
+            ("cogniverse", "cogniverse-runtime", 8000, "TCP"),
+            ("kube-system", "kube-dns", 53, "UDP"),
+            ("kube-system", "kube-dns", 53, "TCP"),
+        ]
+
+    def test_a_rule_naming_an_unmapped_service_is_not_matched_by_port(
+        self, tmp_path: Path
+    ):
+        summary = self._emit(
+            tmp_path,
+            "    - {host: cogniverse-vllm-llm-student, port: 8000}\n",
+            "runtime=cogniverse/cogniverse-runtime:8000",
+        )
+
+        assert summary["written"] == []
+        assert summary["skipped"] == [
+            {
+                "agent": "probe_agent",
+                "reason": (
+                    "egress rules ['cogniverse-vllm-llm-student:8000'] not in "
+                    "--service-map"
+                ),
+            }
+        ]
 
 
 class TestSkipBehavior:

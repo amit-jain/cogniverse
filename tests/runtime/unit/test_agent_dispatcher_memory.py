@@ -31,7 +31,7 @@ def mock_dispatcher():
     sys_cfg.backend_port = 8080
     sys_cfg.llm_model = "qwen3:4b"
     sys_cfg.embedding_model = "lightonai/DenseOn"
-    sys_cfg.base_url = "http://localhost:11434"
+    sys_cfg.base_url = "http://cogniverse-vllm-llm-student:8000/v1"
 
     from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 
@@ -100,6 +100,72 @@ class TestInitAgentMemory:
         assert call["backend_port"] == 8080
         assert call["config_manager"] is mock_dispatcher._config_manager
         assert call["schema_loader"] is mock_dispatcher._schema_loader
+
+    @staticmethod
+    def _primary(monkeypatch, api_base):
+        from types import SimpleNamespace
+
+        from cogniverse_foundation.config.unified_config import LLMEndpointConfig
+
+        primary = LLMEndpointConfig(
+            model="openai/google/gemma-4-e4b-it", api_base=api_base
+        )
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config",
+            lambda **k: SimpleNamespace(
+                get_llm_config=lambda: SimpleNamespace(primary=primary)
+            ),
+        )
+
+    def test_memory_llm_is_the_primary_endpoint(self, mock_dispatcher, monkeypatch):
+        self._primary(monkeypatch, "http://cogniverse-vllm-llm-student:8000/v1")
+        agent = _MemoryAgentStub()
+
+        mock_dispatcher._init_agent_memory(agent, "test_agent", "acme")
+
+        assert [
+            (c["llm_model"], c["llm_base_url"]) for c in agent.initialize_calls
+        ] == [("google/gemma-4-e4b-it", "http://cogniverse-vllm-llm-student:8000/v1")]
+
+    def test_memory_llm_is_the_system_base_url_without_a_primary_api_base(
+        self, mock_dispatcher, monkeypatch
+    ):
+        self._primary(monkeypatch, None)
+        mock_dispatcher._config_manager.get_system_config.return_value.base_url = (
+            "http://llm.internal:8000/v1"
+        )
+        agent = _MemoryAgentStub()
+
+        mock_dispatcher._init_agent_memory(agent, "test_agent", "acme")
+
+        assert [c["llm_base_url"] for c in agent.initialize_calls] == [
+            "http://llm.internal:8000/v1"
+        ]
+
+    def test_no_llm_endpoint_skips_memory_init_naming_the_keys(
+        self, mock_dispatcher, monkeypatch, caplog
+    ):
+        import logging
+
+        self._primary(monkeypatch, None)
+        mock_dispatcher._config_manager.get_system_config.return_value.base_url = ""
+        agent = _MemoryAgentStub()
+
+        with caplog.at_level(
+            logging.WARNING, logger="cogniverse_runtime.agent_dispatcher"
+        ):
+            mock_dispatcher._init_agent_memory(agent, "test_agent", "acme")
+
+        assert agent.initialize_calls == []
+        assert agent.set_tenant_calls == ["acme"]
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "cogniverse_runtime.agent_dispatcher"
+        ] == [
+            "Failed to initialize memory for test_agent (tenant=acme): memory "
+            "needs the LLM endpoint: set llm_config.primary.api_base or base_url"
+        ]
 
     def test_sets_tenant_for_context(self, mock_dispatcher):
         """The helper must always call ``set_tenant_for_context`` so

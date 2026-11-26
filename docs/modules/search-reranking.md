@@ -23,7 +23,7 @@ The Search & Reranking Module provides intelligent post-retrieval result optimiz
 
 ### Key Features
 - **Multi-Modal Reranking**: Cross-modal relevance, temporal alignment, complementarity analysis
-- **Learned Reranking**: LiteLLM-based neural rerankers (Cohere, Jina, Together AI, Ollama)
+- **Learned Reranking**: LiteLLM-based neural rerankers (Cohere, Jina, Together AI, self-hosted OpenAI-compatible)
 - **Hybrid Fusion**: Weighted ensemble, cascade, and consensus strategies
 - **Configurable Backend**: Pure heuristic, pure learned, or hybrid approaches
 - **Search Service**: Unified search orchestration with query encoding and backend integration
@@ -80,7 +80,7 @@ flowchart TB
     InitialResults --> Strategy["<span style='color:#000'>Strategy Selection (search router)<br/>• Reads reranking strategy from config<br/>• Routes to appropriate reranker</span>"]
 
     Strategy --> Heuristic["<span style='color:#000'>Heuristic Reranker<br/>• Cross-modal<br/>• Temporal<br/>• Complementary<br/>• Diversity</span>"]
-    Strategy --> Learned["<span style='color:#000'>Learned Reranker<br/>• LiteLLM API<br/>• Cohere<br/>• Together AI<br/>• Jina AI<br/>• Ollama local</span>"]
+    Strategy --> Learned["<span style='color:#000'>Learned Reranker<br/>• LiteLLM API<br/>• Cohere<br/>• Together AI<br/>• Jina AI<br/>• Self-hosted</span>"]
     Strategy --> Hybrid["<span style='color:#000'>Hybrid Reranker<br/>• Weighted<br/>• Cascade<br/>• Consensus</span>"]
 
     Heuristic --> Reranked["<span style='color:#000'>Reranked Results top_n<br/>• Updated relevance scores<br/>• Modality-aware ordering<br/>• Diversity optimization</span>"]
@@ -454,7 +454,7 @@ class LearnedReranker:
     - Cohere: rerank-english-v3.0
     - Together AI: Llama-Rank (ColBERT-style)
     - Jina AI: jina-reranker-v2-base-multilingual
-    - Ollama: bge-reranker-v2-m3, mxbai-rerank-large-v2
+    - Self-hosted OpenAI-compatible (api_base): bge-reranker-v2-m3, mxbai-rerank-large-v2
     - Any LiteLLM-supported reranker
     """
 
@@ -479,9 +479,9 @@ class LearnedReranker:
             "model": "cohere",
             "supported_models": {
               "cohere": "cohere/rerank-english-v3.0",
-              "ollama_bge": "openai/bge-reranker-v2-m3"
+              "bge": "openai/bge-reranker-v2-m3"
             },
-            "api_base": "http://localhost:11434/v1"  # For Ollama (OpenAI-compat endpoint)
+            "api_base": "http://<reranker-host>:8000/v1"  # self-hosted OpenAI-compatible reranker
           }
         }
         """
@@ -520,7 +520,7 @@ async def rerank(
 
 - Unified API for all reranking models
 
-- For Ollama: uses OpenAI-compatible endpoint with custom `api_base`
+- Self-hosted rerankers: `openai/<model>` against the OpenAI-compatible endpoint in `api_base`
 
 - On failure, `rerank`/`rerank_sync` log the error and **re-raise** — they do not
   silently fall back to the original order. Callers that want a heuristic
@@ -736,16 +736,16 @@ numbers.
 }
 ```
 
-**Pure Learned (Ollama Local)**:
+**Pure Learned (Self-hosted)**:
 ```json
 {
   "reranking": {
     "enabled": true,
-    "model": "ollama_bge",
+    "model": "bge",
     "supported_models": {
-      "ollama_bge": "openai/bge-reranker-v2-m3"
+      "bge": "openai/bge-reranker-v2-m3"
     },
-    "api_base": "http://localhost:11434/v1"
+    "api_base": "http://<reranker-host>:8000/v1"
   }
 }
 ```
@@ -770,11 +770,11 @@ The hybrid settings below apply to requests that select the `hybrid` strategy.
 {
   "reranking": {
     "enabled": true,
-    "model": "ollama_bge",
+    "model": "bge",
     "supported_models": {
-      "ollama_bge": "openai/bge-reranker-v2-m3"
+      "bge": "openai/bge-reranker-v2-m3"
     },
-    "api_base": "http://localhost:11434/v1",
+    "api_base": "http://<reranker-host>:8000/v1",
     "hybrid_strategy": "cascade"
   }
 }
@@ -1028,12 +1028,12 @@ these as starting points to validate against your own deployment.
 - Cost: ~$0.002 per 1000 docs
 - Rate limits: API-dependent
 
-**Learned Reranking (Ollama Local)**:
+**Learned Reranking (Self-hosted)**:
 
 - Latency: 100-300ms for 100 results
 - Memory: 2-4GB (model loaded)
 - CPU/GPU: Medium-High
-- Cost: Free (local inference)
+- Cost: no per-call fee (self-hosted inference)
 
 **Hybrid Cascade**:
 
@@ -1256,7 +1256,7 @@ print(f"Learned: {time*1000:.1f}ms")  # dominated by the network round-trip to t
 
 2. Experiment with `MultiModalReranker` to understand heuristic scoring
 
-3. Try `LearnedReranker` with Ollama for local neural reranking
+3. Try `LearnedReranker` with a self-hosted `bge` reranker
 
 4. Compare `HybridReranker` strategies with A/B tests
 

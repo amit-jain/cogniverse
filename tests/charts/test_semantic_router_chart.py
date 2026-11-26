@@ -555,9 +555,9 @@ def test_the_agent_side_cache_reads_the_same_bounds():
 def test_semantic_cache_embedding_runtime_configured():
     # Without mmbert_model_path + preload the embedding runtime never reaches
     # ready and the router silently bypasses the cache.
-    semantic = _sr_config(_render())["global"]["model_catalog"][
-        "embeddings"
-    ]["semantic"]
+    semantic = _sr_config(_render())["global"]["model_catalog"]["embeddings"][
+        "semantic"
+    ]
     assert semantic["mmbert_model_path"] == "models/mmbert-embed-32k-2d-matryoshka"
     assert semantic["embedding_config"]["model_type"] == "mmbert"
     assert semantic["embedding_config"]["preload_embeddings"] is True
@@ -840,9 +840,7 @@ def test_router_image_falls_back_to_tag_when_digest_cleared():
     # reads.
     values = yaml.safe_load((CHART_PATH / "values.yaml").read_text())
     image = values["semanticRouter"]["router"]["image"]
-    fallen_back = _router_image(
-        _render("semanticRouter.router.image.digest=")
-    )
+    fallen_back = _router_image(_render("semanticRouter.router.image.digest="))
     assert fallen_back == f"{image['repository']}:{image['tag']}"
 
 

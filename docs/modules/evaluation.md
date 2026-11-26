@@ -1475,7 +1475,7 @@ from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
 
 judge = LLMJudgeCore(
     model_name="google/gemma-4-e4b-it",
-    base_url="http://localhost:11434",
+    base_url="http://localhost:29010/v1",
 )
 score, explanation = judge._extract_score_from_response("Score: 8/10. Relevant.")
 # score == 0.8
@@ -1868,7 +1868,7 @@ monitor = QualityMonitor(
     tenant_id="your_org:production",
     runtime_url="http://localhost:8000",
     phoenix_http_endpoint="http://localhost:6006",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     llm_model="google/gemma-4-e4b-it",
     golden_dataset_path="data/testset/evaluation/video_search_queries.csv",
     thresholds=QualityThresholds(live_score_floor=0.6),

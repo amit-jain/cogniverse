@@ -42,7 +42,7 @@ ITEMS = [
 @pytest.mark.integration
 @pytest.mark.requires_lm
 async def test_generated_router_queries_read_as_real_search_phrasing(
-    ensure_host_ollama, dspy_test_lm
+    ensure_served_llms, dspy_test_lm
 ):
     tracker = GenerationTracker(
         optimizer="router_queries", target_count=12, floor_count=1

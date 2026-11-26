@@ -191,8 +191,6 @@ spec:
           value: "http://cogniverse-vespa:8080"
         - name: PHOENIX_ENDPOINT
           value: "http://cogniverse-phoenix:6006"
-        - name: OLLAMA_ENDPOINT
-          value: "http://cogniverse-ollama:11434"
         resources:
           requests:
             memory: "16Gi"

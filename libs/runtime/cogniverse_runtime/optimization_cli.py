@@ -7237,9 +7237,10 @@ def run_egress_netpol(
             ``templates/agent-egress/`` so helm applies them at
             deploy time.
         service_map: Logical service name → ``namespace/service-name:port``
-            mapping (e.g. ``vespa=cogniverse/vespa-service:8080``). The
-            policy YAML's ``localhost:N`` entries are matched by port
-            against this map's values; the resulting NetworkPolicy uses
+            mapping (e.g. ``vespa=cogniverse/vespa-service:8080``). A policy
+            rule whose host:port is a mapped service's name and port reaches
+            that service; a ``localhost:N`` rule reaches the mapped services
+            on port N that no rule names. The resulting NetworkPolicy uses
             podSelectors that target those services.
         namespace: k8s namespace the NetworkPolicy lives in.
         pod_app_label: ``app=`` label that selects cogniverse pods in
@@ -7260,10 +7261,7 @@ def run_egress_netpol(
     out = _Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    # Build a port → (svc-namespace, svc-name, svc-port) lookup so the
-    # localhost:N entries in the YAMLs can be resolved to the right
-    # in-cluster service.
-    port_to_service: Dict[int, Dict[str, Any]] = {}
+    services: List[Dict[str, Any]] = []
     for logical, target in service_map.items():
         # Format: "namespace/service-name:port"
         try:
@@ -7275,18 +7273,19 @@ def run_egress_netpol(
                 f"--service-map {logical}={target!r} is malformed; expected "
                 "'namespace/service:port'"
             ) from exc
-        port_to_service[port] = {
-            "logical": logical,
-            "namespace": svc_namespace,
-            "service": svc_name,
-            "port": port,
-        }
+        services.append(
+            {
+                "logical": logical,
+                "namespace": svc_namespace,
+                "service": svc_name,
+                "port": port,
+            }
+        )
 
     written: List[str] = []
     skipped: List[Dict[str, str]] = []
 
-    # First pass: read every eligible policy + collect (agent, [egress_rules]).
-    per_agent_rules: List[tuple] = []  # (agent_name, [egress_rules])
+    eligible: List[tuple] = []  # (agent_name, [policy egress rules])
     for yaml_path in sorted(_Path(policy_dir).glob("*.yaml")):
         agent_name = yaml_path.stem
         with open(yaml_path) as f:
@@ -7296,16 +7295,42 @@ def run_egress_netpol(
         if not netpols.get("deny_all_other"):
             skipped.append({"agent": agent_name, "reason": "deny_all_other not set"})
             continue
+        eligible.append((agent_name, netpols.get("egress") or []))
 
+    def _address(rule: Dict[str, Any]) -> tuple:
+        return rule.get("host"), int(rule.get("port", 0))
+
+    # A service some rule names by its own address is reached only by that name.
+    named = {
+        _address(rule)
+        for _agent, rules in eligible
+        for rule in rules
+        if any(_address(rule) == (s["service"], s["port"]) for s in services)
+    }
+
+    def _targets(rule: Dict[str, Any]) -> List[Dict[str, Any]]:
+        host, port = _address(rule)
+        if (host, port) in named:
+            return [s for s in services if (s["service"], s["port"]) == (host, port)]
+        if host != "localhost":
+            return []
+        return [
+            s
+            for s in services
+            if s["port"] == port and (s["service"], s["port"]) not in named
+        ]
+
+    per_agent_rules: List[tuple] = []  # (agent_name, [egress_rules])
+    for agent_name, policy_rules in eligible:
         egress_rules: List[Dict[str, Any]] = []
-        unmapped_ports: List[int] = []
-        for rule in netpols.get("egress") or []:
-            port = int(rule.get("port", 0))
-            svc = port_to_service.get(port)
-            if svc is None:
-                unmapped_ports.append(port)
+        unmapped: List[str] = []
+        for rule in policy_rules:
+            targets = _targets(rule)
+            if not targets:
+                host, port = _address(rule)
+                unmapped.append(f"{host}:{port}")
                 continue
-            egress_rules.append(
+            egress_rules.extend(
                 {
                     "to": [
                         {
@@ -7324,15 +7349,15 @@ def run_egress_netpol(
                         }
                     ],
                 }
+                for svc in targets
             )
 
-        if unmapped_ports:
+        if unmapped:
             skipped.append(
                 {
                     "agent": agent_name,
                     "reason": (
-                        f"egress ports {sorted(set(unmapped_ports))} not in "
-                        "--service-map"
+                        f"egress rules {sorted(set(unmapped))} not in --service-map"
                     ),
                 }
             )
@@ -7655,7 +7680,7 @@ def build_parser() -> argparse.ArgumentParser:
     #       --policy-dir configs/agent_policies/ \
     #       --output-dir charts/cogniverse/templates/networkpolicies/ \
     #       --service-map vespa=cogniverse/vespa-service:8080 \
-    #       --service-map llm=cogniverse/llm-service:11434
+    #       --service-map llm=cogniverse/cogniverse-vllm-llm-student:8000
     parser.add_argument(
         "--policy-dir",
         default="configs/agent_policies",

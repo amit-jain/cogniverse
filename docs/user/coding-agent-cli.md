@@ -265,7 +265,7 @@ Today wired:
 | `coding_agent` | Code execution sandboxed via the existing OpenShell SDK exec path. |
 | `orchestrator_agent` | A2A sub-agent calls flow through `make_http_client("orchestrator_agent")`. |
 | `search_agent` | Policy file in place; outbound httpx client to be migrated through the dispatcher's `make_http_client` per the same pattern as orchestrator. |
-| `summarizer_agent` | Policy file in place; LLM endpoint allow-listed via Ollama (port 11434). |
+| `summarizer_agent` | Policy file in place; its LLM egress rule admits the deployment's chat-model endpoint. |
 | `routing_agent` | Policy file in place; same pattern as summarizer. |
 
 The remaining agents (search/summarizer/routing) keep the existing httpx

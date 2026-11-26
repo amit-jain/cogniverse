@@ -123,8 +123,8 @@ Bind for 0.0.0.0:28000 failed: port is already allocated
 
 `cogniverse up` maps a fixed set of host ports through the k3d loadbalancer:
 `8080`/`19071` (Vespa), `28000` (runtime), `28400` (web client), `26006`
-(Phoenix), `4317` (OTLP), `11434` (Ollama), `2746` (Argo), plus `29001`-`29011`
-for inference sidecars.
+(Phoenix), `4317` (OTLP), `2746` (Argo), plus `29001`-`29011` for inference
+sidecars.
 
 `cogniverse start` checks the stored mappings of a stopped load balancer before
 starting any cluster node. If a port is occupied, it reports the host port and
@@ -133,7 +133,7 @@ started.
 
 ```bash
 # Find what's holding a conflicting port
-lsof -nP -iTCP:11434 -sTCP:LISTEN
+lsof -nP -iTCP:28000 -sTCP:LISTEN
 
 # Choice 1: free or reconfigure the host listener, then resume the cluster
 cogniverse start --name cogniverse
@@ -141,14 +141,14 @@ cogniverse start --name cogniverse
 
 k3d's experimental edit command can add a published port, but it cannot remove
 or remap one on an existing cluster. Setting `COGNIVERSE_K3D_EXCLUDE_PORTS`
-after creation therefore does not change its mappings. To keep a host Ollama
-listener on `11434`, preserve any cluster-local data and recreate the cluster
-without the conflicting mapping:
+after creation therefore does not change its mappings. To keep a host listener
+on a mapped port, preserve any cluster-local data and recreate the cluster
+without that mapping:
 
 ```bash
 # Choice 2: remove the existing cluster only after preserving required data
 k3d cluster delete cogniverse
-export COGNIVERSE_K3D_EXCLUDE_PORTS=11434
+export COGNIVERSE_K3D_EXCLUDE_PORTS=<port>
 cogniverse up
 ```
 

@@ -26,7 +26,6 @@ DEFAULT_PORTS = [
     28400,
     26006,
     4317,
-    11434,
     2746,
     29001,
     29002,
@@ -41,7 +40,6 @@ _SERVICE_BY_NODE_PORT = {
     4317: "OTLP",
     6443: "Kubernetes API",
     8080: "Vespa",
-    11434: "LLM (Ollama)",
     19071: "Vespa",
     26006: "Phoenix",
     2746: "Argo",
@@ -260,7 +258,6 @@ def create_cluster(
     name: str = CLUSTER_NAME,
     ports: list[int | str] | None = None,
     *,
-    exclude_ports: list[int] | None = None,
     workspace_path: str | None = None,
     share_hf_cache: bool = True,
     share_host_storage: bool = True,
@@ -268,8 +265,6 @@ def create_cluster(
     """Create a k3d cluster with port mappings and workspace volume.
 
     Each port gets a ``-p`` flag mapping it through the load balancer.
-    Use *exclude_ports* to skip ports that are already in use on the host
-    (e.g., 11434 when host LM is running).
     *workspace_path* mounts the project root into the k3d node at
     ``/cogniverse-src`` for devMode volume access.
 
@@ -292,8 +287,7 @@ def create_cluster(
     - ``DEFAULT_PORTS`` plus the env ``COGNIVERSE_K3D_EXTRA_PORTS``
       (additive).
 
-    Then ``exclude_ports`` and the env ``COGNIVERSE_K3D_EXCLUDE_PORTS``
-    are subtracted.
+    Then the env ``COGNIVERSE_K3D_EXCLUDE_PORTS`` is subtracted.
 
     On AMD hosts (/dev/kfd present) bind-mounts /dev/kfd and /dev/dri
     into the k3d server so in-cluster pods can enumerate the GPU.
@@ -306,10 +300,7 @@ def create_cluster(
             ports = list(DEFAULT_PORTS) + _parse_port_csv(
                 os.environ.get("COGNIVERSE_K3D_EXTRA_PORTS")
             )
-    env_exclude = _parse_port_csv(os.environ.get("COGNIVERSE_K3D_EXCLUDE_PORTS"))
-    drop = set(env_exclude)
-    if exclude_ports:
-        drop.update(exclude_ports)
+    drop = set(_parse_port_csv(os.environ.get("COGNIVERSE_K3D_EXCLUDE_PORTS")))
     if drop:
         ports = [p for p in ports if p not in drop]
     cmd = [

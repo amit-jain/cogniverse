@@ -2822,6 +2822,46 @@ class TestEnsureMemoryForTenant:
         assert kwargs["tenant_id"] == "acme:prod"
         assert kwargs["agent_name"] == "orchestrator_agent"
 
+    def test_an_endpoint_without_api_base_skips_init_naming_the_key(
+        self, orchestrator_agent, caplog
+    ):
+        orchestrator_agent._config_manager.get_system_config = Mock(
+            return_value=self._system_config()
+        )
+        cfg = MagicMock()
+        cfg.get_llm_config.return_value.resolve.return_value = LLMEndpointConfig(
+            model="openai/google/gemma-4-e4b-it", api_base=None
+        )
+        bootstrap = MagicMock(backend_url="http://vespa", backend_port=8080)
+        initialized_before = set(orchestrator_agent._memory_initialized_tenants)
+        with (
+            patch("cogniverse_foundation.config.utils.get_config", return_value=cfg),
+            patch(
+                "cogniverse_foundation.config.bootstrap.BootstrapConfig"
+                ".from_environment",
+                return_value=bootstrap,
+            ),
+            patch.object(OrchestratorAgent, "initialize_memory", autospec=True) as init,
+            caplog.at_level(
+                logging.WARNING, logger="cogniverse_agents.orchestrator_agent"
+            ),
+        ):
+            orchestrator_agent._ensure_memory_for_tenant("acme:prod")
+
+        assert init.call_args_list == []
+        assert orchestrator_agent._memory_initialized_tenants == initialized_before
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "cogniverse_agents.orchestrator_agent"
+        ] == [
+            "Memory initialization failed for tenant 'acme:prod': "
+            "orchestrator_agent memory needs the LLM endpoint: set "
+            "llm_config.primary.api_base or "
+            "llm_config.overrides.orchestrator_agent.api_base. "
+            "Continuing without memory support."
+        ]
+
     def test_second_call_for_same_tenant_is_a_noop(self, orchestrator_agent):
         orchestrator_agent._memory_initialized_tenants.add("acme:prod")
         with patch.object(
@@ -3137,6 +3177,7 @@ class TestOrchestrationTerminalOutcome:
             "backend_host": "http://localhost",
             "backend_port": 8080,
             "llm_model": "test-llm",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000/v1",
             "embedder_base_url": "http://localhost:8000",
             "config_manager": MagicMock(),
             "schema_loader": MagicMock(),

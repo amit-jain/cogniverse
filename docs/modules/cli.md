@@ -138,7 +138,7 @@ cogniverse status
 cogniverse logs runtime --follow
 ```
 
-`up` accepts `--llm {auto,builtin,external}` (default `auto`, which probes `localhost:11434` for a host LLM before falling back to the chart's builtin model) and `--image-source` to override the workspace directory used for image builds. `logs` targets one of `runtime`, `web`, `vespa`, `phoenix`, `llm`, `argo`; `logs llm` checks for the `cogniverse-llm` statefulset first and prints a notice instead of erroring when the stack is running in external-LLM mode (no builtin pod).
+`up` accepts `--llm {builtin,external}` and `--image-source` to override the workspace directory used for image builds. `builtin` (the default) serves the chat model from the in-cluster vLLM student pod; `external` requires `--llm-url`, which becomes `runtime.primaryLLM.apiBase`, and disables the student. `logs` targets one of `runtime`, `web`, `vespa`, `phoenix`, `llm`, `argo`.
 
 Services with no NodePort — currently the Argo server (it runs in its own namespace) reachable at `localhost:2746` — are bridged by detached, self-restarting `kubectl port-forward` daemons recorded in `/tmp/cogniverse-port-forwards.pids`. `up` and `start` establish them when the resolved cluster is the canonical dev cluster; each first reaps the daemons a prior run recorded, so repeated runs never orphan an earlier restart-loop still retrying its bind. `down` and `stop` reap them for that same cluster.
 

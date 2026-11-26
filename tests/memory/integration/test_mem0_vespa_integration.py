@@ -295,7 +295,7 @@ class TestMem0VespaIntegration:
 
         # Add memory with infer=False — same convention test_delete_memory
         # uses. infer=True routes through Mem0's LLM fact-extraction pass,
-        # which on the local Ollama qwen2.5:7b sometimes returns no facts
+        # which sometimes returns no facts
         # and ``add_memory`` returns ``None`` (documented behaviour). This
         # test exercises the update→search round-trip, not LLM extraction;
         # ``infer=False`` is the right contract.

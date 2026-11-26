@@ -414,9 +414,9 @@ memory_manager = Mem0MemoryManager(tenant_id=tenant_id)
 memory_manager.initialize(
     backend_host="http://localhost",
     backend_port=8080,
-    llm_model="qwen2.5:0.5b",
+    llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8001",
     config_manager=config_manager,
     schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

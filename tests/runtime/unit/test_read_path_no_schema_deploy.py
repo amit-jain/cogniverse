@@ -90,6 +90,39 @@ def test_lazy_init_raises_actionable_error_when_denseon_missing(monkeypatch):
         )
 
 
+def test_lazy_init_uses_the_primary_api_base(_stub_get_config, monkeypatch):
+    monkeypatch.delenv("LLM_ENDPOINT", raising=False)
+    mgr = _FakeMgr()
+
+    memory_init.lazy_init_memory(mgr, "acme:prod", _FakeConfigManager())
+
+    assert (mgr.init_kwargs["llm_model"], mgr.init_kwargs["llm_base_url"]) == (
+        "m",
+        "http://lm/v1",
+    )
+
+
+def test_lazy_init_without_an_llm_endpoint_raises_naming_the_key(monkeypatch):
+    monkeypatch.delenv("LLM_ENDPOINT", raising=False)
+    monkeypatch.setattr(
+        memory_init,
+        "get_config",
+        lambda tenant_id, config_manager: {
+            "llm_config": {"primary": {"model": "openai/m"}}
+        },
+    )
+    mgr = _FakeMgr()
+
+    with pytest.raises(RuntimeError) as excinfo:
+        memory_init.lazy_init_memory(mgr, "acme:prod", _FakeConfigManager())
+
+    assert str(excinfo.value) == (
+        "Failed to lazy-init Mem0 for tenant acme:prod: Mem0 lazy-init needs "
+        "the LLM endpoint: set llm_config.primary.api_base or LLM_ENDPOINT"
+    )
+    assert mgr.init_kwargs is None
+
+
 def test_lazy_init_defaults_to_auto_create_for_write_paths(_stub_get_config):
     mgr = _FakeMgr()
     memory_init.lazy_init_memory(mgr, "acme:prod", _FakeConfigManager())

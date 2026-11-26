@@ -163,8 +163,8 @@ def pytest_collection_modifyitems(items):
 
     for item in items:
         roles: set[str] = set()
-        fixture_requested = "ensure_host_ollama" in item.fixturenames
-        directly_requested = "ensure_host_ollama" in item._fixtureinfo.initialnames
+        fixture_requested = "ensure_served_llms" in item.fixturenames
+        directly_requested = "ensure_served_llms" in item._fixtureinfo.initialnames
         if fixture_requested:
             roles.add("primary")
         if item.get_closest_marker("requires_lm") is not None:
@@ -184,7 +184,7 @@ def pytest_collection_modifyitems(items):
             continue
         item._cogniverse_lm_roles = frozenset(roles)
         if not fixture_requested:
-            item.fixturenames.insert(0, "ensure_host_ollama")
+            item.fixturenames.insert(0, "ensure_served_llms")
 
     for node, marker in stale_stack_markers:
         if marker in node.own_markers:
@@ -221,7 +221,7 @@ def pytest_collection_modifyitems(items):
 def pytest_runtest_setup(item):
     """Runtime LM gate for ``requires_lm``-marked tests.
 
-    Collection injects ``ensure_host_ollama`` only for LM-marked tests.
+    Collection injects ``ensure_served_llms`` only for LM-marked tests.
     ``trylast=True`` lets pytest provision the selected exact endpoints before
     this hook verifies that the primary endpoint remains reachable.
     """
@@ -871,8 +871,13 @@ def _complete_primary_only_lm_config(config_path: Path) -> None:
 
 
 @pytest.fixture(scope="session")
-def ensure_host_ollama(request, cogniverse_test_config):
-    """Guarantee only the exact production LM roles selected by tests."""
+def ensure_served_llms(request, cogniverse_test_config):
+    """Point the session at the served chat LMs the collected tests need.
+
+    Resolves each selected role (primary, and the leased teacher when a test
+    needs it) to the remote endpoint serving its exact model, writes them into
+    a session config, and restores the environment on teardown.
+    """
     from tests.utils.hermetic_llm import (
         MODEL,
         TEACHER_MODEL,

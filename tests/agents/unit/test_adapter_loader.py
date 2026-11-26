@@ -120,9 +120,8 @@ def _config_json_primary_api_base() -> str:
     from pathlib import Path
 
     # Read the EFFECTIVE config the ConfigManager resolves — the session
-    # fixture rewrites the primary endpoint to host Ollama when the
-    # production LM is unreachable and points COGNIVERSE_CONFIG at that
-    # rewritten copy. Reading configs/config.json directly would compare the
+    # fixture rewrites the primary endpoint to the served test LM and points
+    # COGNIVERSE_CONFIG at that rewritten copy. Reading configs/config.json directly would compare the
     # bound LM against a stale endpoint whenever the rewrite fired.
     cfg_path = os.environ.get("COGNIVERSE_CONFIG") or "configs/config.json"
     cfg = json.loads(Path(cfg_path).read_text())

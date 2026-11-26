@@ -53,7 +53,6 @@ scripts/
 ├── Deployment & Setup
 │   ├── deploy_json_schema.py         # Deploy single JSON schema
 │   ├── provision_tenant.py           # Entry point for cogniverse_runtime.provision_tenant
-│   ├── setup_ollama.py               # Ollama model setup
 │   └── setup_gliner.py               # GLiNER setup
 │   (bulk schema deploy flows through the runtime admin API:
 │    POST /admin/profiles/{profile}/deploy — see charts/cogniverse/

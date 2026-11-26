@@ -1060,8 +1060,11 @@ uv run python -m cogniverse_runtime.optimization_cli \
   --policy-dir configs/agent_policies/ \
   --output-dir charts/cogniverse/templates/networkpolicies/ \
   --service-map vespa=cogniverse/vespa-service:8080 \
-  --service-map llm=cogniverse/llm-service:11434
+  --service-map llm=cogniverse/cogniverse-vllm-llm-student:8000
 ```
+
+A policy rule whose host:port is a mapped service's name and port reaches that service; a
+`localhost:N` rule reaches the mapped services on port N that no rule names.
 
 Two emit modes:
 - **Per-agent** (default): one `NetworkPolicy` per agent, selecting on `app=<pod_app_label>,
@@ -1880,7 +1883,7 @@ validate_training_data(training_data, required)
 
 ## DSPy Agent Optimization Infrastructure
 
-The `libs/agents/cogniverse_agents/optimizer/` package provides infrastructure for running DSPy optimization with configurable model providers (Modal GPU, local Ollama, cloud APIs).
+The `libs/agents/cogniverse_agents/optimizer/` package provides infrastructure for running DSPy optimization with configurable model providers (Modal GPU, in-cluster vLLM, cloud APIs).
 
 **Location:** `libs/agents/cogniverse_agents/optimizer/`
 
@@ -1898,7 +1901,7 @@ flowchart TB
     subgraph "LLM Factory"
         Factory["<span style='color:#000'>create_dspy_lm()</span>"]
         Modal["<span style='color:#000'>Modal (OpenAI-compatible)</span>"]
-        Local["<span style='color:#000'>Ollama / Local</span>"]
+        Local["<span style='color:#000'>vLLM (in-cluster)</span>"]
         API["<span style='color:#000'>Anthropic / OpenAI</span>"]
     end
 
@@ -1942,16 +1945,16 @@ flowchart TB
 
 **Location:** `libs/foundation/cogniverse_foundation/config/llm_factory.py`
 
-All DSPy LM creation goes through the centralized `create_dspy_lm()` factory. Provider is encoded in the model string (LiteLLM convention). The Cogniverse chart always emits `openai/<bare-model>` for every in-cluster backend (vLLM or Ollama); the actual destination is selected by `api_base`. External SaaS providers use their own litellm prefix (`anthropic/`, `together/`, etc.).
+All DSPy LM creation goes through the centralized `create_dspy_lm()` factory. Provider is encoded in the model string (LiteLLM convention). The Cogniverse chart emits `openai/<bare-model>` for the vLLM-served primary LLM; the actual destination is selected by `api_base`. External SaaS providers use their own litellm prefix (`anthropic/`, `together/`, etc.).
 
 ```python
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 
-# Local Ollama (modern Ollama exposes /v1/chat/completions; use openai/ prefix)
+# vLLM student (OpenAI-compatible, so the openai/ prefix)
 local_lm = create_dspy_lm(LLMEndpointConfig(
-    model="openai/llama3:8b",
-    api_base="http://localhost:11434/v1",
+    model="openai/google/gemma-4-e4b-it",
+    api_base="http://localhost:29010/v1",
 ))
 
 # Modal (OpenAI-compatible endpoint)
@@ -1981,7 +1984,7 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
   "llm_config": {
     "primary": {
       "model": "openai/google/gemma-4-e4b-it",
-      "api_base": "http://localhost:11434/v1",
+      "api_base": "http://localhost:29010/v1",
       "api_key": "placeholder-no-auth-needed"
     },
     "teacher": {
@@ -1990,8 +1993,8 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
     },
     "overrides": {
       "orchestrator_agent": {
-        "model": "openai/qwen3:8b",
-        "api_base": "http://localhost:11434/v1",
+        "model": "openai/Qwen/Qwen3-14B-AWQ",
+        "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
       }
     }
@@ -2027,8 +2030,8 @@ optimizer = DSPyAgentPromptOptimizer(config={
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 endpoint_config = LLMEndpointConfig(
-    model="openai/llama3:8b",
-    api_base="http://localhost:11434/v1",
+    model="openai/google/gemma-4-e4b-it",
+    api_base="http://localhost:29010/v1",
 )
 optimizer.initialize_language_model(endpoint_config=endpoint_config)
 

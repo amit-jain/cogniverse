@@ -47,7 +47,7 @@ def unreachable_message(root: str, source: str) -> str:
     """The exact gate failure line for a probe root and endpoint source."""
     return (
         "Exact configured LLM endpoint not reachable. Probed "
-        f"{root}/api/tags, {root}/v1/models (endpoint from {source})"
+        f"{root}/v1/models (endpoint from {source})"
     )
 
 
@@ -136,6 +136,47 @@ def test_lm_fixture_explicit_environment_overrides_missing_config(
     assert llm_fixtures.resolve_bare_model() == hermetic_llm.MODEL
 
 
+def test_only_litellm_provider_prefixes_are_stripped(monkeypatch):
+    """A leading token is stripped only when it names a litellm provider; an
+    HF namespace or any other token is part of the model id."""
+    monkeypatch.setenv("TEST_LLM_API_BASE", "http://127.0.0.1:29110/v1")
+    bare = []
+    for model in (
+        "openai/gpt-4o",
+        "hosted_vllm/Qwen/Qwen3-4B",
+        "google/gemma-4-e4b-it",
+        "ollama_chat/qwen2.5:0.5b",
+        "ollama/qwen2.5:0.5b",
+    ):
+        monkeypatch.setenv("TEST_LLM_MODEL", model)
+        bare.append(llm_fixtures.resolve_bare_model())
+
+    assert bare == [
+        "gpt-4o",
+        "Qwen/Qwen3-4B",
+        "google/gemma-4-e4b-it",
+        "ollama_chat/qwen2.5:0.5b",
+        "ollama/qwen2.5:0.5b",
+    ]
+
+
+def test_the_provider_prefix_is_openai_unless_one_is_set(monkeypatch):
+    monkeypatch.setenv("TEST_LLM_MODEL", "Qwen/Qwen3-4B")
+    monkeypatch.delenv("TEST_LLM_PROVIDER", raising=False)
+    prefixed = []
+    for api_base in ("http://127.0.0.1:29110/v1", "http://127.0.0.1:29110"):
+        monkeypatch.setenv("TEST_LLM_API_BASE", api_base)
+        prefixed.append(llm_fixtures.resolve_prefixed_model())
+    monkeypatch.setenv("TEST_LLM_PROVIDER", "hosted_vllm")
+    prefixed.append(llm_fixtures.resolve_prefixed_model())
+
+    assert prefixed == [
+        "openai/Qwen/Qwen3-4B",
+        "openai/Qwen/Qwen3-4B",
+        "hosted_vllm/Qwen/Qwen3-4B",
+    ]
+
+
 def test_gate_runs_after_session_fixture_setup(monkeypatch):
     monkeypatch.setattr(llm_fixtures, "is_test_lm_available", lambda: True)
 
@@ -180,7 +221,7 @@ class TestSetupPlanIsNotGated:
         assert result.ret == 0
         assert [line for line in result.outlines if "not reachable" in line] == []
 
-    def test_executing_run_still_fails_naming_both_probe_urls(
+    def test_executing_run_still_fails_naming_the_probe_url(
         self, pytester, monkeypatch
     ):
         monkeypatch.setenv("TEST_LLM_API_BASE", f"{DEAD_ROOT}/v1")
@@ -200,6 +241,33 @@ class TestSetupPlanIsNotGated:
         monkeypatch.setenv("TEST_LLM_MODEL", "m")
 
         assert enforce_lm_gate(_MarkedItem(setupplan=True)) is None
+
+    def test_a_plan_only_run_leases_and_resolves_no_teacher(self, monkeypatch):
+        """The lease scales the e2e cluster's GPU pods, so it is recorded here
+        rather than run; an executing run still leases then resolves."""
+        from tests.utils import teacher_lease
+
+        calls: list[str] = []
+        monkeypatch.setattr(
+            teacher_lease, "lease_teacher_for_session", lambda: calls.append("lease")
+        )
+        monkeypatch.setattr(
+            hermetic_llm, "ensure_llm", lambda model: calls.append(f"resolve {model}")
+        )
+
+        def teacher_item(setupplan: bool) -> _MarkedItem:
+            item = _MarkedItem(setupplan=setupplan)
+            item._cogniverse_lm_roles = frozenset({"primary", "teacher"})
+            return item
+
+        llm_fixtures.pytest_runtest_setup(teacher_item(setupplan=True))
+        planned = list(calls)
+        llm_fixtures.pytest_runtest_setup(teacher_item(setupplan=False))
+
+        assert (planned, calls) == (
+            [],
+            ["lease", f"resolve {hermetic_llm.TEACHER_MODEL}"],
+        )
 
 
 @contextmanager
@@ -329,7 +397,7 @@ def _point_at(monkeypatch, root: str) -> None:
 class TestDegradedEndpointFaultContract:
     """A discovered-but-degraded endpoint fails naming what was probed."""
 
-    def test_503_endpoint_fails_with_both_probed_urls(self, monkeypatch):
+    def test_503_endpoint_fails_naming_the_probed_url(self, monkeypatch):
         with _failing_lm_server(503) as (root, requested):
             _point_at(monkeypatch, root)
 
@@ -337,7 +405,7 @@ class TestDegradedEndpointFaultContract:
                 enforce_lm_gate(_MarkedItem())
 
         assert str(error.value) == unreachable_message(root, "TEST_LLM_API_BASE")
-        assert requested == ["/api/tags", "/v1/models"]
+        assert requested == ["/v1/models"]
 
     def test_probe_targets_match_the_urls_the_endpoint_receives(self, monkeypatch):
         with _failing_lm_server(503) as (root, requested):
@@ -346,7 +414,7 @@ class TestDegradedEndpointFaultContract:
 
             assert llm_fixtures.is_test_lm_available() is False
 
-        assert targets == (f"{root}/api/tags", f"{root}/v1/models")
+        assert targets == (f"{root}/v1/models",)
         assert [f"{root}{path}" for path in requested] == list(targets)
 
 
@@ -380,4 +448,4 @@ class TestConcurrentGateEvaluations:
         assert (
             messages == [unreachable_message(root, "TEST_LLM_API_BASE")] * thread_count
         )
-        assert sorted(requested) == sorted(["/api/tags", "/v1/models"] * thread_count)
+        assert requested == ["/v1/models"] * thread_count

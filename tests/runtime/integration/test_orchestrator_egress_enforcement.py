@@ -329,7 +329,7 @@ class TestDeployedRuntimeDispatch:
         assert (excinfo.value.host, excinfo.value.port) == ("127.0.0.2", port)
         assert (
             f"Allow-listed: [localhost:8000/tcp (bound to 127.0.0.1:{port}), "
-            "localhost:11434/tcp]" in str(excinfo.value)
+            "cogniverse-vllm-llm-student:8000/tcp]" in str(excinfo.value)
         )
         assert child_runtime.requests == []
 

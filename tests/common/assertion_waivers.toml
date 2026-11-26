@@ -146,10 +146,13 @@ reason = "The per-segment frame cache round trip and miss, removed with the cach
 
 [[waiver]]
 file = "tests/test_scripts_cli.py"
-max_net_loss = 11
+max_net_loss = 19
 removed_symbols = [
     "scripts/version_bump.py:parse_version",
     "scripts/version_bump.py:format_version",
     "scripts/version_bump.py:bump_version",
+    "scripts/setup_ollama.py:check_ollama_installed",
+    "scripts/setup_ollama.py:check_ollama_running",
+    "scripts/setup_ollama.py:pull_deepseek_model",
 ]
-reason = "Semantic-version parsing and bumping tests, removed with scripts/version_bump.py: package versions come from git tags (hatch-vcs), released with make release."
+reason = "Semantic-version parsing and bumping tests, removed with scripts/version_bump.py: package versions come from git tags (hatch-vcs), released with make release. Ollama install, server and model-pull tests, removed with scripts/setup_ollama.py: chat LMs are served by the cluster's vLLM pods."

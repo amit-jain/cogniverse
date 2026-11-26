@@ -336,8 +336,8 @@
       "cohere": "cohere/rerank-english-v3.0",
       "together_ai": "together_ai/Salesforce/Llama-Rank-V1",
       "jina": "jina/jina-reranker-v2-base-multilingual",
-      "ollama_bge": "openai/bge-reranker-v2-m3",
-      "ollama_mxbai": "openai/mxbai-rerank-large-v2",
+      "bge": "openai/bge-reranker-v2-m3",
+      "mxbai": "openai/mxbai-rerank-large-v2",
       "heuristic": "heuristic"
     }
   },
@@ -847,5 +847,5 @@
       }
     }
   },
-  "base_url": "http://localhost:11434"
+  "base_url": "http://localhost:8101/v1"
 }

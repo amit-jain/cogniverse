@@ -490,7 +490,8 @@ def test_parser_ignores_echoed_command_hints(workflows) -> None:
 
 def test_parser_reads_the_environment_each_selection_runs_under(workflows) -> None:
     """runtime-tests.yml's first integration shard and its admin and platform
-    job: the workflow env on every step and a step env on two."""
+    job run under the workflow env alone; agents-tests.yml's integration step
+    adds a step env to it."""
     runtime = _workflow(workflows, "runtime-tests.yml")
     workflow_env = {"CARGO_NET_RETRY": "10", "CARGO_HTTP_MULTIPLEXING": "false"}
     assert [
@@ -498,27 +499,25 @@ def test_parser_reads_the_environment_each_selection_runs_under(workflows) -> No
         for s in runtime.selections
         if s.job in ("integration-tests-a", "admin-platform-integration-tests")
     ] == [
-        (
-            "integration-tests-a",
-            ("tests/runtime/integration",),
-            {
-                **workflow_env,
-                "TEST_LLM_MODEL": "qwen2.5:0.5b",
-            },
-        ),
-        (
-            "admin-platform-integration-tests",
-            ("tests/admin",),
-            {
-                **workflow_env,
-                "TEST_LLM_MODEL": "qwen2.5:0.5b",
-            },
-        ),
+        ("integration-tests-a", ("tests/runtime/integration",), workflow_env),
+        ("admin-platform-integration-tests", ("tests/admin",), workflow_env),
         (
             "admin-platform-integration-tests",
             ("tests/events/integration", "tests/foundation/integration"),
             workflow_env,
         ),
+    ]
+    agents = _workflow(workflows, "agents-tests.yml")
+    assert [
+        (s.job, s.paths, dict(s.env))
+        for s in agents.selections
+        if s.job == "integration-tests"
+    ] == [
+        (
+            "integration-tests",
+            ("tests/agents/integration",),
+            {**workflow_env, "COVERAGE_FILE": ".coverage"},
+        )
     ]
 
 

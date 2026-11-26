@@ -50,7 +50,7 @@ def runtime(
     tmp_path,
     workflow_state_redis_url,
     vespa_instance,
-    ensure_host_ollama,
+    ensure_served_llms,
     remote_inference,
     semantic_embedder_env,
 ):

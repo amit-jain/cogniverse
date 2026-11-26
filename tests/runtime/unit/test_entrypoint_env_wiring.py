@@ -306,6 +306,8 @@ def test_quality_monitor_cli_resolves_before_telemetry(monkeypatch):
             "acme",
             "--llm-model",
             "gemma",
+            "--llm-base-url",
+            "http://cogniverse-vllm-llm-student:8000/v1",
             "--phoenix-url",
             "http://phoenix-test:6006",
             "--annotation-cycle",

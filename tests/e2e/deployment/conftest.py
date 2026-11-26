@@ -221,7 +221,6 @@ PORTS = {
     "web": 51400,
     "phoenix": 51006,
     "otel_grpc": 51317,
-    "llm": 51434,
     "vllm_asr": 51998,
 }
 
@@ -1006,7 +1005,6 @@ def deployed_stack(k3d_cluster):
         ("svc/cogniverse-web", f"{PORTS['web']}:4000"),
         ("svc/cogniverse-phoenix", f"{PORTS['phoenix']}:6006"),
         ("svc/cogniverse-phoenix", f"{PORTS['otel_grpc']}:4317"),
-        ("svc/cogniverse-llm", f"{PORTS['llm']}:11434"),
         ("svc/cogniverse-vllm-asr", f"{PORTS['vllm_asr']}:8000"),
     ]
     for svc, ports in pf_specs:
@@ -1061,7 +1059,6 @@ def deployed_stack(k3d_cluster):
         "web_url": f"http://localhost:{PORTS['web']}",
         "vespa_url": f"http://localhost:{PORTS['vespa_http']}",
         "phoenix_url": f"http://localhost:{PORTS['phoenix']}",
-        "llm_url": f"http://localhost:{PORTS['llm']}",
         "vllm_asr_url": f"http://localhost:{PORTS['vllm_asr']}",
     }
 

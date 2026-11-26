@@ -1359,15 +1359,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("LLM_ENDPOINT"):
         system_config.base_url = os.environ["LLM_ENDPOINT"]
         updated = True
-    # LLM_ENGINE / LLM_MODEL come from the chart's llm.engine / llm.model
-    # values (the chart passes the BARE model id). Agents that build a
+    # The chart passes LLM_MODEL as the BARE model id. Agents that build a
     # per-tenant DSPy LM off system_config.llm_model (e.g. TextAnalysisAgent
     # via DynamicDSPyMixin) hand it straight to litellm, which rejects a bare
     # id with "LLM Provider NOT provided" — so attach the provider prefix
     # here, matching the worker and the chart's config.json model helper.
-    if os.environ.get("LLM_ENGINE"):
-        system_config.llm_engine = os.environ["LLM_ENGINE"]
-        updated = True
     if os.environ.get("LLM_MODEL"):
         from cogniverse_foundation.dspy.model_format import ensure_provider_prefix
 

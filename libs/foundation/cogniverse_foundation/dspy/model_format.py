@@ -13,7 +13,7 @@ from __future__ import annotations
 # the lookup key for ``bare_model_name``; the chart picks the wire
 # prefix the runtime emits via ``cogniverse.llmProviderPrefix`` in
 # templates/_helpers.tpl.
-_KNOWN_PREFIXES = frozenset({"ollama", "ollama_chat", "hosted_vllm", "openai"})
+_KNOWN_PREFIXES = frozenset({"hosted_vllm", "openai"})
 
 
 def bare_model_name(model: str) -> str:
@@ -43,7 +43,7 @@ def ensure_provider_prefix(model: str, default_provider: str = "openai") -> str:
     ``gemma3:4b`` → ``openai/gemma3:4b``
     ``Qwen/Qwen2.5-7B`` → ``openai/Qwen/Qwen2.5-7B``
     ``openai/gpt-4o`` → unchanged
-    ``ollama/llama3`` → unchanged
+    ``hosted_vllm/Qwen/Qwen2.5-7B`` → unchanged
     """
     if not model:
         return model

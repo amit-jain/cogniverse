@@ -39,6 +39,8 @@ TRAINER_BUILDS = {"cogniverse/finetuning-rocm": "deploy/finetuning/Dockerfile"}
 # chart image uses pullPolicy: Never, so k3d must have it built+imported or
 # the pod ErrImageNeverPulls on a fresh deploy. One image, all backends.
 GLINER_REPO = "cogniverse/gliner"
+# The inference service that serves the chat model in-cluster.
+LLM_STUDENT_SERVICE = "vllm_llm_student"
 # Optional embedder sidecars — each backs a real opt-in feature (acoustic
 # search, face re-ID, text-to-video retrieval). Built only when their
 # inference.<svc>.enabled resolves true in the deploy values, so a default
@@ -1035,15 +1037,16 @@ def prune_superseded_images(
 
 
 def _read_third_party_images(
-    values_files: Sequence[Path], skip_llm: bool = False
+    values_files: Sequence[Path], skip_llm_student: bool = False
 ) -> list[str]:
     """Read third-party image references from a set of Helm values files.
 
     The files merge in helm's own order (chart defaults first, each overlay on
     top), so an image declared only in the chart defaults resolves the same way
-    here as it does at install. Walks top-level vespa/phoenix/minio/llm.builtin
-    and every enabled ``inference.<svc>`` block including device-specific
-    overrides.
+    here as it does at install. Walks top-level vespa/phoenix/minio, the
+    semantic router, and every enabled ``inference.<svc>`` block including
+    device-specific overrides. ``skip_llm_student`` leaves out the chat-model
+    student, for a deploy that disables it outside the values files.
     """
     values: dict = {}
     for values_file in values_files:
@@ -1082,16 +1085,15 @@ def _read_third_party_images(
         _add_image(semantic_router.get("envoy", {}).get("image"))
         _add_image(semantic_router.get("router", {}).get("image"))
 
-    if not skip_llm:
-        _add_image(values.get("llm", {}).get("builtin", {}).get("image"))
-
     # Mirror the chart's image-resolution order:
     # imagesByDevice[device] -> image
     inference = values.get("inference", {}) or {}
-    for svc_cfg in inference.values():
+    for svc_name, svc_cfg in inference.items():
         if not isinstance(svc_cfg, dict):
             continue
         if svc_cfg.get("enabled") is False:
+            continue
+        if skip_llm_student and svc_name == LLM_STUDENT_SERVICE:
             continue
         device = svc_cfg.get("device")
         by_device = svc_cfg.get("imagesByDevice") or {}
@@ -1113,7 +1115,7 @@ def pull_and_import_third_party(
     cluster_name: str,
     values_files: Sequence[Path],
     *,
-    skip_llm: bool = False,
+    skip_llm_student: bool = False,
 ) -> None:
     """Pull third-party images locally and import into k3d.
 
@@ -1121,7 +1123,7 @@ def pull_and_import_third_party(
     hardcoding them. This avoids slow in-cluster pulls that cause
     pod startup timeouts.
     """
-    images = _read_third_party_images(values_files, skip_llm=skip_llm)
+    images = _read_third_party_images(values_files, skip_llm_student=skip_llm_student)
     if not images:
         return
 

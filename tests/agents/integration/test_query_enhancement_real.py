@@ -28,7 +28,7 @@ from tests.agents.integration.conftest import skip_if_no_lm  # noqa: F401
 
 
 @pytest.fixture(scope="module")
-def dspy_lm(ensure_host_ollama):
+def dspy_lm(ensure_served_llms):
     """Module-scoped DSPy LM on the session's provisioned primary endpoint."""
     import json
     import os

@@ -3451,7 +3451,7 @@ def test_conftest_helpers_self_check(phoenix_client_session):
     """One self-check covering every conftest-helper contract.
 
     Folded into a single function so it pays the e2e_stack autouse fixture
-    cost (Vespa + Phoenix + runtime + Ollama bootstrap) exactly once. The
+    cost (Vespa + Phoenix + runtime bootstrap) exactly once. The
     individual asserts below carry the failure messages.
     """
     # 1) unique_id shape: prefix + "_" + 8-char hex == len(prefix)+9.

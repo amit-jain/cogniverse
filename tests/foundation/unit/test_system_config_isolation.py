@@ -95,3 +95,36 @@ def test_application_name_survives_config_store_round_trip():
 
 def test_application_name_defaults_when_absent():
     assert SystemConfig.from_dict({}).application_name == "cogniverse"
+
+
+def test_system_config_serializes_exactly_its_fields():
+    """Every serialized key is a field from_dict reads back, and nothing else."""
+    serialized = SystemConfig().to_dict(redact=False)
+    assert list(serialized) == [
+        "summarizer_agent_url",
+        "ingestion_api_url",
+        "search_backend",
+        "backend_url",
+        "backend_port",
+        "application_name",
+        "llm_model",
+        "base_url",
+        "llm_api_key",
+        "semantic_router",
+        "telemetry_url",
+        "telemetry_collector_endpoint",
+        "video_processing_profiles",
+        "agents",
+        "agent_registry_url",
+        "colpali_inference_url",
+        "inference_service_urls",
+        "iter_retrieval_max_iter",
+        "iter_retrieval_token_budget",
+        "iter_retrieval_wall_clock_ms",
+        "redis_url",
+        "adapter_cache_dir",
+        "minio_endpoint",
+        "environment",
+        "metadata",
+    ]
+    assert SystemConfig.from_dict(serialized).to_dict(redact=False) == serialized

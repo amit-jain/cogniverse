@@ -221,7 +221,7 @@ class TestStaleness:
                 "--service-map",
                 "vespa=cogniverse/vespa-service:8080",
                 "--service-map",
-                "ollama=cogniverse/ollama-service:11434",
+                "llm=cogniverse/cogniverse-vllm-llm-student:8000",
                 "--service-map",
                 "runtime=cogniverse/cogniverse-runtime:8000",
                 "--netpol-namespace",

@@ -37,9 +37,11 @@ from cogniverse_cli.images import DEVICE_IMAGE_BUILDS, LOCAL_IMAGE_BUILDS
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TESTS_ROOT = REPO_ROOT / "tests"
 CHART_VALUES = REPO_ROOT / "charts" / "cogniverse" / "values.yaml"
-_MODEL_CHART_SECTIONS = ("llm", "inference")
+_MODEL_CHART_SECTIONS = ("inference",)
 _DEVICE_SUFFIXES = ("-cpu", "-rocm", "-cuda")
 _SERVER_BINARIES = frozenset({"vllm", "ollama"})
+# Model-server images the chart does not ship that must not run here either.
+_SERVER_IMAGES = frozenset({"ollama/ollama"})
 
 
 def _chart_model_images() -> frozenset[str]:
@@ -69,6 +71,7 @@ def _image_family(repository: str) -> str:
 def model_image_markers() -> frozenset[str]:
     """Strings whose presence names a model image or its build."""
     markers = {_image_family(repository) for repository in _chart_model_images()}
+    markers.update(_SERVER_IMAGES)
     for repository, dockerfile, _context in LOCAL_IMAGE_BUILDS.values():
         markers.add(_image_family(repository))
         markers.add(dockerfile)

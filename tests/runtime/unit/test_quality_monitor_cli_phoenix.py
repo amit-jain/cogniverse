@@ -127,6 +127,8 @@ class TestMissingEndpointsStopTheMonitor:
             "acme",
             "--llm-model",
             "test-model",
+            "--llm-base-url",
+            "http://cogniverse-vllm-llm-student:8000/v1",
             "--annotation-cycle",
             *argv_extra,
         ]
@@ -185,6 +187,8 @@ class TestPhoenixUrlReachesTelemetryManager:
             "acme",
             "--llm-model",
             "test-model",
+            "--llm-base-url",
+            "http://cogniverse-vllm-llm-student:8000/v1",
             "--phoenix-url",
             "http://example:26006",
             "--annotation-cycle",

@@ -317,7 +317,8 @@ from cogniverse_core.common.tenant_utils import parse_tenant_id, require_tenant_
 
 # Build a SystemConfig from a dict (e.g. loaded from YAML)
 config = SystemConfig.from_dict({
-    "llm": {"model": "ollama/qwen3:4b"},
+    "llm_model": "google/gemma-4-e4b-it",
+    "base_url": "http://localhost:29010/v1",
 })
 
 # Parse an org:tenant identifier

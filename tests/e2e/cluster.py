@@ -26,7 +26,6 @@ E2E_HOST_PORTS = {
     33400: 28400,  # web
     33006: 26006,  # phoenix ui
     33317: 4317,  # otel grpc
-    33434: 11434,  # llm (ollama-compat)
     33746: 2746,  # argo server
     33881: 28081,  # semantic-router envoy
     33901: 29001,  # inference sidecars

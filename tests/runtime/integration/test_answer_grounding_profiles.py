@@ -202,7 +202,7 @@ def _dispatcher(
 
 
 @pytest.fixture(scope="module")
-def _grounding_lm_instance(ensure_host_ollama):
+def _grounding_lm_instance(ensure_served_llms):
     """The provisioned test LM, built once for this module."""
     from tests.fixtures.llm import make_dspy_lm
 
@@ -832,7 +832,7 @@ def retrieval_dispatcher(retrieval_config_manager, seeded_corpus):
 
 
 @pytest.fixture
-def answering_lm(ensure_host_ollama, retrieval_config_manager):
+def answering_lm(ensure_served_llms, retrieval_config_manager):
     """The rewrite LM, answering, and its window read the way a runtime worker
     reads it at startup, before the test holds a rewrite to its budget.
 
@@ -884,7 +884,7 @@ class TestGroundingSearchReturnsTheTenantsDocuments:
         assert _hit_ids(grounding) == [BEEKEEPING_ID, HARBOUR_ID]
 
     async def test_summarizer_envelope_reports_the_grounding_it_searched(
-        self, retrieval_dispatcher, ensure_host_ollama
+        self, retrieval_dispatcher, ensure_served_llms
     ):
         result = await retrieval_dispatcher._execute_summarization_task(
             HARBOUR_QUERY, TENANT_RETRIEVAL
@@ -1457,7 +1457,7 @@ async def _search(dispatcher, query, profiles, enhanced_query=None):
 @pytest.mark.usefixtures("answering_lm")
 class TestBothSearchPathsRewriteTheQueryOnce:
     async def test_one_profile_and_an_ensemble_search_the_same_rewritten_query(
-        self, retrieval_dispatcher, ensure_host_ollama
+        self, retrieval_dispatcher, ensure_served_llms
     ):
         lm = _counting_test_lm()
 
@@ -1497,7 +1497,7 @@ class TestBothSearchPathsRewriteTheQueryOnce:
         ]
 
     async def test_the_rewrite_costs_one_round_trip_on_either_path(
-        self, retrieval_dispatcher, ensure_host_ollama
+        self, retrieval_dispatcher, ensure_served_llms
     ):
         """What the rewrite costs each path, measured on this fixture."""
         timings = {}

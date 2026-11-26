@@ -130,9 +130,6 @@ uv run pytest tests/agents/unit -m "unit and ci_fast" -v
 
 # Run integration tests (requires services)
 uv run pytest tests/agents/integration -v
-
-# Run E2E tests (requires Ollama, Vespa, Phoenix)
-timeout 600 uv run pytest tests/agents/e2e -v
 ```
 
 ## Marking Tests as CI Fast

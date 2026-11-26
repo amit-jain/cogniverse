@@ -159,7 +159,7 @@ class TestBackendDefaultProfiles:
 def test_llm_fields_resolve_from_primary():
     primary = LLMEndpointConfig(
         model="openai/gemma3:4b",
-        api_base="http://cogniverse-llm:11434/v1",
+        api_base="http://cogniverse-vllm-llm-student:8000/v1",
         api_key="placeholder-no-auth-needed",
     )
     cu = _utils(SystemConfig(llm_model="bare:model", base_url=""))
@@ -167,7 +167,7 @@ def test_llm_fields_resolve_from_primary():
         cu, "get_llm_config", return_value=LLMConfig(primary=primary, teacher=primary)
     ):
         assert cu.get("llm_model") == "openai/gemma3:4b"
-        assert cu.get("llm_base_url") == "http://cogniverse-llm:11434/v1"
+        assert cu.get("llm_base_url") == "http://cogniverse-vllm-llm-student:8000/v1"
         assert cu.get("llm_api_key") == "placeholder-no-auth-needed"
 
 

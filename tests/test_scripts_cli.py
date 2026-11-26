@@ -171,8 +171,8 @@ _CI_SELECTION_COMMANDS = [
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false COVERAGE_FILE=.coverage"
     " uv run python -m pytest tests/agents/unit -m unit -v -p"
     " no:cacheprovider --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
-    " COVERAGE_FILE=.coverage uv run python -m pytest"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false COVERAGE_FILE=.coverage"
+    " uv run python -m pytest"
     " tests/agents/integration -m ci_fast -v -p no:cacheprovider --tb=long",
     "uv run python -m pytest tests/charts -v -p no:cacheprovider --tb=long",
     "uv run python -m pytest tests/cli/unit"
@@ -192,7 +192,8 @@ _CI_SELECTION_COMMANDS = [
     " no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
     " python -m pytest tests/core/unit tests/memory/unit tests/utils/test_kg_lookup.py"
-    " tests/utils/test_memory_store.py -m unit -v -p no:cacheprovider --tb=long",
+    " tests/utils/test_memory_store.py tests/utils/test_backend_registry_state.py"
+    " -m unit -v -p no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
     " python -m pytest tests/memory/unit -m 'unit and ci_fast' -v -p no:cacheprovider"
     " --tb=long",
@@ -223,10 +224,9 @@ _CI_SELECTION_COMMANDS = [
     "uv run python -m pytest tests/messaging/unit"
     " tests/messaging/integration -m 'not local_only' -v -p no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false COVERAGE_FILE=.coverage uv run"
-    " python -m pytest tests/routing/unit -m 'unit and not requires_ollama' -v -p"
-    " no:cacheprovider --tb=long",
+    " python -m pytest tests/routing/unit -m unit -v -p no:cacheprovider --tb=long",
     _RUNTIME_UNIT_COMMAND,
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest tests/runtime/integration"
     " --ignore=tests/runtime/integration/test_acp_process.py"
     " --ignore=tests/runtime/integration/test_admin_harness_keys.py"
@@ -263,14 +263,14 @@ _CI_SELECTION_COMMANDS = [
     " --ignore=tests/runtime/integration/test_web_search_session.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest"
     " tests/runtime/integration/test_admin_harness_keys.py"
     " tests/runtime/integration/test_admin_organization_listing.py"
     " tests/runtime/integration/test_embedding_atlas_umap_routes.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest"
     " tests/runtime/integration/test_acp_process.py"
     " tests/runtime/integration/test_approval_routes.py"
@@ -282,13 +282,13 @@ _CI_SELECTION_COMMANDS = [
     " tests/runtime/integration/test_signature_variant_persistence.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest"
     " tests/runtime/integration/test_reconcile_tenant_orphans.py"
     " tests/runtime/integration/test_tenant_delete_memory_schema.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest tests/admin -m integration -v"
     " -p no:cacheprovider --tb=long",
     _PLATFORM_INTEGRATION_COMMAND,
@@ -778,58 +778,6 @@ class TestSetupGliner:
         out = capsys.readouterr().out
         assert "Device: cpu" in out
         assert "GLiNER setup complete!" in out
-
-
-class TestSetupOllama:
-    """Tests for setup_ollama helpers with stubbed subprocess/requests."""
-
-    @pytest.fixture()
-    def mod(self):
-        return _load("setup_ollama")
-
-    def test_check_installed_true(self, mod, monkeypatch):
-        run = MagicMock(
-            return_value=subprocess.CompletedProcess(
-                args=[], returncode=0, stdout="ollama version 0.5.1\n", stderr=""
-            )
-        )
-        monkeypatch.setattr(mod.subprocess, "run", run)
-        assert mod.check_ollama_installed() is True
-        assert run.call_args[0][0] == ["ollama", "--version"]
-
-    def test_check_installed_binary_missing(self, mod, monkeypatch):
-        run = MagicMock(side_effect=FileNotFoundError("ollama"))
-        monkeypatch.setattr(mod.subprocess, "run", run)
-        assert mod.check_ollama_installed() is False
-
-    def test_check_running_http_200(self, mod, monkeypatch):
-        urls = []
-
-        def fake_get(url, timeout):
-            urls.append((url, timeout))
-            return types.SimpleNamespace(status_code=200)
-
-        monkeypatch.setattr(mod.requests, "get", fake_get)
-        assert mod.check_ollama_running() is True
-        assert urls == [("http://localhost:11434/api/tags", 5)]
-
-    def test_check_running_connection_refused(self, mod, monkeypatch):
-        def fake_get(url, timeout):
-            raise ConnectionError("refused")
-
-        monkeypatch.setattr(mod.requests, "get", fake_get)
-        assert mod.check_ollama_running() is False
-
-    def test_pull_model_already_available_skips_pull(self, mod, monkeypatch):
-        run = MagicMock(
-            return_value=subprocess.CompletedProcess(
-                args=[], returncode=0, stdout="deepseek-r1:1.5b  2GB\n", stderr=""
-            )
-        )
-        monkeypatch.setattr(mod.subprocess, "run", run)
-        assert mod.pull_deepseek_model() is True
-        run.assert_called_once()
-        assert run.call_args[0][0] == ["ollama", "list"]
 
 
 class TestSeedBrightCorpus:
