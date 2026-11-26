@@ -333,7 +333,10 @@ async def test_a_new_pod_scores_the_active_adapter_from_its_uri(
         config.seed,
     )
     predictions = ClassifierFinetuner.predict(
-        base, str(downloaded), [e.query for e in holdout], LABELS
+        base,
+        str(downloaded),
+        [e.query for e in holdout],
+        LABELS.subset(config.router_sources),
     )
     accuracy = sum(
         max(p, key=p.get) == e.label for p, e in zip(predictions, holdout)

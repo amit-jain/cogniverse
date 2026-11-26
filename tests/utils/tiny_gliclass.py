@@ -55,7 +55,8 @@ def tiny_gliclass_config(tokenizer):
         num_hidden_layers=2,
         num_attention_heads=2,
         intermediate_size=64,
-        max_position_embeddings=128,
+        # A prompt holding every router label runs past 128 tokens.
+        max_position_embeddings=256,
         relative_attention=True,
         position_buckets=16,
         pos_att_type=["p2c", "c2p"],

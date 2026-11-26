@@ -306,7 +306,7 @@ async def test_training_moves_the_held_label_up(base, tmp_path):
         max(p, key=p.get)
         for p in ClassifierFinetuner.predict(base, result["adapter_path"], held, LABELS)
     ]
-    assert (before, target) == (["image", "image", "image"], "video")
+    assert (before, target) == (["audio", "audio", "audio"], "video")
     assert after == [target, target, target]
 
 
@@ -467,7 +467,7 @@ async def test_the_saved_adapter_is_the_best_validation_epoch(base, tmp_path):
     validation = [
         RouterExample(
             query=query,
-            label="image",
+            label="audio",
             source="annotated",
             group=f"v{i}",
             style="phrase",
@@ -495,7 +495,7 @@ async def test_the_saved_adapter_is_the_best_validation_epoch(base, tmp_path):
     assert losses == sorted(losses)
     assert result["metrics"]["best_epoch"] == 1
     reloaded = ClassifierFinetuner.predict(base, result["adapter_path"], held, LABELS)
-    loss = -sum(math.log(p["image"]) for p in reloaded) / len(held)
+    loss = -sum(math.log(p["audio"]) for p in reloaded) / len(held)
     assert math.isclose(loss, scores[1]["loss"], abs_tol=1e-5)
     assert not math.isclose(loss, scores[-1]["loss"], abs_tol=1e-3)
 
