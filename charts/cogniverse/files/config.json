@@ -311,7 +311,7 @@
     "visual_judge": {
       "provider": "vllm",
       "model": "google/gemma-4-e4b-it",
-      "base_url": "{{ include "cogniverse.llmStudentEndpoint" . }}",
+      "base_url": "{{ include "cogniverse.primaryLLMEndpoint" . }}",
       "api_key": null,
       "frames_per_video": 30,
       "max_videos": 2,
@@ -321,7 +321,7 @@
     "llm_judge": {
       "provider": "vllm",
       "model": "google/gemma-4-e4b-it",
-      "base_url": "{{ include "cogniverse.llmStudentEndpoint" . }}",
+      "base_url": "{{ include "cogniverse.primaryLLMEndpoint" . }}",
       "api_key": null
     },
     "modal_visual_judge": {
@@ -673,7 +673,7 @@
           "description": {
             "class": "VLMDescriptionStrategy",
             "params": {
-              "vlm_endpoint": "{{ include "cogniverse.llmStudentEndpoint" . }}",
+              "vlm_endpoint": "{{ include "cogniverse.primaryLLMEndpoint" . }}",
               "batch_size": 500,
               "timeout": 10800
             }
@@ -1172,5 +1172,5 @@
 {{- end }}
     }
   },
-  "base_url": "{{ include "cogniverse.llmEndpoint" . }}"
+  "base_url": "{{ include "cogniverse.primaryLLMEndpoint" . }}"
 }

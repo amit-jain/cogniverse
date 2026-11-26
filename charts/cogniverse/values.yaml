@@ -572,11 +572,6 @@ runtime:
     # PUT /admin/tenants/{tenant_id}/golden_set_ground_truth. The dev and e2e
     # overlays point this at the bundled sample corpus (files/quality-monitor).
     goldenDatasetPath: ""
-    # Bare model id passed to ``quality_monitor_cli --llm-model`` (the LLM
-    # judge target). Must match evaluators.llm_judge.model in config.json so
-    # the judge and the rest of the stack agree on the same Ollama/vLLM
-    # model name. Required when qualityMonitor.enabled=true.
-    llmModel: "qwen3:4b"
     resources:
       limits:
         cpu: "1"
@@ -793,148 +788,6 @@ phoenix:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-
-# ===========================================
-# LLM Inference Configuration
-# ===========================================
-# One deployment-time switch picks both the in-cluster pod (if any) and
-# the api_base the runtime points its LLM calls at. All three engines
-# expose the OpenAI-compatible HTTP contract (``/v1/chat/completions``)
-# so the runtime uses one canonical litellm provider prefix for every
-# backend (see ``cogniverse.llmProviderPrefix`` in templates/_helpers.tpl);
-# the engine choice only steers the URL, not the wire shape:
-#
-#   engine: ollama   → deploys built-in Ollama StatefulSet + PVC
-#   engine: vllm     → deploys built-in vLLM Deployment (CPU/GPU per ``device``)
-#   engine: external → no pod; ``llm.external.url`` is the api_base
-llm:
-  engine: ollama                # ollama | vllm | external
-  model: gemma3:4b              # bare model id; helper prepends provider prefix
-  device: cpu                   # cpu | cuda | rocm | mps (vllm only)
-  gpuCount: 1
-  replicaCount: 1
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-
-  # ---------------------------------------------------------------
-  # engine: ollama — built-in Ollama pod (StatefulSet + PVC)
-  # ---------------------------------------------------------------
-  ollama:
-    image:
-      repository: ollama/ollama
-      tag: "0.20.5"
-      pullPolicy: IfNotPresent
-    service:
-      type: ClusterIP
-      port: 11434
-      annotations: {}
-    persistence:
-      enabled: true
-      storageClass: ""
-      accessMode: ReadWriteOnce
-      size: "100Gi"
-      annotations: {}
-    env:
-      OLLAMA_HOST: "0.0.0.0:11434"
-      OLLAMA_NUM_PARALLEL: "4"
-      OLLAMA_MAX_LOADED_MODELS: "2"
-      # Keep models resident indefinitely. Unloading a ~7GB model and
-      # reloading it on the next request takes 60-120s and causes spurious
-      # test timeouts.
-      OLLAMA_KEEP_ALIVE: "-1"
-    # Models pulled by the post-install init job (only when engine=ollama).
-    # vLLM downloads on first request via HF cache instead.
-    # Embedding model intentionally absent: DenseOn is served by the
-    # ``denseon`` inference pod (vLLM /v1/embeddings), not Ollama.
-    models:
-      - "gemma3:4b"
-    resources:
-      limits:
-        cpu: "8"
-        memory: "16Gi"
-      requests:
-        cpu: "4"
-        memory: "16Gi"
-    livenessProbe:
-      httpGet:
-        path: /api/tags
-        port: 11434
-      initialDelaySeconds: 120
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 3
-    readinessProbe:
-      httpGet:
-        path: /api/tags
-        port: 11434
-      initialDelaySeconds: 60
-      periodSeconds: 20
-      timeoutSeconds: 5
-      failureThreshold: 3
-
-  # ---------------------------------------------------------------
-  # engine: vllm — vLLM-OpenAI Deployment (one pod, one model)
-  # ---------------------------------------------------------------
-  # On CPU laptops vLLM is overpowered for chat — prefer engine=ollama.
-  # Use vllm in production on CUDA / ROCm GPUs (see values.cuda.yaml,
-  # values.rocm.yaml). Both Ollama and vLLM expose /v1/chat/completions
-  # so the runtime path is identical.
-  vllm:
-    image:
-      repository: vllm/vllm-openai-cpu
-      tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
-      pullPolicy: IfNotPresent
-    # Per-device image override; chart picks ``imagesByDevice[device]`` if
-    # present, else falls back to ``image`` above. Set in values.cuda.yaml /
-    # values.rocm.yaml for GPU images. Keys: cpu, cuda, rocm, mps.
-    imagesByDevice: {}
-    service:
-      type: ClusterIP
-      port: 8000
-      annotations: {}
-    # HuggingFace cache PVC so model weights survive pod restarts.
-    persistence:
-      enabled: true
-      storageClass: ""
-      accessMode: ReadWriteOnce
-      size: "100Gi"
-      annotations: {}
-    dtype: float16                 # float16 on CUDA, bfloat16 on newer GPUs
-    extraArgs:
-      - "--max-model-len"
-      - "8192"
-    resources:
-      limits:
-        cpu: "8"
-        memory: "32Gi"
-      requests:
-        cpu: "2"
-        memory: "32Gi"
-    # Model load on a fresh PVC takes minutes for 7B-class checkpoints;
-    # generous start-period prevents liveness flapping during cold start.
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 300
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 6
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 120
-      periodSeconds: 15
-      timeoutSeconds: 10
-      failureThreshold: 24
-
-  # ---------------------------------------------------------------
-  # engine: external — point at a host-side or third-party endpoint
-  # ---------------------------------------------------------------
-  external:
-    url: ""                       # e.g. http://host.docker.internal:11434
 
 # ===========================================
 # Inference Services (embedding models)
@@ -1378,9 +1231,10 @@ inference:
   # for low-latency. Multimodal (text + image + video + audio) so it
   # folds in vlm_interface, evaluators.llm_judge, evaluators.visual_judge
   # in one model. Profiles do not route through this — agents resolve it
-  # via llm_config.primary at the runtime layer.
+  # via llm_config.primary at the runtime layer. Disabled only when
+  # runtime.primaryLLM.apiBase serves the chat model off-cluster.
   vllm_llm_student:
-    enabled: false
+    enabled: true
     engine: vllm_chat
     type: chat
     model: google/gemma-4-e4b-it
@@ -1881,13 +1735,6 @@ config:
       name: "vidore/colqwen2-v1.0"
       device: "cuda"
 
-  # Documentation-only list of LLM model IDs the deployment expects to
-  # have available. Actual model pulling on engine=ollama happens via
-  # llm.ollama.models (see init-jobs.yaml). vLLM downloads on first
-  # request to /v1/chat/completions.
-  llmModels:
-    - "gemma3:4b"
-
 # ===========================================
 # Init Jobs
 # ===========================================
@@ -1897,19 +1744,6 @@ initJobs:
   # config.defaultProfiles.video for it through the runtime API; no selection
   # deploys no profile.
   schemaDeployment:
-    enabled: true
-    resources:
-      limits:
-        cpu: "500m"
-        memory: "256Mi"
-      requests:
-        cpu: "100m"
-        memory: "256Mi"
-    backoffLimit: 5
-    restartPolicy: OnFailure
-
-  # Model pulling job — pulls LLM models via Ollama API
-  modelPulling:
     enabled: true
     resources:
       limits:

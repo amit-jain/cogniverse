@@ -68,10 +68,8 @@ spec:
 {{ include "cogniverse.inferenceApiKeyEnv" . | nindent 8 }}
       - name: LLM_ENDPOINT
         value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
-      - name: LLM_ENGINE
-        value: {{ .Values.llm.engine | quote }}
       - name: LLM_MODEL
-        value: {{ .Values.llm.model | quote }}
+        value: {{ include "cogniverse.primaryLLMModelBare" . | quote }}
       # The executor waits on the runtime over HTTP: measured peak 0.103 GiB
       # and no measurable CPU; requested at that x1.25, rounded up.
       resources:

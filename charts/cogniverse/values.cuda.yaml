@@ -90,20 +90,6 @@ inference:
         memory: "4Gi"
 
 # ---------------------------------------------------------------------------
-# LLM (chat / DSPy reasoning) — Step 3 of the plan adds ``llm.engine`` so
-# this block can flip Ollama → vLLM here. Until that step lands, keep the
-# existing builtin Ollama config below; uncomment+populate when Step 3
-# template support is in place.
-# ---------------------------------------------------------------------------
-# llm:
-#   engine: vllm-cuda          # added in Step 3
-#   model: qwen3:4b
-#   imagesByDevice:
-#     cuda:
-#       repository: vllm/vllm-openai
-#       tag: latest
-
-# ---------------------------------------------------------------------------
 # Runtime — scale beyond a single replica once the ingestion path lives in
 # its own worker pool (Step 5). Until then, keep replicas: 1 to avoid the
 # colpali warm-cache duplication problem.

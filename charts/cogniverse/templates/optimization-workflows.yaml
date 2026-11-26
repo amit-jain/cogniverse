@@ -501,10 +501,8 @@ spec:
 {{ include "cogniverse.inferenceApiKeyEnv" . | nindent 10 }}
         - name: LLM_ENDPOINT
           value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
-        - name: LLM_ENGINE
-          value: {{ .Values.llm.engine | quote }}
         - name: LLM_MODEL
-          value: {{ .Values.llm.model | quote }}
+          value: {{ include "cogniverse.primaryLLMModelBare" . | quote }}
         # The optimizer CLI's synthetic mode: measured peak 0.395 GiB, 0.51
         # cores; requested as the run-optimizer step is.
         resources:
@@ -583,7 +581,7 @@ spec:
           - "--llm-model"
           # Use the BARE model id (no ``openai/`` prefix) because
           # quality_monitor_cli posts directly to /v1/chat/completions
-          # via httpx; vLLM/Ollama match against the served model name
+          # via httpx; vLLM matches against the served model name
           # which is ``google/gemma-4-e4b-it``, NOT the DSPy/litellm
           # provider-routed form ``openai/google/gemma-4-e4b-it``
           # that the prefixed helper returns.

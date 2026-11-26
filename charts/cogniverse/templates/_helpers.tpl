@@ -97,63 +97,6 @@ never changes the pods that use it.
 curlimages/curl:8.14.1
 {{- end -}}
 
-{{/*
-LLM endpoint URL. The chart talks to every LLM backend through the
-OpenAI-compatible HTTP shape (``/v1/chat/completions``,
-``/v1/embeddings``); modern Ollama, vLLM, and external SaaS providers
-all expose it. This helper picks the backend host:port based on
-``llm.engine`` plus the ``llm.external.enabled`` switch:
-
-  - ``external`` (engine)       → ``llm.external.url`` (required)
-  - ``external.enabled = true`` → ``llm.external.url`` (overrides in-cluster)
-  - ``vllm`` / ``ollama``       → in-cluster ``-llm`` service on the
-                                   matching backend port
-
-The ``/v1`` suffix is appended so litellm's openai provider can post
-chat/completions directly. Single source of truth for every consumer
-(runtime, agents, init jobs, optimization workflows) so the URL never
-drifts between sites.
-*/}}
-{{- define "cogniverse.llmEndpoint" -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if .Values.llm.external.enabled -}}
-{{- required "llm.external.url is required when llm.external.enabled=true" .Values.llm.external.url -}}
-{{- else if eq $engine "external" -}}
-{{- required "llm.external.url is required when llm.engine=external" .Values.llm.external.url -}}
-{{- else if eq $engine "vllm" -}}
-{{- printf "http://%s-llm:%d/v1" (include "cogniverse.fullname" .) (int .Values.llm.vllm.service.port) -}}
-{{- else if eq $engine "ollama" -}}
-{{- printf "http://%s-llm:%d/v1" (include "cogniverse.fullname" .) (int .Values.llm.ollama.service.port) -}}
-{{- else -}}
-{{- fail (printf "llm.engine must be one of [ollama, vllm, external], got %q" $engine) -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-Whether the chart should deploy an in-cluster LLM pod (true for engine
-ollama / vllm; false for engine external).
-*/}}
-{{- define "cogniverse.llmDeploysPod" -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if or (eq $engine "ollama") (eq $engine "vllm") -}}true{{- end -}}
-{{- end -}}
-
-{{/*
-vLLM student LLM endpoint — runtime hot path. Where the student is actually
-served, with the ``/v1`` suffix so the generic OpenAI-compatible client can hit
-/v1/chat/completions. ``runtime.primaryLLM.apiBase`` wins when set: it is how
-the student moves off-cluster, and building the Service URL unconditionally
-pointed every consumer at a Service that no longer exists. Reads the value
-directly rather than delegating to primaryLLMEndpoint, which falls back here.
-*/}}
-{{- define "cogniverse.llmStudentEndpoint" -}}
-{{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.apiBase -}}
-{{- .Values.runtime.primaryLLM.apiBase -}}
-{{- else -}}
-{{- include "cogniverse.llmStudentServiceUrl" . -}}
-{{- end -}}
-{{- end -}}
-
 {{/* The in-cluster vllm-llm-student Service's /v1 URL. */}}
 {{- define "cogniverse.llmStudentServiceUrl" -}}
 {{- printf "http://%s-vllm-llm-student:%d/v1" (include "cogniverse.fullname" .) (int .Values.inference.vllm_llm_student.service.port) -}}
@@ -209,7 +152,7 @@ optimization_cli run scales it.
 {{/*
 litellm provider prefix the runtime emits for every model id. The
 chart talks to all backends through the OpenAI-compatible wire
-contract (vLLM, modern Ollama, OpenAI proper, Modal, Anyscale,
+contract (vLLM, OpenAI proper, Modal, Anyscale,
 Together…) so one prefix routes them all; the actual destination is
 selected by ``api_base``. Centralised here so any future provider
 swap is a one-line change.
@@ -218,7 +161,7 @@ swap is a one-line change.
 
 {{/*
 Default api_key value for endpoints that don't require authentication
-(in-cluster vLLM/Ollama). litellm's openai-compatible client refuses
+(in-cluster vLLM). litellm's openai-compatible client refuses
 to dispatch with a null/empty key, so we hand it a sentinel string;
 the receiving server ignores Authorization headers it doesn't check.
 External SaaS providers should override via runtime.primaryLLM.apiKey
@@ -441,70 +384,42 @@ served model name an OAI-compatible endpoint expects. */}}
 {{- end -}}
 
 {{/*
-Runtime primary LLM model — the model id the runtime hands to
-``dspy.LM`` verbatim. ``create_dspy_lm`` does no string manipulation
-on it, so the chart is the single place that picks the model id.
-
-Resolution order:
-  1. ``runtime.primaryLLM.model`` if explicitly set — escape hatch for
-     ops who want to override the chart's default.
-  2. Bare model id derived from the chosen engine:
-       - ``vllm``     → ``inference.vllm_llm_student.model``
-       - else         → ``llm.model``
-     prefixed with ``cogniverse.llmProviderPrefix``.
+Runtime primary LLM model, the id the runtime hands to ``dspy.LM`` verbatim:
+``runtime.primaryLLM.model`` when set, else the student's model with
+``cogniverse.llmProviderPrefix``.
 */}}
 {{- define "cogniverse.primaryLLMModel" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.model -}}
 {{- .Values.runtime.primaryLLM.model -}}
 {{- else -}}
-{{- $prefix := include "cogniverse.llmProviderPrefix" . -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if eq $engine "vllm" -}}
-{{- printf "%s/%s" $prefix .Values.inference.vllm_llm_student.model -}}
-{{- else -}}
-{{- printf "%s/%s" $prefix .Values.llm.model -}}
-{{- end -}}
+{{- printf "%s/%s" (include "cogniverse.llmProviderPrefix" .) .Values.inference.vllm_llm_student.model -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Same as ``cogniverse.primaryLLMModel`` but WITHOUT the provider prefix.
-Use this when sending the model id directly to an OAI-compatible
-``/v1/chat/completions`` endpoint (vLLM, llama.cpp server, etc.) —
-those servers reject ``openai/google/gemma-4-e4b-it`` with 404 because
-the actual served model name is ``google/gemma-4-e4b-it``. DSPy /
-litellm needs the prefix for provider routing; raw HTTP does not.
+``cogniverse.primaryLLMModel`` without the provider prefix, for callers that
+post to ``/v1/chat/completions`` directly: vLLM matches the served model name
+(``google/gemma-4-e4b-it``), not the litellm-routed form.
 */}}
 {{- define "cogniverse.primaryLLMModelBare" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.model -}}
 {{- .Values.runtime.primaryLLM.model -}}
 {{- else -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if eq $engine "vllm" -}}
 {{- .Values.inference.vllm_llm_student.model -}}
-{{- else -}}
-{{- .Values.llm.model -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Runtime primary LLM api_base. Resolves to ``runtime.primaryLLM.apiBase``
-when set, otherwise to the endpoint matching ``llm.engine``:
-  - ollama   → ``cogniverse.llmEndpoint`` (the in-cluster Ollama service)
-  - vllm     → ``cogniverse.llmStudentEndpoint`` (in-cluster vllm-llm-student)
-  - external → ``cogniverse.llmEndpoint`` (the configured external URL)
+Runtime primary LLM api_base: ``runtime.primaryLLM.apiBase`` when the chat
+model is served off-cluster, else the in-cluster vllm-llm-student Service.
 */}}
 {{- define "cogniverse.primaryLLMEndpoint" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.apiBase -}}
 {{- .Values.runtime.primaryLLM.apiBase -}}
+{{- else if .Values.inference.vllm_llm_student.enabled -}}
+{{- include "cogniverse.llmStudentServiceUrl" . -}}
 {{- else -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if eq $engine "vllm" -}}
-{{- include "cogniverse.llmStudentEndpoint" . -}}
-{{- else -}}
-{{- include "cogniverse.llmEndpoint" . -}}
-{{- end -}}
+{{- fail "inference.vllm_llm_student.enabled=false needs runtime.primaryLLM.apiBase: the chat model is served by the student pod or off-cluster" -}}
 {{- end -}}
 {{- end -}}
 
@@ -635,13 +550,7 @@ llm_teacher
 Return the proper Docker Image Registry Secret Names
 */}}
 {{- define "cogniverse.imagePullSecrets" -}}
-{{- $llmImage := dict -}}
-{{- if eq (.Values.llm.engine | default "ollama") "vllm" -}}
-{{- $llmImage = .Values.llm.vllm.image -}}
-{{- else if eq (.Values.llm.engine | default "ollama") "ollama" -}}
-{{- $llmImage = .Values.llm.ollama.image -}}
-{{- end -}}
-{{- include "common.images.pullSecrets" (dict "images" (list .Values.image .Values.vespa.image .Values.phoenix.image $llmImage) "global" .Values.global) -}}
+{{- include "common.images.pullSecrets" (dict "images" (list .Values.image .Values.vespa.image .Values.phoenix.image) "global" .Values.global) -}}
 {{- end -}}
 
 {{/*
