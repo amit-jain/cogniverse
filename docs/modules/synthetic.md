@@ -523,8 +523,9 @@ contract.
 
 ### RouterQueryGenerator
 
-`generators/router_queries.py` writes index-router training queries from the
-tenant's own items. `RouterQueryGenerator(query_writer, writer_timeout_seconds)`
+`generators/router_queries.py` writes router training queries from the
+tenant's own items, of every source: videos, photos, sound recordings,
+documents, code files and wiki pages (`MEDIUM` names each to the writer). `RouterQueryGenerator(query_writer, writer_timeout_seconds)`
 describes each sampled item (its description and `Speech:` transcript, at most
 2,000 characters) to `query_writer(medium, content)`, which answers one query
 per kind: `question`, `short_phrase`, `request`, `description`. The service's
@@ -536,9 +537,8 @@ label is the item's profile type, so it is true by construction, and `style` is
 interleaved across indexes in the order each first appears, written with at most
 four writer calls at once, and rows keep that order.
 
-Dropped and recorded on the `GenerationTracker`: wiki items (pages the system
-writes from other indexes' results), an item sampled again from another profile
-of its index, items with no description or speech, a `short_phrase` outside 2 to
+Dropped and recorded on the `GenerationTracker`: an item sampled again from
+another profile of its source, items with no description or speech, a `short_phrase` outside 2 to
 6 words, a query naming its item's file or id or narrating "the user", and a
 repeated query. A writer that fails or exceeds
 the timeout raises `RuntimeError` naming the item and profile. Router queries

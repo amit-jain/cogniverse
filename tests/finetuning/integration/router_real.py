@@ -150,6 +150,7 @@ def router_config(tenant_id, project, base, output_dir, **overrides):
         device="cpu",
         generate_synthetic=False,
         output_dir=str(output_dir),
+        router_sources=["video", "audio"],
     )
     values.update(overrides)
     return OrchestrationConfig(**values)

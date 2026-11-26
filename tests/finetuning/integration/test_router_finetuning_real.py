@@ -87,7 +87,9 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         base,
         result.adapter_path,
         [e.query for e in holdout],
-        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
+        RouterLabels(
+            instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+        ).subset(["video", "audio"]),
     )
     thresholds = asdict(
         router_thresholds(holdout_predictions, [e.label for e in holdout])
@@ -110,6 +112,11 @@ async def test_a_better_router_adapter_is_registered_and_activated(
         result.promotion.wins,
         result.promotion.losses,
     ) == ("promote", 1.0, 0.0, None, 5, 0)
+    assert (
+        result.metrics["router_sources"],
+        result.metrics["holdout_accuracy_by_source"],
+        [list(p) for p in holdout_predictions],
+    ) == (["video", "audio"], {"audio": 1.0}, [["video", "audio"]] * 5)
     active = registry.get_active_adapter(tenant_id, "gateway_router")
     assert (active.adapter_id, active.model_type, active.training_method) == (
         result.adapter_id,
@@ -341,6 +348,34 @@ async def test_registry_down_at_activation_raises_and_activates_nothing(
     )
     assert registered.status == "inactive"
     assert registry.get_active_adapter(tenant_id, "gateway_router") is None
+
+
+async def test_a_tenant_with_one_source_is_refused_router_training(
+    telemetry_manager, phoenix_container, registry, tmp_path
+):
+    tenant_id, project, provider = await seed_reviewed_decisions(
+        telemetry_manager, phoenix_container
+    )
+    orchestrator = FinetuningOrchestrator(
+        telemetry_provider=provider,
+        telemetry_manager=telemetry_manager,
+        registry=registry,
+    )
+
+    with pytest.raises(ValueError) as raised:
+        await orchestrator.run(
+            router_config(
+                tenant_id, project, "base", tmp_path / "out", router_sources=["audio"]
+            )
+        )
+
+    assert str(raised.value) == (
+        f"gateway_router training for {tenant_id} needs two or more sources, it "
+        "serves ['audio']: a tenant with one source is routed there without the "
+        "router"
+    )
+    assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []
+    assert not (tmp_path / "out").exists()
 
 
 async def test_remote_backend_is_refused_for_classifier_training(

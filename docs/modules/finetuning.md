@@ -387,8 +387,12 @@ item fields (`description`, `transcript`, `topic`) to a column or a list of
 columns joined by newlines (a list cell joined by commas). With
 `row_license_field`, a row is taken only when its own license (a Creative
 Commons URL or id) is in `ALLOWED_LICENSES`; `attribution_field` credits each
-row in its origin as ` by <value>`. The manifest's optional `phrases` and
-`written` name recorded query files, relative to the manifest.
+row in its origin as ` by <value>`. A query source's `drop_words` are removed
+from each text as whole words, case-insensitively and with any punctuation
+around them (`query_text(source, text)`), for a word nearly every query of the
+source carries: the `cosqa` code-search queries drop `python`. The manifest's
+optional `phrases` and `written` name recorded query files, relative to the
+manifest.
 A fetched file whose sha256 differs from the pinned one is refused with both
 digests, whichever `fetch` returned it; `file_sha256(path)` computes it.
 
@@ -421,8 +425,9 @@ load_recorded_router_queries(path, manifest=None) -> list[RouterExample]
 ```
 
 The manifest read refuses a source that is unpinned, has no license, is
-licensed outside `ALLOWED_LICENSES` (CC0, CC BY 3.0/4.0, MIT, Apache-2.0), is
-labelled outside the router indexes, names both or neither of `text_field`
+licensed outside `ALLOWED_LICENSES` (CC0, CC BY 3.0/4.0, MIT, Apache-2.0, and
+C-UDA 1.0, whose Results, models trained on the data included, carry no
+restriction), is labelled outside the router sources (`ROUTER_SOURCES`), names both or neither of `text_field`
 and `item_fields`, or maps an item field outside the three. The load reads
 only the query sources: the first `limit` taken rows, up to `per_row` texts
 each, grouped by source and `group_field`, a query repeated within a label
@@ -1000,16 +1005,30 @@ forwarded by that implementation.
 
 ### Classifier training
 
-`training/classifier_trainer.py` trains the GLiClass index router with peft
+`training/classifier_trainer.py` trains the GLiClass source router with peft
 LoRA. `RouterLabels(instruction, criteria)` holds the instruction and each
-label's criterion text in label order.
+label's criterion text in label order; `labels.subset(names)` keeps those
+labels in that order and refuses a name it does not hold.
 
 ```text
 ClassifierFinetuner(base_model: str, output_dir: str)
 async train(examples: Sequence[RouterExample], labels: RouterLabels, config: Dict, validation: Sequence[RouterExample]) -> Dict
 ClassifierFinetuner.predict(model_dir, adapter_dir, queries, labels, device="cpu") -> List[Dict[str, float]]
+ClassifierFinetuner.predict_sets(model_dir, adapter_dir, queries, label_sets, labels, device="cpu") -> List[Dict[str, float]]
 ClassifierFinetuner.load(model_dir, adapter_dir, device="cpu")
+random_label_set(needed, labels, rng) -> tuple[str, ...]
+holdout_label_sets(examples, labels, serving, seed) -> list[tuple[str, ...]]
 ```
+
+Serving scores a tenant's sources, a subset of the labels, so training
+scores the same way. With `serving_labels` in the config (a tenant's
+sources), every batch and validation example is scored over those labels and
+an example labelled outside them is refused. Without it each batch is scored
+over `random_label_set`: the batch's labels and random others, in label
+order, at least two, every size up to all labels equally likely; validation
+examples get one such set each from `seed + 1` (`holdout_label_sets`).
+`predict_sets` loads the model once and scores each query over its own label
+set.
 
 LoRA (`lora_r`, `lora_alpha`, `lora_dropout`) wraps every `query_proj`,
 `key_proj`, `value_proj` and `dense` linear inside `encoder_model` (six per
@@ -1020,7 +1039,7 @@ its config declares. AdamW uses `learning_rate` for LoRA and
 `head_learning_rate` for the heads; `epochs`, `batch_size`, `seed` and
 `device` complete the config. A batch is scored as serving scores it:
 `search: <query>` after the labels and instruction, cross-entropy over the
-label logits. Every epoch, and the starting weights as epoch 0, are scored
+logits of the batch's label set. Every epoch, and the starting weights as epoch 0, are scored
 on `validation`; the saved adapter is the trained epoch with the highest
 accuracy, then the lowest mean cross-entropy, then the earliest (epoch 0 only
 when `epochs` is 0). An empty `validation`, a
@@ -1217,6 +1236,7 @@ embedding path.
 | Classifier | `seed` | `int` | `13` |
 | Classifier | `device` | `Optional[str]` | `None` (CUDA when available); a CUDA device torch cannot see raises before training; the device trained on is `metrics["device"]` |
 | Classifier | `shared_adapter_id` | `Optional[str]` | `None` |
+| Classifier | `router_sources` | `Optional[List[str]]` | `None`; a tenant run's sources (`served_sources`), two or more |
 | Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
 | Classifier | `open_corpus_uri` | `Optional[str]` | `None` (the Hugging Face Hub) |
@@ -1229,8 +1249,12 @@ method selection and always uses the SFT backend.
 ### Router adapter path
 
 `model_type="classifier"` with `agent_type="gateway_router"` trains the
-GLiClass index router; any other agent type, or `backend="remote"`, raises
-`ValueError`. With `shared_adapter_id`, the run starts from that adapter's
+GLiClass source router; any other agent type, or `backend="remote"`, raises
+`ValueError`. The adapter carries every router label (`ROUTER_CRITERIA`). A
+tenant run trains and scores over the tenant's `router_sources`
+(`serving_labels`), and refuses fewer than two: a tenant with one source is
+routed there without the router. A `__system__` run trains over random label
+sets. With `shared_adapter_id`, the run starts from that adapter's
 weights and scores the shared adapter in place of the bare base; the id must
 name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
 `metrics["shared_adapter_id"]`. A `__system__` run trains the shared adapter
@@ -1253,7 +1277,9 @@ and validation set as group splits of the open examples, and refuses
    plus every generated example trains; an empty holdout or validation set
    raises `ValueError`;
 4. scores the base, the active `gateway_router` adapter and the candidate on
-   that holdout and calls `decide_promotion`, and calibrates the candidate's
+   that holdout, each query over its `holdout_label_sets` label set (the
+   tenant's sources; random sets in a `__system__` run, from `seed + 2`), and
+   calls `decide_promotion`, and calibrates the candidate's
    `router_thresholds` from its holdout probabilities;
 5. registers the adapter (`model_type="classifier"`,
    `training_method="classifier_lora"`) and activates it only on `promote`.
@@ -1262,8 +1288,9 @@ and validation set as group splits of the open examples, and refuses
 `OrchestrationResult.promotion` carries the decision. `metrics` adds
 `counts` per source (`real`, `annotated`, `generated`, `open`),
 `generated_requested`, `train_examples`, `validation_examples`,
-`holdout_examples`, `style_mix`, `promotion` and `router_thresholds` to the
-trainer's metrics; the registered adapter keeps them, so whatever serves the
+`holdout_examples`, `style_mix`, `promotion`, `router_thresholds`,
+`router_sources` and `holdout_accuracy_by_source` (the candidate's holdout
+accuracy per label the holdout holds) to the trainer's metrics; the registered adapter keeps them, so whatever serves the
 adapter reads its thresholds from the registry.
 
 ### Practical starting values
