@@ -74,6 +74,7 @@ class TestShippedOutputCoverage:
             ("citation_tracing_agent", "CitationTracingOutput"): (),
             ("coding_agent", "CodingOutput"): ("summary",),
             ("coding_agent", "ExecutionResult"): (),
+            ("code_search_agent", "SearchOutput"): (),
             (
                 "contradiction_reconciliation_agent",
                 "ContradictionReconciliationOutput",
@@ -107,6 +108,7 @@ class TestShippedOutputCoverage:
             ("search_agent", "SearchOutput"): (),
             ("summarizer_agent", "SummarizerOutput"): ("summary",),
             ("summarizer_agent", "SummaryResult"): ("summary",),
+            ("wiki_search_agent", "SearchOutput"): (),
             ("temporal_reasoning_agent", "TemporalReasoningOutput"): ("summary",),
         }
 

@@ -37,7 +37,7 @@ def mock_dispatcher():
 
     config_manager = MagicMock()
     config_manager.get_system_config.return_value = sys_cfg
-    # The gateway build reads the tenant's routing config, router_model included.
+    # The gateway build reads the tenant's routing config.
     config_manager.get_routing_config.side_effect = (
         lambda tenant_id, service="gateway_agent": RoutingConfigUnified(
             tenant_id=tenant_id

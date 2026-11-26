@@ -177,7 +177,7 @@ def _tenant(config_manager) -> str:
         register_deployed_schema(config_manager, tenant_id, data["schema_name"])
         _REGISTERED.append((tenant_id, data["schema_name"]))
     config_manager.set_routing_config(
-        RoutingConfigUnified(tenant_id=tenant_id, router_model=REFERENCE["model"]),
+        RoutingConfigUnified(tenant_id=tenant_id, router_enabled=True),
         tenant_id=tenant_id,
     )
     return tenant_id

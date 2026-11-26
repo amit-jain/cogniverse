@@ -73,6 +73,10 @@ class ConfigLoader:
     # Mapping of agent types to classes (for import validation)
     AGENT_CLASSES = {
         "search_agent": "cogniverse_agents.search_agent:SearchAgent",
+        # The search agent's search on the tenant's default code and wiki
+        # profile.
+        "code_search_agent": "cogniverse_agents.search_agent:SearchAgent",
+        "wiki_search_agent": "cogniverse_agents.search_agent:SearchAgent",
         "text_analysis_agent": "cogniverse_agents.text_analysis_agent:TextAnalysisAgent",
         "summarizer_agent": "cogniverse_agents.summarizer_agent:SummarizerAgent",
         "detailed_report_agent": "cogniverse_agents.detailed_report_agent:DetailedReportAgent",

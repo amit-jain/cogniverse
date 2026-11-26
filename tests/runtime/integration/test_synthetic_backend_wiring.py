@@ -64,8 +64,8 @@ def test_deployable_synthetic_config_has_exact_routing_contract():
         "DOCUMENT": "document_agent",
         "IMAGE": "image_search_agent",
         "AUDIO": "audio_analysis_agent",
-        "CODE": "coding_agent",
-        "WIKI": "document_agent",
+        "CODE": "code_search_agent",
+        "WIKI": "wiki_search_agent",
     }
 
 
@@ -174,8 +174,8 @@ class TestLifespanWiresSyntheticBackend:
                 "DOCUMENT": "document_agent",
                 "IMAGE": "image_search_agent",
                 "AUDIO": "audio_analysis_agent",
-                "CODE": "coding_agent",
-                "WIKI": "document_agent",
+                "CODE": "code_search_agent",
+                "WIKI": "wiki_search_agent",
             }
             assert {
                 modality: service.agent_inferrer.infer_from_modality(modality)
@@ -192,8 +192,8 @@ class TestLifespanWiresSyntheticBackend:
                 "DOCUMENT": "document_agent",
                 "IMAGE": "image_search_agent",
                 "AUDIO": "audio_analysis_agent",
-                "CODE": "coding_agent",
-                "WIKI": "document_agent",
+                "CODE": "code_search_agent",
+                "WIKI": "wiki_search_agent",
             }
             extraction = await service.entity_extractor(
                 "Marie Curie discovered radium",
