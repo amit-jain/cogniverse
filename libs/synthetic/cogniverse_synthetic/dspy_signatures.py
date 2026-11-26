@@ -109,8 +109,7 @@ class WriteRouterQueries(dspy.Signature):
     where a user naturally would."""
 
     medium: str = dspy.InputField(
-        desc="What the item is: video, photo, sound recording, document, code file "
-        "or wiki page"
+        desc="What the item is: video, photo, sound recording, document or code file"
     )
     content: str = dspy.InputField(desc="What the item shows or says")
 

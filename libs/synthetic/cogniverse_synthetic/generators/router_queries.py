@@ -3,7 +3,9 @@
 Each sampled item is described to a query writer (the student LM in
 production), which answers one search query per kind. A query's label is the
 source (profile type) that holds its item, so labels are true by
-construction. Queries that leak the item's identity are dropped.
+construction. Queries that leak the item's identity are dropped, and so are
+wiki pages, which the system writes from earlier searches and answers over
+the other sources.
 """
 
 from __future__ import annotations
@@ -39,8 +41,8 @@ MEDIUM = {
     "audio": "sound recording",
     "document": "document",
     "code": "code file",
-    "wiki": "wiki page",
 }
+DERIVED_PROFILE_TYPES = frozenset({"wiki"})
 WRITER_CONCURRENCY = 4
 SHORT_PHRASE_WORDS = (2, 6)
 MAX_CONTENT_CHARS = 2000
@@ -153,6 +155,12 @@ class RouterQueryGenerator(BaseGenerator):
     @staticmethod
     def _label(item: Dict[str, Any]) -> str:
         profile_type = item.get("profile_type")
+        if profile_type in DERIVED_PROFILE_TYPES:
+            raise ContentRejection(
+                "ungrounded_source",
+                f"{item['profile_name']} items are pages written from other "
+                "indexes' results",
+            )
         if profile_type not in ROUTER_SOURCES:
             raise ContentRejection(
                 "invalid_label",

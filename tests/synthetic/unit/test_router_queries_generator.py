@@ -310,3 +310,39 @@ async def test_an_item_sampled_from_two_profiles_is_written_once():
             f"item {VIDEO_A['source_id']} was sampled from another profile of its index",
         )
     ]
+
+
+CODE = {
+    "source_id": "search_agent.py_result_fusion_field_1210",
+    "topic": "result_fusion_field",
+    "description": (
+        "def result_fusion_field(profile_config):\n"
+        '    """The hit field multi-query fusion merges on: the source id for a\n'
+        '    profile that returns one result per source, else the segment id."""'
+    ),
+    "profile_name": "code_lateon_mv",
+    "profile_type": "code",
+}
+CODE_WRITTEN = {
+    "question": "which function decides the field search results are merged on?",
+    "short_phrase": "fusion merge field",
+    "request": "find where multi-query results are merged",
+    "description": "the helper choosing source or segment ids when fusing results",
+}
+
+
+async def test_a_code_file_yields_code_labelled_queries():
+    calls = []
+
+    async def writer(medium, content):
+        calls.append((medium, content))
+        return dict(CODE_WRITTEN)
+
+    rows = await RouterQueryGenerator(
+        query_writer=writer, writer_timeout_seconds=30
+    ).generate([CODE], target_count=4)
+
+    assert calls == [("code file", CODE["description"])]
+    assert [(r.query, r.label, r.kind, r.source_profile) for r in rows] == [
+        (query, "code", kind, "code_lateon_mv") for kind, query in CODE_WRITTEN.items()
+    ]
