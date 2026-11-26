@@ -191,7 +191,7 @@ Routing is opt-in and disabled by default (`SemanticRouterConfig.enabled = False
 
 ### 1b. Agent Registry Configuration
 
-The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 23 agents in `ConfigLoader.AGENT_CLASSES`, matching the 23 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
+The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 25 agents in `ConfigLoader.AGENT_CLASSES`, matching the 25 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
 
 ```json
 {
@@ -245,7 +245,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 Knowledge-graph, reasoning, and federation agents ship `"enabled": false` by default — operators opt in per deployment. `audit_explanation_agent` is the one exception in that group, enabled by default.
 
 **Key Points:**
-- Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `orchestrator_agent`, `search_agent`) — all 23 keys above have a matching entry
+- Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `orchestrator_agent`, `search_agent`) — all 25 keys above have a matching entry
 - `ConfigLoader.load_agents()` validates each agent class is importable and registers metadata (capabilities, URL) in the `AgentRegistry`
 - Set `"enabled": false` to disable an agent without removing its config
 - In unified runtime mode, all agents share the same runtime URL; per-request `tenant_id`, `profile`, and `session_id` arrive in the task payload
