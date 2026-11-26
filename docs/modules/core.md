@@ -1309,11 +1309,12 @@ agent types, rejects surrounding whitespace rather than normalizing labels, and
 checks semantic supervision: entity relationships reference exact entity text,
 profile selections belong to the offered profile set with known modality and
 complexity labels, query enhancements contain the complete observed output, and
-`gateway_router` labels are one of `ROUTER_INDEXES`.
+`gateway_router` labels are one of `ROUTER_SOURCES`.
 
-`common/router_vocabulary.py` is the index router's vocabulary, shared by the
-synthetic generator and the trainer: `RouterIndex`/`ROUTER_INDEXES` (`video`,
-`image`, `audio`, `document`), `QueryKind`/`QUERY_KINDS` (`question`,
+`common/router_vocabulary.py` is the router's vocabulary, shared by the
+gateway, the synthetic generator and the trainer: `RouterSource`/`ROUTER_SOURCES`
+(`video`, `image`, `audio`, `document`, `code`, `wiki`: the profile types a
+tenant's sources are), `QueryKind`/`QUERY_KINDS` (`question`,
 `short_phrase`, `request`, `description`) and `QueryStyle`/`QUERY_STYLES` with
 `query_style(query)`: `question` when the query ends with "?" or opens with an
 interrogative, `phrase` when it is at most four words, else `description`.

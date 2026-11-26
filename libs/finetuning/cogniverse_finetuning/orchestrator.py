@@ -34,7 +34,6 @@ from cogniverse_core.approval.training_schema import (
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
     ROUTER_INSTRUCTION,
-    ROUTER_SOURCES,
 )
 from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
@@ -77,6 +76,7 @@ from cogniverse_finetuning.training.backend import (
 from cogniverse_finetuning.training.classifier_trainer import (
     ClassifierFinetuner,
     RouterLabels,
+    holdout_label_sets,
 )
 from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.telemetry.manager import TelemetryManager
@@ -478,6 +478,8 @@ class OrchestrationConfig:
     seed: int = 13
     device: Optional[str] = None
     shared_adapter_id: Optional[str] = None  # __system__ adapter to start from
+    # A tenant run's sources (served_sources): the labels its router scores.
+    router_sources: Optional[List[str]] = None
     open_corpus_manifest: Optional[str] = None  # __system__ runs; None = shipped
     open_corpus_cache_dir: str = "outputs/open_router_corpus"
     open_corpus_uri: Optional[str] = None  # __system__ runs: corpus mirror; None = Hub
@@ -972,9 +974,11 @@ class FinetuningOrchestrator:
         queries through the approval workflow. The holdout and the validation
         set that picks the best epoch are group splits of the reviewed examples
         (of the generated ones when a tenant has none), and base, active
-        adapter and candidate are scored on the holdout. The adapter
-        is always registered and is activated only when ``decide_promotion``
-        says ``promote``.
+        adapter and candidate are scored on the holdout. The adapter carries
+        every router label; a tenant run trains and scores over the tenant's
+        sources (``router_sources``, two or more), a ``__system__`` run over
+        random label sets. The adapter is always registered and is activated
+        only when ``decide_promotion`` says ``promote``.
         """
         if config.backend != "local":
             raise ValueError(
@@ -985,10 +989,19 @@ class FinetuningOrchestrator:
             raise ValueError(
                 f"classifier training trains gateway_router, not {config.agent_type!r}"
             )
-        shared = await self._shared_router_adapter(config)
         labels = RouterLabels(
             instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
         )
+        serving: Optional[List[str]] = None
+        if config.tenant_id != SYSTEM_TENANT_ID:
+            serving = list(labels.subset(config.router_sources or []).criteria)
+            if len(serving) < 2:
+                raise ValueError(
+                    f"gateway_router training for {config.tenant_id} needs two or "
+                    f"more sources, it serves {serving}: a tenant with one source "
+                    "is routed there without the router"
+                )
+        shared = await self._shared_router_adapter(config)
         if config.tenant_id == SYSTEM_TENANT_ID:
             reviewed, generated = [], []
             opened = await asyncio.to_thread(
@@ -1003,9 +1016,7 @@ class FinetuningOrchestrator:
             )
         else:
             opened = []
-            reviewed = await routed_examples(
-                self.provider, config.project, ROUTER_SOURCES
-            )
+            reviewed = await routed_examples(self.provider, config.project, serving)
             generated = _generated_router_examples(
                 await self._load_approved_synthetic(config)
             )
@@ -1076,6 +1087,7 @@ class FinetuningOrchestrator:
             "lora_dropout": config.lora_dropout,
             "seed": config.seed,
             "device": config.device,
+            "serving_labels": serving,
         }
         shared_dir = (
             await self._local_adapter_dir(config, shared)
@@ -1094,13 +1106,15 @@ class FinetuningOrchestrator:
             config.agent_type,
         )
         queries = [e.query for e in holdout]
+        label_sets = holdout_label_sets(holdout, labels, serving, config.seed + 2)
 
         async def scored(adapter_dir):
             return await asyncio.to_thread(
-                ClassifierFinetuner.predict,
+                ClassifierFinetuner.predict_sets,
                 config.base_model,
                 adapter_dir,
                 queries,
+                label_sets,
                 labels,
                 config.device or "cpu",
             )
@@ -1109,13 +1123,23 @@ class FinetuningOrchestrator:
             return [max(p, key=p.get) == e.label for p, e in zip(predictions, holdout)]
 
         trained_predictions = await scored(trained.adapter_path)
+        trained_correct = correct(trained_predictions)
+        accuracy_by_source = {
+            source: round(
+                sum(r for r, e in zip(trained_correct, holdout) if e.label == source)
+                / count,
+                6,
+            )
+            for source in labels.criteria
+            if (count := sum(1 for e in holdout if e.label == source))
+        }
         active_dir = (
             await self._local_adapter_dir(config, active)
             if active is not None
             else None
         )
         decision = decide_promotion(
-            correct(trained_predictions),
+            trained_correct,
             correct(await scored(shared_dir)),
             correct(await scored(active_dir)) if active_dir is not None else None,
         )
@@ -1137,6 +1161,8 @@ class FinetuningOrchestrator:
                 "style_mix": style_mix(train),
                 "promotion": asdict(decision),
                 "router_thresholds": asdict(thresholds),
+                "holdout_accuracy_by_source": accuracy_by_source,
+                "router_sources": serving,
                 "shared_adapter_id": config.shared_adapter_id,
             },
             base_model=config.base_model,

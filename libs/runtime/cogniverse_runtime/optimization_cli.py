@@ -4971,6 +4971,7 @@ async def run_router_adapter_training(
     import dspy
 
     from cogniverse_agents.approval import HumanApprovalAgent
+    from cogniverse_agents.gateway_agent import served_sources
     from cogniverse_core.adapters import AdapterRegistry
 
     try:
@@ -5025,6 +5026,11 @@ async def run_router_adapter_training(
             registry.get_active_adapter, SYSTEM_TENANT_ID, "gateway_router"
         )
     )
+    router_sources = (
+        None
+        if tenant_id == SYSTEM_TENANT_ID
+        else list(await asyncio.to_thread(served_sources, config_manager, tenant_id))
+    )
     run_config = OrchestrationConfig(
         tenant_id=tenant_id,
         project=telemetry_manager.config.get_project_name(tenant_id),
@@ -5036,6 +5042,7 @@ async def run_router_adapter_training(
         open_corpus_uri=open_corpus_uri,
         device=device,
         shared_adapter_id=shared.adapter_id if shared is not None else None,
+        router_sources=router_sources,
         **options.model_dump(exclude_none=True),
     )
     try:

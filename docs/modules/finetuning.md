@@ -365,8 +365,9 @@ style_mix(examples) -> dict[str, dict[QueryStyle, int]]
 
 `routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
 reviews: a review naming a `suggested_agent` labels the query with that agent's
-index (`INDEX_OF_AGENT`, derived from the gateway's raw-results routes); an
-approved review without one, with the index of the agent the decision chose.
+source (`SOURCE_OF_AGENT` in `gateway_agent.py`, one retrieval agent per
+source); an approved review without one, with the source of the agent the
+decision chose.
 Unreviewed and undecided decisions, rejected ones without a suggestion, and
 labels outside `labels` give no example; store failures raise. `group_split`
 holds out whole groups per label until each label's holdout reaches the

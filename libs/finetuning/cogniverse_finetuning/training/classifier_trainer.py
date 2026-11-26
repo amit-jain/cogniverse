@@ -1,13 +1,17 @@
-"""LoRA training of a GLiClass zero-shot classifier as the index router.
+"""LoRA training of a GLiClass zero-shot classifier as the source router.
 
 The encoder's attention and feed-forward linears get LoRA adapters; every
 module outside the encoder (projectors, scorer, calibrator) trains fully and is
 saved with the adapter, and the logit scale keeps its pretrained value.
 Training scores a batch exactly as serving does: the
 pipeline's prompt (labels, instruction, ``search: <query>``) and the model's
-logits over the label set, with cross-entropy against the example's label.
-Every epoch is scored on a validation set, and the saved adapter is the best
-epoch; comparing it with the starting weights is promotion's job.
+logits over a label set, with cross-entropy against the example's label.
+Serving scores a tenant's sources, a subset of the router labels, so a run
+for one tenant scores every batch over that tenant's sources and a run
+without one scores each batch over a random subset holding the batch's
+labels. Every epoch is scored on a validation set the same way, and the saved
+adapter is the best epoch; comparing it with the starting weights is
+promotion's job.
 """
 
 from __future__ import annotations
@@ -51,6 +55,43 @@ class RouterLabels:
     def from_dict(cls, data: Dict[str, Any]) -> "RouterLabels":
         return cls(instruction=data["instruction"], criteria=dict(data["criteria"]))
 
+    def subset(self, names: Sequence[str]) -> "RouterLabels":
+        """These labels kept to ``names``, in this label order."""
+        unknown = sorted(set(names) - set(self.criteria))
+        if unknown:
+            raise ValueError(f"labels {unknown} are not among {list(self.criteria)}")
+        return RouterLabels(
+            self.instruction,
+            {name: text for name, text in self.criteria.items() if name in names},
+        )
+
+
+def random_label_set(
+    needed: Sequence[str], labels: RouterLabels, rng: random.Random
+) -> tuple[str, ...]:
+    """A label set holding ``needed`` and random others, in label order: at
+    least two labels, every size up to all of them equally likely."""
+    names = list(labels.criteria)
+    held = set(needed)
+    size = rng.randint(max(2, len(held)), len(names))
+    held |= set(rng.sample(sorted(set(names) - held), size - len(held)))
+    return tuple(name for name in names if name in held)
+
+
+def holdout_label_sets(
+    examples: Sequence[RouterExample],
+    labels: RouterLabels,
+    serving: Optional[Sequence[str]],
+    seed: int,
+) -> List[tuple[str, ...]]:
+    """The label set each example is scored over: ``serving`` (a tenant's
+    sources) for every one, or without it a random set holding the example's
+    label, drawn from ``seed``."""
+    if serving:
+        return [tuple(labels.subset(serving).criteria)] * len(examples)
+    rng = random.Random(seed)
+    return [random_label_set([e.label], labels, rng) for e in examples]
+
 
 class ClassifierFinetuner:
     """Train, save and reload a GLiClass LoRA router adapter."""
@@ -73,7 +114,10 @@ class ClassifierFinetuner:
         ``router_labels.json`` beside it, the trained epoch scoring best on
         ``validation``: highest accuracy, then lowest mean cross-entropy, then
         the earliest. Epoch 0, the starting weights, is scored too and is
-        saved only when ``epochs`` is 0.
+        saved only when ``epochs`` is 0. ``config["serving_labels"]`` (a
+        tenant's sources) is the label set every batch and validation example
+        is scored over; without it each batch draws a random label set
+        holding its labels.
 
         Returns ``{"adapter_path", "metrics": {"epochs", "validation",
         "best_epoch", "wrapped_linears", "trainable_params", "head_params"}}``;
@@ -83,12 +127,14 @@ class ClassifierFinetuner:
             raise ValueError(
                 "router training needs validation examples to choose the best epoch"
             )
+        serving = config.get("serving_labels")
+        allowed = (
+            list(labels.subset(serving).criteria) if serving else list(labels.criteria)
+        )
         for name, rows in (("examples", examples), ("validation examples", validation)):
-            unknown = sorted({e.label for e in rows} - set(labels.criteria))
+            unknown = sorted({e.label for e in rows} - set(allowed))
             if unknown:
-                raise ValueError(
-                    f"{name} carry labels {unknown} outside {list(labels.criteria)}"
-                )
+                raise ValueError(f"{name} carry labels {unknown} outside {allowed}")
         shared = sorted({e.group for e in validation} & {e.group for e in examples})
         if shared:
             raise ValueError(
@@ -175,13 +221,15 @@ class ClassifierFinetuner:
                 {"params": head_params, "lr": float(config["head_learning_rate"])},
             ]
         )
-        label_order = list(labels.criteria)
-        targets_idx = [label_order.index(e.label) for e in examples]
+        serving = config.get("serving_labels")
+        validation_sets = holdout_label_sets(validation, labels, serving, seed + 1)
         rng = random.Random(seed)
         batch_size = int(config["batch_size"])
         epochs = []
         scores = [
-            _validation_score(peft_model, pipe, validation, labels, batch_size, 0)
+            _validation_score(
+                peft_model, pipe, validation, validation_sets, labels, batch_size, 0
+            )
         ]
         best = _trainable_state(peft_model)
         for epoch in range(1, int(config["epochs"]) + 1):
@@ -191,12 +239,25 @@ class ClassifierFinetuner:
             total = 0.0
             for start in range(0, len(order), batch_size):
                 batch = order[start : start + batch_size]
+                label_set = (
+                    tuple(labels.subset(serving).criteria)
+                    if serving
+                    else random_label_set(
+                        [examples[i].label for i in batch], labels, rng
+                    )
+                )
                 logits = _logits(
-                    peft_model, pipe, [examples[i].query for i in batch], labels
+                    peft_model,
+                    pipe,
+                    [examples[i].query for i in batch],
+                    labels.subset(label_set),
                 )
                 loss = torch.nn.functional.cross_entropy(
                     logits,
-                    torch.tensor([targets_idx[i] for i in batch], device=logits.device),
+                    torch.tensor(
+                        [label_set.index(examples[i].label) for i in batch],
+                        device=logits.device,
+                    ),
                 )
                 optimizer.zero_grad()
                 loss.backward()
@@ -205,7 +266,13 @@ class ClassifierFinetuner:
             epochs.append({"epoch": epoch, "train_loss": round(total / len(order), 6)})
             scores.append(
                 _validation_score(
-                    peft_model, pipe, validation, labels, batch_size, epoch
+                    peft_model,
+                    pipe,
+                    validation,
+                    validation_sets,
+                    labels,
+                    batch_size,
+                    epoch,
                 )
             )
             logger.info(
@@ -272,6 +339,31 @@ class ClassifierFinetuner:
         model = ClassifierFinetuner.load(model_dir, adapter_dir, device)
         _, pipe = _load_base_pipe(model, model_dir, device)
         return _probabilities(model, pipe, queries, labels)
+
+    @staticmethod
+    def predict_sets(
+        model_dir: str,
+        adapter_dir: Optional[str],
+        queries: Sequence[str],
+        label_sets: Sequence[Sequence[str]],
+        labels: RouterLabels,
+        device: str = "cpu",
+    ) -> List[Dict[str, float]]:
+        """Per query, the probability of each label of its own label set, in
+        label order; the model loads once. Blocks while a training runs in
+        this process; call it off the event loop."""
+        if len(label_sets) != len(queries):
+            raise ValueError(f"{len(label_sets)} label sets for {len(queries)} queries")
+        model = ClassifierFinetuner.load(model_dir, adapter_dir, device)
+        _, pipe = _load_base_pipe(model, model_dir, device)
+        predictions: List[Dict[str, float]] = [{} for _ in queries]
+        for label_set, positions in _by_label_set(label_sets).items():
+            scored = _probabilities(
+                model, pipe, [queries[i] for i in positions], labels.subset(label_set)
+            )
+            for position, prediction in zip(positions, scored):
+                predictions[position] = prediction
+        return predictions
 
 
 def _require_matching_shared_adapter(
@@ -341,23 +433,33 @@ def _best_epoch(scores: Sequence[Dict[str, Any]]) -> int:
     return min(trained, key=lambda s: (-s["accuracy"], s["loss"], s["epoch"]))["epoch"]
 
 
-def _validation_score(model, pipe, validation, labels, batch_size, epoch):
+def _by_label_set(label_sets: Sequence[tuple]) -> Dict[tuple, List[int]]:
+    """Positions grouped by their label set, in first-seen order."""
+    groups: Dict[tuple, List[int]] = {}
+    for index, label_set in enumerate(label_sets):
+        groups.setdefault(tuple(label_set), []).append(index)
+    return groups
+
+
+def _validation_score(model, pipe, validation, label_sets, labels, batch_size, epoch):
     import torch
 
-    label_order = list(labels.criteria)
     model.eval()
     right, loss = 0, 0.0
     with torch.no_grad():
-        for start in range(0, len(validation), batch_size):
-            batch = validation[start : start + batch_size]
-            logits = _logits(model, pipe, [e.query for e in batch], labels)
-            targets = torch.tensor(
-                [label_order.index(e.label) for e in batch], device=logits.device
-            )
-            loss += torch.nn.functional.cross_entropy(
-                logits, targets, reduction="sum"
-            ).item()
-            right += int((logits.argmax(dim=-1) == targets).sum().item())
+        for label_set, positions in _by_label_set(label_sets).items():
+            for start in range(0, len(positions), batch_size):
+                batch = [validation[i] for i in positions[start : start + batch_size]]
+                logits = _logits(
+                    model, pipe, [e.query for e in batch], labels.subset(label_set)
+                )
+                targets = torch.tensor(
+                    [label_set.index(e.label) for e in batch], device=logits.device
+                )
+                loss += torch.nn.functional.cross_entropy(
+                    logits, targets, reduction="sum"
+                ).item()
+                right += int((logits.argmax(dim=-1) == targets).sum().item())
     return {
         "epoch": epoch,
         "accuracy": round(right / len(validation), 6),

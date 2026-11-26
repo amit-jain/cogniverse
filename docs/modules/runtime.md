@@ -1116,8 +1116,7 @@ over the tenant's own servable profiles — the set `GET /search/profiles`
 advertises, each of which resolves an embedding service AND has this tenant's
 schema deployed; the built-in profile whose schema registration deployed is
 one of them — restricted to the profiles whose declared type carries the
-routed modality (`MODALITY_PROFILE_TYPES` in `gateway_agent.py`; `document` and `wiki`
-profiles both carry the document and text modalities). The modality is the
+routed sources (a profile's type is its source). The source is the
 router's own decision, read from `context["detected_modalities"]` when the
 request came through the gateway, otherwise the model-independent branch of
 that same classifier. Several matching profiles are searched together and

@@ -221,12 +221,13 @@ class RoutingConfigUnified:
     gliner_model: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
-    # The index router's model (the gliclass inference service). When set, the
-    # dispatcher binds the gateway to the router with the tenant's servable
-    # indexes and its active gateway_router adapter (else __system__'s) and that
-    # adapter's router_thresholds; re-resolved on the gateway's artifact reload.
-    # None, no calibrated adapter, or no servable router index: GLiNER decides.
-    router_model: Optional[str] = None
+    # Route this tenant's queries with the router when the deployment runs the
+    # gliclass inference service: the dispatcher binds the gateway to the
+    # tenant's sources, its active gateway_router adapter (else __system__'s)
+    # and that adapter's router_thresholds; re-resolved on the gateway's
+    # artifact reload. False, no gliclass service or no calibrated adapter:
+    # GLiNER decides among the tenant's sources.
+    router_enabled: bool = True
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -285,17 +286,24 @@ config_dict = config.to_dict()
   deterministic fallback when GLiNER misses or is unavailable
 - Rule-based modality (`_classify_modality`) and generation-type (`_classify_generation_type`) classification
 - `SIMPLE_ROUTE_MAP[(modality, generation_type)]` direct dispatch for simple queries
-- Index router: when the agent holds a `RouterBinding` (`set_router`: the GLiClass router client, the
-  tenant's servable indexes in router order with their `ROUTER_CRITERIA` text, the tenant's adapter
-  `(id, uri)` and the `bind`/`top2_floor` thresholds calibrated with it), the router decides the modality
-  (`decide_index`): a top probability at or above `bind` binds that index (`bound`); otherwise a second
-  probability at or above `top2_floor` searches both (`top2`, modality `both`); otherwise the top index is
-  `unsure` and the query goes to the orchestrator. A tenant serving one index routes there without a
-  call (`single_index`). A router that cannot answer leaves the GLiNER decision in place and says so
-  (`router_unavailable`, or `adapter_unavailable` on the service's 424). GLiNER still decides the
-  generation type. `served_modalities(config_manager, tenant_id)` is the tenant's servable modality set
-  the router labels and the orchestrator's planning both read
-- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when no router serves the tenant) and `router_probabilities`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id` and `router_probabilities`
+- Sources: a tenant's sources are the types of its servable profiles, in `ROUTER_SOURCES` order
+  (`video`, `image`, `audio`, `document`, `code`, `wiki`), from `served_sources(config_manager,
+  tenant_id)`; the router labels and the orchestrator's planning both read it. Each source has one
+  retrieval agent (`RETRIEVAL_AGENT_OF_SOURCE`, inverted as `SOURCE_OF_AGENT`): `search_agent`,
+  `image_search_agent`, `audio_analysis_agent`, `document_agent`, `code_search_agent` and
+  `wiki_search_agent`; the last two run the search agent's search on the tenant's default `code` and
+  `wiki` profile
+- Router: the agent holds a `RouterBinding` (`set_router`: the GLiClass router client, the tenant's
+  sources with their `ROUTER_CRITERIA` text, the tenant's adapter `(id, uri)` and the `bind`/`top2_floor`
+  thresholds calibrated with it). The router decides the source (`decide_source`): a top probability at
+  or above `bind` binds that source (`bound`); otherwise a second probability at or above `top2_floor`
+  searches both (`top2`, modality `both`); otherwise the top source is `unsure` and the query goes to
+  the orchestrator. A tenant with one source routes there without a call (`single_source`). With the
+  router off (`router_off`: client None) or unable to answer (`router_unavailable`, or
+  `adapter_unavailable` on the service's 424), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
+  sources; with no signal it is the tenant's first source at zero confidence, which goes to the
+  orchestrator. GLiNER still decides the generation type
+- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source) and `router_probabilities`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id` and `router_probabilities`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
   not by a circuit-breaker/retry wrapper
 

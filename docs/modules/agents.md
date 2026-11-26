@@ -1614,10 +1614,11 @@ async def _process_impl(
 
 The registered agents a plan for the tenant may use. A retrieval agent — one
 whose configured `modalities` and `capabilities` make it the retrieval agent
-for a modality (`search_agent` for video, `image_search_agent`,
-`audio_analysis_agent`, `document_agent`) — is left out when none of the
-modalities it retrieves is served by the tenant's servable profiles
-(`servable_tenant_profiles`, mapped through `MODALITY_PROFILE_TYPES`). A
+for a source (`search_agent` for video, `image_search_agent`,
+`audio_analysis_agent`, `document_agent`, `code_search_agent`,
+`wiki_search_agent`) — is left out when none of the sources it retrieves is
+among the tenant's sources (`served_sources`: the types of its servable
+profiles). A
 video-only tenant is therefore never planned an image or audio search. A
 store or registry outage raises `RuntimeError` naming the tenant instead of
 planning against a guess. `_tenant_planning(tenant_id)` returns the same list
