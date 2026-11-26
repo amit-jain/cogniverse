@@ -959,7 +959,9 @@ def test_base_values_select_no_video_profile():
     config = _chart_config(_render())
 
     assert config["backend"]["default_profiles"] == {
-        "audio": {"profile": "audio_clap_semantic"}
+        "audio": {"profile": "audio_clap_semantic"},
+        "code": {"profile": "code_lateon_mv"},
+        "wiki": {"profile": "wiki_semantic"},
     }
     assert "active_video_profile" not in config
     assert resolve_default_profile(config) is None
@@ -976,6 +978,8 @@ def test_rocm_overlay_selects_the_shipped_default_video_profile():
     assert config["backend"]["default_profiles"] == {
         "video": {"profile": "video_colpali_smol500_mv_frame"},
         "audio": {"profile": "audio_clap_semantic"},
+        "code": {"profile": "code_lateon_mv"},
+        "wiki": {"profile": "wiki_semantic"},
     }
     assert config["active_video_profile"] == "video_colpali_smol500_mv_frame"
     assert resolve_default_profile(config) == "video_colpali_smol500_mv_frame"
@@ -1112,7 +1116,9 @@ def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...]):
     config = _chart_config(docs)
 
     assert config["backend"]["default_profiles"] == {
-        "audio": {"profile": "audio_clap_semantic"}
+        "audio": {"profile": "audio_clap_semantic"},
+        "code": {"profile": "code_lateon_mv"},
+        "wiki": {"profile": "wiki_semantic"},
     }
     assert "active_video_profile" not in config
     assert resolve_default_profile(config) is None

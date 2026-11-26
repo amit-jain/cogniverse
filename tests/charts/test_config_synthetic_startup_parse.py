@@ -29,8 +29,8 @@ EXPECTED_AGENT_MAPPINGS = {
     "DOCUMENT": "document_agent",
     "IMAGE": "image_search_agent",
     "AUDIO": "audio_analysis_agent",
-    "CODE": "coding_agent",
-    "WIKI": "document_agent",
+    "CODE": "code_search_agent",
+    "WIKI": "wiki_search_agent",
 }
 
 

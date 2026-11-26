@@ -68,7 +68,14 @@ def test_shipped_config_passes_system_tenant_startup_parse(path: Path):
 _SELECTED_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
 _SELECTED_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
-_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_AUDIO}
+# The profiles the code and wiki search agents search.
+_SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
+_SELECTED_SOURCES = {
+    **_SELECTED_AUDIO,
+    **_SELECTED_CODE,
+    "wiki": {"profile": "wiki_semantic"},
+}
+_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_SOURCES}
 
 
 @pytest.mark.unit
@@ -76,7 +83,10 @@ _SELECTED = {**_SELECTED_VIDEO, **_SELECTED_AUDIO}
     ("path", "expected"),
     [
         (SHIPPED, _SELECTED),
-        (REPO_ROOT / "configs" / "examples" / "config.example.json", _SELECTED_VIDEO),
+        (
+            REPO_ROOT / "configs" / "examples" / "config.example.json",
+            {**_SELECTED_VIDEO, **_SELECTED_CODE},
+        ),
     ],
     ids=["config.json", "config.example.json"],
 )
@@ -119,7 +129,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
 @pytest.mark.parametrize(
     ("values", "set_args", "expected"),
     [
-        ((), (), _SELECTED_AUDIO),
+        ((), (), _SELECTED_SOURCES),
         (
             ("values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"),
             (),
