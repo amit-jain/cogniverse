@@ -345,10 +345,30 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 | Modality | raw_results | summary | detailed_report |
 |---|---|---|---|
 | video | `search_agent` | `summarizer_agent` | `detailed_report_agent` |
-| text | `search_agent` | `summarizer_agent` | `detailed_report_agent` |
-| audio | `audio_analysis_agent` | `summarizer_agent` | `detailed_report_agent` |
 | image | `image_search_agent` | `summarizer_agent` | `detailed_report_agent` |
+| audio | `audio_analysis_agent` | `summarizer_agent` | `detailed_report_agent` |
 | document | `document_agent` | `summarizer_agent` | `detailed_report_agent` |
+| code | `code_search_agent` | `summarizer_agent` | `detailed_report_agent` |
+| wiki | `wiki_search_agent` | `summarizer_agent` | `detailed_report_agent` |
+
+**Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
+gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
+triage under `gateway`. When the query is routed to a search source other than the wiki and the tenant
+serves a wiki (`served_sources`):
+
+- A `raw_results` query searches the tenant's default wiki profile alongside the routed search, held to
+  the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`), and the reply
+  carries `wiki`: `{"agent": "wiki_search_agent", "profile", "results", "results_count"}` with the top
+  three wiki hits in the search's own hit shape. A wiki search that fails or overruns the budget leaves
+  `{"degraded": "wiki search failed: <Type>: <message>"}` or `{"degraded": "wiki search timed out after
+  <budget> s"}`, logged as a warning, and the routed hits unchanged. A routed search that fails raises
+  once the wiki search is cancelled. The stamped `answer` (and the saved conversation turn) carries the
+  wiki section; the wiki auto-file hook files the routed answer without it.
+- A summary or report grounds on the routed source and the wiki (`detected_modalities` is
+  `[<source>, "wiki"]`) and carries no `wiki` block.
+
+A query routed to the wiki, a tenant without a wiki and an orchestrated query get the routed reply
+alone.
 
 ---
 

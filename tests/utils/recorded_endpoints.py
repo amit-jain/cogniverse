@@ -89,13 +89,17 @@ def recorded_completion_lm(content: str):
         thread.join(timeout=10)
 
 
-def _gliner_handler(entities: list[dict]):
+def _gliner_handler(entities: list[dict], answers: dict[str, list[dict]]):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 (http.server API)
-            self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
-            body = json.dumps({"entities": entities}).encode()
+            request = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            )
+            body = json.dumps(
+                {"entities": answers.get(request["text"], entities)}
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -122,7 +126,7 @@ def recorded_gliner_extractor(entities: list[dict], *, model_name: str):
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
     port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), _gliner_handler(entities))
+    server = ThreadingHTTPServer(("127.0.0.1", port), _gliner_handler(entities, {}))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{port}"
@@ -217,13 +221,21 @@ def recorded_gliclass_router(answers, *, unavailable_adapters=None):
 
 
 @contextmanager
-def recorded_gliner_client(entities: list[dict], *, model_name: str):
+def recorded_gliner_client(
+    entities: list[dict],
+    *,
+    model_name: str,
+    answers: dict[str, list[dict]] | None = None,
+):
     """Yield the production ``RemoteGlinerClient`` over a GLiNER service that
-    answers every prediction with ``entities``."""
+    answers a prediction for a text in ``answers`` with that text's entities
+    and every other prediction with ``entities``."""
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
     port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), _gliner_handler(entities))
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port), _gliner_handler(entities, answers or {})
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
