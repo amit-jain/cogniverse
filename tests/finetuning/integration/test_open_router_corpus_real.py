@@ -53,6 +53,40 @@ def test_the_pinned_revision_yields_its_first_english_queries(tmp_path):
     ]
 
 
+def test_the_pinned_docs_questions_come_one_per_page(tmp_path):
+    (source,) = [s for s in read_open_router_manifest() if s.name == "k8s_docs"]
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"sources": [{**asdict(source), "limit": 4}]}))
+
+    examples = load_open_router_corpus(path, str(tmp_path / "cache"))
+
+    assert [(e.query, e.label, e.group, e.origin) for e in examples] == [
+        (query, "document", f"k8s_docs:{page}", f"{ORIGIN}#{line}")
+        for query, page, line in [
+            ("What does Kubernetes facilitate?", "concepts", 0),
+            (
+                "What reclaim policy makes dynamically provisioned "
+                "PersistentVolumes eligible for garbage collection?",
+                "concepts_architecture_garbage-collection",
+                2,
+            ),
+            (
+                "Does Kubernetes directly support hybrid clusters?",
+                "concepts_cluster-administration",
+                11,
+            ),
+            (
+                "What do add-ons do in Kubernetes?",
+                "concepts_cluster-administration_addons",
+                12,
+            ),
+        ]
+    ]
+
+
+ORIGIN = "evgenypal/k8s-docs-rag-bench@f81942075443:qa_train.jsonl"
+
+
 def test_concurrent_loads_into_one_cache_agree(tmp_path):
     manifest = _one_source_manifest(tmp_path)
     cache = str(tmp_path / "cache")

@@ -53,7 +53,8 @@ class OpenRouterSource:
     a query source's query text; ``item_fields`` map a content source's
     columns to the generator's item fields. ``group_field`` groups rows of one
     item; the first ``limit`` rows matching ``where`` and, with
-    ``row_license_field``, carrying an allowed license are taken.
+    ``row_license_field``, carrying an allowed license are taken, at most
+    ``per_group`` of them from one group.
     ``attribution_field`` credits each row in its origin. ``drop_words`` are
     removed from a query source's text as whole words, case-insensitively:
     words nearly every query of the source carries, which would teach the
@@ -71,6 +72,7 @@ class OpenRouterSource:
     text_field: Optional[str] = None
     item_fields: Dict[str, Union[str, List[str]]] = field(default_factory=dict)
     per_row: int = 1
+    per_group: Optional[int] = None
     where: Dict[str, Any] = field(default_factory=dict)
     row_license_field: Optional[str] = None
     attribution_field: Optional[str] = None
@@ -250,6 +252,8 @@ def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
         rows = json.loads(Path(local).read_text())
         frame = pd.DataFrame.from_dict(rows, orient="index")
         frame = frame.rename_axis("key").reset_index()
+    elif source.file.endswith(".jsonl"):
+        frame = pd.read_json(local, lines=True)
     else:
         frame = pd.read_parquet(local)
     for column, value in source.where.items():
@@ -257,6 +261,8 @@ def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
     if source.row_license_field is not None:
         licenses = frame[source.row_license_field].map(_row_license)
         frame = frame[licenses.isin(ALLOWED_LICENSES)]
+    if source.per_group is not None:
+        frame = frame.groupby(source.group_field, sort=False).head(source.per_group)
     return frame.head(source.limit).iterrows()
 
 

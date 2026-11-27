@@ -318,6 +318,66 @@ def test_drop_words_leave_the_query_without_them(tmp_path):
     ]
 
 
+def test_per_group_takes_the_first_rows_of_each_group_from_a_jsonl_file(tmp_path):
+    questions = tmp_path / "qa.jsonl"
+    questions.write_text(
+        "".join(
+            json.dumps({"page": page, "question": question}) + "\n"
+            for page, question in [
+                ("concepts", "What does Kubernetes facilitate?"),
+                ("concepts", "Which nodes does Kubernetes support?"),
+                ("garbage-collection", "Are cross-namespace owner references allowed?"),
+                ("concepts", "What is a Pod?"),
+                ("addons", "What do add-ons do?"),
+                ("logging", "What is the easiest logging method?"),
+            ]
+        )
+    )
+    files = {"acme/docs": str(questions)}
+    manifest = _manifest(
+        tmp_path,
+        [
+            _source(
+                name="docs",
+                hf_id="acme/docs",
+                label="document",
+                file="qa_train.jsonl",
+                text_field="question",
+                group_field="page",
+                per_group=1,
+                limit=3,
+                per_row=1,
+            )
+        ],
+        files,
+    )
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local(files)
+    )
+
+    assert [(e.query, e.label, e.group, e.origin) for e in examples] == [
+        (
+            "What does Kubernetes facilitate?",
+            "document",
+            "docs:concepts",
+            "acme/docs@0123456789ab:qa_train.jsonl#0",
+        ),
+        (
+            "Are cross-namespace owner references allowed?",
+            "document",
+            "docs:garbage-collection",
+            "acme/docs@0123456789ab:qa_train.jsonl#2",
+        ),
+        (
+            "What do add-ons do?",
+            "document",
+            "docs:addons",
+            "acme/docs@0123456789ab:qa_train.jsonl#4",
+        ),
+    ]
+
+
 def test_a_failed_fetch_raises_naming_the_source(tmp_path):
     manifest = _manifest(tmp_path, [_source()])
 
@@ -369,6 +429,7 @@ def test_the_shipped_manifest_pins_every_source():
         ),
         ("voxpopuli_en", "facebook/voxpopuli", "audio", "cc0-1.0"),
         ("cosqa", "CoIR-Retrieval/cosqa", "code", "c-uda-1.0"),
+        ("k8s_docs", "evgenypal/k8s-docs-rag-bench", "document", "cc-by-4.0"),
     ]
 
 

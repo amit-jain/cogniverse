@@ -379,9 +379,10 @@ the open ones); generated examples beside reviewed ones only train.
 `dataset/open_router_corpus.py` reads `open` examples from public datasets
 listed in `dataset/open_router_corpus.json`. Each source names a Hugging Face
 dataset, a 40-hex commit `revision`, its text `license`, the index `label`,
-one parquet or JSON `file` (a JSON object keyed by item id, the key read as
-column `key`) and the file's `sha256`, the `group_field`, and `limit` and `where` for which rows to
-take. A query source names the `text_field` holding query text and `per_row`
+one parquet, JSON or JSON Lines `file` (a JSON object keyed by item id, the key
+read as column `key`) and the file's `sha256`, the `group_field`, and `limit`,
+`where` and `per_group` (at most that many rows of one group, the first in file
+order) for which rows to take. A query source names the `text_field` holding query text and `per_row`
 texts to take; a content source names `item_fields`, mapping the generator's
 item fields (`description`, `transcript`, `topic`) to a column or a list of
 columns joined by newlines (a list cell joined by commas). With
@@ -390,7 +391,8 @@ Commons URL or id) is in `ALLOWED_LICENSES`; `attribution_field` credits each
 row in its origin as ` by <value>`. A query source's `drop_words` are removed
 from each text as whole words, case-insensitively and with any punctuation
 around them (`query_text(source, text)`), for a word nearly every query of the
-source carries: the `cosqa` code-search queries drop `python`. The manifest's
+source carries: the `cosqa` code-search queries drop `python`. The `k8s_docs`
+source takes one question per Kubernetes documentation page. The manifest's
 optional `phrases` and `written` name recorded query files, relative to the
 manifest.
 A fetched file whose sha256 differs from the pinned one is refused with both

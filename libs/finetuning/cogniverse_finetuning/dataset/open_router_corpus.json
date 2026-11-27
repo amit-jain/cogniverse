@@ -247,6 +247,20 @@
         "python3",
         "pythong"
       ]
+    },
+    {
+      "name": "k8s_docs",
+      "hf_id": "evgenypal/k8s-docs-rag-bench",
+      "revision": "f8194207544316e1db44ce1f0e81e5cf34a8055b",
+      "license": "cc-by-4.0",
+      "label": "document",
+      "file": "qa_train.jsonl",
+      "sha256": "c9485a800842f244ac6f2e7fd725c051230c9b33814b5f228afcf7b0e39ad9f2",
+      "text_field": "question",
+      "group_field": "source_page",
+      "per_group": 1,
+      "limit": 300,
+      "per_row": 1
     }
   ],
   "phrases": "open_router_phrases.json",
