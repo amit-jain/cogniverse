@@ -24,6 +24,7 @@ from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.utils import create_default_config_manager, get_config
 from cogniverse_runtime.agent_dispatcher import _SCHEME_PORTS, AgentDispatcher
+from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
 
 pytestmark = [
     pytest.mark.integration,
@@ -687,7 +688,7 @@ class TestEgressRefusalIsEnforcedForCodingAndOrchestrator:
         assert bound == [
             {
                 ("localhost", 8080): ("localhost", 8080),
-                ("localhost", 11434): ("llm.example.com", 11434),
+                DEFAULT_LLM_ADDRESS: ("llm.example.com", 11434),
             }
         ]
 
@@ -719,7 +720,7 @@ class TestEgressRefusalIsEnforcedForCodingAndOrchestrator:
         assert bound == [
             {
                 ("localhost", 8080): ("localhost", 8080),
-                ("localhost", 11434): ("llm.example.com", 11434),
+                DEFAULT_LLM_ADDRESS: ("llm.example.com", 11434),
             }
         ]
 
