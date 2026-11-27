@@ -198,6 +198,22 @@ def _format_search_results(results: List[Any], limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def _format_wiki(wiki: Any) -> Optional[str]:
+    """The section a reply's ``wiki`` block adds after its hits: the pages
+    the tenant's wiki search found, or why that search did not run."""
+    if not isinstance(wiki, Mapping):
+        return None
+    pages = wiki.get("results")
+    if isinstance(pages, list) and pages:
+        body = _format_search_results(pages)
+        if body:
+            return f"From the wiki:\n{body}"
+    degraded = wiki.get("degraded")
+    if isinstance(degraded, str) and degraded.strip():
+        return f"From the wiki: unavailable ({degraded.strip()})"
+    return None
+
+
 def _describe_entities(payload: Mapping[str, Any]) -> str:
     entities = [
         entity
@@ -317,10 +333,19 @@ def _from_payload(payload: Mapping[str, Any]) -> Optional[str]:
 def _extract(result: Mapping[str, Any]) -> Optional[str]:
     _raise_if_error(result, f"agent '{result.get('agent', 'unknown')}'")
 
+    # A stamped ``answer`` already carries the wiki section.
     text = _from_payload(result)
     if text is not None:
         return text
 
+    found = _from_envelope(result)
+    wiki = _format_wiki(result.get("wiki"))
+    if found is None or wiki is None:
+        return found
+    return f"{found}\n\n{wiki}"
+
+
+def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
     downstream = result.get("downstream_result")
     if isinstance(downstream, Mapping):
         nested = _extract(downstream)
@@ -366,7 +391,9 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     wrapper's downstream result, then the envelope's message plus its hits
     (each by title and time range). An entity extraction, query enhancement or
     profile selection result reads as one sentence; any other result declaring
-    no text at all renders as structured JSON of its payload.
+    no text at all renders as structured JSON of its payload. A reply's
+    ``wiki`` block follows after a blank line: ``From the wiki:`` and its pages
+    rendered as hits, or ``From the wiki: unavailable (<reason>)``.
 
     Raises:
         NoAnswerError: the result is an error envelope or carries no payload.

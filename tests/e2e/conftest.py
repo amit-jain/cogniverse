@@ -2616,12 +2616,19 @@ def assert_telegram_chunks(chunks, response):
         f"the reply must carry the agent's message {response['message']!r}; "
         f"got {joined!r}"
     )
-    for result in (response.get("results") or [])[:5]:
-        title = (
-            result.get("video_title")
-            or result.get("title")
-            or result.get("source_id", "Unknown")
+    for position, result in enumerate((response.get("results") or [])[:5], 1):
+        # A public-shaped hit keeps its source's title under metadata.
+        metadata = result.get("metadata") or {}
+        title = next(
+            (
+                value
+                for key in ("video_title", "title", "source_id")
+                for value in (result.get(key), metadata.get(key))
+                if value
+            ),
+            "Unknown",
         )
-        assert title in joined, (
-            f"the reply must list the returned result {title!r}; got {joined!r}"
+        assert f"{position}. {title}" in joined, (
+            f"the reply must list the returned result {title!r} at "
+            f"{position}; got {joined!r}"
         )

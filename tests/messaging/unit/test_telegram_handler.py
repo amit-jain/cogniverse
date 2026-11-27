@@ -11,6 +11,14 @@ from cogniverse_messaging.telegram_handler import (
     format_registration_success,
 )
 
+from tests.fixtures.gateway_replies import (
+    VIDEO_HITS,
+    WIKI_FOUND,
+    WIKI_FOUND_NOTHING,
+    WIKI_TIMED_OUT,
+    gateway_search_reply,
+)
+
 
 class TestResponseFormatting:
     def test_formats_simple_message(self):
@@ -49,8 +57,12 @@ class TestResponseFormatting:
         chunks = format_agent_response(response)
         text = chunks[0]
         assert "1. ML Tutorial" in text
-        assert "95%" in text
         assert "2. AI Overview" in text
+        assert chunks == [
+            "Search complete\n\n"
+            "1. ML Tutorial (0.95)\n   Deep learning basics\n"
+            "2. AI Overview (0.80)"
+        ]
 
     def test_limits_results_shown(self):
         results = [
@@ -123,10 +135,90 @@ class TestFormatResults:
         assert "1. Safety Clip" in out
         assert "hard hats" in out
         assert "%" not in out
+        assert out == "1. Safety Clip\n   hard hats"
 
-    def test_numeric_score_renders_as_percent(self):
-        out = _format_results([{"title": "Clip", "score": 0.85}])
-        assert "1. Clip (85%)" in out
+    def test_numeric_score_renders_as_the_backend_value(self):
+        """A score is the backend's relevance on its own scale (a ColPali
+        MaxSim sum, a hybrid closeness plus BM25), not a fraction."""
+        out = _format_results(
+            [{"title": "Clip", "score": 0.85}, {"title": "Talk", "score": 14.826}]
+        )
+        assert out == "1. Clip (0.85)\n2. Talk (14.83)"
+
+    def test_public_shaped_hits_read_their_title_and_description_from_metadata(
+        self,
+    ):
+        assert _format_results(VIDEO_HITS) == (
+            "1. cluster_networking_talk.mp4 (14.83)\n"
+            "   A speaker points at a diagram of pods joined by a virtual bridge.\n"
+            "2. cni_plugins_demo.mp4 (10.39)\n"
+            "   A terminal lists the Calico pods in the kube-system namespace."
+        )
+
+    def test_a_hit_field_on_the_hit_wins_over_its_metadata(self):
+        out = _format_results(
+            [
+                {
+                    "title": "Shown title",
+                    "description": "Shown description",
+                    "metadata": {
+                        "title": "Hidden title",
+                        "description": "Hidden description",
+                    },
+                }
+            ]
+        )
+        assert out == "1. Shown title\n   Shown description"
+
+
+GATEWAY_VIDEO_REPLY = (
+    "Found 2 results for 'how do pods talk to each other'\n"
+    "\n"
+    "1. cluster_networking_talk.mp4 (14.83)\n"
+    "   A speaker points at a diagram of pods joined by a virtual bridge.\n"
+    "2. cni_plugins_demo.mp4 (10.39)\n"
+    "   A terminal lists the Calico pods in the kube-system namespace."
+)
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestWikiBesideTheResults:
+    """A search routed to another source carries the tenant's wiki pages
+    beside its own hits; the reply lists them after the hits."""
+
+    def test_wiki_pages_follow_the_hits(self):
+        assert format_agent_response(gateway_search_reply(WIKI_FOUND)) == [
+            "Found 2 results for 'how do pods talk to each other'\n"
+            "\n"
+            "1. cluster_networking_talk.mp4 (14.83)\n"
+            "   A speaker points at a diagram of pods joined by a virtual bridge.\n"
+            "2. cni_plugins_demo.mp4 (10.39)\n"
+            "   A terminal lists the Calico pods in the kube-system namespace.\n"
+            "\n"
+            "From the wiki:\n"
+            "1. Pod networking (2.37)\n"
+            "2. Session — which CNI plugin do we run (1.90)"
+        ]
+
+    def test_a_degraded_wiki_search_names_its_reason(self):
+        assert format_agent_response(gateway_search_reply(WIKI_TIMED_OUT)) == [
+            f"{GATEWAY_VIDEO_REPLY}\n\n"
+            "From the wiki: unavailable (wiki search timed out after 4 s)"
+        ]
+
+    def test_a_reply_without_a_wiki_block_reads_as_its_hits(self):
+        assert format_agent_response(gateway_search_reply()) == [GATEWAY_VIDEO_REPLY]
+
+    def test_a_wiki_search_that_found_nothing_adds_nothing(self):
+        assert format_agent_response(gateway_search_reply(WIKI_FOUND_NOTHING)) == [
+            GATEWAY_VIDEO_REPLY
+        ]
+
+    def test_an_off_type_wiki_block_degrades_to_no_section(self):
+        reply = gateway_search_reply()
+        reply["wiki"] = ["not", "a", "block"]
+        assert format_agent_response(reply) == [GATEWAY_VIDEO_REPLY]
 
 
 @pytest.mark.unit

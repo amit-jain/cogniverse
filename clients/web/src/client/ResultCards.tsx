@@ -71,7 +71,8 @@ function hitOf(entry: unknown): ResultItem[] {
         text(hit.transcript) ??
         text(hit.description) ??
         text(metadata.audio_transcript) ??
-        text(metadata.description),
+        text(metadata.description) ??
+        text(metadata.content),
       start: number(temporal.start_time),
       end: number(temporal.end_time),
       videoId: text(metadata.video_id) ?? text(hit.video_id),
@@ -162,6 +163,21 @@ export function resultGroupsOf(state: unknown): ResultGroup[] {
       },
     ];
   });
+}
+
+/** The wiki pages a reply found beside its search of another source, or why
+ * that wiki search did not run. */
+export type WikiFacts = { items: ResultItem[] } | { degraded: string };
+
+/** The ``wiki`` block of a run's final payload; none when the reply has no
+ * block or its wiki search found no pages. */
+export function wikiOf(state: unknown): WikiFacts | undefined {
+  const wiki = record(record(record(state)?.result)?.wiki);
+  if (!wiki) return undefined;
+  const items = Array.isArray(wiki.results) ? wiki.results.flatMap(hitOf) : [];
+  if (items.length) return { items };
+  const degraded = text(wiki.degraded);
+  return degraded ? { degraded } : undefined;
 }
 
 /** The key points an answer agent (the summarizer) gave with its reply. */
@@ -370,8 +386,9 @@ export function foundLine(count: number, query?: string): string {
 }
 
 /** The hits, code, key points, orchestration account, entities, query
- * enhancement and profile selection of a run's final state, beside the chat; ``children`` follow them. A run's results are
- * shown only while ``tenant`` is the tenant the run was produced for. */
+ * enhancement, profile selection and wiki pages of a run's final state,
+ * beside the chat; ``children`` follow them. A run's results are shown only
+ * while ``tenant`` is the tenant the run was produced for. */
 export function ResultPanel({
   state,
   tenant,
@@ -392,9 +409,10 @@ export function ResultPanel({
   const entities = entitiesOf(state);
   const enhancements = enhancementsOf(state);
   const profileChoices = profileSelectionsOf(state);
+  const wiki = wikiOf(state);
   const enrichments = entities.length + enhancements.length + profileChoices.length;
   const owner = resultTenantOf(state);
-  if ((groups.length || coding.length || keyPoints.length || orchestration || enrichments) && owner !== tenant)
+  if ((groups.length || coding.length || keyPoints.length || orchestration || enrichments || wiki) && owner !== tenant)
     return (
       <aside className="results" aria-label="Results">
         <p className="alert error" role="alert">
@@ -404,7 +422,7 @@ export function ResultPanel({
       </aside>
     );
   const labelled = groups.length > 1;
-  const empty = !groups.length && !coding.length && !keyPoints.length && !orchestration && !enrichments;
+  const empty = !groups.length && !coding.length && !keyPoints.length && !orchestration && !enrichments && !wiki;
   return (
     <aside className="results" aria-label="Results">
       {empty && !children && <p className="muted">Results of a run appear here.</p>}
@@ -446,8 +464,24 @@ export function ResultPanel({
           onRated={onRated}
         />
       ))}
+      {wiki && <WikiPages wiki={wiki} tenant={tenant} />}
       {children}
     </aside>
+  );
+}
+
+function WikiPages({ wiki, tenant }: { wiki: WikiFacts; tenant: string }) {
+  if ('degraded' in wiki)
+    return (
+      <p className="alert warning" role="alert">
+        {`From the wiki: unavailable (${wiki.degraded})`}
+      </p>
+    );
+  return (
+    <section className="wiki-pages" aria-label="From the wiki">
+      <h2 className="results-heading">From the wiki</h2>
+      <ResultCards results={wiki.items} tenant={tenant} />
+    </section>
   );
 }
 

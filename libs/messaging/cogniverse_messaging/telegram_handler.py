@@ -1,7 +1,7 @@
 """Telegram message handling — parse updates, format responses, chunk messages."""
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,10 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
         if total > MAX_RESULTS_PER_MESSAGE:
             parts.append(f"Showing {MAX_RESULTS_PER_MESSAGE} of {total} results.")
 
+    wiki_text = _format_wiki(response.get("wiki"))
+    if wiki_text:
+        parts.append(wiki_text)
+
     if not parts:
         return ["No results found."]
 
@@ -60,27 +64,58 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
     return chunk_message(full_text)
 
 
+def _format_wiki(wiki: Any) -> Optional[str]:
+    """The section a reply's ``wiki`` block adds after its results: the pages
+    the tenant's wiki search found, or why that search did not run."""
+    if wiki is None:
+        return None
+    if not isinstance(wiki, dict):
+        logger.error("Agent wiki field has unexpected shape: %r", type(wiki))
+        return None
+    pages = wiki.get("results")
+    if isinstance(pages, list) and pages:
+        pages_text = _format_results(pages[:MAX_RESULTS_PER_MESSAGE])
+        if pages_text:
+            return f"From the wiki:\n{pages_text}"
+    degraded = wiki.get("degraded")
+    if isinstance(degraded, str) and degraded.strip():
+        return f"From the wiki: unavailable ({degraded.strip()})"
+    return None
+
+
+def _hit_field(result: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
+    """A hit's first set field among ``keys``, each read on the hit and then
+    on its ``metadata``, where the runtime's public hit shape keeps a
+    source's own fields."""
+    metadata = result.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    for key in keys:
+        for source in (result, metadata):
+            value = source.get(key)
+            if value:
+                return value
+    return None
+
+
 def _format_results(results: List[Dict[str, Any]]) -> str:
-    """Format search results as a numbered list."""
+    """Format search results as a numbered list: each hit's title, its
+    backend score and the start of its description."""
     lines = []
     for i, result in enumerate(results, 1):
         if not isinstance(result, dict):
             logger.error("Skipping malformed result entry: %r", result)
             continue
-        title = (
-            result.get("video_title")
-            or result.get("title")
-            or result.get("source_id", "Unknown")
-        )
+        title = _hit_field(result, ("video_title", "title", "source_id")) or "Unknown"
         score = result.get("score", result.get("relevance_score"))
-        description = result.get("segment_description") or result.get("description", "")
-        if description and not isinstance(description, str):
+        description = _hit_field(result, ("segment_description", "description")) or ""
+        if not isinstance(description, str):
             description = str(description)
 
         line = f"{i}. {title}"
         if score is not None:
             try:
-                line += f" ({float(score):.0%})"
+                line += f" ({float(score):.2f})"
             except (TypeError, ValueError):
                 # A malformed score must not drop the whole result list.
                 pass

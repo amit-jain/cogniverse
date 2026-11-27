@@ -113,3 +113,170 @@ describe('a video search result card', () => {
     expect([toggle.getAttribute('aria-expanded'), ids.querySelectorAll('dl').length]).toEqual(['false', 0]);
   });
 });
+
+const VIDEO_HITS = [
+  {
+    id: '57985f49_seg_3',
+    document_id: 'id:content:video_colpali_smol500_mv_frame_acme_platform::57985f49_seg_3',
+    score: 14.826,
+    metadata: {
+      video_id: '57985f49',
+      video_title: 'cluster_networking_talk.mp4',
+      segment_description: 'A speaker points at a diagram of pods joined by a virtual bridge.',
+      audio_transcript: 'Every pod gets its own IP address.',
+    },
+    temporal_info: { start_time: 75.4, end_time: 81.0 },
+  },
+  {
+    id: '2bcd2065_seg_0',
+    document_id: 'id:content:video_colpali_smol500_mv_frame_acme_platform::2bcd2065_seg_0',
+    score: 10.388,
+    metadata: {
+      video_id: '2bcd2065',
+      video_title: 'cni_plugins_demo.mp4',
+      segment_description: 'A terminal lists the Calico pods in the kube-system namespace.',
+    },
+    temporal_info: { start_time: 0.0, end_time: 6.5 },
+  },
+];
+
+const POD_NETWORKING =
+  'Every pod gets its own IP address, and pods reach each other without NAT.\n\n---\n\n' +
+  "The CNI plugin wires each pod's interface to the node bridge.";
+
+const WIKI_PAGES = [
+  {
+    id: 'wiki_topic_acme_platform_pod_networking',
+    document_id: 'id:content:wiki_pages_acme_platform::wiki_topic_acme_platform_pod_networking',
+    score: 2.374,
+    metadata: {
+      doc_id: 'wiki_topic_acme_platform_pod_networking',
+      tenant_id: 'acme:platform',
+      page_type: 'topic',
+      title: 'Pod networking',
+      content: POD_NETWORKING,
+      slug: 'pod-networking',
+      query: 'how do pods talk to each other',
+      agent_used: 'summarizer_agent',
+      update_count: 3,
+    },
+  },
+  {
+    id: 'wiki_session_acme_platform_cni_choice',
+    document_id: 'id:content:wiki_pages_acme_platform::wiki_session_acme_platform_cni_choice',
+    score: 1.902,
+    metadata: {
+      doc_id: 'wiki_session_acme_platform_cni_choice',
+      tenant_id: 'acme:platform',
+      page_type: 'session',
+      title: 'Session — which CNI plugin do we run',
+      content: 'We run Calico rather than Flannel because it enforces network policies.',
+      slug: 'which-cni-plugin-do-we-run',
+      query: 'which CNI plugin do we run',
+      agent_used: 'summarizer_agent',
+      update_count: 1,
+    },
+  },
+];
+
+/** A gateway reply for a video search as the AG-UI route snapshots it: the
+ * routed search's reply at the top level, again under ``downstream_result``,
+ * and the tenant's wiki block, when given, under ``wiki``. */
+function gatewayState(wiki?: unknown) {
+  const downstream = {
+    status: 'success',
+    agent: 'search_agent',
+    message: "Found 2 results for 'how do pods talk to each other'",
+    results_count: 2,
+    results: VIDEO_HITS,
+    profile: 'video_colpali_smol500_mv_frame',
+    profiles: [],
+    degraded_profiles: [],
+    search_mode: 'single_profile',
+    modality: 'video',
+    span_id: '00000000000000ab',
+  };
+  return {
+    agent: 'gateway_agent',
+    tenant_id: 'acme:platform',
+    result: {
+      ...downstream,
+      agent: 'gateway_agent',
+      downstream_result: downstream,
+      gateway: { complexity: 'simple', modality: 'video', generation_type: 'raw_results', routed_to: 'search_agent' },
+      ...(wiki === undefined ? {} : { wiki }),
+    },
+  };
+}
+
+function renderPanel(state: unknown): HTMLElement {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  act(() => root!.render(<ResultPanel state={state} tenant="acme:platform" />));
+  return host.querySelector<HTMLElement>('aside.results')!;
+}
+
+const sectionsOf = (panel: HTMLElement) =>
+  Array.from(panel.querySelectorAll(':scope > section')).map((section) => section.getAttribute('aria-label'));
+
+const titlesOf = (section: Element) =>
+  Array.from(section.querySelectorAll('.result-title')).map((title) => title.textContent);
+
+const alertsOf = (panel: HTMLElement) => Array.from(panel.querySelectorAll('[role="alert"]')).map((p) => p.textContent);
+
+describe('the wiki beside a search of another source', () => {
+  it('lists the wiki pages in their own section below the search, as result cards', () => {
+    const panel = renderPanel(
+      gatewayState({ agent: 'wiki_search_agent', profile: 'wiki_semantic', results: WIKI_PAGES, results_count: 2 }),
+    );
+    expect(sectionsOf(panel)).toEqual(['Search by Gateway', 'From the wiki']);
+    const [search, wiki] = Array.from(panel.querySelectorAll(':scope > section'));
+    expect(titlesOf(search)).toEqual(['cluster_networking_talk.mp4', 'cni_plugins_demo.mp4']);
+    expect(wiki.querySelector('h2')!.textContent).toBe('From the wiki');
+    expect(titlesOf(wiki)).toEqual(['Pod networking', 'Session — which CNI plugin do we run']);
+    expect(Array.from(wiki.querySelectorAll<HTMLElement>('li.result-card')).map(visibleRows)).toEqual([
+      ['Pod networking | 2.374', POD_NETWORKING, 'Ids'],
+      [
+        'Session — which CNI plugin do we run | 1.902',
+        'We run Calico rather than Flannel because it enforces network policies.',
+        'Ids',
+      ],
+    ]);
+    expect(alertsOf(panel)).toEqual([]);
+  });
+
+  it('names why the wiki search did not run, in one line', () => {
+    const panel = renderPanel(gatewayState({ degraded: 'wiki search timed out after 4 s' }));
+    expect(sectionsOf(panel)).toEqual(['Search by Gateway']);
+    expect(alertsOf(panel)).toEqual(['From the wiki: unavailable (wiki search timed out after 4 s)']);
+    expect(titlesOf(panel)).toEqual(['cluster_networking_talk.mp4', 'cni_plugins_demo.mp4']);
+  });
+
+  it("never shows another tenant's wiki pages, even with no search beside them", () => {
+    const panel = renderPanel({
+      agent: 'gateway_agent',
+      tenant_id: 'acme:other',
+      result: { message: 'Found 0 results', wiki: { results: WIKI_PAGES, results_count: 2 } },
+    });
+    expect(sectionsOf(panel)).toEqual([]);
+    expect(titlesOf(panel)).toEqual([]);
+    expect(alertsOf(panel)).toEqual([
+      'These results belong to tenant acme:other, not acme:platform; they are not shown.',
+    ]);
+  });
+
+  it.each([
+    ['a reply without a wiki block', undefined],
+    [
+      'a wiki search that found no pages',
+      { agent: 'wiki_search_agent', profile: 'wiki_semantic', results: [], results_count: 0 },
+    ],
+  ])('adds nothing for %s', (_, wiki) => {
+    const panel = renderPanel(gatewayState(wiki));
+    expect(sectionsOf(panel)).toEqual(['Search by Gateway']);
+    expect(alertsOf(panel)).toEqual([]);
+    expect(titlesOf(panel)).toEqual(['cluster_networking_talk.mp4', 'cni_plugins_demo.mp4']);
+  });
+});

@@ -85,6 +85,8 @@ Registration and tenant resolution go through the runtime's HTTP API: `/start <t
 
 `build_app()` registers a `CommandHandler` for every slash command (`start`, `help`, and all nine command families) — the plain-text `MessageHandler` filters with `~filters.COMMAND`, so a command without its own handler would be silently dropped by Telegram dispatch. Updates process concurrently (up to 32 in parallel) so one slow agent dispatch cannot stall other chats, and a registered error handler replies "Something went wrong handling that — please try again." when a handler raises (runtime unreachable, malformed response) instead of leaving the user in silence.
 
+Each reply is rendered by `telegram_handler.format_agent_response(response)` into chunks of at most 4096 characters: the agent's `message`, then up to five `results` as a numbered list (`1. <title> (<score>)` and the first 100 characters of the description; a title or description is read on the hit and then on its `metadata`, and the score is the backend's value to two places), then `Showing 5 of N results.` when there are more. A reply's `wiki` block follows as `From the wiki:` and its pages in the same list form, or `From the wiki: unavailable (<reason>)` when the block is `{"degraded": ...}`; a block with no pages adds nothing.
+
 **Usage:**
 ```python
 from cogniverse_messaging.gateway import MessagingGateway

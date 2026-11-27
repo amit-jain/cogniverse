@@ -23,6 +23,12 @@ from cogniverse_runtime.harness_turn import (
     extract_answer_text,
     to_openai_tool_calls,
 )
+from tests.fixtures.gateway_replies import (
+    WIKI_FOUND,
+    WIKI_FOUND_NOTHING,
+    WIKI_TIMED_OUT,
+    gateway_search_reply,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -523,6 +529,58 @@ class TestAnswerGoldens:
         envelope["downstream_result"] = downstream
         envelope["gateway"] = {"complexity": "simple", "routed_to": "summarizer_agent"}
         assert extract_answer_text(envelope) == "A cyclist crosses a bridge at dusk."
+
+
+VIDEO_ANSWER = (
+    "Found 2 results for 'how do pods talk to each other'\n"
+    "- cluster_networking_talk.mp4 (1:15–1:21): A speaker points at a diagram "
+    "of pods joined by a virtual bridge.\n"
+    "- cni_plugins_demo.mp4 (0:00–0:06): A terminal lists the Calico pods in "
+    "the kube-system namespace."
+)
+
+
+class TestWikiBesideTheResults:
+    """A search routed to another source carries the tenant's wiki pages
+    beside its own hits; the answer lists them after the hits."""
+
+    def test_wiki_pages_follow_the_hits(self):
+        assert extract_answer_text(gateway_search_reply(WIKI_FOUND)) == (
+            "Found 2 results for 'how do pods talk to each other'\n"
+            "- cluster_networking_talk.mp4 (1:15–1:21): A speaker points at a "
+            "diagram of pods joined by a virtual bridge.\n"
+            "- cni_plugins_demo.mp4 (0:00–0:06): A terminal lists the Calico "
+            "pods in the kube-system namespace.\n"
+            "\n"
+            "From the wiki:\n"
+            "- Pod networking: Every pod gets its own IP address, and pods "
+            "reach each other without NAT.\n"
+            "- Session — which CNI plugin do we run: We run Calico rather than "
+            "Flannel because it enforces network policies."
+        )
+
+    def test_a_degraded_wiki_search_names_its_reason(self):
+        assert extract_answer_text(gateway_search_reply(WIKI_TIMED_OUT)) == (
+            f"{VIDEO_ANSWER}\n\nFrom the wiki: unavailable "
+            "(wiki search timed out after 4 s)"
+        )
+
+    def test_a_reply_without_a_wiki_block_reads_as_its_hits(self):
+        assert extract_answer_text(gateway_search_reply()) == VIDEO_ANSWER
+
+    def test_a_wiki_search_that_found_nothing_adds_nothing(self):
+        reply = gateway_search_reply(WIKI_FOUND_NOTHING)
+        assert extract_answer_text(reply) == VIDEO_ANSWER
+
+    def test_the_stamped_answer_reads_back_with_one_wiki_section(self):
+        """The dispatcher stamps the answer onto the reply and every later
+        consumer reads it back from there: the wiki section appears once."""
+        reply = gateway_search_reply({"degraded": "wiki search failed: HTTP 503"})
+        reply["answer"] = extract_answer_text(reply)
+        assert extract_answer_text(reply) == (
+            f"{VIDEO_ANSWER}\n\nFrom the wiki: unavailable "
+            "(wiki search failed: HTTP 503)"
+        )
 
 
 class TestErrorEnvelopesAreNotAnswers:
