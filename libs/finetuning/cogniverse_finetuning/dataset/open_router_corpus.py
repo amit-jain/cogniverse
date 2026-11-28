@@ -50,7 +50,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 class OpenRouterSource:
     """One parquet or JSON file of one dataset revision, pinned by its
     ``sha256``. ``text_field`` holds
-    a query source's query text; ``item_fields`` map a content source's
+    a query source's query text, or a list of records whose ``text_key``
+    holds it; ``item_fields`` map a content source's
     columns to the generator's item fields. ``group_field`` groups rows of one
     item; the first ``limit`` rows matching ``where`` and, with
     ``row_license_field``, carrying an allowed license are taken, at most
@@ -70,6 +71,7 @@ class OpenRouterSource:
     group_field: str
     limit: int
     text_field: Optional[str] = None
+    text_key: Optional[str] = None
     item_fields: Dict[str, Union[str, List[str]]] = field(default_factory=dict)
     per_row: int = 1
     per_group: Optional[int] = None
@@ -136,6 +138,11 @@ def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSou
         if not has_text and not has_items:
             raise ValueError(
                 f"open router source {name} names neither text_field nor item_fields"
+            )
+        if entry.get("text_key") is not None and not has_text:
+            raise ValueError(
+                f"open router source {name} names text_key {entry['text_key']!r} "
+                "without a text_field"
             )
         for item_field in entry.get("item_fields", {}):
             if item_field not in ITEM_FIELDS:
@@ -271,6 +278,18 @@ def _row_license(value: Any) -> str:
     return ROW_LICENSES.get(key, str(value))
 
 
+def _record_text(source: OpenRouterSource, position: int, record: Any) -> str:
+    """The record's ``text_key`` text. Parquet gives every record of a list
+    column the same keys, so a record that lacks the text holds None."""
+    text = record.get(source.text_key) if isinstance(record, dict) else None
+    if not isinstance(text, str):
+        raise ValueError(
+            f"open router source {source.name} row {position} has a "
+            f"{source.text_field} record without {source.text_key!r}"
+        )
+    return text
+
+
 def _origin(source: OpenRouterSource, position: int, row: Any) -> str:
     origin = f"{source.hf_id}@{source.revision[:12]}:{source.file}#{position}"
     if source.attribution_field is not None:
@@ -305,7 +324,10 @@ def load_open_router_corpus(
             texts = row[source.text_field]
             if isinstance(texts, str):
                 texts = [texts]
-            for text in list(texts)[: source.per_row]:
+            texts = list(texts)[: source.per_row]
+            if source.text_key is not None:
+                texts = [_record_text(source, position, r) for r in texts]
+            for text in texts:
                 query = query_text(source, text)
                 keep(
                     RouterExample(

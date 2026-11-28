@@ -261,6 +261,40 @@
       "per_group": 1,
       "limit": 300,
       "per_row": 1
+    },
+    {
+      "name": "qmsum_ami",
+      "hf_id": "Ahren09/QMSum",
+      "revision": "47b79b6206d9163704c1f6b0b307ddeeda23e870",
+      "license": "mit",
+      "label": "wiki",
+      "file": "data/train-00000-of-00001.parquet",
+      "sha256": "e49fcee6215ad244b035156bf4eaa1c1870afe462ec3382eca45ef0113a4ce51",
+      "text_field": "specific_query_list",
+      "text_key": "query",
+      "group_field": "id",
+      "where": {
+        "topic": "Product"
+      },
+      "limit": 97,
+      "per_row": 3
+    },
+    {
+      "name": "qmsum_icsi",
+      "hf_id": "Ahren09/QMSum",
+      "revision": "47b79b6206d9163704c1f6b0b307ddeeda23e870",
+      "license": "mit",
+      "label": "wiki",
+      "file": "data/train-00000-of-00001.parquet",
+      "sha256": "e49fcee6215ad244b035156bf4eaa1c1870afe462ec3382eca45ef0113a4ce51",
+      "text_field": "specific_query_list",
+      "text_key": "query",
+      "group_field": "id",
+      "where": {
+        "topic": "Academic"
+      },
+      "limit": 41,
+      "per_row": 3
     }
   ],
   "phrases": "open_router_phrases.json",

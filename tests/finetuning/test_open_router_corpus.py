@@ -378,6 +378,115 @@ def test_per_group_takes_the_first_rows_of_each_group_from_a_jsonl_file(tmp_path
     ]
 
 
+def _meetings(tmp_path, records_of_m3=None):
+    meetings = tmp_path / "meetings.parquet"
+    pd.DataFrame(
+        {
+            "id": ["m1", "m2", "m3"],
+            "topic": ["Product", "Academic", "Product"],
+            "specific_query_list": [
+                [
+                    {"query": "What did the group decide about the budget?", "a": "x"},
+                    {"query": "Summarize the kickoff.", "a": "y"},
+                    {"query": "Who chose the colour?", "a": "z"},
+                ],
+                [{"query": "What did the Professor think about hiring?", "a": "x"}],
+                records_of_m3
+                or [
+                    {"query": "Why was the launch moved?", "a": "x"},
+                    {"query": "What did Marketing propose?", "a": "y"},
+                ],
+            ],
+        }
+    ).to_parquet(meetings)
+    return {"acme/meetings": str(meetings)}
+
+
+def _meeting_source(**overrides):
+    return _source(
+        name="meetings",
+        hf_id="acme/meetings",
+        label="wiki",
+        file="data/meetings.parquet",
+        text_field="specific_query_list",
+        text_key="query",
+        group_field="id",
+        where={"topic": "Product"},
+        limit=2,
+        per_row=2,
+        **overrides,
+    )
+
+
+def test_text_key_takes_each_record_text_from_a_list_column(tmp_path):
+    files = _meetings(tmp_path)
+    manifest = _manifest(tmp_path, [_meeting_source()], files)
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local(files)
+    )
+
+    assert [(e.query, e.label, e.group, e.origin) for e in examples] == [
+        (
+            "What did the group decide about the budget?",
+            "wiki",
+            "meetings:m1",
+            "acme/meetings@0123456789ab:data/meetings.parquet#0",
+        ),
+        (
+            "Summarize the kickoff.",
+            "wiki",
+            "meetings:m1",
+            "acme/meetings@0123456789ab:data/meetings.parquet#0",
+        ),
+        (
+            "Why was the launch moved?",
+            "wiki",
+            "meetings:m3",
+            "acme/meetings@0123456789ab:data/meetings.parquet#2",
+        ),
+        (
+            "What did Marketing propose?",
+            "wiki",
+            "meetings:m3",
+            "acme/meetings@0123456789ab:data/meetings.parquet#2",
+        ),
+    ]
+
+
+def test_a_record_without_the_text_key_raises_naming_the_row(tmp_path):
+    files = _meetings(tmp_path, records_of_m3=[{"question": "Why?", "a": "x"}])
+    manifest = _manifest(tmp_path, [_meeting_source()], files)
+
+    with pytest.raises(ValueError) as raised:
+        load_open_router_corpus(manifest, str(tmp_path / "cache"), fetch=_local(files))
+
+    assert str(raised.value) == (
+        "open router source meetings row 2 has a specific_query_list record "
+        "without 'query'"
+    )
+
+
+def test_a_text_key_without_a_text_field_is_refused(tmp_path):
+    manifest = _manifest(
+        tmp_path,
+        [
+            _source(
+                text_field=None,
+                text_key="query",
+                item_fields={"description": "captions"},
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(manifest)
+
+    assert str(raised.value) == (
+        "open router source clips names text_key 'query' without a text_field"
+    )
+
+
 def test_a_failed_fetch_raises_naming_the_source(tmp_path):
     manifest = _manifest(tmp_path, [_source()])
 
@@ -430,6 +539,8 @@ def test_the_shipped_manifest_pins_every_source():
         ("voxpopuli_en", "facebook/voxpopuli", "audio", "cc0-1.0"),
         ("cosqa", "CoIR-Retrieval/cosqa", "code", "c-uda-1.0"),
         ("k8s_docs", "evgenypal/k8s-docs-rag-bench", "document", "cc-by-4.0"),
+        ("qmsum_ami", "Ahren09/QMSum", "wiki", "mit"),
+        ("qmsum_icsi", "Ahren09/QMSum", "wiki", "mit"),
     ]
 
 

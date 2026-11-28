@@ -86,6 +86,82 @@ def test_the_pinned_docs_questions_come_one_per_page(tmp_path):
 
 ORIGIN = "evgenypal/k8s-docs-rag-bench@f81942075443:qa_train.jsonl"
 
+MEETINGS = "Ahren09/QMSum@47b79b6206d9:data/train-00000-of-00001.parquet"
+
+
+def test_the_pinned_meeting_questions_come_three_per_meeting(tmp_path):
+    sources = {s.name: s for s in read_open_router_manifest()}
+    path = tmp_path / "manifest.json"
+    path.write_text(
+        json.dumps(
+            {
+                "sources": [
+                    {**asdict(sources["qmsum_ami"]), "limit": 2},
+                    {**asdict(sources["qmsum_icsi"]), "limit": 2},
+                ]
+            }
+        )
+    )
+
+    examples = load_open_router_corpus(path, str(tmp_path / "cache"))
+
+    assert [(e.query, e.label, e.group, e.origin) for e in examples] == [
+        (query, "wiki", f"{source}:{meeting}", f"{MEETINGS}#{position}")
+        for source, meeting, position, queries in [
+            (
+                "qmsum_ami",
+                "ES2002a",
+                41,
+                [
+                    "Summarize the groupmates' self-introduction and the project "
+                    "introduction.",
+                    "Summarize the job role for each groupmate.",
+                    "What did the group discuss about the email they received on "
+                    "the project announcement?",
+                ],
+            ),
+            (
+                "qmsum_ami",
+                "ES2002b",
+                42,
+                [
+                    "Summarize the presentation on market inspirations.",
+                    "What did Marketing think of installing a new remote control "
+                    "when presenting the second inspiration on technology "
+                    "simplicity?",
+                    "What's the conclusion on the age group when discussing the "
+                    "target group and why?",
+                ],
+            ),
+            (
+                "qmsum_icsi",
+                "Bdb001",
+                0,
+                [
+                    "Summarize the discussion about the current XML format to link "
+                    "up different components in data",
+                    "What did F think about the current XML format to link up "
+                    "different components in data?",
+                    "What did A think about the current XML format to link up "
+                    "different components in data?",
+                ],
+            ),
+            (
+                "qmsum_icsi",
+                "Bed004",
+                1,
+                [
+                    "Summarize the details about setting up the wizard and "
+                    "recruiting participants",
+                    "What did Grad D and Grad C discuss about who was acting as the "
+                    "computer and wizard?",
+                    "What did the Professor think about hiring Fey?",
+                ],
+            ),
+        ]
+        for query in queries
+    ]
+
 
 def test_concurrent_loads_into_one_cache_agree(tmp_path):
     manifest = _one_source_manifest(tmp_path)

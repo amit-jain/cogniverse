@@ -394,7 +394,9 @@ one parquet, JSON or JSON Lines `file` (a JSON object keyed by item id, the key
 read as column `key`) and the file's `sha256`, the `group_field`, and `limit`,
 `where` and `per_group` (at most that many rows of one group, the first in file
 order) for which rows to take. A query source names the `text_field` holding query text and `per_row`
-texts to take; a content source names `item_fields`, mapping the generator's
+texts to take; when the field holds a list of records, `text_key` names the
+key holding each record's text, and a record without a text there raises
+naming the source and row. A content source names `item_fields`, mapping the generator's
 item fields (`description`, `transcript`, `topic`) to a column or a list of
 columns joined by newlines (a list cell joined by commas). With
 `row_license_field`, a row is taken only when its own license (a Creative
@@ -403,7 +405,10 @@ row in its origin as ` by <value>`. A query source's `drop_words` are removed
 from each text as whole words, case-insensitively and with any punctuation
 around them (`query_text(source, text)`), for a word nearly every query of the
 source carries: the `cosqa` code-search queries drop `python`. The `k8s_docs`
-source takes one question per Kubernetes documentation page. The manifest's
+source takes one question per Kubernetes documentation page. The `qmsum_ami`
+and `qmsum_icsi` wiki sources take the first three questions asked about each
+AMI and ICSI meeting in QMSum (MIT; the meetings are CC BY 4.0); its
+parliamentary committee meetings are left out. The manifest's
 optional `phrases` and `written` name recorded query files, relative to the
 manifest.
 A fetched file whose sha256 differs from the pinned one is refused with both
@@ -441,7 +446,8 @@ The manifest read refuses a source that is unpinned, has no license, is
 licensed outside `ALLOWED_LICENSES` (CC0, CC BY 3.0/4.0, MIT, Apache-2.0, and
 C-UDA 1.0, whose Results, models trained on the data included, carry no
 restriction), is labelled outside the router sources (`ROUTER_SOURCES`), names both or neither of `text_field`
-and `item_fields`, or maps an item field outside the three. The load reads
+and `item_fields`, names `text_key` without `text_field`, or maps an item
+field outside the three. The load reads
 only the query sources: the first `limit` taken rows, up to `per_row` texts
 each, grouped by source and `group_field`, a query repeated within a label
 kept once, `RuntimeError` naming the source when its file cannot be fetched;
