@@ -493,7 +493,7 @@ class SharedQueryEncoder:
             return _caused_by(
                 EncoderUnavailableError(
                     profile=self.profile,
-                    service=getattr(exc, "service", None) or self.service,
+                    service=self.service or getattr(exc, "service", None),
                     endpoint=None,
                     detail=type(exc).__name__,
                 ),
