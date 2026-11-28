@@ -330,14 +330,8 @@ async def test_gateway_simple_persists_downstream_answer_to_real_mem0(
     from cogniverse_agents.gateway_agent import GatewayOutput
     from cogniverse_runtime.agent_dispatcher import _GatewayAgentEntry
 
-    mm = _build_manager(
+    mm, config_manager = _build_manager_with_cm(
         shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
-    )
-
-    config_manager = MagicMock()
-    config_manager.get_system_config.return_value = SystemConfig(
-        backend_url="http://localhost",
-        backend_port=shared_memory_vespa["http_port"],
     )
     d = AgentDispatcher(
         agent_registry=_registry_mock(),
