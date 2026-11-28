@@ -64,6 +64,9 @@ load_env_secrets()
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
+# The value the runtime and finetuning images set: the first LM call reads
+# the bundled model metadata, not a download from GitHub.
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
 # Import torch and configure threading before any tests run
 try:
