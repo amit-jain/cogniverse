@@ -1,0 +1,989 @@
+"""A query the gateway routes to a tenant's notes or its code searches both.
+
+A test-owned Vespa holds the tenants' config, schema registry and adapter
+registry, the notes fed through each tenant's ingestion backend with the
+served LateOn encoder, the code chunks the code ingestion path cut and fed
+with the served LateOn-Code-edge encoder, and the wiki pages the production
+WikiManager wrote with the served DenseOn embedder. The router and GLiNER
+answer from recordings through the production clients over HTTP.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import logging
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from cogniverse_agents.document_agent import DocumentAgentDeps
+from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
+from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, canonical_tenant_id
+from cogniverse_core.query.encoders import EncoderUnavailableError
+from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.inference_service import (
+    InferenceServiceUnavailableError,
+)
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import (
+    BackendProfileConfig,
+    RoutingConfigUnified,
+    SystemConfig,
+)
+from cogniverse_foundation.config.utils import get_config
+from cogniverse_runtime.admin import tenant_manager
+from cogniverse_runtime.agent_dispatcher import (
+    CODE_SEARCH_PROFILE,
+    AgentDispatcher,
+)
+from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.runtime.integration.test_wiki_beside_routed_search import (
+    DOCUMENT_REPLY_KEYS,
+    SUMMARY_REPLY_KEYS,
+    WIKI_REPLY_KEYS,
+    _adapter,
+    _encoder_service,
+    _free_port,
+    _grounding_budget,
+    _inference_at,
+    _RecordingDispatcher,
+    _wait_for_documents,
+)
+from tests.utils.recorded_endpoints import (
+    recorded_gliclass_router,
+    recorded_gliner_client,
+)
+from tests.utils.vespa_docker import VespaDockerManager
+from tests.utils.vespa_test_helpers import feed_text_documents
+
+pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
+
+logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+SCHEMAS_DIR = _REPO_ROOT / "configs" / "schemas"
+_SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+_PROFILES = _SHIPPED["backend"]["profiles"]
+
+NOTES_PROFILE = DocumentAgentDeps.model_fields["text_profile"].default
+WIKI_PROFILE = _SHIPPED["backend"]["default_profiles"]["wiki"]["profile"]
+NOTES_SCHEMA = _PROFILES[NOTES_PROFILE]["schema_name"]
+CODE_SCHEMA = _PROFILES[CODE_SEARCH_PROFILE]["schema_name"]
+WIKI_SCHEMA = _PROFILES[WIKI_PROFILE]["schema_name"]
+COLBERT_MODEL = _PROFILES[NOTES_PROFILE]["embedding_model"]
+CODE_SERVICE = _PROFILES[CODE_SEARCH_PROFILE]["inference_services"]["embedding"]
+NOTES_SERVICE = _PROFILES[NOTES_PROFILE]["inference_services"]["embedding"]
+_SERVICE_URLS = {
+    service: "http://inference.invalid"
+    for data in _PROFILES.values()
+    for service in [(data.get("inference_services") or {}).get("embedding")]
+    if service
+}
+
+BOTH = "notescode:both"
+ALL = "notescode:all"
+CODE_ONLY = "notescode:code"
+NOTES_ONLY = "notescode:notes"
+
+NOTES_QUERY = "what port does the web client's server listen on"
+CODE_QUERY = "how much heap does the vespa config server get"
+ALL_NOTES_QUERY = "how often does the harbour tide gauge poll its sensor"
+SUMMARY_QUERY = "give me the gist of how often the tide gauge polls the harbour"
+ANSWERS = {
+    f"{ROUTER_QUERY_PREFIX}{NOTES_QUERY}": {"document": 0.95, "code": 0.05},
+    f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}": {"document": 0.04, "code": 0.96},
+    f"{ROUTER_QUERY_PREFIX}{ALL_NOTES_QUERY}": {
+        "document": 0.94,
+        "code": 0.04,
+        "wiki": 0.02,
+    },
+    f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {
+        "document": 0.05,
+        "code": 0.93,
+        "wiki": 0.02,
+    },
+}
+GLINER_ANSWERS = {
+    SUMMARY_QUERY: [
+        {
+            "text": "gist",
+            "label": "summary_request",
+            "score": 0.82,
+            "start": 12,
+            "end": 16,
+        }
+    ]
+}
+
+BOTH_NOTES = (
+    {
+        "id": "both_port_notes",
+        "title": "Web Client Notes",
+        "text": (
+            "The web client's server listens on port 8090 behind the ingress, "
+            "and its dev server proxies API calls to the runtime."
+        ),
+    },
+    {
+        "id": "both_heap_notes",
+        "title": "Vespa Sizing Notes",
+        "text": (
+            "The Vespa config server is given a two gigabyte heap, and the "
+            "content nodes keep the rest of the pod memory for attributes."
+        ),
+    },
+)
+# One function per file, so each file is one code chunk.
+BOTH_CODE = {
+    "web_server.py": (
+        'def serve_web_client(host="0.0.0.0", port=8090):\n'
+        '    """Start the web client\'s server, listening on port 8090."""\n'
+        "    return start_server(host, port)\n"
+    ),
+    "vespa_sizing.py": (
+        "def config_server_jvm_args(heap_mb=2048):\n"
+        '    """JVM flags that give the Vespa config server a 2 GB heap."""\n'
+        '    return [f"-Xmx{heap_mb}m", f"-Xms{heap_mb}m"]\n'
+    ),
+}
+ALL_NOTES = (
+    {
+        "id": "all_tide_notes",
+        "title": "Harbour Office Notes",
+        "text": (
+            "The tide gauge service polls the harbour sensor every ninety "
+            "seconds and keeps a week of readings."
+        ),
+    },
+)
+ALL_CODE = {
+    "tide_gauge.py": (
+        "def poll_tide_gauge(sensor, interval_s=90):\n"
+        '    """Poll the harbour tide sensor every ninety seconds."""\n'
+        "    return sensor.read(interval_s)\n"
+    ),
+    "crane_schedule.py": (
+        "def crane_bookings(schedule, day):\n"
+        '    """Container unloading slots booked for crane two on that day."""\n'
+        "    return [slot for slot in schedule if slot.day == day]\n"
+    ),
+}
+ALL_PAGES = (
+    (
+        "how often does the tide gauge poll",
+        "The tide gauge polls the harbour sensor every ninety seconds.",
+    ),
+    (
+        "when is crane two booked",
+        "Crane two is booked on Tuesday mornings for container unloading.",
+    ),
+)
+
+# The code ids the code ingestion path gives each corpus chunk.
+WEB_SERVER = "web_server_serve_web_client_1"
+VESPA_SIZING = "vespa_sizing_config_server_jvm_args_1"
+TIDE_GAUGE = "tide_gauge_poll_tide_gauge_1"
+CRANE_SCHEDULE = "crane_schedule_crane_bookings_1"
+
+# Keys a reply whose hits merge the routed search and the search beside it
+# carries: the routed search's reply keys and the other search's reply.
+NOTES_MERGED_KEYS = DOCUMENT_REPLY_KEYS | {"searched_with"}
+CODE_MERGED_KEYS = WIKI_REPLY_KEYS | {"searched_with"}
+
+
+@dataclasses.dataclass
+class Stack:
+    http_port: int
+    config_manager: ConfigManager
+    schema_loader: FilesystemSchemaLoader
+    adapters: object
+    pages: dict
+
+
+def _notes_ids(hits) -> list:
+    return [hit["document_id"] for hit in hits]
+
+
+def _code_ids(hits) -> list:
+    return [hit["metadata"]["code_id"] for hit in hits]
+
+
+_IDS_OF_SOURCE = {"document": _notes_ids, "code": _code_ids}
+
+
+def _tagged_ids(hits) -> list:
+    """Each merged hit as (its source tag, its id within that source)."""
+    return [(hit["source"], _IDS_OF_SOURCE[hit["source"]]([hit])[0]) for hit in hits]
+
+
+def _tagged(hit: dict, source: str, reply: dict) -> dict:
+    """``hit`` as a merged reply carries it: tagged with the source it came
+    from and the span of the search that returned it."""
+    return {**hit, "source": source, "span_id": reply["span_id"]}
+
+
+def _today(reply_alone: dict) -> dict:
+    """The gateway's reply for a search routed alone, without its triage."""
+    return {**reply_alone, "agent": "gateway_agent", "downstream_result": reply_alone}
+
+
+def _without_gateway(reply: dict) -> dict:
+    return {key: value for key, value in reply.items() if key != "gateway"}
+
+
+def _beside_warnings(caplog, source: str) -> list:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.agent_dispatcher"
+        and record.levelno == logging.WARNING
+        and record.getMessage().startswith(f"{source.capitalize()} search")
+    ]
+
+
+@pytest.fixture(scope="module")
+def services():
+    with (
+        recorded_gliclass_router(ANSWERS) as (router, _),
+        recorded_gliner_client(
+            [],
+            model_name=RoutingConfigUnified(tenant_id=BOTH).gliner_model,
+            answers=GLINER_ANSWERS,
+        ) as gliner,
+    ):
+        yield {"router_url": router._url, "gliner_url": gliner._url}
+
+
+@pytest.fixture(scope="module")
+def notes_code_vespa():
+    """A Vespa this module owns, carrying the metadata schemas."""
+    from cogniverse_vespa.metadata_schemas import (
+        create_adapter_registry_schema,
+        create_config_metadata_schema,
+        create_organization_metadata_schema,
+        create_tenant_metadata_schema,
+    )
+    from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
+    from tests.conftest import _shared_vespa_application_package
+
+    manager = VespaDockerManager()
+    info = manager.start_container(f"notes-code-{uuid.uuid4().hex}")
+    try:
+        manager.wait_for_config_ready(info)
+        package = _shared_vespa_application_package(
+            [
+                create_organization_metadata_schema(),
+                create_tenant_metadata_schema(),
+                create_config_metadata_schema(),
+                create_adapter_registry_schema(),
+            ]
+        )
+        VespaSchemaManager(
+            backend_endpoint="http://localhost", backend_port=info["config_port"]
+        )._deploy_package(lambda: package)
+        manager.wait_for_application_ready(info)
+        yield info
+    finally:
+        manager.stop_container(info)
+
+
+def _feed_code(stack_parts: dict, backend, tenant_id: str, files: dict) -> None:
+    """``files`` cut into chunks by the code profile's own segmentation and fed
+    with the served code encoder through the tenant's ingestion backend."""
+    from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
+        EmbeddingGeneratorImpl,
+    )
+    from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
+
+    corpus_dir = stack_parts["tmp"].mktemp(f"code_{uuid.uuid4().hex[:6]}")
+    for name, source in files.items():
+        (corpus_dir / name).write_text(source)
+    profile = _PROFILES[CODE_SEARCH_PROFILE]
+    strategy_set = StrategyFactory.create_from_profile_config(profile)
+    segmentation = asyncio.run(
+        strategy_set._process_segmentation(
+            strategy_set.segmentation,
+            corpus_dir,
+            None,
+            SimpleNamespace(logger=logger),
+        )
+    )
+    code_files = segmentation["code_files"]
+    encoder = stack_parts["code_encoder"]
+    generator = EmbeddingGeneratorImpl(
+        dict(profile, remote_inference_url=encoder.endpoint_url), logger, backend
+    )
+    generator.colbert_model = encoder
+    result = generator.generate_embeddings(
+        {"video_id": corpus_dir.name, "code_files": code_files},
+        stack_parts["tmp"].mktemp("code_out"),
+    )
+    assert (
+        result.total_documents,
+        result.documents_processed,
+        result.documents_fed,
+        result.errors,
+    ) == (len(files), len(files), len(files), [])
+
+
+def _seed_tenant(
+    stack_parts: dict, tenant_id: str, notes: tuple, code: dict, pages: tuple
+) -> list:
+    """The tenant's profiles, its deployed schemas, its notes and its code fed
+    through its ingestion backend, and its wiki sessions filed by the
+    production WikiManager. Returns the filed pages' ids, in filing order."""
+    from cogniverse_runtime.ingestion.processors.embedding_generator.backend_factory import (
+        BackendFactory,
+    )
+
+    config_manager = stack_parts["config_manager"]
+    names = (
+        ([NOTES_PROFILE] if notes else [])
+        + ([CODE_SEARCH_PROFILE] if code else [])
+        + ([WIKI_PROFILE] if pages else [])
+    )
+    for name in names:
+        config_manager.add_backend_profile(
+            BackendProfileConfig.from_dict(name, _PROFILES[name]), tenant_id=tenant_id
+        )
+    backend = BackendFactory.create(
+        "vespa",
+        tenant_id,
+        {},
+        config_manager=config_manager,
+        schema_loader=stack_parts["schema_loader"],
+    )
+    backend.schema_registry.deploy_schemas(
+        tenant_id, [_PROFILES[name]["schema_name"] for name in names]
+    )
+    safe = canonical_tenant_id(tenant_id).replace(":", "_")
+    if notes:
+        fed = feed_text_documents(
+            backend_client=backend,
+            schema_name=NOTES_SCHEMA,
+            inference_url=stack_parts["pylate_url"],
+            model_name=COLBERT_MODEL,
+            documents=notes,
+            corpus_id=f"{safe}_notes",
+        )
+        assert (fed.documents_fed, fed.documents_processed, fed.errors) == (
+            len(notes),
+            len(notes),
+            [],
+        )
+    if code:
+        _feed_code(stack_parts, backend, tenant_id, code)
+    page_ids = []
+    if pages:
+        wiki = stack_parts["wiki_managers"](tenant_id)
+        page_ids = [
+            wiki.save_session(
+                query=query,
+                response=response,
+                entities=[],
+                agent_name="summarizer_agent",
+            ).doc_id
+            for query, response in pages
+        ]
+    http_port = stack_parts["http_port"]
+    if notes:
+        _wait_for_documents(http_port, f"{NOTES_SCHEMA}_{safe}", len(notes))
+    if code:
+        _wait_for_documents(http_port, f"{CODE_SCHEMA}_{safe}", len(code))
+    if pages:
+        # The sessions and the index page the last filing rebuilt.
+        _wait_for_documents(http_port, f"{WIKI_SCHEMA}_{safe}", len(pages) + 1)
+    return page_ids
+
+
+@pytest.fixture(scope="module")
+def stack(
+    notes_code_vespa,
+    services,
+    pylate_server,
+    served_code_colbert,
+    served_semantic_embedder,
+    tmp_path_factory,
+):
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_runtime.main import build_wiki_manager_factory
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+
+    http_port = notes_code_vespa["http_port"]
+    BackendRegistry.clear_instances()
+    config_manager = ConfigManager(
+        store=VespaConfigStore(backend_url="http://localhost", backend_port=http_port)
+    )
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=http_port,
+            inference_service_urls={
+                **_SERVICE_URLS,
+                NOTES_SERVICE: pylate_server,
+                CODE_SERVICE: served_code_colbert.endpoint_url,
+                "gliclass": services["router_url"],
+                "gliner": services["gliner_url"],
+            },
+        )
+    )
+    schema_loader = FilesystemSchemaLoader(SCHEMAS_DIR)
+    previous = (tenant_manager._config_manager, tenant_manager._schema_loader)
+    tenant_manager.set_config_manager(config_manager)
+    tenant_manager.set_schema_loader(schema_loader)
+    adapters = AdapterRegistry(
+        store=VespaAdapterStore(backend_url="http://localhost", backend_port=http_port)
+    )
+
+    def resolve_wiki_backend():
+        return BackendRegistry.get_instance().get_ingestion_backend(
+            name="vespa",
+            tenant_id=SYSTEM_TENANT_ID,
+            config={"backend": {"url": "http://localhost", "port": http_port}},
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+        )
+
+    stack_parts = {
+        "http_port": http_port,
+        "config_manager": config_manager,
+        "schema_loader": schema_loader,
+        "pylate_url": pylate_server,
+        "code_encoder": served_code_colbert,
+        "tmp": tmp_path_factory,
+        "wiki_managers": build_wiki_manager_factory(
+            resolve_wiki_backend,
+            get_config(SYSTEM_TENANT_ID, config_manager),
+            config_manager,
+        ),
+    }
+    try:
+        pages = {
+            tenant_id: _seed_tenant(stack_parts, tenant_id, notes, code, tenant_pages)
+            for tenant_id, notes, code, tenant_pages in (
+                (BOTH, BOTH_NOTES, BOTH_CODE, ()),
+                (ALL, ALL_NOTES, ALL_CODE, ALL_PAGES),
+                (CODE_ONLY, (), BOTH_CODE, ()),
+                (NOTES_ONLY, BOTH_NOTES, {}, ()),
+            )
+        }
+        for tenant_id in (BOTH, ALL):
+            _adapter(adapters, tenant_id)
+        yield Stack(
+            http_port=http_port,
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+            adapters=adapters,
+            pages=pages,
+        )
+    finally:
+        tenant_manager.set_config_manager(previous[0])
+        tenant_manager.set_schema_loader(previous[1])
+        BackendRegistry.clear_instances()
+
+
+def _dispatcher(stack: Stack, dispatcher_cls=AgentDispatcher) -> AgentDispatcher:
+    """A dispatcher serving the shipped document, code, wiki and summarizer
+    agents."""
+    from cogniverse_agents.adapter_loader import ActiveAdapterResolver
+
+    registry = AgentRegistry(tenant_id=BOTH, config_manager=stack.config_manager)
+    for name in (
+        "gateway_agent",
+        "document_agent",
+        "code_search_agent",
+        "wiki_search_agent",
+        "summarizer_agent",
+    ):
+        entry = _SHIPPED["agents"][name]
+        registry.register_agent(
+            AgentEndpoint(
+                name=name,
+                url=entry["url"],
+                capabilities=list(entry["capabilities"]),
+                streams_answer_tokens=entry.get("streams_answer_tokens", False),
+            )
+        )
+    dispatcher = dispatcher_cls(
+        agent_registry=registry,
+        config_manager=stack.config_manager,
+        schema_loader=stack.schema_loader,
+    )
+    dispatcher._adapter_resolver = ActiveAdapterResolver(
+        registry_factory=lambda: stack.adapters, ttl_s=0.0
+    )
+    return dispatcher
+
+
+async def _notes_alone(dispatcher, query: str, tenant_id: str, top_k: int = 10):
+    return await dispatcher._execute_document_search_task(query, tenant_id, top_k)
+
+
+async def _code_alone(dispatcher, query: str, tenant_id: str, top_k: int = 10):
+    return await dispatcher._execute_search_task(
+        query, tenant_id, top_k, modality="code", agent_name="code_search_agent"
+    )
+
+
+async def test_a_notes_query_merges_the_notes_and_the_code_rank_by_rank(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, NOTES_QUERY, BOTH)
+    code = await _code_alone(dispatcher, NOTES_QUERY, BOTH)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(NOTES_QUERY, {}, BOTH)
+
+    port, heap = notes["results"]
+    web, sizing = code["results"]
+    assert (_notes_ids(notes["results"]), _code_ids(code["results"])) == (
+        ["both_port_notes", "both_heap_notes"],
+        [WEB_SERVER, VESPA_SIZING],
+    )
+    assert set(reply) == NOTES_MERGED_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "bound",
+        "document_agent",
+    )
+    assert _without_gateway(reply) == {
+        **_today(notes),
+        "message": f"Found 4 results for '{NOTES_QUERY}'",
+        "results_count": 4,
+        "results": [
+            _tagged(port, "document", notes),
+            _tagged(web, "code", code),
+            _tagged(heap, "document", notes),
+            _tagged(sizing, "code", code),
+        ],
+        "searched_with": {"source": "code", **code},
+    }
+    assert _tagged_ids(reply["results"]) == [
+        ("document", "both_port_notes"),
+        ("code", WEB_SERVER),
+        ("document", "both_heap_notes"),
+        ("code", VESPA_SIZING),
+    ]
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 10),
+        (BOTH, "document", "document_agent", 10),
+    ]
+
+
+async def test_a_code_query_merges_the_code_and_the_notes_rank_by_rank(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    code = await _code_alone(dispatcher, CODE_QUERY, BOTH)
+    notes = await _notes_alone(dispatcher, CODE_QUERY, BOTH)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(CODE_QUERY, {}, BOTH)
+
+    sizing, web = code["results"]
+    heap, port = notes["results"]
+    assert set(reply) == CODE_MERGED_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "bound",
+        "code_search_agent",
+    )
+    assert _without_gateway(reply) == {
+        **_today(code),
+        "message": f"Found 4 results for '{CODE_QUERY}'",
+        "results_count": 4,
+        "results": [
+            _tagged(sizing, "code", code),
+            _tagged(heap, "document", notes),
+            _tagged(web, "code", code),
+            _tagged(port, "document", notes),
+        ],
+        "searched_with": {"source": "document", **notes},
+    }
+    assert _tagged_ids(reply["results"]) == [
+        ("code", VESPA_SIZING),
+        ("document", "both_heap_notes"),
+        ("code", WEB_SERVER),
+        ("document", "both_port_notes"),
+    ]
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 10),
+        (BOTH, "document", "document_agent", 10),
+    ]
+
+
+async def test_the_merged_hits_stop_at_top_k(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, NOTES_QUERY, BOTH, top_k=3)
+    code = await _code_alone(dispatcher, NOTES_QUERY, BOTH, top_k=3)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(NOTES_QUERY, {}, BOTH, top_k=3)
+
+    port, heap = notes["results"]
+    web, _sizing = code["results"]
+    assert (reply["results_count"], reply["results"]) == (
+        3,
+        [
+            _tagged(port, "document", notes),
+            _tagged(web, "code", code),
+            _tagged(heap, "document", notes),
+        ],
+    )
+    assert reply["message"] == f"Found 3 results for '{NOTES_QUERY}'"
+    assert reply["searched_with"] == {"source": "code", **code}
+    assert sorted(dispatcher.searches) == [
+        (BOTH, "code", "code_search_agent", 3),
+        (BOTH, "document", "document_agent", 3),
+    ]
+
+
+async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki(
+    stack,
+):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, ALL_NOTES_QUERY, ALL)
+    code = await _code_alone(dispatcher, ALL_NOTES_QUERY, ALL)
+    wiki = await dispatcher._execute_search_task(
+        ALL_NOTES_QUERY, ALL, 3, modality="wiki", agent_name="wiki_search_agent"
+    )
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(ALL_NOTES_QUERY, {}, ALL)
+
+    (tide,) = notes["results"]
+    gauge, crane = code["results"]
+    assert set(reply) == NOTES_MERGED_KEYS | {"wiki"}
+    assert _without_gateway(reply) == {
+        **_today(notes),
+        "message": f"Found 3 results for '{ALL_NOTES_QUERY}'",
+        "results_count": 3,
+        "results": [
+            _tagged(tide, "document", notes),
+            _tagged(gauge, "code", code),
+            _tagged(crane, "code", code),
+        ],
+        "searched_with": {"source": "code", **code},
+        "wiki": {
+            "agent": "wiki_search_agent",
+            "profile": WIKI_PROFILE,
+            "results": wiki["results"],
+            "results_count": 3,
+        },
+    }
+    assert _tagged_ids(reply["results"]) == [
+        ("document", "all_tide_notes"),
+        ("code", TIDE_GAUGE),
+        ("code", CRANE_SCHEDULE),
+    ]
+    gauge_page, crane_page = stack.pages[ALL]
+    assert sorted(hit["id"] for hit in reply["wiki"]["results"]) == sorted(
+        [gauge_page, crane_page, "wiki_index_notescode_all"]
+    )
+    assert sorted(dispatcher.searches) == [
+        (ALL, "code", "code_search_agent", 10),
+        (ALL, "document", "document_agent", 10),
+        (ALL, "wiki", "wiki_search_agent", 3),
+    ]
+
+
+async def test_a_tenant_serving_only_code_gets_the_code_reply_alone(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    code = await _code_alone(dispatcher, CODE_QUERY, CODE_ONLY)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(CODE_QUERY, {}, CODE_ONLY)
+
+    assert set(reply) == WIKI_REPLY_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "single_source",
+        "code_search_agent",
+    )
+    assert _without_gateway(reply) == _today(code)
+    assert _code_ids(reply["results"]) == [VESPA_SIZING, WEB_SERVER]
+    assert dispatcher.searches == [(CODE_ONLY, "code", "code_search_agent", 10)]
+
+
+async def test_a_tenant_serving_only_notes_gets_the_notes_reply_alone(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, NOTES_QUERY, NOTES_ONLY)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(NOTES_QUERY, {}, NOTES_ONLY)
+
+    assert set(reply) == DOCUMENT_REPLY_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "single_source",
+        "document_agent",
+    )
+    assert _without_gateway(reply) == _today(notes)
+    assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
+    assert dispatcher.searches == [(NOTES_ONLY, "document", "document_agent", 10)]
+
+
+async def test_a_failed_code_search_leaves_the_notes_and_names_the_code(stack, caplog):
+    dispatcher = _dispatcher(stack)
+    notes = await _notes_alone(dispatcher, NOTES_QUERY, BOTH)
+
+    with (
+        _encoder_service(delay_s=0.0) as stub,
+        _inference_at(stack.config_manager, CODE_SERVICE, stub),
+    ):
+        reply = await _dispatcher(stack)._execute_gateway_task(NOTES_QUERY, {}, BOTH)
+
+    reason = (
+        "code search failed: EncoderUnavailableError: Query encoder for profile "
+        f"'{CODE_SEARCH_PROFILE}' is unavailable — inference service "
+        f"'{CODE_SERVICE}' did not serve the request: RuntimeError"
+    )
+    assert set(reply) == NOTES_MERGED_KEYS
+    assert _without_gateway(reply) == {
+        **_today(notes),
+        "searched_with": {"source": "code", "degraded": reason},
+    }
+    assert _beside_warnings(caplog, "code") == [
+        f"Code search beside the routed source degraded for tenant {BOTH}: {reason}"
+    ]
+
+
+async def test_a_notes_search_past_its_budget_leaves_the_code_and_names_the_notes(
+    stack, monkeypatch, tmp_path
+):
+    budget_s = 2.0
+    _grounding_budget(monkeypatch, tmp_path, budget_s)
+    dispatcher = _dispatcher(stack)
+    code = await _code_alone(dispatcher, CODE_QUERY, BOTH)
+
+    with (
+        _encoder_service(delay_s=budget_s + 2.0) as stub,
+        _inference_at(stack.config_manager, NOTES_SERVICE, stub),
+    ):
+        started = time.perf_counter()
+        reply = await dispatcher._execute_gateway_task(CODE_QUERY, {}, BOTH)
+        elapsed = time.perf_counter() - started
+
+    assert _without_gateway(reply) == {
+        **_today(code),
+        "searched_with": {
+            "source": "document",
+            "degraded": "document search timed out after 2 s",
+        },
+    }
+    assert budget_s <= elapsed < budget_s + 1.5, (
+        f"a {budget_s}s notes budget returned in {elapsed:.2f}s"
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "dead_service", "held_source"),
+    [(NOTES_QUERY, NOTES_SERVICE, "code"), (CODE_QUERY, CODE_SERVICE, "document")],
+)
+async def test_a_failed_routed_search_raises_and_cancels_the_other(
+    stack, query, dead_service, held_source
+):
+    hold_s = 20.0
+    entered = asyncio.Event()
+    outcomes = []
+
+    async def hold():
+        entered.set()
+        try:
+            await asyncio.sleep(hold_s)
+        except asyncio.CancelledError:
+            outcomes.append("cancelled")
+            raise
+        outcomes.append("finished")
+
+    class _HeldBesideDispatcher(AgentDispatcher):
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            if kwargs.get("modality") == held_source:
+                await hold()
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+        async def _execute_document_search_task(self, query, tenant_id, top_k):
+            if held_source == "document":
+                await hold()
+            return await super()._execute_document_search_task(query, tenant_id, top_k)
+
+        async def _execute_downstream_agent(self, *args, **kwargs):
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            return await super()._execute_downstream_agent(*args, **kwargs)
+
+    dead = f"http://127.0.0.1:{_free_port()}"
+    with _inference_at(stack.config_manager, dead_service, dead):
+        dispatcher = _dispatcher(stack, _HeldBesideDispatcher)
+        started = time.perf_counter()
+        with pytest.raises(
+            (InferenceServiceUnavailableError, EncoderUnavailableError)
+        ) as raised:
+            await dispatcher._execute_gateway_task(query, {}, BOTH)
+        elapsed = time.perf_counter() - started
+
+    expected = {
+        NOTES_SERVICE: (
+            InferenceServiceUnavailableError,
+            "colbert_pooling",
+            f"remote ColBERT pooling sidecar unreachable for model "
+            f"{COLBERT_MODEL!r} at {dead}",
+        ),
+        CODE_SERVICE: (
+            EncoderUnavailableError,
+            CODE_SERVICE,
+            f"Query encoder for profile '{CODE_SEARCH_PROFILE}' is unavailable — "
+            f"inference service '{CODE_SERVICE}' did not serve the request: "
+            "InferenceServiceUnavailableError",
+        ),
+    }[dead_service]
+    assert (type(raised.value), raised.value.service, str(raised.value)) == expected
+    assert outcomes == ["cancelled"]
+    assert elapsed < hold_s
+
+
+@pytest.mark.parametrize("query", [NOTES_QUERY, CODE_QUERY])
+async def test_the_routed_search_and_the_other_run_together(stack, query):
+    delay_s = 2.0
+    barrier = asyncio.Barrier(2)
+    met = []
+
+    class _PairedDispatcher(AgentDispatcher):
+        armed = False
+
+        async def _meet(self, leg: str) -> None:
+            if self.armed:
+                await asyncio.wait_for(barrier.wait(), timeout=10)
+                met.append(leg)
+                await asyncio.sleep(delay_s)
+
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            await self._meet(kwargs.get("modality"))
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+        async def _execute_document_search_task(self, query, tenant_id, top_k):
+            await self._meet("document")
+            return await super()._execute_document_search_task(query, tenant_id, top_k)
+
+    dispatcher = _dispatcher(stack, _PairedDispatcher)
+    # Builds the tenant's gateway and search agents before the legs are timed.
+    warm = await dispatcher._execute_gateway_task(query, {}, BOTH)
+    dispatcher.armed = True
+
+    started = time.perf_counter()
+    reply = await dispatcher._execute_gateway_task(query, {}, BOTH)
+    elapsed = time.perf_counter() - started
+
+    assert sorted(met) == ["code", "document"]
+    assert delay_s <= elapsed < 2 * delay_s, (
+        f"two legs each held {delay_s}s returned in {elapsed:.2f}s"
+    )
+    assert _tagged_ids(reply["results"]) == _tagged_ids(warm["results"])
+    assert sorted(source for source, _ in _tagged_ids(reply["results"])) == [
+        "code",
+        "code",
+        "document",
+        "document",
+    ]
+
+
+async def test_concurrent_gateway_calls_each_merge_their_own_tenants_hits(stack):
+    per_tenant = 4
+    barrier = asyncio.Barrier(2 * per_tenant)
+
+    class _AllInFlightDispatcher(AgentDispatcher):
+        armed = False
+
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            if self.armed and kwargs.get("modality") == "code":
+                await asyncio.wait_for(barrier.wait(), timeout=30)
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+    dispatcher = _dispatcher(stack, _AllInFlightDispatcher)
+    queries = {BOTH: NOTES_QUERY, ALL: ALL_NOTES_QUERY}
+    alone = {}
+    for tenant_id, query in queries.items():
+        notes = await _notes_alone(dispatcher, query, tenant_id)
+        code = await _code_alone(dispatcher, query, tenant_id)
+        alone[tenant_id] = (notes, code)
+    dispatcher.armed = True
+
+    tenants = [BOTH, ALL] * per_tenant
+    replies = await asyncio.gather(
+        *(
+            dispatcher._execute_gateway_task(queries[tenant_id], {}, tenant_id)
+            for tenant_id in tenants
+        )
+    )
+
+    both_notes, both_code = alone[BOTH]
+    all_notes, all_code = alone[ALL]
+    merged = {
+        BOTH: [
+            _tagged(both_notes["results"][0], "document", both_notes),
+            _tagged(both_code["results"][0], "code", both_code),
+            _tagged(both_notes["results"][1], "document", both_notes),
+            _tagged(both_code["results"][1], "code", both_code),
+        ],
+        ALL: [
+            _tagged(all_notes["results"][0], "document", all_notes),
+            _tagged(all_code["results"][0], "code", all_code),
+            _tagged(all_code["results"][1], "code", all_code),
+        ],
+    }
+    assert [reply["results"] for reply in replies] == [
+        merged[tenant_id] for tenant_id in tenants
+    ]
+    assert [_tagged_ids(reply["results"]) for reply in replies] == [
+        [
+            ("document", "both_port_notes"),
+            ("code", WEB_SERVER),
+            ("document", "both_heap_notes"),
+            ("code", VESPA_SIZING),
+        ],
+        [
+            ("document", "all_tide_notes"),
+            ("code", TIDE_GAUGE),
+            ("code", CRANE_SCHEDULE),
+        ],
+    ] * per_tenant
+
+
+async def test_a_summary_grounds_on_the_routed_source_the_other_and_the_wiki(
+    stack, ensure_served_llms
+):
+    from cogniverse_runtime.main import preload_served_context_windows
+    from tests.fixtures.llm import wait_for_test_lm_to_answer
+
+    wait_for_test_lm_to_answer()
+    preload_served_context_windows(
+        get_config(tenant_id=ALL, config_manager=stack.config_manager).get_llm_config(),
+        stack.config_manager.get_system_config().inference_service_urls,
+    )
+    dispatcher = _dispatcher(stack)
+
+    reply = await dispatcher._execute_gateway_task(SUMMARY_QUERY, {}, ALL)
+
+    assert set(reply) == SUMMARY_REPLY_KEYS
+    assert (
+        reply["gateway"]["complexity"],
+        reply["gateway"]["modality"],
+        reply["gateway"]["generation_type"],
+        reply["gateway"]["routed_to"],
+    ) == ("simple", "code", "summary", "summarizer_agent")
+    grounding = reply["grounding"]
+    assert (
+        grounding["modalities"],
+        grounding["profiles"],
+        grounding["degraded_profiles"],
+        grounding["undeployed_profiles"],
+        grounding["result_count"],
+    ) == (
+        ["code", "document", "wiki"],
+        [NOTES_PROFILE, CODE_SEARCH_PROFILE, WIKI_PROFILE],
+        [],
+        [],
+        # Every note, every code chunk, and every wiki session with the index
+        # page.
+        len(ALL_NOTES) + len(ALL_CODE) + len(ALL_PAGES) + 1,
+    )

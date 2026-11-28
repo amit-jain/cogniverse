@@ -19,6 +19,10 @@ export interface ResultItem {
   /** The video a segment belongs to, and the backend document it is. */
   videoId?: string;
   documentId?: string;
+  /** The source a merged list tags the hit with, and the span of the search
+   * that returned it (null when that search recorded none). */
+  source?: string;
+  spanId?: string | null;
 }
 
 function text(value: unknown): string | undefined {
@@ -77,6 +81,8 @@ function hitOf(entry: unknown): ResultItem[] {
       end: number(temporal.end_time),
       videoId: text(metadata.video_id) ?? text(hit.video_id),
       documentId: text(hit.document_id) ?? text(hit.documentid),
+      source: text(hit.source),
+      ...('span_id' in hit ? { spanId: text(hit.span_id) ?? null } : {}),
     },
   ];
 }
@@ -178,6 +184,12 @@ export function wikiOf(state: unknown): WikiFacts | undefined {
   if (items.length) return { items };
   const degraded = text(wiki.degraded);
   return degraded ? { degraded } : undefined;
+}
+
+/** Why a reply's hits are the routed search's alone: the reason the paired
+ * source's search, which names that source, did not run. */
+export function searchedWithDegradedOf(state: unknown): string | undefined {
+  return text(record(record(record(state)?.result)?.searched_with)?.degraded);
 }
 
 /** The key points an answer agent (the summarizer) gave with its reply. */
@@ -410,9 +422,19 @@ export function ResultPanel({
   const enhancements = enhancementsOf(state);
   const profileChoices = profileSelectionsOf(state);
   const wiki = wikiOf(state);
+  const searchedWithDegraded = searchedWithDegradedOf(state);
   const enrichments = entities.length + enhancements.length + profileChoices.length;
   const owner = resultTenantOf(state);
-  if ((groups.length || coding.length || keyPoints.length || orchestration || enrichments || wiki) && owner !== tenant)
+  if (
+    (groups.length ||
+      coding.length ||
+      keyPoints.length ||
+      orchestration ||
+      enrichments ||
+      wiki ||
+      searchedWithDegraded) &&
+    owner !== tenant
+  )
     return (
       <aside className="results" aria-label="Results">
         <p className="alert error" role="alert">
@@ -422,7 +444,14 @@ export function ResultPanel({
       </aside>
     );
   const labelled = groups.length > 1;
-  const empty = !groups.length && !coding.length && !keyPoints.length && !orchestration && !enrichments && !wiki;
+  const empty =
+    !groups.length &&
+    !coding.length &&
+    !keyPoints.length &&
+    !orchestration &&
+    !enrichments &&
+    !wiki &&
+    !searchedWithDegraded;
   return (
     <aside className="results" aria-label="Results">
       {empty && !children && <p className="muted">Results of a run appear here.</p>}
@@ -464,6 +493,11 @@ export function ResultPanel({
           onRated={onRated}
         />
       ))}
+      {searchedWithDegraded && (
+        <p className="alert warning" role="alert">
+          {`Partial results: ${searchedWithDegraded}.`}
+        </p>
+      )}
       {wiki && <WikiPages wiki={wiki} tenant={tenant} />}
       {children}
     </aside>
@@ -710,8 +744,10 @@ function ResultIds({ item, title }: { item: ResultItem; title: string }) {
   );
 }
 
-/** Each hit as its title and score, then its time range and the modality
- * searched, then what it shows; its ids sit behind a closed toggle. */
+/** Each hit as its title and score, then its time range and its source (the
+ * one a merged list tags it with, else the modality searched), then what it
+ * shows; its ids sit behind a closed toggle. A hit rates against the span of
+ * the search that returned it. */
 export function ResultCards({
   results,
   modality,
@@ -731,7 +767,8 @@ export function ResultCards({
         const title = item.title ?? item.id;
         const span =
           item.start !== undefined && item.end !== undefined ? `${clock(item.start)}–${clock(item.end)}` : undefined;
-        const meta = [span, modality].filter(Boolean).join(' · ');
+        const meta = [span, item.source ?? modality].filter(Boolean).join(' · ');
+        const ratedSpan = item.spanId === undefined ? spanId : (item.spanId ?? undefined);
         return (
           <li key={`${item.id}-${index}`} className="result-card">
             <div className="result-head">
@@ -741,8 +778,8 @@ export function ResultCards({
             {meta && <div className="result-meta">{meta}</div>}
             {item.snippet && <p className="result-snippet">{item.snippet}</p>}
             <ResultIds item={item} title={title} />
-            {spanId && item.ratingId && (
-              <Relevance spanId={spanId} resultId={item.ratingId} tenant={tenant} onRated={onRated} />
+            {ratedSpan && item.ratingId && (
+              <Relevance spanId={ratedSpan} resultId={item.ratingId} tenant={tenant} onRated={onRated} />
             )}
           </li>
         );

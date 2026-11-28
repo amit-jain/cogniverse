@@ -66,13 +66,17 @@ search mode, and warns about each ensemble profile that did not run. A reply's
 follows the search as a "From the wiki" section of result cards, each page by
 its title, score and content; a wiki search that did not run shows one line,
 "From the wiki: unavailable (reason)", and one that found no pages shows
-nothing. A card leads with the hit's title (the file name for a video) and score, then its
-time range and the modality searched, then its description; its segment,
+nothing. A reply whose hits merge the routed search with its paired source's
+(notes and code) shows them as one list; when that second search did not run,
+one line says "Partial results: reason.". A card leads with the hit's title (the file name for a video) and score, then its
+time range and its source (the one a merged list tags it with, else the
+modality searched), then its description; its segment,
 video and document IDs sit behind an "Ids" toggle, closed by default. When a
 search recorded a telemetry span, each of its cards can be rated Highly
-Relevant, Somewhat Relevant or Not Relevant; the rating is stored on the search's span
-(`POST /ag-ui/results/relevance`), where the embedding triplet miner reads it,
-and a rating that was not stored shows its reason on the card.
+Relevant, Somewhat Relevant or Not Relevant; the rating is stored on the span
+of the search that returned the hit (`POST /ag-ui/results/relevance`), where
+the embedding triplet miner reads it, and a rating that was not stored shows
+its reason on the card.
 
 Below the results, each for the conversation's tenant: "Summarize results" runs
 the summarizer agent grounded in the hits on screen (`POST

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 import logging
 import threading
 import time
@@ -680,6 +681,36 @@ def dispatched_query_rewrite_budget_s(search_budget_s: float) -> float:
 
 # Wiki hits a gateway reply routed to another source carries under "wiki".
 WIKI_BESIDE_TOP_K = 3
+
+# The source searched beside the routed one when the tenant serves both, its
+# hits merged into the reply's: a tenant's notes and its code answer the same
+# questions.
+PAIRED_SOURCES = {"document": "code", "code": "document"}
+
+
+def interleave_hits(
+    routed: Tuple[str, Dict[str, Any]],
+    other: Tuple[str, Dict[str, Any]],
+    top_k: int,
+) -> List[Dict[str, Any]]:
+    """The hits of two ``(source, search reply)`` pairs alternated rank by
+    rank, the routed reply's first and the longer list continuing once the
+    shorter runs out, up to ``top_k``. Each hit is tagged with its ``source``
+    and the ``span_id`` of the search that returned it."""
+    tagged = [
+        [
+            {**hit, "source": source, "span_id": reply.get("span_id")}
+            for hit in reply["results"]
+        ]
+        for source, reply in (routed, other)
+    ]
+    merged = [
+        hit
+        for rank in itertools.zip_longest(*tagged)
+        for hit in rank
+        if hit is not None
+    ]
+    return merged[:top_k]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3974,19 +4005,19 @@ class AgentDispatcher:
                 )
                 if k in context
             }
-            wiki_beside = await self._reads_wiki_beside(result.modality, tenant_id)
+            beside = await self._sources_beside(result.modality, tenant_id)
             routed_modalities = getattr(result, "detected_modalities", None)
             modalities = (
                 list(routed_modalities)
                 if isinstance(routed_modalities, (list, tuple))
                 else []
             )
-            if (
-                wiki_beside
-                and result.generation_type != "raw_results"
-                and "wiki" not in modalities
-            ):
-                modalities = [*(modalities or [result.modality]), "wiki"]
+            if result.generation_type != "raw_results":
+                # An answer grounds on the sources a search would read beside
+                # the routed one, after the routed source.
+                added = [source for source in beside if source not in modalities]
+                if added:
+                    modalities = [*(modalities or [result.modality]), *added]
             if modalities:
                 # The routed agent's grounding search reads the router's own
                 # modality decision from here instead of re-classifying.
@@ -4002,21 +4033,27 @@ class AgentDispatcher:
                 context=context,
                 modality=result.modality,
             )
-            wiki = None
-            if wiki_beside and result.generation_type == "raw_results":
-                downstream, wiki = await self._with_wiki_beside(
-                    routed, query, tenant_id, conversation_history, context
+            found: Dict[str, Dict[str, Any]] = {}
+            if beside and result.generation_type == "raw_results":
+                downstream, found = await self._with_searches_beside(
+                    routed,
+                    {
+                        source: self._search_beside(
+                            source,
+                            query,
+                            tenant_id,
+                            WIKI_BESIDE_TOP_K if source == "wiki" else top_k,
+                            conversation_history,
+                            context,
+                        )
+                        for source in beside
+                    },
                 )
             else:
                 downstream = await routed
-            # The downstream agent's answer is the gateway's response, so the
-            # rendered reply and the persisted assistant turn are the answer;
-            # its raw payload stays under "downstream_result".
-            final = dict(downstream)
-            final["agent"] = "gateway_agent"
-            final["downstream_result"] = downstream
-            if wiki is not None:
-                final["wiki"] = wiki
+            final = self._gateway_reply(
+                downstream, found, result.modality, query, top_k
+            )
 
         # Gateway triage is stamped under "gateway" on both paths so a caller can
         # always read how the query was classified and where it was routed.
@@ -4050,87 +4087,135 @@ class AgentDispatcher:
                 }
         return final
 
-    async def _reads_wiki_beside(self, modality: str, tenant_id: str) -> bool:
-        """Whether a query routed to ``modality`` also reads the tenant's
-        wiki: the modality is a search source other than the wiki, and the
-        tenant serves a wiki."""
+    async def _sources_beside(self, modality: str, tenant_id: str) -> Tuple[str, ...]:
+        """The sources a query routed to ``modality`` is also searched in: the
+        source paired with it when the tenant serves both, then the wiki when
+        the tenant serves one. Empty for the wiki itself and for a modality
+        that is not a search source."""
         from cogniverse_agents.gateway_agent import (
             RETRIEVAL_AGENT_OF_SOURCE,
             served_sources,
         )
 
         if modality == "wiki" or modality not in RETRIEVAL_AGENT_OF_SOURCE:
-            return False
+            return ()
         sources = await asyncio.to_thread(
             served_sources, self._config_manager, tenant_id
         )
-        return "wiki" in sources
+        paired = PAIRED_SOURCES.get(modality) if modality in sources else None
+        return tuple(source for source in (paired, "wiki") if source in sources)
 
-    async def _with_wiki_beside(
+    async def _with_searches_beside(
         self,
         routed: Awaitable[Dict[str, Any]],
-        query: str,
-        tenant_id: str,
-        conversation_history: Optional[List[Dict[str, str]]],
-        context: Dict[str, Any],
-    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        """``(routed reply, wiki block)``, the routed search and the wiki
-        search run together. The routed search's failure raises once the wiki
-        search is cancelled."""
-        wiki = asyncio.create_task(
-            self._search_wiki_beside(query, tenant_id, conversation_history, context)
-        )
+        searches: Dict[str, Awaitable[Dict[str, Any]]],
+    ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+        """``(routed reply, each search beside it by source)``, all run
+        together. The routed search's failure raises once the searches beside
+        it are cancelled."""
+        tasks = {
+            source: asyncio.create_task(search) for source, search in searches.items()
+        }
         try:
             downstream = await routed
-            return downstream, await wiki
+            return downstream, {source: await task for source, task in tasks.items()}
         finally:
-            if not wiki.done():
-                wiki.cancel()
-                await asyncio.gather(wiki, return_exceptions=True)
+            pending = [task for task in tasks.values() if not task.done()]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
-    async def _search_wiki_beside(
+    async def _search_beside(
         self,
+        source: str,
         query: str,
         tenant_id: str,
+        top_k: int,
         conversation_history: Optional[List[Dict[str, str]]],
         context: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """The ``wiki`` block of a reply routed to another source: the
-        tenant's top wiki hits, searched within its grounding search budget,
-        or ``{"degraded": reason}`` when that search failed or overran."""
+        """``source``'s search reply beside the routed search, searched within
+        the tenant's grounding search budget, or ``{"degraded": reason}`` when
+        that search failed or overran."""
+        from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
+
         timeout = None
         try:
             budget_s = await self._grounding_search_budget_s(tenant_id)
             timeout = asyncio.timeout(budget_s)
             async with timeout:
-                search = await self._execute_search_task(
+                if source == "document":
+                    return await self._execute_document_search_task(
+                        await self._resolve_history_query(query, conversation_history),
+                        tenant_id,
+                        top_k,
+                    )
+                return await self._execute_search_task(
                     query,
                     tenant_id,
-                    WIKI_BESIDE_TOP_K,
+                    top_k,
                     conversation_history=conversation_history,
                     context=context,
                     query_rewrite_timeout_s=dispatched_query_rewrite_budget_s(budget_s),
-                    modality="wiki",
+                    modality=source,
                     search_deadline=time.monotonic() + budget_s,
-                    agent_name="wiki_search_agent",
+                    agent_name=RETRIEVAL_AGENT_OF_SOURCE[source],
                 )
         except Exception as exc:
             if timeout is not None and timeout.expired():
-                reason = f"wiki search timed out after {budget_s:g} s"
+                reason = f"{source} search timed out after {budget_s:g} s"
             else:
-                reason = f"wiki search failed: {type(exc).__name__}: {exc}"
+                reason = f"{source} search failed: {type(exc).__name__}: {exc}"
             logger.warning(
-                "Wiki search beside the routed source degraded for tenant %s: %s",
+                "%s search beside the routed source degraded for tenant %s: %s",
+                source.capitalize(),
                 tenant_id,
                 reason,
             )
             return {"degraded": reason}
-        return {
-            "agent": "wiki_search_agent",
-            "profile": search.get("profile"),
-            "results": search["results"],
-            "results_count": search["results_count"],
-        }
+
+    @staticmethod
+    def _gateway_reply(
+        downstream: Dict[str, Any],
+        found: Dict[str, Dict[str, Any]],
+        modality: str,
+        query: str,
+        top_k: int,
+    ) -> Dict[str, Any]:
+        """The gateway's reply for a simple route: the downstream agent's
+        reply, its raw payload under ``downstream_result``. The paired
+        source's search reply sits under ``searched_with``, its hits merged
+        into the reply's unless it degraded; the wiki's top hits sit under
+        ``wiki``."""
+        final = dict(downstream)
+        final["agent"] = "gateway_agent"
+        final["downstream_result"] = downstream
+        other = PAIRED_SOURCES.get(modality)
+        paired = found.get(other) if other else None
+        if paired is not None:
+            final["searched_with"] = {"source": other, **paired}
+            if "degraded" not in paired:
+                hits = interleave_hits((modality, downstream), (other, paired), top_k)
+                final["results"] = hits
+                final["results_count"] = len(hits)
+                final["message"] = (
+                    f"Found {len(hits)} results for '{query}'"
+                    if hits
+                    else f"No results found for '{query}'"
+                )
+        wiki = found.get("wiki")
+        if wiki is not None:
+            final["wiki"] = (
+                wiki
+                if "degraded" in wiki
+                else {
+                    "agent": wiki["agent"],
+                    "profile": wiki.get("profile"),
+                    "results": wiki["results"],
+                    "results_count": wiki["results_count"],
+                }
+            )
+        return final
 
     async def _execute_orchestration_task(
         self,

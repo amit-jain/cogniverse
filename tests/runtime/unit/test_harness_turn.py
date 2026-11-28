@@ -24,9 +24,11 @@ from cogniverse_runtime.harness_turn import (
     to_openai_tool_calls,
 )
 from tests.fixtures.gateway_replies import (
+    CODE_FAILED,
     WIKI_FOUND,
     WIKI_FOUND_NOTHING,
     WIKI_TIMED_OUT,
+    gateway_notes_and_code_reply,
     gateway_search_reply,
 )
 
@@ -580,6 +582,54 @@ class TestWikiBesideTheResults:
         assert extract_answer_text(reply) == (
             f"{VIDEO_ANSWER}\n\nFrom the wiki: unavailable "
             "(wiki search failed: HTTP 503)"
+        )
+
+
+NOTES_ANSWER = (
+    "Found 2 documents for 'what port does the web client's server listen on'\n"
+    "- Web Client Notes: Web Client Notes. The web client's server listens on "
+    "port 8090 behind the ingress.\n"
+    "- Vespa Sizing Notes: Vespa Sizing Notes. The Vespa config server is given "
+    "a two gigabyte heap."
+)
+
+
+class TestNotesAndCodeMerged:
+    """A notes search of a tenant that also serves code reads as one list
+    whose hits alternate between the two searches, each named by its
+    source."""
+
+    def test_the_merged_hits_read_in_order_after_their_source(self):
+        assert extract_answer_text(gateway_notes_and_code_reply()) == (
+            "Found 4 results for 'what port does the web client's server "
+            "listen on'\n"
+            "- [document] Web Client Notes: Web Client Notes. The web client's "
+            "server listens on port 8090 behind the ingress.\n"
+            "- [code] serve_web_client\n"
+            "- [document] Vespa Sizing Notes: Vespa Sizing Notes. The Vespa "
+            "config server is given a two gigabyte heap.\n"
+            "- [code] config_server_jvm_args"
+        )
+
+    def test_a_failed_code_search_names_its_reason_after_the_notes(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nPartial results: {CODE_FAILED}."
+        )
+
+    def test_the_notice_comes_before_the_wiki_section(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["wiki"] = WIKI_TIMED_OUT
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nPartial results: {CODE_FAILED}.\n\n"
+            "From the wiki: unavailable (wiki search timed out after 4 s)"
+        )
+
+    def test_the_stamped_answer_reads_back_unchanged(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["answer"] = extract_answer_text(reply)
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nPartial results: {CODE_FAILED}."
         )
 
 

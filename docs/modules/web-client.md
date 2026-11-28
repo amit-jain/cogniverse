@@ -14,7 +14,8 @@ only; the browser talks only to the web server.
 - **Agent chat** — every agent in the runtime's registry appears in the
   sidebar. A run streams over the runtime's AG-UI surface (`POST /ag-ui/{agent}`)
   and renders its results beside the conversation: search hits as result cards
-  with relevance rating, the wiki pages found beside a search as a "From the
+  with relevance rating (a notes-and-code search shows one merged list, each
+  card tagged with its source), the wiki pages found beside a search as a "From the
   wiki" section, the coding agent's files and run output, and an
   orchestration's per-agent hits. Conversations are threads the runtime stores,
   restored on reload; the chat takes no message until a thread is restored.

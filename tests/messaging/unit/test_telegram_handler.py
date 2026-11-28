@@ -12,10 +12,12 @@ from cogniverse_messaging.telegram_handler import (
 )
 
 from tests.fixtures.gateway_replies import (
+    CODE_FAILED,
     VIDEO_HITS,
     WIKI_FOUND,
     WIKI_FOUND_NOTHING,
     WIKI_TIMED_OUT,
+    gateway_notes_and_code_reply,
     gateway_search_reply,
 )
 
@@ -219,6 +221,52 @@ class TestWikiBesideTheResults:
         reply = gateway_search_reply()
         reply["wiki"] = ["not", "a", "block"]
         assert format_agent_response(reply) == [GATEWAY_VIDEO_REPLY]
+
+
+GATEWAY_NOTES_REPLY = (
+    "Found 2 documents for 'what port does the web client's server listen on'\n"
+    "\n"
+    "1. Web Client Notes (1.00)\n"
+    "2. Vespa Sizing Notes (0.90)"
+)
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+class TestNotesAndCodeMerged:
+    """A notes search of a tenant that also serves code lists one set of
+    results alternating between the two searches, each named by its
+    source."""
+
+    def test_each_merged_result_is_named_by_its_source(self):
+        assert format_agent_response(gateway_notes_and_code_reply()) == [
+            "Found 4 results for 'what port does the web client's server "
+            "listen on'\n"
+            "\n"
+            "1. [document] Web Client Notes (1.00)\n"
+            "2. [code] web_server_serve_web_client_1 (8.71)\n"
+            "3. [document] Vespa Sizing Notes (0.90)\n"
+            "4. [code] vespa_sizing_config_server_jvm_args_1 (6.10)"
+        ]
+
+    def test_a_failed_code_search_names_its_reason_after_the_notes(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        assert format_agent_response(reply) == [
+            f"{GATEWAY_NOTES_REPLY}\n\nPartial results: {CODE_FAILED}."
+        ]
+
+    def test_the_notice_comes_before_the_wiki_section(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["wiki"] = WIKI_TIMED_OUT
+        assert format_agent_response(reply) == [
+            f"{GATEWAY_NOTES_REPLY}\n\nPartial results: {CODE_FAILED}.\n\n"
+            "From the wiki: unavailable (wiki search timed out after 4 s)"
+        ]
+
+    def test_an_off_type_searched_with_block_degrades_to_no_notice(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["searched_with"] = "code search failed"
+        assert format_agent_response(reply) == [GATEWAY_NOTES_REPLY]
 
 
 @pytest.mark.unit

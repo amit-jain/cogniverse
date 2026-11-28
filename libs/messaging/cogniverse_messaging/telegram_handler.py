@@ -53,6 +53,10 @@ def format_agent_response(response: Dict[str, Any]) -> List[str]:
         if total > MAX_RESULTS_PER_MESSAGE:
             parts.append(f"Showing {MAX_RESULTS_PER_MESSAGE} of {total} results.")
 
+    searched_with_text = _format_searched_with(response.get("searched_with"))
+    if searched_with_text:
+        parts.append(searched_with_text)
+
     wiki_text = _format_wiki(response.get("wiki"))
     if wiki_text:
         parts.append(wiki_text)
@@ -83,6 +87,22 @@ def _format_wiki(wiki: Any) -> Optional[str]:
     return None
 
 
+def _format_searched_with(searched_with: Any) -> Optional[str]:
+    """Why the results are the routed search's alone: the reason the paired
+    source's search, which names that source, did not run."""
+    if searched_with is None:
+        return None
+    if not isinstance(searched_with, dict):
+        logger.error(
+            "Agent searched_with field has unexpected shape: %r", type(searched_with)
+        )
+        return None
+    degraded = searched_with.get("degraded")
+    if isinstance(degraded, str) and degraded.strip():
+        return f"Partial results: {degraded.strip()}."
+    return None
+
+
 def _hit_field(result: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
     """A hit's first set field among ``keys``, each read on the hit and then
     on its ``metadata``, where the runtime's public hit shape keeps a
@@ -99,8 +119,9 @@ def _hit_field(result: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
 
 
 def _format_results(results: List[Dict[str, Any]]) -> str:
-    """Format search results as a numbered list: each hit's title, its
-    backend score and the start of its description."""
+    """Format search results as a numbered list: each hit's title, after its
+    source when a merged list tags it, its backend score and the start of its
+    description."""
     lines = []
     for i, result in enumerate(results, 1):
         if not isinstance(result, dict):
@@ -112,7 +133,10 @@ def _format_results(results: List[Dict[str, Any]]) -> str:
         if not isinstance(description, str):
             description = str(description)
 
+        source = result.get("source")
         line = f"{i}. {title}"
+        if isinstance(source, str) and source.strip():
+            line = f"{i}. [{source.strip()}] {title}"
         if score is not None:
             try:
                 line += f" ({float(score):.2f})"

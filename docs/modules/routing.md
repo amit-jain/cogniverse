@@ -353,22 +353,34 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 
 **Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
 gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
-triage under `gateway`. When the query is routed to a search source other than the wiki and the tenant
-serves a wiki (`served_sources`):
+triage under `gateway`. A query routed to a search source other than the wiki is also searched in the
+sources beside it that the tenant serves (`served_sources`): the paired source when the tenant serves
+both (`PAIRED_SOURCES`: `document` with `code`, `code` with `document`), then the wiki.
 
-- A `raw_results` query searches the tenant's default wiki profile alongside the routed search, held to
-  the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`), and the reply
-  carries `wiki`: `{"agent": "wiki_search_agent", "profile", "results", "results_count"}` with the top
-  three wiki hits in the search's own hit shape. A wiki search that fails or overruns the budget leaves
-  `{"degraded": "wiki search failed: <Type>: <message>"}` or `{"degraded": "wiki search timed out after
-  <budget> s"}`, logged as a warning, and the routed hits unchanged. A routed search that fails raises
-  once the wiki search is cancelled. The stamped `answer` (and the saved conversation turn) carries the
-  wiki section; the wiki auto-file hook files the routed answer without it.
-- A summary or report grounds on the routed source and the wiki (`detected_modalities` is
-  `[<source>, "wiki"]`) and carries no `wiki` block.
+- A `raw_results` query runs the searches beside the routed one at the same time as it, each held to
+  the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`). A routed search
+  that fails raises once the searches beside it are cancelled. A search beside it that fails or
+  overruns the budget leaves `{"degraded": "<source> search failed: <Type>: <message>"}` or
+  `{"degraded": "<source> search timed out after <budget> s"}`, logged as a warning, and the routed
+  hits unchanged.
+  - The paired source's reply is under `searched_with` as `{"source": "<source>", ...its reply}`, and
+    its hits are merged into the reply's (`interleave_hits`): `results` alternates rank by rank between
+    the routed hits and the paired hits (routed 1, paired 1, routed 2, ...; the longer list continues
+    once the shorter runs out) up to `top_k`, each hit tagged with `source` and the `span_id` of the
+    search that returned it, and `results_count` and `message` (`Found N results for '<query>'`, or
+    `No results found for '<query>'`) count the merged list. A degraded paired search leaves the routed reply as it is, with `searched_with`
+    `{"source": "<source>", "degraded": ...}`.
+  - The wiki's top three hits are under `wiki`: `{"agent": "wiki_search_agent", "profile", "results",
+    "results_count"}` in the search's own hit shape, or the degraded form.
 
-A query routed to the wiki, a tenant without a wiki and an orchestrated query get the routed reply
-alone.
+  The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
+  `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;
+  the wiki auto-file hook files the answer without the wiki section.
+- A summary or report grounds on the routed source and the sources beside it (`detected_modalities`
+  is `[<source>, <paired source>, "wiki"]`, each only when served) and carries neither block.
+
+A query routed to the wiki, a tenant that serves neither the paired source nor a wiki, and an
+orchestrated query get the routed reply alone.
 
 ---
 

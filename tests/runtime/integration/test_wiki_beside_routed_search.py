@@ -562,15 +562,15 @@ def _denseon_at(url: str, served):
 
 
 @contextlib.contextmanager
-def _colbert_at(config_manager: ConfigManager, url: str):
-    """The document encoder served at ``url`` for the block."""
+def _inference_at(config_manager: ConfigManager, service: str, url: str):
+    """The inference ``service`` served at ``url`` for the block."""
     original = config_manager.get_system_config()
     config_manager.set_system_config(
         dataclasses.replace(
             original,
             inference_service_urls={
                 **original.inference_service_urls,
-                "colbert_pylate": url,
+                service: url,
             },
         )
     )
@@ -733,7 +733,7 @@ async def test_a_failed_routed_search_raises_and_cancels_the_wiki_search(stack):
             return await super()._execute_downstream_agent(*args, **kwargs)
 
     dead = f"http://127.0.0.1:{_free_port()}"
-    with _colbert_at(stack.config_manager, dead):
+    with _inference_at(stack.config_manager, "colbert_pylate", dead):
         dispatcher = _dispatcher(stack, _HeldWikiDispatcher)
         started = time.perf_counter()
         with pytest.raises(InferenceServiceUnavailableError) as raised:

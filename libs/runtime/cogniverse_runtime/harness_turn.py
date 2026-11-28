@@ -175,15 +175,18 @@ def _hit_field(item: Mapping[str, Any], keys: Iterable[str]) -> Optional[str]:
 
 def _format_search_results(results: List[Any], limit: int = 10) -> str:
     """Render search hits as lines a person reads: each hit by its title (the
-    video, document, image or clip it is from) and, for a video segment, its
-    time range, then the first line of what it shows. A hit's backend
-    document id is never shown."""
+    video, document, image or clip it is from), after its source when a merged
+    list tags it, and, for a video segment, its time range, then the first
+    line of what it shows. A hit's backend document id is never shown."""
     lines: List[str] = []
     for position, item in enumerate(results[:limit], start=1):
         if not isinstance(item, Mapping):
             continue
         title = _hit_field(item, _HIT_TITLE_KEYS)
         line = title or f"Result {position}"
+        source = _first_text(item, ("source",))
+        if source is not None:
+            line = f"[{source}] {line}"
         temporal = item.get("temporal_info")
         if isinstance(temporal, Mapping):
             start, end = temporal.get("start_time"), temporal.get("end_time")
@@ -211,6 +214,17 @@ def _format_wiki(wiki: Any) -> Optional[str]:
     degraded = wiki.get("degraded")
     if isinstance(degraded, str) and degraded.strip():
         return f"From the wiki: unavailable ({degraded.strip()})"
+    return None
+
+
+def _format_searched_with(searched_with: Any) -> Optional[str]:
+    """Why the hits are the routed search's alone: the reason the paired
+    source's search, which names that source, did not run."""
+    if not isinstance(searched_with, Mapping):
+        return None
+    degraded = searched_with.get("degraded")
+    if isinstance(degraded, str) and degraded.strip():
+        return f"Partial results: {degraded.strip()}."
     return None
 
 
@@ -339,15 +353,24 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
         return text
 
     found = _from_envelope(result)
-    wiki = _format_wiki(result.get("wiki"))
-    if found is None or wiki is None:
-        return found
-    return f"{found}\n\n{wiki}"
+    if found is None:
+        return None
+    sections = (
+        found,
+        _format_searched_with(result.get("searched_with")),
+        _format_wiki(result.get("wiki")),
+    )
+    return "\n\n".join(section for section in sections if section is not None)
 
 
 def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
+    # A gateway reply's own hits are its downstream's, or those merged with
+    # the search beside it, so they are rendered from the reply itself.
     downstream = result.get("downstream_result")
-    if isinstance(downstream, Mapping):
+    own_hits = result.get("results")
+    if isinstance(downstream, Mapping) and not (
+        isinstance(own_hits, list) and own_hits
+    ):
         nested = _extract(downstream)
         if nested is not None:
             return nested
@@ -391,9 +414,12 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     wrapper's downstream result, then the envelope's message plus its hits
     (each by title and time range). An entity extraction, query enhancement or
     profile selection result reads as one sentence; any other result declaring
-    no text at all renders as structured JSON of its payload. A reply's
-    ``wiki`` block follows after a blank line: ``From the wiki:`` and its pages
-    rendered as hits, or ``From the wiki: unavailable (<reason>)``.
+    no text at all renders as structured JSON of its payload. A hit that a
+    merged list tags with its source reads ``[<source>] <title>``. Each
+    section that follows comes after a blank line: ``Partial results:
+    <reason>.`` when the paired source's search did not run, then the reply's
+    ``wiki`` block, ``From the wiki:`` and its pages rendered as hits, or
+    ``From the wiki: unavailable (<reason>)``.
 
     Raises:
         NoAnswerError: the result is an error envelope or carries no payload.

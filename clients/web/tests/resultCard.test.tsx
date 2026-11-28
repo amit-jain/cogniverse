@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResultPanel } from '../src/client/ResultCards';
 
 const HASH = '7a3f548576b6e9070d4604e883c6a98c78e22c2862a21af70d57e887457f047d';
@@ -278,5 +278,172 @@ describe('the wiki beside a search of another source', () => {
     expect(sectionsOf(panel)).toEqual(['Search by Gateway']);
     expect(alertsOf(panel)).toEqual([]);
     expect(titlesOf(panel)).toEqual(['cluster_networking_talk.mp4', 'cni_plugins_demo.mp4']);
+  });
+});
+
+const NOTES_QUERY = "what port does the web client's server listen on";
+const NOTES_SPAN = '00000000000000c1';
+const CODE_SPAN = '00000000000000c2';
+const NOTE_HITS = [
+  {
+    document_id: 'acme_port_notes',
+    document_url: '/acme_platform_notes/acme_port_notes.txt',
+    title: 'Web Client Notes',
+    page_number: null,
+    page_count: 1,
+    document_type: 'txt',
+    content_preview: "Web Client Notes. The web client's server listens on port 8090 behind the ingress.",
+    relevance_score: 1.0026,
+    strategy_used: 'text',
+    metadata: {},
+  },
+  {
+    document_id: 'acme_heap_notes',
+    document_url: '/acme_platform_notes/acme_heap_notes.txt',
+    title: 'Vespa Sizing Notes',
+    page_number: null,
+    page_count: 1,
+    document_type: 'txt',
+    content_preview: 'Vespa Sizing Notes. The Vespa config server is given a two gigabyte heap.',
+    relevance_score: 0.9007,
+    strategy_used: 'text',
+    metadata: {},
+  },
+];
+const CODE_DOCUMENT_ID = 'id:content:code_lateon_mv_acme_platform::code_a1_web_server_serve_web_client_1_w0000';
+const CODE_HIT = {
+  id: 'code_a1_web_server_serve_web_client_1_w0000',
+  document_id: CODE_DOCUMENT_ID,
+  score: 8.715,
+  metadata: {
+    chunk_name: 'serve_web_client',
+    code_id: 'web_server_serve_web_client_1',
+    file_path: '/repo/web_server.py',
+    source_id: 'web_server_serve_web_client_1',
+    source_title: 'serve_web_client',
+  },
+};
+const CODE_FAILED = "code search failed: EncoderUnavailableError: Query encoder for profile 'code_lateon_mv' is unavailable";
+
+/** A gateway reply for a notes search of a tenant that also serves code, as
+ * the AG-UI route snapshots it: the notes reply under ``downstream_result``,
+ * the code reply under ``searched_with``, and the two lists merged rank by rank
+ * with each hit tagged by its source and its search's span. With
+ * ``codeDegraded`` the code search did not run and the hits are the notes'
+ * alone. */
+function notesAndCodeState({ codeDegraded, codeSpan = CODE_SPAN }: { codeDegraded?: string; codeSpan?: string | null } = {}) {
+  const notes = {
+    status: 'success',
+    agent: 'document_agent',
+    message: `Found 2 documents for '${NOTES_QUERY}'`,
+    results_count: 2,
+    results: NOTE_HITS,
+    span_id: NOTES_SPAN,
+  };
+  const gateway = { complexity: 'simple', modality: 'document', generation_type: 'raw_results', routed_to: 'document_agent' };
+  if (codeDegraded !== undefined)
+    return {
+      agent: 'gateway_agent',
+      tenant_id: 'acme:platform',
+      result: {
+        ...notes,
+        agent: 'gateway_agent',
+        downstream_result: notes,
+        gateway,
+        searched_with: { source: 'code', degraded: codeDegraded },
+      },
+    };
+  const code = {
+    status: 'success',
+    agent: 'code_search_agent',
+    message: `Found 1 results for '${NOTES_QUERY}'`,
+    results_count: 1,
+    results: [CODE_HIT],
+    profile: 'code_lateon_mv',
+    modality: 'code',
+    span_id: codeSpan,
+  };
+  const [port, heap] = NOTE_HITS;
+  return {
+    agent: 'gateway_agent',
+    tenant_id: 'acme:platform',
+    result: {
+      ...notes,
+      agent: 'gateway_agent',
+      message: `Found 3 results for '${NOTES_QUERY}'`,
+      results_count: 3,
+      results: [
+        { ...port, source: 'document', span_id: NOTES_SPAN },
+        { ...CODE_HIT, source: 'code', span_id: codeSpan },
+        { ...heap, source: 'document', span_id: NOTES_SPAN },
+      ],
+      downstream_result: notes,
+      gateway,
+      searched_with: { source: 'code', ...code },
+    },
+  };
+}
+
+const RELEVANCE_BUTTONS = 'Highly Relevant | Somewhat Relevant | Not Relevant';
+
+describe('notes and code merged into one list', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('names each card by the source it came from, in merged order', () => {
+    const panel = renderPanel(notesAndCodeState());
+    expect(sectionsOf(panel)).toEqual(['Search by Gateway']);
+    expect(Array.from(panel.querySelectorAll<HTMLElement>('li.result-card')).map(visibleRows)).toEqual([
+      [
+        'Web Client Notes | 1.003',
+        'document',
+        "Web Client Notes. The web client's server listens on port 8090 behind the ingress.",
+        'Ids',
+        RELEVANCE_BUTTONS,
+      ],
+      ['code_a1_web_server_serve_web_client_1_w0000 | 8.715', 'code', 'Ids', RELEVANCE_BUTTONS],
+      [
+        'Vespa Sizing Notes | 0.901',
+        'document',
+        'Vespa Sizing Notes. The Vespa config server is given a two gigabyte heap.',
+        'Ids',
+        RELEVANCE_BUTTONS,
+      ],
+    ]);
+    expect(alertsOf(panel)).toEqual([]);
+  });
+
+  it.each([
+    [0, NOTES_SPAN, 'acme_port_notes'],
+    [1, CODE_SPAN, CODE_DOCUMENT_ID],
+  ])('rates card %i against the span of the search that returned it', async (index, span, resultId) => {
+    const fetchFn = vi.fn(
+      async () => new Response(JSON.stringify({ relevance: 'Highly Relevant', score: 1.0 }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchFn);
+    const panel = renderPanel(notesAndCodeState());
+    const card = panel.querySelectorAll<HTMLElement>('li.result-card')[index];
+    await act(async () => card.querySelector<HTMLButtonElement>('[role="group"] button')!.click());
+
+    expect(fetchFn.mock.calls.length).toBe(1);
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect([url, init.method, JSON.parse(init.body as string)]).toEqual([
+      '/ui-api/runtime/ag-ui/results/relevance',
+      'POST',
+      { span_id: span, result_id: resultId, relevance: 'Highly Relevant' },
+    ]);
+  });
+
+  it('offers no rating for a hit whose search recorded no span', () => {
+    const panel = renderPanel(notesAndCodeState({ codeSpan: null }));
+    expect(
+      Array.from(panel.querySelectorAll('li.result-card')).map((card) => card.querySelectorAll('[role="group"]').length),
+    ).toEqual([1, 0, 1]);
+  });
+
+  it('names why the code search did not run, under the notes', () => {
+    const panel = renderPanel(notesAndCodeState({ codeDegraded: CODE_FAILED }));
+    expect(sectionsOf(panel)).toEqual(['Search by Gateway']);
+    expect(titlesOf(panel)).toEqual(['Web Client Notes', 'Vespa Sizing Notes']);
+    expect(alertsOf(panel)).toEqual([`Partial results: ${CODE_FAILED}.`]);
   });
 });
