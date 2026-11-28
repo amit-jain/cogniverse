@@ -32,6 +32,7 @@ from cogniverse_core.registries.agent_registry import AgentEndpoint, AgentRegist
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.dspy import LenientJSONAdapter
+from cogniverse_runtime import agent_dispatcher
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_runtime.harness_turn import derive_request_seed
 from cogniverse_runtime.routers import agents, openai_compat
@@ -481,11 +482,22 @@ def budgeted_task(tenant: str, budget: object) -> dict:
 
 
 async def test_a_request_budget_caps_the_completion_and_ends_the_turn(
-    summary_route, provider
+    summary_route, provider, caplog
 ):
-    response = await summary_route.post(
-        "/agents/summarizer_agent/process", json=budgeted_task(TENANTS[0], 40)
-    )
+    with caplog.at_level(logging.WARNING, logger=agent_dispatcher.__name__):
+        response = await summary_route.post(
+            "/agents/summarizer_agent/process", json=budgeted_task(TENANTS[0], 40)
+        )
+
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.funcName == "_generation_failure_envelope"
+    ] == [
+        "Agent 'summarizer_agent' generation for request 'request-budgeted' "
+        "produced no confidence_score, key_points, summary; the LM returned "
+        '\'{"reasoning": "Both telescopes are named\''
+    ]
 
     assert provider.max_tokens == [40]
     assert response.status_code == 200, response.text

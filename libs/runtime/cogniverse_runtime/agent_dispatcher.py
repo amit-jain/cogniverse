@@ -687,6 +687,10 @@ WIKI_BESIDE_TOP_K = 3
 # questions.
 PAIRED_SOURCES = {"document": "code", "code": "document"}
 
+# How much of an LM response the dispatcher logs when the adapter could not
+# turn it into the signature's outputs.
+GENERATION_FAILURE_LOGGED_CHARS = 500
+
 
 def interleave_hits(
     routed: Tuple[str, Dict[str, Any]],
@@ -1887,7 +1891,11 @@ class AgentDispatcher:
             f"Agent '{agent_name}' generation for request '{request_seed}' "
             f"produced no {produced}"
         )
-        logger.warning("%s", message)
+        logger.warning(
+            "%s; the LM returned %r",
+            message,
+            str(unparsed.lm_response)[:GENERATION_FAILURE_LOGGED_CHARS],
+        )
         return {"status": "error", "agent": agent_name, "error": message}
 
     async def refresh_agent_registry(self) -> None:
