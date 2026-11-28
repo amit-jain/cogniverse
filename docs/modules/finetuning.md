@@ -388,10 +388,12 @@ outside `ROUTER_SOURCES`, no text, or the text of an earlier one (ignoring
 case and spacing) raises `ValueError` naming the file.
 
 `dataset/open_router_corpus.py` reads `open` examples from public datasets
-listed in `dataset/open_router_corpus.json`. Each source names a Hugging Face
-dataset, a 40-hex commit `revision`, its text `license`, the index `label`,
-one parquet, JSON or JSON Lines `file` (a JSON object keyed by item id, the key
-read as column `key`) and the file's `sha256`, the `group_field`, and `limit`,
+listed in `dataset/open_router_corpus.json`. Each source names where its file
+is published, either a Hugging Face dataset (`hf_id`) at a 40-hex commit
+`revision` or a Zenodo record (`zenodo_record`, a published record's number),
+and its text `license`, the index `label`,
+one parquet, JSON, JSON Lines or CSV `file` (a JSON object keyed by item id,
+the key read as column `key`; CSV cells read as text) and the file's `sha256`, the `group_field`, and `limit`,
 `where` and `per_group` (at most that many rows of one group, the first in file
 order) for which rows to take. A query source names the `text_field` holding query text and `per_row`
 texts to take; when the field holds a list of records, `text_key` names the
@@ -413,11 +415,17 @@ optional `phrases` and `written` name recorded query files, relative to the
 manifest.
 A fetched file whose sha256 differs from the pinned one is refused with both
 digests, whichever `fetch` returned it; `file_sha256(path)` computes it.
+`published_fetch`, the default `fetch`, downloads from the Hub at the pinned
+revision, or from the Zenodo record (`ZENODO_FILE_URL`) into
+`<cache_dir>/zenodo/<record>/<file>`, reusing a cached copy with the pinned
+bytes; a Zenodo download lands under a partial name and replaces the file
+only when complete, and an HTTP error or an unreachable Zenodo raises.
 
-The query sources can be read from a mirror in object storage instead of the
-Hub. `write_open_router_mirror(storage_uri)` uploads each query source's file
-to `mirror_uri(storage_uri, source)` =
-`<storage_uri>/<hf_id>/<revision>/<file>` after checking it against its pin,
+The query sources can be read from a mirror in object storage instead of
+where they are published. `write_open_router_mirror(storage_uri)` uploads
+each query source's file to `mirror_uri(storage_uri, source)` =
+`<storage_uri>/<hf_id>/<revision>/<file>` (`<storage_uri>/zenodo/<record>/<file>`
+for a Zenodo source) after checking it against its pin,
 and reports each source as `uploaded`, or `present` when the mirrored bytes
 already match; content sources are not mirrored. `mirror_fetch(storage_uri)`
 is a `fetch` that downloads a source's file from there into
@@ -432,17 +440,20 @@ read_open_router_manifest(path=None) -> list[OpenRouterSource]
 file_sha256(path) -> str
 mirror_uri(storage_uri, source) -> str
 mirror_fetch(storage_uri) -> Fetch
-write_open_router_mirror(storage_uri, manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> dict[str, str]
-load_open_router_corpus(manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> list[RouterExample]
+published_fetch(source, cache_dir) -> str
+write_open_router_mirror(storage_uri, manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> dict[str, str]
+load_open_router_corpus(manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> list[RouterExample]
 open_router_phrase_items(examples, items_per_label) -> list[RouterExample]
 async write_open_router_phrases(items, generator) -> list[RouterExample]
-open_router_content_items(manifest=None, cache_dir="outputs/open_router_corpus", fetch=hub_fetch) -> list[dict]
+open_router_content_items(manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> list[dict]
 async write_open_router_queries(items, generator) -> list[RouterExample]
 save_recorded_router_queries(rows, path)
 load_recorded_router_queries(path, manifest=None) -> list[RouterExample]
 ```
 
-The manifest read refuses a source that is unpinned, has no license, is
+The manifest read refuses a source that names both or neither of a Hugging
+Face dataset and a Zenodo record, names a Zenodo record other than by a
+positive number, is unpinned, has no license, is
 licensed outside `ALLOWED_LICENSES` (CC0, CC BY 3.0/4.0, MIT, Apache-2.0, and
 C-UDA 1.0, whose Results, models trained on the data included, carry no
 restriction), is labelled outside the router sources (`ROUTER_SOURCES`), names both or neither of `text_field`
@@ -470,7 +481,9 @@ re-record them, saving after every batch and skipping items already written.
 The shipped manifest covers video (NExT-QA, VATEX), image (COCO Captions,
 GQA), document (ViDoRe v3 and v2 English queries) and audio (FSD50K clips
 under CC0 or CC BY, credited to their uploader; LibriTTS-R speaker
-descriptions with transcripts; VoxPopuli English transcripts).
+descriptions with transcripts; VoxPopuli English transcripts; and, as a query
+source, the first 400 whole-clip sound captions of TACOS, Zenodo record
+15379789, whose captions are CC BY 4.0 while its audio is not read).
 
 ### Preference pairs
 
@@ -1258,7 +1271,7 @@ embedding path.
 | Classifier | `router_sources` | `Optional[List[str]]` | `None`; a tenant run's sources (`served_sources`), two or more |
 | Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
-| Classifier | `open_corpus_uri` | `Optional[str]` | `None` (the Hugging Face Hub) |
+| Classifier | `open_corpus_uri` | `Optional[str]` | `None` (each source from where it is published) |
 | Classifier | `router_gate_questions` | `Optional[str]` | `None` (the shipped gate questions) |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
@@ -1280,7 +1293,7 @@ name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
 `metrics["shared_adapter_id"]`. A `__system__` run trains the shared adapter
 itself: it reads only `load_open_router_corpus(open_corpus_manifest,
 open_corpus_cache_dir)`, from the mirror under `open_corpus_uri` when it is
-set (`mirror_fetch`) and from the Hub otherwise, requests no synthetic examples, takes its holdout
+set (`mirror_fetch`) and from where each source is published otherwise, requests no synthetic examples, takes its holdout
 and validation set as group splits of the open examples, and refuses
 `shared_adapter_id`. Before reading the corpus it reads the gate questions
 (`read_router_gate(router_gate_questions)`), so an unreadable gate file fails

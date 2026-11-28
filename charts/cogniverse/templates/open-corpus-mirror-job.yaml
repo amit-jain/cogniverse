@@ -1,8 +1,9 @@
 {{- /*
-Mirrors the open router corpus's query sources from the Hugging Face Hub
-into MinIO on every install and upgrade, so the __system__ router adapter
-trains in the cluster, whose pods run Hub-offline. Idempotent: a source whose
-mirrored bytes already match its pinned sha256 is left as it is.
+Mirrors the open router corpus's query sources from where each is published
+(the Hugging Face Hub or Zenodo) into MinIO on every install and upgrade, so
+the __system__ router adapter trains in the cluster, whose pods run
+Hub-offline. Idempotent: a source whose mirrored bytes already match its
+pinned sha256 is left as it is.
 */}}
 {{- $gpuRunValues := .Values.argo.optimization.gpuRun }}
 {{- if and (include "cogniverse.gpuRunEnabled" .) (has "router-adapter" $gpuRunValues.modes) }}

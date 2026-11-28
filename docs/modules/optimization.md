@@ -1223,7 +1223,7 @@ of the open router corpus a `__system__` run trains from) and
 gets the vLLM pods' ROCm access: privileged, `SYS_PTRACE`, unconfined
 seccomp); a missing one fails the run naming it before any work. The chart's `open-corpus-mirror` Job (a
 post-install and post-upgrade hook, rendered with a GPU run that trains
-`router-adapter`) fills that mirror from the Hub on every deploy, uploading only
+`router-adapter`) fills that mirror from the Hugging Face Hub and Zenodo on every deploy, uploading only
 a source whose mirrored bytes differ from its pinned sha256. The `__system__`
 adapter trains only when an operator submits `router-adapter` for tenant
 `__system__`; the weekly schedule trains the quality-monitor tenant. The base model is the GLiClass revision the `gliclass` sidecar serves

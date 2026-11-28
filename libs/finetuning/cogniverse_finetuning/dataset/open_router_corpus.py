@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import string
 import tempfile
@@ -48,8 +49,9 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 @dataclass(frozen=True)
 class OpenRouterSource:
-    """One parquet or JSON file of one dataset revision, pinned by its
-    ``sha256``. ``text_field`` holds
+    """One parquet, JSON, JSON Lines or CSV file of a Hugging Face dataset at
+    a commit ``revision`` or of a Zenodo record, pinned by its ``sha256``.
+    ``text_field`` holds
     a query source's query text, or a list of records whose ``text_key``
     holds it; ``item_fields`` map a content source's
     columns to the generator's item fields. ``group_field`` groups rows of one
@@ -62,14 +64,15 @@ class OpenRouterSource:
     router the word instead of the kind of query."""
 
     name: str
-    hf_id: str
-    revision: str
     license: str
     label: str
     file: str
     sha256: str
     group_field: str
     limit: int
+    hf_id: Optional[str] = None
+    revision: Optional[str] = None
+    zenodo_record: Optional[int] = None
     text_field: Optional[str] = None
     text_key: Optional[str] = None
     item_fields: Dict[str, Union[str, List[str]]] = field(default_factory=dict)
@@ -97,7 +100,8 @@ def query_text(source: OpenRouterSource, text: Any) -> str:
 
 
 def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSource]:
-    """The manifest's sources, refusing any that is unpinned, unlicensed,
+    """The manifest's sources, refusing any that names other than one of a
+    Hugging Face dataset and a Zenodo record, is unpinned, unlicensed,
     licensed outside ``ALLOWED_LICENSES`` or labelled outside the indexes."""
     raw = json.loads(Path(path or MANIFEST).read_text())
     if "sources" not in raw:
@@ -105,7 +109,24 @@ def read_open_router_manifest(path: Optional[Path] = None) -> List[OpenRouterSou
     sources = []
     for entry in raw["sources"]:
         name = entry["name"]
-        if not _REVISION.fullmatch(str(entry.get("revision", ""))):
+        record = entry.get("zenodo_record")
+        if record is not None:
+            if entry.get("hf_id") is not None or entry.get("revision") is not None:
+                raise ValueError(
+                    f"open router source {name} names both a Hugging Face dataset "
+                    "and a Zenodo record"
+                )
+            if type(record) is not int or record < 1:
+                raise ValueError(
+                    f"open router source {name} must name its Zenodo record by "
+                    f"number, not {record!r}"
+                )
+        elif entry.get("hf_id") is None:
+            raise ValueError(
+                f"open router source {name} names neither a Hugging Face dataset "
+                "nor a Zenodo record"
+            )
+        elif not _REVISION.fullmatch(str(entry.get("revision", ""))):
             raise ValueError(
                 f"open router source {name} must pin a 40-hex commit revision, "
                 f"not {entry.get('revision')!r}"
@@ -162,8 +183,29 @@ def file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def hub_fetch(source: OpenRouterSource, cache_dir: str) -> str:
-    """The source's file at its pinned revision, from the Hugging Face Hub."""
+ZENODO_FILE_URL = "https://zenodo.org/api/records/{record}/files/{file}/content"
+_ZENODO_FETCH_LOCK = threading.Lock()
+
+
+def _published_at(source: OpenRouterSource) -> str:
+    """``<hf_id>@<revision>`` or ``zenodo:<record>``."""
+    if source.zenodo_record is not None:
+        return f"zenodo:{source.zenodo_record}"
+    return f"{source.hf_id}@{source.revision}"
+
+
+def _published_path(source: OpenRouterSource) -> str:
+    """The source's file under a mirror root."""
+    if source.zenodo_record is not None:
+        return f"zenodo/{source.zenodo_record}/{source.file}"
+    return f"{source.hf_id}/{source.revision}/{source.file}"
+
+
+def published_fetch(source: OpenRouterSource, cache_dir: str) -> str:
+    """The source's file from where it is published: the Hugging Face Hub
+    at its pinned revision, or its Zenodo record."""
+    if source.zenodo_record is not None:
+        return _zenodo_fetch(source, cache_dir)
     from huggingface_hub import hf_hub_download
 
     return hf_hub_download(
@@ -175,9 +217,39 @@ def hub_fetch(source: OpenRouterSource, cache_dir: str) -> str:
     )
 
 
+def _zenodo_fetch(source: OpenRouterSource, cache_dir: str) -> str:
+    """The source's file from its Zenodo record under
+    ``<cache_dir>/zenodo/<record>/``, reusing a cached copy that carries the
+    pinned bytes. The download lands under a partial name and replaces the
+    file only when complete."""
+    import httpx
+
+    local = Path(cache_dir) / "zenodo" / str(source.zenodo_record) / source.file
+    url = ZENODO_FILE_URL.format(record=source.zenodo_record, file=source.file)
+    with _ZENODO_FETCH_LOCK:
+        if local.is_file() and file_sha256(str(local)) == source.sha256:
+            return str(local)
+        local.parent.mkdir(parents=True, exist_ok=True)
+        partial = local.with_name(f".{local.name}.{os.getpid()}.part")
+        try:
+            with (
+                httpx.stream(
+                    "GET", url, follow_redirects=True, timeout=60.0
+                ) as response,
+                partial.open("wb") as handle,
+            ):
+                response.raise_for_status()
+                for block in response.iter_bytes(1 << 20):
+                    handle.write(block)
+            os.replace(partial, local)
+        finally:
+            partial.unlink(missing_ok=True)
+    return str(local)
+
+
 def mirror_uri(storage_uri: str, source: OpenRouterSource) -> str:
     """Where the mirror under ``storage_uri`` keeps the source's file."""
-    return f"{storage_uri.rstrip('/')}/{source.hf_id}/{source.revision}/{source.file}"
+    return f"{storage_uri.rstrip('/')}/{_published_path(source)}"
 
 
 _MIRROR_FETCH_LOCK = threading.Lock()
@@ -191,9 +263,7 @@ def mirror_fetch(storage_uri: str) -> Fetch:
     storage = get_storage_backend(storage_uri)
 
     def fetch(source: OpenRouterSource, cache_dir: str) -> str:
-        target = (
-            Path(cache_dir) / "mirror" / source.hf_id / source.revision / source.file
-        )
+        target = Path(cache_dir) / "mirror" / _published_path(source)
         local = target / Path(source.file).name
         with _MIRROR_FETCH_LOCK:
             if not (local.is_file() and file_sha256(str(local)) == source.sha256):
@@ -207,7 +277,7 @@ def write_open_router_mirror(
     storage_uri: str,
     manifest: Optional[Path] = None,
     cache_dir: str = "outputs/open_router_corpus",
-    fetch: Fetch = hub_fetch,
+    fetch: Fetch = published_fetch,
 ) -> Dict[str, str]:
     """Mirror the pinned file of every query source under ``storage_uri``.
     A source whose mirrored bytes already match its pin is ``present``; any
@@ -240,7 +310,7 @@ def _check_pin(source: OpenRouterSource, local: str) -> None:
     if digest != source.sha256:
         raise ValueError(
             f"open router source {source.name} "
-            f"({source.hf_id}@{source.revision} {source.file}) has sha256 "
+            f"({_published_at(source)} {source.file}) has sha256 "
             f"{digest}, not the pinned {source.sha256}"
         )
 
@@ -252,7 +322,7 @@ def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
     except Exception as exc:
         raise RuntimeError(
             f"could not fetch open router source {source.name} "
-            f"({source.hf_id}@{source.revision} {source.file})"
+            f"({_published_at(source)} {source.file})"
         ) from exc
     _check_pin(source, local)
     if source.file.endswith(".json"):
@@ -261,6 +331,8 @@ def _rows(source: OpenRouterSource, cache_dir: str, fetch: Fetch):
         frame = frame.rename_axis("key").reset_index()
     elif source.file.endswith(".jsonl"):
         frame = pd.read_json(local, lines=True)
+    elif source.file.endswith(".csv"):
+        frame = pd.read_csv(local, dtype=str, keep_default_na=False)
     else:
         frame = pd.read_parquet(local)
     for column, value in source.where.items():
@@ -291,7 +363,10 @@ def _record_text(source: OpenRouterSource, position: int, record: Any) -> str:
 
 
 def _origin(source: OpenRouterSource, position: int, row: Any) -> str:
-    origin = f"{source.hf_id}@{source.revision[:12]}:{source.file}#{position}"
+    if source.zenodo_record is not None:
+        origin = f"zenodo:{source.zenodo_record}:{source.file}#{position}"
+    else:
+        origin = f"{source.hf_id}@{source.revision[:12]}:{source.file}#{position}"
     if source.attribution_field is not None:
         origin += f" by {row[source.attribution_field]}"
     return origin
@@ -300,7 +375,7 @@ def _origin(source: OpenRouterSource, position: int, row: Any) -> str:
 def load_open_router_corpus(
     manifest: Optional[Path] = None,
     cache_dir: str = "outputs/open_router_corpus",
-    fetch: Fetch = hub_fetch,
+    fetch: Fetch = published_fetch,
 ) -> List[RouterExample]:
     """Examples of every query source, in manifest then file order, up to
     ``per_row`` texts per taken row, then the queries recorded in the
@@ -352,7 +427,7 @@ def load_open_router_corpus(
 def open_router_content_items(
     manifest: Optional[Path] = None,
     cache_dir: str = "outputs/open_router_corpus",
-    fetch: Fetch = hub_fetch,
+    fetch: Fetch = published_fetch,
 ) -> List[Dict[str, str]]:
     """The generator items of every content source, in manifest then file
     order: ``source_id`` ``<source>:<group>``, the source's name and label as

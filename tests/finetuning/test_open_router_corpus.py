@@ -18,6 +18,7 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     file_sha256,
     load_open_router_corpus,
     load_recorded_router_queries,
+    mirror_uri,
     open_router_content_items,
     open_router_phrase_items,
     read_open_router_manifest,
@@ -503,6 +504,148 @@ def test_a_failed_fetch_raises_naming_the_source(tmp_path):
     assert str(raised.value.__cause__) == "hub unreachable"
 
 
+def _zenodo_source(**overrides):
+    source = {
+        "name": "sounds",
+        "zenodo_record": 4242,
+        "license": "cc-by-4.0",
+        "label": "audio",
+        "file": "captions.csv",
+        "sha256": UNFETCHED_SHA256,
+        "text_field": "text",
+        "group_field": "filename",
+        "limit": 3,
+    }
+    source.update(overrides)
+    return source
+
+
+def _captions(tmp_path):
+    path = tmp_path / "captions.csv"
+    path.write_text(
+        "filename,text\n"
+        '0001.mp3,"Rain falls on a tin roof, then thunder rolls."\n'
+        "0002.mp3,A kettle whistles on the stove.\n"
+        "0003.mp3,NA\n"
+        "0004.mp3,Birds sing at dawn.\n"
+    )
+    return path
+
+
+def test_a_zenodo_record_csv_gives_its_rows_in_file_order(tmp_path):
+    captions = _captions(tmp_path)
+    path = tmp_path / "manifest.json"
+    path.write_text(
+        json.dumps({"sources": [_zenodo_source(sha256=file_sha256(str(captions)))]})
+    )
+    fetched = []
+
+    def fetch(source, cache_dir):
+        fetched.append((source.name, source.zenodo_record, source.hf_id))
+        return str(captions)
+
+    examples = load_open_router_corpus(path, str(tmp_path / "cache"), fetch=fetch)
+
+    assert fetched == [("sounds", 4242, None)]
+    assert [(e.query, e.label, e.group, e.origin) for e in examples] == [
+        (
+            "Rain falls on a tin roof, then thunder rolls.",
+            "audio",
+            "sounds:0001.mp3",
+            "zenodo:4242:captions.csv#0",
+        ),
+        (
+            "A kettle whistles on the stove.",
+            "audio",
+            "sounds:0002.mp3",
+            "zenodo:4242:captions.csv#1",
+        ),
+        ("NA", "audio", "sounds:0003.mp3", "zenodo:4242:captions.csv#2"),
+    ]
+
+
+def test_a_zenodo_source_mirrors_under_its_record(tmp_path):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"sources": [_zenodo_source()]}))
+    (source,) = read_open_router_manifest(path)
+
+    assert mirror_uri("s3://bucket/open-router-corpus/", source) == (
+        "s3://bucket/open-router-corpus/zenodo/4242/captions.csv"
+    )
+
+
+def test_a_failed_zenodo_fetch_raises_naming_the_record(tmp_path):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"sources": [_zenodo_source()]}))
+
+    def unreachable(source, cache_dir):
+        raise ConnectionError("zenodo unreachable")
+
+    with pytest.raises(RuntimeError) as raised:
+        load_open_router_corpus(path, str(tmp_path / "cache"), fetch=unreachable)
+
+    assert str(raised.value) == (
+        "could not fetch open router source sounds (zenodo:4242 captions.csv)"
+    )
+
+
+@pytest.mark.parametrize(
+    "entry, message",
+    [
+        (
+            _zenodo_source(hf_id="acme/sounds"),
+            "open router source sounds names both a Hugging Face dataset and a "
+            "Zenodo record",
+        ),
+        (
+            _zenodo_source(revision=REVISION),
+            "open router source sounds names both a Hugging Face dataset and a "
+            "Zenodo record",
+        ),
+        (
+            {k: v for k, v in _zenodo_source().items() if k != "zenodo_record"},
+            "open router source sounds names neither a Hugging Face dataset nor "
+            "a Zenodo record",
+        ),
+        (
+            _source(hf_id=None),
+            "open router source clips names neither a Hugging Face dataset nor "
+            "a Zenodo record",
+        ),
+        (
+            _zenodo_source(zenodo_record="4242"),
+            "open router source sounds must name its Zenodo record by number, "
+            "not '4242'",
+        ),
+        (
+            _zenodo_source(zenodo_record=0),
+            "open router source sounds must name its Zenodo record by number, not 0",
+        ),
+        (
+            _zenodo_source(zenodo_record=True),
+            "open router source sounds must name its Zenodo record by number, not True",
+        ),
+    ],
+    ids=[
+        "record-and-hub-id",
+        "record-and-revision",
+        "neither",
+        "hub-revision-without-id",
+        "record-as-text",
+        "record-zero",
+        "record-bool",
+    ],
+)
+def test_a_source_names_exactly_one_published_location(tmp_path, entry, message):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"sources": [entry]}))
+
+    with pytest.raises(ValueError) as raised:
+        read_open_router_manifest(path)
+
+    assert str(raised.value) == message
+
+
 def test_the_shipped_manifest_pins_every_source():
     sources = read_open_router_manifest()
 
@@ -541,6 +684,10 @@ def test_the_shipped_manifest_pins_every_source():
         ("k8s_docs", "evgenypal/k8s-docs-rag-bench", "document", "cc-by-4.0"),
         ("qmsum_ami", "Ahren09/QMSum", "wiki", "mit"),
         ("qmsum_icsi", "Ahren09/QMSum", "wiki", "mit"),
+        ("tacos", None, "audio", "cc-by-4.0"),
+    ]
+    assert [(s.name, s.zenodo_record, s.file) for s in sources if s.hf_id is None] == [
+        ("tacos", 15379789, "annotations_weak.csv")
     ]
 
 

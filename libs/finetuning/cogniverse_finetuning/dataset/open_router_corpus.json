@@ -295,6 +295,18 @@
       },
       "limit": 41,
       "per_row": 3
+    },
+    {
+      "name": "tacos",
+      "zenodo_record": 15379789,
+      "license": "cc-by-4.0",
+      "label": "audio",
+      "file": "annotations_weak.csv",
+      "sha256": "047ac73b9134c7b721787f3f7311d7f4698c512aa9693d478cbd6a62aff6ac55",
+      "text_field": "text",
+      "group_field": "filename",
+      "limit": 400,
+      "per_row": 1
     }
   ],
   "phrases": "open_router_phrases.json",

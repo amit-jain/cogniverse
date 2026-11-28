@@ -163,6 +163,139 @@ def test_the_pinned_meeting_questions_come_three_per_meeting(tmp_path):
     ]
 
 
+CAPTIONS = "zenodo:15379789:annotations_weak.csv"
+
+
+def _captions_manifest(tmp_path, **overrides):
+    (source,) = [s for s in read_open_router_manifest() if s.name == "tacos"]
+    path = tmp_path / "captions_manifest.json"
+    path.write_text(
+        json.dumps({"sources": [{**asdict(source), "limit": 3, **overrides}]})
+    )
+    return path
+
+
+def test_the_pinned_sound_captions_come_one_per_clip_from_zenodo(tmp_path):
+    examples = load_open_router_corpus(
+        _captions_manifest(tmp_path), str(tmp_path / "cache")
+    )
+
+    assert [(e.query, e.label, e.group, e.origin) for e in examples] == [
+        (
+            "A group of people sing accompanied by several musical instruments "
+            "playing in the background.",
+            "audio",
+            "tacos:100300.mp3",
+            f"{CAPTIONS}#0",
+        ),
+        (
+            "A river flows loudly outdoors while a bird tweets quietly and repeatedly.",
+            "audio",
+            "tacos:100388.mp3",
+            f"{CAPTIONS}#1",
+        ),
+        (
+            "A constant loud creaking sound is accompanied by several short, "
+            "high-pitched bird chirps outdoors.",
+            "audio",
+            "tacos:100389.mp3",
+            f"{CAPTIONS}#2",
+        ),
+    ]
+
+
+def test_concurrent_zenodo_loads_into_one_cache_agree_and_leave_one_file(tmp_path):
+    manifest = _captions_manifest(tmp_path)
+    cache = tmp_path / "cache"
+    barrier = threading.Barrier(3, timeout=120)
+    loaded, errors = [], []
+
+    def load():
+        barrier.wait()
+        try:
+            loaded.append(load_open_router_corpus(manifest, str(cache)))
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=load) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert loaded == [loaded[0]] * 3
+    assert [e.group for e in loaded[0]] == [
+        "tacos:100300.mp3",
+        "tacos:100388.mp3",
+        "tacos:100389.mp3",
+    ]
+    assert sorted(
+        str(path.relative_to(cache)) for path in cache.rglob("*") if path.is_file()
+    ) == ["zenodo/15379789/annotations_weak.csv"]
+
+
+def test_a_file_the_zenodo_record_does_not_have_raises_naming_the_source(tmp_path):
+    manifest = _captions_manifest(tmp_path, file="missing.csv")
+    cache = tmp_path / "cache"
+
+    with pytest.raises(RuntimeError) as raised:
+        load_open_router_corpus(manifest, str(cache))
+
+    assert str(raised.value) == (
+        "could not fetch open router source tacos (zenodo:15379789 missing.csv)"
+    )
+    assert type(raised.value.__cause__).__name__ == "HTTPStatusError"
+    assert raised.value.__cause__.response.status_code == 404
+    assert [p for p in cache.rglob("*") if p.is_file()] == []
+
+
+def test_an_unreachable_zenodo_raises_and_keeps_no_partial_file(tmp_path, monkeypatch):
+    from cogniverse_finetuning.dataset import open_router_corpus
+
+    monkeypatch.setattr(
+        open_router_corpus,
+        "ZENODO_FILE_URL",
+        "http://127.0.0.1:9/records/{record}/files/{file}/content",
+    )
+    cache = tmp_path / "cache"
+
+    with pytest.raises(RuntimeError) as raised:
+        load_open_router_corpus(_captions_manifest(tmp_path), str(cache))
+
+    assert str(raised.value) == (
+        "could not fetch open router source tacos "
+        "(zenodo:15379789 annotations_weak.csv)"
+    )
+    assert type(raised.value.__cause__).__name__ == "ConnectError"
+    assert [p for p in cache.rglob("*") if p.is_file()] == []
+
+
+def test_a_zenodo_source_mirrors_once_and_loads_as_it_does_from_zenodo(
+    tmp_path, minio, corpus_mirror
+):
+    bucket, root = corpus_mirror
+    manifest = _captions_manifest(tmp_path)
+    published = str(tmp_path / "published")
+
+    first = write_open_router_mirror(root, manifest, published)
+    second = write_open_router_mirror(root, manifest, published)
+    from_mirror = load_open_router_corpus(
+        manifest, str(tmp_path / "mirror-cache"), fetch=mirror_fetch(root)
+    )
+
+    assert (first, second) == ({"tacos": "uploaded"}, {"tacos": "present"})
+    assert _keys(minio, bucket) == [
+        "open-router-corpus/zenodo/15379789/annotations_weak.csv"
+    ]
+    assert from_mirror == load_open_router_corpus(manifest, published)
+    assert [e.group for e in from_mirror] == [
+        "tacos:100300.mp3",
+        "tacos:100388.mp3",
+        "tacos:100389.mp3",
+    ]
+
+
 def test_concurrent_loads_into_one_cache_agree(tmp_path):
     manifest = _one_source_manifest(tmp_path)
     cache = str(tmp_path / "cache")

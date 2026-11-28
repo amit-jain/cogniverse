@@ -39,9 +39,9 @@ from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
 from cogniverse_finetuning.dataset.method_selector import TrainingMethodSelector
 from cogniverse_finetuning.dataset.open_router_corpus import (
-    hub_fetch,
     load_open_router_corpus,
     mirror_fetch,
+    published_fetch,
 )
 from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExtractor
 from cogniverse_finetuning.dataset.router_dataset import (
@@ -1046,7 +1046,7 @@ class FinetuningOrchestrator:
                 config.open_corpus_cache_dir,
                 mirror_fetch(config.open_corpus_uri)
                 if config.open_corpus_uri
-                else hub_fetch,
+                else published_fetch,
             )
         else:
             opened = []
