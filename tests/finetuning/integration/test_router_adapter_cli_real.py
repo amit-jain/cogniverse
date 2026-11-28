@@ -34,7 +34,10 @@ from tests.finetuning.integration.router_real import (
     settled_examples,
 )
 from tests.system.minio_test_manager import MinIOTestManager
-from tests.utils.memory_store import register_deployed_schema
+from tests.utils.memory_store import (
+    register_deployed_schema,
+    unregister_deployed_schema,
+)
 from tests.utils.tiny_gliclass import tiny_gliclass
 from tests.utils.vespa_test_helpers import make_config_manager
 
@@ -140,7 +143,14 @@ def config_manager(shared_vespa, phoenix_container, approval_redis_url):
     system.telemetry_collector_endpoint = phoenix_container["grpc_endpoint"]
     system.telemetry_url = phoenix_container["http_endpoint"]
     manager.set_system_config(system)
-    return manager
+    yield manager
+    while _REGISTERED:
+        unregister_deployed_schema(manager, *_REGISTERED.pop())
+
+
+# (tenant_id, schema) rows _tenant registered, unregistered at teardown so a
+# later deploy on the shared Vespa never meets their placeholder definitions.
+_REGISTERED: list[tuple[str, str]] = []
 
 
 def _keys(client, bucket: str) -> list[str]:
@@ -168,6 +178,7 @@ async def _tenant(cli_telemetry, phoenix_container, config_manager):
     )
     for schema in ("video_colpali_smol500_mv_frame", audio["schema_name"]):
         register_deployed_schema(config_manager, tenant_id, schema)
+        _REGISTERED.append((tenant_id, schema))
     assert project == f"cogniverse-{tenant_id}"
     assert len(await settled_examples(provider, project)) == len(QUERIES)
     assert served_sources(config_manager, tenant_id) == ("video", "audio")
