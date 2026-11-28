@@ -91,10 +91,8 @@ def _golden(name: str) -> Path:
 
 
 def assert_golden_edges(sorted_edges: Any, name: str) -> None:
-    """Golden assertion for extracted edges: every structural field is
-    byte-equal; ``confidence`` is an LM-emitted float that can drift by a
-    hundredth across servings even at temperature 0, so it is compared as
-    a tight band against the golden's recorded value."""
+    """Golden assertion for extracted edges: every field is equal, the
+    stored value of each claim's confidence level included."""
     path = _golden(name)
     actual_json = json.dumps(sorted_edges, indent=2, sort_keys=True, default=str)
     if RECORD_GOLDEN:
@@ -115,9 +113,8 @@ def assert_golden_edges(sorted_edges: Any, name: str) -> None:
     for a, e in zip(actual, expected):
         a_conf = float(a.pop("confidence"))
         e_conf = float(e.pop("confidence"))
-        assert abs(a_conf - e_conf) <= 0.05, (
-            f"Golden mismatch for {name}: confidence {a_conf} vs "
-            f"{e_conf} (band 0.05) on edge {a}"
+        assert a_conf == e_conf, (
+            f"Golden mismatch for {name}: confidence {a_conf} vs {e_conf} on edge {a}"
         )
     assert actual == expected, (
         f"Golden mismatch for {name} (structural fields).\n"

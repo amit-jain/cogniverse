@@ -154,7 +154,7 @@ Every edge has the same shape:
 | `modality` | string | Content modality (`code`, `text`, `video`, `image`, `audio`) |
 | `provenance` | string | `EXTRACTED` = found structurally (AST); `INFERRED` = LLM/claim guess; `video_subject_inference` = `CrossModalLinker`'s video-subject/per-window `same_as` edges (a third value, not a strict two-value enum) |
 | `source_doc_id` | string | Source file where this edge was found |
-| `confidence` | float | 0.0-1.0 confidence score |
+| `confidence` | float | 0.0-1.0 confidence score; claim edges carry 0.9 (stated outright), 0.5 (implied) or 0.1 (beyond the text) |
 
 The `edge_id` is `sha1(source_node_id | relation | target_node_id | segment_id | ts_start | ts_end)[:16]` — the same (source, relation, target, segment) from two extractors produces the same edge, so upserts are idempotent.
 

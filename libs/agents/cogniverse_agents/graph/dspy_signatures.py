@@ -35,7 +35,10 @@ class ClaimExtractionSignature(dspy.Signature):
 
     claims: List[dict] = dspy.OutputField(
         desc='List of {"subject": str, "predicate": str, "object": str, '
-        '"evidence_span": str, "confidence": float} dicts. Predicate '
+        '"evidence_span": str, "confidence": "high" | "medium" | "low"} dicts. '
+        'confidence is "high" when text_segment states the claim outright, '
+        '"medium" when it implies the claim, "low" when the claim goes beyond '
+        "it. Predicate "
         'must be a single snake_case verb phrase (e.g. "discovered", '
         '"worked_at", "discovered_in", "born_in", "contradicts"). '
         "Return at most four claims. claims is the final output field. "

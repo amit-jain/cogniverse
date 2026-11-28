@@ -98,8 +98,9 @@ def _anchor() -> Mention:
     )
 
 
-def test_non_numeric_confidence_maps_to_band_instead_of_crashing() -> None:
-    """Non-numeric LM confidence maps to a band: "0.9"->0.9, "85%"->0.85."""
+def test_numeric_confidence_forms_are_stored_as_their_level() -> None:
+    """A level written as a number string or a percentage is stored as the
+    level whose band holds it: "0.9" and "85%" are both high."""
     text = "Marie Curie was born in Warsaw, Poland."
     extractor = ClaimExtractor(llm_config=None)
     extractor._cot_module = _ClaimsModule(
@@ -130,8 +131,70 @@ def test_non_numeric_confidence_maps_to_band_instead_of_crashing() -> None:
         source_doc_id="doc1",
     )
 
-    assert [e.confidence for e in edges] == [0.9, 0.85]
+    assert [e.confidence for e in edges] == [0.9, 0.9]
     assert [e.target for e in edges] == ["Warsaw", "Poland"]
+
+
+LEVEL_CASES = [
+    ("high", 0.9),
+    ("medium", 0.5),
+    ("low", 0.1),
+    (" High ", 0.9),
+    # The values one Sorbonne claim took across three runs of one prompt.
+    (0.9, 0.9),
+    (0.95, 0.9),
+    (0.97, 0.9),
+    (0.7, 0.9),
+    (0.69, 0.5),
+    (0.6, 0.5),
+    (0.3, 0.5),
+    (0.29, 0.1),
+    (0.2, 0.1),
+    ("not sure", 0.9),
+]
+
+
+def test_each_confidence_form_is_stored_as_its_level() -> None:
+    text = "Marie Curie was born in Warsaw."
+    extractor = ClaimExtractor(llm_config=None)
+    extractor._cot_module = _ClaimsModule(
+        [
+            {
+                "subject": "Marie Curie",
+                "predicate": "born_in",
+                "object": f"place {i}",
+                "confidence": raw,
+                "evidence_span": "Marie Curie was born in Warsaw",
+            }
+            for i, (raw, _) in enumerate(LEVEL_CASES)
+        ]
+    )
+
+    edges = extractor.extract(
+        text=text,
+        entity_hints=["Marie Curie"],
+        modality_hint="text",
+        segment_anchor=_anchor(),
+        tenant_id="acme:acme",
+        source_doc_id="doc1",
+    )
+
+    assert [(e.target, e.confidence) for e in edges] == [
+        (f"place {i}", stored) for i, (_, stored) in enumerate(LEVEL_CASES)
+    ]
+
+
+def test_the_claim_prompt_asks_for_one_of_three_levels() -> None:
+    from cogniverse_agents.graph.dspy_signatures import ClaimExtractionSignature
+
+    desc = ClaimExtractionSignature.output_fields["claims"].json_schema_extra["desc"]
+
+    assert (
+        '"evidence_span": str, "confidence": "high" | "medium" | "low"} dicts. '
+        'confidence is "high" when text_segment states the claim outright, '
+        '"medium" when it implies the claim, "low" when the claim goes beyond '
+        "it. Predicate"
+    ) in desc
 
 
 def test_non_string_claim_fields_coerce_or_drop_instead_of_crashing() -> None:
@@ -182,8 +245,9 @@ def test_non_string_claim_fields_coerce_or_drop_instead_of_crashing() -> None:
     assert edges[1].evidence_span == text
 
 
-def test_out_of_range_and_missing_confidence_are_clamped() -> None:
-    """Numeric > 1 saturates at 1.0; a missing field falls back to 1.0."""
+def test_out_of_range_and_missing_confidence_are_stored_as_high() -> None:
+    """A number above 1 saturates into the high band; a missing level is
+    high."""
     text = "Marie Curie discovered radium."
     extractor = ClaimExtractor(llm_config=None)
     extractor._cot_module = _ClaimsModule(
@@ -211,7 +275,7 @@ def test_out_of_range_and_missing_confidence_are_clamped() -> None:
         source_doc_id="doc1",
     )
 
-    assert [e.confidence for e in edges] == [1.0, 1.0]
+    assert [e.confidence for e in edges] == [0.9, 0.9]
 
 
 class _StaticResponse:
@@ -348,7 +412,7 @@ _CUT_SECOND_CLAIM = (
     "[[ ## claims ## ]]\n"
     '[{"subject":"Marie Curie","predicate":"discovered",'
     '"object":"radium","evidence_span":"Marie Curie discovered radium",'
-    '"confidence":0.97},\n'
+    '"confidence":"medium"},\n'
     ' {"subject":"Marie Curie","predicate":"won","object":"Nobel Prize",'
     '"evidence_span":"won the Nob'
 )
@@ -395,9 +459,7 @@ def test_completion_capped_inside_a_claim_keeps_the_claims_before_it() -> None:
 
     assert [
         (e.source, e.relation, e.target, e.evidence_span, e.confidence) for e in edges
-    ] == [
-        ("Marie Curie", "discovered", "radium", "Marie Curie discovered radium", 0.97)
-    ]
+    ] == [("Marie Curie", "discovered", "radium", "Marie Curie discovered radium", 0.5)]
 
 
 def test_claims_before_cut_reads_whole_objects_only() -> None:
@@ -428,9 +490,9 @@ def test_well_formed_completion_parses_to_exact_edges() -> None:
         "[[ ## claims ## ]]\n"
         "["
         '{"subject":"Marie Curie","predicate":"discovered","object":"radium",'
-        '"evidence_span":"Marie Curie discovered radium","confidence":0.97},'
+        '"evidence_span":"Marie Curie discovered radium","confidence":"high"},'
         '{"subject":"Marie Curie","predicate":"won","object":"Nobel Prize",'
-        '"evidence_span":"won the Nobel Prize.","confidence":0.93}'
+        '"evidence_span":"won the Nobel Prize.","confidence":"low"}'
         "]\n\n"
         "[[ ## completed ## ]]\n"
     )
@@ -472,7 +534,7 @@ def test_well_formed_completion_parses_to_exact_edges() -> None:
             "modality": "text",
             "provenance": "EXTRACTED",
             "source_doc_id": "doc1",
-            "confidence": 0.97,
+            "confidence": 0.9,
         },
         {
             "tenant_id": "acme:acme",
@@ -486,7 +548,7 @@ def test_well_formed_completion_parses_to_exact_edges() -> None:
             "modality": "text",
             "provenance": "EXTRACTED",
             "source_doc_id": "doc1",
-            "confidence": 0.93,
+            "confidence": 0.1,
         },
     ]
 

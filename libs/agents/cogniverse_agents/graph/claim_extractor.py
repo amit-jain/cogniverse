@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 import dspy
 from dspy.utils.exceptions import AdapterParseError
 
-from cogniverse_agents._confidence import parse_confidence
+from cogniverse_agents._confidence import _LABEL_BANDS, parse_confidence
 from cogniverse_agents.graph.dspy_signatures import ClaimExtractionSignature
 from cogniverse_agents.graph.graph_schema import Edge, Mention
 from cogniverse_agents.inference.instrumented_rlm import (
@@ -235,6 +235,19 @@ def _hinted_entity(name: str, entity_hints: List[str]) -> str:
             remainder = name[len(article) :].strip().lower()
             return next((h for h in entity_hints if h.lower() == remainder), name)
     return name
+
+
+def _claim_confidence(raw: object) -> float:
+    """The stored value of the confidence level a claim carries. A level
+    written as a number or a percentage is the level whose band holds it
+    (the bands meet halfway between neighbouring values); a missing or
+    unreadable one is high."""
+    value = parse_confidence(raw, default=_LABEL_BANDS["high"])
+    if value >= 0.7:
+        return _LABEL_BANDS["high"]
+    if value >= 0.3:
+        return _LABEL_BANDS["medium"]
+    return _LABEL_BANDS["low"]
 
 
 def _normalize_predicate(raw: str) -> str:
@@ -714,7 +727,7 @@ class ClaimExtractor:
                 evidence = full_text[:_MAX_EVIDENCE_CHARS]
             evidence = evidence[:_MAX_EVIDENCE_CHARS]
 
-            confidence = parse_confidence(claim.get("confidence"), default=1.0)
+            confidence = _claim_confidence(claim.get("confidence"))
             edges.append(
                 Edge(
                     tenant_id=tenant_id,
