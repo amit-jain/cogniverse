@@ -58,8 +58,20 @@ _SERVICE_URLS = {
     for service in [(data.get("inference_services") or {}).get("embedding")]
     if service
 }
-VIDEO_ONLY_DROPPED = {"image_search_agent", "audio_analysis_agent", "document_agent"}
-DOCUMENT_ONLY_DROPPED = {"search_agent", "image_search_agent", "audio_analysis_agent"}
+VIDEO_ONLY_DROPPED = {
+    "image_search_agent",
+    "audio_analysis_agent",
+    "document_agent",
+    "code_search_agent",
+    "wiki_search_agent",
+}
+DOCUMENT_ONLY_DROPPED = {
+    "search_agent",
+    "image_search_agent",
+    "audio_analysis_agent",
+    "code_search_agent",
+    "wiki_search_agent",
+}
 
 
 def _tenant(label: str) -> str:
@@ -216,6 +228,8 @@ class TestPlanningFollowsTheTenantsModalities:
             "image_search_agent": frozenset({"image"}),
             "audio_analysis_agent": frozenset({"audio"}),
             "document_agent": frozenset({"document"}),
+            "code_search_agent": frozenset({"code"}),
+            "wiki_search_agent": frozenset({"wiki"}),
         }
 
     async def test_a_withheld_agent_the_request_did_not_ask_for_is_dropped(
