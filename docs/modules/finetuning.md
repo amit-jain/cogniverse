@@ -361,6 +361,7 @@ async routed_examples(provider, project, labels, start_time=None, end_time=None)
 group_split(examples, holdout_fraction, seed) -> tuple[list[RouterExample], list[RouterExample]]
 router_training_split(reviewed, generated, opened, holdout_fraction, validation_fraction, seed) -> tuple[train, validation, holdout]
 style_mix(examples) -> dict[str, dict[QueryStyle, int]]
+read_router_gate(path=None) -> list[GateQuestion]
 ```
 
 `routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
@@ -375,6 +376,16 @@ fraction; a label with one group stays in training. `router_training_split`
 takes the holdout, then the validation set from what remains, as group splits
 of the reviewed examples (of the generated ones when there are none, else of
 the open ones); generated examples beside reviewed ones only train.
+
+`read_router_gate` reads the gate questions a `__system__` run promotes on,
+`GateQuestion(query, source)` in file order, from
+`dataset/router_gate_questions.json` when `path` is None:
+`{"questions": [{"source": ..., "query": ...}, ...]}`. The shipped file holds
+20 questions per router source, phrased as users phrase searches and sharing
+none with `tests/e2e/data/query_path/queries.json`. A file that cannot be
+read, holds no questions, or has a question with other keys, a source
+outside `ROUTER_SOURCES`, no text, or the text of an earlier one (ignoring
+case and spacing) raises `ValueError` naming the file.
 
 `dataset/open_router_corpus.py` reads `open` examples from public datasets
 listed in `dataset/open_router_corpus.json`. Each source names a Hugging Face
@@ -1242,6 +1253,7 @@ embedding path.
 | Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
 | Classifier | `open_corpus_uri` | `Optional[str]` | `None` (the Hugging Face Hub) |
+| Classifier | `router_gate_questions` | `Optional[str]` | `None` (the shipped gate questions) |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
@@ -1264,7 +1276,12 @@ itself: it reads only `load_open_router_corpus(open_corpus_manifest,
 open_corpus_cache_dir)`, from the mirror under `open_corpus_uri` when it is
 set (`mirror_fetch`) and from the Hub otherwise, requests no synthetic examples, takes its holdout
 and validation set as group splits of the open examples, and refuses
-`shared_adapter_id`. A tenant run:
+`shared_adapter_id`. Before reading the corpus it reads the gate questions
+(`read_router_gate(router_gate_questions)`), so an unreadable gate file fails
+the run before training. After training it scores the candidate and what
+serves today (the active adapter, else the base) on every gate question over
+all router labels (`router_gate_right`), and a candidate that fails
+`check_router_gate` is not promoted. A tenant run:
 
 1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
    approved generated router queries;
@@ -1291,8 +1308,9 @@ and validation set as group splits of the open examples, and refuses
 `counts` per source (`real`, `annotated`, `generated`, `open`),
 `generated_requested`, `train_examples`, `validation_examples`,
 `holdout_examples`, `style_mix`, `promotion`, `router_thresholds`,
-`router_sources` and `holdout_accuracy_by_source` (the candidate's holdout
-accuracy per label the holdout holds) to the trainer's metrics; the registered adapter keeps them, so whatever serves the
+`router_gate` (the `RouterGate` of a `__system__` run, `None` for a tenant
+run), `router_sources` and `holdout_accuracy_by_source` (the candidate's
+holdout accuracy per label the holdout holds) to the trainer's metrics; the registered adapter keeps them, so whatever serves the
 adapter reads its thresholds from the registry.
 
 ### Practical starting values
@@ -1325,8 +1343,8 @@ Experiment attributes include:
 - adapter output path;
 - for a classifier run, `promotion.decision`, `promotion.candidate_accuracy`,
   `promotion.base_accuracy`, `promotion.active_accuracy` (absent when no
-  adapter was active), `promotion.wins`, `promotion.losses` and
-  `promotion.p_value`.
+  adapter was active), `promotion.wins`, `promotion.losses`,
+  `promotion.p_value` and, for a `__system__` run, `promotion.gate_passed`.
 
 ```python
 from typing import Any
@@ -1457,20 +1475,35 @@ project.
 ### Promotion decision
 
 `evaluation/promotion.py` decides whether a trained adapter replaces what
-serves, from paired per-query correctness on one holdout:
+serves, from paired per-query correctness on one holdout and, for a shared
+router, on the gate questions:
 
 ```text
-decide_promotion(candidate, base, active, alpha=0.05) -> PromotionDecision(
+decide_promotion(candidate, base, active, alpha=0.05, gate_passed=None) -> PromotionDecision(
     decision: Literal["promote", "keep", "reject"],
     candidate_accuracy, base_accuracy, active_accuracy, wins, losses, p_value,
+    gate_passed,
 )
 ```
 
 `promote` when the candidate is more accurate than both the base and the active
-adapter and beats the more accurate of them with a one-sided exact McNemar test
-(p < `alpha`); `reject` when it is less accurate than the base; otherwise
-`keep`. Sequences of different lengths, or an empty holdout, raise
-`ValueError`.
+adapter, beats the more accurate of them with a one-sided exact McNemar test
+(p < `alpha`) and `gate_passed` is not `False`; `reject` when
+it is less accurate than the base; otherwise `keep`. Sequences of different
+lengths, or an empty holdout, raise `ValueError`.
+
+```text
+check_router_gate(sources, candidate, reference, reference_name, max_source_loss=2) -> RouterGate(
+    passed, reference: Literal["active", "base"],
+    by_source: {source: {"questions": n, <reference_name>: right, "candidate": right}},
+)
+```
+
+`passed` when the candidate gets at least as many gate questions right as the
+reference and no source more than `max_source_loss` fewer. `sources` is each
+question's right source, `candidate`/`reference` whether each got it right;
+`by_source` keeps question order. Sequences of different lengths, or no
+questions, raise `ValueError`.
 
 ```text
 router_thresholds(predictions, labels, target=0.95) -> RouterThresholds(

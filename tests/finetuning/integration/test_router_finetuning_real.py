@@ -532,6 +532,7 @@ async def test_the_shared_adapter_trains_on_open_examples_only(
     registry,
     tmp_path,
     gliclass_loaded_from_checkpoint,
+    system_adapter,
 ):
     from cogniverse_finetuning.dataset.open_router_corpus import (
         load_open_router_corpus,
@@ -554,8 +555,14 @@ async def test_the_shared_adapter_trains_on_open_examples_only(
             open_corpus_cache_dir=cache,
         )
     )
+    system_adapter.append(result.adapter_id)
 
     assert sorted({e.label for e in expected}) == ["document", "image", "video"]
+    gate = result.metrics["router_gate"]
+    assert {s: c["questions"] for s, c in gate["by_source"].items()} == (
+        dict.fromkeys(ROUTER_CRITERIA, 20)
+    )
+    assert (gate["reference"], result.promotion.gate_passed) == ("base", gate["passed"])
     assert result.metrics["counts"] == {
         "real": 0,
         "annotated": 0,
@@ -621,6 +628,7 @@ async def test_the_shared_adapter_trains_from_the_mirror_it_is_given(
     tmp_path,
     gliclass_loaded_from_checkpoint,
     corpus_mirror,
+    system_adapter,
 ):
     from cogniverse_finetuning.dataset.open_router_corpus import (
         load_open_router_corpus,
@@ -648,6 +656,7 @@ async def test_the_shared_adapter_trains_from_the_mirror_it_is_given(
             open_corpus_uri=root,
         )
     )
+    system_adapter.append(result.adapter_id)
 
     assert mirrored == {
         "nextqa": "uploaded",
@@ -750,3 +759,368 @@ async def test_below_the_floor_without_generation_raises_with_the_counts(
         "and 0 open examples, below min_router_examples=50"
     )
     assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []
+
+
+SUBJECTS = ("man", "people", "a", "t")
+TINY_WORDS = {
+    "video": ("lifting", "shoveling", "motion", "actions", "events", "recordings"),
+    "image": ("photos", "yellow", "pictures", "still", "images", "single"),
+    "audio": ("audio", "sound", "music", "speech"),
+}
+
+
+def _two_word(source):
+    return [f"{s} {w}" for s in SUBJECTS for w in TINY_WORDS[source]]
+
+
+def _three_word(source):
+    words = TINY_WORDS[source]
+    return [f"{s} {a} {b}" for s in SUBJECTS for a in words for b in words if a != b]
+
+
+def _gate_file(tmp_path, source):
+    """The first 20 three-word ``source`` questions; no adapter here trains
+    on them."""
+    path = tmp_path / f"gate_{source}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {"source": source, "query": q} for q in _three_word(source)[:20]
+                ]
+            }
+        )
+    )
+    return path
+
+
+def _tiny_open_mirror(tmp_path, minio, corpus_mirror):
+    """A mirrored open corpus of 44 tiny-vocabulary video queries, one group
+    each, and its manifest; it holds no audio."""
+    from cogniverse_finetuning.dataset.open_router_corpus import (
+        OpenRouterSource,
+        file_sha256,
+        mirror_uri,
+    )
+
+    bucket, root = corpus_mirror
+    entries = []
+    for label in ("video",):
+        local = tmp_path / f"{label}.jsonl"
+        local.write_text(
+            "".join(
+                json.dumps({"id": f"{label}{i}", "question": q}) + "\n"
+                for i, q in enumerate(_two_word(label) + _three_word(label)[20:40])
+            )
+        )
+        entry = {
+            "name": f"tiny_{label}",
+            "hf_id": "cogniverse-tests/tiny-router",
+            "revision": "1" * 40,
+            "license": "mit",
+            "label": label,
+            "file": f"{label}.jsonl",
+            "sha256": file_sha256(str(local)),
+            "text_field": "question",
+            "group_field": "id",
+            "limit": 44,
+        }
+        key = mirror_uri(root, OpenRouterSource(**entry)).removeprefix(
+            f"s3://{bucket}/"
+        )
+        minio.boto3_client().upload_file(str(local), bucket, key)
+        entries.append(entry)
+    manifest = tmp_path / "tiny_manifest.json"
+    manifest.write_text(json.dumps({"sources": entries}))
+    return manifest, root
+
+
+async def _active_system_router(registry, base, out_dir, system_adapter):
+    """An active ``__system__`` adapter trained to put every tiny query
+    under audio: right on audio questions, wrong on video ones."""
+    from cogniverse_finetuning.dataset.router_dataset import RouterExample
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    rows = [
+        (q, "audio")
+        for q in _two_word("audio") + _two_word("video") + _two_word("image")
+    ]
+    examples = [
+        RouterExample(
+            query=q,
+            label=label,
+            source="open",
+            group=f"q{i}",
+            style="phrase",
+            origin="",
+        )
+        for i, (q, label) in enumerate(rows)
+    ]
+    trained = await ClassifierFinetuner(base, str(out_dir)).train(
+        examples[1::2],
+        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
+        {
+            "epochs": 6,
+            "batch_size": 8,
+            "learning_rate": 5e-3,
+            "head_learning_rate": 5e-3,
+            "lora_r": 4,
+            "lora_alpha": 8,
+            "lora_dropout": 0.0,
+            "seed": 13,
+            "device": "cpu",
+        },
+        examples[::2],
+    )
+    adapter_id = registry.register_adapter(
+        tenant_id=SYSTEM_TENANT_ID,
+        name="classifier_lora_gateway_router",
+        version="1.0.0",
+        base_model=base,
+        model_type="classifier",
+        training_method="classifier_lora",
+        adapter_path=trained["adapter_path"],
+        agent_type="gateway_router",
+    )
+    system_adapter.append(adapter_id)
+    registry.activate_adapter(adapter_id)
+    return adapter_id, trained["adapter_path"]
+
+
+def _gate_counts(base, adapter_dir, gate_path):
+    from cogniverse_finetuning.dataset.router_dataset import read_router_gate
+    from cogniverse_finetuning.orchestrator import router_gate_right
+
+    return sum(
+        router_gate_right(
+            base,
+            adapter_dir,
+            read_router_gate(gate_path),
+            RouterLabels(
+                instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+            ),
+            "cpu",
+        )
+    )
+
+
+async def _gated_system_run(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    minio,
+    corpus_mirror,
+    system_adapter,
+    gate_source,
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    base = str(tiny_gliclass(tmp_path / "base"))
+    active_id, active_dir = await _active_system_router(
+        registry, base, tmp_path / "active", system_adapter
+    )
+    manifest, root = _tiny_open_mirror(tmp_path, minio, corpus_mirror)
+    gate = _gate_file(tmp_path, gate_source)
+    result = await _system_orchestrator(
+        telemetry_manager, phoenix_container, registry
+    ).run(
+        router_config(
+            SYSTEM_TENANT_ID,
+            "cogniverse-__system__-routing",
+            base,
+            tmp_path / "out",
+            min_router_examples=30,
+            open_corpus_manifest=str(manifest),
+            open_corpus_cache_dir=str(tmp_path / "open_cache"),
+            open_corpus_uri=root,
+            router_gate_questions=str(gate),
+        )
+    )
+    system_adapter.append(result.adapter_id)
+    return base, active_id, active_dir, gate, result
+
+
+async def test_a_shared_candidate_losing_a_source_on_the_gate_is_kept(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+    minio,
+    corpus_mirror,
+    system_adapter,
+):
+    """The open corpus holds no audio, so its holdout cannot see the
+    candidate lose audio questions the active adapter gets right; the gate
+    does, and the active adapter keeps serving."""
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    base, active_id, active_dir, gate, result = await _gated_system_run(
+        telemetry_manager,
+        phoenix_container,
+        registry,
+        tmp_path,
+        minio,
+        corpus_mirror,
+        system_adapter,
+        "audio",
+    )
+
+    active_right = _gate_counts(base, active_dir, gate)
+    candidate_right = _gate_counts(base, result.adapter_path, gate)
+    assert result.metrics["router_gate"] == {
+        "passed": False,
+        "reference": "active",
+        "by_source": {
+            "audio": {
+                "questions": 20,
+                "active": active_right,
+                "candidate": candidate_right,
+            }
+        },
+    }
+    assert (active_right, candidate_right) == (20, 0)
+    assert result.metrics["holdout_examples"] == 11
+    assert asdict(result.promotion) == {
+        "decision": "keep",
+        "candidate_accuracy": 1.0,
+        "base_accuracy": 5 / 11,
+        "active_accuracy": 0.0,
+        "wins": 6,
+        "losses": 0,
+        "p_value": 0.5**6,
+        "gate_passed": False,
+    }
+    assert registry.get_active_adapter(
+        SYSTEM_TENANT_ID, "gateway_router"
+    ).adapter_id == (active_id)
+    assert registry.get_adapter(result.adapter_id).status == "inactive"
+
+
+async def test_a_shared_candidate_winning_the_holdout_and_the_gate_is_promoted(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    gliclass_loaded_from_checkpoint,
+    minio,
+    corpus_mirror,
+    system_adapter,
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    base, active_id, active_dir, gate, result = await _gated_system_run(
+        telemetry_manager,
+        phoenix_container,
+        registry,
+        tmp_path,
+        minio,
+        corpus_mirror,
+        system_adapter,
+        "video",
+    )
+
+    active_right = _gate_counts(base, active_dir, gate)
+    candidate_right = _gate_counts(base, result.adapter_path, gate)
+    assert result.metrics["router_gate"] == {
+        "passed": True,
+        "reference": "active",
+        "by_source": {
+            "video": {
+                "questions": 20,
+                "active": active_right,
+                "candidate": candidate_right,
+            }
+        },
+    }
+    assert (active_right, candidate_right) == (0, 20)
+    assert asdict(result.promotion) == {
+        "decision": "promote",
+        "candidate_accuracy": 1.0,
+        "base_accuracy": 5 / 11,
+        "active_accuracy": 0.0,
+        "wins": 6,
+        "losses": 0,
+        "p_value": 0.5**6,
+        "gate_passed": True,
+    }
+    assert registry.get_active_adapter(
+        SYSTEM_TENANT_ID, "gateway_router"
+    ).adapter_id == (result.adapter_id)
+    assert registry.get_adapter(active_id).status == "inactive"
+
+
+@pytest.mark.parametrize("content", [None, "{not json"], ids=["missing", "not-json"])
+async def test_an_unreadable_gate_file_fails_the_shared_run_before_training(
+    telemetry_manager,
+    phoenix_container,
+    registry,
+    tmp_path,
+    system_adapter,
+    content,
+):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    gate = tmp_path / "gate.json"
+    if content is not None:
+        gate.write_text(content)
+    before = {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)}
+
+    with pytest.raises(ValueError) as raised:
+        await _system_orchestrator(telemetry_manager, phoenix_container, registry).run(
+            router_config(
+                SYSTEM_TENANT_ID,
+                "cogniverse-__system__-routing",
+                "base",
+                tmp_path / "out",
+                open_corpus_cache_dir=str(tmp_path / "open_cache"),
+                router_gate_questions=str(gate),
+            )
+        )
+
+    assert str(raised.value) == f"router gate questions {gate} could not be read"
+    assert sorted(p.name for p in tmp_path.iterdir()) == (
+        ["gate.json"] if content is not None else []
+    )
+    assert {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)} == before
+
+
+async def test_concurrent_gate_scorings_of_one_adapter_agree(
+    registry, tmp_path, gliclass_loaded_from_checkpoint, system_adapter
+):
+    import threading
+
+    from cogniverse_finetuning.dataset.router_dataset import read_router_gate
+    from cogniverse_finetuning.orchestrator import router_gate_right
+
+    base = str(tiny_gliclass(tmp_path / "base"))
+    _, adapter_dir = await _active_system_router(
+        registry, base, tmp_path / "active", system_adapter
+    )
+    gate = read_router_gate(_gate_file(tmp_path, "audio")) + read_router_gate(
+        _gate_file(tmp_path, "video")
+    )
+    labels = RouterLabels(
+        instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+    )
+    alone = router_gate_right(base, adapter_dir, gate, labels, "cpu")
+    barrier = threading.Barrier(2, timeout=120)
+    scored, errors = [], []
+
+    def score():
+        barrier.wait()
+        try:
+            scored.append(router_gate_right(base, adapter_dir, gate, labels, "cpu"))
+        except Exception as error:
+            errors.append(repr(error))
+
+    threads = [threading.Thread(target=score) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert scored == [alone, alone]
+    assert (sum(alone[:20]), sum(alone[20:])) == (20, 0)

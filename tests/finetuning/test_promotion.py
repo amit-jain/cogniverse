@@ -4,7 +4,9 @@ import pytest
 
 from cogniverse_finetuning.evaluation.promotion import (
     PromotionDecision,
+    RouterGate,
     RouterThresholds,
+    check_router_gate,
     decide_promotion,
     router_thresholds,
 )
@@ -87,6 +89,111 @@ def test_an_empty_holdout_raises():
         decide_promotion([], [], [])
 
     assert str(raised.value) == "no holdout queries to compare candidate and base on"
+
+
+def test_failing_the_gate_keeps_a_candidate_the_holdout_would_promote():
+    candidate, base = _pairs(both_right=20, wins=12, losses=2, both_wrong=6)
+
+    held = decide_promotion(candidate, base, None, gate_passed=False)
+    passed = decide_promotion(candidate, base, None, gate_passed=True)
+
+    assert (held.decision, held.gate_passed, held.wins, held.losses) == (
+        "keep",
+        False,
+        12,
+        2,
+    )
+    assert (passed.decision, passed.gate_passed) == ("promote", True)
+
+
+def test_failing_the_gate_leaves_a_rejected_candidate_rejected():
+    candidate, base = _pairs(both_right=20, wins=2, losses=12, both_wrong=6)
+
+    decision = decide_promotion(candidate, base, None, gate_passed=False)
+
+    assert (decision.decision, decision.gate_passed) == ("reject", False)
+
+
+def test_without_a_gate_the_decision_records_none():
+    candidate, base = _pairs(both_right=20, wins=12, losses=2, both_wrong=6)
+
+    assert decide_promotion(candidate, base, None).gate_passed is None
+
+
+def _gate_rows(**per_source):
+    """Gate sources and paired correctness from ``source=(both_right, wins,
+    losses, both_wrong)``: (sources, candidate, reference)."""
+    sources, candidate, reference = [], [], []
+    for source, counts in per_source.items():
+        c, r = _pairs(*counts)
+        sources += [source] * len(c)
+        candidate += c
+        reference += r
+    return sources, candidate, reference
+
+
+def test_losing_three_questions_of_one_source_fails_the_gate_even_when_the_total_holds():
+    sources, candidate, active = _gate_rows(image=(17, 0, 3, 0), video=(17, 3, 0, 0))
+
+    assert check_router_gate(sources, candidate, active, "active") == RouterGate(
+        passed=False,
+        reference="active",
+        by_source={
+            "image": {"questions": 20, "active": 20, "candidate": 17},
+            "video": {"questions": 20, "active": 17, "candidate": 20},
+        },
+    )
+
+
+def test_losing_two_questions_of_a_source_passes_when_the_total_holds():
+    sources, candidate, active = _gate_rows(
+        audio=(18, 0, 2, 0), wiki=(10, 2, 0, 8), code=(20, 0, 0, 0)
+    )
+
+    assert check_router_gate(sources, candidate, active, "active") == RouterGate(
+        passed=True,
+        reference="active",
+        by_source={
+            "audio": {"questions": 20, "active": 20, "candidate": 18},
+            "wiki": {"questions": 20, "active": 10, "candidate": 12},
+            "code": {"questions": 20, "active": 20, "candidate": 20},
+        },
+    )
+
+
+def test_fewer_right_in_total_fails_the_gate_with_no_source_losing_more_than_two():
+    sources, candidate, base = _gate_rows(
+        image=(19, 0, 1, 0), audio=(19, 0, 1, 0), document=(5, 0, 1, 14)
+    )
+
+    gate = check_router_gate(sources, candidate, base, "base")
+
+    assert (gate.passed, gate.reference, gate.by_source["document"]) == (
+        False,
+        "base",
+        {"questions": 20, "base": 6, "candidate": 5},
+    )
+
+
+@pytest.mark.parametrize(
+    "sources, candidate, reference, message",
+    [
+        ([], [], [], "no gate questions to compare the candidate on"),
+        (
+            ["video", "image"],
+            [True, False],
+            [True],
+            "gate sources, candidate and reference must score the same "
+            "questions: lengths 2, 2, 1",
+        ),
+    ],
+    ids=["empty", "unpaired"],
+)
+def test_an_unusable_gate_is_refused(sources, candidate, reference, message):
+    with pytest.raises(ValueError) as caught:
+        check_router_gate(sources, candidate, reference, "active")
+
+    assert str(caught.value) == message
 
 
 LABELS = ("video", "image", "audio", "document")

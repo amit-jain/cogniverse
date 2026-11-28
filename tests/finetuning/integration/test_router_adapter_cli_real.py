@@ -143,23 +143,6 @@ def config_manager(shared_vespa, phoenix_container, approval_redis_url):
     return manager
 
 
-@pytest.fixture
-def system_adapter(registry):
-    """The active ``__system__`` router adapter for one test: the one the
-    test activates, or none. Whatever was active before is restored."""
-    previous = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_router")
-    if previous is not None:
-        registry.deactivate_adapter(previous.adapter_id)
-    owned = []
-    try:
-        yield owned
-    finally:
-        for adapter_id in owned:
-            registry.delete_adapter(adapter_id)
-        if previous is not None:
-            registry.activate_adapter(previous.adapter_id)
-
-
 def _keys(client, bucket: str) -> list[str]:
     return sorted(
         obj["Key"]
@@ -255,7 +238,9 @@ async def test_a_run_writes_its_outcome_and_registers_the_adapter(
             "wins": 5,
             "losses": 0,
             "p_value": 0.03125,
+            "gate_passed": None,
         },
+        "router_gate": None,
         "counts": {"real": 0, "annotated": len(QUERIES), "generated": 0, "open": 0},
         "router_thresholds": row.metrics["router_thresholds"],
     }

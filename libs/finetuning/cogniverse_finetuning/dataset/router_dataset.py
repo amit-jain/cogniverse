@@ -1,12 +1,15 @@
 """Training examples for the index router: which collection a search query
-belongs to, with where each example came from and how it is phrased."""
+belongs to, with where each example came from and how it is phrased; and the
+gate questions a shared router must not do worse on."""
 
 from __future__ import annotations
 
+import json
 import random
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, Optional, Sequence
 
 import pandas as pd
@@ -15,6 +18,7 @@ from cogniverse_agents.gateway_agent import SOURCE_OF_AGENT
 from cogniverse_agents.routing.annotation_storage import review_annotation_name
 from cogniverse_core.common.router_vocabulary import (
     QUERY_STYLES,
+    ROUTER_SOURCES,
     QueryStyle,
     query_style,
 )
@@ -27,6 +31,7 @@ from cogniverse_foundation.telemetry.span_contract import read_span_id, read_spa
 
 ExampleOrigin = Literal["real", "annotated", "generated", "open"]
 ROUTING_AGENT_TYPE = "routing"
+ROUTER_GATE_QUESTIONS = Path(__file__).with_name("router_gate_questions.json")
 
 
 @dataclass(frozen=True)
@@ -181,3 +186,50 @@ def style_mix(examples: Sequence[RouterExample]) -> dict[str, dict[QueryStyle, i
         counts = mix.setdefault(example.label, dict.fromkeys(QUERY_STYLES, 0))
         counts[example.style] += 1
     return dict(sorted(mix.items()))
+
+
+@dataclass(frozen=True)
+class GateQuestion:
+    query: str
+    source: str
+
+
+def read_router_gate(path: Optional[Path] = None) -> list[GateQuestion]:
+    """The gate questions at ``path`` (the shipped set when None), in file
+    order: ``{"questions": [{"source": ..., "query": ...}, ...]}``. Raises
+    ValueError naming the file when it cannot be read, holds no questions, or
+    a question has other keys, a source outside ``ROUTER_SOURCES``, no text,
+    or the text of an earlier one (ignoring case and spacing)."""
+    path = path or ROUTER_GATE_QUESTIONS
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError(f"router gate questions {path} could not be read") from error
+    if not isinstance(document, dict) or not isinstance(
+        document.get("questions"), list
+    ):
+        raise ValueError(f'router gate questions {path} is not {{"questions": [...]}}')
+    rows = document["questions"]
+    if not rows:
+        raise ValueError(f"router gate questions {path} has no questions")
+    questions: list[GateQuestion] = []
+    seen: dict[str, int] = {}
+    for position, row in enumerate(rows):
+        where = f"router gate questions {path} question {position}"
+        keys = sorted(row) if isinstance(row, dict) else None
+        if keys != ["query", "source"]:
+            raise ValueError(f"{where} has keys {keys}, not ['query', 'source']")
+        if row["source"] not in ROUTER_SOURCES:
+            raise ValueError(
+                f"{where} has source {row['source']!r}, not one of "
+                f"{list(ROUTER_SOURCES)}"
+            )
+        query = row["query"]
+        text = " ".join(query.split()).casefold() if isinstance(query, str) else ""
+        if not text:
+            raise ValueError(f"{where} has no query text")
+        if text in seen:
+            raise ValueError(f"{where} repeats question {seen[text]}")
+        seen[text] = position
+        questions.append(GateQuestion(query=query, source=row["source"]))
+    return questions

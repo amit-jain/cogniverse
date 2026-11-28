@@ -5063,6 +5063,7 @@ async def run_router_adapter_training(
         "adapter_uri": result.adapter_uri,
         "shared_adapter_id": run_config.shared_adapter_id,
         "promotion": asdict(result.promotion),
+        "router_gate": result.metrics["router_gate"],
         "counts": result.metrics["counts"],
         "router_thresholds": result.metrics["router_thresholds"],
     }

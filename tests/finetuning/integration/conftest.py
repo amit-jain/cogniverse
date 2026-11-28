@@ -129,3 +129,23 @@ def corpus_mirror(minio):
         yield bucket, f"s3://{bucket}/open-router-corpus"
     finally:
         configure_adapter_storage_defaults(previous)
+
+
+@pytest.fixture
+def system_adapter(registry):
+    """The active ``__system__`` router adapter for one test: the one the
+    test activates, or none. Adapters the test appends are deleted and
+    whatever was active before is restored."""
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    previous = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_router")
+    if previous is not None:
+        registry.deactivate_adapter(previous.adapter_id)
+    owned = []
+    try:
+        yield owned
+    finally:
+        for adapter_id in owned:
+            registry.delete_adapter(adapter_id)
+        if previous is not None:
+            registry.activate_adapter(previous.adapter_id)

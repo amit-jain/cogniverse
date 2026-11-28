@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import time
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -37,9 +38,11 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     read_open_router_manifest,
 )
 from cogniverse_finetuning.dataset.router_dataset import (
+    read_router_gate,
     routed_examples,
     router_training_split,
 )
+from cogniverse_finetuning.evaluation.promotion import check_router_gate
 from cogniverse_finetuning.orchestrator import OrchestrationConfig
 from cogniverse_finetuning.training.classifier_trainer import (
     RouterLabels,
@@ -374,6 +377,7 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
             "adapter_uri": row.adapter_uri,
             "shared_adapter_id": None,
             "promotion": row.metrics["promotion"],
+            "router_gate": row.metrics["router_gate"],
             "counts": {"real": 0, "annotated": 0, "generated": 0, "open": len(opened)},
             "router_thresholds": row.metrics["router_thresholds"],
         }
@@ -424,6 +428,29 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
             outcome["promotion"]["candidate_accuracy"],
             outcome["promotion"]["base_accuracy"],
             restarts,
+        )
+        gate = read_router_gate()
+        gate_queries = [f"{ROUTER_QUERY_PREFIX}{q.query}" for q in gate]
+        gate_sets = [tuple(LABELS.criteria)] * len(gate)
+
+        def gate_right(adapter):
+            return [
+                max(p, key=p.get) == q.source
+                for p, q in zip(_served(model, gate_queries, gate_sets, adapter), gate)
+            ]
+
+        assert row.metrics["router_gate"] == asdict(
+            check_router_gate(
+                [q.source for q in gate],
+                gate_right([row.adapter_id, row.adapter_uri]),
+                gate_right(
+                    [previous.adapter_id, previous.adapter_uri] if previous else None
+                ),
+                "active" if previous else "base",
+            )
+        )
+        assert (
+            outcome["promotion"]["gate_passed"] == row.metrics["router_gate"]["passed"]
         )
         assert serving_replicas(kubectl, paused) == {
             step.deployment: (step.replicas, step.replicas) for step in paused
@@ -495,6 +522,7 @@ def test_a_run_trains_publishes_and_serves_a_tenant_router_adapter(
             "adapter_uri": row.adapter_uri,
             "shared_adapter_id": shared.adapter_id if shared else None,
             "promotion": row.metrics["promotion"],
+            "router_gate": None,
             "counts": {
                 "real": 0,
                 "annotated": len(decisions),

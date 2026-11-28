@@ -1234,9 +1234,11 @@ The run is the finetuning orchestrator's classifier path
 ([finetuning](finetuning.md)): reviewed `cogniverse.routing` decisions in the
 tenant's default project; generated router queries, through the approval
 workflow, for a shortfall below `min_router_examples`; a tenant run starts
-from the active `__system__` adapter when one is registered. The adapter is
-published to `<storage>/<tenant>/<run directory>`, registered, and activated
-only on `promote`.
+from the active `__system__` adapter when one is registered. A `__system__`
+run is promoted only when it also passes the gate questions shipped with the
+finetuning package (`router_gate`). The adapter is published to
+`<storage>/<tenant>/<run directory>`, registered, and activated only on
+`promote`.
 
 `--options` is a `RouterAdapterRunOptions`: `min_router_examples`,
 `router_holdout_fraction`, `epochs`, `batch_size`, `learning_rate`,
@@ -1244,7 +1246,8 @@ only on `promote`.
 field keeps `OrchestrationConfig`'s default.
 
 Returns `{status, tenant_id, adapter_id, adapter_uri, shared_adapter_id,
-promotion, counts, router_thresholds}` with `status` the promotion decision
+promotion, router_gate, counts, router_thresholds}` (`router_gate` `None` for
+a tenant run) with `status` the promotion decision
 (`promote`, `keep`, `reject`), or `{status: "pending_approval", tenant_id,
 batch_id, approved_count, pending_count}` when generated examples await
 review. Every decision exits 0.

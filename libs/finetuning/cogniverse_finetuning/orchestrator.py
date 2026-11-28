@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Sequence
 
 import pandas as pd
 from opentelemetry.trace import Status, StatusCode
@@ -45,7 +45,9 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
 )
 from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExtractor
 from cogniverse_finetuning.dataset.router_dataset import (
+    GateQuestion,
     RouterExample,
+    read_router_gate,
     routed_examples,
     router_training_split,
     style_mix,
@@ -64,6 +66,7 @@ from cogniverse_finetuning.evaluation.adapter_evaluator import (
 )
 from cogniverse_finetuning.evaluation.promotion import (
     PromotionDecision,
+    check_router_gate,
     decide_promotion,
     router_thresholds,
 )
@@ -325,6 +328,27 @@ def _generated_router_examples(rows: List[Dict[str, Any]]) -> List[RouterExample
     ]
 
 
+def router_gate_right(
+    base_model: str,
+    adapter_dir: Optional[str],
+    questions: Sequence[GateQuestion],
+    labels: RouterLabels,
+    device: str,
+) -> List[bool]:
+    """Per gate question, whether the router (the base model when
+    ``adapter_dir`` is None) puts its source first among every router
+    label. Blocks; call it off the event loop."""
+    predictions = ClassifierFinetuner.predict_sets(
+        base_model,
+        adapter_dir,
+        [q.query for q in questions],
+        [tuple(labels.criteria)] * len(questions),
+        labels,
+        device,
+    )
+    return [max(p, key=p.get) == q.source for p, q in zip(predictions, questions)]
+
+
 def validate_sft_dataset(dataset: List[Dict]) -> None:
     """
     Validate SFT dataset has required fields.
@@ -483,6 +507,7 @@ class OrchestrationConfig:
     open_corpus_manifest: Optional[str] = None  # __system__ runs; None = shipped
     open_corpus_cache_dir: str = "outputs/open_router_corpus"
     open_corpus_uri: Optional[str] = None  # __system__ runs: corpus mirror; None = Hub
+    router_gate_questions: Optional[str] = None  # __system__ runs; None = shipped
 
     # Output
     output_dir: str = "outputs/adapters"
@@ -977,8 +1002,11 @@ class FinetuningOrchestrator:
         adapter and candidate are scored on the holdout. The adapter carries
         every router label; a tenant run trains and scores over the tenant's
         sources (``router_sources``, two or more), a ``__system__`` run over
-        random label sets. The adapter is always registered and is activated
-        only when ``decide_promotion`` says ``promote``.
+        random label sets. A ``__system__`` run also scores the candidate and
+        what serves today (the active adapter, else the base) on the gate
+        questions over every router label, and promotes only a candidate
+        that passes ``check_router_gate``. The adapter is always registered
+        and is activated only when ``decide_promotion`` says ``promote``.
         """
         if config.backend != "local":
             raise ValueError(
@@ -1001,7 +1029,14 @@ class FinetuningOrchestrator:
                     f"more sources to route between, it serves {serving}"
                 )
         shared = await self._shared_router_adapter(config)
+        gate_questions: Optional[List[GateQuestion]] = None
         if config.tenant_id == SYSTEM_TENANT_ID:
+            gate_questions = await asyncio.to_thread(
+                read_router_gate,
+                Path(config.router_gate_questions)
+                if config.router_gate_questions
+                else None,
+            )
             reviewed, generated = [], []
             opened = await asyncio.to_thread(
                 load_open_router_corpus,
@@ -1137,10 +1172,30 @@ class FinetuningOrchestrator:
             if active is not None
             else None
         )
+        gate = None
+        if gate_questions is not None:
+
+            async def gate_right(adapter_dir):
+                return await asyncio.to_thread(
+                    router_gate_right,
+                    config.base_model,
+                    adapter_dir,
+                    gate_questions,
+                    labels,
+                    config.device or "cpu",
+                )
+
+            gate = check_router_gate(
+                [q.source for q in gate_questions],
+                await gate_right(trained.adapter_path),
+                await gate_right(active_dir if active_dir is not None else shared_dir),
+                "active" if active_dir is not None else "base",
+            )
         decision = decide_promotion(
             trained_correct,
             correct(await scored(shared_dir)),
             correct(await scored(active_dir)) if active_dir is not None else None,
+            gate_passed=gate.passed if gate is not None else None,
         )
         thresholds = router_thresholds(trained_predictions, [e.label for e in holdout])
         counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
@@ -1160,6 +1215,7 @@ class FinetuningOrchestrator:
                 "style_mix": style_mix(train),
                 "promotion": asdict(decision),
                 "router_thresholds": asdict(thresholds),
+                "router_gate": asdict(gate) if gate is not None else None,
                 "holdout_accuracy_by_source": accuracy_by_source,
                 "router_sources": serving,
                 "shared_adapter_id": config.shared_adapter_id,

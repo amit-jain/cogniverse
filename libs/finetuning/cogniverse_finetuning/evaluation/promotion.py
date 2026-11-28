@@ -1,12 +1,12 @@
 """Whether a trained adapter replaces what serves today, from paired per-query
-correctness on one holdout, and where a router adapter's decisions are right
-often enough to act on."""
+correctness on one holdout and, for a router, on the gate questions, and where
+a router adapter's decisions are right often enough to act on."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from math import comb
-from typing import Literal, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Literal, Mapping, Optional, Sequence, Tuple
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class PromotionDecision:
     wins: int
     losses: int
     p_value: float
+    gate_passed: Optional[bool] = None
 
 
 def decide_promotion(
@@ -25,13 +26,14 @@ def decide_promotion(
     base: Sequence[bool],
     active: Optional[Sequence[bool]],
     alpha: float = 0.05,
+    gate_passed: Optional[bool] = None,
 ) -> PromotionDecision:
     """``promote`` when the candidate is more accurate than the base and the
-    active adapter and beats the more accurate of them with one-sided exact
-    McNemar p < ``alpha``; ``reject`` when it is less accurate than the base;
-    otherwise ``keep``. ``wins``/``losses``/``p_value`` are against that
-    reference: the active adapter when it is at least as accurate as the
-    base, else the base."""
+    active adapter, beats the more accurate of them with one-sided exact
+    McNemar p < ``alpha`` and did not fail the gate (``gate_passed`` False);
+    ``reject`` when it is less accurate than the base; otherwise ``keep``.
+    ``wins``/``losses``/``p_value`` are against that reference: the active
+    adapter when it is at least as accurate as the base, else the base."""
     lengths = [len(candidate), len(base)] + (
         [len(active)] if active is not None else []
     )
@@ -54,7 +56,7 @@ def decide_promotion(
     p_value = _one_sided_sign_p(wins, losses)
 
     best = max(base_accuracy, active_accuracy if active_accuracy is not None else 0.0)
-    if candidate_accuracy > best and p_value < alpha:
+    if candidate_accuracy > best and p_value < alpha and gate_passed is not False:
         decision = "promote"
     elif candidate_accuracy < base_accuracy:
         decision = "reject"
@@ -68,7 +70,54 @@ def decide_promotion(
         wins=wins,
         losses=losses,
         p_value=p_value,
+        gate_passed=gate_passed,
     )
+
+
+@dataclass(frozen=True)
+class RouterGate:
+    """A candidate router against ``reference`` (the active adapter, or the
+    base model when none is active) on the gate questions. ``by_source``
+    holds, per source in question order, its questions and how many each got
+    right."""
+
+    passed: bool
+    reference: Literal["active", "base"]
+    by_source: Dict[str, Dict[str, int]]
+
+
+def check_router_gate(
+    sources: Sequence[str],
+    candidate: Sequence[bool],
+    reference: Sequence[bool],
+    reference_name: Literal["active", "base"],
+    max_source_loss: int = 2,
+) -> RouterGate:
+    """``passed`` when the candidate gets at least as many gate questions
+    right as the reference and no source more than ``max_source_loss``
+    fewer. ``sources`` is each question's right source; ``candidate`` and
+    ``reference`` whether each got it right."""
+    lengths = [len(sources), len(candidate), len(reference)]
+    if len(set(lengths)) != 1:
+        raise ValueError(
+            "gate sources, candidate and reference must score the same "
+            "questions: lengths " + ", ".join(str(n) for n in lengths)
+        )
+    if not sources:
+        raise ValueError("no gate questions to compare the candidate on")
+    by_source: Dict[str, Dict[str, int]] = {}
+    for source, c, r in zip(sources, candidate, reference):
+        counts = by_source.setdefault(
+            source, {"questions": 0, reference_name: 0, "candidate": 0}
+        )
+        counts["questions"] += 1
+        counts[reference_name] += r
+        counts["candidate"] += c
+    passed = sum(candidate) >= sum(reference) and all(
+        counts[reference_name] - counts["candidate"] <= max_source_loss
+        for counts in by_source.values()
+    )
+    return RouterGate(passed=passed, reference=reference_name, by_source=by_source)
 
 
 def _accuracy(results: Sequence[bool]) -> float:

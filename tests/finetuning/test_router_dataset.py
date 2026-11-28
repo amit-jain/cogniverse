@@ -1,10 +1,16 @@
-"""Router training examples: phrasing style, grouped holdout, style mix."""
+"""Router training examples: phrasing style, grouped holdout, style mix, and
+the gate questions a shared router run promotes on."""
+
+import json
+from pathlib import Path
 
 import pytest
 
 from cogniverse_finetuning.dataset.router_dataset import (
+    GateQuestion,
     RouterExample,
     group_split,
+    read_router_gate,
     router_training_split,
     style_mix,
 )
@@ -141,3 +147,138 @@ def test_without_reviewed_examples_the_next_source_is_split(position):
     assert sorted({e.group for e in validation}) == ["i1", "v2"]
     assert sorted({e.group for e in train}) == ["a2", "i2", "v3"]
     assert (len(train), len(validation), len(holdout)) == (9, 7, 14)
+
+
+def _gate_file(tmp_path: Path, rows) -> Path:
+    path = tmp_path / "gate.json"
+    path.write_text(json.dumps({"questions": rows}))
+    return path
+
+
+@pytest.mark.unit
+def test_the_gate_questions_load_in_file_order(tmp_path):
+    path = _gate_file(
+        tmp_path,
+        [
+            {"source": "wiki", "query": "who owns the winter reel"},
+            {"source": "code", "query": "where is the retry budget set"},
+            {"source": "video", "query": "dog catching a frisbee on a beach"},
+        ],
+    )
+
+    assert read_router_gate(path) == [
+        GateQuestion(query="who owns the winter reel", source="wiki"),
+        GateQuestion(query="where is the retry budget set", source="code"),
+        GateQuestion(query="dog catching a frisbee on a beach", source="video"),
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "content, cause",
+    [(None, FileNotFoundError), ("{not json", json.JSONDecodeError)],
+    ids=["missing", "not-json"],
+)
+def test_an_unreadable_gate_file_raises_naming_it(tmp_path, content, cause):
+    path = tmp_path / "gate.json"
+    if content is not None:
+        path.write_text(content)
+
+    with pytest.raises(ValueError) as raised:
+        read_router_gate(path)
+
+    assert str(raised.value) == f"router gate questions {path} could not be read"
+    assert type(raised.value.__cause__) is cause
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "document, message",
+    [
+        ({"questions": []}, "has no questions"),
+        ([{"source": "video", "query": "a"}], 'is not {"questions": [...]}'),
+        (
+            {"questions": [{"source": "video", "query": "a", "kind": "single"}]},
+            "question 0 has keys ['kind', 'query', 'source'], not ['query', 'source']",
+        ),
+        (
+            {"questions": [{"source": "text", "query": "a page about cats"}]},
+            "question 0 has source 'text', not one of "
+            "['video', 'image', 'audio', 'document', 'code', 'wiki']",
+        ),
+        (
+            {"questions": [{"source": "video", "query": "  "}]},
+            "question 0 has no query text",
+        ),
+        (
+            {
+                "questions": [
+                    {"source": "video", "query": "Dog on a beach"},
+                    {"source": "image", "query": "a cat"},
+                    {"source": "image", "query": " dog on a  beach"},
+                ]
+            },
+            "question 2 repeats question 0",
+        ),
+    ],
+    ids=["empty", "not-an-object", "other-keys", "unknown-source", "blank", "repeat"],
+)
+def test_a_malformed_gate_file_is_refused_naming_the_question(
+    tmp_path, document, message
+):
+    path = tmp_path / "gate.json"
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(ValueError) as raised:
+        read_router_gate(path)
+
+    assert str(raised.value) == f"router gate questions {path} {message}"
+
+
+REALISTIC_SET = Path(__file__).resolve().parents[1] / "e2e/data/query_path/queries.json"
+
+
+def _words(text: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in text).split()).casefold()
+
+
+def _shared_with(questions, rows) -> list[str]:
+    """Gate questions whose words, ignoring case and punctuation, are a
+    query of ``rows``."""
+    realistic = {_words(row["query"]) for row in rows}
+    return [q.query for q in questions if _words(q.query) in realistic]
+
+
+@pytest.mark.unit
+def test_the_shipped_gate_holds_twenty_questions_of_every_router_source():
+    from collections import Counter
+
+    from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA
+
+    questions = read_router_gate()
+
+    assert len(questions) == 120
+    assert Counter(q.source for q in questions) == dict.fromkeys(ROUTER_CRITERIA, 20)
+
+
+@pytest.mark.unit
+def test_the_shipped_gate_shares_no_question_with_the_realistic_set():
+    rows = json.loads(REALISTIC_SET.read_text())
+
+    assert len(rows) == 475
+    assert _shared_with(read_router_gate(), rows) == []
+
+
+@pytest.mark.unit
+def test_a_realistic_query_in_other_case_and_punctuation_counts_as_shared():
+    rows = [{"query": "how do I check whether serving is paused"}]
+    questions = [
+        GateQuestion(
+            query="How do I check whether serving is paused?", source="document"
+        ),
+        GateQuestion(query="how do I check whether serving is up", source="document"),
+    ]
+
+    assert _shared_with(questions, rows) == [
+        "How do I check whether serving is paused?"
+    ]
