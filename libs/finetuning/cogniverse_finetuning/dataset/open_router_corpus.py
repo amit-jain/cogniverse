@@ -16,7 +16,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
 import pandas as pd
 
@@ -37,12 +37,35 @@ ALLOWED_LICENSES = frozenset(
 MANIFEST = Path(__file__).with_name("open_router_corpus.json")
 PHRASES = Path(__file__).with_name("open_router_phrases.json")
 WRITTEN = Path(__file__).with_name("open_router_written.json")
+SEARCH_PHRASES = Path(__file__).with_name("open_router_search_phrases.json")
+SEARCH_PHRASE_WORDS = (4, 10)
+SEARCH_PHRASE_MEDIUM = {"video": "video clip", "image": "photograph"}
+SEARCH_PHRASE_ANGLES = {
+    "video": (
+        "who or what, then the action as it unfolds, then where",
+        "the action in progress and how it is filmed (for example: filmed "
+        "from, slow motion, camera follows, footage, on screen)",
+        "two things that happen one after the other or at the same time (use "
+        "a word like then, while, before or after)",
+        "the movement or activity and one detail that tells it apart from "
+        "similar clips",
+    ),
+    "image": (
+        "what is in the picture with its colour or material, then where it is",
+        "the subject and how the picture is framed (for example: close-up, "
+        "photo, picture, shot from above, portrait)",
+        "the objects and how they are arranged (use words like next to, on "
+        "top of, in front of, behind)",
+        "the scene as a still: the things in it and one visual detail, with no action",
+    ),
+}
 ITEM_FIELDS = ("description", "topic", "transcript")
 ROW_LICENSES = {
     "creativecommons.org/publicdomain/zero/1.0": "cc0-1.0",
     "creativecommons.org/licenses/by/3.0": "cc-by-3.0",
     "creativecommons.org/licenses/by/4.0": "cc-by-4.0",
 }
+PhraseWriter = Callable[[str], Awaitable[str]]
 _REVISION = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -379,7 +402,8 @@ def load_open_router_corpus(
 ) -> List[RouterExample]:
     """Examples of every query source, in manifest then file order, up to
     ``per_row`` texts per taken row, then the queries recorded in the
-    manifest's ``phrases`` and ``written`` files; content sources are never
+    manifest's ``phrases``, ``written`` and ``search_phrases`` files; content
+    sources are never
     fetched. A query repeated within a label, compared case- and
     space-insensitively, is kept once."""
     manifest_path = Path(manifest or MANIFEST)
@@ -415,7 +439,7 @@ def load_open_router_corpus(
                     )
                 )
     raw = json.loads(manifest_path.read_text())
-    for recorded in ("phrases", "written"):
+    for recorded in ("phrases", "written", "search_phrases"):
         if raw.get(recorded) is not None:
             for example in load_recorded_router_queries(
                 manifest_path.parent / raw[recorded], manifest_path
@@ -543,6 +567,59 @@ async def write_open_router_phrases(
         for row in rows
         if row.kind == "short_phrase"
     ]
+
+
+def search_phrase_prompt(item: RouterExample, position: int) -> str:
+    """The request for one search phrase of ``item``, a captioned video or
+    image example. The angle the phrase describes turns with ``position`` so
+    the phrases of a label differ in what they lead with."""
+    medium = SEARCH_PHRASE_MEDIUM[item.label]
+    angles = SEARCH_PHRASE_ANGLES[item.label]
+    low, high = SEARCH_PHRASE_WORDS
+    return (
+        f"Caption of a {medium}: {item.query}\n\n"
+        "Write the short search phrase a person would type into a search box "
+        f"to find this {medium}. Describe {angles[position % len(angles)]}. "
+        f"Use {low} to {high} words, lowercase, not a full sentence, no "
+        "quotes, no final full stop. Reply with the phrase only."
+    )
+
+
+async def write_open_router_search_phrases(
+    items: Sequence[RouterExample], writer: PhraseWriter
+) -> List[RouterExample]:
+    """One search phrase per captioned video or image item, written by
+    ``writer`` from ``search_phrase_prompt`` and kept in the item's group.
+    The open datasets caption a clip or picture in a sentence; a searcher
+    types a phrase that leads with the action, the framing or the layout. A
+    phrase outside ``SEARCH_PHRASE_WORDS`` raises naming its item."""
+    phrases = []
+    for position, item in enumerate(items):
+        try:
+            reply = await writer(search_phrase_prompt(item, position))
+        except Exception as exc:
+            raise RuntimeError(
+                f"search phrase writer failed for item {item.group}"
+            ) from exc
+        lines = reply.strip().splitlines()
+        query = lines[0].strip().strip('"').strip(".").strip() if lines else ""
+        words = len(re.findall(r"[\w'-]+", query))
+        if not SEARCH_PHRASE_WORDS[0] <= words <= SEARCH_PHRASE_WORDS[1]:
+            raise ValueError(
+                f"search phrase {query!r} for item {item.group} has {words} "
+                f"words, not {SEARCH_PHRASE_WORDS[0]} to {SEARCH_PHRASE_WORDS[1]}"
+            )
+        phrases.append(
+            RouterExample(
+                query=query,
+                label=item.label,
+                source="open",
+                group=item.group,
+                style=query_style(query),
+                origin=f"phrase:{item.origin}",
+            )
+        )
+    return phrases
 
 
 def save_recorded_router_queries(rows: Sequence[RouterExample], path: Path) -> None:

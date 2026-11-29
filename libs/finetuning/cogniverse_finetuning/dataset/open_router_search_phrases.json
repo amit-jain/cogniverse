@@ -1,0 +1,3602 @@
+[
+ {
+  "query": "toddler climbing two wooden ladders held by man",
+  "label": "video",
+  "group": "vatex:t2pIDQGBiHI_000009_000019",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#150"
+ },
+ {
+  "query": "man sharpening pencil box cutter laughing footage",
+  "label": "video",
+  "group": "vatex:ltAcfsUNsJE_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#151"
+ },
+ {
+  "query": "self massage arms on bed while relaxing",
+  "label": "video",
+  "group": "vatex:SMrNALE2rU0_000032_000042",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#152"
+ },
+ {
+  "query": "lady doing cardio workout with upbeat music",
+  "label": "video",
+  "group": "vatex:ce8HdSJE9No_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#153"
+ },
+ {
+  "query": "artist drawing octopus tentacles on sculpture",
+  "label": "video",
+  "group": "vatex:oOQpEj7htwo_000107_000117",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#154"
+ },
+ {
+  "query": "men singing in car driving footage",
+  "label": "video",
+  "group": "vatex:fFDSjHTJI5g_000018_000028",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#155"
+ },
+ {
+  "query": "kids jumping bikes handmade jumps then laughing",
+  "label": "video",
+  "group": "vatex:xdbUx_h6iRI_000019_000029",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#156"
+ },
+ {
+  "query": "guy teaching tie knot pink tie white shirt",
+  "label": "video",
+  "group": "vatex:0c8VvSaw-b4_000013_000023",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#157"
+ },
+ {
+  "query": "girl cartwheel kicks bucket over",
+  "label": "video",
+  "group": "vatex:-qWJhSDY2Tc_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#158"
+ },
+ {
+  "query": "pineapple peeling and slicing demonstration close up footage",
+  "label": "video",
+  "group": "vatex:atLO_DGRq4M_000051_000061",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#159"
+ },
+ {
+  "query": "kid takes napkin to clean nose",
+  "label": "video",
+  "group": "vatex:q3n20KPoaos_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#160"
+ },
+ {
+  "query": "young man bobbing head red background music",
+  "label": "video",
+  "group": "vatex:5i-D02GAEh0_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#161"
+ },
+ {
+  "query": "young man black dancing to music indoors",
+  "label": "video",
+  "group": "vatex:GJJ_5dPMZ2c_000038_000048",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#162"
+ },
+ {
+  "query": "man talking about phone use outdoors footage",
+  "label": "video",
+  "group": "vatex:829ebn4-0KE_000018_000028",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#163"
+ },
+ {
+  "query": "girl puts on lipstick while wearing glasses",
+  "label": "video",
+  "group": "vatex:3OJasCVIqrM_000016_000026",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#164"
+ },
+ {
+  "query": "kid throws soccer ball back and forth",
+  "label": "video",
+  "group": "vatex:dGNSQX53IT4_000083_000093",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#165"
+ },
+ {
+  "query": "man looking hdfc board atm withdrawing money",
+  "label": "video",
+  "group": "vatex:ooABibl7bJw_000022_000032",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#166"
+ },
+ {
+  "query": "man playing small guitar sitting close up footage",
+  "label": "video",
+  "group": "vatex:nauxZ_zt5bk_000103_000113",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#167"
+ },
+ {
+  "query": "trapeze artist bent knees flying",
+  "label": "video",
+  "group": "vatex:ufL_i84GFmk_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#168"
+ },
+ {
+  "query": "man jumps then kneels arm raised",
+  "label": "video",
+  "group": "vatex:ngbrye39-Qk_000190_000200",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#169"
+ },
+ {
+  "query": "man holding stretched snake two men watching",
+  "label": "video",
+  "group": "vatex:-rFgI-VJ98A_000009_000019",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#170"
+ },
+ {
+  "query": "goldfish eating food in bowl close up footage",
+  "label": "video",
+  "group": "vatex:sh5fccLkB1M_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#171"
+ },
+ {
+  "query": "man drumming while playing music",
+  "label": "video",
+  "group": "vatex:EA3HCx0yTIY_000281_000291",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#172"
+ },
+ {
+  "query": "little girl backflip kids watching",
+  "label": "video",
+  "group": "vatex:F7UUQDKc6Mk_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#173"
+ },
+ {
+  "query": "young girl brushing white horse hair stable",
+  "label": "video",
+  "group": "vatex:AVn6O5tB5GA_000073_000083",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#174"
+ },
+ {
+  "query": "toe wiggling knuckle cracking close up footage",
+  "label": "video",
+  "group": "vatex:w70REJeQqOI_000040_000050",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#175"
+ },
+ {
+  "query": "man cooks omelette kitchen walking",
+  "label": "video",
+  "group": "vatex:XmG50V_sAaw_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#176"
+ },
+ {
+  "query": "woman sitting rock rapid stream water",
+  "label": "video",
+  "group": "vatex:FE46Bv5xBxc_000030_000040",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#177"
+ },
+ {
+  "query": "friends blowing tube together smiling indoors",
+  "label": "video",
+  "group": "vatex:ZbI_bpw83Pc_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#178"
+ },
+ {
+  "query": "folding floral paper corners center close up hands",
+  "label": "video",
+  "group": "vatex:_IEhvtusy8Y_000021_000031",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#179"
+ },
+ {
+  "query": "blindfolded guessing game girl puts thing in mouth",
+  "label": "video",
+  "group": "vatex:y-_wJeVR3QQ_000035_000045",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#180"
+ },
+ {
+  "query": "twisting balloons into head and animal figures",
+  "label": "video",
+  "group": "vatex:oLVxjvNTTVw_000057_000067",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#181"
+ },
+ {
+  "query": "girl riding scooter living room indoors",
+  "label": "video",
+  "group": "vatex:xgsMwJ6LJ24_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#182"
+ },
+ {
+  "query": "man sticks pencil into cat sharpener making sound footage",
+  "label": "video",
+  "group": "vatex:O7kvZg8bFFg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#183"
+ },
+ {
+  "query": "man charges then lifts man fall",
+  "label": "video",
+  "group": "vatex:QJkpPoCxXqQ_000021_000031",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#184"
+ },
+ {
+  "query": "baby cooing head shaking woman talking high chair",
+  "label": "video",
+  "group": "vatex:IczD9OzKvco_000102_000112",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#185"
+ },
+ {
+  "query": "little boy hopscotch children watching outside",
+  "label": "video",
+  "group": "vatex:M8YP9caUgrk_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#186"
+ },
+ {
+  "query": "man playing long horn in music room footage",
+  "label": "video",
+  "group": "vatex:_nLeDqOr95c_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#187"
+ },
+ {
+  "query": "man kicks soccer ball between trees",
+  "label": "video",
+  "group": "vatex:s6CRUjearK8_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#188"
+ },
+ {
+  "query": "man cutting floor edge with machine close up",
+  "label": "video",
+  "group": "vatex:M9aeblGaYPM_000022_000032",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#189"
+ },
+ {
+  "query": "cowboy lassos calf dust rodeo",
+  "label": "video",
+  "group": "vatex:JMyCoStRMFg_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#190"
+ },
+ {
+  "query": "hand sewing red fabric close up footage",
+  "label": "video",
+  "group": "vatex:M3C1tIG5NsU_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#191"
+ },
+ {
+  "query": "man cooing to baby wide eyed",
+  "label": "video",
+  "group": "vatex:2cuaJWElJ5M_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#192"
+ },
+ {
+  "query": "robot packaging product person watching machine",
+  "label": "video",
+  "group": "vatex:qFDrQ5YtmA4_000047_000057",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#193"
+ },
+ {
+  "query": "man holding ring woman crying baby hospital bed",
+  "label": "video",
+  "group": "vatex:nBxIVmgcMyo_000050_000060",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#194"
+ },
+ {
+  "query": "welding metal plate close up footage",
+  "label": "video",
+  "group": "vatex:IaB2PTRQRR0_000018_000028",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#195"
+ },
+ {
+  "query": "woman shaving dog with electric razor",
+  "label": "video",
+  "group": "vatex:9vttVIYnQpQ_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#196"
+ },
+ {
+  "query": "man standing then sitting rowing boat alone",
+  "label": "video",
+  "group": "vatex:DrqXARYeJaI_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#197"
+ },
+ {
+  "query": "ballet dancers foreign woman appears screen",
+  "label": "video",
+  "group": "vatex:xdBFPBV4PMk_000079_000089",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#198"
+ },
+ {
+  "query": "cleaning debris from horseshoe tutorial close up footage",
+  "label": "video",
+  "group": "vatex:7IE2OCGjZns_000153_000163",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#199"
+ },
+ {
+  "query": "man checks girl head while man stands beside",
+  "label": "video",
+  "group": "vatex:eXbVMzcdf8A_000158_000168",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#200"
+ },
+ {
+  "query": "men headbutting fight crowd onlookers",
+  "label": "video",
+  "group": "vatex:_bxycPwpc7U_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#201"
+ },
+ {
+  "query": "man swimming turning at pool edge",
+  "label": "video",
+  "group": "vatex:7FMweTGNlJ0_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#202"
+ },
+ {
+  "query": "sifting found items two people close up footage",
+  "label": "video",
+  "group": "vatex:5ejrCUnJQ2A_000035_000045",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#203"
+ },
+ {
+  "query": "boys throwing axes at tree forest",
+  "label": "video",
+  "group": "vatex:CISOTXN2Y00_000005_000015",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#204"
+ },
+ {
+  "query": "boys playing volleyball big net outdoors",
+  "label": "video",
+  "group": "vatex:abaLFY_GI8k_000295_000305",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#205"
+ },
+ {
+  "query": "adding corn to sizzling broccoli meat pan",
+  "label": "video",
+  "group": "vatex:XFNsGFJkBMc_000250_000260",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#206"
+ },
+ {
+  "query": "person drinking from tin near person footage",
+  "label": "video",
+  "group": "vatex:gHQSnIjxigo_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#207"
+ },
+ {
+  "query": "tire rim repair tool work",
+  "label": "video",
+  "group": "vatex:I7NGQdNGeOA_000096_000106",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#208"
+ },
+ {
+  "query": "girls pillow fight laughing indoors",
+  "label": "video",
+  "group": "vatex:AWO_nKil_kA_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#209"
+ },
+ {
+  "query": "person weaving basket top weave close up",
+  "label": "video",
+  "group": "vatex:bjJw5KSto1k_000052_000062",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#210"
+ },
+ {
+  "query": "young man explains broken chair back footage",
+  "label": "video",
+  "group": "vatex:OF60r1xLH84_000013_000023",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#211"
+ },
+ {
+  "query": "kids smashing computer board then laughing",
+  "label": "video",
+  "group": "vatex:TRi-malY8mk_000143_000153",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#212"
+ },
+ {
+  "query": "person performing act in front of crowd",
+  "label": "video",
+  "group": "vatex:9Ev8CeE6CCc_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#213"
+ },
+ {
+  "query": "cowgirl riding horse shooting pistol track",
+  "label": "video",
+  "group": "vatex:VaaUbEFcvvY_000032_000042",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#214"
+ },
+ {
+  "query": "climber feet movement looking down wall footage",
+  "label": "video",
+  "group": "vatex:jF9vqo3B-hw_000100_000110",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#215"
+ },
+ {
+  "query": "ice hockey players playing in play area",
+  "label": "video",
+  "group": "vatex:Db2iwXmouCg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#216"
+ },
+ {
+  "query": "masked person swinging hammer in front of tv",
+  "label": "video",
+  "group": "vatex:CXqpN526TxM_000025_000035",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#217"
+ },
+ {
+  "query": "community cleanup people helping natural area",
+  "label": "video",
+  "group": "vatex:kmFC4sOQZ4c_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#218"
+ },
+ {
+  "query": "man spraying mud hole climber hose footage",
+  "label": "video",
+  "group": "vatex:qBgzUKHbwOY_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#219"
+ },
+ {
+  "query": "boys riding camel with man",
+  "label": "video",
+  "group": "vatex:k-R1hp7NtyA_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#220"
+ },
+ {
+  "query": "man getting haircut woman talking about it",
+  "label": "video",
+  "group": "vatex:s-NJI7kSCMM_000330_000340",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#221"
+ },
+ {
+  "query": "child bouncing on backyard trampoline",
+  "label": "video",
+  "group": "vatex:9iMoFY54i68_000058_000068",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#222"
+ },
+ {
+  "query": "men watching breakdancer red pants studio footage",
+  "label": "video",
+  "group": "vatex:5vA-kP3C-WY_000303_000313",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#223"
+ },
+ {
+  "query": "dog plays with mop while cleaning",
+  "label": "video",
+  "group": "vatex:0bbub2tFSow_000026_000036",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#224"
+ },
+ {
+  "query": "woman long jump competition outdoor track",
+  "label": "video",
+  "group": "vatex:rLVBXQYdJpI_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#225"
+ },
+ {
+  "query": "man woman talking yoga mats indoors",
+  "label": "video",
+  "group": "vatex:hmo7QQh6obw_000170_000180",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#226"
+ },
+ {
+  "query": "baby whistling with whistle in mouth close up footage",
+  "label": "video",
+  "group": "vatex:2HiDlFDURVs_000019_000029",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#227"
+ },
+ {
+  "query": "tile machine cleaning tile floor then shining",
+  "label": "video",
+  "group": "vatex:KG7MOPV_hdg_000039_000049",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#228"
+ },
+ {
+  "query": "bartender dancing entertaining crowd lively performance",
+  "label": "video",
+  "group": "vatex:7jmUQ0VYoV0_000172_000182",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#229"
+ },
+ {
+  "query": "woman reading computer writing paper chair",
+  "label": "video",
+  "group": "vatex:RtV8ySth6w4_000252_000262",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#230"
+ },
+ {
+  "query": "boy unicycle red shirt riding footage",
+  "label": "video",
+  "group": "vatex:n3GQm7axSRo_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#231"
+ },
+ {
+  "query": "medicine ball workout man exercises then demonstrates",
+  "label": "video",
+  "group": "vatex:_QQn_eu17F4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#232"
+ },
+ {
+  "query": "scooping batter into cake pan close up",
+  "label": "video",
+  "group": "vatex:j6CgiNeWQwM_000842_000852",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#233"
+ },
+ {
+  "query": "man holding leather board stapled close up",
+  "label": "video",
+  "group": "vatex:Wq7Dqd0c348_000073_000083",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#234"
+ },
+ {
+  "query": "girl talks then slowly eats donut close up footage",
+  "label": "video",
+  "group": "vatex:BFfOzTssqX4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#235"
+ },
+ {
+  "query": "man plays monopoly on ground lifts card",
+  "label": "video",
+  "group": "vatex:PBui9niyfvI_000172_000182",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#236"
+ },
+ {
+  "query": "kids drumming on desks with pens classroom",
+  "label": "video",
+  "group": "vatex:0MC18taIzNU_000005_000015",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#237"
+ },
+ {
+  "query": "young girl brushing teeth quickly on sink",
+  "label": "video",
+  "group": "vatex:vbPK1FaEkkY_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#238"
+ },
+ {
+  "query": "man shooting arrow at target close up footage",
+  "label": "video",
+  "group": "vatex:NZLydTq7Q98_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#239"
+ },
+ {
+  "query": "careful walk snow hill descent",
+  "label": "video",
+  "group": "vatex:3GgZd2Klrzc_000039_000049",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#240"
+ },
+ {
+  "query": "man lifting weights while people talk gym",
+  "label": "video",
+  "group": "vatex:Q1mbd32UH34_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#241"
+ },
+ {
+  "query": "man gymnastics on net",
+  "label": "video",
+  "group": "vatex:XbSNCTZiMQE_000037_000047",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#242"
+ },
+ {
+  "query": "child trampoline harness pull mall footage",
+  "label": "video",
+  "group": "vatex:eb-ufaFcUas_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#243"
+ },
+ {
+  "query": "award ceremony women giving awards to men",
+  "label": "video",
+  "group": "vatex:xbFechNcpsg_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#244"
+ },
+ {
+  "query": "man quickly counting money at table fast",
+  "label": "video",
+  "group": "vatex:jQblrPUh-FM_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#245"
+ },
+ {
+  "query": "new york diners eating restaurant commercial",
+  "label": "video",
+  "group": "vatex:sElhD1rHXHw_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#246"
+ },
+ {
+  "query": "golf stance demonstration hitting ball close up",
+  "label": "video",
+  "group": "vatex:I08yHasZUzw_000021_000031",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#247"
+ },
+ {
+  "query": "cook applying yellow sauce to dish",
+  "label": "video",
+  "group": "vatex:bhngCE8rihI_001007_001017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#248"
+ },
+ {
+  "query": "kids learning at table adult helping them",
+  "label": "video",
+  "group": "vatex:-Y42AZudrLk_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#249"
+ },
+ {
+  "query": "person wrapping object in foil on wooden table",
+  "label": "video",
+  "group": "vatex:OASCPKazLIM_000132_000142",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#250"
+ },
+ {
+  "query": "girl using hand tool on wood workshop footage",
+  "label": "video",
+  "group": "vatex:3DPFZEqRWcw_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#251"
+ },
+ {
+  "query": "snowmobile racing jumping berm",
+  "label": "video",
+  "group": "vatex:70A4UJ3J7w0_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#252"
+ },
+ {
+  "query": "woman riding horse in fenced enclosure",
+  "label": "video",
+  "group": "vatex:0sICsDdHAnw_000170_000180",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#253"
+ },
+ {
+  "query": "young man driving car filming himself on road",
+  "label": "video",
+  "group": "vatex:jwy5IYx3m6k_000465_000475",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#254"
+ },
+ {
+  "query": "balloon animal making tutorial fixing techniques close up footage",
+  "label": "video",
+  "group": "vatex:yUSEphldA3U_000208_000218",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#255"
+ },
+ {
+  "query": "potter shaping clay with hands",
+  "label": "video",
+  "group": "vatex:b6Eejb-2hOs_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#256"
+ },
+ {
+  "query": "woman decorating christmas tree tutorial close up",
+  "label": "video",
+  "group": "vatex:-zuaFzRzl7Y_000147_000157",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#257"
+ },
+ {
+  "query": "man magic trick black cards close up",
+  "label": "video",
+  "group": "vatex:89kpJOg07WI_000028_000038",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#258"
+ },
+ {
+  "query": "drill whisk attachment mixing demonstration close up footage",
+  "label": "video",
+  "group": "vatex:rjv8GzaSFgQ_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#259"
+ },
+ {
+  "query": "man cutting potatoes while juggling bottles",
+  "label": "video",
+  "group": "vatex:E-jdPE-780o_000009_000019",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#260"
+ },
+ {
+  "query": "watering plants hose sunny garden routine",
+  "label": "video",
+  "group": "vatex:C4g_K_MIPUg_000090_000100",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#261"
+ },
+ {
+  "query": "older woman jumping rope middle street",
+  "label": "video",
+  "group": "vatex:TCq6YWVfw3c_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#262"
+ },
+ {
+  "query": "women yoga class filmed from wide angle",
+  "label": "video",
+  "group": "vatex:xAom09ISjoQ_000023_000033",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#263"
+ },
+ {
+  "query": "beating eggs in mug then adding pepper",
+  "label": "video",
+  "group": "vatex:9ZWXvDG9DHo_000052_000062",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#264"
+ },
+ {
+  "query": "handstand fail twice clumsy attempt",
+  "label": "video",
+  "group": "vatex:jK5Q_nYZ9fc_000046_000056",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#265"
+ },
+ {
+  "query": "man on ground next to bike men check ok street",
+  "label": "video",
+  "group": "vatex:ip3qZdEsaao_000005_000015",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#266"
+ },
+ {
+  "query": "hospital men hand gestures communication footage",
+  "label": "video",
+  "group": "vatex:J8qydlYrOcM_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#267"
+ },
+ {
+  "query": "ice hockey game music playing while players skate",
+  "label": "video",
+  "group": "vatex:RJ3fS6JkG2A_000109_000119",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#268"
+ },
+ {
+  "query": "painter rolling paint on house exterior",
+  "label": "video",
+  "group": "vatex:Pkb3IPV21Uo_000065_000075",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#269"
+ },
+ {
+  "query": "young girl jumping cartwheels backflips park",
+  "label": "video",
+  "group": "vatex:_2gwvJM0no0_000013_000023",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#270"
+ },
+ {
+  "query": "person printing cards one after another close up footage",
+  "label": "video",
+  "group": "vatex:U2PPeWWDSgM_000033_000043",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#271"
+ },
+ {
+  "query": "woman sneezes then shocked eyes",
+  "label": "video",
+  "group": "vatex:bjf8vlgDLh4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#272"
+ },
+ {
+  "query": "man tap dancing in studio rhythmic footwork",
+  "label": "video",
+  "group": "vatex:7c4tJzsBhyk_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#273"
+ },
+ {
+  "query": "toddler jumping trampoline brother trying join",
+  "label": "video",
+  "group": "vatex:d9qX3QKIGE8_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#274"
+ },
+ {
+  "query": "buffing flat surface spinning buffer close up footage",
+  "label": "video",
+  "group": "vatex:Az9PfQzAL6U_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#275"
+ },
+ {
+  "query": "bicycle rubber casing repair glue application",
+  "label": "video",
+  "group": "vatex:vgsveBkXVss_000291_000301",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#276"
+ },
+ {
+  "query": "fire rescue knot tying demonstration complex knot",
+  "label": "video",
+  "group": "vatex:N1J1AgIV0dE_000051_000061",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#277"
+ },
+ {
+  "query": "family playing board game mom wants win living room",
+  "label": "video",
+  "group": "vatex:-CDQ-DFjDoA_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#278"
+ },
+ {
+  "query": "drilling machine gauge close up panning footage",
+  "label": "video",
+  "group": "vatex:_hH1yZQf5Og_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#279"
+ },
+ {
+  "query": "girl learning to ride bike falling then getting up",
+  "label": "video",
+  "group": "vatex:5L6dT8pjhTs_000048_000058",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#280"
+ },
+ {
+  "query": "boy learning to ice skate with crutch",
+  "label": "video",
+  "group": "vatex:-QOiBLyrsTY_000015_000025",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#281"
+ },
+ {
+  "query": "musicians accordion playing live on stage",
+  "label": "video",
+  "group": "vatex:heWD9j45Emw_000225_000235",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#282"
+ },
+ {
+  "query": "kids breakdancing goofing off stage audience screams footage",
+  "label": "video",
+  "group": "vatex:3enkE73aOfM_000123_000133",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#283"
+ },
+ {
+  "query": "child looks through toy microscope then observes",
+  "label": "video",
+  "group": "vatex:P9dC44uaRME_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#284"
+ },
+ {
+  "query": "man pliers hook attack wires fishing",
+  "label": "video",
+  "group": "vatex:gHf8NAY7GYE_000447_000457",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#285"
+ },
+ {
+  "query": "person riding mechanical bull indoors",
+  "label": "video",
+  "group": "vatex:P1IJFOpUZAc_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#286"
+ },
+ {
+  "query": "boy on lawnmower pulls past camera street footage",
+  "label": "video",
+  "group": "vatex:IJr83ksSr7I_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#287"
+ },
+ {
+  "query": "smashing gingerbread house with hammer then awesome",
+  "label": "video",
+  "group": "vatex:E9-ZMNl3qmY_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#288"
+ },
+ {
+  "query": "hammering wood with sharp edge indenting",
+  "label": "video",
+  "group": "vatex:ACqrR9G1T-w_000017_000027",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#289"
+ },
+ {
+  "query": "making oversize ribbon christmas tree decorations tutorial",
+  "label": "video",
+  "group": "vatex:eNnDmruTTfQ_000367_000377",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#290"
+ },
+ {
+  "query": "scuba diver on water floor footage",
+  "label": "video",
+  "group": "vatex:vH-eCtxSJyg_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#291"
+ },
+ {
+  "query": "sharpening large knife with stick demonstration",
+  "label": "video",
+  "group": "vatex:xW6hpK-DBMY_000080_000090",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#292"
+ },
+ {
+  "query": "old uniform march street parade reenactment",
+  "label": "video",
+  "group": "vatex:HimTGgI4VQ8_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#293"
+ },
+ {
+  "query": "child harnessed jumping trampoline park",
+  "label": "video",
+  "group": "vatex:0-ZTHLSo_iI_000065_000075",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#294"
+ },
+ {
+  "query": "young man motorbike snapping fingers close up footage",
+  "label": "video",
+  "group": "vatex:jfSHyZpq-CQ_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#295"
+ },
+ {
+  "query": "boy beatboxing in bedroom while practicing",
+  "label": "video",
+  "group": "vatex:Nd_iyajhQFQ_000026_000036",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#296"
+ },
+ {
+  "query": "teen boy swinging rope over mud pit cheers",
+  "label": "video",
+  "group": "vatex:Bb8YBY227Es_000056_000066",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#297"
+ },
+ {
+  "query": "slowly dusting wall slab with cloth close up",
+  "label": "video",
+  "group": "vatex:wGNaOBeul3A_000036_000046",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#298"
+ },
+ {
+  "query": "group cheering man knife throat footage",
+  "label": "video",
+  "group": "vatex:MxBfFe-vl8s_000040_000050",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#299"
+ },
+ {
+  "query": "boy crosses street while another yells",
+  "label": "video",
+  "group": "vatex:j4CKRgv3jUg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#300"
+ },
+ {
+  "query": "men baking dough in oven uniform kneading",
+  "label": "video",
+  "group": "vatex:1EN3io4JoeY_000216_000226",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#301"
+ },
+ {
+  "query": "woman cleaning bathtub properly bathroom tips",
+  "label": "video",
+  "group": "vatex:FKp3AjLsM8A_000079_000089",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#302"
+ },
+ {
+  "query": "eyebrow waxing girl sitting chair close up footage",
+  "label": "video",
+  "group": "vatex:o87ODF1TZQE_000027_000037",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#303"
+ },
+ {
+  "query": "fiddle woman amazing grace summer day",
+  "label": "video",
+  "group": "vatex:S-C86j0keqc_000217_000227",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#304"
+ },
+ {
+  "query": "man making obscene faces grocery store woman",
+  "label": "video",
+  "group": "vatex:FQ3CVI9OHAU_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#305"
+ },
+ {
+  "query": "dad and child picking fruit watering trees garden",
+  "label": "video",
+  "group": "vatex:qDhz5c0PNWc_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#306"
+ },
+ {
+  "query": "village woman selling fruits walking footage",
+  "label": "video",
+  "group": "vatex:CK7SMUa0Plc_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#307"
+ },
+ {
+  "query": "horse brushing stable grooming while",
+  "label": "video",
+  "group": "vatex:7h4QEAFAxZw_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#308"
+ },
+ {
+  "query": "young men playfully jostle chair man falls backward",
+  "label": "video",
+  "group": "vatex:cAxBY04KV2c_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#309"
+ },
+ {
+  "query": "man painting room with tool device",
+  "label": "video",
+  "group": "vatex:LO8OjW7bBds_000048_000058",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#310"
+ },
+ {
+  "query": "girl haircut music playing close up footage",
+  "label": "video",
+  "group": "vatex:c-umqY5HBxo_000113_000123",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#311"
+ },
+ {
+  "query": "parasailing over water three people",
+  "label": "video",
+  "group": "vatex:SgzdiMypGHE_000052_000062",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#312"
+ },
+ {
+  "query": "woman running outdoors field workout morning",
+  "label": "video",
+  "group": "vatex:8YBGHniZSVA_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#313"
+ },
+ {
+  "query": "little boy trying to whistle sitting down",
+  "label": "video",
+  "group": "vatex:o9bTKIYCA9c_000021_000031",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#314"
+ },
+ {
+  "query": "man planing wood close up footage",
+  "label": "video",
+  "group": "vatex:2-ujw4m8-kA_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#315"
+ },
+ {
+  "query": "woman rides mechanical bull black top",
+  "label": "video",
+  "group": "vatex:zaCMAUukjAc_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#316"
+ },
+ {
+  "query": "girls running hill falling funny attempt",
+  "label": "video",
+  "group": "vatex:gjoZic4WjiQ_000012_000022",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#317"
+ },
+ {
+  "query": "man chewing gum blowing bubble woman talking",
+  "label": "video",
+  "group": "vatex:YnbwNagC2xI_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#318"
+ },
+ {
+  "query": "toddler walking with sand in hand footage",
+  "label": "video",
+  "group": "vatex:ISu38J3CU7M_000015_000025",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#319"
+ },
+ {
+  "query": "wool thinning and preparing yarn",
+  "label": "video",
+  "group": "vatex:haMBY5uX4Qs_000099_000109",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#320"
+ },
+ {
+  "query": "man hitting ice cube stick bug",
+  "label": "video",
+  "group": "vatex:iIH9dyhPNhQ_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#321"
+ },
+ {
+  "query": "woman black shirt shorts standing dirt grass field",
+  "label": "video",
+  "group": "vatex:PeFrL-rQBnk_000165_000175",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#322"
+ },
+ {
+  "query": "man fills beer bottle casket suspenders footage",
+  "label": "video",
+  "group": "vatex:ODF9n6nJAlw_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#323"
+ },
+ {
+  "query": "cooking with child watching kitchen lesson",
+  "label": "video",
+  "group": "vatex:rPv8mdRQcMg_000963_000973",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#324"
+ },
+ {
+  "query": "man spray painting blue large vehicle exterior",
+  "label": "video",
+  "group": "vatex:_rxOb5aJgmk_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#325"
+ },
+ {
+  "query": "people stomping grapes taking selfies vineyard",
+  "label": "video",
+  "group": "vatex:63rfFPVVwXo_000043_000053",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#326"
+ },
+ {
+  "query": "knitting fail dropped yarn close up footage",
+  "label": "video",
+  "group": "vatex:o1zLQa2zaA4_000243_000253",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#327"
+ },
+ {
+  "query": "tattoo artist tattooing chest while person lies down",
+  "label": "video",
+  "group": "vatex:702CL3eTNzg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#328"
+ },
+ {
+  "query": "girls somersaults matching outfits grass",
+  "label": "video",
+  "group": "vatex:g0A7TXRPies_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#329"
+ },
+ {
+  "query": "mittens poked needle making earrings craft",
+  "label": "video",
+  "group": "vatex:N-LZPc27kjM_000229_000239",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#330"
+ },
+ {
+  "query": "roasting marshmallow over flame fork close up footage",
+  "label": "video",
+  "group": "vatex:1-5_TSdc35I_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#331"
+ },
+ {
+  "query": "dog bath woman washing man talking",
+  "label": "video",
+  "group": "vatex:bdCJ69JY2ro_000078_000088",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#332"
+ },
+ {
+  "query": "man waving behind boat water spray",
+  "label": "video",
+  "group": "vatex:2HQNJ8GrSqY_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#333"
+ },
+ {
+  "query": "incline walking treadmill cardio workout demonstration",
+  "label": "video",
+  "group": "vatex:97g4UgRi5t8_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#334"
+ },
+ {
+  "query": "petrol pump meter reading man filling gas footage",
+  "label": "video",
+  "group": "vatex:9RN4WoMfgoE_000026_000036",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#335"
+ },
+ {
+  "query": "kid skating slips falls hockey goal",
+  "label": "video",
+  "group": "vatex:HdKWhxU5m0g_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#336"
+ },
+ {
+  "query": "person talking on train platform travel",
+  "label": "video",
+  "group": "vatex:1qCyr3DPYnw_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#337"
+ },
+ {
+  "query": "boys dancing playing in snow outside",
+  "label": "video",
+  "group": "vatex:IOKQVcsNVk4_000080_000090",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#338"
+ },
+ {
+  "query": "group exercising together synchronized workout footage",
+  "label": "video",
+  "group": "vatex:0OuQ07pCRHc_000212_000222",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#339"
+ },
+ {
+  "query": "boy drinks then yells in room",
+  "label": "video",
+  "group": "vatex:jeps5nSwq-U_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#340"
+ },
+ {
+  "query": "little girl brushing teeth on kitchen sink",
+  "label": "video",
+  "group": "vatex:Fq_U-t6O7ls_000136_000146",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#341"
+ },
+ {
+  "query": "artistic dancers performing on stage",
+  "label": "video",
+  "group": "vatex:VjKnZ1LlubE_000065_000075",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#342"
+ },
+ {
+  "query": "night mud slog safety gear people footage",
+  "label": "video",
+  "group": "vatex:Yf-1NTG-L0A_000019_000029",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#343"
+ },
+ {
+  "query": "silent movie man sawing bike then shaking hand",
+  "label": "video",
+  "group": "vatex:iEAWgsSvJAE_000023_000033",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#344"
+ },
+ {
+  "query": "biker daring narrow hanging bridge river crossing",
+  "label": "video",
+  "group": "vatex:5Jm0DJqRr2A_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#345"
+ },
+ {
+  "query": "man handling electronic device box indoors",
+  "label": "video",
+  "group": "vatex:8gvvRHbMRIg_000016_000026",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#346"
+ },
+ {
+  "query": "woman lifting heavy weights overhead effort slow motion footage",
+  "label": "video",
+  "group": "vatex:0JezC4KDo-k_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#347"
+ },
+ {
+  "query": "skateboarding music video street downhill",
+  "label": "video",
+  "group": "vatex:XD7oMnLuI8Q_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#348"
+ },
+ {
+  "query": "man hugging friend looking sky outdoors",
+  "label": "video",
+  "group": "vatex:i-3KZaTDuWg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#349"
+ },
+ {
+  "query": "man hoisting self ceiling ropes pulleys room",
+  "label": "video",
+  "group": "vatex:aUM5lSD_g-w_000052_000062",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#350"
+ },
+ {
+  "query": "snow plow blowing snow into dump truck footage",
+  "label": "video",
+  "group": "vatex:EEMcAHWRTHU_000048_000058",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#351"
+ },
+ {
+  "query": "man plays hopscotch with drink",
+  "label": "video",
+  "group": "vatex:FdJt0Hbn7ZE_000022_000032",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#352"
+ },
+ {
+  "query": "man rolling linoleum floor hands knees",
+  "label": "video",
+  "group": "vatex:ZK_1jqvgg-g_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#353"
+ },
+ {
+  "query": "little girl pretending talk mobile phone indoors",
+  "label": "video",
+  "group": "vatex:YUyureRGLAA_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#354"
+ },
+ {
+  "query": "woman getting hair brushed close up footage",
+  "label": "video",
+  "group": "vatex:3nhUQtCrpQc_000262_000272",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#355"
+ },
+ {
+  "query": "roller skate trick demonstration man skates then moves",
+  "label": "video",
+  "group": "vatex:urQP3t9vhNg_000020_000030",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#356"
+ },
+ {
+  "query": "slackline setup between two trees tutorial",
+  "label": "video",
+  "group": "vatex:D297atE3gag_000203_000213",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#357"
+ },
+ {
+  "query": "man fails blowing out cake candles indoors",
+  "label": "video",
+  "group": "vatex:CnHKmtkBBs8_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#358"
+ },
+ {
+  "query": "people horses mules mountain side footage",
+  "label": "video",
+  "group": "vatex:C3zTIW7jRJc_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#359"
+ },
+ {
+  "query": "young man photographing while someone naps",
+  "label": "video",
+  "group": "vatex:0mcbkruL7r4_000158_000168",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#360"
+ },
+ {
+  "query": "archaeologists digging forest ancient ruins uncovering",
+  "label": "video",
+  "group": "vatex:BGjbcEVCDFU_000329_000339",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#361"
+ },
+ {
+  "query": "woman brushing small horse grooming barn",
+  "label": "video",
+  "group": "vatex:LW0ck77OMTM_000033_000043",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#362"
+ },
+ {
+  "query": "boy snowboarding down snowy mountain footage",
+  "label": "video",
+  "group": "vatex:dhjUIvHSlKw_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#363"
+ },
+ {
+  "query": "woman ironing fabric on board while pressing",
+  "label": "video",
+  "group": "vatex:B4Zk7uw432k_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#364"
+ },
+ {
+  "query": "breakdancing dimly lit room tv monitors",
+  "label": "video",
+  "group": "vatex:EDo0d6HMV1k_000041_000051",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#365"
+ },
+ {
+  "query": "woman preparing dish with forks and syrup",
+  "label": "video",
+  "group": "vatex:8fy2AtExBoA_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#366"
+ },
+ {
+  "query": "man polishing shoes with cloth ground footage",
+  "label": "video",
+  "group": "vatex:bqHFdldKo-k_000922_000932",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#367"
+ },
+ {
+  "query": "boy tests headlamp white red light",
+  "label": "video",
+  "group": "vatex:O45kdm2N0kc_000181_000191",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#368"
+ },
+ {
+  "query": "young woman hurdling running track jump",
+  "label": "video",
+  "group": "vatex:qd6ZbSabjQA_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#369"
+ },
+ {
+  "query": "little girl cartwheel talking indoors",
+  "label": "video",
+  "group": "vatex:Tf5OPAYaoCc_000029_000039",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#370"
+ },
+ {
+  "query": "boys playing instruments convention table footage",
+  "label": "video",
+  "group": "vatex:WUw4QgSqjCA_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#371"
+ },
+ {
+  "query": "man plays guitar on couch while sitting",
+  "label": "video",
+  "group": "vatex:Evx1mAM8NrY_000076_000086",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#372"
+ },
+ {
+  "query": "colored batter pancakes pouring artful design",
+  "label": "video",
+  "group": "vatex:TqbAGM4lX4U_000051_000061",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#373"
+ },
+ {
+  "query": "man break dancing in shorts crowd",
+  "label": "video",
+  "group": "vatex:0EojNazUJ9U_000062_000072",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#374"
+ },
+ {
+  "query": "elderly group singing happy birthday woman footage",
+  "label": "video",
+  "group": "vatex:uy5TENZk10I_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#375"
+ },
+ {
+  "query": "man pushes sanding machine while bag inflates",
+  "label": "video",
+  "group": "vatex:YbqVivLaWw4_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#376"
+ },
+ {
+  "query": "group dancing on stage energetic performance",
+  "label": "video",
+  "group": "vatex:J83QgPQQPhQ_000026_000036",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#377"
+ },
+ {
+  "query": "woman vacuuming floor then leaving it",
+  "label": "video",
+  "group": "vatex:2KsKfc2TcEU_000063_000073",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#378"
+ },
+ {
+  "query": "young adults snowball fight campus footage",
+  "label": "video",
+  "group": "vatex:3su234u58DA_000172_000182",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#379"
+ },
+ {
+  "query": "couples learning to dance in studio mirrors",
+  "label": "video",
+  "group": "vatex:wbOD_G3ttgU_000083_000093",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#380"
+ },
+ {
+  "query": "man golfing crowd watching swing action",
+  "label": "video",
+  "group": "vatex:8oe3ORu8-t4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#381"
+ },
+ {
+  "query": "men hitting wood on ground breaking",
+  "label": "video",
+  "group": "vatex:_4TY2CTWiRI_000059_000069",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#382"
+ },
+ {
+  "query": "heavy weight squat lifting gym footage slow motion",
+  "label": "video",
+  "group": "vatex:2qNxEfK-yN0_000049_000059",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#383"
+ },
+ {
+  "query": "bartenders pouring drinks to customers while serving",
+  "label": "video",
+  "group": "vatex:5eAmn18L0OY_000045_000055",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#384"
+ },
+ {
+  "query": "man holding container mining site digging",
+  "label": "video",
+  "group": "vatex:ur4YjPkzLi4_000233_000243",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#385"
+ },
+ {
+  "query": "man blue shirt reading newspaper outdoors",
+  "label": "video",
+  "group": "vatex:Y-1GDSTDqTQ_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#386"
+ },
+ {
+  "query": "woman licking lollipop sexy slow motion close up",
+  "label": "video",
+  "group": "vatex:WASSmFKNVc4_000189_000199",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#387"
+ },
+ {
+  "query": "man getting sling on arm",
+  "label": "video",
+  "group": "vatex:iJT_k-VD08k_000010_000020",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#388"
+ },
+ {
+  "query": "cleaning sediment from large hard object tool",
+  "label": "video",
+  "group": "vatex:Ekqh_qkOvfU_000542_000552",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#389"
+ },
+ {
+  "query": "girl interviews civil war reenactor union officer",
+  "label": "video",
+  "group": "vatex:2LPE0KU05-Y_000089_000099",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#390"
+ },
+ {
+  "query": "man balancing bottle flip hand slow motion footage",
+  "label": "video",
+  "group": "vatex:fEp09CGRUTg_000060_000070",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#391"
+ },
+ {
+  "query": "woman brushing horse talking to horse",
+  "label": "video",
+  "group": "vatex:oh4oT0lD97w_000007_000017",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#392"
+ },
+ {
+  "query": "dancers encouraging arm pumper jumper arm bender",
+  "label": "video",
+  "group": "vatex:u0jpEe8Kn7w_000066_000076",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#393"
+ },
+ {
+  "query": "sped up gift wrapping tutorial step by step",
+  "label": "video",
+  "group": "vatex:I3URfattavI_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#394"
+ },
+ {
+  "query": "street performer crowd reaction talking footage",
+  "label": "video",
+  "group": "vatex:kWWDhZsV4Es_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#395"
+ },
+ {
+  "query": "person mounts horse while moving around fence",
+  "label": "video",
+  "group": "vatex:6Ytix-hlMzc_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#396"
+ },
+ {
+  "query": "hammering steps excavation chamber rock breaking",
+  "label": "video",
+  "group": "vatex:PdpR-z-y4Mg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#397"
+ },
+ {
+  "query": "man lifting heavy weights bar waist drop gym",
+  "label": "video",
+  "group": "vatex:q4owm3Er7d8_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#398"
+ },
+ {
+  "query": "man trike snowboard fall dog near footage",
+  "label": "video",
+  "group": "vatex:g63r5yW3WJY_000015_000025",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#399"
+ },
+ {
+  "query": "man nails tire then interview foreign language",
+  "label": "video",
+  "group": "vatex:xlbnVWfHdr8_000095_000105",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#400"
+ },
+ {
+  "query": "man sandblasting rock sculptures powerful hose",
+  "label": "video",
+  "group": "vatex:v-aqP5aP4g0_000015_000025",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#401"
+ },
+ {
+  "query": "man running track jumps into sand",
+  "label": "video",
+  "group": "vatex:5379yXlh9og_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#402"
+ },
+ {
+  "query": "woman copying book machine demonstration footage",
+  "label": "video",
+  "group": "vatex:_jy2A6qk_kM_000015_000025",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#403"
+ },
+ {
+  "query": "little girl picking in vine bushes",
+  "label": "video",
+  "group": "vatex:oHzB-BFvQzM_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#404"
+ },
+ {
+  "query": "man ironing shirt in bathroom close up",
+  "label": "video",
+  "group": "vatex:Rnta1wIPe1s_000196_000206",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#405"
+ },
+ {
+  "query": "pole vaulter breaks pole falling track meet",
+  "label": "video",
+  "group": "vatex:2hUA3xzwpJs_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#406"
+ },
+ {
+  "query": "boys throwing rocks river boomerang style footage",
+  "label": "video",
+  "group": "vatex:CRqqGYYBLvc_000006_000016",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#407"
+ },
+ {
+  "query": "man swallows sword then push up",
+  "label": "video",
+  "group": "vatex:jsltYtLEKoY_000005_000015",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#408"
+ },
+ {
+  "query": "boy eating chips older boy encourages video start",
+  "label": "video",
+  "group": "vatex:IDYX82M1XPo_000036_000046",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#409"
+ },
+ {
+  "query": "family hanging ornaments on christmas tree",
+  "label": "video",
+  "group": "vatex:vjG6rNAiOLw_000029_000039",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#410"
+ },
+ {
+  "query": "cat watching cat tricks video footage",
+  "label": "video",
+  "group": "vatex:Ybld2zl4NS8_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#411"
+ },
+ {
+  "query": "girl hurdles then high jump explanation",
+  "label": "video",
+  "group": "vatex:z8Q-s8AthrA_000002_000012",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#412"
+ },
+ {
+  "query": "weighing food in plastic bag on scale",
+  "label": "video",
+  "group": "vatex:Z-ELJyd800U_000127_000137",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#413"
+ },
+ {
+  "query": "man bending steel bar bare hands workshop",
+  "label": "video",
+  "group": "vatex:5YNqhjkMywo_000005_000015",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#414"
+ },
+ {
+  "query": "man smoking vape on couch with friend footage",
+  "label": "video",
+  "group": "vatex:_oAKCHh_Av4_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#415"
+ },
+ {
+  "query": "person throws object into water dock",
+  "label": "video",
+  "group": "vatex:V8bwMu1BFhw_000008_000018",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#416"
+ },
+ {
+  "query": "girl moonwalking backward on snowy road",
+  "label": "video",
+  "group": "vatex:_5loyvwKrb0_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#417"
+ },
+ {
+  "query": "scrambling eggs in pan kitchen",
+  "label": "video",
+  "group": "vatex:t-UeQCjC11o_000003_000013",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#418"
+ },
+ {
+  "query": "toy train track building bridge idea footage",
+  "label": "video",
+  "group": "vatex:22glIZfA9R4_000115_000125",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#419"
+ },
+ {
+  "query": "boy falls off dog while sitting",
+  "label": "video",
+  "group": "vatex:7GiHkgsemGY_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#420"
+ },
+ {
+  "query": "man swinging on swing outside jeans fun",
+  "label": "video",
+  "group": "vatex:FbpBmq5-a_A_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#421"
+ },
+ {
+  "query": "man falls asleep drooling sweatshirt bedroom",
+  "label": "video",
+  "group": "vatex:n0tTYTSg4Os_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#422"
+ },
+ {
+  "query": "toddler drinking water walker playing with dad close up footage",
+  "label": "video",
+  "group": "vatex:BxKLO_y8gBU_000077_000087",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#423"
+ },
+ {
+  "query": "black ballet dancer on black floor",
+  "label": "video",
+  "group": "vatex:z9r-lQd_Ff8_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#424"
+ },
+ {
+  "query": "man lat pull down workout gym exercise",
+  "label": "video",
+  "group": "vatex:81FISupw6KA_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#425"
+ },
+ {
+  "query": "man sharpening knife on machine indoors",
+  "label": "video",
+  "group": "vatex:31rIxx-7KvQ_000040_000050",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#426"
+ },
+ {
+  "query": "woman making bow with tools on table close up",
+  "label": "video",
+  "group": "vatex:HFxj1Q1fRDU_000073_000083",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#427"
+ },
+ {
+  "query": "children look door then wheelchair woman enters",
+  "label": "video",
+  "group": "vatex:Ljyd7jUhtOc_000063_000073",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#428"
+ },
+ {
+  "query": "man sledding into water screaming brake",
+  "label": "video",
+  "group": "vatex:olcn2lYN2P4_000001_000011",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#429"
+ },
+ {
+  "query": "boy showing phone talking indoors",
+  "label": "video",
+  "group": "vatex:Y0zwBnxzd1I_000027_000037",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#430"
+ },
+ {
+  "query": "kids playing ball outside sports ground footage",
+  "label": "video",
+  "group": "vatex:g-8em4Q6LGU_000042_000052",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#431"
+ },
+ {
+  "query": "attach sweeper handle then use tool",
+  "label": "video",
+  "group": "vatex:v8DNLQVCPuY_000065_000075",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#432"
+ },
+ {
+  "query": "helping thomas tank engine toy on tracks",
+  "label": "video",
+  "group": "vatex:OLTQ_XjVfO8_000579_000589",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#433"
+ },
+ {
+  "query": "people picking up litter with grabbers fenced area",
+  "label": "video",
+  "group": "vatex:FXYGhLrkBgI_000027_000037",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#434"
+ },
+ {
+  "query": "man pours concrete outside boxed area footage",
+  "label": "video",
+  "group": "vatex:0ylhLnuMg8g_000053_000063",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#435"
+ },
+ {
+  "query": "man with facial deformity reading paper",
+  "label": "video",
+  "group": "vatex:NnxPzi0hYuw_000055_000065",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#436"
+ },
+ {
+  "query": "woman stirring scrambled eggs in skillet",
+  "label": "video",
+  "group": "vatex:2BfV0Fkz_hg_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#437"
+ },
+ {
+  "query": "old man playing bagpipes indoors alone",
+  "label": "video",
+  "group": "vatex:U7AVv6ONUoY_000011_000021",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#438"
+ },
+ {
+  "query": "men look inside refrigerator footage close up",
+  "label": "video",
+  "group": "vatex:BxgWZBhSGE4_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#439"
+ },
+ {
+  "query": "factory workers wearing masks breathing while working",
+  "label": "video",
+  "group": "vatex:v2Hr1CH-yb0_000076_000086",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#440"
+ },
+ {
+  "query": "boy talking mouth full snack bag show",
+  "label": "video",
+  "group": "vatex:XnuUuUq-DYE_000058_000068",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#441"
+ },
+ {
+  "query": "man playing mandolin picking notes indoors",
+  "label": "video",
+  "group": "vatex:e_E3Nr0yljU_000009_000019",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#442"
+ },
+ {
+  "query": "man holding paper card throw attempt footage",
+  "label": "video",
+  "group": "vatex:wHxBcTJB1F8_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#443"
+ },
+ {
+  "query": "juggling axe fire knife skills",
+  "label": "video",
+  "group": "vatex:Q7mzAT5xlwU_000023_000033",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#444"
+ },
+ {
+  "query": "man riding mechanical bull outdoors music crowd",
+  "label": "video",
+  "group": "vatex:O-52wwarhPw_000045_000055",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#445"
+ },
+ {
+  "query": "fat woman combs horse in white dress",
+  "label": "video",
+  "group": "vatex:nhLHqlb9IUQ_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#446"
+ },
+ {
+  "query": "man jumping jacks sideways field footage",
+  "label": "video",
+  "group": "vatex:J8seLvL5KPY_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#447"
+ },
+ {
+  "query": "person tossing and turning in bed",
+  "label": "video",
+  "group": "vatex:xsG4N0-Lank_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#448"
+ },
+ {
+  "query": "people drinking loud music table background",
+  "label": "video",
+  "group": "vatex:WpGBC2ITQdI_000000_000010",
+  "origin": "phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test-00000-of-00001.parquet#449"
+ },
+ {
+  "query": "bench shadow cross outdoor park",
+  "label": "image",
+  "group": "coco:150867",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#150"
+ },
+ {
+  "query": "large bird on wooden bench photo",
+  "label": "image",
+  "group": "coco:153946",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#151"
+ },
+ {
+  "query": "girl in dress on park bench outdoors",
+  "label": "image",
+  "group": "coco:483008",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#152"
+ },
+ {
+  "query": "man holding model airplane in air",
+  "label": "image",
+  "group": "coco:424102",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#153"
+ },
+ {
+  "query": "steam from metal post daytime outdoor",
+  "label": "image",
+  "group": "coco:168194",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#154"
+ },
+ {
+  "query": "giraffe peeking over bushes wildlife photo",
+  "label": "image",
+  "group": "coco:101418",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#155"
+ },
+ {
+  "query": "giraffes walking through grass and trees",
+  "label": "image",
+  "group": "coco:445528",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#156"
+ },
+ {
+  "query": "giraffes savanna trees wildlife",
+  "label": "image",
+  "group": "coco:334080",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#157"
+ },
+ {
+  "query": "giraffe alone dry field savanna animal",
+  "label": "image",
+  "group": "coco:108627",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#158"
+ },
+ {
+  "query": "giraffes zoo city background photo",
+  "label": "image",
+  "group": "coco:122108",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#159"
+ },
+ {
+  "query": "brown winter hat on bench near frozen grass",
+  "label": "image",
+  "group": "coco:157032",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#160"
+ },
+ {
+  "query": "giraffes touching necks rubbing heads",
+  "label": "image",
+  "group": "coco:326511",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#161"
+ },
+ {
+  "query": "little girl playing giraffe stick outdoors",
+  "label": "image",
+  "group": "coco:345781",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#162"
+ },
+ {
+  "query": "sheep in snowy misty field photo",
+  "label": "image",
+  "group": "coco:371029",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#163"
+ },
+ {
+  "query": "baby giraffe looking at camera savanna background",
+  "label": "image",
+  "group": "coco:145179",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#164"
+ },
+ {
+  "query": "squatting giraffe green field",
+  "label": "image",
+  "group": "coco:170850",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#165"
+ },
+ {
+  "query": "skateboard in middle of rows of seats",
+  "label": "image",
+  "group": "coco:77375",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#166"
+ },
+ {
+  "query": "sheared sheep walking away from wool pile photo",
+  "label": "image",
+  "group": "coco:525589",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#167"
+ },
+ {
+  "query": "giraffe in grassy forest with trees behind",
+  "label": "image",
+  "group": "coco:560628",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#168"
+ },
+ {
+  "query": "street people traffic light background",
+  "label": "image",
+  "group": "coco:212091",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#169"
+ },
+ {
+  "query": "people near strange colorful outdoor sculpture",
+  "label": "image",
+  "group": "coco:18885",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#170"
+ },
+ {
+  "query": "bus parked on street photo",
+  "label": "image",
+  "group": "coco:167603",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#171"
+ },
+ {
+  "query": "bench on path near green field",
+  "label": "image",
+  "group": "coco:225750",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#172"
+ },
+ {
+  "query": "dirt road street sign sky background",
+  "label": "image",
+  "group": "coco:155845",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#173"
+ },
+ {
+  "query": "city street transit buses lined up colorful vehicles",
+  "label": "image",
+  "group": "coco:215481",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#174"
+ },
+ {
+  "query": "bus intersection traffic light street photography",
+  "label": "image",
+  "group": "coco:136461",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#175"
+ },
+ {
+  "query": "giraffes and ostriches in enclosure",
+  "label": "image",
+  "group": "coco:259446",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#176"
+ },
+ {
+  "query": "large giraffes walking together savanna scene",
+  "label": "image",
+  "group": "coco:412198",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#177"
+ },
+ {
+  "query": "black and white mountain goats snow capped mountains",
+  "label": "image",
+  "group": "coco:277854",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#178"
+ },
+ {
+  "query": "snow on park benches daytime photo",
+  "label": "image",
+  "group": "coco:160163",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#179"
+ },
+ {
+  "query": "street signal hanging from high electrical wire",
+  "label": "image",
+  "group": "coco:556801",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#180"
+ },
+ {
+  "query": "bus passengers standing next to parked bus",
+  "label": "image",
+  "group": "coco:219025",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#181"
+ },
+ {
+  "query": "row of colorful transit buses in parking lot",
+  "label": "image",
+  "group": "coco:147303",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#182"
+ },
+ {
+  "query": "lloyd milly bench memorial photo",
+  "label": "image",
+  "group": "coco:540988",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#183"
+ },
+ {
+  "query": "sheep with ear tags in grass field",
+  "label": "image",
+  "group": "coco:388754",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#184"
+ },
+ {
+  "query": "man on green bench outdoors",
+  "label": "image",
+  "group": "coco:265709",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#185"
+ },
+ {
+  "query": "woolen cap on red fire hydrant sidewalk",
+  "label": "image",
+  "group": "coco:303291",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#186"
+ },
+ {
+  "query": "yellow black fire hydrant dirt field photo",
+  "label": "image",
+  "group": "coco:505126",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#187"
+ },
+ {
+  "query": "red open top double decker bus",
+  "label": "image",
+  "group": "coco:246446",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#188"
+ },
+ {
+  "query": "grey brick building city street view",
+  "label": "image",
+  "group": "coco:210932",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#189"
+ },
+ {
+  "query": "yellow school bus street driving photograph",
+  "label": "image",
+  "group": "coco:160559",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#190"
+ },
+ {
+  "query": "red double decker bus street photo",
+  "label": "image",
+  "group": "coco:492386",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#191"
+ },
+ {
+  "query": "faded red fire hydrant in green grass field",
+  "label": "image",
+  "group": "coco:496283",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#192"
+ },
+ {
+  "query": "woman park bench contemplative mood",
+  "label": "image",
+  "group": "coco:351430",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#193"
+ },
+ {
+  "query": "toddler climbing wooden bench outdoor promenade",
+  "label": "image",
+  "group": "coco:8649",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#194"
+ },
+ {
+  "query": "old army truck yellow fire hydrant photo",
+  "label": "image",
+  "group": "coco:85685",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#195"
+ },
+ {
+  "query": "man walking near yellow fire hydrant street",
+  "label": "image",
+  "group": "coco:483751",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#196"
+ },
+ {
+  "query": "abandoned large empty building decay",
+  "label": "image",
+  "group": "coco:186233",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#197"
+ },
+ {
+  "query": "giraffes running grass field savanna wildlife",
+  "label": "image",
+  "group": "coco:109424",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#198"
+ },
+ {
+  "query": "giraffes in grass photo wildlife savanna",
+  "label": "image",
+  "group": "coco:348850",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#199"
+ },
+ {
+  "query": "giraffes next to bushes savanna wildlife",
+  "label": "image",
+  "group": "coco:127204",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#200"
+ },
+ {
+  "query": "giraffes in fence with trees",
+  "label": "image",
+  "group": "coco:49845",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#201"
+ },
+ {
+  "query": "rams fighting highway wilderness wild animals",
+  "label": "image",
+  "group": "coco:338819",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#202"
+ },
+ {
+  "query": "small giraffe in dirt field photo",
+  "label": "image",
+  "group": "coco:124815",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#203"
+ },
+ {
+  "query": "cute girl next to busted fire hydrant",
+  "label": "image",
+  "group": "coco:54254",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#204"
+ },
+ {
+  "query": "girls by spraying fire hydrant",
+  "label": "image",
+  "group": "coco:555120",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#205"
+ },
+ {
+  "query": "red double decker buses driving down road",
+  "label": "image",
+  "group": "coco:280778",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#206"
+ },
+ {
+  "query": "red fire hydrant sidewalk road photo",
+  "label": "image",
+  "group": "coco:13352",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#207"
+ },
+ {
+  "query": "dog on sandy beach near ocean",
+  "label": "image",
+  "group": "coco:132420",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#208"
+ },
+ {
+  "query": "giraffes window looking wildlife",
+  "label": "image",
+  "group": "coco:367449",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#209"
+ },
+ {
+  "query": "fluffy bird on grey rock outside house",
+  "label": "image",
+  "group": "coco:548562",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#210"
+ },
+ {
+  "query": "birds on table photo overhead view",
+  "label": "image",
+  "group": "coco:427491",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#211"
+ },
+ {
+  "query": "seagulls on cafe table with food squawking",
+  "label": "image",
+  "group": "coco:525721",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#212"
+ },
+ {
+  "query": "white sheep grazing grassy field",
+  "label": "image",
+  "group": "coco:18736",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#213"
+ },
+ {
+  "query": "giraffe in green bushes savanna wildlife",
+  "label": "image",
+  "group": "coco:391426",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#214"
+ },
+ {
+  "query": "green transit bus at bus stop photo",
+  "label": "image",
+  "group": "coco:221615",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#215"
+ },
+ {
+  "query": "double decker bus driving down street",
+  "label": "image",
+  "group": "coco:520451",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#216"
+ },
+ {
+  "query": "street sign stop sign road view",
+  "label": "image",
+  "group": "coco:193094",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#217"
+ },
+ {
+  "query": "window reflection building street glass",
+  "label": "image",
+  "group": "coco:507934",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#218"
+ },
+ {
+  "query": "30th street sign city street view",
+  "label": "image",
+  "group": "coco:453287",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#219"
+ },
+ {
+  "query": "pedestrians next to graffiti wall and billboard",
+  "label": "image",
+  "group": "coco:177976",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#220"
+ },
+ {
+  "query": "woman in dress walking street bag",
+  "label": "image",
+  "group": "coco:498943",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#221"
+ },
+ {
+  "query": "white bird flying over water",
+  "label": "image",
+  "group": "coco:463172",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#222"
+ },
+ {
+  "query": "black and white street photo man walking with umbrellas",
+  "label": "image",
+  "group": "coco:270715",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#223"
+ },
+ {
+  "query": "owl on tree branch nature wildlife",
+  "label": "image",
+  "group": "coco:67674",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#224"
+ },
+ {
+  "query": "overflowing trash can person walking past",
+  "label": "image",
+  "group": "coco:10581",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#225"
+ },
+ {
+  "query": "woman sunglasses hat water paddleboat sunny day",
+  "label": "image",
+  "group": "coco:146049",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#226"
+ },
+ {
+  "query": "birds flying at viewer painting close up",
+  "label": "image",
+  "group": "coco:533050",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#227"
+ },
+ {
+  "query": "lego train passing lego conductor",
+  "label": "image",
+  "group": "coco:521772",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#228"
+ },
+ {
+  "query": "railroad crossing stop sign square",
+  "label": "image",
+  "group": "coco:180220",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#229"
+ },
+ {
+  "query": "dog near wall hat sidewalk items",
+  "label": "image",
+  "group": "coco:267516",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#230"
+ },
+ {
+  "query": "big pretty birds tall grass nature photo",
+  "label": "image",
+  "group": "coco:91160",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#231"
+ },
+ {
+  "query": "bird cage next to driveway side",
+  "label": "image",
+  "group": "coco:224794",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#232"
+ },
+ {
+  "query": "horse handlers on racetrack",
+  "label": "image",
+  "group": "coco:255123",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#233"
+ },
+ {
+  "query": "sunlit fast train motion blur railway tracks",
+  "label": "image",
+  "group": "coco:36448",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#234"
+ },
+ {
+  "query": "window drawing bushes trees outdoor scene",
+  "label": "image",
+  "group": "coco:192764",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#235"
+ },
+ {
+  "query": "man riding horse next to stone building green field",
+  "label": "image",
+  "group": "coco:208261",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#236"
+ },
+ {
+  "query": "teddy bears couple dressed sweet photo",
+  "label": "image",
+  "group": "coco:463596",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#237"
+ },
+ {
+  "query": "street sign blurry urban background",
+  "label": "image",
+  "group": "coco:487399",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#238"
+ },
+ {
+  "query": "hanging shelf with various hats picture",
+  "label": "image",
+  "group": "coco:221380",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#239"
+ },
+ {
+  "query": "black bird on tree branch relaxing",
+  "label": "image",
+  "group": "coco:74477",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#240"
+ },
+ {
+  "query": "train red light city tracks still",
+  "label": "image",
+  "group": "coco:74533",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#241"
+ },
+ {
+  "query": "traffic light street signs urban intersection",
+  "label": "image",
+  "group": "coco:412632",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#242"
+ },
+ {
+  "query": "bird on top of branch nature photo",
+  "label": "image",
+  "group": "coco:188637",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#243"
+ },
+ {
+  "query": "no left turn sign third ave street sign",
+  "label": "image",
+  "group": "coco:307264",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#244"
+ },
+ {
+  "query": "canadian goose flock close up",
+  "label": "image",
+  "group": "coco:80406",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#245"
+ },
+ {
+  "query": "street signs directions urban setting metal white",
+  "label": "image",
+  "group": "coco:327628",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#246"
+ },
+ {
+  "query": "boxes near computer monitor on floor photo",
+  "label": "image",
+  "group": "coco:465153",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#247"
+ },
+ {
+  "query": "pole with various signs attached",
+  "label": "image",
+  "group": "coco:75256",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#248"
+ },
+ {
+  "query": "baseball hat cake on base",
+  "label": "image",
+  "group": "coco:138514",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#249"
+ },
+ {
+  "query": "large white bird flying over blue water",
+  "label": "image",
+  "group": "coco:203744",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#250"
+ },
+ {
+  "query": "orange blue train tracks descending photo",
+  "label": "image",
+  "group": "coco:425709",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#251"
+ },
+ {
+  "query": "crowded open train people inside",
+  "label": "image",
+  "group": "coco:20308",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#252"
+ },
+ {
+  "query": "old buildings stoplight street view",
+  "label": "image",
+  "group": "coco:510207",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#253"
+ },
+ {
+  "query": "mini train people coats hats outdoors track",
+  "label": "image",
+  "group": "coco:361059",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#254"
+ },
+ {
+  "query": "red train on railroad tracks photo",
+  "label": "image",
+  "group": "coco:204572",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#255"
+ },
+ {
+  "query": "train pulling into station near sign",
+  "label": "image",
+  "group": "coco:69242",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#256"
+ },
+ {
+  "query": "colorful bird on small branch",
+  "label": "image",
+  "group": "coco:210679",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#257"
+ },
+ {
+  "query": "hanging sign making business storefront wood",
+  "label": "image",
+  "group": "coco:262623",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#258"
+ },
+ {
+  "query": "white van forest parking lot photo",
+  "label": "image",
+  "group": "coco:87135",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#259"
+ },
+ {
+  "query": "train on tracks following route",
+  "label": "image",
+  "group": "coco:297510",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#260"
+ },
+ {
+  "query": "light pole colorful banner street scene",
+  "label": "image",
+  "group": "coco:31604",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#261"
+ },
+ {
+  "query": "two way street stay right sign road",
+  "label": "image",
+  "group": "coco:424982",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#262"
+ },
+ {
+  "query": "give way sign blue directional sign roadside photo",
+  "label": "image",
+  "group": "coco:469556",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#263"
+ },
+ {
+  "query": "blue and white train on tracks driving",
+  "label": "image",
+  "group": "coco:559024",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#264"
+ },
+ {
+  "query": "orange black train engine train yard",
+  "label": "image",
+  "group": "coco:227490",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#265"
+ },
+ {
+  "query": "train on tracks through town street",
+  "label": "image",
+  "group": "coco:570618",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#266"
+ },
+ {
+  "query": "train car next to white fence photo",
+  "label": "image",
+  "group": "coco:266623",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#267"
+ },
+ {
+  "query": "person on platform train speeding past",
+  "label": "image",
+  "group": "coco:79354",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#268"
+ },
+ {
+  "query": "steam train black and white tracks monochrome",
+  "label": "image",
+  "group": "coco:61048",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#269"
+ },
+ {
+  "query": "little boy thomas train toy indoors",
+  "label": "image",
+  "group": "coco:200764",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#270"
+ },
+ {
+  "query": "stop sign street sign neighborhood intersection photo",
+  "label": "image",
+  "group": "coco:199956",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#271"
+ },
+ {
+  "query": "train next to loading platform train station",
+  "label": "image",
+  "group": "coco:25695",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#272"
+ },
+ {
+  "query": "stop sign trees background still life",
+  "label": "image",
+  "group": "coco:290511",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#273"
+ },
+ {
+  "query": "bunk beds inside van near sidewalk",
+  "label": "image",
+  "group": "coco:176008",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#274"
+ },
+ {
+  "query": "grey paint stop sign close up photo",
+  "label": "image",
+  "group": "coco:85339",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#275"
+ },
+ {
+  "query": "stop sign war on it street",
+  "label": "image",
+  "group": "coco:568614",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#276"
+ },
+ {
+  "query": "men placing trash bags into garbage truck",
+  "label": "image",
+  "group": "coco:49643",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#277"
+ },
+ {
+  "query": "oversized truck overloaded road transport",
+  "label": "image",
+  "group": "coco:548183",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#278"
+ },
+ {
+  "query": "dog in car steering wheel picture",
+  "label": "image",
+  "group": "coco:448255",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#279"
+ },
+ {
+  "query": "two trucks parked next to roadside stores",
+  "label": "image",
+  "group": "coco:443749",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#280"
+ },
+ {
+  "query": "cat next to stuffed animal cozy scene",
+  "label": "image",
+  "group": "coco:546013",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#281"
+ },
+ {
+  "query": "zebras in green grass savanna",
+  "label": "image",
+  "group": "coco:487286",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#282"
+ },
+ {
+  "query": "animals standing in a field photo",
+  "label": "image",
+  "group": "coco:133200",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#283"
+ },
+ {
+  "query": "black pickup truck parked in grass",
+  "label": "image",
+  "group": "coco:256778",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#284"
+ },
+ {
+  "query": "red truck in green grass field",
+  "label": "image",
+  "group": "coco:355987",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#285"
+ },
+ {
+  "query": "old dirty yellow mercedes work truck outdoors",
+  "label": "image",
+  "group": "coco:416766",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#286"
+ },
+ {
+  "query": "big truck parked outside on road photo",
+  "label": "image",
+  "group": "coco:535526",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#287"
+ },
+ {
+  "query": "newly married couple in pickup truck bed",
+  "label": "image",
+  "group": "coco:326374",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#288"
+ },
+ {
+  "query": "cat in unzipped bag with collar",
+  "label": "image",
+  "group": "coco:566743",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#289"
+ },
+ {
+  "query": "cattle grazing green grass field",
+  "label": "image",
+  "group": "coco:546031",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#290"
+ },
+ {
+  "query": "food trucks parked in front of city buildings photo",
+  "label": "image",
+  "group": "coco:271870",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#291"
+ },
+ {
+  "query": "trucks driving dirt road rural landscape",
+  "label": "image",
+  "group": "coco:16531",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#292"
+ },
+ {
+  "query": "cat sniffing wine glass still life",
+  "label": "image",
+  "group": "coco:148839",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#293"
+ },
+ {
+  "query": "black cat sniffing wine glass on table",
+  "label": "image",
+  "group": "coco:567627",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#294"
+ },
+ {
+  "query": "brown and white cat on bedspread photo",
+  "label": "image",
+  "group": "coco:334594",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#295"
+ },
+ {
+  "query": "little girl sleeping next to cat pink sheets",
+  "label": "image",
+  "group": "coco:414189",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#296"
+ },
+ {
+  "query": "restaurant patrons waiting for food",
+  "label": "image",
+  "group": "coco:544386",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#297"
+ },
+ {
+  "query": "snowy field trucks winter landscape",
+  "label": "image",
+  "group": "coco:307082",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#298"
+ },
+ {
+  "query": "man fueling airplane side view photo",
+  "label": "image",
+  "group": "coco:155417",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#299"
+ },
+ {
+  "query": "cows walking on grass next to trees",
+  "label": "image",
+  "group": "coco:429685",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#300"
+ },
+ {
+  "query": "small cow metal fence standing",
+  "label": "image",
+  "group": "coco:529602",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#301"
+ },
+ {
+  "query": "brown calf nursing from cow farm",
+  "label": "image",
+  "group": "coco:407936",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#302"
+ },
+ {
+  "query": "cows grazing cloudy field picture",
+  "label": "image",
+  "group": "coco:379279",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#303"
+ },
+ {
+  "query": "tabby cat sleeping in baby cradle",
+  "label": "image",
+  "group": "coco:403144",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#304"
+ },
+ {
+  "query": "mirror selfie person looking at reflection",
+  "label": "image",
+  "group": "coco:287735",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#305"
+ },
+ {
+  "query": "white truck dirt road rural landscape",
+  "label": "image",
+  "group": "coco:504099",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#306"
+ },
+ {
+  "query": "truck roll cage missing tire photo",
+  "label": "image",
+  "group": "coco:228712",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#307"
+ },
+ {
+  "query": "cattle grazing on open field",
+  "label": "image",
+  "group": "coco:412794",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#308"
+ },
+ {
+  "query": "oxen wading through flood water",
+  "label": "image",
+  "group": "coco:498679",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#309"
+ },
+ {
+  "query": "gray russian blue cat on desk computer monitor",
+  "label": "image",
+  "group": "coco:271875",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#310"
+ },
+ {
+  "query": "red truck parked in front of houses photo",
+  "label": "image",
+  "group": "coco:51278",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#311"
+ },
+ {
+  "query": "two cows walking next to each other in field",
+  "label": "image",
+  "group": "coco:30693",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#312"
+ },
+ {
+  "query": "cows grazing green field pasture scene",
+  "label": "image",
+  "group": "coco:328819",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#313"
+ },
+ {
+  "query": "old young animal boat background",
+  "label": "image",
+  "group": "coco:170512",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#314"
+ },
+ {
+  "query": "colorful air rafts floating on water photo",
+  "label": "image",
+  "group": "coco:502964",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#315"
+ },
+ {
+  "query": "cattle next to wooden bridge pasture scene",
+  "label": "image",
+  "group": "coco:197318",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#316"
+ },
+ {
+  "query": "long horned cattle dry grass field",
+  "label": "image",
+  "group": "coco:335866",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#317"
+ },
+ {
+  "query": "woman kneeling brown and white cow field",
+  "label": "image",
+  "group": "coco:203867",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#318"
+ },
+ {
+  "query": "dozen vases scattered still life photo",
+  "label": "image",
+  "group": "coco:43971",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#319"
+ },
+ {
+  "query": "boy in dress shirt next to old car",
+  "label": "image",
+  "group": "coco:66309",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#320"
+ },
+ {
+  "query": "man on grey horse orange sign",
+  "label": "image",
+  "group": "coco:426664",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#321"
+ },
+ {
+  "query": "elephant drinking river birds wildlife africa",
+  "label": "image",
+  "group": "coco:196291",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#322"
+ },
+ {
+  "query": "donald trump book ties plaque display close up",
+  "label": "image",
+  "group": "coco:512845",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#323"
+ },
+ {
+  "query": "bowl of carrots broccoli next to meat plate",
+  "label": "image",
+  "group": "coco:219680",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#324"
+ },
+ {
+  "query": "group photo diverse ages smiling together",
+  "label": "image",
+  "group": "coco:513956",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#325"
+ },
+ {
+  "query": "man hands clasped standing indoors",
+  "label": "image",
+  "group": "coco:341844",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#326"
+ },
+ {
+  "query": "group photo two men two women portrait",
+  "label": "image",
+  "group": "coco:105026",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#327"
+ },
+ {
+  "query": "man woman next to couch indoors",
+  "label": "image",
+  "group": "coco:106652",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#328"
+ },
+ {
+  "query": "decorated parade elephant photo",
+  "label": "image",
+  "group": "coco:243792",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#329"
+ },
+ {
+  "query": "decorated elephant building art india",
+  "label": "image",
+  "group": "coco:496678",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#330"
+ },
+ {
+  "query": "elderly man brown suit tree outdoor portrait photo",
+  "label": "image",
+  "group": "coco:239754",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#331"
+ },
+ {
+  "query": "marina boats orange blue sunset",
+  "label": "image",
+  "group": "coco:47087",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#332"
+ },
+ {
+  "query": "small elephant dirt field landscape",
+  "label": "image",
+  "group": "coco:520343",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#333"
+ },
+ {
+  "query": "elephants herd dirt ground together",
+  "label": "image",
+  "group": "coco:326935",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#334"
+ },
+ {
+  "query": "man relaxed in natural setting portrait photo",
+  "label": "image",
+  "group": "coco:191120",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#335"
+ },
+ {
+  "query": "small rowboat being pushed on lake water",
+  "label": "image",
+  "group": "coco:349129",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#336"
+ },
+ {
+  "query": "fake tie father's day funny photo",
+  "label": "image",
+  "group": "coco:577196",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#337"
+ },
+ {
+  "query": "men around wooden table indoors",
+  "label": "image",
+  "group": "coco:32044",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#338"
+ },
+ {
+  "query": "white blue boat river travel photo",
+  "label": "image",
+  "group": "coco:140426",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#339"
+ },
+ {
+  "query": "covered boat docked narrow waterway",
+  "label": "image",
+  "group": "coco:97747",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#340"
+ },
+ {
+  "query": "large boats on river water",
+  "label": "image",
+  "group": "coco:50658",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#341"
+ },
+ {
+  "query": "woman man flowers standing together outdoors",
+  "label": "image",
+  "group": "coco:263094",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#342"
+ },
+ {
+  "query": "people walking rain street umbrellas photo",
+  "label": "image",
+  "group": "coco:387392",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#343"
+ },
+ {
+  "query": "elephants near water body close together",
+  "label": "image",
+  "group": "coco:80105",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#344"
+ },
+ {
+  "query": "pretty girl umbrellas rain soaked street",
+  "label": "image",
+  "group": "coco:149961",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#345"
+ },
+ {
+  "query": "young boy plaid pants next to chair indoors",
+  "label": "image",
+  "group": "coco:336477",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#346"
+ },
+ {
+  "query": "river boats city background landscape photo",
+  "label": "image",
+  "group": "coco:162077",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#347"
+ },
+ {
+  "query": "luxury ship near small village shore",
+  "label": "image",
+  "group": "coco:232889",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#348"
+ },
+ {
+  "query": "obama framed tie picture",
+  "label": "image",
+  "group": "coco:539631",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#349"
+ },
+ {
+  "query": "business men suits event standing indoors",
+  "label": "image",
+  "group": "coco:580837",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#350"
+ },
+ {
+  "query": "blurry boat person distant photo",
+  "label": "image",
+  "group": "coco:420025",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#351"
+ },
+ {
+  "query": "sunset rowing boat two people dusk",
+  "label": "image",
+  "group": "coco:419310",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#352"
+ },
+ {
+  "query": "men on boat group photo",
+  "label": "image",
+  "group": "coco:450776",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#353"
+ },
+ {
+  "query": "elephants walking dry grass field savanna",
+  "label": "image",
+  "group": "coco:274570",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#354"
+ },
+ {
+  "query": "two yachts on lake photo wide shot",
+  "label": "image",
+  "group": "coco:497522",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#355"
+ },
+ {
+  "query": "kitten sleeping on laptop chimps screen",
+  "label": "image",
+  "group": "coco:515622",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#356"
+ },
+ {
+  "query": "man tied woman mouth tie strangulation",
+  "label": "image",
+  "group": "coco:311933",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#357"
+ },
+ {
+  "query": "couple by empty banquet table after party",
+  "label": "image",
+  "group": "coco:505700",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#358"
+ },
+ {
+  "query": "large white cruise ship harbor photo",
+  "label": "image",
+  "group": "coco:555037",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#359"
+ },
+ {
+  "query": "outdoor cafe tables chairs in front of shop",
+  "label": "image",
+  "group": "coco:63230",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#360"
+ },
+ {
+  "query": "black cat in kitchen sink still life",
+  "label": "image",
+  "group": "coco:502204",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#361"
+ },
+ {
+  "query": "mother baby elephant huddling open field savanna",
+  "label": "image",
+  "group": "coco:190884",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#362"
+ },
+ {
+  "query": "woman holding umbrella standing full body photo",
+  "label": "image",
+  "group": "coco:158105",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#363"
+ },
+ {
+  "query": "boats in harbor cloudy sky background",
+  "label": "image",
+  "group": "coco:128027",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#364"
+ },
+ {
+  "query": "man suit computer desk office setting",
+  "label": "image",
+  "group": "coco:504911",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#365"
+ },
+ {
+  "query": "serious man selfie indoors dark lighting",
+  "label": "image",
+  "group": "coco:129064",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#366"
+ },
+ {
+  "query": "beach scene tents umbrellas people swimming wide shot",
+  "label": "image",
+  "group": "coco:133549",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#367"
+ },
+ {
+  "query": "park tables umbrellas ocean view",
+  "label": "image",
+  "group": "coco:402759",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#368"
+ },
+ {
+  "query": "boat stranded on dry sand beach",
+  "label": "image",
+  "group": "coco:128631",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#369"
+ },
+ {
+  "query": "green beer boat photograph river",
+  "label": "image",
+  "group": "coco:387731",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#370"
+ },
+ {
+  "query": "group of people sitting together candid photo",
+  "label": "image",
+  "group": "coco:129438",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#371"
+ },
+ {
+  "query": "woman umbrella love rain street walking",
+  "label": "image",
+  "group": "coco:23072",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#372"
+ },
+ {
+  "query": "young boy smiling in tie formal portrait",
+  "label": "image",
+  "group": "coco:282485",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#373"
+ },
+ {
+  "query": "rainy city street sun breaking through",
+  "label": "image",
+  "group": "coco:83770",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#374"
+ },
+ {
+  "query": "rainy street tall building urban landscape photo",
+  "label": "image",
+  "group": "coco:173634",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#375"
+ },
+ {
+  "query": "old city canals water architecture view",
+  "label": "image",
+  "group": "coco:510239",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#376"
+ },
+ {
+  "query": "colorful suit smiling man portrait",
+  "label": "image",
+  "group": "coco:278301",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#377"
+ },
+ {
+  "query": "pretty young lady dark umbrella outdoors",
+  "label": "image",
+  "group": "coco:417720",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#378"
+ },
+ {
+  "query": "boats tied up near shore picture",
+  "label": "image",
+  "group": "coco:501358",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#379"
+ },
+ {
+  "query": "steam ship ocean sailing smoke stacks",
+  "label": "image",
+  "group": "coco:388171",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#380"
+ },
+ {
+  "query": "row boat lake people in a line",
+  "label": "image",
+  "group": "coco:576733",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#381"
+ },
+ {
+  "query": "police officers crowd street scene",
+  "label": "image",
+  "group": "coco:469587",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#382"
+ },
+ {
+  "query": "person walking city street with luggage bag photo",
+  "label": "image",
+  "group": "coco:136184",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#383"
+ },
+ {
+  "query": "beach people umbrellas in sand",
+  "label": "image",
+  "group": "coco:216406",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#384"
+ },
+ {
+  "query": "large beach crowd sunny day gathering",
+  "label": "image",
+  "group": "coco:266200",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#385"
+ },
+ {
+  "query": "people pulling luggage airport terminal baggage carts",
+  "label": "image",
+  "group": "coco:317788",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#386"
+ },
+ {
+  "query": "luggage pile snow storm outdoor picture",
+  "label": "image",
+  "group": "coco:114701",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#387"
+ },
+ {
+  "query": "suitcase hat box fur stole on top",
+  "label": "image",
+  "group": "coco:134327",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#388"
+ },
+ {
+  "query": "small gray elephant bridge still life",
+  "label": "image",
+  "group": "coco:38801",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#389"
+ },
+ {
+  "query": "suitcases lined up street corner various colors",
+  "label": "image",
+  "group": "coco:167126",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#390"
+ },
+ {
+  "query": "crowd umbrellas rain soaked street photo",
+  "label": "image",
+  "group": "coco:424439",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#391"
+ },
+ {
+  "query": "candle and cup on counter top",
+  "label": "image",
+  "group": "coco:455877",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#392"
+ },
+ {
+  "query": "puppies playing video game on floor",
+  "label": "image",
+  "group": "coco:569538",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#393"
+ },
+ {
+  "query": "large elephant walking road wild brush savanna",
+  "label": "image",
+  "group": "coco:421658",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#394"
+ },
+ {
+  "query": "people building rocks under umbrella photo",
+  "label": "image",
+  "group": "coco:541767",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#395"
+ },
+ {
+  "query": "tiny elephant walking near cars road",
+  "label": "image",
+  "group": "coco:418099",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#396"
+ },
+ {
+  "query": "luggage cardboard box strapped together",
+  "label": "image",
+  "group": "coco:96975",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#397"
+ },
+ {
+  "query": "people walking outside umbrellas two men no umbrellas",
+  "label": "image",
+  "group": "coco:330952",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#398"
+ },
+ {
+  "query": "couple riding elephant through trees photo",
+  "label": "image",
+  "group": "coco:533504",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#399"
+ },
+ {
+  "query": "elephant lying in green grass",
+  "label": "image",
+  "group": "coco:301362",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#400"
+ },
+ {
+  "query": "red suitcase packed with clothes still life",
+  "label": "image",
+  "group": "coco:241809",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#401"
+ },
+ {
+  "query": "person red umbrella walking city street",
+  "label": "image",
+  "group": "coco:261800",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#402"
+ },
+ {
+  "query": "hand pulling red suitcase on floor photo",
+  "label": "image",
+  "group": "coco:528960",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#403"
+ },
+ {
+  "query": "dog jumping catching toy in air",
+  "label": "image",
+  "group": "coco:539265",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#404"
+ },
+ {
+  "query": "young people luggage bus loading scene",
+  "label": "image",
+  "group": "coco:192866",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#405"
+ },
+ {
+  "query": "tourists near old brick wall travel",
+  "label": "image",
+  "group": "coco:152701",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#406"
+ },
+ {
+  "query": "rainy park men map wheelchair person pushing picture",
+  "label": "image",
+  "group": "coco:334032",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#407"
+ },
+ {
+  "query": "bus under storage junk piled messy",
+  "label": "image",
+  "group": "coco:192576",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#408"
+ },
+ {
+  "query": "suitcase notebooks folded clothes travel packing",
+  "label": "image",
+  "group": "coco:40283",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#409"
+ },
+ {
+  "query": "brown white teddy bear reading book indoors",
+  "label": "image",
+  "group": "coco:107571",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#410"
+ },
+ {
+  "query": "person on driveway near grass photo",
+  "label": "image",
+  "group": "coco:184135",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#411"
+ },
+ {
+  "query": "people with luggage on sidewalk street",
+  "label": "image",
+  "group": "coco:264241",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#412"
+ },
+ {
+  "query": "woman dog cake table still life",
+  "label": "image",
+  "group": "coco:467809",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#413"
+ },
+ {
+  "query": "polar bears resting on rock ledge zoo",
+  "label": "image",
+  "group": "coco:446732",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#414"
+ },
+ {
+  "query": "tan dog lying on blanket staring photo",
+  "label": "image",
+  "group": "coco:153960",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#415"
+ },
+ {
+  "query": "dog under folded comforter on bed",
+  "label": "image",
+  "group": "coco:572243",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#416"
+ },
+ {
+  "query": "boys standing in dirt",
+  "label": "image",
+  "group": "coco:410366",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#417"
+ },
+ {
+  "query": "dog in car side mirror photo",
+  "label": "image",
+  "group": "coco:14757",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#418"
+ },
+ {
+  "query": "person and small dog looking at camera portrait",
+  "label": "image",
+  "group": "coco:544156",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#419"
+ },
+ {
+  "query": "dog on couch holding frisbee in mouth",
+  "label": "image",
+  "group": "coco:88789",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#420"
+ },
+ {
+  "query": "zebras in grassy field",
+  "label": "image",
+  "group": "coco:241887",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#421"
+ },
+ {
+  "query": "zebra yelling at photographer savanna wildlife",
+  "label": "image",
+  "group": "coco:337156",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#422"
+ },
+ {
+  "query": "person frisbee field sportswear action shot",
+  "label": "image",
+  "group": "coco:16314",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#423"
+ },
+ {
+  "query": "people reaching for frisbee in park",
+  "label": "image",
+  "group": "coco:97540",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#424"
+ },
+ {
+  "query": "people working on laptops at table",
+  "label": "image",
+  "group": "coco:130834",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#425"
+ },
+ {
+  "query": "man petting dog in chair indoors",
+  "label": "image",
+  "group": "coco:158322",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#426"
+ },
+ {
+  "query": "zebra on green dry grass field photo",
+  "label": "image",
+  "group": "coco:8290",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#427"
+ },
+ {
+  "query": "zebras eating grass in fenced field",
+  "label": "image",
+  "group": "coco:571955",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#428"
+ },
+ {
+  "query": "young women frisbee catch park scene",
+  "label": "image",
+  "group": "coco:625",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#429"
+ },
+ {
+  "query": "man woman frisbee grassy field outdoors",
+  "label": "image",
+  "group": "coco:48204",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#430"
+ },
+ {
+  "query": "man jumping catching frisbee outdoors action shot",
+  "label": "image",
+  "group": "coco:242631",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#431"
+ },
+ {
+  "query": "young man catching frisbee outdoors",
+  "label": "image",
+  "group": "coco:185290",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#432"
+ },
+ {
+  "query": "zebras running in field daytime",
+  "label": "image",
+  "group": "coco:466839",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#433"
+ },
+ {
+  "query": "zebra dry grass field animal nature",
+  "label": "image",
+  "group": "coco:570403",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#434"
+ },
+ {
+  "query": "zebras behind rope fence photo",
+  "label": "image",
+  "group": "coco:445427",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#435"
+ },
+ {
+  "query": "zebras in enclosure with fence",
+  "label": "image",
+  "group": "coco:185448",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#436"
+ },
+ {
+  "query": "woman catching frisbee black and white photo",
+  "label": "image",
+  "group": "coco:123166",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#437"
+ },
+ {
+  "query": "zebra next to wire fence savanna",
+  "label": "image",
+  "group": "coco:437714",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#438"
+ },
+ {
+  "query": "zebra walking paved road grass picture",
+  "label": "image",
+  "group": "coco:464951",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#439"
+ },
+ {
+  "query": "dog digging sand beach side",
+  "label": "image",
+  "group": "coco:279341",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#440"
+ },
+ {
+  "query": "dog heart beach ocean photo",
+  "label": "image",
+  "group": "coco:1025",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#441"
+ },
+ {
+  "query": "men playing frisbee outdoors sunny park",
+  "label": "image",
+  "group": "coco:286698",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#442"
+ },
+ {
+  "query": "family picnic parents playing with children photo",
+  "label": "image",
+  "group": "coco:147049",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#443"
+ },
+ {
+  "query": "man and child standing in dirt field",
+  "label": "image",
+  "group": "coco:307315",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#444"
+ },
+ {
+  "query": "zebras grazing on green grass savanna",
+  "label": "image",
+  "group": "coco:14998",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#445"
+ },
+ {
+  "query": "cute zebra grassy field black and white stripes",
+  "label": "image",
+  "group": "coco:466771",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#446"
+ },
+ {
+  "query": "large zebra walking in grass photo",
+  "label": "image",
+  "group": "coco:22815",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#447"
+ },
+ {
+  "query": "man holding yellow frisbee in front of park sign",
+  "label": "image",
+  "group": "coco:7069",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#448"
+ },
+ {
+  "query": "group smiling people holding frisbees outdoors",
+  "label": "image",
+  "group": "coco:55298",
+  "origin": "phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train-00000-of-00001.parquet#449"
+ }
+]

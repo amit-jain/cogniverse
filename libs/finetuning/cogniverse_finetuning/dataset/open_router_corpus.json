@@ -259,7 +259,7 @@
       "text_field": "question",
       "group_field": "source_page",
       "per_group": 1,
-      "limit": 300,
+      "limit": 578,
       "per_row": 1
     },
     {
@@ -310,5 +310,6 @@
     }
   ],
   "phrases": "open_router_phrases.json",
-  "written": "open_router_written.json"
+  "written": "open_router_written.json",
+  "search_phrases": "open_router_search_phrases.json"
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections import Counter
 
 import pandas as pd
@@ -14,6 +15,8 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     ALLOWED_LICENSES,
     MANIFEST,
     PHRASES,
+    SEARCH_PHRASE_WORDS,
+    SEARCH_PHRASES,
     WRITTEN,
     file_sha256,
     load_open_router_corpus,
@@ -23,8 +26,10 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     open_router_phrase_items,
     read_open_router_manifest,
     save_recorded_router_queries,
+    search_phrase_prompt,
     write_open_router_phrases,
     write_open_router_queries,
+    write_open_router_search_phrases,
 )
 from cogniverse_finetuning.dataset.router_dataset import RouterExample, style_mix
 from cogniverse_synthetic.generators.base import ContentRejection
@@ -1053,6 +1058,306 @@ def test_each_recorded_phrase_pin_fires_on_a_mutated_copy(mutate):
     rows, expected = mutate(copy.deepcopy(_recorded_rows()))
 
     assert _phrase_drift(rows) == expected
+
+
+SEARCH_ITEMS = [ITEMS[0], ITEMS[2], ITEMS[3]]
+SEARCH_PROMPTS = [
+    "Caption of a video clip: A man shovels snow off a driveway.\n\n"
+    "Write the short search phrase a person would type into a search box to "
+    "find this video clip. Describe who or what, then the action as it "
+    "unfolds, then where. Use 4 to 10 words, lowercase, not a full sentence, "
+    "no quotes, no final full stop. Reply with the phrase only.",
+    "Caption of a video clip: A dog runs along the beach.\n\n"
+    "Write the short search phrase a person would type into a search box to "
+    "find this video clip. Describe the action in progress and how it is "
+    "filmed (for example: filmed from, slow motion, camera follows, footage, "
+    "on screen). Use 4 to 10 words, lowercase, not a full sentence, no "
+    "quotes, no final full stop. Reply with the phrase only.",
+    "Caption of a photograph: A bowl of oranges on a kitchen table.\n\n"
+    "Write the short search phrase a person would type into a search box to "
+    "find this photograph. Describe the objects and how they are arranged "
+    "(use words like next to, on top of, in front of, behind). Use 4 to 10 "
+    "words, lowercase, not a full sentence, no quotes, no final full stop. "
+    "Reply with the phrase only.",
+]
+
+
+class _SearchPhraseWriter:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.asked: list[str] = []
+
+    async def __call__(self, prompt):
+        self.asked.append(prompt)
+        reply = self.replies[len(self.asked) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+async def test_a_search_phrase_is_written_per_item_with_a_turning_angle():
+    writer = _SearchPhraseWriter(
+        [
+            '"man shoveling snow off a driveway"\n',
+            "dog running along beach camera follows.",
+            "bowl of oranges on top of kitchen table\nsecond line",
+        ]
+    )
+
+    phrases = await write_open_router_search_phrases(SEARCH_ITEMS, writer)
+
+    assert writer.asked == SEARCH_PROMPTS
+    assert [search_phrase_prompt(i, n) for n, i in enumerate(SEARCH_ITEMS)] == (
+        SEARCH_PROMPTS
+    )
+    assert phrases == [
+        RouterExample(
+            query="man shoveling snow off a driveway",
+            label="video",
+            source="open",
+            group="vatex:c1",
+            style="description",
+            origin="phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#0",
+        ),
+        RouterExample(
+            query="dog running along beach camera follows",
+            label="video",
+            source="open",
+            group="vatex:c2",
+            style="description",
+            origin="phrase:VLM2Vec/VATEX@612aa954a938:vatex_test/test.parquet#1",
+        ),
+        RouterExample(
+            query="bowl of oranges on top of kitchen table",
+            label="image",
+            source="open",
+            group="coco:57870",
+            style="description",
+            origin="phrase:yerevann/coco-karpathy@448fdb1bc7b2:data/train.parquet#0",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply, message",
+    [
+        (
+            "snow shoveling man",
+            "search phrase 'snow shoveling man' for item vatex:c1 has 3 words, not 4 to 10",
+        ),
+        ("", "search phrase '' for item vatex:c1 has 0 words, not 4 to 10"),
+        (
+            "a man is out shoveling deep snow off his long driveway today",
+            "search phrase 'a man is out shoveling deep snow off his long driveway "
+            "today' for item vatex:c1 has 12 words, not 4 to 10",
+        ),
+    ],
+)
+async def test_a_search_phrase_outside_the_word_range_raises_naming_its_item(
+    reply, message
+):
+    with pytest.raises(ValueError) as raised:
+        await write_open_router_search_phrases(
+            SEARCH_ITEMS[:1], _SearchPhraseWriter([reply])
+        )
+
+    assert str(raised.value) == message
+
+
+async def test_a_failed_search_phrase_writer_raises_naming_the_item():
+    down = ConnectionError("student LM unreachable")
+    writer = _SearchPhraseWriter(["man shoveling snow off a driveway", down])
+
+    with pytest.raises(RuntimeError) as raised:
+        await write_open_router_search_phrases(SEARCH_ITEMS, writer)
+
+    assert str(raised.value) == "search phrase writer failed for item vatex:c2"
+    assert raised.value.__cause__ is down
+    assert len(writer.asked) == 2
+
+
+def test_a_manifest_carries_its_recorded_search_phrases(tmp_path, fixture_files):
+    phrases = [
+        RouterExample(
+            query="girl practising piano scales filmed from behind",
+            label="video",
+            source="open",
+            group="clips:c3",
+            style="description",
+            origin="phrase:acme/clips@0123456789ab:data/clips.parquet#2",
+        )
+    ]
+    save_recorded_router_queries(phrases, tmp_path / "search.json")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "sources": [_pinned(_source(), fixture_files)],
+                "search_phrases": "search.json",
+            }
+        )
+    )
+
+    examples = load_open_router_corpus(
+        manifest, str(tmp_path / "cache"), fetch=_local(fixture_files)
+    )
+
+    assert [(e.query, e.group, e.style, e.origin) for e in examples[4:]] == [
+        (
+            "girl practising piano scales filmed from behind",
+            "clips:c3",
+            "description",
+            "phrase:acme/clips@0123456789ab:data/clips.parquet#2",
+        )
+    ]
+    assert len(examples) == 5
+
+
+RECORDED_SEARCH_PHRASE_COUNTS = {"video": 300, "image": 300}
+RECORDED_SEARCH_PHRASE_SOURCES = {"video": "vatex", "image": "coco"}
+
+
+def _search_phrase_drift(rows):
+    """What a recorded search-phrase file breaks of what training needs from
+    it, checked against the shipped manifest and the writer's own rules."""
+    sources = {s.name: s for s in read_open_router_manifest()}
+    short_phrased = {row["group"] for row in _recorded_rows()}
+    drift = []
+    counts = dict(sorted(Counter(row.get("label") for row in rows).items()))
+    if counts != dict(sorted(RECORDED_SEARCH_PHRASE_COUNTS.items())):
+        drift.append(f"label counts {counts}")
+    repeated = sorted(
+        g for g, n in Counter(row.get("group") for row in rows).items() if n > 1
+    )
+    if repeated:
+        drift.append(f"groups phrased twice {repeated}")
+    written = Counter(row.get("query", "").lower() for row in rows)
+    again = sorted(q for q, n in written.items() if n > 1)
+    if again:
+        drift.append(f"phrases written twice {again}")
+    for i, row in enumerate(rows):
+        if sorted(row) != RECORDED_PHRASE_FIELDS:
+            drift.append(f"row {i} fields {sorted(row)}")
+            continue
+        name = row["group"].split(":", 1)[0]
+        if name != RECORDED_SEARCH_PHRASE_SOURCES.get(row["label"]):
+            drift.append(f"row {i} label {row['label']} with group {row['group']}")
+            continue
+        source = sources[name]
+        if row["group"] in short_phrased:
+            drift.append(f"row {i} group {row['group']} already has a short phrase")
+        prefix = f"phrase:{source.hf_id}@{source.revision[:12]}:{source.file}#"
+        position = row["origin"].removeprefix(prefix)
+        if position == row["origin"] or not position.isdigit():
+            drift.append(f"row {i} origin {row['origin']}")
+        elif int(position) < source.limit:
+            drift.append(f"row {i} origin row {position} is one the corpus reads")
+        words = len(re.findall(r"[\w'-]+", row["query"]))
+        if not SEARCH_PHRASE_WORDS[0] <= words <= SEARCH_PHRASE_WORDS[1]:
+            drift.append(f"row {i} query {row['query']!r} has {words} words")
+        try:
+            RouterQueryGenerator._check(
+                "description", row["query"], {"source_id": row["group"]}
+            )
+        except ContentRejection as rejection:
+            drift.append(f"row {i} {rejection}")
+    return drift
+
+
+def _recorded_search_rows():
+    return json.loads(SEARCH_PHRASES.read_text())
+
+
+def test_the_recorded_search_phrases_hold_their_pinned_shape():
+    rows = _recorded_search_rows()
+
+    assert json.loads(MANIFEST.read_text())["search_phrases"] == SEARCH_PHRASES.name
+    assert SEARCH_PHRASE_WORDS == (4, 10)
+    assert len(rows) == sum(RECORDED_SEARCH_PHRASE_COUNTS.values())
+    assert _search_phrase_drift(rows) == []
+    assert len(load_recorded_router_queries(SEARCH_PHRASES)) == len(rows)
+
+
+def _search_drop_last(rows):
+    label = rows[-1]["label"]
+    counts = {
+        **RECORDED_SEARCH_PHRASE_COUNTS,
+        label: RECORDED_SEARCH_PHRASE_COUNTS[label] - 1,
+    }
+    return rows[:-1], [f"label counts {dict(sorted(counts.items()))}"]
+
+
+def _search_repeat_a_group(rows):
+    rows[1]["group"], rows[1]["origin"] = rows[0]["group"], rows[0]["origin"]
+    return rows, [f"groups phrased twice {[rows[0]['group']]}"]
+
+
+def _search_repeat_a_phrase(rows):
+    rows[1]["query"] = rows[0]["query"].upper()
+    return rows, [f"phrases written twice {[rows[0]['query'].lower()]}"]
+
+
+def _search_extra_field(rows):
+    rows[0]["caption"] = "A toddler climbs two ladders."
+    return rows, [f"row 0 fields {sorted([*RECORDED_PHRASE_FIELDS, 'caption'])}"]
+
+
+def _search_label_of_another_source(rows):
+    rows[0]["label"] = "image"
+    return rows, [
+        "label counts {'image': 301, 'video': 299}",
+        f"row 0 label image with group {rows[0]['group']}",
+    ]
+
+
+def _search_group_with_a_short_phrase(rows):
+    taken = next(r for r in _recorded_rows() if r["group"].startswith("vatex:"))
+    rows[0]["group"] = taken["group"]
+    return rows, [f"row 0 group {taken['group']} already has a short phrase"]
+
+
+def _search_origin_of_a_corpus_row(rows):
+    origin = rows[0]["origin"]
+    rows[0]["origin"] = origin[: origin.index("#") + 1] + "149"
+    return rows, ["row 0 origin row 149 is one the corpus reads"]
+
+
+def _search_origin_of_another_revision(rows):
+    origin = rows[0]["origin"]
+    at = origin.index("@") + 1
+    rows[0]["origin"] = origin[:at] + "f" * 12 + origin[at + 12 :]
+    return rows, [f"row 0 origin {rows[0]['origin']}"]
+
+
+def _search_short_query(rows):
+    rows[0]["query"] = "toddler climbing ladders"
+    return rows, ["row 0 query 'toddler climbing ladders' has 3 words"]
+
+
+def _search_query_naming_its_item(rows):
+    rows[0]["query"] = f"toddler climbing in clip {rows[0]['group']}"
+    return rows, [f"row 0 description query {rows[0]['query']!r} names its item's file"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _search_drop_last,
+        _search_repeat_a_group,
+        _search_repeat_a_phrase,
+        _search_extra_field,
+        _search_label_of_another_source,
+        _search_group_with_a_short_phrase,
+        _search_origin_of_a_corpus_row,
+        _search_origin_of_another_revision,
+        _search_short_query,
+        _search_query_naming_its_item,
+    ],
+)
+def test_each_recorded_search_phrase_pin_fires_on_a_mutated_copy(mutate):
+    rows, expected = mutate(copy.deepcopy(_recorded_search_rows()))
+
+    assert _search_phrase_drift(rows) == expected
 
 
 CC0 = "http://creativecommons.org/publicdomain/zero/1.0/"

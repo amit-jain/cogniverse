@@ -411,7 +411,7 @@ source takes one question per Kubernetes documentation page. The `qmsum_ami`
 and `qmsum_icsi` wiki sources take the first three questions asked about each
 AMI and ICSI meeting in QMSum (MIT; the meetings are CC BY 4.0); its
 parliamentary committee meetings are left out. The manifest's
-optional `phrases` and `written` name recorded query files, relative to the
+optional `phrases`, `written` and `search_phrases` name recorded query files, relative to the
 manifest.
 A fetched file whose sha256 differs from the pinned one is refused with both
 digests, whichever `fetch` returned it; `file_sha256(path)` computes it.
@@ -447,6 +447,8 @@ open_router_phrase_items(examples, items_per_label) -> list[RouterExample]
 async write_open_router_phrases(items, generator) -> list[RouterExample]
 open_router_content_items(manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> list[dict]
 async write_open_router_queries(items, generator) -> list[RouterExample]
+search_phrase_prompt(item, position) -> str
+async write_open_router_search_phrases(items, writer) -> list[RouterExample]
 save_recorded_router_queries(rows, path)
 load_recorded_router_queries(path, manifest=None) -> list[RouterExample]
 ```
@@ -462,7 +464,13 @@ field outside the three. The load reads
 only the query sources: the first `limit` taken rows, up to `per_row` texts
 each, grouped by source and `group_field`, a query repeated within a label
 kept once, `RuntimeError` naming the source when its file cannot be fetched;
-then it appends the recorded `phrases` and `written` queries.
+then it appends the recorded `phrases`, `written` and `search_phrases`
+queries. `write_open_router_search_phrases` asks `writer` (prompt in, text
+out) for one 4 to 10 word search phrase per captioned video or image item,
+the angle it leads with (action, framing, order of events, layout) turning
+with the item's position; a writer failure or a phrase outside the word
+range raises naming the item. The shipped file holds 300 clip and 300 photo
+phrases written from `vatex` and `coco` rows past each source's `limit`.
 `open_router_phrase_items` picks the first example of up to
 `items_per_label` items per label, taking items in turn from each source of
 the label; `write_open_router_phrases` has a `RouterQueryGenerator` write
