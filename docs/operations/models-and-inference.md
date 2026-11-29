@@ -68,7 +68,7 @@ is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 |---|---|
 | Chart key | `inference.vllm_llm_teacher` |
 | Model | `Qwen/Qwen3-14B-AWQ` (AWQ-INT4, 9.3 GiB of weights) |
-| Thinking | `--reasoning-parser qwen3` |
+| Thinking | `--reasoning-parser qwen3`; optimization requests switch it off (`llm_config.teacher.extra_body.chat_template_kwargs.enable_thinking: false`) and take their reasoning as an output field |
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | NodePort | 29011 |

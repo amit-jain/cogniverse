@@ -319,7 +319,12 @@
       "max_tokens": 2048,
       "context_window": 4096,
       "adapter_path": null,
-      "request_timeout": 210.0
+      "request_timeout": 210.0,
+      "extra_body": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
     },
     "overrides": {
       "llm_auto_annotator": null

@@ -468,6 +468,22 @@ def test_the_teacher_lm_waits_out_a_cold_start_inside_the_modal_proxy_bound(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.parent.name)
+def test_the_teacher_lm_answers_without_its_own_thinking(path: Path):
+    """A Qwen3 teacher thinks on every request unless the request switches it
+    off, and the thinking is spent inside ``max_tokens`` and the request
+    timeout. The optimizers already ask for written reasoning as an output
+    field, so each teacher request carries the switch."""
+    teacher = LLMConfig.from_dict(
+        load_shipped_config(path)["llm_config"]
+    ).resolve_teacher()
+
+    assert create_budgeted_dspy_lm(teacher).kwargs["extra_body"] == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
+
+
+@pytest.mark.unit
 def test_shipped_configs_declare_identical_answer_grounding_budget():
     """The dispatcher raises when this key is absent rather than searching
     unbounded, so a budget carried by one copy alone fails every grounded
