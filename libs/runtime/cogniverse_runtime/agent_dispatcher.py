@@ -682,11 +682,6 @@ def dispatched_query_rewrite_budget_s(search_budget_s: float) -> float:
 # Wiki hits a gateway reply routed to another source carries under "wiki".
 WIKI_BESIDE_TOP_K = 3
 
-# The source searched beside the routed one when the tenant serves both, its
-# hits merged into the reply's: a tenant's notes and its code answer the same
-# questions.
-PAIRED_SOURCES = {"document": "code", "code": "document"}
-
 # How much of an LM response the dispatcher logs when the adapter could not
 # turn it into the signature's outputs.
 GENERATION_FAILURE_LOGGED_CHARS = 500
@@ -3970,7 +3965,10 @@ class AgentDispatcher:
                     "message": f"Request blocked by {exc.rail_name}",
                 }
 
-        from cogniverse_agents.gateway_agent import GatewayInput
+        from cogniverse_agents.gateway_agent import (
+            GatewayInput,
+            source_searched_beside,
+        )
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
 
@@ -4013,7 +4011,10 @@ class AgentDispatcher:
                 )
                 if k in context
             }
-            beside = await self._sources_beside(result.modality, tenant_id)
+            second = source_searched_beside(
+                result.router_decision, result.router_probabilities
+            )
+            beside = await self._sources_beside(result.modality, tenant_id, second)
             routed_modalities = getattr(result, "detected_modalities", None)
             modalities = (
                 list(routed_modalities)
@@ -4060,7 +4061,7 @@ class AgentDispatcher:
             else:
                 downstream = await routed
             final = self._gateway_reply(
-                downstream, found, result.modality, query, top_k
+                downstream, found, result.modality, second, query, top_k
             )
 
         # Gateway triage is stamped under "gateway" on both paths so a caller can
@@ -4095,11 +4096,13 @@ class AgentDispatcher:
                 }
         return final
 
-    async def _sources_beside(self, modality: str, tenant_id: str) -> Tuple[str, ...]:
-        """The sources a query routed to ``modality`` is also searched in: the
-        source paired with it when the tenant serves both, then the wiki when
-        the tenant serves one. Empty for the wiki itself and for a modality
-        that is not a search source."""
+    async def _sources_beside(
+        self, modality: str, tenant_id: str, second: Optional[str]
+    ) -> Tuple[str, ...]:
+        """The sources a query routed to ``modality`` is also searched in:
+        ``second``, the router's next-ranked source, when the tenant serves
+        both, then the wiki when the tenant serves one. Empty for the wiki
+        itself and for a modality that is not a search source."""
         from cogniverse_agents.gateway_agent import (
             RETRIEVAL_AGENT_OF_SOURCE,
             served_sources,
@@ -4110,7 +4113,7 @@ class AgentDispatcher:
         sources = await asyncio.to_thread(
             served_sources, self._config_manager, tenant_id
         )
-        paired = PAIRED_SOURCES.get(modality) if modality in sources else None
+        paired = second if modality in sources else None
         return tuple(source for source in (paired, "wiki") if source in sources)
 
     async def _with_searches_beside(
@@ -4152,8 +4155,13 @@ class AgentDispatcher:
             budget_s = await self._grounding_search_budget_s(tenant_id)
             timeout = asyncio.timeout(budget_s)
             async with timeout:
-                if source == "document":
-                    return await self._execute_document_search_task(
+                own_search = {
+                    "document": self._execute_document_search_task,
+                    "image": self._execute_image_search_task,
+                    "audio": self._execute_audio_search_task,
+                }.get(source)
+                if own_search is not None:
+                    return await own_search(
                         await self._resolve_history_query(query, conversation_history),
                         tenant_id,
                         top_k,
@@ -4187,18 +4195,18 @@ class AgentDispatcher:
         downstream: Dict[str, Any],
         found: Dict[str, Dict[str, Any]],
         modality: str,
+        other: Optional[str],
         query: str,
         top_k: int,
     ) -> Dict[str, Any]:
         """The gateway's reply for a simple route: the downstream agent's
-        reply, its raw payload under ``downstream_result``. The paired
-        source's search reply sits under ``searched_with``, its hits merged
-        into the reply's unless it degraded; the wiki's top hits sit under
-        ``wiki``."""
+        reply, its raw payload under ``downstream_result``. The search reply
+        of ``other``, the source searched beside the routed one, sits under
+        ``searched_with``, its hits merged into the reply's unless it
+        degraded; the wiki's top hits sit under ``wiki``."""
         final = dict(downstream)
         final["agent"] = "gateway_agent"
         final["downstream_result"] = downstream
-        other = PAIRED_SOURCES.get(modality)
         paired = found.get(other) if other else None
         if paired is not None:
             final["searched_with"] = {"source": other, **paired}

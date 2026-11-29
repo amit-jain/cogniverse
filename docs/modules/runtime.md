@@ -1120,8 +1120,8 @@ routed sources (a profile's type is its source). The source is the
 router's own decision, read from `context["detected_modalities"]` when the
 request came through the gateway, otherwise the model-independent branch of
 that same classifier. A gateway-routed answer also grounds on the sources a
-search would read beside the routed one: the paired source when the tenant
-serves both (`document` with `code`), then the wiki
+search would read beside the routed one: the router's next-ranked source when
+it did not bind the routed one and the tenant serves both, then the wiki
 (`[<source>, <paired source>, "wiki"]`, each only when served). Several
 matching profiles are searched together and merged by the SearchAgent's RRF
 ensemble.

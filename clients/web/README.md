@@ -66,8 +66,8 @@ search mode, and warns about each ensemble profile that did not run. A reply's
 follows the search as a "From the wiki" section of result cards, each page by
 its title, score and content; a wiki search that did not run shows one line,
 "From the wiki: unavailable (reason)", and one that found no pages shows
-nothing. A reply whose hits merge the routed search with its paired source's
-(notes and code) shows them as one list; when that second search did not run,
+nothing. A reply whose hits merge the routed search with the router's next-ranked
+source's shows them as one list; when that second search did not run,
 one line says "Partial results: reason.". A card leads with the hit's title (the file name for a video) and score, then its
 time range and its source (the one a merged list tags it with, else the
 modality searched), then its description; its segment,

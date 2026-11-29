@@ -524,6 +524,49 @@ class TestAnswerTasksFeedSearchedResults:
 
 
 @pytest.mark.unit
+class TestSearchBesideRunsEachSourcesOwnSearch:
+    @pytest.mark.parametrize(
+        "source, expected",
+        [
+            ("document", ("document", "resolved q", "acme:prod", 7)),
+            ("image", ("image", "resolved q", "acme:prod", 7)),
+            ("audio", ("audio", "resolved q", "acme:prod", 7)),
+            ("video", ("search", "q", "acme:prod", 7, "video", "search_agent")),
+            ("code", ("search", "q", "acme:prod", 7, "code", "code_search_agent")),
+            ("wiki", ("search", "q", "acme:prod", 7, "wiki", "wiki_search_agent")),
+        ],
+    )
+    async def test_the_search_beside_is_the_one_the_source_is_routed_to(
+        self, dispatcher, source, expected
+    ):
+        calls = []
+
+        def own(name):
+            async def search(query, tenant_id, top_k):
+                calls.append((name, query, tenant_id, top_k))
+                return {"results": [], "ran": name}
+
+            return search
+
+        async def generic(query, tenant_id, top_k, **kw):
+            calls.append(
+                ("search", query, tenant_id, top_k, kw["modality"], kw["agent_name"])
+            )
+            return {"results": [], "ran": "search"}
+
+        dispatcher._execute_document_search_task = own("document")
+        dispatcher._execute_image_search_task = own("image")
+        dispatcher._execute_audio_search_task = own("audio")
+        dispatcher._execute_search_task = generic
+        dispatcher._resolve_history_query = _AsyncReturn("resolved q")
+        dispatcher._grounding_search_budget_s = _AsyncReturn(5.0)
+
+        reply = await dispatcher._search_beside(source, "q", "acme:prod", 7, [], {})
+
+        assert calls == [expected]
+        assert reply == {"results": [], "ran": expected[0]}
+
+
 class TestInterleaveHits:
     """The gateway's merged list of a routed search and its paired source's
     search: ranks alternate, each hit tagged with its source and the span of

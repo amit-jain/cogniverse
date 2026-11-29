@@ -135,13 +135,16 @@ def _one_sided_sign_p(wins: int, losses: int) -> float:
 
 @dataclass(frozen=True)
 class RouterThresholds:
-    """Where a router adapter's answers are right often enough on its holdout.
+    """Where a router adapter's answers are right often enough on the queries
+    it is calibrated on: the gate questions when a run has them, else its
+    holdout. ``holdout`` counts those queries.
 
-    A top probability at or above ``bind`` binds the index; below it, a second
-    probability at or above ``top2_floor`` searches the top two. ``None``
-    when no set of holdout queries reaches the target. ``bound``/``top2`` are
-    the holdout queries each threshold admits, ``*_right`` those it got right
-    (the right label first, or among the top two).
+    A top probability at or above ``bind`` binds the index and it is searched
+    alone; below it the two top-ranked indexes are searched, named ``top2``
+    when the second probability reaches ``top2_floor``. ``None`` when no set
+    of the queries reaches the target. ``bound``/``top2`` are the queries
+    each threshold admits, ``*_right`` those it got right (the right label
+    first, or among the top two).
     """
 
     bind: Optional[float]

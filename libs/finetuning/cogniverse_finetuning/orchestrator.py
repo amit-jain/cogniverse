@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Sequence
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
 import pandas as pd
 from opentelemetry.trace import Status, StatusCode
@@ -328,17 +328,17 @@ def _generated_router_examples(rows: List[Dict[str, Any]]) -> List[RouterExample
     ]
 
 
-def router_gate_right(
+def router_gate_predictions(
     base_model: str,
     adapter_dir: Optional[str],
     questions: Sequence[GateQuestion],
     labels: RouterLabels,
     device: str,
-) -> List[bool]:
-    """Per gate question, whether the router (the base model when
-    ``adapter_dir`` is None) puts its source first among every router
-    label. Blocks; call it off the event loop."""
-    predictions = ClassifierFinetuner.predict_sets(
+) -> List[Dict[str, float]]:
+    """Per gate question, the probability the router (the base model when
+    ``adapter_dir`` is None) gives every router label. Blocks; call it off
+    the event loop."""
+    return ClassifierFinetuner.predict_sets(
         base_model,
         adapter_dir,
         [q.query for q in questions],
@@ -346,7 +346,18 @@ def router_gate_right(
         labels,
         device,
     )
-    return [max(p, key=p.get) == q.source for p, q in zip(predictions, questions)]
+
+
+def router_gate_right(
+    predictions: Sequence[Mapping[str, float]], questions: Sequence[GateQuestion]
+) -> List[bool]:
+    """Per gate question, whether its source is one of the two labels the
+    router ranks highest: the two sources a query it does not bind is
+    searched in."""
+    return [
+        q.source in sorted(p, key=p.get, reverse=True)[:2]
+        for p, q in zip(predictions, questions)
+    ]
 
 
 def validate_sft_dataset(dataset: List[Dict]) -> None:
@@ -1173,11 +1184,12 @@ class FinetuningOrchestrator:
             else None
         )
         gate = None
+        gate_predictions = None
         if gate_questions is not None:
 
-            async def gate_right(adapter_dir):
+            async def gate_scored(adapter_dir):
                 return await asyncio.to_thread(
-                    router_gate_right,
+                    router_gate_predictions,
                     config.base_model,
                     adapter_dir,
                     gate_questions,
@@ -1185,10 +1197,16 @@ class FinetuningOrchestrator:
                     config.device or "cpu",
                 )
 
+            gate_predictions = await gate_scored(trained.adapter_path)
             gate = check_router_gate(
                 [q.source for q in gate_questions],
-                await gate_right(trained.adapter_path),
-                await gate_right(active_dir if active_dir is not None else shared_dir),
+                router_gate_right(gate_predictions, gate_questions),
+                router_gate_right(
+                    await gate_scored(
+                        active_dir if active_dir is not None else shared_dir
+                    ),
+                    gate_questions,
+                ),
                 "active" if active_dir is not None else "base",
             )
         decision = decide_promotion(
@@ -1197,7 +1215,14 @@ class FinetuningOrchestrator:
             correct(await scored(active_dir)) if active_dir is not None else None,
             gate_passed=gate.passed if gate is not None else None,
         )
-        thresholds = router_thresholds(trained_predictions, [e.label for e in holdout])
+        # The gate questions are worded the way users ask; the holdout is
+        # worded like the training corpus, where the router is right far more
+        # often than it is in serving.
+        thresholds = (
+            router_thresholds(gate_predictions, [q.source for q in gate_questions])
+            if gate_predictions is not None
+            else router_thresholds(trained_predictions, [e.label for e in holdout])
+        )
         counts = {source: 0 for source in ("real", "annotated", "generated", "open")}
         for example in reviewed + generated + opened:
             counts[example.source] += 1

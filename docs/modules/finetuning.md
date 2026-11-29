@@ -1299,7 +1299,8 @@ and validation set as group splits of the open examples, and refuses
 (`read_router_gate(router_gate_questions)`), so an unreadable gate file fails
 the run before training. After training it scores the candidate and what
 serves today (the active adapter, else the base) on every gate question over
-all router labels (`router_gate_right`), and a candidate that fails
+all router labels (`router_gate_predictions`), counts a question right when its
+source is among the two top-ranked labels (`router_gate_right`), and a candidate that fails
 `check_router_gate` is not promoted. A tenant run:
 
 1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
@@ -1530,7 +1531,9 @@ router_thresholds(predictions, labels, target=0.95) -> RouterThresholds(
 )
 ```
 
-From a router adapter's holdout probabilities and right labels: `bind` is the
+From a router adapter's probabilities and right labels on the gate questions
+when the run has them, else on its holdout (`holdout` counts those queries):
+`bind` is the
 lowest top probability at which the holdout queries at or above it are at
 least `target` right; among the queries below `bind`, `top2_floor` is the
 lowest second probability at which the right label is among the top two for

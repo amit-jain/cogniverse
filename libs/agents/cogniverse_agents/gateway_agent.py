@@ -174,16 +174,28 @@ def decide_source(
     bind: Optional[float],
     top2_floor: Optional[float],
 ) -> Tuple[str, str, Tuple[str, ...], float]:
-    """``(decision, source, detected, confidence)``: the top source when its
-    probability reaches ``bind``; both top sources when the second's reaches
-    ``top2_floor``; otherwise the top source, unsure."""
+    """``(decision, source, detected, confidence)``. The source is the top
+    one: ``bound`` when its probability reaches ``bind``; otherwise ``top2``
+    when the second's reaches ``top2_floor``, else ``unsure``."""
     ranked = sorted(probabilities.items(), key=lambda item: -item[1])
     (top, top_p), (second, second_p) = ranked[0], ranked[1]
     if bind is not None and top_p >= bind:
         return "bound", top, (top,), top_p
     if top2_floor is not None and second_p >= top2_floor:
-        return "top2", "both", (top, second), top_p
+        return "top2", top, (top, second), top_p
     return "unsure", top, (top,), top_p
+
+
+def source_searched_beside(
+    decision: Optional[str], probabilities: Mapping[str, float]
+) -> Optional[str]:
+    """The source searched beside the routed one: the router's next-ranked
+    source when it did not bind the top one. The wiki is never it; the wiki is
+    searched beside every routed source on its own."""
+    if decision not in ("top2", "unsure"):
+        return None
+    ranked = sorted(probabilities.items(), key=lambda item: -item[1])
+    return next((source for source, _ in ranked[1:] if source != "wiki"), None)
 
 
 # ---------------------------------------------------------------------------
@@ -972,10 +984,14 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
 
         # Conservative: low confidence in either dimension pushes borderline queries
         # to the orchestrator. This is safer for a gateway that should err on caution.
-        overall_confidence = min(modality_confidence, gen_confidence)
-        is_complex = (
-            routed is not None and routed.decision == "unsure"
-        ) or self._is_complex(
+        # A source the router did not bind is searched with the next-ranked
+        # one beside it, so its probability does not count against the fast
+        # path.
+        two_sources = routed is not None and routed.decision in ("top2", "unsure")
+        overall_confidence = (
+            gen_confidence if two_sources else min(modality_confidence, gen_confidence)
+        )
+        is_complex = self._is_complex(
             input.query,
             modality,
             generation_type,

@@ -296,9 +296,9 @@ config_dict = config.to_dict()
 - Router: the agent holds a `RouterBinding` (`set_router`: the GLiClass router client, the tenant's
   sources with their `ROUTER_CRITERIA` text, the tenant's adapter `(id, uri)` and the `bind`/`top2_floor`
   thresholds calibrated with it). The router decides the source (`decide_source`): a top probability at
-  or above `bind` binds that source (`bound`); otherwise a second probability at or above `top2_floor`
-  searches both (`top2`, modality `both`); otherwise the top source is `unsure` and the query goes to
-  the orchestrator. A tenant with one source routes there without a call (`single_source`). With the
+  or above `bind` binds that source (`bound`) and it is searched alone; otherwise the top source is
+  routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
+  next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without a call (`single_source`). With the
   router off (`router_off`: client None) or unable to answer (`router_unavailable`, or
   `adapter_unavailable` on the service's 424), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
   sources; with no signal it is the tenant's first source at zero confidence, which goes to the
@@ -317,7 +317,8 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
     1. Extract entities with GLiNER (or keyword fallback)
     2. Decide the modality with the router when one is bound, else from
        entity/keyword labels; classify generation_type from the entities
-    3. Determine complexity via _is_complex() (always complex when the router is unsure)
+    3. Determine complexity via _is_complex() (a source the router did not bind is not
+       complex for its probability alone)
     4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP or "orchestrator_agent")
     """
 ```
@@ -354,8 +355,8 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 **Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
 gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
 triage under `gateway`. A query routed to a search source other than the wiki is also searched in the
-sources beside it that the tenant serves (`served_sources`): the paired source when the tenant serves
-both (`PAIRED_SOURCES`: `document` with `code`, `code` with `document`), then the wiki.
+sources beside it that the tenant serves (`served_sources`): the paired source, which is the
+router's next-ranked source when the router did not bind the routed one, then the wiki.
 
 - A `raw_results` query runs the searches beside the routed one at the same time as it, each held to
   the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`). A routed search
@@ -379,8 +380,9 @@ both (`PAIRED_SOURCES`: `document` with `code`, `code` with `document`), then th
 - A summary or report grounds on the routed source and the sources beside it (`detected_modalities`
   is `[<source>, <paired source>, "wiki"]`, each only when served) and carries neither block.
 
-A query routed to the wiki, a tenant that serves neither the paired source nor a wiki, and an
-orchestrated query get the routed reply alone.
+A query routed to the wiki, a query whose source the router bound for a tenant without a wiki, a
+tenant that serves neither the paired source nor a wiki, and an orchestrated query get the routed
+reply alone.
 
 ---
 

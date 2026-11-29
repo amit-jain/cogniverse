@@ -97,18 +97,20 @@ NOTES_QUERY = "what port does the web client's server listen on"
 CODE_QUERY = "how much heap does the vespa config server get"
 ALL_NOTES_QUERY = "how often does the harbour tide gauge poll its sensor"
 SUMMARY_QUERY = "give me the gist of how often the tide gauge polls the harbour"
+BOUND_NOTES_QUERY = "which port is the web client's server bound to"
 ANSWERS = {
-    f"{ROUTER_QUERY_PREFIX}{NOTES_QUERY}": {"document": 0.95, "code": 0.05},
-    f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}": {"document": 0.04, "code": 0.96},
+    f"{ROUTER_QUERY_PREFIX}{NOTES_QUERY}": {"document": 0.60, "code": 0.40},
+    f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}": {"document": 0.38, "code": 0.62},
+    f"{ROUTER_QUERY_PREFIX}{BOUND_NOTES_QUERY}": {"document": 0.95, "code": 0.05},
     f"{ROUTER_QUERY_PREFIX}{ALL_NOTES_QUERY}": {
-        "document": 0.94,
-        "code": 0.04,
-        "wiki": 0.02,
+        "document": 0.55,
+        "wiki": 0.30,
+        "code": 0.15,
     },
     f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {
-        "document": 0.05,
-        "code": 0.93,
-        "wiki": 0.02,
+        "document": 0.35,
+        "code": 0.58,
+        "wiki": 0.07,
     },
 }
 GLINER_ANSWERS = {
@@ -549,7 +551,7 @@ async def test_a_notes_query_merges_the_notes_and_the_code_rank_by_rank(stack):
     )
     assert set(reply) == NOTES_MERGED_KEYS
     assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
-        "bound",
+        "top2",
         "document_agent",
     )
     assert _without_gateway(reply) == {
@@ -588,7 +590,7 @@ async def test_a_code_query_merges_the_code_and_the_notes_rank_by_rank(stack):
     heap, port = notes["results"]
     assert set(reply) == CODE_MERGED_KEYS
     assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
-        "bound",
+        "top2",
         "code_search_agent",
     )
     assert _without_gateway(reply) == {
@@ -688,6 +690,23 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
         (ALL, "document", "document_agent", 10),
         (ALL, "wiki", "wiki_search_agent", 3),
     ]
+
+
+async def test_a_source_the_router_binds_is_searched_alone(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, BOUND_NOTES_QUERY, BOTH)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(BOUND_NOTES_QUERY, {}, BOTH)
+
+    assert set(reply) == DOCUMENT_REPLY_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "bound",
+        "document_agent",
+    )
+    assert _without_gateway(reply) == _today(notes)
+    assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
 
 
 async def test_a_tenant_serving_only_code_gets_the_code_reply_alone(stack):

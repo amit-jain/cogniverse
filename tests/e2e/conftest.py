@@ -112,9 +112,7 @@ def expected_gateway_routing(query: str, gw: dict) -> tuple[str, str]:
     the decision the response's gateway block reports."""
     confidence = gw["confidence"]
     threshold = gw["fast_path_confidence_threshold"]
-    if gw["router_decision"] == "unsure":
-        complexity = "complex"
-    elif confidence < threshold:
+    if confidence < threshold:
         complexity = "complex"
     elif gw["modality"] == "both":
         complexity = "complex"

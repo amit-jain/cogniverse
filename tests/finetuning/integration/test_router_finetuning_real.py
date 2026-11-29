@@ -794,6 +794,22 @@ def _gate_file(tmp_path, source):
     return path
 
 
+def _gate_thresholds(base, adapter_dir, gate_path):
+    """The thresholds the adapter's own answers to the gate questions give."""
+    from cogniverse_finetuning.dataset.router_dataset import read_router_gate
+    from cogniverse_finetuning.orchestrator import router_gate_predictions
+
+    gate = read_router_gate(gate_path)
+    predictions = router_gate_predictions(
+        base,
+        adapter_dir,
+        gate,
+        RouterLabels(instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)),
+        "cpu",
+    )
+    return predictions, asdict(router_thresholds(predictions, [q.source for q in gate]))
+
+
 def _tiny_open_mirror(tmp_path, minio, corpus_mirror):
     """A mirrored open corpus of 44 tiny-vocabulary video queries, one group
     each, and its manifest; it holds no audio."""
@@ -889,17 +905,24 @@ async def _active_system_router(registry, base, out_dir, system_adapter):
 
 def _gate_counts(base, adapter_dir, gate_path):
     from cogniverse_finetuning.dataset.router_dataset import read_router_gate
-    from cogniverse_finetuning.orchestrator import router_gate_right
+    from cogniverse_finetuning.orchestrator import (
+        router_gate_predictions,
+        router_gate_right,
+    )
 
+    gate = read_router_gate(gate_path)
     return sum(
         router_gate_right(
-            base,
-            adapter_dir,
-            read_router_gate(gate_path),
-            RouterLabels(
-                instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+            router_gate_predictions(
+                base,
+                adapter_dir,
+                gate,
+                RouterLabels(
+                    instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
+                ),
+                "cpu",
             ),
-            "cpu",
+            gate,
         )
     )
 
@@ -951,9 +974,10 @@ async def test_a_shared_candidate_losing_a_source_on_the_gate_is_kept(
     corpus_mirror,
     system_adapter,
 ):
-    """The open corpus holds no audio, so its holdout cannot see the
-    candidate lose audio questions the active adapter gets right; the gate
-    does, and the active adapter keeps serving."""
+    """The open corpus holds no image, so its holdout cannot see the
+    candidate drop image questions out of its top two sources, where the
+    active adapter has them; the gate does, and the active adapter keeps
+    serving."""
     from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 
     base, active_id, active_dir, gate, result = await _gated_system_run(
@@ -964,7 +988,7 @@ async def test_a_shared_candidate_losing_a_source_on_the_gate_is_kept(
         minio,
         corpus_mirror,
         system_adapter,
-        "audio",
+        "image",
     )
 
     active_right = _gate_counts(base, active_dir, gate)
@@ -973,7 +997,7 @@ async def test_a_shared_candidate_losing_a_source_on_the_gate_is_kept(
         "passed": False,
         "reference": "active",
         "by_source": {
-            "audio": {
+            "image": {
                 "questions": 20,
                 "active": active_right,
                 "candidate": candidate_right,
@@ -981,6 +1005,17 @@ async def test_a_shared_candidate_losing_a_source_on_the_gate_is_kept(
         },
     }
     assert (active_right, candidate_right) == (20, 0)
+    _, thresholds = _gate_thresholds(base, result.adapter_path, gate)
+    assert result.metrics["router_thresholds"] == thresholds
+    assert thresholds == {
+        "bind": None,
+        "top2_floor": None,
+        "holdout": 20,
+        "bound": 0,
+        "bound_right": 0,
+        "top2": 0,
+        "top2_right": 0,
+    }
     assert result.metrics["holdout_examples"] == 11
     assert asdict(result.promotion) == {
         "decision": "keep",
@@ -1035,6 +1070,17 @@ async def test_a_shared_candidate_winning_the_holdout_and_the_gate_is_promoted(
         },
     }
     assert (active_right, candidate_right) == (0, 20)
+    predictions, thresholds = _gate_thresholds(base, result.adapter_path, gate)
+    assert result.metrics["router_thresholds"] == thresholds
+    assert {k: v for k, v in thresholds.items() if k != "bind"} == {
+        "top2_floor": None,
+        "holdout": 20,
+        "bound": 20,
+        "bound_right": 20,
+        "top2": 0,
+        "top2_right": 0,
+    }
+    assert thresholds["bind"] == min(max(p.values()) for p in predictions)
     assert asdict(result.promotion) == {
         "decision": "promote",
         "candidate_accuracy": 1.0,
@@ -1092,7 +1138,7 @@ async def test_concurrent_gate_scorings_of_one_adapter_agree(
     import threading
 
     from cogniverse_finetuning.dataset.router_dataset import read_router_gate
-    from cogniverse_finetuning.orchestrator import router_gate_right
+    from cogniverse_finetuning.orchestrator import router_gate_predictions
 
     base = str(tiny_gliclass(tmp_path / "base"))
     _, adapter_dir = await _active_system_router(
@@ -1104,14 +1150,16 @@ async def test_concurrent_gate_scorings_of_one_adapter_agree(
     labels = RouterLabels(
         instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
     )
-    alone = router_gate_right(base, adapter_dir, gate, labels, "cpu")
+    alone = router_gate_predictions(base, adapter_dir, gate, labels, "cpu")
     barrier = threading.Barrier(2, timeout=120)
     scored, errors = [], []
 
     def score():
         barrier.wait()
         try:
-            scored.append(router_gate_right(base, adapter_dir, gate, labels, "cpu"))
+            scored.append(
+                router_gate_predictions(base, adapter_dir, gate, labels, "cpu")
+            )
         except Exception as error:
             errors.append(repr(error))
 
@@ -1123,4 +1171,4 @@ async def test_concurrent_gate_scorings_of_one_adapter_agree(
 
     assert errors == []
     assert scored == [alone, alone]
-    assert (sum(alone[:20]), sum(alone[20:])) == (20, 0)
+    assert [max(p, key=p.get) for p in alone] == ["audio"] * 40

@@ -933,10 +933,10 @@ class TestDecideIndex:
         "bind, top2_floor, expected",
         [
             (0.5, 0.3, ("bound", "video", ("video",), 0.55)),
-            (0.9, 0.3, ("top2", "both", ("video", "image"), 0.55)),
+            (0.9, 0.3, ("top2", "video", ("video", "image"), 0.55)),
             (0.9, 0.45, ("unsure", "video", ("video",), 0.55)),
             (None, None, ("unsure", "video", ("video",), 0.55)),
-            (None, 0.4, ("top2", "both", ("video", "image"), 0.55)),
+            (None, 0.4, ("top2", "video", ("video", "image"), 0.55)),
         ],
         ids=["bound", "top2", "unsure", "uncalibrated", "no-bind"],
     )
@@ -946,6 +946,38 @@ class TestDecideIndex:
         from cogniverse_agents.gateway_agent import decide_source
 
         assert decide_source(self.PROBS, bind, top2_floor) == expected
+
+    @pytest.mark.parametrize(
+        "decision, probabilities, expected",
+        [
+            ("top2", PROBS, "image"),
+            ("unsure", PROBS, "image"),
+            ("bound", PROBS, None),
+            ("single_source", {"video": 1.0}, None),
+            ("router_off", {}, None),
+            (None, {}, None),
+            ("unsure", {"video": 0.5, "wiki": 0.3, "code": 0.2}, "code"),
+            ("unsure", {"wiki": 0.5, "code": 0.3, "video": 0.2}, "code"),
+            ("unsure", {"video": 0.6, "wiki": 0.4}, None),
+        ],
+        ids=[
+            "top2",
+            "unsure",
+            "bound",
+            "single-source",
+            "router-off",
+            "no-router",
+            "wiki-second",
+            "wiki-first",
+            "only-the-wiki-left",
+        ],
+    )
+    def test_an_unbound_source_is_searched_with_the_next_ranked_one(
+        self, decision, probabilities, expected
+    ):
+        from cogniverse_agents.gateway_agent import source_searched_beside
+
+        assert source_searched_beside(decision, probabilities) == expected
 
 
 class TestIndexRouter:
@@ -1019,16 +1051,23 @@ class TestIndexRouter:
         [
             (
                 {"image": 0.55, "video": 0.40, "audio": 0.03, "document": 0.02},
-                ("both", ["image", "video"], "complex", "orchestrator_agent", "top2"),
+                (
+                    "image",
+                    ["image", "video"],
+                    "simple",
+                    "image_search_agent",
+                    "top2",
+                    1.0,
+                ),
             ),
             (
                 {"image": 0.55, "video": 0.20, "audio": 0.15, "document": 0.10},
-                ("image", ["image"], "complex", "orchestrator_agent", "unsure"),
+                ("image", ["image"], "simple", "image_search_agent", "unsure", 1.0),
             ),
         ],
         ids=["top-two", "below-the-floor"],
     )
-    async def test_an_unsure_query_goes_to_the_planner(self, probs, expected):
+    async def test_an_unbound_query_stays_on_the_routed_search(self, probs, expected):
         from tests.utils.recorded_endpoints import (
             recorded_gliclass_router,
             recorded_gliner_client,
@@ -1046,6 +1085,7 @@ class TestIndexRouter:
             out.complexity,
             out.routed_to,
             out.router_decision,
+            out.confidence,
         ) == expected
 
     async def test_a_tenant_without_images_never_routes_to_image(self):
