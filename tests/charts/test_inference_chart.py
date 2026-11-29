@@ -676,6 +676,8 @@ def test_vllm_llm_student_allows_keyframe_images():
                 '{"video":0,"image":4}',
                 "--mm-processor-cache-gb",
                 "0",
+                "--reasoning-parser",
+                "gemma4",
             ],
         ),
         (
@@ -692,6 +694,8 @@ def test_vllm_llm_student_allows_keyframe_images():
                 '{"video":0,"image":4}',
                 "--mm-processor-cache-gb",
                 "0",
+                "--reasoning-parser",
+                "gemma4",
             ],
         ),
     ],
@@ -2790,3 +2794,21 @@ def test_every_vllm_service_serves_the_revision_its_spec_pins():
         "vllm_llm_teacher",
         "vllm_omni_embed",
     ]
+
+
+@pytest.mark.parametrize(
+    ("service", "parser"),
+    [("vllm_llm_student", "gemma4"), ("vllm_llm_teacher", "qwen3")],
+)
+@pytest.mark.parametrize("values", [None, ("values.k3s.yaml", "values.rocm.yaml")])
+def test_chat_llms_return_thinking_apart_from_the_answer(service, parser, values):
+    """Each chat model is served with the reasoning parser of its own family,
+    so a reply that thought carries the thinking in ``reasoning`` and only the
+    answer in ``content``."""
+    docs = _render(f"inference.{service}.enabled=true", values=values)
+    args = _inference_deployments(docs)[service]["spec"]["template"]["spec"][
+        "containers"
+    ][0]["args"]
+    assert [
+        args[i + 1] for i, arg in enumerate(args) if arg == "--reasoning-parser"
+    ] == [parser]

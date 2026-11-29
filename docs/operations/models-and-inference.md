@@ -53,6 +53,7 @@ diverge.
 | Default state | **`enabled: true`** in base `values.yaml` (CPU); `values.rocm.yaml` moves it to ROCm; `values.modal-llm.yaml` disables it and serves the chat model off-cluster |
 | ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
 | Multimodal processor cache | off (`--mm-processor-cache-gb 0`): every described keyframe is a new image, so the cache never hits |
+| Thinking | `--reasoning-parser gemma4`: a reply that thought returns the thinking in `reasoning` and only the answer in `content` |
 
 The student is the primary chat LLM every agent, judge and DSPy module
 calls. The Helm template (`cogniverse.primaryLLMModel` in
@@ -66,7 +67,8 @@ is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 | Field | Value |
 |---|---|
 | Chart key | `inference.vllm_llm_teacher` |
-| Model | `cyankiwi/Qwen3.6-27B-AWQ-INT4` (AWQ-INT4, ~14 GiB) |
+| Model | `Qwen/Qwen3-14B-AWQ` (AWQ-INT4, 9.3 GiB of weights) |
+| Thinking | `--reasoning-parser qwen3` |
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
 | NodePort | 29011 |

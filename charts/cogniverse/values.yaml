@@ -1285,6 +1285,8 @@ inference:
       # hits and only fills the pod's memory.
       - "--mm-processor-cache-gb"
       - "0"
+      - "--reasoning-parser"
+      - "gemma4"
     # See vllm_colpali kvCacheGiB note. Gemma 4 E4B at bfloat16 is
     # ~9.6 GiB of weights; 4 GiB KV cache + ~6 GiB activations +
     # ~4 GiB transient buffers (load-time HF cache copies, NCCL/UCX
@@ -1467,6 +1469,8 @@ inference:
     extraArgs:
       - "--max-model-len"
       - "262144"
+      - "--reasoning-parser"
+      - "qwen3"
     hfTokenSecret: "hf-token"
     replicaCount: 0                # scale-to-zero by default
     service:
