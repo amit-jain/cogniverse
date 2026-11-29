@@ -145,7 +145,10 @@ class TestRenderedEnvoyIsTheChartDataPlane:
         assert routes[0]["match"] == {
             "prefix": "/",
             "headers": [
-                {"name": "x-selected-model", "string_match": {"exact": "pro-reasoning"}}
+                {
+                    "name": "x-vsr-route-model",
+                    "string_match": {"exact": "pro-reasoning"},
+                }
             ],
         }
         assert routes[1]["match"] == {"prefix": "/"}

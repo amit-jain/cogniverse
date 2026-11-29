@@ -1,10 +1,12 @@
-version: v0.3
+# Router config of the local docker stack: the chart's routing policy with the
+# stub backends as providers.
+version: v0.5
 
 listeners:
   - name: http
     address: 0.0.0.0
     port: 8899
-    timeout: 300
+    timeout: "300s"
 
 providers:
   defaults:
@@ -16,6 +18,7 @@ providers:
         family: qwen3
       provider_model_id: basic-chat
       api_format: openai
+      capabilities: [chat, image_input]
       backend_refs:
         - name: stub-basic
           endpoint: stub-upstream:8000
@@ -26,70 +29,56 @@ providers:
         family: qwen3
       provider_model_id: pro-reasoning
       api_format: openai
+      capabilities: [chat, reasoning]
       backend_refs:
         - name: stub-pro
           endpoint: stub-teacher:8000
           protocol: http
           weight: 100
 
-routing:
-  modelCards:
-    - name: basic-chat
-      capabilities: [chat, image_input]
-      modality: ar
-    - name: pro-reasoning
-      capabilities: [chat, reasoning]
-      modality: ar
-  signals:
-    role_bindings: &role_bindings
-      - name: pro-users
-        role: pro_tier
-        subjects:
-          - kind: Group
-            name: pro
-      - name: free-users
-        role: free_tier
-        subjects:
-          - kind: Group
-            name: free
-      - name: base-users
-        role: base_tier
-        subjects:
-          - kind: Group
-            name: default
-    keywords:
-      - name: technical
-        operator: OR
-        keywords:
-          - algorithm
-          - complexity
-          - recursive
-          - distributed
-          - consensus
-          - optimize
-          - architecture
-          - theorem
-          - proof
-          - throughput
-    domains:
-      - name: technical
-        mmlu_categories: [computer science, engineering, math, physics]
-  decisions:
-    # Deterministic keyword trigger for reasoning; the domain classifier
-    # (below) catches technical prompts the keyword list misses.
-    - name: pro-technical-keyword
-      priority: 300
-      rules:
-        operator: AND
-        conditions:
-          - type: authz
-            name: pro_tier
-          - type: keyword
-            name: technical
-      modelRefs:
-        - model: pro-reasoning
-          use_reasoning: true
-      plugins: &exact_cache
+entrypoints:
+  - model_names: [vllm-sr/auto, auto, MoM]
+    recipe: default
+    default: true
+  - model_names: [cogniverse-classification]
+    recipe: classification
+  - model_names: [cogniverse-vision]
+    recipe: vision
+  - model_names: [cogniverse-short-reasoning]
+    recipe: short-reasoning
+
+recipes:
+  - name: default
+    description: Tier-gated routing for free-form agent calls.
+    signals:
+      role_bindings: &role_bindings
+        - name: pro-users
+          role: pro_tier
+          subjects:
+            - kind: Group
+              name: pro
+        - name: free-users
+          role: free_tier
+          subjects:
+            - kind: Group
+              name: free
+        - name: base-users
+          role: base_tier
+          subjects:
+            - kind: Group
+              name: default
+    decisions:
+      - name: pro-default
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: pro_tier
+        modelRefs:
+          - model: pro-reasoning
+            use_reasoning: true
+        plugins: &exact_cache
         - type: response_cache
           configuration:
             enabled: true
@@ -99,192 +88,148 @@ routing:
               enabled: true
               header: x-vsr-cache-control
               allowed: [max-age]
-    - name: pro-technical-domain
-      priority: 250
-      rules:
-        operator: AND
-        conditions:
-          - type: authz
-            name: pro_tier
-          - type: domain
-            name: technical
-      modelRefs:
-        - model: pro-reasoning
-          use_reasoning: true
-      plugins: *exact_cache
-    - name: pro-default
-      priority: 200
-      rules:
-        operator: AND
-        conditions:
-          - type: authz
-            name: pro_tier
-      modelRefs:
-        - model: pro-reasoning
-          use_reasoning: false
-      plugins: *exact_cache
-    - name: free-default
-      priority: 100
-      rules:
-        operator: AND
-        conditions:
-          - type: authz
-            name: free_tier
-      modelRefs:
-        - model: basic-chat
-          use_reasoning: false
-      plugins: *exact_cache
-    - name: base-default
-      priority: 50
-      rules:
-        operator: AND
-        conditions:
-          - type: authz
-            name: base_tier
-      modelRefs:
-        - model: basic-chat
-          use_reasoning: false
-      plugins: *exact_cache
-
-# Bounded-output agent calls (query rewrite, profile/modality selection,
-# routing intent, entity extraction) enter on this virtual model name. It
-# selects the ``classification`` recipe, whose decisions test the tenant tier
-# only: no domain or keyword signal, so the domain classifier never runs and
-# the routing decision costs no measurable time. Every tier's bounded call is
-# served by basic-chat - it never crosses to the teacher - while the tier
-# gate and the response cache still apply.
-# A call carrying image parts enters on this virtual model name whatever its
-# call site: pro-reasoning is served by a text-only teacher, so the vision
-# recipe serves basic-chat - the multimodal student - for every tier.
-# Short free-form calls enter on cogniverse-short-reasoning: pro-reasoning with
-# reasoning on for pro, basic-chat with reasoning off for free and base.
-entrypoints:
-  - model_names: [cogniverse-classification]
-    recipe: classification
-  - model_names: [cogniverse-vision]
-    recipe: vision
-  - model_names: [cogniverse-short-reasoning]
-    recipe: short-reasoning
-
-recipes:
+      - name: free-default
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: free_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: base-default
+        priority: 50
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: base_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
   - name: classification
     description: Tier-gated routing for bounded-output agent calls.
-    routing:
-      signals:
-        role_bindings: *role_bindings
-      decisions:
-        - name: classification-pro
-          priority: 200
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: pro_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
-        - name: classification-free
-          priority: 100
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: free_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
-        - name: classification-base
-          priority: 50
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: base_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
+    signals:
+      role_bindings: *role_bindings
+    decisions:
+      - name: classification-pro
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: pro_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: classification-free
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: free_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: classification-base
+        priority: 50
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: base_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
   - name: vision
     description: Tier-gated routing of image-bearing calls to the multimodal student.
-    routing:
-      signals:
-        role_bindings: *role_bindings
-      decisions:
-        - name: vision-pro
-          priority: 200
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: pro_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
-        - name: vision-free
-          priority: 100
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: free_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
-        - name: vision-base
-          priority: 50
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: base_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
+    signals:
+      role_bindings: *role_bindings
+    decisions:
+      - name: vision-pro
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: pro_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: vision-free
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: free_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: vision-base
+        priority: 50
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: base_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
   - name: short-reasoning
     description: Tier-gated routing for short free-form agent calls.
-    routing:
-      signals:
-        role_bindings: *role_bindings
-      decisions:
-        - name: short-reasoning-pro
-          priority: 200
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: pro_tier
-          modelRefs:
-            - model: pro-reasoning
-              use_reasoning: true
-          plugins: *exact_cache
-        - name: short-reasoning-free
-          priority: 100
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: free_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
-        - name: short-reasoning-base
-          priority: 50
-          rules:
-            operator: AND
-            conditions:
-              - type: authz
-                name: base_tier
-          modelRefs:
-            - model: basic-chat
-              use_reasoning: false
-          plugins: *exact_cache
+    signals:
+      role_bindings: *role_bindings
+    decisions:
+      - name: short-reasoning-pro
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: pro_tier
+        modelRefs:
+          - model: pro-reasoning
+            use_reasoning: true
+        plugins: *exact_cache
+      - name: short-reasoning-free
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: free_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: short-reasoning-base
+        priority: 50
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: base_tier
+        modelRefs:
+          - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+
 global:
+  plugins:
+    - type: router_replay
+      configuration:
+        enabled: false
   services:
     authz:
       fail_open: false
@@ -293,30 +238,11 @@ global:
         user_groups_header: x-authz-user-groups
     response_api:
       enabled: false
-    router_replay:
-      enabled: false
     observability:
       tracing:
         enabled: false
   stores:
     response_cache:
       backend_type: memory
-      enabled: true
       max_entries: 1024
       ttl_seconds: 3600
-  model_catalog:
-    embeddings:
-      semantic:
-        use_cpu: true
-    system:
-      domain_classifier: models/mmbert32k-intent-classifier-merged
-    modules:
-      classifier:
-        domain:
-          model_ref: domain_classifier
-          model_id: models/mmbert32k-intent-classifier-merged
-          threshold: 0.5
-          use_cpu: true
-          use_mmbert_32k: true
-          category_mapping_path: models/mmbert32k-intent-classifier-merged/category_mapping.json
-          fallback_category: other

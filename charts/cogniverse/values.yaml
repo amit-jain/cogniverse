@@ -1954,36 +1954,32 @@ semanticRouter:
   router:
     image:
       repository: ghcr.io/vllm-project/semantic-router/vllm-sr
-      tag: "nightly-20260917"
-      # Pinned by digest: upstream tags move. This multi-arch index digest is a
-      # build that rebuilds `response_format` from the client bytes, so a
-      # `json_schema` survives the router's request re-serialization instead of
-      # reaching the backend as a type-only `{"type": "json_schema"}` the engine
-      # rejects with 400, AND writes only the exact entry on a `mode: exact`
-      # miss. Earlier builds also embedded the whole prompt for a similarity
-      # entry nothing reads, before Envoy got the response back.
-      # Clear `digest` to fall back to `tag`.
-      digest: "sha256:dd85d2b0128bb53fae76b59465f7df35976bbe77eddb9dca8274645df314a596"
+      # The upstream main commit this build is of; it loads the v0.5 config
+      # schema (files/semantic-router/config.yaml).
+      tag: "ab00d7a3cbd495219aefc68d6584a6f0e2ed0607"
+      # The multi-arch index digest of that tag. Clear `digest` to fall back
+      # to `tag`.
+      digest: "sha256:fb94923d37f7c80326d99c696d90c2a01591b4679bf66615948c5b76801cdfa8"
       pullPolicy: IfNotPresent
     grpcPort: 50051
     metricsPort: 9190
-    # Persistent cache for the router's classifier bundle (~GB) so it downloads
-    # once and survives restarts/rollouts. emptyDir when disabled.
+    # Holds the tokenizer files the router downloads for each served model id
+    # (/app/models) and its Hugging Face cache (HF_HOME), so they survive
+    # restarts and rollouts. emptyDir when disabled.
     persistence:
       enabled: true
       storageClass: ""
       accessMode: ReadWriteOnce
       size: "10Gi"
     # requests==limits (Guaranteed QoS); CPU is on every LLM call's critical path.
-    # vllm-sr leaks under load (4Gi OOM-cycled ~40min, 5xx-ing in-flight LLM
-    # calls) — do not lower below 6Gi until fixed upstream.
+    # The router loads no model: every decision tests the tenant tier alone.
     resources:
       requests:
         cpu: "2"
-        memory: "6Gi"
+        memory: "512Mi"
       limits:
         cpu: "2"
-        memory: "6Gi"
+        memory: "512Mi"
     # Exact-match response cache (files/semantic-router/config.yaml). Entries
     # are keyed on the whole normalized request and partitioned by tenant; no
     # similarity matching. maxEntries bounds each partition-shared map.

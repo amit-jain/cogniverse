@@ -30,13 +30,11 @@ pytestmark = pytest.mark.integration
 
 _CALL_SITE = "deep_research_decomposition"
 
-# The fastest decision the domain classifier made on this stack over 1,060
-# auto-alias decisions in two runs (the search rewrite and the deep-research
-# decompose/evaluate prompts, 50 ms stub): 146 ms. The tier-only entries
-# decided in 0-7 ms over 1,000 decisions (classification 250,
-# short-reasoning 750), p50 0 ms. A decision under the classifier's fastest
-# ran no classifier.
-_FASTEST_CLASSIFIER_DECISION_MS = 146
+# A decision that tests the tier alone took 0-7 ms over 1,000 decisions on
+# this stack (classification 250, short-reasoning 750), p50 0 ms. A decision
+# that runs a model over the request content cannot finish inside this bound:
+# the fastest of 1,060 such decisions on this stack took 146 ms.
+_CONTENT_READING_DECISION_FLOOR_MS = 146
 _TIER_ONLY_DECISION_P50_MS = 1
 
 _EXPECTED = {
@@ -132,7 +130,7 @@ def test_each_tier_lands_on_its_tier_only_decision(routed_by_tier, tier):
     assert reflected["backend_tag"] == backend
 
 
-def test_no_decision_on_the_entry_spends_classifier_time(
+def test_no_decision_on_the_entry_spends_content_reading_time(
     semantic_router_stack, routed_by_tier
 ):
     decisions = _short_reasoning_decisions(semantic_router_stack)
@@ -142,7 +140,7 @@ def test_no_decision_on_the_entry_spends_classifier_time(
         "short-reasoning-free",
         "short-reasoning-base",
     }
-    assert max(latencies) < _FASTEST_CLASSIFIER_DECISION_MS
+    assert max(latencies) < _CONTENT_READING_DECISION_FLOOR_MS
     assert statistics.median(latencies) <= _TIER_ONLY_DECISION_P50_MS
 
 

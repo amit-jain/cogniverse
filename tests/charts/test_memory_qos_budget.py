@@ -314,9 +314,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert total == 94.875, (
+    assert total == 89.375, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 94.875Gi"
+        "not the pinned 89.375Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -337,9 +337,9 @@ def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert local == 118.875, (
+    assert local == 113.375, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 118.875Gi"
+        "not the pinned 113.375Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -484,11 +484,11 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     step_gib, _ = _step(documents)
     budget = _host_budget(total, _trainer_gib(documents), step_gib)
 
-    assert (total, _trainer_gib(documents), step_gib) == (118.875, 5813 / 1024, 0.75)
+    assert (total, _trainer_gib(documents), step_gib) == (113.375, 5813 / 1024, 0.75)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 121.762,
-        "teacher run": 101.762,
-        "router run": 86.688,
+        "serving": 116.262,
+        "teacher run": 96.262,
+        "router run": 81.188,
     }
     assert max(budget.values()) <= SYSTEM_RAM_GIB
 
@@ -534,7 +534,7 @@ def test_a_trainer_past_the_host_is_caught(tmp_path):
         _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
     )
 
-    assert round(budget["router run"], 3) == 241.012
+    assert round(budget["router run"], 3) == 235.512
     assert budget["router run"] > SYSTEM_RAM_GIB
 
 
@@ -558,11 +558,11 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     total = _scheduled_memory_gib(documents)
     budget = _host_budget(total, 12.0, _step(documents)[0])
 
-    assert total == 129.375
+    assert total == 123.875
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 132.262,
-        "teacher run": 112.262,
-        "router run": 103.512,
+        "serving": 126.762,
+        "teacher run": 106.762,
+        "router run": 98.012,
     }
     assert max(budget.values()) > SYSTEM_RAM_GIB
 

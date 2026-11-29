@@ -1,11 +1,11 @@
 """Every routed LM call site declares which router entry it takes.
 
-The router bills a domain classification before it picks a decision for a
-request on the ``auto`` alias. A bounded-output call - one whose answer is a
-selection from a fixed vocabulary, a short structured record, or a one-line
-transformation - has nothing to gain from that classification, so it names the
-``cogniverse-classification`` entrypoint instead and the router chooses from
-the tenant tier alone.
+The ``auto`` alias serves a pro tenant the reasoning model with thinking
+allowed. A bounded-output call - one whose answer is a selection from a fixed
+vocabulary, a short structured record, or a one-line transformation - has
+nothing to gain from that, so it names the ``cogniverse-classification``
+entrypoint instead, which serves the basic model with reasoning off to every
+tier.
 
 The two sets are the whole vocabulary: an agent in neither is an agent nobody
 classified, and a call site naming something the chart does not serve reaches
@@ -101,9 +101,9 @@ class TestTheCatalogCoversTheShippedAgents:
 
 
 class TestTheShortReasoningCallSites:
-    """Short free-form calls whose auto-alias decision was measured constant
-    per tier: they enter on the tier-only short-reasoning entrypoint, so the
-    router picks the same model and reasoning mode without classifying."""
+    """Short free-form calls enter on the short-reasoning entrypoint, whose
+    recipe serves each tier the model and reasoning mode the auto alias
+    serves it."""
 
     def test_the_short_reasoning_call_sites_are_exactly_these(self):
         assert SHORT_REASONING_CALL_SITES == frozenset(
@@ -149,7 +149,7 @@ class TestEveryCallSiteInLibsIsClassified:
 
     def test_the_dispatcher_and_the_shared_seams_are_the_literal_call_sites(self):
         """The set of literals is small and named, so a new one is a visible
-        edit here rather than a silent default onto the classifying alias."""
+        edit here rather than a silent default onto the auto alias."""
         assert set(_literal_call_sites()) == {
             "coding_agent",
             "deep_research_decomposition",
@@ -167,8 +167,16 @@ class TestTheModelNameMatchesTheChart:
         vision, short free-form calls on short-reasoning, all sent with
         litellm's openai/ prefix."""
         entrypoints = _chart_router_config()["entrypoints"]
-        served = {name for e in entrypoints for name in e["model_names"]}
+        (auto,) = [e for e in entrypoints if e.get("default")]
+        served = {
+            name
+            for e in entrypoints
+            if not e.get("default")
+            for name in e["model_names"]
+        }
         config = SemanticRouterConfig()
+        assert config.routed_model.split("/", 1)[1] in auto["model_names"]
+        assert auto["model_names"] == ["vllm-sr/auto", "auto", "MoM"]
         assert config.classification_model.split("/", 1) == [
             "openai",
             "cogniverse-classification",
@@ -199,9 +207,9 @@ class TestTheModelNameMatchesTheChart:
         assert routed_model_for(config, "summarizer_agent") == "openai/auto"
 
     def test_an_unclassified_call_site_takes_the_auto_alias(self):
-        """The classifying entry is the safe default: an agent added without a
-        classification keeps today's behaviour instead of inheriting a bounded
-        decision that may not fit it."""
+        """The free-form entry is the default: an agent added without a
+        classification does not inherit a bounded decision that may not fit
+        it."""
         config = SemanticRouterConfig()
         assert routed_model_for(config, "an_agent_added_tomorrow") == "openai/auto"
 

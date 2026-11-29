@@ -107,6 +107,24 @@ def _sr_config(docs: list[dict]) -> dict:
     raise AssertionError("semantic-router-config ConfigMap not rendered")
 
 
+# The recipe the ``auto`` alias enters on.
+AUTO_RECIPE = "default"
+
+
+def _recipe(cfg: dict, name: str) -> dict:
+    (recipe,) = [r for r in cfg["recipes"] if r["name"] == name]
+    return recipe
+
+
+def _auto_decisions(cfg: dict) -> list[dict]:
+    return _recipe(cfg, AUTO_RECIPE)["decisions"]
+
+
+def _entrypoint_recipes(cfg: dict) -> list[dict]:
+    """The recipes a call reaches by naming an entrypoint model, in order."""
+    return [r for r in cfg["recipes"] if r["name"] != AUTO_RECIPE]
+
+
 def _container_env_entries(
     docs: list[dict], deployment_name: str, container_name: str
 ) -> list[dict]:
@@ -233,7 +251,7 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
         ]
         (header,) = routes[0]["match"]["headers"]
         assert header == {
-            "name": "x-selected-model",
+            "name": "x-vsr-route-model",
             "string_match": {"exact": "pro-reasoning"},
         }
         assert "headers" not in routes[1]["match"]
@@ -244,17 +262,17 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
         docs = _render()
         (header,) = _envoy_routes(docs)[0]["match"]["headers"]
         cfg = _sr_config(docs)
-        pro_models = {
-            ref["model"]
-            for decision in cfg["routing"]["decisions"]
+        pro_models = [
+            (decision["name"], ref["model"])
+            for decision in _auto_decisions(cfg)
             if decision["name"].startswith("pro-")
             for ref in decision["modelRefs"]
-        }
-        assert pro_models == {header["string_match"]["exact"]}
+        ]
+        assert pro_models == [("pro-default", header["string_match"]["exact"])]
         (short_pro,) = [
             decision
             for recipe in cfg["recipes"]
-            for decision in recipe["routing"]["decisions"]
+            for decision in recipe["decisions"]
             if decision["name"] == "short-reasoning-pro"
         ]
         assert [ref["model"] for ref in short_pro["modelRefs"]] == [
@@ -378,7 +396,7 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         # substitution is named only in the warning above.
         assert [
             decision["name"]
-            for decision in _sr_config(docs)["routing"]["decisions"]
+            for decision in _auto_decisions(_sr_config(docs))
             if "tier_degraded" in decision
         ] == []
 
@@ -388,10 +406,15 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         docs = list(filter(None, yaml.safe_load_all(result.stdout)))
         assert [
             decision["name"]
-            for recipe in _sr_config(docs)["recipes"]
-            for decision in recipe["routing"]["decisions"]
+            for recipe in _entrypoint_recipes(_sr_config(docs))
+            for decision in recipe["decisions"]
             if "tier_degraded" in decision
         ] == []
+        assert [r["name"] for r in _entrypoint_recipes(_sr_config(docs))] == [
+            "classification",
+            "vision",
+            "short-reasoning",
+        ]
 
     def test_an_on_demand_teacher_names_the_student_substitution(self):
         """The shipped teacher is enabled at replicaCount 0: it runs only while
@@ -435,13 +458,13 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == []
         assert {
             decision["name"]: decision["tier_degraded"]
-            for decision in _sr_config(docs)["routing"]["decisions"]
+            for decision in _auto_decisions(_sr_config(docs))
             if "tier_degraded" in decision
         } == {}
         assert [
             decision["name"]
-            for recipe in _sr_config(docs)["recipes"]
-            for decision in recipe["routing"]["decisions"]
+            for recipe in _entrypoint_recipes(_sr_config(docs))
+            for decision in recipe["decisions"]
             if "tier_degraded" in decision
         ] == []
 
@@ -525,7 +548,6 @@ def test_response_cache_store_is_memory_backed_with_the_configured_bounds():
     assert stores == {
         "response_cache": {
             "backend_type": "memory",
-            "enabled": True,
             "max_entries": bounds["maxEntries"],
             "ttl_seconds": bounds["ttlSeconds"],
         }
@@ -552,15 +574,83 @@ def test_the_agent_side_cache_reads_the_same_bounds():
     )
 
 
-def test_semantic_cache_embedding_runtime_configured():
-    # Without mmbert_model_path + preload the embedding runtime never reaches
-    # ready and the router silently bypasses the cache.
-    semantic = _sr_config(_render())["global"]["model_catalog"]["embeddings"][
-        "semantic"
+def test_the_router_config_declares_no_model_of_its_own():
+    """The exact cache keys on a request hash and every decision tests the
+    tier, so the config names no model catalog; replay recording is off."""
+    cfg = _sr_config(_render())
+    assert sorted(cfg) == [
+        "entrypoints",
+        "global",
+        "listeners",
+        "providers",
+        "recipes",
+        "version",
     ]
-    assert semantic["mmbert_model_path"] == "models/mmbert-embed-32k-2d-matryoshka"
-    assert semantic["embedding_config"]["model_type"] == "mmbert"
-    assert semantic["embedding_config"]["preload_embeddings"] is True
+    assert cfg["version"] == "v0.5"
+    assert sorted(cfg["global"]) == ["plugins", "services", "stores"]
+    assert cfg["global"]["plugins"] == [
+        {"type": "router_replay", "configuration": {"enabled": False}}
+    ]
+
+
+def _content_signal_uses(cfg: dict) -> list[tuple[str, str, str]]:
+    """Every place a recipe reads the request content: ``(recipe, where, type)``.
+
+    The tier gate is the ``role_bindings`` signal and the ``authz`` condition;
+    any other signal block or condition type has the router evaluate the
+    request itself.
+    """
+    uses: list[tuple[str, str, str]] = []
+    for recipe in cfg["recipes"]:
+        for signal in recipe["signals"]:
+            if signal != "role_bindings":
+                uses.append((recipe["name"], "signals", signal))
+        for decision in recipe["decisions"]:
+            for condition in decision["rules"]["conditions"]:
+                if condition["type"] != "authz":
+                    uses.append((recipe["name"], decision["name"], condition["type"]))
+    return uses
+
+
+def test_no_recipe_reads_the_request_content():
+    """No keyword, domain or complexity signal anywhere: the tenant tier is
+    the only input to a routing decision."""
+    cfg = _sr_config(_render())
+    assert [recipe["name"] for recipe in cfg["recipes"]] == [
+        "default",
+        "classification",
+        "vision",
+        "short-reasoning",
+    ]
+    assert _content_signal_uses(cfg) == []
+
+
+def test_a_content_signal_in_any_recipe_is_reported():
+    """The detector on a mutated copy of the rendered config: a keyword list
+    and a domain rule on the auto recipe, a complexity rule on a named one."""
+    cfg = _sr_config(_render())
+    auto = _recipe(cfg, AUTO_RECIPE)
+    auto["signals"]["keywords"] = [
+        {"name": "technical", "operator": "OR", "keywords": ["algorithm"]}
+    ]
+    auto["signals"]["domains"] = [{"name": "technical", "labels": ["math"]}]
+    auto["decisions"][0]["rules"]["conditions"] += [
+        {"type": "keyword", "name": "technical"},
+        {"type": "domain", "name": "technical"},
+    ]
+    vision = _recipe(cfg, "vision")
+    vision["signals"]["complexity"] = [{"name": "hard"}]
+    vision["decisions"][2]["rules"]["conditions"].append(
+        {"type": "complexity", "name": "hard"}
+    )
+    assert _content_signal_uses(cfg) == [
+        ("default", "signals", "keywords"),
+        ("default", "signals", "domains"),
+        ("default", "pro-default", "keyword"),
+        ("default", "pro-default", "domain"),
+        ("vision", "signals", "complexity"),
+        ("vision", "vision-base", "complexity"),
+    ]
 
 
 def test_providers_are_declared_in_the_canonical_shape_the_router_loads():
@@ -586,8 +676,8 @@ def test_only_the_multimodal_student_declares_image_input():
     """The pinned router refuses a request carrying an image part with 400
     ``unsupported_capability`` unless the model it dispatches to declares
     ``image_input``; the vision recipe serves every tier from basic-chat."""
-    cards = _sr_config(_render())["routing"]["modelCards"]
-    assert {card["name"]: card["capabilities"] for card in cards} == {
+    models = _sr_config(_render())["providers"]["models"]
+    assert {model["name"]: model["capabilities"] for model in models} == {
         "basic-chat": ["chat", "image_input"],
         "pro-reasoning": ["chat", "reasoning"],
     }
@@ -597,10 +687,8 @@ def test_every_decision_caches_on_exact_request_identity_only():
     """The cache is gated per-decision: a decision without the plugin never
     caches, and a decision whose plugin omits ``mode`` falls back to similarity
     matching at 0.8 - which answers one query out of another query's entry."""
-    decisions = _sr_config(_render())["routing"]["decisions"]
+    decisions = _auto_decisions(_sr_config(_render()))
     assert [decision["name"] for decision in decisions] == [
-        "pro-technical-keyword",
-        "pro-technical-domain",
         "pro-default",
         "free-default",
         "base-default",
@@ -614,13 +702,16 @@ def test_decisions_declare_their_model_reasoning_and_admitting_tier_exactly():
     """Which catalog model each decision serves, whether it reasons, and the
     condition that admits it - a tier change is a deliberate edit here."""
     cfg = _sr_config(_render())
-    decisions = cfg["routing"]["decisions"]
-    assert [decision["priority"] for decision in decisions] == [300, 250, 200, 100, 50]
+    decisions = _auto_decisions(cfg)
+    assert [decision["name"] for decision in decisions] == [
+        "pro-default",
+        "free-default",
+        "base-default",
+    ]
+    assert [decision["priority"] for decision in decisions] == [200, 100, 50]
     assert [
         [ref["model"] for ref in decision["modelRefs"]] for decision in decisions
     ] == [
-        ["pro-reasoning"],
-        ["pro-reasoning"],
         ["pro-reasoning"],
         ["basic-chat"],
         ["basic-chat"],
@@ -628,17 +719,16 @@ def test_decisions_declare_their_model_reasoning_and_admitting_tier_exactly():
     assert [
         [ref["use_reasoning"] for ref in decision["modelRefs"]]
         for decision in decisions
-    ] == [[True], [True], [False], [False], [False]]
+    ] == [[True], [False], [False]]
     assert [
         [(cond["type"], cond["name"]) for cond in decision["rules"]["conditions"]]
         for decision in decisions
     ] == [
-        [("authz", "pro_tier"), ("keyword", "technical")],
-        [("authz", "pro_tier"), ("domain", "technical")],
         [("authz", "pro_tier")],
         [("authz", "free_tier")],
         [("authz", "base_tier")],
     ]
+    assert [decision["rules"]["operator"] for decision in decisions] == ["AND"] * 3
     assert sorted(cfg["global"]["stores"]) == ["response_cache"]
 
 
@@ -649,8 +739,7 @@ def test_the_vision_entrypoint_serves_the_multimodal_student_for_every_tier():
     cfg = _sr_config(_render())
     (vision,) = [e for e in cfg["entrypoints"] if e["recipe"] == "vision"]
     assert vision == {"model_names": ["cogniverse-vision"], "recipe": "vision"}
-    (recipe,) = [r for r in cfg["recipes"] if r["name"] == "vision"]
-    decisions = recipe["routing"]["decisions"]
+    decisions = _recipe(cfg, "vision")["decisions"]
     assert [decision["name"] for decision in decisions] == [
         "vision-pro",
         "vision-free",
@@ -678,11 +767,15 @@ def test_the_vision_entrypoint_serves_the_multimodal_student_for_every_tier():
 
 def test_the_classification_entrypoint_selects_the_tier_only_recipe():
     """A bounded-output call names this virtual model; the recipe it selects
-    must test the tenant tier and nothing else. One ``domain`` or ``keyword``
-    condition anywhere in it puts the classifier back on the request, which is
-    the cost the entrypoint exists to remove."""
+    tests the tenant tier and nothing else, and serves basic-chat with
+    reasoning off to every tier."""
     cfg = _sr_config(_render())
     assert cfg["entrypoints"] == [
+        {
+            "model_names": ["vllm-sr/auto", "auto", "MoM"],
+            "recipe": "default",
+            "default": True,
+        },
         {"model_names": ["cogniverse-classification"], "recipe": "classification"},
         {"model_names": ["cogniverse-vision"], "recipe": "vision"},
         {
@@ -691,11 +784,12 @@ def test_the_classification_entrypoint_selects_the_tier_only_recipe():
         },
     ]
     assert [recipe["name"] for recipe in cfg["recipes"]] == [
+        "default",
         "classification",
         "vision",
         "short-reasoning",
     ]
-    decisions = cfg["recipes"][0]["routing"]["decisions"]
+    decisions = _recipe(cfg, "classification")["decisions"]
     assert [decision["name"] for decision in decisions] == [
         "classification-pro",
         "classification-free",
@@ -722,17 +816,17 @@ def test_the_classification_entrypoint_selects_the_tier_only_recipe():
 
 def test_the_short_reasoning_entrypoint_serves_each_tiers_auto_choice():
     """A short free-form call enters on cogniverse-short-reasoning. Its recipe
-    tests the tier only and serves what the auto alias served every measured
-    short call on that tier: the teacher with reasoning on for pro, the
-    student with reasoning off for free and base."""
+    tests the tier only and serves what the auto alias serves that tier: the
+    teacher with reasoning on for pro, the student with reasoning off for
+    free and base."""
     cfg = _sr_config(_render())
     (entry,) = [e for e in cfg["entrypoints"] if e["recipe"] == "short-reasoning"]
     assert entry == {
         "model_names": ["cogniverse-short-reasoning"],
         "recipe": "short-reasoning",
     }
-    (recipe,) = [r for r in cfg["recipes"] if r["name"] == "short-reasoning"]
-    decisions = recipe["routing"]["decisions"]
+    recipe = _recipe(cfg, "short-reasoning")
+    decisions = recipe["decisions"]
     assert [decision["name"] for decision in decisions] == [
         "short-reasoning-pro",
         "short-reasoning-free",
@@ -755,35 +849,40 @@ def test_the_short_reasoning_entrypoint_serves_each_tiers_auto_choice():
         [("basic-chat", False)],
         [("basic-chat", False)],
     ]
-    assert sorted(recipe["routing"]["signals"]) == ["role_bindings"]
+    assert sorted(recipe["signals"]) == ["role_bindings"]
+    assert [
+        [(ref["model"], ref["use_reasoning"]) for ref in decision["modelRefs"]]
+        for decision in _auto_decisions(cfg)
+    ] == [
+        [("pro-reasoning", True)],
+        [("basic-chat", False)],
+        [("basic-chat", False)],
+    ]
 
 
 def test_the_short_reasoning_recipe_caches_exactly_as_the_auto_alias_does():
     cfg = _sr_config(_render())
-    (recipe,) = [r for r in cfg["recipes"] if r["name"] == "short-reasoning"]
-    auto_plugins = [d["plugins"] for d in cfg["routing"]["decisions"]]
-    assert [d["plugins"] for d in recipe["routing"]["decisions"]] == [
-        [_EXACT_CACHE_PLUGIN]
-    ] * 3
-    assert auto_plugins == [[_EXACT_CACHE_PLUGIN]] * len(auto_plugins)
+    recipe = _recipe(cfg, "short-reasoning")
+    auto_plugins = [d["plugins"] for d in _auto_decisions(cfg)]
+    assert [d["plugins"] for d in recipe["decisions"]] == [[_EXACT_CACHE_PLUGIN]] * 3
+    assert auto_plugins == [[_EXACT_CACHE_PLUGIN]] * 3
 
 
 def test_the_classification_recipe_caches_on_exact_request_identity_only():
     """The recipe's decisions are named, so their plugins run - which is what
     naming a catalog model directly would have given up."""
-    recipe = _sr_config(_render())["recipes"][0]
-    assert [decision["plugins"] for decision in recipe["routing"]["decisions"]] == [
+    recipe = _recipe(_sr_config(_render()), "classification")
+    assert [decision["plugins"] for decision in recipe["decisions"]] == [
         [_EXACT_CACHE_PLUGIN]
     ] * 3
 
 
 def test_no_decision_in_any_routing_profile_matches_on_similarity():
-    """Swept over both profiles, not just the default one: on the shipped
-    embedding model the highest similarity between requests about different
-    content (0.9932) exceeds the lowest between equivalent requests (0.9867),
-    so any similarity threshold answers one request out of another's entry."""
+    """Swept over every recipe: a similarity match answers one request out of
+    another request's entry, so no decision may enable it."""
     cfg = _sr_config(_render())
-    profiles = [cfg["routing"]] + [recipe["routing"] for recipe in cfg["recipes"]]
+    profiles = cfg["recipes"]
+    assert len(profiles) == 4
     modes = {
         plugin["configuration"]["mode"]
         for profile in profiles
@@ -798,7 +897,7 @@ def test_no_decision_in_any_routing_profile_matches_on_similarity():
         for decision in profile["decisions"]
         for plugin in decision["plugins"]
     ]
-    assert thresholds == [None] * len(thresholds)
+    assert thresholds == [None] * 12
 
 
 def test_the_rewrite_budget_fires_before_the_ext_proc_message_timeout():
@@ -844,7 +943,7 @@ def test_router_image_falls_back_to_tag_when_digest_cleared():
     assert fallen_back == f"{image['repository']}:{image['tag']}"
 
 
-def test_router_cold_download_has_thirty_minute_startup_budget():
+def test_router_startup_probe_waits_on_the_metrics_listener():
     docs = _render()
     deployment = next(
         doc
@@ -915,12 +1014,10 @@ def _router_container(docs: list[dict]) -> dict:
 
 
 def test_router_model_directory_is_backed_by_the_persistent_claim():
-    """The weights land in the claim, so a restart resumes instead of restarting.
+    """The tokenizer files the router downloads land in the claim.
 
-    The router's downloader writes to models/<name> relative to its workdir and
-    ignores HF_HOME, so a claim mounted only at HF_HOME leaves the weights on the
-    container's ephemeral layer: every restart discards a partial download and the
-    pod can never finish one.
+    The router writes them to models/tokenizers/<model id> relative to its
+    workdir, and its Hugging Face cache to HF_HOME; both paths are the claim.
     """
     pod = _router_container(_render("semanticRouter.router.persistence.enabled=true"))
     container = pod["containers"][0]
@@ -940,6 +1037,29 @@ def test_router_model_directory_is_backed_by_the_persistent_claim():
         if "persistentVolumeClaim" in volume
     }
     assert claims == {"models-cache": "cogniverse-semantic-router-models"}
+    assert container["args"] == ["/app/config.yaml"]
+    assert [
+        entry["value"] for entry in container["env"] if entry["name"] == "HF_HOME"
+    ] == ["/models-cache"]
+
+
+def test_router_runs_the_pinned_build_in_guaranteed_qos():
+    """The image is the values' digest pin, and memory requests equal limits
+    at the size a router that loads no model is given."""
+    pod = _router_container(_render())
+    container = pod["containers"][0]
+    image = _chart_values()["semanticRouter"]["router"]["image"]
+    assert container["image"] == f"{image['repository']}@{image['digest']}"
+    assert (image["tag"], image["digest"]) == (
+        "ab00d7a3cbd495219aefc68d6584a6f0e2ed0607",
+        "sha256:fb94923d37f7c80326d99c696d90c2a01591b4679bf66615948c5b76801cdfa8",
+    )
+    assert container["resources"] == {
+        "requests": {"cpu": "2", "memory": "512Mi"},
+        "limits": {"cpu": "2", "memory": "512Mi"},
+    }
+    assert "securityContext" not in container
+    assert "securityContext" not in pod
 
 
 def _backend_protocols(cfg: dict) -> set[str]:

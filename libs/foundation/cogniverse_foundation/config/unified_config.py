@@ -277,9 +277,9 @@ class SemanticRouterConfig:
     from the tenant's stored attribute
     (``cogniverse_foundation.config.tenant_tiers``). The router's authz signal requires the
     identity header and refuses to evaluate role bindings without it (no silent
-    bypass), then gates the tenant's allowed model set by tier and classifies
-    the request content itself (domain/complexity) to pick the model +
-    reasoning mode. The application helper lives in
+    bypass), then picks the model + reasoning mode from the tier and the
+    router entry the call names; it never reads the request content. The
+    application helper lives in
     ``cogniverse_foundation.config.semantic_router``.
 
     Disabled by default: with ``enabled=False`` the endpoint config is
@@ -293,15 +293,16 @@ class SemanticRouterConfig:
     # Model name sent on a free-form call (litellm provider prefix + the
     # router's auto alias). The router resolves models by its own catalog
     # names and rejects raw provider model ids, so the endpoint's model is
-    # replaced, not forwarded. On this alias the router runs its domain
-    # classifier before it picks a decision.
+    # replaced, not forwarded. On this alias the router serves the pro tier
+    # the reasoning model with thinking allowed and the other tiers the
+    # basic model with reasoning off.
     routed_model: str = "openai/auto"
     # Bounds of the tenant-scoped LM response cache in shipped config.json.
     response_cache_ttl_seconds: int = 3600
     response_cache_max_entries: int = 1024
     # Model name sent on a bounded-output call. It names the router's
-    # `cogniverse-classification` entrypoint, whose recipe tests the tenant
-    # tier only, so the decision costs no classification.
+    # `cogniverse-classification` entrypoint, whose recipe serves the basic
+    # model with reasoning off to every tier.
     classification_model: str = "openai/cogniverse-classification"
     # Model name sent on a call that carries image parts, whatever its call
     # site. It names the router's `cogniverse-vision` entrypoint, whose recipe
@@ -309,9 +310,8 @@ class SemanticRouterConfig:
     # pro-reasoning is a text-only model.
     vision_model: str = "openai/cogniverse-vision"
     # Model name sent on a short free-form call. It names the router's
-    # `cogniverse-short-reasoning` entrypoint, whose recipe tests the tenant
-    # tier only and serves each tier the model and reasoning mode the auto
-    # alias chose for those calls, so the decision costs no classification.
+    # `cogniverse-short-reasoning` entrypoint, whose recipe serves each tier
+    # the model and reasoning mode the auto alias serves it.
     short_reasoning_model: str = "openai/cogniverse-short-reasoning"
 
     def to_dict(self) -> Dict[str, Any]:

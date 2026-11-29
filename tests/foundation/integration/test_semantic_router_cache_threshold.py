@@ -1,65 +1,34 @@
-"""Whether a similarity threshold exists that the response cache could use.
+"""The response cache reuses an entry for the identical request and no other.
 
 Near-match caching answers a request out of a *different* request's entry
-whenever the two embed closer than the threshold. It is admissible only when
-some threshold separates two populations:
+whenever the two embed closer than a threshold. The shipped configuration
+keeps every decision on ``mode: exact`` and the router serves no embedding
+model to match on, so these drive the real router with the requests a
+similarity match would cross:
 
-  * requests that must NOT share an entry - the recorded incident pair, and the
-    closest pairs in the shipped evaluation corpus that ask about different
-    content;
-  * requests that MUST share one - the same request differing only by
-    whitespace.
+  * the recorded incident pair - one numbered topic answered for another;
+  * every query of the shipped evaluation corpus, sent as one tenant;
+  * the same query differing only by trailing whitespace.
 
-The router's own embedding endpoint scores both populations here, so the answer
-is measured against the model the cache would actually key on rather than
-assumed. The router prepares an embedding model only for a consumer that
-needs one, and the shipped exact-only cache needs none, so the stack here runs
-the chart's embedding catalog with one embedding signal to consume it. When
-the populations overlap there is no admissible threshold and the shipped
-configuration keeps ``mode: exact`` - which is what these pin.
+The stub numbers the calls that reached it and echoes the prompt, so a crossed
+answer is a repeated call number under the wrong echo, and the router's own
+cache counters say which operations ran.
 """
 
 from __future__ import annotations
 
-import itertools
 import json
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+import requests
 import yaml
 
-from tests.utils.semantic_router_stack import render_router_config
+from tests.utils.semantic_router_stack import CHART_VALUES, render_router_config
 
 pytestmark = [pytest.mark.integration]
-
-_STACK_ROUTER_CONFIG = Path(__file__).parent / "_sr_stack" / "sr-config.yaml"
-
-
-def _embedding_consumer_config() -> str:
-    """The stack's router config with the chart's embedding catalog and one
-    embedding signal, so the router prepares the model the cache keys on."""
-    config = yaml.safe_load(_STACK_ROUTER_CONFIG.read_text())
-    config["global"]["model_catalog"]["embeddings"] = yaml.safe_load(
-        render_router_config()
-    )["global"]["model_catalog"]["embeddings"]
-    config["routing"]["signals"]["embeddings"] = [
-        {
-            "name": "embedding-probe",
-            "threshold": 0.99,
-            "aggregation_method": "max",
-            "candidates": ["embedding probe"],
-        }
-    ]
-    return yaml.safe_dump(config, sort_keys=False)
-
-
-_ON_THE_EMBEDDING_STACK = pytest.mark.parametrize(
-    "semantic_router_stack",
-    [{"router_config": _embedding_consumer_config()}],
-    indirect=True,
-    ids=["embedding-consumer"],
-)
 
 _REPO = Path(__file__).resolve().parents[3]
 _CORPUS = (
@@ -69,135 +38,192 @@ _CORPUS = (
 # The pair that produced the incident: a near match served the answer to one
 # numbered topic for another.
 _INCIDENT_PAIR = ("topic 5", "topic 2")
+_WHITESPACE_VARIANTS = 10
 
-# How many of the corpus's closest different-content pairs are scored. The
-# threshold has to clear ALL of them, so the count only has to be large enough
-# to include the closest; twelve is well past where the curve flattens.
-_NEAR_MISS_PAIRS = 12
-_EQUIVALENT_QUERIES = 10
+_TENANT = "exact-cache-tenant"
+_TIER = "free"
+_DECISION = "free-default"
+
+_CACHE_OPERATION = re.compile(
+    r"^llm_response_cache_operation_duration_seconds_count\{(?P<labels>[^}]*)\} "
+    r"(?P<count>\S+)$"
+)
+_LABEL = re.compile(r'(\w+)="([^"]*)"')
 
 
-def _embed(container: str, texts: list[str]) -> list[list[float]]:
-    """Embeddings from the router's own model - the one the cache keys on.
-
-    The router's management API binds to loopback inside the container, so the
-    request is issued from inside it.
-    """
-    script = (
-        "import json,sys,urllib.request\n"
-        "texts=json.load(sys.stdin)\n"
-        "out=[]\n"
-        "for i in range(0,len(texts),25):\n"
-        "    req=urllib.request.Request('http://127.0.0.1:8080/api/v1/diagnostics/embeddings',\n"
-        "        data=json.dumps({'texts':texts[i:i+25]}).encode(),\n"
-        "        headers={'Content-Type':'application/json'})\n"
-        "    out+=[e['embedding'] for e in "
-        "json.loads(urllib.request.urlopen(req,timeout=300).read())['embeddings']]\n"
-        "print(json.dumps(out))\n"
-    )
-    proc = subprocess.run(
-        ["docker", "exec", "-i", container, "python3", "-c", script],
-        input=json.dumps(texts),
+def _router_exec(container: str, *command: str) -> str:
+    """Run ``command`` inside the router container; its listeners for metrics
+    and management bind there and are not published."""
+    return subprocess.run(
+        ["docker", "exec", container, *command],
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=60,
+        check=True,
+    ).stdout
+
+
+def _cache_operations(container: str) -> dict[tuple[str, str], int]:
+    """The router's response-cache operation counts, by (operation, status)."""
+    port = yaml.safe_load(CHART_VALUES.read_text())["semanticRouter"]["router"][
+        "metricsPort"
+    ]
+    scrape = _router_exec(
+        container, "curl", "--fail", "--silent", f"http://127.0.0.1:{port}/metrics"
     )
-    assert proc.returncode == 0, proc.stderr[-600:]
-    return json.loads(proc.stdout)
+    counts: dict[tuple[str, str], int] = {}
+    for line in scrape.splitlines():
+        match = _CACHE_OPERATION.match(line)
+        if match is None:
+            continue
+        labels = dict(_LABEL.findall(match["labels"]))
+        key = (labels["operation"], labels["status"])
+        counts[key] = counts.get(key, 0) + int(float(match["count"]))
+    return counts
 
 
-def _cosine(a: list[float], b: list[float]) -> float:
-    norm = sum(x * x for x in a) ** 0.5 * sum(y * y for y in b) ** 0.5
-    return sum(x * y for x, y in zip(a, b)) / norm
-
-
-@pytest.fixture(scope="module")
-def scored(semantic_router_stack) -> dict:
-    """Every pair scored on the router's embedding model, once."""
-    rows = json.loads(_CORPUS.read_text())
-    content: dict[str, set[str]] = {}
-    for row in rows:
-        content.setdefault(row["query"], set()).update(row["expected_videos"])
-    texts = sorted(content)
-
-    equivalent = [(q, q + " ") for q in texts[:_EQUIVALENT_QUERIES]]
-    probe = texts + [t for pair in equivalent for t in pair] + list(_INCIDENT_PAIR)
-    vectors = dict(zip(probe, _embed(semantic_router_stack["router_container"], probe)))
-
-    different_content = sorted(
-        (
-            (_cosine(vectors[a], vectors[b]), a, b)
-            for a, b in itertools.combinations(texts, 2)
-            if not (content[a] & content[b])
-        ),
-        reverse=True,
-    )[:_NEAR_MISS_PAIRS]
-    incident = _cosine(vectors[_INCIDENT_PAIR[0]], vectors[_INCIDENT_PAIR[1]])
+def _ask(base_url: str, prompt: str) -> dict:
+    """One completion as the module's tenant: path, decision, call and echo."""
+    response = requests.post(
+        f"{base_url.rstrip('/')}/chat/completions",
+        json={"model": "auto", "messages": [{"role": "user", "content": prompt}]},
+        headers={"x-authz-user-id": _TENANT, "x-authz-user-groups": _TIER},
+        timeout=30,
+    )
+    assert response.status_code == 200, response.text[:400]
+    reflected = json.loads(response.json()["choices"][0]["message"]["content"])
     return {
-        "must_miss": different_content + [(incident, *_INCIDENT_PAIR)],
-        "must_hit": [(_cosine(vectors[a], vectors[b]), a, b) for a, b in equivalent],
-        "incident": incident,
-        "corpus_queries": len(texts),
+        "path": response.headers["x-vsr-response-path"],
+        "decision": response.headers["x-vsr-selected-decision"],
+        "call": reflected["call_index"],
+        "echo": reflected["echo"],
     }
 
 
-class TestNoThresholdSeparatesTheTwoPopulations:
-    @_ON_THE_EMBEDDING_STACK
-    def test_the_corpus_supplies_the_pairs(self, scored):
+def _corpus_queries() -> list[str]:
+    return sorted({row["query"] for row in json.loads(_CORPUS.read_text())})
+
+
+@pytest.fixture(scope="module")
+def replayed(semantic_router_stack) -> dict:
+    """Every population sent through the router once, in a fixed order, with
+    the router's cache counters read on either side."""
+    base_url = semantic_router_stack["base_url"]
+    router = semantic_router_stack["router_container"]
+    queries = _corpus_queries()
+    before = _cache_operations(router)
+    first = [_ask(base_url, query) for query in queries]
+    again = [_ask(base_url, query) for query in queries]
+    spaced = [_ask(base_url, query + " ") for query in queries[:_WHITESPACE_VARIANTS]]
+    incident = [
+        _ask(base_url, prompt) for prompt in (*_INCIDENT_PAIR, _INCIDENT_PAIR[0])
+    ]
+    after = _cache_operations(router)
+    return {
+        "queries": queries,
+        "first": first,
+        "again": again,
+        "spaced": spaced,
+        "incident": incident,
+        "operations": {
+            key: after.get(key, 0) - before.get(key, 0)
+            for key in sorted(set(before) | set(after))
+            if after.get(key, 0) != before.get(key, 0)
+        },
+        "router": router,
+    }
+
+
+class TestOnlyTheIdenticalRequestIsReused:
+    def test_the_corpus_supplies_the_queries(self, replayed):
         """Derived from the shipped corpus, not from a list written here."""
-        assert scored["corpus_queries"] == 95
-        assert len(scored["must_miss"]) == _NEAR_MISS_PAIRS + 1
-        assert len(scored["must_hit"]) == _EQUIVALENT_QUERIES
+        assert len(replayed["queries"]) == 95
+        assert len(set(replayed["queries"])) == 95
+        assert set(_INCIDENT_PAIR) & set(replayed["queries"]) == set()
 
-    @_ON_THE_EMBEDDING_STACK
-    def test_the_incident_pair_would_hit_at_the_routers_default_threshold(self, scored):
-        """0.5 is the value the router initialises its cache with when no
-        threshold is configured, which is how 'topic 5' answered 'topic 2'."""
-        assert round(scored["incident"], 3) == 0.738
-        assert scored["incident"] > 0.5
+    def test_every_corpus_query_is_its_own_upstream_call(self, replayed):
+        first = replayed["first"]
+        assert [leg["echo"] for leg in first] == replayed["queries"]
+        assert [leg["path"] for leg in first] == ["upstream"] * 95
+        assert [leg["decision"] for leg in first] == [_DECISION] * 95
+        assert len({leg["call"] for leg in first}) == 95
 
-    @_ON_THE_EMBEDDING_STACK
-    def test_the_closest_different_content_pair_outscores_every_equivalent_pair(
-        self, scored
-    ):
-        """The admissibility test. A usable threshold T needs
-        max(must_miss) < T <= min(must_hit); this asserts the interval is
-        empty, so no T exists and similarity matching cannot be enabled."""
-        worst_miss = max(score for score, _, _ in scored["must_miss"])
-        weakest_hit = min(score for score, _, _ in scored["must_hit"])
-        assert round(worst_miss, 3) == 0.993
-        assert round(weakest_hit, 3) == 0.987
-        assert worst_miss >= weakest_hit
-
-    def test_the_shipped_configuration_matches_the_derivation(self):
-        """The conclusion is wired, not just recorded: every decision in every
-        routing profile keys on the exact request."""
-        config = yaml.safe_load(render_router_config())
-        profiles = [("auto", config["routing"])] + [
-            (recipe["name"], recipe["routing"]) for recipe in config["recipes"]
+    def test_every_repeat_is_answered_from_its_own_entry(self, replayed):
+        again = replayed["again"]
+        assert [leg["path"] for leg in again] == ["cache"] * 95
+        assert [leg["echo"] for leg in again] == replayed["queries"]
+        assert [leg["call"] for leg in again] == [
+            leg["call"] for leg in replayed["first"]
         ]
-        modes = {
-            f"{name}/{decision['name']}": [
-                plugin["configuration"]["mode"]
-                for plugin in decision["plugins"]
-                if plugin["type"] == "response_cache"
-            ]
-            for name, profile in profiles
-            for decision in profile["decisions"]
+
+    def test_a_trailing_space_is_a_separate_entry(self, replayed):
+        """The closest a request gets to another without being it: the stored
+        query plus one space reaches the backend and is answered as sent."""
+        spaced = replayed["spaced"]
+        stored = {leg["call"] for leg in replayed["first"]}
+        assert [(leg["path"], leg["echo"]) for leg in spaced] == [
+            ("upstream", query + " ")
+            for query in replayed["queries"][:_WHITESPACE_VARIANTS]
+        ]
+        assert {leg["call"] for leg in spaced} & stored == set()
+        assert len({leg["call"] for leg in spaced}) == _WHITESPACE_VARIANTS
+
+    def test_the_incident_pair_never_shares_an_entry(self, replayed):
+        """'topic 5' answered 'topic 2' when the cache matched on similarity."""
+        five, two, five_again = replayed["incident"]
+        assert (five["path"], five["echo"]) == ("upstream", "topic 5")
+        assert (two["path"], two["echo"]) == ("upstream", "topic 2")
+        assert two["call"] != five["call"]
+        assert five_again == {**five, "path": "cache"}
+
+    def test_the_router_ran_exact_lookups_and_stores_and_nothing_else(self, replayed):
+        """One exact lookup per request and one exact store per miss; a
+        similarity lookup or store would be another operation in this dict."""
+        misses = 95 + _WHITESPACE_VARIANTS + 2
+        hits = 95 + 1
+        assert replayed["operations"] == {
+            ("lookup_exact", "hit"): hits,
+            ("lookup_exact", "miss"): misses,
+            ("store_exact", "success"): misses,
         }
-        assert modes == {
-            "auto/pro-technical-keyword": ["exact"],
-            "auto/pro-technical-domain": ["exact"],
-            "auto/pro-default": ["exact"],
-            "auto/free-default": ["exact"],
-            "auto/base-default": ["exact"],
-            "classification/classification-pro": ["exact"],
-            "classification/classification-free": ["exact"],
-            "classification/classification-base": ["exact"],
-            "vision/vision-pro": ["exact"],
-            "vision/vision-free": ["exact"],
-            "vision/vision-base": ["exact"],
-            "short-reasoning/short-reasoning-pro": ["exact"],
-            "short-reasoning/short-reasoning-free": ["exact"],
-            "short-reasoning/short-reasoning-base": ["exact"],
-        }
+
+    def test_the_router_serves_no_embedding_model(self, replayed):
+        """The router's own inventory of embedding models it can match with."""
+        inventory = json.loads(
+            _router_exec(
+                replayed["router"],
+                "curl",
+                "--fail",
+                "--silent",
+                "http://127.0.0.1:8080/api/v1/inventory/embedding-models",
+            )
+        )
+        assert inventory == {"models": [], "count": 0}
+
+
+def test_the_shipped_configuration_keys_every_decision_on_the_exact_request():
+    config = yaml.safe_load(render_router_config())
+    modes = {
+        f"{recipe['name']}/{decision['name']}": [
+            plugin["configuration"]["mode"]
+            for plugin in decision["plugins"]
+            if plugin["type"] == "response_cache"
+        ]
+        for recipe in config["recipes"]
+        for decision in recipe["decisions"]
+    }
+    assert modes == {
+        "default/pro-default": ["exact"],
+        "default/free-default": ["exact"],
+        "default/base-default": ["exact"],
+        "classification/classification-pro": ["exact"],
+        "classification/classification-free": ["exact"],
+        "classification/classification-base": ["exact"],
+        "vision/vision-pro": ["exact"],
+        "vision/vision-free": ["exact"],
+        "vision/vision-base": ["exact"],
+        "short-reasoning/short-reasoning-pro": ["exact"],
+        "short-reasoning/short-reasoning-free": ["exact"],
+        "short-reasoning/short-reasoning-base": ["exact"],
+    }
+    assert "model_catalog" not in config["global"]

@@ -11,14 +11,13 @@ the model backend, and two authz headers are attached per request:
     ``cogniverse_foundation.config.tenant_tiers``
 
 The router's authz signal requires the identity header and refuses to evaluate
-role bindings without it (no silent bypass); it then gates the tenant's
-allowed model set by tier and classifies the request content itself
-(domain/complexity) to pick the model + reasoning mode — so cogniverse sends
-only *who* the tenant is, not *what kind* of request it is. The resolved
-headers are merged onto any ``extra_headers`` already on the endpoint (they
-win on key collision). ``create_dspy_lm`` then forwards them to litellm. When
-routing is disabled the endpoint is returned unchanged, so the
-direct-to-backend path is identical.
+role bindings without it (no silent bypass); it then picks the model +
+reasoning mode from the tier and the router entry the call names, and never
+reads the request content. It drops both headers before the request leaves
+for a model backend. The resolved headers are merged onto any
+``extra_headers`` already on the endpoint (they win on key collision).
+``create_dspy_lm`` then forwards them to litellm. When routing is disabled the
+endpoint is returned unchanged, so the direct-to-backend path is identical.
 """
 
 from __future__ import annotations
@@ -45,10 +44,11 @@ if TYPE_CHECKING:
 
 # Which router entry a call site takes. A bounded call — one whose output is a
 # selection from a fixed vocabulary, a short structured record, or a one-line
-# transformation — enters on the classification entrypoint, where the decision
-# is chosen from the tenant tier alone and no classifier runs. A free-form call
-# enters on the auto alias, where the router classifies the content and may
-# promote the request to the reasoning model.
+# transformation — enters on the classification entrypoint, which serves the
+# basic model with reasoning off to every tier. A free-form call enters on the
+# auto alias, which serves the pro tier the reasoning model with thinking
+# allowed and the other tiers the basic model with reasoning off. Every entry
+# decides from the tenant tier alone.
 CLASSIFICATION_CALL_SITES: frozenset[str] = frozenset(
     {
         "code_search_agent",
@@ -62,10 +62,9 @@ CLASSIFICATION_CALL_SITES: frozenset[str] = frozenset(
     }
 )
 
-# Short free-form calls made inside a free-form agent. The auto alias chose
-# the same model and reasoning mode for them on every measured request of a
-# tier, so they enter on the short-reasoning entrypoint, whose recipe serves
-# that choice from the tenant tier alone and runs no classifier.
+# Short free-form calls made inside a free-form agent. They enter on the
+# short-reasoning entrypoint, whose recipe serves each tier the model and
+# reasoning mode the auto alias serves it.
 SHORT_REASONING_CALL_SITES: frozenset[str] = frozenset(
     {
         "deep_research_decomposition",
@@ -102,9 +101,9 @@ FREE_FORM_CALL_SITES: frozenset[str] = frozenset(
 def routed_model_for(config: SemanticRouterConfig, call_site: str) -> str:
     """The router model name ``call_site`` sends.
 
-    A call site outside ``CLASSIFICATION_CALL_SITES`` takes the auto alias, so
-    an agent added without a classification takes the classifying entry rather
-    than silently inheriting a bounded decision that does not fit it.
+    A call site in neither named set takes the auto alias, so an agent added
+    without a classification takes the free-form entry rather than silently
+    inheriting a bounded decision that does not fit it.
     """
     if call_site in CLASSIFICATION_CALL_SITES:
         return config.classification_model

@@ -92,6 +92,8 @@ CHART_ROUTER_CONFIG = (
     / "semantic-router"
     / "config.yaml"
 )
+# The recipe the router's ``auto`` alias enters on.
+AUTO_RECIPE = "default"
 QUERY = "summarise what this tenant has ingested"
 AGENT = "summarizer_agent"
 TIER_REFRESH_AGENT = "search_agent"
@@ -176,20 +178,22 @@ def _router_policy() -> RouterPolicy:
         if "{{" not in line
     )
     document = yaml.safe_load(text)
-    routing = document["routing"]
+    (auto,) = [r for r in document["recipes"] if r["name"] == AUTO_RECIPE]
     tier_by_role = {
         binding["role"]: subject["name"]
-        for binding in routing["signals"]["role_bindings"]
+        for binding in auto["signals"]["role_bindings"]
         for subject in binding["subjects"]
         if subject["kind"] == "Group"
     }
-    # The router's counters label a recipe's decision as ``<recipe>::<name>``
-    # and the auto alias's decisions by bare name.
-    decisions = [(decision, decision["name"], "") for decision in routing["decisions"]]
-    for recipe in document.get("recipes", []):
+    # The router's counters label a named recipe's decision as
+    # ``<recipe>::<name>`` and the auto alias's decisions by bare name.
+    decisions = [(decision, decision["name"], "") for decision in auto["decisions"]]
+    for recipe in document["recipes"]:
+        if recipe["name"] == AUTO_RECIPE:
+            continue
         decisions += [
             (decision, f"{recipe['name']}::{decision['name']}", recipe["name"])
-            for decision in recipe["routing"]["decisions"]
+            for decision in recipe["decisions"]
         ]
     tier_by_decision: dict[str, str] = {}
     model_by_decision: dict[str, str] = {}
@@ -1296,6 +1300,11 @@ _LIVE_LEG_4_REPORTED = (
     "'envoy_duration_ms': [], 'envoy_flags': [], 'served_model_read_s': 0.02}"
 )
 _LIVE_SERVED = {"google/gemma-4-e4b-it"}
+# Two counters in the reported line belong to decisions the chart the run
+# deployed shipped and this one does not; both read 0 on both sides.
+_LIVE_COUNTERS_OF_UNSHIPPED_DECISIONS = (
+    "'pro-technical-keyword': 0, 'pro-technical-domain': 0, "
+)
 
 
 def _live_deltas(**moved: int) -> dict[str, int]:
@@ -1365,8 +1374,9 @@ def _live_repeat_verdict(leg: Leg) -> list[str]:
 
 
 def test_the_live_legs_are_the_ones_the_run_reported():
+    assert _LIVE_LEG_4_REPORTED.count(_LIVE_COUNTERS_OF_UNSHIPPED_DECISIONS) == 2
     assert str(_live_leg_4()).replace("0 backend completions in the window; ", "") == (
-        _LIVE_LEG_4_REPORTED
+        _LIVE_LEG_4_REPORTED.replace(_LIVE_COUNTERS_OF_UNSHIPPED_DECISIONS, "")
     )
     assert _live_leg_3().timings == {
         "dispatch_s": 3.81,

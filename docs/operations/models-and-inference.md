@@ -110,29 +110,44 @@ refuses to render with the student disabled and `apiBase` unset.
 `cogniverse up` deploys the vLLM Semantic Router (Envoy front-end + the router)
 in front of the LLM backend, and the runtime routes every agent's LLM call
 through it. Envoy has one cluster per backend and routes on the catalog model
-the router selected (`x-selected-model`): `basic-chat` goes to the same LLM the
+the router selected (`x-vsr-route-model`): `basic-chat` goes to the same LLM the
 runtime would otherwise call directly — the chart's `srUpstream*` helpers derive
 its host/port from `primaryLLMEndpoint` (the `-vllm-llm-student` Service, or
 `runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the teacher, whose `srTeacher*`
 helpers derive from `llmTeacherEndpoint` (`inference.vllm_llm_teacher`, or its
-`externalUrl`). A render with the router on and no served teacher fails. Claim
+`externalUrl`). With no served teacher the router serves `pro-reasoning` from
+the student and the render prints a `pro_model_unavailable` warning. Claim
 extraction during ingestion keeps the direct primary LLM endpoint. The division
 of labor:
 
-- **cogniverse** sends only *who* the tenant is — the tenant identity
+- **cogniverse** sends *who* the tenant is — the tenant identity
   (`x-authz-user-id` = `tenant_id`) and its tier (`x-authz-user-groups`,
-  the tenant's stored tier). It does **not** classify the request.
-- **the router** gates the tenant's allowed model set by tier (its authz
-  signal — which requires the identity header and refuses to evaluate role
-  bindings without it) and classifies the request content itself
-  (domain/complexity) to pick the model + reasoning mode.
+  the tenant's stored tier) — and names the router entry the call takes
+  (`auto`, `cogniverse-classification`, `cogniverse-vision` or
+  `cogniverse-short-reasoning`).
+- **the router** picks the model + reasoning mode from the tier and the entry
+  (its authz signal requires the identity header and refuses to evaluate role
+  bindings without it). It does not read the request content and loads no
+  model. It drops both identity headers before forwarding to a backend.
 
-The router's own policy — model catalog, tier→role bindings, and the
-content-driven decisions — lives in the chart at
-`charts/cogniverse/files/semantic-router/config.yaml` (v0.3 schema). The default
-ships a `pro`/`free` tier split and a "technical domain → reasoning model"
-decision; extend the `providers.models` / `routing.decisions` there as you add
-models.
+The router's own policy — model catalog, tier→role bindings, entrypoints and
+one recipe of decisions per entry — lives in the chart at
+`charts/cogniverse/files/semantic-router/config.yaml` (v0.5 schema):
+
+| Entry (model name) | Recipe | pro | free / base |
+|---|---|---|---|
+| `auto` | `default` | `pro-reasoning`, thinking allowed | `basic-chat`, reasoning off |
+| `cogniverse-short-reasoning` | `short-reasoning` | `pro-reasoning`, thinking allowed | `basic-chat`, reasoning off |
+| `cogniverse-classification` | `classification` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
+| `cogniverse-vision` | `vision` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
+
+Where thinking is allowed the model decides how much to think. Every decision
+caches responses on the exact request, partitioned by tenant. Extend
+`providers.models` and a recipe's `decisions` there as you add models.
+
+The router names its choice on every response: `x-vsr-selected-recipe`,
+`x-vsr-selected-decision`, `x-vsr-selected-model`, and `x-vsr-response-path`
+(`upstream`, or `cache` for an answer served from the response cache).
 
 #### `SemanticRouterConfig` — the cogniverse side
 
@@ -181,16 +196,15 @@ the stub upstream receives is the payload production built, field for field.
 The `SemanticRouterConfig` dataclass defaults to disabled, so unconfigured
 library use is a no-op — but `cogniverse up` turns routing on by default
 (`semanticRouter.enabled: true`). Opt out with
-`cogniverse up ... --set semanticRouter.enabled=false`. The router downloads
-its classifier bundle on first boot into a model-cache PVC. Its startup probe
-allows 30 minutes for that cold download because model pulls can be serialized
-on a shared development host; warm starts reuse the PVC. Coverage:
+`cogniverse up ... --set semanticRouter.enabled=false`. The router is ready
+within seconds of starting; it downloads each served model's tokenizer into
+its PVC in the background. Coverage:
 `tests/foundation/integration/test_semantic_router_e2e.py` self-launches the
 real router+Envoy+stub via `docker run` (on the image digests
-`charts/cogniverse/values.yaml` deploys) and asserts the tier/content decisions;
+`charts/cogniverse/values.yaml` deploys) and asserts the per-tier decisions;
 `tests/e2e/deployment/test_semantic_router_deploy_e2e.py` rides the
 `deployed_stack` fixture (its own isolated k3d cluster running the full chart)
-and asserts the routing *decision* per tenant tier + content against the
+and asserts the routing *decision* per tenant tier against the
 deployed router's `llm_decision_match_total` metric; `tests/charts/test_semantic_router_chart.py`
 pins the rendered upstream endpoint and served model for the student Service
 and for an off-cluster `runtime.primaryLLM.apiBase`.

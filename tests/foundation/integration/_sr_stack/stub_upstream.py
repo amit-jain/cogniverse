@@ -11,8 +11,10 @@ router decided and forwarded:
   - ``reasoning``      — whether the router asked for reasoning, read from
                          ``chat_template_kwargs.enable_thinking`` /
                          ``.thinking`` / a top-level ``reasoning_effort``
-  - ``routing_headers``— the ``x-vsr-*`` / tier headers that reached the
-                         backend (proves the router forwarded them)
+  - ``routing_headers``— every ``x-*`` header that reached the backend:
+                         the router's route key and what Envoy adds. The
+                         router drops the caller-identity headers, so their
+                         absence here is that drop
   - ``response_format``— the ``response_format`` object verbatim (proves a
                          ``json_schema`` payload survived the router's
                          request re-serialization)
@@ -66,9 +68,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BACKEND_TAG = os.environ.get("BACKEND_TAG", "stub")
 PORT = int(os.environ.get("PORT", "8000"))
 
-# Every extension header that reaches the backend: the router's own
-# ``x-vsr-*`` and destination headers, the tier/tenant headers cogniverse
-# sends, and whatever Envoy adds on the way.
+# Every extension header that reaches the backend: the router's route key
+# and whatever Envoy adds on the way.
 _ROUTING_HEADER_PREFIXES = ("x-",)
 
 _CALLS_LOCK = threading.Lock()
