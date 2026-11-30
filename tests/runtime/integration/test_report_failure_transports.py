@@ -32,6 +32,7 @@ from cogniverse_agents.detailed_report_agent import (
     DetailedReportAgent,
     DetailedReportDeps,
 )
+from cogniverse_agents.gateway_agent import GatewayOutput
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.manager import ConfigManager
@@ -847,7 +848,8 @@ async def test_gateway_does_not_stamp_success_after_the_report_child_fails(
 
     class Gateway:
         async def _process_impl(self, _input):
-            return SimpleNamespace(
+            return GatewayOutput(
+                query=QUERY,
                 complexity="simple",
                 routed_to="detailed_report_agent",
                 detected_modalities=[],
@@ -856,6 +858,7 @@ async def test_gateway_does_not_stamp_success_after_the_report_child_fails(
                 confidence=1.0,
                 fast_path_confidence_threshold=0.8,
                 gliner_threshold=0.7,
+                reasoning="a report over documents",
             )
 
     dispatcher._get_or_build_gateway_agent = lambda _tenant: asyncio.sleep(

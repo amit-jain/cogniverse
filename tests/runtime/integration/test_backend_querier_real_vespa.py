@@ -1099,12 +1099,9 @@ async def test_default_field_mappings_read_real_non_video_content(
     assert primary_sample["profile_type"] == modality
     assert primary_sample["modality"] == expected_modality
 
-    required_capability = {
-        "IMAGE": "image_search",
-        "DOCUMENT": "document_analysis",
-        "CODE": "coding",
-        "WIKI": "document_analysis",
-    }[expected_modality]
+    required_capability = AgentInferrer.REQUIRED_CAPABILITY_BY_MODALITY[
+        expected_modality
+    ]
     inferrer = AgentInferrer(
         agents_config={
             expected_agent: {
