@@ -344,6 +344,4 @@ class TestRLMOptionsDoNotFreezeTheReplica:
         neighbour_body = neighbour_response.json()
         assert neighbour_body["status"] == "success", neighbour_body
         gw = neighbour_body["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            neighbour_query, gw
-        ), gw
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw), gw

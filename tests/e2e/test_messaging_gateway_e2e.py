@@ -109,7 +109,7 @@ def _assert_gateway_response(response: dict, query: str) -> None:
         "gliner_threshold",
         "router_decision",
     }, gw
-    assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(query, gw)
+    assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
     if gw["complexity"] == "simple":
         assert response["agent"] == "gateway_agent", response
         assert response["downstream_result"]["status"] == "success", response

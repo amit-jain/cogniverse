@@ -225,9 +225,7 @@ class TestRoutingPipeline:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # Across the calibrator's whole GLiNER range the only entity is
         # video_content ("videos", 0.339 at 0.15; none at 0.5) and the keyword
         # cue is video, so the modality and generation type never move.
@@ -313,9 +311,7 @@ class TestRoutingPipeline:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # GLiNER tags "animal videos" video_content at 0.709 across the whole
         # 0.15-0.5 range and nothing else, so modality and confidence are fixed.
         assert gw["modality"] == "video", gw
@@ -412,9 +408,7 @@ class TestQueryEnhancementViaGateway:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # "analysis" is a complexity keyword, so this is complex at any threshold.
         assert gw["complexity"] == "complex", gw
         assert_orchestrated(data, query, gw)
@@ -825,9 +819,7 @@ class TestProfileCRUD:
         neighbour_body = neighbour.json()
         assert neighbour_body["status"] == "success", neighbour_body
         gw = neighbour_body["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        ), gw
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw), gw
 
         with httpx.Client(base_url=RUNTIME, timeout=120.0) as client:
             remaining = client.get("/admin/profiles", params={"tenant_id": tenant_id})

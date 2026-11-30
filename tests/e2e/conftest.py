@@ -33,7 +33,7 @@ import pytest
 from cogniverse_cli.images import DEPLOY_INPUT_PATHS
 from cogniverse_cli.secrets import read_secret
 
-from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP, GatewayAgent
+from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
 from cogniverse_foundation.config.bootstrap import INFERENCE_API_KEY_ENV
 from cogniverse_foundation.config.inference_auth import (
     endpoint_root,
@@ -107,7 +107,7 @@ pytest_fixture_setup = tenants.pytest_fixture_setup
 pytest_runtest_call = tenants.pytest_runtest_call
 
 
-def expected_gateway_routing(query: str, gw: dict) -> tuple[str, str]:
+def expected_gateway_routing(gw: dict) -> tuple[str, str]:
     """Return the expected gateway complexity and route for a response, from
     the decision the response's gateway block reports."""
     confidence = gw["confidence"]
@@ -118,17 +118,10 @@ def expected_gateway_routing(query: str, gw: dict) -> tuple[str, str]:
         complexity = "complex"
     elif gw["generation_type"] == "detailed_report":
         complexity = "complex"
+    elif gw["steps_decision"] == "several":
+        complexity = "complex"
     else:
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        if query_words & GatewayAgent._COMPLEXITY_KEYWORDS:
-            complexity = "complex"
-        elif any(marker in query_lower for marker in GatewayAgent._MULTI_STEP_MARKERS):
-            complexity = "complex"
-        elif query_lower.count(",") >= 3 or query_lower.count(" and ") >= 2:
-            complexity = "complex"
-        else:
-            complexity = "simple"
+        complexity = "simple"
 
     if complexity == "complex":
         routed_to = "orchestrator_agent"

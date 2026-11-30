@@ -13,9 +13,16 @@ import json
 import socket
 import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 
 import dspy
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    # The default backlog of 5 resets connections when a test opens more at
+    # once.
+    request_queue_size = 128
 
 
 def _handler(content: str):
@@ -148,7 +155,9 @@ GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
 GLICLASS_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 
 
-def _gliclass_handler(answers, requests, unavailable_adapters):
+def _gliclass_handler(answers, requests, unavailable_adapters, several):
+    from cogniverse_core.common.router_vocabulary import STEPS_CRITERIA
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -170,13 +179,23 @@ def _gliclass_handler(answers, requests, unavailable_adapters):
                 )
             else:
                 labels = list(request["labels"])
+                if labels == list(STEPS_CRITERIA):
+                    predictions = [
+                        {
+                            "one": 1.0 - several.get(text, 0.0),
+                            "several": several.get(text, 0.0),
+                        }
+                        for text in request["queries"]
+                    ]
+                else:
+                    predictions = [
+                        {label: answers[text][label] for label in labels}
+                        for text in request["queries"]
+                    ]
                 status, body = (
                     200,
                     {
-                        "predictions": [
-                            {label: answers[text][label] for label in labels}
-                            for text in request["queries"]
-                        ],
+                        "predictions": predictions,
                         "model": GLICLASS_MODEL,
                         "model_revision": GLICLASS_REVISION,
                         "adapter_id": adapter["id"] if adapter else None,
@@ -196,19 +215,21 @@ def _gliclass_handler(answers, requests, unavailable_adapters):
 
 
 @contextmanager
-def recorded_gliclass_router(answers, *, unavailable_adapters=None):
+def recorded_gliclass_router(answers, *, unavailable_adapters=None, several=None):
     """Yield ``(client, requests)``: the production ``RemoteGliclassClient``
     over a router service answering each text with ``answers[text]`` (label
     probabilities, returned for the labels a request names, in its order),
-    and the list of request bodies the service received. An adapter id in
-    ``unavailable_adapters`` is answered with the service's 424."""
+    and the list of request bodies the service received. The one-search or
+    several-steps question is answered with ``several[text]`` as the
+    probability of several steps, 0.0 for a text it does not name. An adapter
+    id in ``unavailable_adapters`` is answered with the service's 424."""
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 
     requests: list = []
     port = _free_port()
     server = ThreadingHTTPServer(
         ("127.0.0.1", port),
-        _gliclass_handler(answers, requests, unavailable_adapters or {}),
+        _gliclass_handler(answers, requests, unavailable_adapters or {}, several or {}),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -474,7 +474,7 @@ class GatewayOutput(AgentOutput):
                                     # outage from genuine low confidence
 ```
 
-#### 6 Complexity Signals
+#### 5 Complexity Signals
 
 `_is_complex()` returns `True` (routes to orchestrator) when **any** of these hold:
 
@@ -483,9 +483,8 @@ class GatewayOutput(AgentOutput):
 | 1 | Low modality confidence | `confidence < fast_path_confidence_threshold` (default 0.4) — neither GLiNER nor the deterministic `MODALITY_KEYWORDS` fallback resolved a modality |
 | 2 | Multiple modalities detected | Query spans both video and document content (modality == "both") |
 | 3 | Generation type is `detailed_report` | Always needs search → analyze → write pipeline |
-| 4 | Analysis/synthesis verbs present | "analyze", "compare", "evaluate", "synthesize", etc. |
-| 5 | Multi-step markers present | "then", "after that", "first...next", "followed by", etc. |
-| 6 | Compound query (multiple clauses) | 3+ commas or 2+ " and " separators in query |
+| 4 | The router judges several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's base model (no adapter) gives several steps the higher probability |
+| 5 | Fast path off | `enable_fast_path` is False for the tenant |
 
 #### Routing Logic
 
@@ -564,7 +563,7 @@ result = await gateway._process_impl(
 )
 # result.complexity == "complex"
 # result.routed_to == "orchestrator_agent"
-# result.reasoning == "Orchestrator needed: multiple modalities detected; analysis keywords: analyze, compare"
+# result.reasoning == "Orchestrator needed: multiple modalities detected"
 ```
 
 ---

@@ -972,7 +972,7 @@ class TestConcurrentMultiTenantSearch:
                     assert (
                         gw["complexity"],
                         gw["routed_to"],
-                    ) == expected_gateway_routing(query, gw), gw
+                    ) == expected_gateway_routing(gw), gw
                     assert body["downstream_result"]["status"] == "success", body
                     assert body["downstream_result"]["agent"] == gw["routed_to"], body
             finally:

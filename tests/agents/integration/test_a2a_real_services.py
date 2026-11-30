@@ -124,7 +124,8 @@ class TestGatewayWithRealGLiNER:
 
     @pytest.mark.asyncio
     async def test_summary_report_detects_generation_type(self, gateway_agent):
-        """'summarize the research papers into a report' detects summary + document."""
+        """A summary request over documents takes the fast path to the
+        summarizer."""
         from cogniverse_agents.gateway_agent import GatewayInput
 
         result = await gateway_agent.process(
@@ -134,22 +135,11 @@ class TestGatewayWithRealGLiNER:
             )
         )
 
-        # "summarize the research papers into a report" contains "summarize"
-        # which is a complexity keyword → should be classified as complex
-        assert result.complexity == "complex", (
-            f"'summarize' keyword should trigger complex, got {result.complexity!r}"
-        )
-        assert result.routed_to == "orchestrator_agent", (
-            f"Complex query should route to orchestrator, got {result.routed_to!r}"
-        )
-        # generation_type should detect summary (not raw_results)
-        assert result.generation_type in ("summary", "detailed_report"), (
-            f"'summarize...report' should detect summary or detailed_report, "
-            f"got {result.generation_type!r}"
-        )
-        assert len(result.reasoning) > 10, (
-            f"Reasoning should be substantive, got: {result.reasoning!r}"
-        )
+        assert result.complexity == "simple"
+        assert result.modality == "document"
+        assert result.generation_type == "summary"
+        assert result.routed_to == "summarizer_agent"
+        assert result.steps_decision is None
 
     @pytest.mark.asyncio
     async def test_audio_query_detects_audio_modality(self, gateway_agent):

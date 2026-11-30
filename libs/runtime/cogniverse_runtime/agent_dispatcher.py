@@ -963,13 +963,15 @@ class AgentDispatcher:
 
     def _router_binding(self, tenant_id: str, routing_cfg: Any) -> Optional[Any]:
         """What ``tenant_id``'s gateway routes with: its sources and, when the
-        router is on, the router client with the calibrated ``gateway_router``
-        adapter (the tenant's, else ``__system__``'s). The router is off when
-        the tenant turned it off, the deployment runs no gliclass service, or
-        neither tenant has a calibrated adapter; GLiNER then decides among the
-        tenant's sources. A tenant with one source needs neither. None when
-        the tenant serves no source. Blocking: config-store and registry
-        reads; a registry that cannot be read raises."""
+        router is on, the router client, which judges whether a query needs
+        several steps and, with the calibrated ``gateway_router`` adapter (the
+        tenant's, else ``__system__``'s), chooses the source. The router is
+        off when the tenant turned it off or the deployment runs no gliclass
+        service. It does not choose the source of a tenant with one source or
+        when neither tenant has a calibrated adapter; GLiNER then decides
+        among the tenant's sources. None when the tenant serves no source.
+        Blocking: config-store and registry reads; a registry that cannot be
+        read raises."""
         from cogniverse_agents.adapter_loader import active_adapter_resolver
         from cogniverse_agents.gateway_agent import RouterBinding, served_sources
         from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA
@@ -980,14 +982,19 @@ class AgentDispatcher:
         if not sources:
             return None
         labels = {source: ROUTER_CRITERIA[source] for source in sources}
-        router_off = RouterBinding(None, labels, None, None, None)
-        if len(labels) == 1 or not routing_cfg.router_enabled:
-            return router_off
+        if not routing_cfg.router_enabled:
+            return RouterBinding(None, labels, None, None, None, None)
         url = (
             self._config_manager.get_system_config().inference_service_urls or {}
         ).get("gliclass")
         if not url:
             logger.info("No gliclass inference service; GLiNER routes %s", tenant_id)
+            return RouterBinding(None, labels, None, None, None, None)
+        client = self._router_client(
+            url, get_inference_service_spec("gliclass").model_id
+        )
+        router_off = RouterBinding(None, labels, None, None, None, client)
+        if len(labels) == 1:
             return router_off
         resolver = self._adapter_resolver or active_adapter_resolver()
         adapter = resolver.resolve(tenant_id, "gateway_router") or resolver.resolve(
@@ -1004,7 +1011,7 @@ class AgentDispatcher:
             )
             return router_off
         return RouterBinding(
-            self._router_client(url, get_inference_service_spec("gliclass").model_id),
+            client,
             labels,
             (
                 adapter.adapter_id,
@@ -1012,6 +1019,7 @@ class AgentDispatcher:
             ),
             thresholds["bind"],
             thresholds["top2_floor"],
+            client,
         )
 
     def _refresh_router(self, agent: Any) -> None:
@@ -4075,6 +4083,7 @@ class AgentDispatcher:
             "fast_path_confidence_threshold": result.fast_path_confidence_threshold,
             "gliner_threshold": result.gliner_threshold,
             "router_decision": result.router_decision,
+            "steps_decision": result.steps_decision,
         }
 
         # Output rails on the final user-facing response (front-door exit).

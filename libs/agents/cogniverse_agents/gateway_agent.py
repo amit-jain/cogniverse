@@ -33,6 +33,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
     ROUTER_SOURCES,
+    STEPS_CRITERIA,
+    STEPS_INSTRUCTION,
 )
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
@@ -145,15 +147,18 @@ RouterDecisionName = Literal[
 @dataclass(frozen=True)
 class RouterBinding:
     """What one tenant's queries are routed with: the router service client
-    (None when the router is off for the tenant), the labels (the tenant's
-    sources in router order, each with its criterion), the tenant's adapter
-    ``(id, uri)`` and the thresholds calibrated with it."""
+    for the source question (None when the router does not choose the
+    tenant's source), the labels (the tenant's sources in router order, each
+    with its criterion), the tenant's adapter ``(id, uri)``, the thresholds
+    calibrated with it, and the router service client for the one-search or
+    several-steps question (None when the router is off for the tenant)."""
 
     client: Any
     labels: Mapping[str, str]
     adapter: Optional[Tuple[str, str]]
     bind: Optional[float]
     top2_floor: Optional[float]
+    steps_client: Any
 
 
 @dataclass(frozen=True)
@@ -167,6 +172,19 @@ class RouterDecision:
     confidence: float
     probabilities: Mapping[str, float]
     adapter_id: Optional[str]
+
+
+StepsDecisionName = Literal["one", "several", "router_off", "router_unavailable"]
+
+
+@dataclass(frozen=True)
+class StepsDecision:
+    """Whether one search answers a query or it needs several steps;
+    ``several`` is that label's probability, None when the router did not
+    answer."""
+
+    decision: StepsDecisionName
+    several: Optional[float]
 
 
 def decide_source(
@@ -348,6 +366,17 @@ class GatewayOutput(AgentOutput):
         default_factory=dict,
         description="The router's probability per index it scored",
     )
+    steps_decision: Optional[StepsDecisionName] = Field(
+        None,
+        description=(
+            "Whether the router judged one search or several steps; None when "
+            "the tenant serves no source"
+        ),
+    )
+    steps_several_probability: Optional[float] = Field(
+        None,
+        description="The router's probability that the query needs several steps",
+    )
 
 
 class GatewayDeps(AgentDeps):
@@ -472,6 +501,26 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         )
         return RouterDecision(
             decision, modality, detected, confidence, probabilities, adapter_id
+        )
+
+    def _steps(self, binding: RouterBinding, query: str) -> StepsDecision:
+        """Whether ``query`` needs several steps, by the router's base model.
+        Blocking: one HTTP call."""
+        if binding.steps_client is None:
+            return StepsDecision("router_off", None)
+        try:
+            (probabilities,) = binding.steps_client.classify(
+                [f"{ROUTER_QUERY_PREFIX}{query}"],
+                STEPS_INSTRUCTION,
+                STEPS_CRITERIA,
+                None,
+            )
+        except Exception as exc:
+            logger.error("Router unavailable, query taken as one search: %s", exc)
+            return StepsDecision("router_unavailable", None)
+        several = probabilities["several"]
+        return StepsDecision(
+            "several" if several > probabilities["one"] else "one", several
         )
 
     def _load_artifact(self) -> None:
@@ -721,102 +770,34 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         best_type = max(gen_scores, key=gen_scores.get)  # type: ignore[arg-type]
         return best_type, gen_scores[best_type]
 
-    # Keywords that signal multi-step or analytical queries requiring orchestration
-    _COMPLEXITY_KEYWORDS = frozenset(
-        {
-            "analyze",
-            "analyse",
-            "compare",
-            "contrast",
-            "summarize",
-            "summarise",
-            "explain",
-            "evaluate",
-            "correlate",
-            "investigate",
-            "review",
-            "assess",
-            "combine",
-            "merge",
-            "synthesize",
-            "synthesise",
-            "report",
-        }
-    )
-
-    _MULTI_STEP_MARKERS = frozenset(
-        {
-            "then",
-            "after that",
-            "followed by",
-            "and also",
-            "additionally",
-            "step by step",
-            "first",
-            "finally",
-            "next",
-        }
-    )
-
     def _is_complex(
         self,
-        query: str,
         modality: str,
         generation_type: str,
-        entities: List[Dict[str, Any]],
         confidence: float,
+        several_steps: bool,
         fast_path_threshold: Optional[float] = None,
     ) -> bool:
-        """Decide whether a query needs orchestration.
+        """Whether a query needs orchestration: the tenant's fast path is off,
+        ``confidence`` is below the fast-path threshold, two media were named
+        (``modality == "both"``), a detailed report was asked for, or the
+        router judged it to need several steps.
 
-        Complex if ANY of:
-        - No modality signal (confidence below threshold — neither GLiNER nor
-          keyword could classify the query)
-        - Multiple modalities detected ("both")
-        - Generation type is detailed_report (always needs search → analysis → report)
-        - Query contains analysis/comparison/synthesis verbs
-        - Query contains multi-step markers ("then", "after that", "first...next")
-        - Query has multiple clauses (3+ commas or 2+ "and")
-        - The fast path is disabled for this tenant (enable_fast_path=False)
-
-        ``fast_path_threshold`` lets a request pass the value from its captured
-        threshold snapshot; when omitted it falls back to the live deps value.
+        ``fast_path_threshold`` is the value from the request's threshold
+        snapshot; when omitted the live deps value applies.
         """
         threshold = (
             fast_path_threshold
             if fast_path_threshold is not None
             else self.deps.fast_path_confidence_threshold
         )
-        # Fast path disabled for this tenant → orchestrate every query.
-        if not self.deps.enable_fast_path:
-            return True
-        # No modality signal at all → can't fast-path → orchestrate. A query
-        # GLiNER missed but a modality keyword caught arrives here with
-        # KEYWORD_MODALITY_CONFIDENCE (>= threshold) and stays simple.
-        if confidence < threshold:
-            return True
-        if modality == "both":
-            return True
-
-        # detailed_report always needs orchestration: search → analyze → write
-        if generation_type == "detailed_report":
-            return True
-
-        # Check for analysis/synthesis verbs
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        if query_words & self._COMPLEXITY_KEYWORDS:
-            return True
-
-        # Check for multi-step markers
-        if any(marker in query_lower for marker in self._MULTI_STEP_MARKERS):
-            return True
-
-        # Multiple clauses suggest a compound query
-        if query_lower.count(",") >= 3 or query_lower.count(" and ") >= 2:
-            return True
-
-        return False
+        return (
+            not self.deps.enable_fast_path
+            or confidence < threshold
+            or modality == "both"
+            or generation_type == "detailed_report"
+            or several_steps
+        )
 
     # ------------------------------------------------------------------
     # Telemetry
@@ -884,6 +865,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         thresholds: Optional["_RoutingThresholds"] = None,
         entity_extraction_failed: bool = False,
         routed: Optional[RouterDecision] = None,
+        steps: Optional[StepsDecision] = None,
     ) -> None:
         """Emit a cogniverse.routing span with the gateway's decision.
 
@@ -936,6 +918,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         "router_probabilities": (
                             dict(routed.probabilities) if routed else {}
                         ),
+                        "steps_decision": steps.decision if steps else None,
+                        "steps_several_probability": (steps.several if steps else None),
                     },
                     operation=OP_ROUTING,
                 )
@@ -964,11 +948,15 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             self._extract_entities, input.query, thresholds.gliner
         )
         router = self._router
-        routed = (
-            await asyncio.to_thread(self._route, router, input.query)
+        routed, steps = (
+            await asyncio.gather(
+                asyncio.to_thread(self._route, router, input.query),
+                asyncio.to_thread(self._steps, router, input.query),
+            )
             if router is not None
-            else None
+            else (None, None)
         )
+        several_steps = steps is not None and steps.decision == "several"
         if routed is not None and routed.modality is not None:
             modality, modality_confidence = routed.modality, routed.confidence
             detected_modalities = list(routed.detected)
@@ -992,11 +980,10 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             gen_confidence if two_sources else min(modality_confidence, gen_confidence)
         )
         is_complex = self._is_complex(
-            input.query,
             modality,
             generation_type,
-            entities,
             overall_confidence,
+            several_steps,
             fast_path_threshold=thresholds.fast_path_confidence,
         )
 
@@ -1004,11 +991,11 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             complexity = "complex"
             routed_to = "orchestrator_agent"
             reasoning = self._build_complex_reasoning(
-                input.query,
                 modality,
                 generation_type,
                 entities,
                 overall_confidence,
+                several_steps,
                 fast_path_threshold=thresholds.fast_path_confidence,
             )
         else:
@@ -1049,6 +1036,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             thresholds=thresholds,
             entity_extraction_failed=entity_extraction_failed,
             routed=routed,
+            steps=steps,
         )
 
         return GatewayOutput(
@@ -1065,15 +1053,17 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             entity_extraction_failed=entity_extraction_failed,
             router_decision=routed.decision if routed is not None else None,
             router_probabilities=dict(routed.probabilities) if routed else {},
+            steps_decision=steps.decision if steps is not None else None,
+            steps_several_probability=steps.several if steps is not None else None,
         )
 
     def _build_complex_reasoning(
         self,
-        query: str,
         modality: str,
         generation_type: str,
         entities: List[Dict[str, Any]],
         confidence: float,
+        several_steps: bool,
         fast_path_threshold: Optional[float] = None,
     ) -> str:
         reasons = []
@@ -1090,21 +1080,10 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             reasons.append(f"low confidence ({confidence:.2f} < {threshold})")
         if generation_type == "detailed_report":
             reasons.append("detailed report requires multi-step pipeline")
+        if several_steps:
+            reasons.append("the router judged it to need several steps")
 
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        matched_keywords = query_words & self._COMPLEXITY_KEYWORDS
-        if matched_keywords:
-            reasons.append(f"analysis keywords: {', '.join(sorted(matched_keywords))}")
-
-        matched_markers = [m for m in self._MULTI_STEP_MARKERS if m in query_lower]
-        if matched_markers:
-            reasons.append(f"multi-step markers: {', '.join(matched_markers)}")
-
-        if query_lower.count(",") >= 3 or query_lower.count(" and ") >= 2:
-            reasons.append("compound query (multiple clauses)")
-
-        if not reasons:
-            reasons.append("classified as complex by gateway")
+        if not self.deps.enable_fast_path:
+            reasons.append("fast path disabled for this tenant")
 
         return f"Orchestrator needed: {'; '.join(reasons)}"

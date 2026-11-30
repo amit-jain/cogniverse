@@ -185,9 +185,7 @@ class TestGatewaySimpleRouting:
         # Gateway metadata block
         assert "gateway" in data, f"Missing 'gateway' key, got: {list(data.keys())}"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "video", (
             f"Expected video modality for video query, got {gw['modality']!r}"
         )
@@ -220,9 +218,7 @@ class TestGatewaySimpleRouting:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             assert "downstream_result" in data, (
@@ -301,9 +297,7 @@ class TestGatewaySimpleRouting:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             # The message is the downstream agent's answer, not a routing breadcrumb.
@@ -358,7 +352,7 @@ class TestGatewaySeededSearchContract:
         assert (
             video_gw["complexity"],
             video_gw["routed_to"],
-        ) == expected_gateway_routing(video_query, video_gw)
+        ) == expected_gateway_routing(video_gw)
         if video_gw["complexity"] == "simple":
             downstream = video_data["downstream_result"]
             assert downstream["status"] == "success"
@@ -382,7 +376,7 @@ class TestGatewaySeededSearchContract:
         assert (
             document_gw["complexity"],
             document_gw["routed_to"],
-        ) == expected_gateway_routing(document_query, document_gw)
+        ) == expected_gateway_routing(document_gw)
         if document_gw["complexity"] == "simple":
             # This tenant owns only the seeded video and the two seeded
             # captions, so the document route must return those captions in
@@ -508,9 +502,7 @@ class TestGatewayComplexRouting:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "both", gw
         assert gw["generation_type"] == "raw_results", gw
         assert_orchestrated(data, query, gw)
@@ -542,9 +534,7 @@ class TestGatewayComplexRouting:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "both", gw
         assert gw["generation_type"] == "detailed_report", gw
         assert_orchestrated(data, query, gw)
@@ -577,9 +567,7 @@ class TestGatewayComplexRouting:
         )
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "both", gw
         assert_orchestrated(data, query, gw)
 
@@ -610,9 +598,7 @@ class TestGatewayComplexRouting:
         assert resp.status_code == 200, f"HTTP {resp.status_code} {resp.text[:500]}"
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["routed_to"] == "orchestrator_agent", gw
         assert_orchestrated(data, query, gw)
         plan_agents = [
@@ -656,9 +642,7 @@ class TestGatewayComplexRouting:
         )
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["complexity"] == "complex", gw
         assert_orchestrated(data, query, gw)
 
@@ -682,12 +666,8 @@ class TestGatewayComplexRouting:
 
         gw1 = results[0]["gateway"]
         gw2 = results[1]["gateway"]
-        assert (gw1["complexity"], gw1["routed_to"]) == expected_gateway_routing(
-            query, gw1
-        )
-        assert (gw2["complexity"], gw2["routed_to"]) == expected_gateway_routing(
-            query, gw2
-        )
+        assert (gw1["complexity"], gw1["routed_to"]) == expected_gateway_routing(gw1)
+        assert (gw2["complexity"], gw2["routed_to"]) == expected_gateway_routing(gw2)
         assert gw1 == gw2, f"Inconsistent gateway classification: {gw1} vs {gw2}"
 
 
@@ -725,9 +705,7 @@ class TestGatewaySearchPipeline:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             # Simple routing must produce downstream_result with search results
@@ -772,9 +750,7 @@ class TestGatewaySearchPipeline:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             downstream = data["downstream_result"]
@@ -861,9 +837,7 @@ class TestGatewayAgentThin:
 
         # Must go through gateway and produce classification
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             # Must produce downstream search results
@@ -924,9 +898,7 @@ class TestGatewayAgentThin:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "audio", (
             f"'podcasts about deep learning' should be audio, got {gw['modality']!r}"
         )
@@ -968,9 +940,7 @@ class TestGatewayAgentThin:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         if gw["complexity"] == "simple":
             downstream = data["downstream_result"]
             assert downstream["status"] == "success", downstream
@@ -999,9 +969,7 @@ class TestGatewayAgentThin:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         if gw["complexity"] == "simple":
             downstream = data["downstream_result"]
             assert downstream["status"] == "success", downstream

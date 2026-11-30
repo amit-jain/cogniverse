@@ -86,6 +86,7 @@ def _make_gateway_output(
     fast_path_confidence_threshold=0.4,
     gliner_threshold=0.3,
     router_decision=None,
+    steps_decision=None,
 ):
     """Build the real GatewayOutput the gateway returns.
 
@@ -103,6 +104,7 @@ def _make_gateway_output(
         fast_path_confidence_threshold=fast_path_confidence_threshold,
         gliner_threshold=gliner_threshold,
         router_decision=router_decision,
+        steps_decision=steps_decision,
         reasoning="test reasoning",
     )
 
@@ -140,6 +142,7 @@ class TestGatewayOrchestrationHandoff:
             routed_to="search_agent",
             modality="video",
             router_decision="bound",
+            steps_decision="one",
         )
 
         # Registry: gateway_agent has ["gateway"],
@@ -201,6 +204,7 @@ class TestGatewayOrchestrationHandoff:
             "fast_path_confidence_threshold": 0.4,
             "gliner_threshold": 0.3,
             "router_decision": "bound",
+            "steps_decision": "one",
         }
         assert result["gateway"]["confidence"] == 0.9
         # Assert on the SHAPE the dispatcher must build, not on the literal
@@ -317,6 +321,7 @@ class TestGatewayOrchestrationHandoff:
             "fast_path_confidence_threshold": 0.4,
             "gliner_threshold": 0.3,
             "router_decision": None,
+            "steps_decision": None,
         }
         assert result["results_count"] == 3
         assert result["results"] == downstream_answer["results"]
@@ -388,6 +393,7 @@ class TestGatewayOrchestrationHandoff:
             "fast_path_confidence_threshold": 0.55,
             "gliner_threshold": 0.35,
             "router_decision": "top2",
+            "steps_decision": None,
         }
         assert result["gateway_context"]["modality"] == "both"
         # Strong shape assertion: the dispatcher must thread through every

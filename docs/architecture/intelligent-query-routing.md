@@ -255,7 +255,7 @@ When `GatewayAgent` classifies a query as `complexity="simple"`:
 
 When `GatewayAgent` classifies a query as `complexity="complex"`:
 
-1. `GatewayAgent._process_impl()` returns `complexity="complex"` (triggered by any one of the six signals below, via `_is_complex`)
+1. `GatewayAgent._process_impl()` returns `complexity="complex"` (triggered by any one of the five signals below, via `_is_complex`)
 2. `_execute_orchestration_task` instantiates `OrchestratorAgent` with the `AgentRegistry` and `ConfigManager`
 3. `OrchestratorAgent._process_impl()` plans a workflow using DSPy, executes agents via A2A HTTP, and aggregates results
 4. A `cogniverse.orchestration` telemetry span is emitted with attributes consumed by the web client's Workflow reviews view
@@ -269,9 +269,8 @@ When `GatewayAgent` classifies a query as `complexity="complex"`:
 | 1 | No modality signal | Classification confidence below `fast_path_confidence_threshold` (default: 0.4) — neither GLiNER nor the keyword fallback could classify the query |
 | 2 | Multiple modalities | GatewayAgent classified the query as modality `"both"` |
 | 3 | Detailed report requested | `generation_type == "detailed_report"` (always needs search → analyze → write) |
-| 4 | Analysis/synthesis verb | Query contains a word from `_COMPLEXITY_KEYWORDS` (e.g. `analyze`, `compare`, `summarize`, `evaluate`, `correlate`, `combine`, `merge`) |
-| 5 | Multi-step marker | Query contains a phrase from `_MULTI_STEP_MARKERS` (e.g. `then`, `after that`, `followed by`, `first`, `finally`, `next`) |
-| 6 | Compound query | Query has 3+ commas or 2+ occurrences of `" and "` |
+| 4 | Several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's base model (no adapter) gives several steps the higher probability |
+| 5 | Fast path off | `enable_fast_path` is False for the tenant |
 
 ### Workflow Planning & Execution
 

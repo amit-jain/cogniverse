@@ -24,6 +24,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
+    STEPS_CRITERIA,
+    STEPS_INSTRUCTION,
 )
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -198,7 +200,8 @@ def _dispatcher(config_manager, tenant_id: str, registry) -> AgentDispatcher:
 
 
 def _binding(agent) -> tuple:
-    """``(sources, router on, adapter, bind, top2_floor)`` the gateway holds."""
+    """``(sources, router chooses the source, adapter, bind, top2_floor,
+    router judges steps)`` the gateway holds."""
     router = agent._router
     if router is None:
         return None
@@ -208,6 +211,33 @@ def _binding(agent) -> tuple:
         router.adapter,
         router.bind,
         router.top2_floor,
+        router.steps_client is not None,
+    )
+
+
+def _steps_request(query: str) -> dict:
+    return {
+        "queries": [f"{ROUTER_QUERY_PREFIX}{query}"],
+        "instruction": STEPS_INSTRUCTION,
+        "labels": dict(STEPS_CRITERIA),
+        "adapter": None,
+        "model": GLICLASS_MODEL,
+    }
+
+
+def _source_question_first(sent: list) -> list:
+    """The requests in the order their queries were first asked, each query's
+    source question before its steps one; the gateway asks both at once."""
+    asked = []
+    for request in sent:
+        if request["queries"] not in asked:
+            asked.append(request["queries"])
+    return sorted(
+        sent,
+        key=lambda request: (
+            asked.index(request["queries"]),
+            request["instruction"] == STEPS_INSTRUCTION,
+        ),
     )
 
 
@@ -235,8 +265,9 @@ async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapte
         (adapter_id, adapter.adapter_uri),
         0.9,
         0.3,
+        True,
     )
-    assert services["sent"] == [
+    assert _source_question_first(services["sent"]) == [
         {
             "queries": [f"{ROUTER_QUERY_PREFIX}man lifting"],
             "instruction": ROUTER_INSTRUCTION,
@@ -246,9 +277,11 @@ async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapte
             },
             "adapter": {"id": adapter_id, "uri": adapter.adapter_uri},
             "model": GLICLASS_MODEL,
-        }
+        },
+        _steps_request("man lifting"),
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
+    assert (out.steps_decision, out.steps_several_probability) == ("one", 0.0)
 
 
 async def test_the_router_is_on_for_a_tenant_with_no_routing_config(
@@ -270,8 +303,12 @@ async def test_the_router_is_on_for_a_tenant_with_no_routing_config(
         True,
         (adapter_id, registry.get_adapter(adapter_id).adapter_uri),
     )
-    assert [request["queries"] for request in services["sent"]] == [
-        [f"{ROUTER_QUERY_PREFIX}man lifting"]
+    assert [
+        (request["queries"], request["instruction"])
+        for request in _source_question_first(services["sent"])
+    ] == [
+        ([f"{ROUTER_QUERY_PREFIX}man lifting"], ROUTER_INSTRUCTION),
+        ([f"{ROUTER_QUERY_PREFIX}man lifting"], STEPS_INSTRUCTION),
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
 
@@ -293,8 +330,11 @@ async def test_code_and_wiki_queries_route_to_their_search_agents(
         GatewayInput(query=WIKI_QUERY, tenant_id=tenant_id)
     )
 
-    assert [request["labels"] for request in services["sent"]] == [
-        {source: ROUTER_CRITERIA[source] for source in ("video", "code", "wiki")}
+    assert [
+        request["labels"] for request in _source_question_first(services["sent"])
+    ] == [
+        {source: ROUTER_CRITERIA[source] for source in ("video", "code", "wiki")},
+        dict(STEPS_CRITERIA),
     ] * 2
     assert (_routed(code), _routed(wiki)) == (
         ("bound", "code", "simple", "code_search_agent"),
@@ -321,9 +361,12 @@ async def test_a_notes_only_tenant_searches_its_documents_without_the_router(
         )
     )
 
-    assert _binding(agent) == (["document"], False, None, None, None)
-    assert services["sent"] == []
+    assert _binding(agent) == (["document"], False, None, None, None, True)
+    assert services["sent"] == [
+        _steps_request("what memory limit does the router sidecar get")
+    ]
     assert _routed(out) == ("single_source", "document", "simple", "document_agent")
+    assert out.steps_decision == "one"
 
 
 @pytest.mark.parametrize(
@@ -348,8 +391,15 @@ async def test_with_the_router_off_gliner_decides_among_the_tenants_sources(
         GatewayInput(query="a yellow t", tenant_id=tenant_id)
     )
 
-    assert _binding(agent) == (["code", "wiki"], False, None, None, None)
-    assert services["sent"] == []
+    assert _binding(agent) == (["code", "wiki"], False, None, None, None, router)
+    assert services["sent"] == (
+        [_steps_request("the wiki page about the reel"), _steps_request("a yellow t")]
+        if router
+        else []
+    )
+    assert (named.steps_decision, unnamed.steps_decision) == (
+        ("one", "one") if router else ("router_off", "router_off")
+    )
     assert (_routed(named), _routed(unnamed)) == (
         ("router_off", "wiki", "simple", "wiki_search_agent"),
         ("router_off", "code", "complex", "orchestrator_agent"),
@@ -372,6 +422,7 @@ async def test_a_dead_router_leaves_gliner_deciding_among_the_tenants_sources(
             live.adapter,
             live.bind,
             live.top2_floor,
+            RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL),
         )
     )
 
@@ -385,6 +436,10 @@ async def test_a_dead_router_leaves_gliner_deciding_among_the_tenants_sources(
         "code",
         "complex",
         "orchestrator_agent",
+    )
+    assert (out.steps_decision, out.steps_several_probability) == (
+        "router_unavailable",
+        None,
     )
 
 
@@ -402,7 +457,7 @@ async def test_concurrent_tenants_each_route_over_their_own_sources(
     }
     client = agents[first]._router.client
     classify = client.classify
-    barrier = threading.Barrier(12)
+    barrier = threading.Barrier(24)
     entered = []
 
     def classify_together(*args):
@@ -426,13 +481,15 @@ async def test_concurrent_tenants_each_route_over_their_own_sources(
         client.classify = classify
 
     assert agents[second]._router.client is client
-    assert len(entered) == 12
+    assert len(entered) == 24
     assert sorted(
         (request["queries"][0], tuple(request["labels"]))
         for request in services["sent"]
     ) == sorted(
         [(f"{ROUTER_QUERY_PREFIX}man lifting", ("video", "document"))] * 6
+        + [(f"{ROUTER_QUERY_PREFIX}man lifting", ("one", "several"))] * 6
         + [(f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}", ("video", "code", "wiki"))] * 6
+        + [(f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}", ("one", "several"))] * 6
     )
     assert [(out.modality, out.routed_to) for out in outs] == [
         ("video", "search_agent")
@@ -461,6 +518,7 @@ async def test_a_tenant_without_its_own_adapter_routes_with_the_shared_one(
         (shared_id, shared.adapter_uri),
         0.9,
         0.3,
+        True,
     )
 
 
@@ -476,8 +534,9 @@ async def test_a_single_source_tenant_routes_there_without_an_adapter(
         GatewayInput(query="a yellow t", tenant_id=tenant_id)
     )
 
-    assert _binding(agent) == (["video"], False, None, None, None)
+    assert _binding(agent) == (["video"], False, None, None, None, True)
     assert _routed(out) == ("single_source", "video", "simple", "search_agent")
+    assert (out.steps_decision, out.steps_several_probability) == ("one", 0.0)
 
 
 async def test_an_unreadable_adapter_registry_fails_the_build_by_name(

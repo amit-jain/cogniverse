@@ -510,6 +510,8 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             "entity_extraction_failed": False,
             "router_decision": None,
             "router_probabilities": {},
+            "steps_decision": None,
+            "steps_several_probability": None,
         }
 
         await asyncio.sleep(2)
@@ -578,7 +580,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "recommended_agent": "orchestrator_agent",
                 "confidence": 0.0,
                 "reasoning": "Orchestrator needed: no entities detected; low confidence "
-                "(0.00 < 0.4); analysis keywords: report",
+                "(0.00 < 0.4)",
                 "complexity": "complex",
                 "modality": "video",
                 "generation_type": "raw_results",
@@ -588,6 +590,8 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "router_decision": None,
                 "router_adapter_id": None,
                 "router_probabilities": {},
+                "steps_decision": None,
+                "steps_several_probability": None,
             },
             "operation": OP_ROUTING,
             "modality": None,

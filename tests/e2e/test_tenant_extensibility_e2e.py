@@ -805,9 +805,7 @@ class TestJobExecution:
         # The gateway stamps its triage on both dispatch paths; the route it
         # picked is checked against the shipped classification rules.
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # GLiNER tags "outdoor nature scenes" as image_content next to the
         # explicit "videos" keyword, so the gateway reports both modalities.
         assert gw["modality"] == "both", gw

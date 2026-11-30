@@ -290,7 +290,7 @@ for the full routing architecture.
 
 ```mermaid
 flowchart LR
-    Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._is_complex<br/>GLiNER + rule-based heuristics</span>"]
+    Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._is_complex<br/>GLiNER + router judgement</span>"]
 
     Gateway -->|simple| SimpleRoute["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>static (modality, generation_type) → agent</span>"]
     Gateway -->|complex| Orchestrator["<span style='color:#000'>OrchestratorAgent</span>"]

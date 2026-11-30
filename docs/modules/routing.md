@@ -78,7 +78,7 @@ flowchart TB
 
     GLiNER --> Classify["<span style='color:#000'>_classify_modality / _classify_generation_type<br/>modality: video/text/audio/image/document/both<br/>generation_type: raw_results/summary/detailed_report</span>"]
 
-    Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>confidence &lt; fast_path_confidence_threshold (0.4)<br/>OR modality == both<br/>OR generation_type == detailed_report<br/>OR analysis/synthesis verbs present<br/>OR multi-step markers / 3+ commas / 2+ 'and'</span>"}
+    Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>confidence &lt; fast_path_confidence_threshold (0.4)<br/>OR modality == both<br/>OR generation_type == detailed_report<br/>OR the router judges several steps</span>"}
 
     IsComplex -->|No: simple| RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP[(modality, generation_type)]<br/>e.g. (video, raw_results) → search_agent<br/>(*, summary) → summarizer_agent<br/>(*, detailed_report) → detailed_report_agent</span>"]
 
@@ -294,8 +294,8 @@ config_dict = config.to_dict()
   `wiki_search_agent`; the last two run the search agent's search on the tenant's default `code` and
   `wiki` profile
 - Router: the agent holds a `RouterBinding` (`set_router`: the GLiClass router client, the tenant's
-  sources with their `ROUTER_CRITERIA` text, the tenant's adapter `(id, uri)` and the `bind`/`top2_floor`
-  thresholds calibrated with it). The router decides the source (`decide_source`): a top probability at
+  sources with their `ROUTER_CRITERIA` text, the tenant's adapter `(id, uri)`, the `bind`/`top2_floor`
+  thresholds calibrated with it, and the client the steps question is asked through). The router decides the source (`decide_source`): a top probability at
   or above `bind` binds that source (`bound`) and it is searched alone; otherwise the top source is
   routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
   next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without a call (`single_source`). With the
@@ -303,7 +303,13 @@ config_dict = config.to_dict()
   `adapter_unavailable` on the service's 424), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
   sources; with no signal it is the tenant's first source at zero confidence, which goes to the
   orchestrator. GLiNER still decides the generation type
-- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source) and `router_probabilities`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id` and `router_probabilities`
+- Steps: beside the source question the gateway asks the router's base model, with no adapter, whether
+  one search answers the query or it needs several steps (`STEPS_INSTRUCTION`, `STEPS_CRITERIA` in
+  `router_vocabulary.py`; `_steps`). `steps_decision` is `several` when that label has the higher
+  probability, else `one`; `router_off` when the tenant turned the router off or the deployment runs no
+  gliclass service, and `router_unavailable` when the call fails. Only `several` orchestrates; a
+  tenant with one source is asked too
+- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision` and `steps_several_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision` and `steps_several_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
   not by a circuit-breaker/retry wrapper
 
@@ -330,14 +336,13 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 #    — i.e. neither GLiNER nor the keyword fallback could classify the query
 # 2. modality == "both" (entities/keywords span more than one modality)
 # 3. generation_type == "detailed_report" (always needs search -> analysis -> report)
-# 4. Query contains an analysis/synthesis verb (analyze, compare, summarize, evaluate, ...)
-# 5. Query contains a multi-step marker (then, after that, first...next, ...)
-# 6. Query has multiple clauses (3+ commas or 2+ "and")
+# 4. steps_decision == "several" (the router judged the query to need several steps)
+# 5. The tenant's fast path is off (enable_fast_path False)
 ```
 
 **Performance**:
 
-- No LLM call — GLiNER (or keyword fallback) only, targeting <100ms
+- No LLM call — GLiNER (or keyword fallback) and two router classifications
 - `fast_path_confidence_threshold`: 0.4 (on `GatewayDeps`, configurable)
 - Simple queries route directly via `SIMPLE_ROUTE_MAP`; complex queries go to `OrchestratorAgent`
 
@@ -819,7 +824,7 @@ There is no pluggable "strategy" class hierarchy (no `GLiNERStrategy`/`LLMStrate
 
 | Decision | Component | Mechanism | LLM call? |
 |---|---|---|---|
-| Simple vs. complex query | `GatewayAgent._is_complex` | Rule-based (confidence threshold, modality, generation type, keyword/clause heuristics) | No |
+| Simple vs. complex query | `GatewayAgent._is_complex` | Confidence threshold, modality, generation type, and the router's one-search-or-several-steps judgement | No |
 | Simple-query target agent | `SIMPLE_ROUTE_MAP` | Static `(modality, generation_type) -> agent name` lookup | No |
 | Backend search profile | `ProfileSelectionAgent` | DSPy `ChainOfThought` with a keyword/word-count heuristic fallback | Yes (fallback: no) |
 | Backend search profile (learned) | `ProfilePerformanceOptimizer` | XGBoost model trained on Phoenix evaluation data (query features → best profile by NDCG) | No |
@@ -1063,7 +1068,7 @@ breaker-open state.
 ```python
 # GatewayAgent classification:
 # - No modality signal at all (confidence < fast_path_confidence_threshold) -> complexity=="complex"
-# - "both" modality, detailed_report generation_type, or analysis/multi-step language -> complexity=="complex"
+# - "both" modality, detailed_report generation_type, or steps_decision "several" -> complexity=="complex"
 # A "complex" classification routes to OrchestratorAgent rather than guessing a target agent.
 ```
 
@@ -1179,7 +1184,7 @@ For detailed information on related modules:
 
 **Key Takeaways**:
 
-- `GatewayAgent` never calls an LLM; complexity is decided by rule-based thresholds and keyword heuristics
+- `GatewayAgent` never calls an LLM; complexity is decided by thresholds and the router's several-steps judgement
 - `OrchestratorAgent`'s iterative retrieval loop — not `QueryEnhancementAgent` — owns `ComposableQueryAnalysisModule`
 - There is no in-process per-modality cache, GRPO loop, or confidence calibrator in this module today
 - Routing/orchestration quality improves via an offline annotation + XGBoost + DSPy-recompilation pipeline, not

@@ -5615,9 +5615,7 @@ class TestArtifactLoadingRoundTrip:
             optimized_threshold,
             optimized_gliner,
         ), gw
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # GLiNER only ever tags this query video_content, so the modality and
         # generation type hold under any calibrated GLiNER threshold.
         assert gw["modality"] == "video", gw

@@ -37,6 +37,17 @@ ROUTER_CRITERIA: dict[RouterSource, str] = {
     "of its content",
 }
 
+RouterSteps = Literal["one", "several"]
+
+# Asked of the router's base model, with no adapter, beside the source
+# question.
+STEPS_INSTRUCTION = "Can one search answer this, or does it need several steps of work?"
+STEPS_CRITERIA: dict[RouterSteps, str] = {
+    "one": "One search: find or show a single item, or answer a question from it",
+    "several": "Several steps: analyse, compare, evaluate or write a report from "
+    "several things found",
+}
+
 _INTERROGATIVES = frozenset(
     "what which who whom whose where when why how is are was were do does did "
     "can could should would will has have".split()
