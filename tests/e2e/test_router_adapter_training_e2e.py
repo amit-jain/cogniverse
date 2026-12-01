@@ -486,8 +486,9 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
 def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
     """An operator run for ``__system__`` with ``question: steps`` trains the
     steps adapter on the cluster from the recorded requests and the corpus
-    mirror, and the gliclass sidecar answers the holdout and the gate
-    questions with it as the run scored them."""
+    mirror. The served model learns the question: the adapter passes the
+    gate and is promoted, and the gliclass sidecar answers the holdout and the
+    gate questions with it as the run scored them."""
     kubectl = Kubectl()
     paused = teacher_run_plan(
         kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
@@ -528,7 +529,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
 
         row = registry.get_adapter(outcome["adapter_id"])
         assert outcome == {
-            "status": outcome["promotion"]["decision"],
+            "status": "promote",
             "tenant_id": SYSTEM_TENANT_ID,
             "adapter_id": row.adapter_id,
             "adapter_uri": row.adapter_uri,
@@ -536,6 +537,11 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
             "counts": {**counts, "open": len(examples) - len(written)},
             "steps_gate": row.metrics["steps_gate"],
         }
+        assert (
+            outcome["promotion"]["decision"],
+            outcome["promotion"]["gate_passed"],
+            row.metrics["steps_gate"]["passed"],
+        ) == ("promote", True, True)
         run_name = row.adapter_uri.removeprefix(
             f"s3://{ADAPTER_BUCKET}/{SYSTEM_TENANT_ID}/"
         )
@@ -553,7 +559,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
             SYSTEM_TENANT_ID,
             "gateway_steps",
             "classifier",
-            "active" if outcome["status"] == "promote" else "inactive",
+            "active",
             "cuda",
             len(holdout),
         )
@@ -587,9 +593,6 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
                 [q.steps for q in gate],
                 [max(p, key=p.get) == q.steps for p, q in zip(answers, gate)],
             )
-        )
-        assert (
-            outcome["promotion"]["gate_passed"] == row.metrics["steps_gate"]["passed"]
         )
         assert serving_replicas(kubectl, paused) == {
             step.deployment: (step.replicas, step.replicas) for step in paused
