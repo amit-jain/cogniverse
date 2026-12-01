@@ -1,8 +1,8 @@
 """The GLiClass sidecar's request contract and adapter fetch, without its model.
 
-What needs the model -- zero-shot parity with the trainer, an adapter changing
-only its own requests, the named 424 for an adapter that cannot load, and
-concurrent tenants -- is tested against the cluster's pod in
+Questions answered under their own adapters are tested on a tiny checkpoint
+in ``tests/finetuning/test_router_service_questions.py``, and parity of the
+served model with the trainer against the cluster's pod in
 ``tests/cli/integration/test_gliclass_image_serving.py``.
 """
 
@@ -37,36 +37,69 @@ def test_the_server_pins_the_shipped_spec():
     )
 
 
+def _body(queries=("a",), questions=None, **extra):
+    question = {"instruction": "", "labels": LABELS}
+    return {
+        "queries": list(queries),
+        "questions": [question] if questions is None else questions,
+        **extra,
+    }
+
+
 @pytest.mark.parametrize(
     "body, loc, message",
     [
         (
-            {"queries": ["a"], "instruction": "", "labels": LABELS, "model": "x/y"},
+            _body(model="x/y"),
             ["body", "model"],
             "Value error, model must equal knowledgator/gliclass-v4-edge",
         ),
         (
-            {"queries": ["a"], "instruction": "", "labels": {"video": "a clip"}},
-            ["body", "labels"],
+            _body(questions=[{"instruction": "", "labels": {"video": "a clip"}}]),
+            ["body", "questions", 0, "labels"],
             "Dictionary should have at least 2 items after validation, not 1",
         ),
         (
-            {"queries": ["a", "  "], "instruction": "", "labels": LABELS},
+            _body(queries=["a", "  "]),
             ["body", "queries"],
             "Value error, every query must be non-empty",
         ),
         (
-            {"queries": [], "instruction": "", "labels": LABELS},
+            _body(queries=[]),
             ["body", "queries"],
             "List should have at least 1 item after validation, not 0",
         ),
         (
-            {"queries": ["a"] * 17, "instruction": "", "labels": LABELS},
+            _body(queries=["a"] * 17),
             ["body", "queries"],
             "List should have at most 16 items after validation, not 17",
         ),
+        (
+            {"queries": ["a"], "instruction": "", "labels": LABELS},
+            ["body", "questions"],
+            "Field required",
+        ),
+        (
+            _body(questions=[]),
+            ["body", "questions"],
+            "List should have at least 1 item after validation, not 0",
+        ),
+        (
+            _body(questions=[{"instruction": "", "labels": LABELS}] * 5),
+            ["body", "questions"],
+            "List should have at most 4 items after validation, not 5",
+        ),
     ],
-    ids=["another-model", "one-label", "blank-query", "no-queries", "too-many"],
+    ids=[
+        "another-model",
+        "one-label",
+        "blank-query",
+        "no-queries",
+        "too-many-queries",
+        "no-questions-field",
+        "no-questions",
+        "too-many-questions",
+    ],
 )
 def test_a_request_the_router_cannot_score_is_refused(body, loc, message):
     response = TestClient(server.app).post("/classify", json=body)

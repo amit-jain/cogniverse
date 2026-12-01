@@ -27,6 +27,7 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Protocol,
     Sequence,
@@ -1869,11 +1870,21 @@ class GliclassAdapterUnavailable(RuntimeError):
         self.reason = reason
 
 
+class GliclassQuestion(NamedTuple):
+    """One question the router service answers about a request's texts:
+    the instruction, each label's criterion and the adapter ``(adapter_id,
+    adapter_uri)`` that scores it; None scores with the base model."""
+
+    instruction: str
+    labels: Mapping[str, str]
+    adapter: Optional[Tuple[str, str]] = None
+
+
 class RemoteGliclassClient:
     """HTTP client for the GLiClass router service.
 
-    ``classify`` sends texts exactly as given (the router prefixes its own
-    queries) and returns, per text, each label's probability in label order.
+    Texts are sent exactly as given (the router prefixes its own queries);
+    an answer holds, per text, each label's probability in label order.
     """
 
     def __init__(
@@ -1902,37 +1913,49 @@ class RemoteGliclassClient:
         labels: Mapping[str, str],
         adapter: Optional[Tuple[str, str]] = None,
     ) -> List[Dict[str, float]]:
-        """``adapter`` is ``(adapter_id, adapter_uri)``; None scores with the
-        base model. Texts go in requests of at most
+        """The answer to one question; see ``classify_questions``."""
+        (answer,) = self.classify_questions(
+            texts, [GliclassQuestion(instruction, labels, adapter)]
+        )
+        return answer
+
+    def classify_questions(
+        self, texts: Sequence[str], questions: Sequence[GliclassQuestion]
+    ) -> List[List[Dict[str, float]]]:
+        """Each question's answer about ``texts``, in question order; a
+        request carries every question. Texts go in requests of at most
         ``GLICLASS_MAX_QUERIES_PER_REQUEST``, in order. Raises
-        ``GliclassAdapterUnavailable`` when the service cannot load the
+        ``GliclassAdapterUnavailable`` when the service cannot load an
         adapter, and the transport error on an outage."""
         texts = list(texts)
-        predictions: List[Dict[str, float]] = []
+        questions = list(questions)
+        answers: List[List[Dict[str, float]]] = [[] for _ in questions]
         for start in range(0, len(texts), GLICLASS_MAX_QUERIES_PER_REQUEST):
-            predictions.extend(
-                self._classify_chunk(
-                    texts[start : start + GLICLASS_MAX_QUERIES_PER_REQUEST],
-                    instruction,
-                    labels,
-                    adapter,
-                )
+            chunk = self._classify_chunk(
+                texts[start : start + GLICLASS_MAX_QUERIES_PER_REQUEST], questions
             )
-        return predictions
+            for answer, predictions in zip(answers, chunk):
+                answer.extend(predictions)
+        return answers
 
     def _classify_chunk(
-        self,
-        texts: List[str],
-        instruction: str,
-        labels: Mapping[str, str],
-        adapter: Optional[Tuple[str, str]],
-    ) -> List[Dict[str, float]]:
+        self, texts: List[str], questions: List[GliclassQuestion]
+    ) -> List[List[Dict[str, float]]]:
         endpoint = f"{self._url}/classify"
         payload = {
             "queries": texts,
-            "instruction": instruction,
-            "labels": dict(labels),
-            "adapter": {"id": adapter[0], "uri": adapter[1]} if adapter else None,
+            "questions": [
+                {
+                    "instruction": question.instruction,
+                    "labels": dict(question.labels),
+                    "adapter": (
+                        {"id": question.adapter[0], "uri": question.adapter[1]}
+                        if question.adapter
+                        else None
+                    ),
+                }
+                for question in questions
+            ],
             "model": self._model_name,
         }
         try:
@@ -1951,15 +1974,11 @@ class RemoteGliclassClient:
                 "Remote GLiClass classify failed (url=%s): %s", self._url, exc
             )
             raise
-        return self._validated(data, len(payload["queries"]), list(labels), adapter)
+        return self._validated(data, len(texts), questions)
 
     def _validated(
-        self,
-        data: Any,
-        count: int,
-        labels: List[str],
-        adapter: Optional[Tuple[str, str]],
-    ) -> List[Dict[str, float]]:
+        self, data: Any, count: int, questions: List[GliclassQuestion]
+    ) -> List[List[Dict[str, float]]]:
         prefix = f"Remote GLiClass response from {self._url}/classify"
         if not isinstance(data, dict):
             raise ValueError(f"{prefix} must be a JSON object")
@@ -1967,26 +1986,40 @@ class RemoteGliclassClient:
             raise ValueError(
                 f"{prefix} names model {data.get('model')!r}, not {self._model_name!r}"
             )
-        expected_adapter = adapter[0] if adapter else None
-        if data.get("adapter_id") != expected_adapter:
+        answers = data.get("answers")
+        if not isinstance(answers, list) or len(answers) != len(questions):
             raise ValueError(
-                f"{prefix} names adapter {data.get('adapter_id')!r}, "
-                f"not {expected_adapter!r}"
+                f"{prefix} must hold one answer per question ({len(questions)})"
             )
-        predictions = data.get("predictions")
-        if not isinstance(predictions, list) or len(predictions) != count:
-            raise ValueError(f"{prefix} must hold one prediction per text ({count})")
-        for index, prediction in enumerate(predictions):
-            if not isinstance(prediction, dict) or list(prediction) != labels:
+        validated = []
+        for position, (answer, question) in enumerate(zip(answers, questions)):
+            where = f"{prefix} answer {position}"
+            if not isinstance(answer, dict):
+                raise ValueError(f"{where} must be a JSON object")
+            expected_adapter = question.adapter[0] if question.adapter else None
+            if answer.get("adapter_id") != expected_adapter:
                 raise ValueError(
-                    f"{prefix} prediction {index} must have exactly the labels {labels}"
+                    f"{where} names adapter {answer.get('adapter_id')!r}, "
+                    f"not {expected_adapter!r}"
                 )
-            for label, value in prediction.items():
-                if isinstance(value, bool) or not isinstance(value, (int, float)):
+            predictions = answer.get("predictions")
+            if not isinstance(predictions, list) or len(predictions) != count:
+                raise ValueError(f"{where} must hold one prediction per text ({count})")
+            labels = list(question.labels)
+            for index, prediction in enumerate(predictions):
+                if not isinstance(prediction, dict) or list(prediction) != labels:
                     raise ValueError(
-                        f"{prefix} prediction {index} label {label!r} must be a number"
+                        f"{where} prediction {index} must have exactly the "
+                        f"labels {labels}"
                     )
-        return predictions
+                for label, value in prediction.items():
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        raise ValueError(
+                            f"{where} prediction {index} label {label!r} must "
+                            "be a number"
+                        )
+            validated.append(predictions)
+        return validated
 
 
 def get_or_load_gliner(

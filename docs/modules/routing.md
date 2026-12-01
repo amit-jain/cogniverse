@@ -294,22 +294,24 @@ config_dict = config.to_dict()
   `wiki_search_agent`; the last two run the search agent's search on the tenant's default `code` and
   `wiki` profile
 - Router: the agent holds a `RouterBinding` (`set_router`: the GLiClass router client, the tenant's
-  sources with their `ROUTER_CRITERIA` text, the tenant's adapter `(id, uri)`, the `bind`/`top2_floor`
-  thresholds calibrated with it, and the client the steps question is asked through). The router decides the source (`decide_source`): a top probability at
+  sources with their `ROUTER_CRITERIA` text, the source adapter `(id, uri)`, the `bind`/`top2_floor`
+  thresholds calibrated with it, and the steps adapter `(id, uri)`). `_ask_router` sends the router one
+  request per query carrying the source question (when the router chooses the tenant's source) and the
+  steps question, each under its own adapter. The router decides the source (`decide_source`): a top probability at
   or above `bind` binds that source (`bound`) and it is searched alone; otherwise the top source is
   routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
-  next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without a call (`single_source`). With the
-  router off (`router_off`: client None) or unable to answer (`router_unavailable`, or
-  `adapter_unavailable` on the service's 424), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
+  next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
+  router off or no calibrated source adapter (`router_off`), or the router unable to answer
+  (`router_unavailable`, or `adapter_unavailable` on the service's 424 for either question's adapter), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
   sources; with no signal it is the tenant's first source at zero confidence, which goes to the
   orchestrator. GLiNER still decides the generation type
-- Steps: beside the source question the gateway asks the router's base model, with no adapter, whether
-  one search answers the query or it needs several steps (`STEPS_INSTRUCTION`, `STEPS_CRITERIA` in
-  `router_vocabulary.py`; `_steps`). `steps_decision` is `several` when that label has the higher
-  probability, else `one`; `router_off` when the tenant turned the router off or the deployment runs no
-  gliclass service, and `router_unavailable` when the call fails. Only `several` orchestrates; a
-  tenant with one source is asked too
-- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision` and `steps_several_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision` and `steps_several_probability`
+- Steps: in the same request the gateway asks whether one search answers the query or it needs several
+  steps (`STEPS_INSTRUCTION`, `STEPS_CRITERIA` in `router_vocabulary.py`), under `__system__`'s active
+  `gateway_steps` adapter, or the router's base model when none is active. `steps_decision` is `several`
+  when that label has the higher probability, else `one`; `router_off` when the tenant turned the router
+  off or the deployment runs no gliclass service, and `router_unavailable` or `adapter_unavailable` when
+  the call fails. Only `several` orchestrates; a tenant with one source is asked too
+- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision` and `steps_several_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id` and `steps_several_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
   not by a circuit-breaker/retry wrapper
 
@@ -342,7 +344,7 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 
 **Performance**:
 
-- No LLM call — GLiNER (or keyword fallback) and two router classifications
+- No LLM call — GLiNER (or keyword fallback) and one router request answering two questions
 - `fast_path_confidence_threshold`: 0.4 (on `GatewayDeps`, configurable)
 - Simple queries route directly via `SIMPLE_ROUTE_MAP`; complex queries go to `OrchestratorAgent`
 

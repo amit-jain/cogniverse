@@ -858,6 +858,7 @@ class TestArtifactLoading:
 # ---------------------------------------------------------------------------
 
 ROUTER_ADAPTER = ("tenant-a-v3", "s3://router-adapters/tenant-a/v3")
+STEPS_ADAPTER = ("steps-v2", "s3://router-adapters/__system__/steps-v2")
 GLINER_MODEL = "urchade/gliner_large-v2.1"
 ROUTER_ONLY_FIELDS = {
     "router_decision",
@@ -896,7 +897,15 @@ def _router_labels(*indexes):
 ALL_INDEXES = ("video", "image", "audio", "document")
 
 
-def _routed_gateway(client, gliner, labels=None, bind=0.9, top2_floor=0.3):
+def _routed_gateway(
+    client,
+    gliner,
+    labels=None,
+    bind=0.9,
+    top2_floor=0.3,
+    adapter=ROUTER_ADAPTER,
+    steps_adapter=STEPS_ADAPTER,
+):
     from cogniverse_agents.gateway_agent import RouterBinding
 
     agent = _make_gateway()
@@ -906,37 +915,51 @@ def _routed_gateway(client, gliner, labels=None, bind=0.9, top2_floor=0.3):
         RouterBinding(
             client=client,
             labels=labels or _router_labels(*ALL_INDEXES),
-            adapter=ROUTER_ADAPTER,
-            bind=bind,
-            top2_floor=top2_floor,
-            steps_client=client,
+            adapter=adapter,
+            bind=bind if adapter else None,
+            top2_floor=top2_floor if adapter else None,
+            steps_adapter=steps_adapter,
         )
     )
     return agent
 
 
-def _steps_request(query):
+def _adapter_named(adapter):
+    return {"id": adapter[0], "uri": adapter[1]} if adapter else None
+
+
+def _source_question(labels, adapter=ROUTER_ADAPTER):
+    from cogniverse_core.common.router_vocabulary import ROUTER_INSTRUCTION
+
+    return {
+        "instruction": ROUTER_INSTRUCTION,
+        "labels": labels,
+        "adapter": _adapter_named(adapter),
+    }
+
+
+def _steps_question(adapter=STEPS_ADAPTER):
     from cogniverse_core.common.router_vocabulary import (
         STEPS_CRITERIA,
         STEPS_INSTRUCTION,
     )
+
+    return {
+        "instruction": STEPS_INSTRUCTION,
+        "labels": dict(STEPS_CRITERIA),
+        "adapter": _adapter_named(adapter),
+    }
+
+
+def _router_request(query, *questions):
+    """The one request the gateway sends the router for ``query``."""
     from tests.utils.recorded_endpoints import GLICLASS_MODEL
 
     return {
         "queries": [_prefixed(query)],
-        "instruction": STEPS_INSTRUCTION,
-        "labels": dict(STEPS_CRITERIA),
-        "adapter": None,
+        "questions": list(questions),
         "model": GLICLASS_MODEL,
     }
-
-
-def _source_question_first(sent):
-    """The requests a query made, the source question before the steps one;
-    the gateway asks both at once."""
-    from cogniverse_core.common.router_vocabulary import STEPS_INSTRUCTION
-
-    return sorted(sent, key=lambda request: request["instruction"] == STEPS_INSTRUCTION)
 
 
 def _prefixed(query):
@@ -1005,9 +1028,7 @@ class TestDecideIndex:
 
 class TestIndexRouter:
     async def test_a_confident_video_question_binds_search_agent(self):
-        from cogniverse_core.common.router_vocabulary import ROUTER_INSTRUCTION
         from tests.utils.recorded_endpoints import (
-            GLICLASS_MODEL,
             recorded_gliclass_router,
             recorded_gliner_client,
         )
@@ -1020,15 +1041,12 @@ class TestIndexRouter:
         ):
             out = await _route(_routed_gateway(client, gliner), query)
 
-        assert _source_question_first(sent) == [
-            {
-                "queries": [_prefixed(query)],
-                "instruction": ROUTER_INSTRUCTION,
-                "labels": _router_labels(*ALL_INDEXES),
-                "adapter": {"id": ROUTER_ADAPTER[0], "uri": ROUTER_ADAPTER[1]},
-                "model": GLICLASS_MODEL,
-            },
-            _steps_request(query),
+        assert sent == [
+            _router_request(
+                query,
+                _source_question(_router_labels(*ALL_INDEXES)),
+                _steps_question(),
+            )
         ]
         assert (
             out.modality,
@@ -1280,11 +1298,9 @@ class TestIndexRouter:
             )
 
         assert [
-            list(request["labels"]) for request in _source_question_first(sent)
-        ] == [
-            ["video", "audio", "document"],
-            ["one", "several"],
-        ]
+            [list(question["labels"]) for question in request["questions"]]
+            for request in sent
+        ] == [[["video", "audio", "document"], ["one", "several"]]]
         assert (out.modality, out.routed_to, out.router_decision) == (
             "video",
             "search_agent",
@@ -1306,7 +1322,7 @@ class TestIndexRouter:
                 "a yellow t",
             )
 
-        assert sent == [_steps_request("a yellow t")]
+        assert sent == [_router_request("a yellow t", _steps_question())]
         assert (
             out.modality,
             out.detected_modalities,
@@ -1326,20 +1342,18 @@ class TestIndexRouter:
         )
 
     @pytest.mark.parametrize(
-        "unavailable, decision, steps",
+        "unavailable, decision",
         [
-            (None, "router_unavailable", ("router_unavailable", None)),
-            (
-                {ROUTER_ADAPTER[0]: "FileNotFoundError: gone"},
-                "adapter_unavailable",
-                ("one", 0.0),
-            ),
+            (None, "router_unavailable"),
+            ({ROUTER_ADAPTER[0]: "FileNotFoundError: gone"}, "adapter_unavailable"),
+            ({STEPS_ADAPTER[0]: "FileNotFoundError: gone"}, "adapter_unavailable"),
         ],
-        ids=["service-down", "adapter-unloadable"],
+        ids=["service-down", "source-adapter-unloadable", "steps-adapter-unloadable"],
     )
     async def test_a_router_that_cannot_answer_leaves_the_gliner_decision_and_says_so(
-        self, unavailable, decision, steps
+        self, unavailable, decision
     ):
+        steps = (decision, None)
         import json
 
         from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
@@ -1396,7 +1410,65 @@ class TestIndexRouter:
             span["router_adapter_id"],
             span["router_probabilities"],
         ) == (decision, ROUTER_ADAPTER[0], {})
-        assert (span["steps_decision"], span["steps_several_probability"]) == steps
+        assert (
+            span["steps_decision"],
+            span["steps_several_probability"],
+            span["steps_adapter_id"],
+        ) == (*steps, STEPS_ADAPTER[0])
+
+    @pytest.mark.parametrize(
+        "steps_adapter", [STEPS_ADAPTER, None], ids=["steps-adapter", "base-model"]
+    )
+    async def test_a_tenant_without_a_source_adapter_is_asked_only_about_steps(
+        self, steps_adapter
+    ):
+        import json
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        entities = [
+            {
+                "text": "cooking videos",
+                "label": "video_content",
+                "score": 0.81,
+                "start": 8,
+                "end": 22,
+            }
+        ]
+        query = "compare cooking videos"
+        with (
+            recorded_gliclass_router({}, several={_prefixed(query): 0.9}) as (
+                client,
+                sent,
+            ),
+            recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(
+                client, gliner, adapter=None, steps_adapter=steps_adapter
+            )
+            out = await _route(agent, query)
+
+        assert sent == [_router_request(query, _steps_question(steps_adapter))]
+        assert (
+            out.modality,
+            out.router_decision,
+            out.router_probabilities,
+            out.steps_decision,
+            out.steps_several_probability,
+            out.routed_to,
+        ) == ("video", "router_off", {}, "several", 0.9, "orchestrator_agent")
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (span["router_adapter_id"], span["steps_adapter_id"]) == (
+            None,
+            steps_adapter[0] if steps_adapter else None,
+        )
 
     async def test_the_routing_span_records_the_router_decision(self):
         import json
@@ -1427,6 +1499,7 @@ class TestIndexRouter:
                 "router_probabilities",
                 "steps_decision",
                 "steps_several_probability",
+                "steps_adapter_id",
             )
         } == {
             "router_decision": "bound",
@@ -1434,6 +1507,7 @@ class TestIndexRouter:
             "router_probabilities": probs,
             "steps_decision": "one",
             "steps_several_probability": 0.0,
+            "steps_adapter_id": STEPS_ADAPTER[0],
         }
 
     async def test_concurrent_queries_each_get_their_own_route(self):
@@ -1461,11 +1535,9 @@ class TestIndexRouter:
             outs = await asyncio.gather(*(_route(agent, query) for query in queries))
 
         assert sorted(
-            (request["queries"][0], len(request["labels"])) for request in sent
-        ) == sorted(
-            [(_prefixed(query), 4) for query in queries]
-            + [(_prefixed(query), 2) for query in queries]
-        )
+            (request["queries"][0], [len(q["labels"]) for q in request["questions"]])
+            for request in sent
+        ) == sorted((_prefixed(query), [4, 2]) for query in queries)
         assert [(out.query, out.modality) for out in outs] == list(
             zip(queries, winners)
         )

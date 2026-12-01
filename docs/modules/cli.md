@@ -80,9 +80,10 @@ comes from `cogniverse_foundation.inference_specs`, including the
 `context_window` a vLLM service launches with and publishes.
 
 The GLiClass server (`modal_inference/servers/gliclass.py`) serves
-`POST /classify` for the gateway's index router: the pinned
-`knowledgator/gliclass-v4-edge` with a tenant's LoRA adapter applied per
-request (see `docs/operations/models-and-inference.md`).
+`POST /classify` for the gateway's router: the pinned
+`knowledgator/gliclass-v4-edge` answering every question of a request, each
+under the LoRA adapter the question names (see
+`docs/operations/models-and-inference.md`).
 
 The PyLate server (`modal_inference/servers/pylate.py`) serves `POST /pooling`
 for per-token embeddings and `POST /windows`, which returns the character spans

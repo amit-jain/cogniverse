@@ -263,6 +263,14 @@ class ConversationMemoryUnavailable(RuntimeError):
     """No conversation memory is configured for the tenant."""
 
 
+def _adapter_ref(adapter: Any) -> Tuple[str, str]:
+    """A registered adapter as the router service names it: ``(id, uri)``."""
+    return (
+        adapter.adapter_id,
+        adapter.adapter_uri or f"file://{adapter.adapter_path}",
+    )
+
+
 def _still_saving(unsettled: List[int]) -> str:
     return (
         f"{len(unsettled)} earlier turn(s) still saving after "
@@ -964,14 +972,15 @@ class AgentDispatcher:
     def _router_binding(self, tenant_id: str, routing_cfg: Any) -> Optional[Any]:
         """What ``tenant_id``'s gateway routes with: its sources and, when the
         router is on, the router client, which judges whether a query needs
-        several steps and, with the calibrated ``gateway_router`` adapter (the
-        tenant's, else ``__system__``'s), chooses the source. The router is
-        off when the tenant turned it off or the deployment runs no gliclass
-        service. It does not choose the source of a tenant with one source or
-        when neither tenant has a calibrated adapter; GLiNER then decides
-        among the tenant's sources. None when the tenant serves no source.
-        Blocking: config-store and registry reads; a registry that cannot be
-        read raises."""
+        several steps with ``__system__``'s ``gateway_steps`` adapter (its
+        base model when none is active) and, with the calibrated
+        ``gateway_router`` adapter (the tenant's, else ``__system__``'s),
+        chooses the source. The router is off when the tenant turned it off
+        or the deployment runs no gliclass service. It does not choose the
+        source of a tenant with one source or when neither tenant has a
+        calibrated adapter; GLiNER then decides among the tenant's sources.
+        None when the tenant serves no source. Blocking: config-store and
+        registry reads; a registry that cannot be read raises."""
         from cogniverse_agents.adapter_loader import active_adapter_resolver
         from cogniverse_agents.gateway_agent import RouterBinding, served_sources
         from cogniverse_core.common.router_vocabulary import ROUTER_CRITERIA
@@ -993,10 +1002,13 @@ class AgentDispatcher:
         client = self._router_client(
             url, get_inference_service_spec("gliclass").model_id
         )
-        router_off = RouterBinding(None, labels, None, None, None, client)
-        if len(labels) == 1:
-            return router_off
         resolver = self._adapter_resolver or active_adapter_resolver()
+        steps = resolver.resolve(SYSTEM_TENANT_ID, "gateway_steps")
+        steps_only = RouterBinding(
+            client, labels, None, None, None, _adapter_ref(steps) if steps else None
+        )
+        if len(labels) == 1:
+            return steps_only
         adapter = resolver.resolve(tenant_id, "gateway_router") or resolver.resolve(
             SYSTEM_TENANT_ID, "gateway_router"
         )
@@ -1009,17 +1021,14 @@ class AgentDispatcher:
                 tenant_id,
                 SYSTEM_TENANT_ID,
             )
-            return router_off
+            return steps_only
         return RouterBinding(
             client,
             labels,
-            (
-                adapter.adapter_id,
-                adapter.adapter_uri or f"file://{adapter.adapter_path}",
-            ),
+            _adapter_ref(adapter),
             thresholds["bind"],
             thresholds["top2_floor"],
-            client,
+            steps_only.steps_adapter,
         )
 
     def _refresh_router(self, agent: Any) -> None:

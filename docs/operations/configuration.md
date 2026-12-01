@@ -313,7 +313,7 @@ flowchart LR
 - Fast path: `enable_fast_path` (default `True`), `fast_path_confidence_threshold` (0.4)
 
 - GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
-- Router: `router_enabled` (default `True`); routes with the `gliclass` inference service when the deployment runs it and a calibrated `gateway_router` adapter exists for the tenant or `__system__`
+- Router: `router_enabled` (default `True`); asks the `gliclass` inference service, when the deployment runs it, whether a query needs several steps, and chooses the source with it when a calibrated `gateway_router` adapter exists for the tenant or `__system__`
 
 - Auto-optimization: `enable_auto_optimization`, `optimization_interval_seconds`, `min_samples_for_optimization`, `min_unique_queries`, `optimizer_floors`, `training_selection`, `optimization_gap_share`, `optimization_skip_above_score`
 

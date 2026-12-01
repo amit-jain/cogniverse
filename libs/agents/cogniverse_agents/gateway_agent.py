@@ -28,7 +28,10 @@ from pydantic import Field
 
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
-from cogniverse_core.common.models.model_loaders import GliclassAdapterUnavailable
+from cogniverse_core.common.models.model_loaders import (
+    GliclassAdapterUnavailable,
+    GliclassQuestion,
+)
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
@@ -147,18 +150,19 @@ RouterDecisionName = Literal[
 @dataclass(frozen=True)
 class RouterBinding:
     """What one tenant's queries are routed with: the router service client
-    for the source question (None when the router does not choose the
-    tenant's source), the labels (the tenant's sources in router order, each
-    with its criterion), the tenant's adapter ``(id, uri)``, the thresholds
-    calibrated with it, and the router service client for the one-search or
-    several-steps question (None when the router is off for the tenant)."""
+    (None when the router is off for the tenant), the labels (the tenant's
+    sources in router order, each with its criterion), the source adapter
+    ``(id, uri)`` with the thresholds calibrated with it (None when the
+    router does not choose the tenant's source), and the adapter ``(id,
+    uri)`` for the one-search or several-steps question (None: the router's
+    base model answers it)."""
 
     client: Any
     labels: Mapping[str, str]
     adapter: Optional[Tuple[str, str]]
     bind: Optional[float]
     top2_floor: Optional[float]
-    steps_client: Any
+    steps_adapter: Optional[Tuple[str, str]]
 
 
 @dataclass(frozen=True)
@@ -174,17 +178,20 @@ class RouterDecision:
     adapter_id: Optional[str]
 
 
-StepsDecisionName = Literal["one", "several", "router_off", "router_unavailable"]
+StepsDecisionName = Literal[
+    "one", "several", "router_off", "router_unavailable", "adapter_unavailable"
+]
 
 
 @dataclass(frozen=True)
 class StepsDecision:
     """Whether one search answers a query or it needs several steps;
     ``several`` is that label's probability, None when the router did not
-    answer."""
+    answer, and ``adapter_id`` the adapter asked (None: the base model)."""
 
     decision: StepsDecisionName
     several: Optional[float]
+    adapter_id: Optional[str] = None
 
 
 def decide_source(
@@ -472,55 +479,71 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         decides). Published in one assignment; a request reads it once."""
         self._router = binding
 
-    def _route(self, binding: RouterBinding, query: str) -> RouterDecision:
-        """The router's decision for ``query``. Blocking: one HTTP call when
-        the router scores it."""
-        adapter_id = binding.adapter[0] if binding.adapter else None
-        if len(binding.labels) == 1:
+    def _ask_router(
+        self, binding: RouterBinding, query: str
+    ) -> Tuple[RouterDecision, StepsDecision]:
+        """The router's source decision and steps decision for ``query``.
+        Blocking: one HTTP call carrying every question the router is asked
+        (the source question when it chooses the tenant's source, the steps
+        question whenever it is on). A call that fails leaves both
+        undecided: GLiNER chooses the source and the query is taken as one
+        search."""
+        source_adapter = binding.adapter[0] if binding.adapter else None
+        steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
+        single = len(binding.labels) == 1
+        if single:
             (only,) = binding.labels
-            return RouterDecision(
-                "single_source", only, (only,), 1.0, {only: 1.0}, adapter_id
+            routed = RouterDecision(
+                "single_source", only, (only,), 1.0, {only: 1.0}, source_adapter
             )
+        else:
+            routed = RouterDecision("router_off", None, (), 0.0, {}, None)
         if binding.client is None:
-            return RouterDecision("router_off", None, (), 0.0, {}, None)
+            return routed, StepsDecision("router_off", None)
+        ask_source = not single and binding.adapter is not None
+        questions = [
+            GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter)
+        ]
+        if ask_source:
+            questions.insert(
+                0, GliclassQuestion(ROUTER_INSTRUCTION, binding.labels, binding.adapter)
+            )
         try:
-            (probabilities,) = binding.client.classify(
-                [f"{ROUTER_QUERY_PREFIX}{query}"],
-                ROUTER_INSTRUCTION,
-                binding.labels,
-                binding.adapter,
+            answers = binding.client.classify_questions(
+                [f"{ROUTER_QUERY_PREFIX}{query}"], questions
             )
         except GliclassAdapterUnavailable as exc:
-            logger.error("Router adapter unavailable, GLiNER decides: %s", exc)
-            return RouterDecision("adapter_unavailable", None, (), 0.0, {}, adapter_id)
-        except Exception as exc:
-            logger.error("Router unavailable, GLiNER decides: %s", exc)
-            return RouterDecision("router_unavailable", None, (), 0.0, {}, adapter_id)
-        decision, modality, detected, confidence = decide_source(
-            probabilities, binding.bind, binding.top2_floor
-        )
-        return RouterDecision(
-            decision, modality, detected, confidence, probabilities, adapter_id
-        )
-
-    def _steps(self, binding: RouterBinding, query: str) -> StepsDecision:
-        """Whether ``query`` needs several steps, by the router's base model.
-        Blocking: one HTTP call."""
-        if binding.steps_client is None:
-            return StepsDecision("router_off", None)
-        try:
-            (probabilities,) = binding.steps_client.classify(
-                [f"{ROUTER_QUERY_PREFIX}{query}"],
-                STEPS_INSTRUCTION,
-                STEPS_CRITERIA,
-                None,
+            logger.error(
+                "Router adapter unavailable; GLiNER decides, query taken as "
+                "one search: %s",
+                exc,
             )
+            failed = "adapter_unavailable"
         except Exception as exc:
-            logger.error("Router unavailable, query taken as one search: %s", exc)
-            return StepsDecision("router_unavailable", None)
-        several = probabilities["several"]
-        return StepsDecision(
-            "several" if several > probabilities["one"] else "one", several
+            logger.error(
+                "Router unavailable; GLiNER decides, query taken as one search: %s",
+                exc,
+            )
+            failed = "router_unavailable"
+        else:
+            failed = None
+        if failed is not None:
+            if ask_source:
+                routed = RouterDecision(failed, None, (), 0.0, {}, source_adapter)
+            return routed, StepsDecision(failed, None, steps_adapter)
+        if ask_source:
+            (probabilities,) = answers[0]
+            decision, modality, detected, confidence = decide_source(
+                probabilities, binding.bind, binding.top2_floor
+            )
+            routed = RouterDecision(
+                decision, modality, detected, confidence, probabilities, source_adapter
+            )
+        (steps,) = answers[-1]
+        return routed, StepsDecision(
+            "several" if steps["several"] > steps["one"] else "one",
+            steps["several"],
+            steps_adapter,
         )
 
     def _load_artifact(self) -> None:
@@ -919,6 +942,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                             dict(routed.probabilities) if routed else {}
                         ),
                         "steps_decision": steps.decision if steps else None,
+                        "steps_adapter_id": steps.adapter_id if steps else None,
                         "steps_several_probability": (steps.several if steps else None),
                     },
                     operation=OP_ROUTING,
@@ -949,10 +973,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         )
         router = self._router
         routed, steps = (
-            await asyncio.gather(
-                asyncio.to_thread(self._route, router, input.query),
-                asyncio.to_thread(self._steps, router, input.query),
-            )
+            await asyncio.to_thread(self._ask_router, router, input.query)
             if router is not None
             else (None, None)
         )

@@ -1,16 +1,19 @@
 """FastAPI sidecar serving GLiClass zero-shot classification with per-tenant
 LoRA adapters.
 
-The gateway asks it which index holds a query's answer. One base checkpoint
-is loaded once; a request may name a LoRA adapter (``{"id", "uri"}``) trained
-by ``ClassifierFinetuner``, which is loaded on first use and kept in an LRU of
-``ADAPTER_SLOTS`` adapters. A request without an adapter is answered by the
+The gateway asks it which index holds a query's answer and whether the query
+needs several steps. One base checkpoint is loaded once; each question of a
+request may name a LoRA adapter (``{"id", "uri"}``) trained by
+``ClassifierFinetuner``, which is loaded on first use and kept in an LRU of
+``ADAPTER_SLOTS`` adapters. A question without an adapter is answered by the
 base model with every adapter disabled.
 
-``POST /classify`` scores each text against the labels the way the trainer
-does: the pipeline's inputs for ``(texts, criteria, instruction)``, the
-model's logits over the label slots, softmax. The caller sends the texts as
-the adapter saw them in training (the router prefixes its queries).
+``POST /classify`` answers every question of a request about the same texts,
+one forward pass per question under that question's adapter. It scores each
+text against the labels the way the trainer does: the pipeline's inputs for
+``(texts, criteria, instruction)``, the model's logits over the label slots,
+softmax. The caller sends the texts as the adapters saw them in training
+(the router prefixes its queries).
 
 Adapter URIs: ``file://<dir>`` or a plain directory, and ``s3://bucket/prefix``
 read from the object store named by ``MINIO_ENDPOINT`` with
@@ -42,10 +45,12 @@ logging.basicConfig(
 MODEL_ID = "knowledgator/gliclass-v4-edge"
 MODEL_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 ADAPTER_SLOTS = 16
-# Queries in one request, scored in one pass under the model lock. Measured on
-# CPU: 16 add ~460 MiB to the pod's 3.14 GiB peak, inside its 4224Mi limit,
-# and hold the lock ~5 s; 32 add 0.9 GiB, and 600 add 14.5 GiB.
+# Queries in one request, scored in one pass per question under the model
+# lock. Measured on CPU: 16 add ~460 MiB to the pod's 3.14 GiB peak, inside
+# its 4224Mi limit, and hold the lock ~5 s a pass; 32 add 0.9 GiB, and 600 add
+# 14.5 GiB.
 CLASSIFY_MAX_QUERIES = 16
+CLASSIFY_MAX_QUESTIONS = 4
 
 if configured_model := os.environ.get("MODEL_NAME"):
     if configured_model != MODEL_ID:
@@ -64,11 +69,17 @@ class AdapterRef(BaseModel):
     uri: str = Field(..., min_length=1)
 
 
-class ClassifyRequest(BaseModel):
-    queries: list[str] = Field(..., min_length=1, max_length=CLASSIFY_MAX_QUERIES)
+class Question(BaseModel):
     instruction: str
     labels: dict[str, str] = Field(..., min_length=2)
     adapter: AdapterRef | None = None
+
+
+class ClassifyRequest(BaseModel):
+    queries: list[str] = Field(..., min_length=1, max_length=CLASSIFY_MAX_QUERIES)
+    questions: list[Question] = Field(
+        ..., min_length=1, max_length=CLASSIFY_MAX_QUESTIONS
+    )
     model: str | None = None
 
     @field_validator("queries")
@@ -86,11 +97,15 @@ class ClassifyRequest(BaseModel):
         return model
 
 
-class ClassifyResponse(BaseModel):
+class Answer(BaseModel):
     predictions: list[dict[str, float]]
+    adapter_id: str | None
+
+
+class ClassifyResponse(BaseModel):
+    answers: list[Answer]
     model: str
     model_revision: str
-    adapter_id: str | None
 
 
 class AdapterUnavailable(Exception):
@@ -168,8 +183,9 @@ def fetch_adapter(uri: str, cache_dir: Path, adapter_id: str) -> Path:
 class Classifier:
     """The base model, its tokenizer pipeline, and the adapters loaded on it.
 
-    ``set_adapter`` and the forward pass run under one lock, so two requests
-    naming different adapters never score with each other's weights.
+    A request's ``set_adapter`` calls and forward passes run under one lock,
+    so two requests naming different adapters never score with each other's
+    weights.
     """
 
     def __init__(self, model_dir: str, device: str = "cpu"):
@@ -231,28 +247,31 @@ class Classifier:
         return nullcontext()
 
     def classify(
-        self,
-        queries: list[str],
-        instruction: str,
-        labels: dict[str, str],
-        adapter: AdapterRef | None,
-    ) -> list[dict[str, float]]:
+        self, queries: list[str], questions: list[Question]
+    ) -> list[list[dict[str, float]]]:
+        """Per question, each query's probability of every label of that
+        question, scored under the question's adapter."""
         import torch
 
-        criteria = list(labels.values())
+        answers = []
         with self.lock:
-            context = self._use(adapter)
-            with context, torch.no_grad():
-                inputs = self.pipe.prepare_inputs(
-                    queries, criteria, same_labels=True, prompt=instruction
-                )
-                logits = (
-                    self.model(**inputs, max_num_classes=len(criteria))
-                    .logits[:, : len(criteria)]
-                    .float()
-                )
-                probs = torch.softmax(logits, dim=-1).tolist()
-        return [dict(zip(labels, row)) for row in probs]
+            for question in questions:
+                criteria = list(question.labels.values())
+                with self._use(question.adapter), torch.no_grad():
+                    inputs = self.pipe.prepare_inputs(
+                        queries,
+                        criteria,
+                        same_labels=True,
+                        prompt=question.instruction,
+                    )
+                    logits = (
+                        self.model(**inputs, max_num_classes=len(criteria))
+                        .logits[:, : len(criteria)]
+                        .float()
+                    )
+                    probs = torch.softmax(logits, dim=-1).tolist()
+                answers.append([dict(zip(question.labels, row)) for row in probs])
+        return answers
 
 
 _classifier: Classifier | None = None
@@ -318,22 +337,27 @@ def classify(req: ClassifyRequest) -> ClassifyResponse:
             detail=f"gliclass: model {MODEL_ID} load failed ({type(exc).__name__}): {exc}",
         ) from exc
     try:
-        predictions = loaded.classify(
-            req.queries, req.instruction, req.labels, req.adapter
-        )
+        answers = loaded.classify(req.queries, req.questions)
     except AdapterUnavailable:
         raise
     except Exception as exc:
-        logger.exception("classify failed (adapter=%s)", req.adapter)
+        logger.exception(
+            "classify failed (adapters=%s)", [q.adapter for q in req.questions]
+        )
         raise HTTPException(
             status_code=500,
             detail=f"gliclass: inference failed ({type(exc).__name__}): {exc}",
         ) from exc
     return ClassifyResponse(
-        predictions=predictions,
+        answers=[
+            Answer(
+                predictions=predictions,
+                adapter_id=question.adapter.id if question.adapter else None,
+            )
+            for question, predictions in zip(req.questions, answers)
+        ],
         model=MODEL_ID,
         model_revision=MODEL_REVISION,
-        adapter_id=req.adapter.id if req.adapter else None,
     )
 
 

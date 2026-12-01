@@ -155,7 +155,7 @@ GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
 GLICLASS_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 
 
-def _gliclass_handler(answers, requests, unavailable_adapters, several):
+def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several):
     from cogniverse_core.common.router_vocabulary import STEPS_CRITERIA
 
     class Handler(BaseHTTPRequestHandler):
@@ -166,39 +166,48 @@ def _gliclass_handler(answers, requests, unavailable_adapters, several):
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             )
             requests.append(request)
-            adapter = request.get("adapter")
-            if adapter and adapter["id"] in unavailable_adapters:
+            named = [q["adapter"] for q in request["questions"] if q["adapter"]]
+            refused = [a for a in named if a["id"] in unavailable_adapters]
+            if refused:
                 status, body = (
                     424,
                     {
                         "error": "adapter_unavailable",
-                        "adapter_id": adapter["id"],
-                        "adapter_uri": adapter["uri"],
-                        "reason": unavailable_adapters[adapter["id"]],
+                        "adapter_id": refused[0]["id"],
+                        "adapter_uri": refused[0]["uri"],
+                        "reason": unavailable_adapters[refused[0]["id"]],
                     },
                 )
             else:
-                labels = list(request["labels"])
-                if labels == list(STEPS_CRITERIA):
-                    predictions = [
+                answers = []
+                for question in request["questions"]:
+                    labels = list(question["labels"])
+                    if labels == list(STEPS_CRITERIA):
+                        predictions = [
+                            {
+                                "one": 1.0 - several.get(text, 0.0),
+                                "several": several.get(text, 0.0),
+                            }
+                            for text in request["queries"]
+                        ]
+                    else:
+                        predictions = [
+                            {label: answers_by_text[text][label] for label in labels}
+                            for text in request["queries"]
+                        ]
+                    adapter = question["adapter"]
+                    answers.append(
                         {
-                            "one": 1.0 - several.get(text, 0.0),
-                            "several": several.get(text, 0.0),
+                            "predictions": predictions,
+                            "adapter_id": adapter["id"] if adapter else None,
                         }
-                        for text in request["queries"]
-                    ]
-                else:
-                    predictions = [
-                        {label: answers[text][label] for label in labels}
-                        for text in request["queries"]
-                    ]
+                    )
                 status, body = (
                     200,
                     {
-                        "predictions": predictions,
+                        "answers": answers,
                         "model": GLICLASS_MODEL,
                         "model_revision": GLICLASS_REVISION,
-                        "adapter_id": adapter["id"] if adapter else None,
                     },
                 )
             payload = json.dumps(body).encode()
@@ -217,12 +226,14 @@ def _gliclass_handler(answers, requests, unavailable_adapters, several):
 @contextmanager
 def recorded_gliclass_router(answers, *, unavailable_adapters=None, several=None):
     """Yield ``(client, requests)``: the production ``RemoteGliclassClient``
-    over a router service answering each text with ``answers[text]`` (label
-    probabilities, returned for the labels a request names, in its order),
-    and the list of request bodies the service received. The one-search or
-    several-steps question is answered with ``several[text]`` as the
-    probability of several steps, 0.0 for a text it does not name. An adapter
-    id in ``unavailable_adapters`` is answered with the service's 424."""
+    over a router service answering every question of a request, and the
+    list of request bodies the service received. A source question is
+    answered per text with ``answers[text]`` (label probabilities, returned
+    for the labels the question names, in its order); the one-search or
+    several-steps question with ``several[text]`` as the probability of
+    several steps, 0.0 for a text it does not name. A request naming an
+    adapter id in ``unavailable_adapters`` is answered with the service's
+    424."""
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 
     requests: list = []

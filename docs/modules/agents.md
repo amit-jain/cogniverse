@@ -483,7 +483,7 @@ class GatewayOutput(AgentOutput):
 | 1 | Low modality confidence | `confidence < fast_path_confidence_threshold` (default 0.4) — neither GLiNER nor the deterministic `MODALITY_KEYWORDS` fallback resolved a modality |
 | 2 | Multiple modalities detected | Query spans both video and document content (modality == "both") |
 | 3 | Generation type is `detailed_report` | Always needs search → analyze → write pipeline |
-| 4 | The router judges several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's base model (no adapter) gives several steps the higher probability |
+| 4 | The router judges several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's steps adapter (its base model when none is active) gives several steps the higher probability |
 | 5 | Fast path off | `enable_fast_path` is False for the tenant |
 
 #### Routing Logic

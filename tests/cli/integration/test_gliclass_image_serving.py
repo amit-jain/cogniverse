@@ -49,17 +49,29 @@ def _kubectl(*args: str) -> str:
     return result.stdout
 
 
-def _classify(url: str, adapter: dict | None = None) -> httpx.Response:
+def _classify(url: str, *adapters: dict | None) -> httpx.Response:
+    """Ask the reference question once per adapter (the base model for None;
+    once of the base model when none is given) in one request."""
     return httpx.post(
         f"{url}/classify",
         json={
             "queries": REFERENCE["texts"],
-            "instruction": REFERENCE["instruction"],
-            "labels": REFERENCE["labels"],
-            "adapter": adapter,
+            "questions": [
+                {
+                    "instruction": REFERENCE["instruction"],
+                    "labels": REFERENCE["labels"],
+                    "adapter": adapter,
+                }
+                for adapter in adapters or (None,)
+            ],
         },
         timeout=120,
     )
+
+
+def _answer(response: httpx.Response) -> dict:
+    (answer,) = response.json()["answers"]
+    return answer
 
 
 def _assert_scores(predictions: list[dict], reference: list[dict]) -> None:
@@ -144,32 +156,50 @@ def test_the_base_model_scores_as_the_trainer_does(served):
 
     assert response.status_code == 200
     body = response.json()
-    assert (body["model"], body["model_revision"], body["adapter_id"]) == (
+    assert sorted(body) == ["answers", "model", "model_revision"]
+    assert (body["model"], body["model_revision"]) == (
         REFERENCE["model"],
         REFERENCE["revision"],
-        None,
     )
-    _assert_scores(body["predictions"], REFERENCE["base"])
+    (answer,) = body["answers"]
+    assert answer["adapter_id"] is None
+    _assert_scores(answer["predictions"], REFERENCE["base"])
 
 
 def test_an_adapter_changes_only_its_own_requests(served, adapter_in_pod):
     adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_pod}
 
-    with_adapter = _classify(served, adapter).json()
-    after = _classify(served).json()
+    with_adapter = _answer(_classify(served, adapter))
+    after = _answer(_classify(served))
 
     assert with_adapter["adapter_id"] == adapter["id"]
     _assert_scores(with_adapter["predictions"], REFERENCE["adapter"])
     _assert_scores(after["predictions"], REFERENCE["base"])
 
 
+def test_each_question_of_a_request_is_scored_under_its_own_adapter(
+    served, adapter_in_pod
+):
+    adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_pod}
+
+    answers = _classify(served, adapter, None, adapter).json()["answers"]
+
+    assert [answer["adapter_id"] for answer in answers] == [
+        adapter["id"],
+        None,
+        adapter["id"],
+    ]
+    for answer, reference in zip(answers, ("adapter", "base", "adapter")):
+        _assert_scores(answer["predictions"], REFERENCE[reference])
+
+
 def test_an_adapter_from_the_object_store_scores_as_recorded(served, adapter_in_minio):
     adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_minio}
 
-    body = _classify(served, adapter).json()
+    answer = _answer(_classify(served, adapter))
 
-    assert body["adapter_id"] == adapter["id"]
-    _assert_scores(body["predictions"], REFERENCE["adapter"])
+    assert answer["adapter_id"] == adapter["id"]
+    _assert_scores(answer["predictions"], REFERENCE["adapter"])
 
 
 def test_interleaved_requests_never_score_with_another_requests_adapter(
@@ -177,21 +207,24 @@ def test_interleaved_requests_never_score_with_another_requests_adapter(
 ):
     adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": adapter_in_pod}
     _classify(served, adapter)
-    plan = [adapter if i % 2 else None for i in range(16)]
+    plan = [(adapter, None) if i % 2 else (None, adapter) for i in range(16)]
     barrier = threading.Barrier(len(plan))
 
-    def call(choice):
+    def call(choices):
         barrier.wait()
-        return choice, _classify(served, choice).json()
+        return choices, _classify(served, *choices).json()["answers"]
 
     with ThreadPoolExecutor(max_workers=len(plan)) as pool:
-        answers = list(pool.map(call, plan))
+        results = list(pool.map(call, plan))
 
-    assert [body["adapter_id"] for _, body in answers] == [
-        choice["id"] if choice else None for choice in plan
-    ]
-    for choice, body in answers:
-        _assert_scores(body["predictions"], REFERENCE["adapter" if choice else "base"])
+    for choices, answers in results:
+        assert [answer["adapter_id"] for answer in answers] == [
+            choice["id"] if choice else None for choice in choices
+        ]
+        for choice, answer in zip(choices, answers):
+            _assert_scores(
+                answer["predictions"], REFERENCE["adapter" if choice else "base"]
+            )
 
 
 def test_an_unloadable_adapter_is_a_named_424_and_the_next_request_is_served(
@@ -199,7 +232,7 @@ def test_an_unloadable_adapter_is_a_named_424_and_the_next_request_is_served(
 ):
     adapter = {"id": f"test-{uuid.uuid4().hex}", "uri": "file:///nonexistent/adapter"}
 
-    refused = _classify(served, adapter)
+    refused = _classify(served, None, adapter)
     after = _classify(served)
 
     assert refused.status_code == 424
@@ -213,4 +246,4 @@ def test_an_unloadable_adapter_is_a_named_424_and_the_next_request_is_served(
         ),
     }
     assert after.status_code == 200
-    _assert_scores(after.json()["predictions"], REFERENCE["base"])
+    _assert_scores(_answer(after)["predictions"], REFERENCE["base"])

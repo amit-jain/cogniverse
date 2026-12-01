@@ -269,7 +269,7 @@ When `GatewayAgent` classifies a query as `complexity="complex"`:
 | 1 | No modality signal | Classification confidence below `fast_path_confidence_threshold` (default: 0.4) — neither GLiNER nor the keyword fallback could classify the query |
 | 2 | Multiple modalities | GatewayAgent classified the query as modality `"both"` |
 | 3 | Detailed report requested | `generation_type == "detailed_report"` (always needs search → analyze → write) |
-| 4 | Several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's base model (no adapter) gives several steps the higher probability |
+| 4 | Several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's steps adapter (its base model when none is active) gives several steps the higher probability |
 | 5 | Fast path off | `enable_fast_path` is False for the tenant |
 
 ### Workflow Planning & Execution

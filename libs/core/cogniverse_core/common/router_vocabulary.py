@@ -39,8 +39,7 @@ ROUTER_CRITERIA: dict[RouterSource, str] = {
 
 RouterSteps = Literal["one", "several"]
 
-# Asked of the router's base model, with no adapter, beside the source
-# question.
+# Asked beside the source question, under the steps adapter.
 STEPS_INSTRUCTION = "Can one search answer this, or does it need several steps of work?"
 STEPS_CRITERIA: dict[RouterSteps, str] = {
     "one": "One search: find or show a single item, or answer a question from it",
