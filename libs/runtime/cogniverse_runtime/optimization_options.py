@@ -89,12 +89,28 @@ class ModuleRunOptions(BaseModel):
         return self
 
 
+# The LoRA rate of a router-adapter run that names none. Measured on the 430
+# realistic questions with the shipped corpus: 331 and 310 first picks right
+# at 5e-5, 269 at 2e-4.
+ROUTER_ADAPTER_LEARNING_RATE = 5e-5
+
+
 class RouterAdapterRunOptions(BaseModel):
-    """How a router-adapter run trains the tenant's GLiClass adapter. An
-    unset field keeps the trainer's own default (``OrchestrationConfig``)."""
+    """How a router-adapter run trains a GLiClass router adapter: the
+    tenant's source adapter, or with ``question="steps"`` the steps adapter
+    every tenant is served by, which only ``__system__`` trains. An unset
+    field other than ``learning_rate`` keeps the trainer's own default
+    (``OrchestrationConfig``)."""
 
     model_config = ConfigDict(extra="forbid")
 
+    question: Literal["source", "steps"] = Field(
+        "source",
+        description=(
+            "Which question the adapter answers: the source to search, or "
+            "whether a query needs one search or several steps"
+        ),
+    )
     min_router_examples: Optional[int] = Field(
         None,
         ge=2,
@@ -112,7 +128,9 @@ class RouterAdapterRunOptions(BaseModel):
     )
     epochs: Optional[int] = Field(None, ge=1, le=50)
     batch_size: Optional[int] = Field(None, ge=1, le=256)
-    learning_rate: Optional[float] = Field(None, gt=0, le=1, description="LoRA")
+    learning_rate: float = Field(
+        ROUTER_ADAPTER_LEARNING_RATE, gt=0, le=1, description="LoRA"
+    )
     head_learning_rate: Optional[float] = Field(
         None, gt=0, le=1, description="Classification heads"
     )

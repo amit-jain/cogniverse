@@ -12,6 +12,7 @@ Combines all components into a high-level API:
 import asyncio
 import logging
 import threading
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -34,6 +35,8 @@ from cogniverse_core.approval.training_schema import (
 from cogniverse_core.common.router_vocabulary import (
     ROUTER_CRITERIA,
     ROUTER_INSTRUCTION,
+    STEPS_CRITERIA,
+    STEPS_INSTRUCTION,
 )
 from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
@@ -47,10 +50,16 @@ from cogniverse_finetuning.dataset.preference_extractor import PreferencePairExt
 from cogniverse_finetuning.dataset.router_dataset import (
     GateQuestion,
     RouterExample,
+    group_split,
     read_router_gate,
+    read_steps_gate,
     routed_examples,
     router_training_split,
     style_mix,
+)
+from cogniverse_finetuning.dataset.router_steps import (
+    load_written_steps,
+    steps_examples,
 )
 from cogniverse_finetuning.dataset.synthetic_reader import (
     load_approved_synthetic_examples,
@@ -67,6 +76,7 @@ from cogniverse_finetuning.evaluation.adapter_evaluator import (
 from cogniverse_finetuning.evaluation.promotion import (
     PromotionDecision,
     check_router_gate,
+    check_steps_gate,
     decide_promotion,
     router_thresholds,
 )
@@ -446,9 +456,16 @@ class OrchestrationConfig:
     # Model type
     model_type: Literal["llm", "embedding", "classifier"]
 
-    # Agent type (for LLM; "gateway_router" for the classifier router)
+    # Agent type (for LLM; for the classifier router "gateway_router", its
+    # source adapter, or "gateway_steps", its steps adapter)
     agent_type: Optional[
-        Literal["routing", "profile_selection", "entity_extraction", "gateway_router"]
+        Literal[
+            "routing",
+            "profile_selection",
+            "entity_extraction",
+            "gateway_router",
+            "gateway_steps",
+        ]
     ] = None
 
     # Modality (for embedding)
@@ -519,6 +536,8 @@ class OrchestrationConfig:
     open_corpus_cache_dir: str = "outputs/open_router_corpus"
     open_corpus_uri: Optional[str] = None  # __system__ runs: corpus mirror; None = Hub
     router_gate_questions: Optional[str] = None  # __system__ runs; None = shipped
+    steps_written: Optional[str] = None  # gateway_steps runs; None = shipped
+    steps_gate_questions: Optional[str] = None  # gateway_steps runs; None = shipped
 
     # Output
     output_dir: str = "outputs/adapters"
@@ -1024,9 +1043,12 @@ class FinetuningOrchestrator:
                 f"classifier training runs on the local backend only, not "
                 f"{config.backend!r}"
             )
+        if config.agent_type == "gateway_steps":
+            return await self._run_steps_finetuning(config)
         if config.agent_type != "gateway_router":
             raise ValueError(
-                f"classifier training trains gateway_router, not {config.agent_type!r}"
+                "classifier training trains gateway_router or gateway_steps, not "
+                f"{config.agent_type!r}"
             )
         labels = RouterLabels(
             instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
@@ -1257,6 +1279,17 @@ class FinetuningOrchestrator:
             ),
             promotion=decision,
         )
+        return await self._publish_router_adapter(config, result, train, approved_batch)
+
+    async def _publish_router_adapter(
+        self,
+        config: OrchestrationConfig,
+        result: OrchestrationResult,
+        train: Sequence[RouterExample],
+        approved_batch: Any,
+    ) -> OrchestrationResult:
+        """Register a trained router adapter and activate it when its
+        promotion decision is ``promote``."""
         result = await self._finalize_training_result(
             config=config,
             result=result,
@@ -1264,17 +1297,164 @@ class FinetuningOrchestrator:
             approved_batch=approved_batch,
             formatted_dataset=[asdict(e) for e in train],
         )
-        if decision.decision == "promote":
+        if result.promotion.decision == "promote":
             try:
                 await asyncio.to_thread(
                     self._get_registry(config).activate_adapter, result.adapter_id
                 )
             except Exception as error:
                 raise RuntimeError(
-                    f"Failed to activate gateway_router adapter {result.adapter_id} "
-                    f"for tenant {config.tenant_id}"
+                    f"Failed to activate {config.agent_type} adapter "
+                    f"{result.adapter_id} for tenant {config.tenant_id}"
                 ) from error
         return result
+
+    async def _run_steps_finetuning(
+        self, config: OrchestrationConfig
+    ) -> OrchestrationResult:
+        """Train, evaluate and publish the router's steps adapter, which
+        judges whether one search answers a query or it needs several steps.
+
+        The examples are the recorded written requests balanced with
+        one-search queries of the open router corpus; the holdout and the
+        validation set that picks the best epoch are group splits of them.
+        Base, active adapter and candidate are scored on the holdout and the
+        candidate on the steps gate questions; it is promoted only when
+        ``decide_promotion`` says so and it passes ``check_steps_gate``. The
+        adapter is always registered. Every tenant is served by the
+        ``__system__`` steps adapter, so only ``__system__`` trains one.
+        """
+        if config.tenant_id != SYSTEM_TENANT_ID:
+            raise ValueError(
+                f"the steps adapter is trained for {SYSTEM_TENANT_ID}, which "
+                f"every tenant is served by, not for {config.tenant_id}"
+            )
+        if config.shared_adapter_id is not None:
+            raise ValueError(
+                "the steps adapter trains from the base model; shared_adapter_id "
+                "is for tenant source-adapter runs"
+            )
+        labels = RouterLabels(
+            instruction=STEPS_INSTRUCTION, criteria=dict(STEPS_CRITERIA)
+        )
+        gate_questions = await asyncio.to_thread(
+            read_steps_gate,
+            Path(config.steps_gate_questions) if config.steps_gate_questions else None,
+        )
+        manifest = (
+            Path(config.open_corpus_manifest) if config.open_corpus_manifest else None
+        )
+        opened = await asyncio.to_thread(
+            load_open_router_corpus,
+            manifest,
+            config.open_corpus_cache_dir,
+            mirror_fetch(config.open_corpus_uri)
+            if config.open_corpus_uri
+            else published_fetch,
+        )
+        written = await asyncio.to_thread(
+            load_written_steps,
+            Path(config.steps_written) if config.steps_written else None,
+            manifest,
+        )
+        examples = steps_examples(written, opened, config.seed)
+        rest, holdout = group_split(
+            examples, config.router_holdout_fraction, config.seed
+        )
+        train, validation = group_split(
+            rest, config.router_validation_fraction, config.seed
+        )
+        for name, rows in (("holdout", holdout), ("validation", validation)):
+            missing = sorted(set(labels.criteria) - {e.label for e in rows})
+            if missing:
+                raise ValueError(
+                    f"gateway_steps training has no {name} examples of {missing}"
+                )
+
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        trained = await self._create_backend(config).train_classifier(
+            train,
+            validation,
+            labels,
+            config.base_model,
+            f"{config.output_dir}/classifier_gateway_steps_{timestamp}",
+            {
+                "epochs": config.epochs,
+                "batch_size": config.batch_size,
+                "learning_rate": config.learning_rate,
+                "head_learning_rate": config.head_learning_rate,
+                "lora_r": config.lora_r,
+                "lora_alpha": config.lora_alpha,
+                "lora_dropout": config.lora_dropout,
+                "seed": config.seed,
+                "device": config.device,
+                "serving_labels": None,
+            },
+        )
+        active = await asyncio.to_thread(
+            self._get_registry(config).get_active_adapter,
+            config.tenant_id,
+            config.agent_type,
+        )
+        active_dir = (
+            await self._local_adapter_dir(config, active)
+            if active is not None
+            else None
+        )
+
+        async def right(adapter_dir, rows, wanted):
+            predictions = await asyncio.to_thread(
+                ClassifierFinetuner.predict,
+                config.base_model,
+                adapter_dir,
+                [row.query for row in rows],
+                labels,
+                config.device or "cpu",
+            )
+            return [max(p, key=p.get) == want for p, want in zip(predictions, wanted)]
+
+        holdout_labels = [e.label for e in holdout]
+        gate = check_steps_gate(
+            [q.steps for q in gate_questions],
+            await right(
+                trained.adapter_path, gate_questions, [q.steps for q in gate_questions]
+            ),
+        )
+        decision = decide_promotion(
+            await right(trained.adapter_path, holdout, holdout_labels),
+            await right(None, holdout, holdout_labels),
+            await right(active_dir, holdout, holdout_labels)
+            if active_dir is not None
+            else None,
+            gate_passed=gate.passed,
+        )
+        counts = dict(
+            sorted(Counter(e.origin.split(":", 1)[0] for e in written).items())
+        )
+        counts["open"] = len(examples) - len(written)
+        result = OrchestrationResult(
+            model_type="classifier",
+            training_method="classifier_lora",
+            adapter_path=trained.adapter_path,
+            metrics={
+                **trained.metrics,
+                "counts": counts,
+                "train_examples": len(train),
+                "validation_examples": len(validation),
+                "holdout_examples": len(holdout),
+                "promotion": asdict(decision),
+                "steps_gate": asdict(gate),
+            },
+            base_model=config.base_model,
+            lora_config={
+                "r": config.lora_r,
+                "alpha": config.lora_alpha,
+                "dropout": config.lora_dropout,
+            },
+            used_synthetic=False,
+            promotion=decision,
+        )
+        return await self._publish_router_adapter(config, result, train, None)
 
     async def _local_adapter_dir(self, config: OrchestrationConfig, adapter) -> str:
         """The directory holding a registered adapter's files on this host,

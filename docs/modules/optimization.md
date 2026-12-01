@@ -1213,8 +1213,9 @@ Returns `{period, generated_at, output_dir, files_written: [usage_path, perf_pat
 
 ### 20. **`--mode router-adapter`**
 
-Trains the tenant's GLiClass router adapter
-(`run_router_adapter_training`). The entrypoint reads
+Trains a GLiClass router adapter (`run_router_adapter_training`): the
+tenant's source adapter, or with `question: "steps"` the steps adapter every
+tenant is served by. The entrypoint reads
 `COGNIVERSE_ADAPTER_STORAGE_URI` (where adapters are published, e.g.
 `s3://<bucket>`), `COGNIVERSE_ADAPTER_CACHE` (where adapters another pod
 trained are downloaded to) and `COGNIVERSE_OPEN_CORPUS_URI` (the MinIO mirror
@@ -1240,14 +1241,24 @@ finetuning package (`router_gate`). The adapter is published to
 `<storage>/<tenant>/<run directory>`, registered, and activated only on
 `promote`.
 
-`--options` is a `RouterAdapterRunOptions`: `min_router_examples`,
-`router_holdout_fraction`, `epochs`, `batch_size`, `learning_rate`,
-`head_learning_rate`, `lora_r`, `lora_alpha`, `lora_dropout`, `seed`; an unset
-field keeps `OrchestrationConfig`'s default.
+A steps run (`question: "steps"`, tenant `__system__` only; another tenant
+raises before any work) trains the `gateway_steps` adapter from the recorded
+requests and the mirrored open corpus, and is promoted only when it also
+passes the steps gate questions (`steps_gate`). Its examples do not change
+between runs, so it is submitted by an operator, not on a schedule.
 
-Returns `{status, tenant_id, adapter_id, adapter_uri, shared_adapter_id,
-promotion, router_gate, counts, router_thresholds}` (`router_gate` `None` for
-a tenant run) with `status` the promotion decision
+`--options` is a `RouterAdapterRunOptions`: `question` (`source`, the
+default, or `steps`), `min_router_examples`, `router_holdout_fraction`,
+`epochs`, `batch_size`, `learning_rate` (default
+`ROUTER_ADAPTER_LEARNING_RATE`, 5e-5), `head_learning_rate`, `lora_r`,
+`lora_alpha`, `lora_dropout`, `seed`; any other unset field keeps
+`OrchestrationConfig`'s default.
+
+A source run returns `{status, tenant_id, adapter_id, adapter_uri,
+promotion, counts, shared_adapter_id, router_gate, router_thresholds}`
+(`router_gate` `None` for a tenant run), a steps run `{status, tenant_id,
+adapter_id, adapter_uri, promotion, counts, steps_gate}`, with `status` the
+promotion decision
 (`promote`, `keep`, `reject`), or `{status: "pending_approval", tenant_id,
 batch_id, approved_count, pending_count}` when generated examples await
 review. Every decision exits 0.

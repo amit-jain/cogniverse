@@ -1,6 +1,6 @@
 """Training examples for the index router: which collection a search query
 belongs to, with where each example came from and how it is phrased; and the
-gate questions a shared router must not do worse on."""
+gate questions a shared router adapter is checked on before it serves."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Optional, Sequence
+from typing import Literal, Optional, Sequence, get_args
 
 import pandas as pd
 
@@ -20,6 +20,7 @@ from cogniverse_core.common.router_vocabulary import (
     QUERY_STYLES,
     ROUTER_SOURCES,
     QueryStyle,
+    RouterSteps,
     query_style,
 )
 from cogniverse_finetuning.dataset.preference_extractor import (
@@ -32,6 +33,7 @@ from cogniverse_foundation.telemetry.span_contract import read_span_id, read_spa
 ExampleOrigin = Literal["real", "annotated", "generated", "open"]
 ROUTING_AGENT_TYPE = "routing"
 ROUTER_GATE_QUESTIONS = Path(__file__).with_name("router_gate_questions.json")
+STEPS_GATE_QUESTIONS = Path(__file__).with_name("router_steps_gate_questions.json")
 
 
 @dataclass(frozen=True)
@@ -194,35 +196,38 @@ class GateQuestion:
     source: str
 
 
-def read_router_gate(path: Optional[Path] = None) -> list[GateQuestion]:
-    """The gate questions at ``path`` (the shipped set when None), in file
-    order: ``{"questions": [{"source": ..., "query": ...}, ...]}``. Raises
-    ValueError naming the file when it cannot be read, holds no questions, or
-    a question has other keys, a source outside ``ROUTER_SOURCES``, no text,
-    or the text of an earlier one (ignoring case and spacing)."""
-    path = path or ROUTER_GATE_QUESTIONS
+@dataclass(frozen=True)
+class StepsGateQuestion:
+    query: str
+    steps: str
+
+
+def _gate_rows(path: Path, name: str, key: str, allowed: Sequence[str]) -> list[dict]:
+    """The questions of the gate file at ``path``, in file order:
+    ``{"questions": [{<key>: ..., "query": ...}, ...]}``. Raises ValueError
+    naming the file when it cannot be read, holds no questions, or a question
+    has other keys, a ``key`` value outside ``allowed``, no text, or the text
+    of an earlier one (ignoring case and spacing)."""
     try:
         document = json.loads(path.read_text())
     except (OSError, ValueError) as error:
-        raise ValueError(f"router gate questions {path} could not be read") from error
+        raise ValueError(f"{name} {path} could not be read") from error
     if not isinstance(document, dict) or not isinstance(
         document.get("questions"), list
     ):
-        raise ValueError(f'router gate questions {path} is not {{"questions": [...]}}')
+        raise ValueError(f'{name} {path} is not {{"questions": [...]}}')
     rows = document["questions"]
     if not rows:
-        raise ValueError(f"router gate questions {path} has no questions")
-    questions: list[GateQuestion] = []
+        raise ValueError(f"{name} {path} has no questions")
     seen: dict[str, int] = {}
     for position, row in enumerate(rows):
-        where = f"router gate questions {path} question {position}"
+        where = f"{name} {path} question {position}"
         keys = sorted(row) if isinstance(row, dict) else None
-        if keys != ["query", "source"]:
-            raise ValueError(f"{where} has keys {keys}, not ['query', 'source']")
-        if row["source"] not in ROUTER_SOURCES:
+        if keys != sorted(["query", key]):
+            raise ValueError(f"{where} has keys {keys}, not {sorted(['query', key])}")
+        if row[key] not in allowed:
             raise ValueError(
-                f"{where} has source {row['source']!r}, not one of "
-                f"{list(ROUTER_SOURCES)}"
+                f"{where} has {key} {row[key]!r}, not one of {list(allowed)}"
             )
         query = row["query"]
         text = " ".join(query.split()).casefold() if isinstance(query, str) else ""
@@ -231,5 +236,26 @@ def read_router_gate(path: Optional[Path] = None) -> list[GateQuestion]:
         if text in seen:
             raise ValueError(f"{where} repeats question {seen[text]}")
         seen[text] = position
-        questions.append(GateQuestion(query=query, source=row["source"]))
-    return questions
+    return rows
+
+
+def read_router_gate(path: Optional[Path] = None) -> list[GateQuestion]:
+    """The source gate questions at ``path`` (the shipped set when None), in
+    file order, each with its right source; see ``_gate_rows``."""
+    rows = _gate_rows(
+        path or ROUTER_GATE_QUESTIONS, "router gate questions", "source", ROUTER_SOURCES
+    )
+    return [GateQuestion(query=row["query"], source=row["source"]) for row in rows]
+
+
+def read_steps_gate(path: Optional[Path] = None) -> list[StepsGateQuestion]:
+    """The steps gate questions at ``path`` (the shipped set when None), in
+    file order, each ``one`` search or ``several`` steps; see
+    ``_gate_rows``."""
+    rows = _gate_rows(
+        path or STEPS_GATE_QUESTIONS,
+        "steps gate questions",
+        "steps",
+        get_args(RouterSteps),
+    )
+    return [StepsGateQuestion(query=row["query"], steps=row["steps"]) for row in rows]

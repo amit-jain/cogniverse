@@ -301,3 +301,96 @@ def test_an_unusable_holdout_is_refused(predictions, truth, message):
         router_thresholds(predictions, truth)
 
     assert str(caught.value) == message
+
+
+STEPS_QUESTIONS = ["one"] * 20 + ["several"] * 20
+
+
+def _steps_right(one: int, several: int) -> list[bool]:
+    return (
+        [True] * one
+        + [False] * (20 - one)
+        + [True] * several
+        + [False] * (20 - several)
+    )
+
+
+def test_the_steps_gate_passes_at_nineteen_plain_searches_and_eighteen_analyses():
+    from cogniverse_finetuning.evaluation.promotion import (
+        STEPS_GATE_MIN_RIGHT,
+        StepsGate,
+        check_steps_gate,
+    )
+
+    assert STEPS_GATE_MIN_RIGHT == {"one": 0.95, "several": 0.9}
+    assert check_steps_gate(STEPS_QUESTIONS, _steps_right(19, 18)) == StepsGate(
+        passed=True,
+        by_label={
+            "one": {"questions": 20, "candidate": 19, "needed": 19},
+            "several": {"questions": 20, "candidate": 18, "needed": 18},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "one, several", [(18, 20), (20, 17), (0, 20), (20, 0)], ids=str
+)
+def test_the_steps_gate_fails_below_either_labels_minimum(one, several):
+    from cogniverse_finetuning.evaluation.promotion import check_steps_gate
+
+    gate = check_steps_gate(STEPS_QUESTIONS, _steps_right(one, several))
+
+    assert (gate.passed, gate.by_label) == (
+        False,
+        {
+            "one": {"questions": 20, "candidate": one, "needed": 19},
+            "several": {"questions": 20, "candidate": several, "needed": 18},
+        },
+    )
+
+
+def test_the_steps_gate_needs_a_whole_number_of_questions_right():
+    from cogniverse_finetuning.evaluation.promotion import check_steps_gate
+
+    gate = check_steps_gate(
+        ["one"] * 7 + ["several"] * 3, [True] * 7 + [True, True, False]
+    )
+
+    assert (gate.passed, gate.by_label) == (
+        False,
+        {
+            "one": {"questions": 7, "candidate": 7, "needed": 7},
+            "several": {"questions": 3, "candidate": 2, "needed": 3},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "labels, candidate, message",
+    [
+        ([], [], "no gate questions to check the candidate on"),
+        (
+            ["one", "several"],
+            [True],
+            "gate labels and candidate must score the same questions: lengths 2, 1",
+        ),
+        (
+            ["one", "many"],
+            [True, True],
+            "gate labels ['many'] have no minimum in {'one': 0.95, 'several': 0.9}",
+        ),
+        (
+            ["one", "one"],
+            [True, True],
+            "no gate questions are labelled ['several']",
+        ),
+    ],
+    ids=["empty", "unpaired", "unknown-label", "label-without-questions"],
+)
+def test_an_unusable_steps_gate_is_refused(labels, candidate, message):
+    from cogniverse_finetuning.evaluation.promotion import check_steps_gate
+
+    with pytest.raises(ValueError) as caught:
+        check_steps_gate(labels, candidate)
+
+    assert str(caught.value) == message

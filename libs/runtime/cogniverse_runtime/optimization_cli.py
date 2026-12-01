@@ -4958,13 +4958,17 @@ async def run_router_adapter_training(
     telemetry_manager=None,
     registry=None,
 ) -> dict:
-    """Train the tenant's GLiClass router adapter from its reviewed routing
-    decisions, publish it under ``adapter_storage_uri`` and activate it when
-    it beats the base, the shared adapter and the active one on the holdout.
+    """Train a GLiClass router adapter, publish it under
+    ``adapter_storage_uri`` and activate it when it is promoted.
 
+    With ``options.question == "source"`` it is the tenant's source adapter,
+    trained from its reviewed routing decisions and promoted when it beats
+    the base, the shared adapter and the active one on the holdout.
     Generated router queries make up a shortfall below
     ``min_router_examples``, through approval. A tenant run starts from the
-    active ``__system__`` adapter when one is registered. The outcome's
+    active ``__system__`` adapter when one is registered. With ``"steps"`` it
+    is the steps adapter, trained for ``__system__`` from the recorded
+    requests and promoted when it also passes the steps gate. The outcome's
     ``status`` is the promotion decision (``promote``, ``keep``, ``reject``),
     or ``pending_approval`` when generated examples await review.
     """
@@ -5019,6 +5023,12 @@ async def run_router_adapter_training(
         ),
         registry=registry,
     )
+    steps = options.question == "steps"
+    if steps and tenant_id != SYSTEM_TENANT_ID:
+        raise ValueError(
+            f"the steps adapter is trained for {SYSTEM_TENANT_ID}, which every "
+            f"tenant is served by, not for {tenant_id}"
+        )
     shared = (
         None
         if tenant_id == SYSTEM_TENANT_ID
@@ -5035,7 +5045,7 @@ async def run_router_adapter_training(
         tenant_id=tenant_id,
         project=telemetry_manager.config.get_project_name(tenant_id),
         model_type="classifier",
-        agent_type="gateway_router",
+        agent_type="gateway_steps" if steps else "gateway_router",
         base_model=base_model,
         adapter_storage_uri=adapter_storage_uri,
         adapter_cache_dir=adapter_cache_dir,
@@ -5043,7 +5053,7 @@ async def run_router_adapter_training(
         device=device,
         shared_adapter_id=shared.adapter_id if shared is not None else None,
         router_sources=router_sources,
-        **options.model_dump(exclude_none=True),
+        **options.model_dump(exclude_none=True, exclude={"question"}),
     )
     try:
         with dspy.context(lm=create_dspy_lm(config.get_llm_config().primary)):
@@ -5056,15 +5066,20 @@ async def run_router_adapter_training(
             "approved_count": pending.approved_count,
             "pending_count": pending.pending_count,
         }
-    return {
+    outcome = {
         "status": result.promotion.decision,
         "tenant_id": tenant_id,
         "adapter_id": result.adapter_id,
         "adapter_uri": result.adapter_uri,
-        "shared_adapter_id": run_config.shared_adapter_id,
         "promotion": asdict(result.promotion),
-        "router_gate": result.metrics["router_gate"],
         "counts": result.metrics["counts"],
+    }
+    if steps:
+        return {**outcome, "steps_gate": result.metrics["steps_gate"]}
+    return {
+        **outcome,
+        "shared_adapter_id": run_config.shared_adapter_id,
+        "router_gate": result.metrics["router_gate"],
         "router_thresholds": result.metrics["router_thresholds"],
     }
 

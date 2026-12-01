@@ -100,17 +100,29 @@ libs/finetuning/
     │   ├── embedding_extractor.py
     │   ├── formatters.py
     │   ├── method_selector.py
+    │   ├── open_router_corpus.json
+    │   ├── open_router_corpus.py
+    │   ├── open_router_phrases.json
+    │   ├── open_router_search_phrases.json
+    │   ├── open_router_written.json
     │   ├── output_projection.py
     │   ├── preference_extractor.py
+    │   ├── router_dataset.py
+    │   ├── router_gate_questions.json
+    │   ├── router_steps.py
+    │   ├── router_steps_gate_questions.json
+    │   ├── router_steps_written.json
     │   ├── synthetic_reader.py
     │   ├── trace_converter.py
     │   └── utils.py
     ├── evaluation/
     │   ├── __init__.py
-    │   └── adapter_evaluator.py
+    │   ├── adapter_evaluator.py
+    │   └── promotion.py
     └── training/
         ├── __init__.py
         ├── backend.py
+        ├── classifier_trainer.py
         ├── dpo_trainer.py
         ├── embedding_finetuner.py
         ├── errors.py
@@ -362,6 +374,7 @@ group_split(examples, holdout_fraction, seed) -> tuple[list[RouterExample], list
 router_training_split(reviewed, generated, opened, holdout_fraction, validation_fraction, seed) -> tuple[train, validation, holdout]
 style_mix(examples) -> dict[str, dict[QueryStyle, int]]
 read_router_gate(path=None) -> list[GateQuestion]
+read_steps_gate(path=None) -> list[StepsGateQuestion]
 ```
 
 `routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
@@ -386,6 +399,40 @@ none with `tests/e2e/data/query_path/queries.json`. A file that cannot be
 read, holds no questions, or has a question with other keys, a source
 outside `ROUTER_SOURCES`, no text, or the text of an earlier one (ignoring
 case and spacing) raises `ValueError` naming the file.
+
+`read_steps_gate` reads the gate questions a steps adapter is promoted on the
+same way, `StepsGateQuestion(query, steps)` from
+`dataset/router_steps_gate_questions.json`:
+`{"questions": [{"steps": "one" | "several", "query": ...}, ...]}`. The
+shipped file holds 20 plain searches and 20 requests that need several steps,
+sharing none with the realistic set or the recorded requests.
+
+`dataset/router_steps.py` builds the examples of the steps question (does one
+search answer a query, or does it need several steps):
+
+```text
+async write_router_steps(examples, writer, judge, several, two_part, seed) -> list[RouterExample]
+save_written_steps(rows, path)
+load_written_steps(path=None, manifest=None) -> list[RouterExample]
+steps_examples(written, opened, seed) -> list[RouterExample]
+```
+
+`write_router_steps` asks `writer` (prompt in, text out) for `several`
+several-steps requests, each about two open-corpus items of one source
+(`several_steps_prompt`, whose task and form turn with the position), and
+`two_part` searches for two items (`two_part_search_prompt`), which stay one
+search. A several-steps request is kept only when `judge` answers
+`steps_check_prompt` with `B`; an empty, many-line or repeated reply is
+dropped; a writer or judge failure raises naming the item. Each kept request
+is a `RouterExample` labelled `several` or `one` in its first item's group,
+with origin `several:<group>` or `two_part:<group>`.
+`dataset/router_steps_written.json` records the student LM's requests (1337
+several-steps, 400 two-part); `load_written_steps` replays them and refuses a
+row from a source outside the manifest, with another label, or whose origin
+names the other kind. `steps_examples` returns the written requests followed
+by one-search queries drawn from the open router corpus until both labels have
+as many examples: the sources in turn, each shuffled from `seed`, skipping a
+query a written request repeats; too few open queries raise `ValueError`.
 
 `dataset/open_router_corpus.py` reads `open` examples from public datasets
 listed in `dataset/open_router_corpus.json`. Each source names where its file
@@ -1240,7 +1287,7 @@ embedding path.
 | Identity | `tenant_id` | `str` | required |
 | Identity | `project` | `str` | required |
 | Model | `model_type` | `"llm" \| "embedding" \| "classifier"` | required |
-| Model | `agent_type` | routing/profile selection/entity extraction/`gateway_router` or `None` | `None` |
+| Model | `agent_type` | routing/profile selection/entity extraction/`gateway_router`/`gateway_steps` or `None` | `None` |
 | Model | `modality` | video/image/text or `None` | `None` |
 | Model | `base_model` | `str` | `HuggingFaceTB/SmolLM-135M` |
 | Threshold | `min_sft_examples` | `int` | `50` |
@@ -1281,6 +1328,8 @@ embedding path.
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
 | Classifier | `open_corpus_uri` | `Optional[str]` | `None` (each source from where it is published) |
 | Classifier | `router_gate_questions` | `Optional[str]` | `None` (the shipped gate questions) |
+| Classifier | `steps_written` | `Optional[str]` | `None` (the shipped recorded requests); `gateway_steps` runs |
+| Classifier | `steps_gate_questions` | `Optional[str]` | `None` (the shipped steps gate questions); `gateway_steps` runs |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
@@ -1289,9 +1338,10 @@ method selection and always uses the SFT backend.
 
 ### Router adapter path
 
-`model_type="classifier"` with `agent_type="gateway_router"` trains the
-GLiClass source router; any other agent type, or `backend="remote"`, raises
-`ValueError`. The adapter carries every router label (`ROUTER_CRITERIA`). A
+`model_type="classifier"` trains a GLiClass router adapter:
+`agent_type="gateway_router"` the source adapter, `"gateway_steps"` the steps
+adapter (below); any other agent type, or `backend="remote"`, raises
+`ValueError`. The source adapter carries every router label (`ROUTER_CRITERIA`). A
 tenant run trains and scores over the tenant's `router_sources`
 (`serving_labels`), and refuses fewer than two: a tenant with one source is
 routed there without the router. A `__system__` run trains over random label
@@ -1332,7 +1382,24 @@ source is among the two top-ranked labels (`router_gate_right`), and a candidate
    `training_method="classifier_lora"`) and activates it only on `promote`.
    An activation failure raises `RuntimeError` naming the adapter and tenant.
 
-`OrchestrationResult.promotion` carries the decision. `metrics` adds
+A `gateway_steps` run trains the adapter that answers `STEPS_INSTRUCTION`
+over the two `STEPS_CRITERIA` labels. Every tenant is served by
+`__system__`'s, so a run for another tenant, or with `shared_adapter_id`,
+raises `ValueError`. It reads the steps gate questions
+(`read_steps_gate(steps_gate_questions)`) before anything else, then the open
+router corpus as a `__system__` source run does and the recorded requests
+(`load_written_steps(steps_written)`), and trains on
+`steps_examples(written, opened, seed)`: `router_holdout_fraction` of them by
+group is the holdout, `router_validation_fraction` of the rest picks the best
+epoch, and a holdout or validation set missing a label raises `ValueError`. It
+scores the base, the active `gateway_steps` adapter and the candidate on the
+holdout (`decide_promotion`) and the candidate on the gate questions
+(`check_steps_gate`); a candidate failing the gate is not promoted. `metrics`
+holds `counts` (`several`, `two_part`, `open`), `train_examples`,
+`validation_examples`, `holdout_examples`, `promotion` and `steps_gate`. The
+adapter is registered and activated on `promote` as a source adapter is.
+
+`OrchestrationResult.promotion` carries the decision. For a source run `metrics` adds
 `counts` per source (`real`, `annotated`, `generated`, `open`),
 `generated_requested`, `train_examples`, `validation_examples`,
 `holdout_examples`, `style_mix`, `promotion`, `router_thresholds`,
@@ -1532,6 +1599,20 @@ reference and no source more than `max_source_loss` fewer. `sources` is each
 question's right source, `candidate`/`reference` whether each got it right;
 `by_source` keeps question order. Sequences of different lengths, or no
 questions, raise `ValueError`.
+
+```text
+check_steps_gate(labels, candidate, min_right=STEPS_GATE_MIN_RIGHT) -> StepsGate(
+    passed,
+    by_label: {label: {"questions": n, "candidate": right, "needed": n}},
+)
+```
+
+`passed` when the candidate gets at least `min_right` of each label's gate
+questions right: `STEPS_GATE_MIN_RIGHT` is 0.95 of the `one` questions and
+0.9 of the `several` ones (19 and 18 of the shipped 20), `needed` the whole
+number that share rounds up to. Sequences of different lengths, no
+questions, a label without a minimum, or a minimum without a question raise
+`ValueError`.
 
 ```text
 router_thresholds(predictions, labels, target=0.95) -> RouterThresholds(

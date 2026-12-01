@@ -1,11 +1,11 @@
 """Whether a trained adapter replaces what serves today, from paired per-query
-correctness on one holdout and, for a router, on the gate questions, and where
-a router adapter's decisions are right often enough to act on."""
+correctness on one holdout and, for a router adapter, on its gate questions,
+and where a source adapter's decisions are right often enough to act on."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import comb
+from math import ceil, comb
 from typing import Dict, Literal, Mapping, Optional, Sequence, Tuple
 
 
@@ -118,6 +118,57 @@ def check_router_gate(
         for counts in by_source.values()
     )
     return RouterGate(passed=passed, reference=reference_name, by_source=by_source)
+
+
+# The share of each label's gate questions a steps adapter must get right: a
+# plain search sent to the orchestrator costs minutes, a missed analysis
+# request an incomplete answer.
+STEPS_GATE_MIN_RIGHT: Mapping[str, float] = {"one": 0.95, "several": 0.9}
+
+
+@dataclass(frozen=True)
+class StepsGate:
+    """A candidate steps adapter on the steps gate questions. ``by_label``
+    holds, per label in question order, its questions, how many the
+    candidate got right and how many it needed."""
+
+    passed: bool
+    by_label: Dict[str, Dict[str, int]]
+
+
+def check_steps_gate(
+    labels: Sequence[str],
+    candidate: Sequence[bool],
+    min_right: Mapping[str, float] = STEPS_GATE_MIN_RIGHT,
+) -> StepsGate:
+    """``passed`` when the candidate gets at least ``min_right`` of each
+    label's gate questions right. ``labels`` is each question's right label;
+    ``candidate`` whether the candidate got it. Every label with a minimum
+    needs a question."""
+    if len(labels) != len(candidate):
+        raise ValueError(
+            "gate labels and candidate must score the same questions: lengths "
+            f"{len(labels)}, {len(candidate)}"
+        )
+    if not labels:
+        raise ValueError("no gate questions to check the candidate on")
+    unknown = sorted(set(labels) - set(min_right))
+    if unknown:
+        raise ValueError(f"gate labels {unknown} have no minimum in {dict(min_right)}")
+    absent = sorted(set(min_right) - set(labels))
+    if absent:
+        raise ValueError(f"no gate questions are labelled {absent}")
+    by_label: Dict[str, Dict[str, int]] = {}
+    for label, right in zip(labels, candidate):
+        counts = by_label.setdefault(label, {"questions": 0, "candidate": 0})
+        counts["questions"] += 1
+        counts["candidate"] += right
+    for label, counts in by_label.items():
+        counts["needed"] = ceil(min_right[label] * counts["questions"] - 1e-9)
+    return StepsGate(
+        passed=all(c["candidate"] >= c["needed"] for c in by_label.values()),
+        by_label=by_label,
+    )
 
 
 def _accuracy(results: Sequence[bool]) -> float:

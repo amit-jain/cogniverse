@@ -37,6 +37,10 @@ from tests.finetuning.integration.router_real import (
     router_config,
     seed_reviewed_decisions,
     settled_examples,
+    system_orchestrator,
+    three_word,
+    tiny_open_mirror,
+    two_word,
 )
 from tests.utils.tiny_gliclass import tiny_gliclass
 
@@ -507,25 +511,6 @@ def _small_open_manifest(tmp_path, **overrides):
     return path
 
 
-def _system_orchestrator(telemetry_manager, phoenix_container, registry):
-    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
-
-    telemetry_manager.register_project(
-        tenant_id=SYSTEM_TENANT_ID,
-        project_name="experiments",
-        otlp_endpoint=phoenix_container["grpc_endpoint"],
-        http_endpoint=phoenix_container["http_endpoint"],
-        use_sync_export=True,
-    )
-    return FinetuningOrchestrator(
-        telemetry_provider=telemetry_manager.get_provider(
-            tenant_id=SYSTEM_TENANT_ID, project_name="experiments"
-        ),
-        telemetry_manager=telemetry_manager,
-        registry=registry,
-    )
-
-
 async def test_the_shared_adapter_trains_on_open_examples_only(
     telemetry_manager,
     phoenix_container,
@@ -542,7 +527,7 @@ async def test_the_shared_adapter_trains_on_open_examples_only(
     manifest = _small_open_manifest(tmp_path)
     cache = str(tmp_path / "open_cache")
     expected = load_open_router_corpus(manifest, cache)
-    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    orchestrator = system_orchestrator(telemetry_manager, phoenix_container, registry)
 
     result = await orchestrator.run(
         router_config(
@@ -599,7 +584,7 @@ async def test_a_shared_run_with_an_unreachable_source_raises_and_registers_noth
 
     missing = "0" * 40
     manifest = _small_open_manifest(tmp_path, revision=missing)
-    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    orchestrator = system_orchestrator(telemetry_manager, phoenix_container, registry)
     before = {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)}
 
     with pytest.raises(RuntimeError) as raised:
@@ -642,7 +627,7 @@ async def test_the_shared_adapter_trains_from_the_mirror_it_is_given(
     expected = load_open_router_corpus(manifest, hub)
     mirrored = write_open_router_mirror(root, manifest, hub)
     cache = tmp_path / "open_cache"
-    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    orchestrator = system_orchestrator(telemetry_manager, phoenix_container, registry)
 
     result = await orchestrator.run(
         router_config(
@@ -685,7 +670,7 @@ async def test_a_shared_run_from_a_mirror_missing_a_source_raises_and_registers_
     bucket, root = corpus_mirror
     manifest = _small_open_manifest(tmp_path)
     nextqa = json.loads(manifest.read_text())["sources"][0]
-    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    orchestrator = system_orchestrator(telemetry_manager, phoenix_container, registry)
     before = {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)}
 
     with pytest.raises(RuntimeError) as raised:
@@ -715,7 +700,7 @@ async def test_the_shared_adapter_does_not_start_from_another_shared_adapter(
 ):
     from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 
-    orchestrator = _system_orchestrator(telemetry_manager, phoenix_container, registry)
+    orchestrator = system_orchestrator(telemetry_manager, phoenix_container, registry)
 
     with pytest.raises(ValueError) as raised:
         await orchestrator.run(
@@ -761,23 +746,6 @@ async def test_below_the_floor_without_generation_raises_with_the_counts(
     assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []
 
 
-SUBJECTS = ("man", "people", "a", "t")
-TINY_WORDS = {
-    "video": ("lifting", "shoveling", "motion", "actions", "events", "recordings"),
-    "image": ("photos", "yellow", "pictures", "still", "images", "single"),
-    "audio": ("audio", "sound", "music", "speech"),
-}
-
-
-def _two_word(source):
-    return [f"{s} {w}" for s in SUBJECTS for w in TINY_WORDS[source]]
-
-
-def _three_word(source):
-    words = TINY_WORDS[source]
-    return [f"{s} {a} {b}" for s in SUBJECTS for a in words for b in words if a != b]
-
-
 def _gate_file(tmp_path, source):
     """The first 20 three-word ``source`` questions; no adapter here trains
     on them."""
@@ -786,7 +754,7 @@ def _gate_file(tmp_path, source):
         json.dumps(
             {
                 "questions": [
-                    {"source": source, "query": q} for q in _three_word(source)[:20]
+                    {"source": source, "query": q} for q in three_word(source)[:20]
                 ]
             }
         )
@@ -810,47 +778,6 @@ def _gate_thresholds(base, adapter_dir, gate_path):
     return predictions, asdict(router_thresholds(predictions, [q.source for q in gate]))
 
 
-def _tiny_open_mirror(tmp_path, minio, corpus_mirror):
-    """A mirrored open corpus of 44 tiny-vocabulary video queries, one group
-    each, and its manifest; it holds no audio."""
-    from cogniverse_finetuning.dataset.open_router_corpus import (
-        OpenRouterSource,
-        file_sha256,
-        mirror_uri,
-    )
-
-    bucket, root = corpus_mirror
-    entries = []
-    for label in ("video",):
-        local = tmp_path / f"{label}.jsonl"
-        local.write_text(
-            "".join(
-                json.dumps({"id": f"{label}{i}", "question": q}) + "\n"
-                for i, q in enumerate(_two_word(label) + _three_word(label)[20:40])
-            )
-        )
-        entry = {
-            "name": f"tiny_{label}",
-            "hf_id": "cogniverse-tests/tiny-router",
-            "revision": "1" * 40,
-            "license": "mit",
-            "label": label,
-            "file": f"{label}.jsonl",
-            "sha256": file_sha256(str(local)),
-            "text_field": "question",
-            "group_field": "id",
-            "limit": 44,
-        }
-        key = mirror_uri(root, OpenRouterSource(**entry)).removeprefix(
-            f"s3://{bucket}/"
-        )
-        minio.boto3_client().upload_file(str(local), bucket, key)
-        entries.append(entry)
-    manifest = tmp_path / "tiny_manifest.json"
-    manifest.write_text(json.dumps({"sources": entries}))
-    return manifest, root
-
-
 async def _active_system_router(registry, base, out_dir, system_adapter):
     """An active ``__system__`` adapter trained to put every tiny query
     under audio: right on audio questions, wrong on video ones."""
@@ -858,8 +785,7 @@ async def _active_system_router(registry, base, out_dir, system_adapter):
     from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 
     rows = [
-        (q, "audio")
-        for q in _two_word("audio") + _two_word("video") + _two_word("image")
+        (q, "audio") for q in two_word("audio") + two_word("video") + two_word("image")
     ]
     examples = [
         RouterExample(
@@ -943,9 +869,9 @@ async def _gated_system_run(
     active_id, active_dir = await _active_system_router(
         registry, base, tmp_path / "active", system_adapter
     )
-    manifest, root = _tiny_open_mirror(tmp_path, minio, corpus_mirror)
+    manifest, root = tiny_open_mirror(tmp_path, minio, corpus_mirror)
     gate = _gate_file(tmp_path, gate_source)
-    result = await _system_orchestrator(
+    result = await system_orchestrator(
         telemetry_manager, phoenix_container, registry
     ).run(
         router_config(
@@ -1114,7 +1040,7 @@ async def test_an_unreadable_gate_file_fails_the_shared_run_before_training(
     before = {a.adapter_id for a in registry.list_adapters(SYSTEM_TENANT_ID)}
 
     with pytest.raises(ValueError) as raised:
-        await _system_orchestrator(telemetry_manager, phoenix_container, registry).run(
+        await system_orchestrator(telemetry_manager, phoenix_container, registry).run(
             router_config(
                 SYSTEM_TENANT_ID,
                 "cogniverse-__system__-routing",

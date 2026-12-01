@@ -512,6 +512,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
         ("workflow", "not json", "Expecting value"),
         ("router-adapter", '{"epochs": 0}', "epochs"),
         ("router-adapter", '{"lora_rank": 8}', "lora_rank"),
+        ("router-adapter", '{"question": "both"}', "question"),
     ],
 )
 def test_invalid_options_exit_2_before_dispatch(
@@ -1001,6 +1002,45 @@ def test_router_adapter_dispatches_with_its_storage_base_and_options(
         "schemas_dir": Path("configs/schemas"),
         "options": RouterAdapterRunOptions(epochs=3, min_router_examples=80),
         "telemetry_otlp_endpoint": None,
+    }
+
+
+def test_a_steps_run_reaches_the_trainer_with_its_question(monkeypatch, router_env):
+    rec = _Recorder({"status": "keep"})
+    monkeypatch.setattr(oc, "run_router_adapter_training", rec)
+
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "router-adapter",
+            "--tenant-id",
+            "__system__",
+            "--options",
+            json.dumps({"question": "steps"}),
+        ],
+    )
+
+    assert (code, rec.calls) == (0, 1)
+    assert (rec.kwargs["tenant_id"], rec.kwargs["options"]) == (
+        "__system__",
+        RouterAdapterRunOptions(question="steps"),
+    )
+
+
+def test_a_router_run_that_names_no_rate_trains_at_the_measured_one():
+    from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_LEARNING_RATE
+
+    assert ROUTER_ADAPTER_LEARNING_RATE == 5e-5
+    assert RouterAdapterRunOptions().model_dump(exclude_none=True) == {
+        "question": "source",
+        "learning_rate": 5e-5,
+    }
+    assert RouterAdapterRunOptions(
+        question="steps", learning_rate=2e-4, epochs=2
+    ).model_dump(exclude_none=True, exclude={"question"}) == {
+        "learning_rate": 2e-4,
+        "epochs": 2,
     }
 
 

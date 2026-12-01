@@ -1,0 +1,164 @@
+{
+ "questions": [
+  {
+   "steps": "one",
+   "query": "the clip where a kid blows out birthday candles"
+  },
+  {
+   "steps": "one",
+   "query": "photo of a red tractor in a wheat field"
+  },
+  {
+   "steps": "one",
+   "query": "podcast episode about sourdough starters"
+  },
+  {
+   "steps": "one",
+   "query": "what does the invoice from March say the total is"
+  },
+  {
+   "steps": "one",
+   "query": "where is the retry limit for uploads configured"
+  },
+  {
+   "steps": "one",
+   "query": "function that builds the list of profiles a tenant can search"
+  },
+  {
+   "steps": "one",
+   "query": "class that decides when a cached model is evicted"
+  },
+  {
+   "steps": "one",
+   "query": "which file sets the default embedding dimension"
+  },
+  {
+   "steps": "one",
+   "query": "method that merges two ranked result lists into one"
+  },
+  {
+   "steps": "one",
+   "query": "what did we decide about the release date"
+  },
+  {
+   "steps": "one",
+   "query": "find the lecture on tides and the page of notes about it"
+  },
+  {
+   "steps": "one",
+   "query": "show me the dog on the beach video and the photo of the same dog"
+  },
+  {
+   "steps": "one",
+   "query": "recording of rain on a tin roof"
+  },
+  {
+   "steps": "one",
+   "query": "how does the speaker say to hold the chisel"
+  },
+  {
+   "steps": "one",
+   "query": "wiki page summarising the onboarding plan"
+  },
+  {
+   "steps": "one",
+   "query": "who is playing the piano and what colour is the room"
+  },
+  {
+   "steps": "one",
+   "query": "the scanned form with the tax number on it"
+  },
+  {
+   "steps": "one",
+   "query": "code that evaluates whether a query is a question or a phrase"
+  },
+  {
+   "steps": "one",
+   "query": "where are the comparison thresholds for the promotion check stored"
+  },
+  {
+   "steps": "one",
+   "query": "is there a video of the mountain bike crash"
+  },
+  {
+   "steps": "several",
+   "query": "compare the two cooking clips and tell me which technique is safer"
+  },
+  {
+   "steps": "several",
+   "query": "write a report on what the podcasts say about remote work"
+  },
+  {
+   "steps": "several",
+   "query": "analyse how the tone of the meeting recordings changed over the quarter"
+  },
+  {
+   "steps": "several",
+   "query": "summarise every document about the merger and list the open risks"
+  },
+  {
+   "steps": "several",
+   "query": "evaluate which of the surf videos has the best camera work and why"
+  },
+  {
+   "steps": "several",
+   "query": "go through the wiki pages and draft a timeline of the decisions"
+  },
+  {
+   "steps": "several",
+   "query": "contrast the error handling in the upload code with the download code"
+  },
+  {
+   "steps": "several",
+   "query": "rank the product photos by how well they show the label, with reasons"
+  },
+  {
+   "steps": "several",
+   "query": "investigate why search got slower and write up what you find"
+  },
+  {
+   "steps": "several",
+   "query": "review all the training clips and critique the instructors"
+  },
+  {
+   "steps": "several",
+   "query": "what themes come up across all the interview recordings"
+  },
+  {
+   "steps": "several",
+   "query": "pull the figures from the three annual reports and compare growth"
+  },
+  {
+   "steps": "several",
+   "query": "assess whether the docs and the code agree on rate limits, across every module"
+  },
+  {
+   "steps": "several",
+   "query": "give me a detailed breakdown of how the hiking videos differ by season"
+  },
+  {
+   "steps": "several",
+   "query": "draft a briefing from the lectures on climate"
+  },
+  {
+   "steps": "several",
+   "query": "compare bird song recordings and group them by species"
+  },
+  {
+   "steps": "several",
+   "query": "audit the config files and report every inconsistent timeout"
+  },
+  {
+   "steps": "several",
+   "query": "study the wedding photos and describe how the style evolved"
+  },
+  {
+   "steps": "several",
+   "query": "explain machine translation"
+  },
+  {
+   "steps": "several",
+   "query": "make a pros and cons list from the customer call recordings"
+  }
+ ]
+}

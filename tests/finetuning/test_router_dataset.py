@@ -282,3 +282,95 @@ def test_a_realistic_query_in_other_case_and_punctuation_counts_as_shared():
     assert _shared_with(questions, rows) == [
         "How do I check whether serving is paused?"
     ]
+
+
+@pytest.mark.unit
+def test_steps_gate_questions_come_back_in_file_order(tmp_path):
+    from cogniverse_finetuning.dataset.router_dataset import (
+        StepsGateQuestion,
+        read_steps_gate,
+    )
+
+    path = tmp_path / "gate.json"
+    path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {"steps": "several", "query": "compare the two snow clips"},
+                    {"query": "photo of a red tractor", "steps": "one"},
+                ]
+            }
+        )
+    )
+
+    assert read_steps_gate(path) == [
+        StepsGateQuestion(query="compare the two snow clips", steps="several"),
+        StepsGateQuestion(query="photo of a red tractor", steps="one"),
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "document, message",
+    [
+        ({"questions": []}, "has no questions"),
+        (
+            {"questions": [{"source": "video", "query": "a"}]},
+            "question 0 has keys ['query', 'source'], not ['query', 'steps']",
+        ),
+        (
+            {"questions": [{"steps": "two", "query": "find both clips"}]},
+            "question 0 has steps 'two', not one of ['one', 'several']",
+        ),
+        (
+            {
+                "questions": [
+                    {"steps": "one", "query": "Dog on a beach"},
+                    {"steps": "several", "query": "dog  on a BEACH"},
+                ]
+            },
+            "question 1 repeats question 0",
+        ),
+    ],
+    ids=["empty", "source-question", "unknown-label", "repeat"],
+)
+def test_a_malformed_steps_gate_file_raises_naming_the_question(
+    tmp_path, document, message
+):
+    from cogniverse_finetuning.dataset.router_dataset import read_steps_gate
+
+    path = tmp_path / "gate.json"
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(ValueError) as raised:
+        read_steps_gate(path)
+
+    assert str(raised.value) == f"steps gate questions {path} {message}"
+
+
+@pytest.mark.unit
+def test_an_unreadable_steps_gate_file_raises_naming_it(tmp_path):
+    from cogniverse_finetuning.dataset.router_dataset import read_steps_gate
+
+    path = tmp_path / "missing.json"
+
+    with pytest.raises(ValueError) as raised:
+        read_steps_gate(path)
+
+    assert str(raised.value) == f"steps gate questions {path} could not be read"
+    assert type(raised.value.__cause__) is FileNotFoundError
+
+
+@pytest.mark.unit
+def test_the_shipped_steps_gate_holds_twenty_questions_of_each_label_seen_nowhere_else():
+    from collections import Counter
+
+    from cogniverse_finetuning.dataset.router_dataset import read_steps_gate
+    from cogniverse_finetuning.dataset.router_steps import load_written_steps
+
+    questions = read_steps_gate()
+
+    assert Counter(q.steps for q in questions) == {"one": 20, "several": 20}
+    assert _shared_with(questions, json.loads(REALISTIC_SET.read_text())) == []
+    written = [{"query": e.query} for e in load_written_steps()]
+    assert _shared_with(questions, written) == []

@@ -4,6 +4,7 @@ router finetuning integration tests share."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ from cogniverse_finetuning.dataset.router_dataset import (
     routed_examples,
 )
 from cogniverse_finetuning.orchestrator import (
+    FinetuningOrchestrator,
     OrchestrationConfig,
 )
 from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
@@ -216,3 +218,80 @@ async def register_router_adapter(registry, tenant_id, base, out_dir, label):
         adapter_path=trained["adapter_path"],
         agent_type="gateway_router",
     )
+
+
+def system_orchestrator(telemetry_manager, phoenix_container, registry):
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+
+    telemetry_manager.register_project(
+        tenant_id=SYSTEM_TENANT_ID,
+        project_name="experiments",
+        otlp_endpoint=phoenix_container["grpc_endpoint"],
+        http_endpoint=phoenix_container["http_endpoint"],
+        use_sync_export=True,
+    )
+    return FinetuningOrchestrator(
+        telemetry_provider=telemetry_manager.get_provider(
+            tenant_id=SYSTEM_TENANT_ID, project_name="experiments"
+        ),
+        telemetry_manager=telemetry_manager,
+        registry=registry,
+    )
+
+
+SUBJECTS = ("man", "people", "a", "t")
+TINY_WORDS = {
+    "video": ("lifting", "shoveling", "motion", "actions", "events", "recordings"),
+    "image": ("photos", "yellow", "pictures", "still", "images", "single"),
+    "audio": ("audio", "sound", "music", "speech"),
+}
+
+
+def two_word(source):
+    return [f"{s} {w}" for s in SUBJECTS for w in TINY_WORDS[source]]
+
+
+def three_word(source):
+    words = TINY_WORDS[source]
+    return [f"{s} {a} {b}" for s in SUBJECTS for a in words for b in words if a != b]
+
+
+def tiny_open_mirror(tmp_path, minio, corpus_mirror):
+    """A mirrored open corpus of 44 tiny-vocabulary video queries, one group
+    each, and its manifest; it holds no audio."""
+    from cogniverse_finetuning.dataset.open_router_corpus import (
+        OpenRouterSource,
+        file_sha256,
+        mirror_uri,
+    )
+
+    bucket, root = corpus_mirror
+    entries = []
+    for label in ("video",):
+        local = tmp_path / f"{label}.jsonl"
+        local.write_text(
+            "".join(
+                json.dumps({"id": f"{label}{i}", "question": q}) + "\n"
+                for i, q in enumerate(two_word(label) + three_word(label)[20:40])
+            )
+        )
+        entry = {
+            "name": f"tiny_{label}",
+            "hf_id": "cogniverse-tests/tiny-router",
+            "revision": "1" * 40,
+            "license": "mit",
+            "label": label,
+            "file": f"{label}.jsonl",
+            "sha256": file_sha256(str(local)),
+            "text_field": "question",
+            "group_field": "id",
+            "limit": 44,
+        }
+        key = mirror_uri(root, OpenRouterSource(**entry)).removeprefix(
+            f"s3://{bucket}/"
+        )
+        minio.boto3_client().upload_file(str(local), bucket, key)
+        entries.append(entry)
+    manifest = tmp_path / "tiny_manifest.json"
+    manifest.write_text(json.dumps({"sources": entries}))
+    return manifest, root

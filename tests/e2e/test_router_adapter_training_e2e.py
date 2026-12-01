@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import time
+from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
@@ -28,6 +29,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_INSTRUCTION,
     ROUTER_QUERY_PREFIX,
     ROUTER_SOURCES,
+    STEPS_CRITERIA,
+    STEPS_INSTRUCTION,
 )
 from cogniverse_core.query.serving_pause import current_serving_pause
 from cogniverse_finetuning.dataset.open_router_corpus import (
@@ -38,11 +41,20 @@ from cogniverse_finetuning.dataset.open_router_corpus import (
     read_open_router_manifest,
 )
 from cogniverse_finetuning.dataset.router_dataset import (
+    group_split,
     read_router_gate,
+    read_steps_gate,
     routed_examples,
     router_training_split,
 )
-from cogniverse_finetuning.evaluation.promotion import check_router_gate
+from cogniverse_finetuning.dataset.router_steps import (
+    load_written_steps,
+    steps_examples,
+)
+from cogniverse_finetuning.evaluation.promotion import (
+    check_router_gate,
+    check_steps_gate,
+)
 from cogniverse_finetuning.orchestrator import OrchestrationConfig
 from cogniverse_finetuning.training.classifier_trainer import (
     RouterLabels,
@@ -225,18 +237,20 @@ def _served(
     queries: list[str],
     label_sets: list[tuple[str, ...]],
     adapter: list[str] | None,
+    labels: RouterLabels | None = None,
 ) -> list[dict[str, float]]:
     """Per query, the gliclass service's probabilities over its own label
-    set, as the run scored it."""
+    set of ``labels`` (the source labels when None), as the run scored it."""
+    labels = labels or LABELS
     groups: dict[tuple[str, ...], list[int]] = {}
     for position, label_set in enumerate(label_sets):
         groups.setdefault(label_set, []).append(position)
     answered = _runtime_python(
         _CLASSIFY_SETS,
         model,
-        ROUTER_INSTRUCTION,
+        labels.instruction,
         [
-            [[queries[i] for i in positions], dict(LABELS.subset(label_set).criteria)]
+            [[queries[i] for i in positions], dict(labels.subset(label_set).criteria)]
             for label_set, positions in groups.items()
         ],
         adapter,
@@ -321,10 +335,10 @@ def _from_the_weekly_schedule(tenant_id: str) -> str:
     return _submit_workflow_from_cron(CRON, parameters={"tenant-id": tenant_id})
 
 
-def _through_the_operator_route(tenant_id: str) -> str:
+def _through_the_operator_route(tenant_id: str, options: dict | None = None) -> str:
     response = httpx.post(
         f"{RUNTIME}/admin/tenant/{tenant_id}/optimize",
-        json={"mode": ROUTER_ADAPTER_MODE},
+        json={"mode": ROUTER_ADAPTER_MODE, **({"options": options} if options else {})},
         timeout=60,
     )
     assert response.status_code == 200, response.text
@@ -451,6 +465,131 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
         )
         assert (
             outcome["promotion"]["gate_passed"] == row.metrics["router_gate"]["passed"]
+        )
+        assert serving_replicas(kubectl, paused) == {
+            step.deployment: (step.replicas, step.replicas) for step in paused
+        }
+        assert current_serving_pause(VespaConfigStore(**VESPA)) is None
+    finally:
+        if row is not None:
+            registry.delete_adapter(row.adapter_id)
+            _runtime_python(
+                _MINIO,
+                ADAPTER_BUCKET,
+                row.adapter_uri.removeprefix(f"s3://{ADAPTER_BUCKET}/") + "/",
+                True,
+            )
+        if previous is not None:
+            registry.activate_adapter(previous.adapter_id)
+
+
+def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
+    """An operator run for ``__system__`` with ``question: steps`` trains the
+    steps adapter on the cluster from the recorded requests and the corpus
+    mirror, and the gliclass sidecar answers the holdout and the gate
+    questions with it as the run scored them."""
+    kubectl = Kubectl()
+    paused = teacher_run_plan(
+        kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
+    ).paused
+    previous = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_steps")
+    steps = RouterLabels(instruction=STEPS_INSTRUCTION, criteria=dict(STEPS_CRITERIA))
+    defaults = OrchestrationConfig(
+        tenant_id=SYSTEM_TENANT_ID,
+        project="experiments",
+        model_type="classifier",
+        agent_type="gateway_steps",
+    )
+    # The same pinned bytes the cluster reads, from the host's Hub cache.
+    written = load_written_steps()
+    examples = steps_examples(
+        written,
+        load_open_router_corpus(None, "outputs/open_router_corpus"),
+        defaults.seed,
+    )
+    counts = dict(sorted(Counter(e.origin.split(":")[0] for e in written).items()))
+    _, holdout = group_split(examples, defaults.router_holdout_fraction, defaults.seed)
+
+    workflow = _through_the_operator_route(SYSTEM_TENANT_ID, {"question": "steps"})
+    row = None
+    try:
+        try:
+            status = _wait_for_workflow_terminal(workflow, timeout_s=WORKFLOW_TIMEOUT_S)
+            if status.get("phase") != "Succeeded":
+                pytest.fail(
+                    f"{workflow} phase={status.get('phase')!r} "
+                    f"message={status.get('message')!r}\n"
+                    f"{_failed_step_logs(workflow, status)}\n"
+                    f"{_workflow_pod_logs(workflow)[-4000:]}"
+                )
+            outcome = _training_outcome(workflow, status)
+        finally:
+            _delete_workflow(workflow)
+
+        row = registry.get_adapter(outcome["adapter_id"])
+        assert outcome == {
+            "status": outcome["promotion"]["decision"],
+            "tenant_id": SYSTEM_TENANT_ID,
+            "adapter_id": row.adapter_id,
+            "adapter_uri": row.adapter_uri,
+            "promotion": row.metrics["promotion"],
+            "counts": {**counts, "open": len(examples) - len(written)},
+            "steps_gate": row.metrics["steps_gate"],
+        }
+        run_name = row.adapter_uri.removeprefix(
+            f"s3://{ADAPTER_BUCKET}/{SYSTEM_TENANT_ID}/"
+        )
+        assert re.fullmatch(r"classifier_gateway_steps_\d{8}_\d{6}_\d{6}", run_name), (
+            row.adapter_uri
+        )
+        assert (
+            row.tenant_id,
+            row.agent_type,
+            row.model_type,
+            row.status,
+            row.metrics["device"],
+            row.metrics["holdout_examples"],
+        ) == (
+            SYSTEM_TENANT_ID,
+            "gateway_steps",
+            "classifier",
+            "active" if outcome["status"] == "promote" else "inactive",
+            "cuda",
+            len(holdout),
+        )
+
+        model = get_inference_service_spec("gliclass").model_id
+        both = [tuple(steps.criteria)]
+
+        def served(queries, adapter):
+            return _served(
+                model,
+                [f"{ROUTER_QUERY_PREFIX}{query}" for query in queries],
+                both * len(queries),
+                adapter,
+                steps,
+            )
+
+        candidate = [row.adapter_id, row.adapter_uri]
+        holdout_queries = [e.query for e in holdout]
+        holdout_labels = [e.label for e in holdout]
+        assert (
+            _accuracy(served(holdout_queries, candidate), holdout_labels),
+            _accuracy(served(holdout_queries, None), holdout_labels),
+        ) == (
+            outcome["promotion"]["candidate_accuracy"],
+            outcome["promotion"]["base_accuracy"],
+        )
+        gate = read_steps_gate()
+        answers = served([q.query for q in gate], candidate)
+        assert row.metrics["steps_gate"] == asdict(
+            check_steps_gate(
+                [q.steps for q in gate],
+                [max(p, key=p.get) == q.steps for p, q in zip(answers, gate)],
+            )
+        )
+        assert (
+            outcome["promotion"]["gate_passed"] == row.metrics["steps_gate"]["passed"]
         )
         assert serving_replicas(kubectl, paused) == {
             step.deployment: (step.replicas, step.replicas) for step in paused
