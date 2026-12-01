@@ -511,9 +511,12 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
     counts = dict(sorted(Counter(e.origin.split(":")[0] for e in written).items()))
     _, holdout = group_split(examples, defaults.router_holdout_fraction, defaults.seed)
 
-    workflow = _through_the_operator_route(SYSTEM_TENANT_ID, {"question": "steps"})
     row = None
     try:
+        # The run is judged against the base model alone.
+        if previous is not None:
+            registry.deactivate_adapter(previous.adapter_id)
+        workflow = _through_the_operator_route(SYSTEM_TENANT_ID, {"question": "steps"})
         try:
             status = _wait_for_workflow_terminal(workflow, timeout_s=WORKFLOW_TIMEOUT_S)
             if status.get("phase") != "Succeeded":
@@ -528,6 +531,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
             _delete_workflow(workflow)
 
         row = registry.get_adapter(outcome["adapter_id"])
+        assert outcome["promotion"]["active_accuracy"] is None
         assert outcome == {
             "status": "promote",
             "tenant_id": SYSTEM_TENANT_ID,
