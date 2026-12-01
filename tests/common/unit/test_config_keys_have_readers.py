@@ -81,8 +81,8 @@ EXPECTED_RATCHET_KEYS = {
 }
 
 EXPECTED_KEY_COUNTS = {
-    CONFIG_PATHS[0]: 254,
-    CONFIG_PATHS[1]: 238,
+    CONFIG_PATHS[0]: 255,
+    CONFIG_PATHS[1]: 239,
     CONFIG_PATHS[2]: 208,
 }
 
@@ -107,13 +107,19 @@ DYNAMIC_MAPPING_PATHS = {
 }
 
 
+# Keys whose value is sent as-is to another service (an LLM request body):
+# what is inside is that service's vocabulary, which no code here reads.
+FORWARDED_PAYLOAD_KEYS = {"extra_body"}
+
+
 def _all_keys(node, seen: set[str], path: tuple[str, ...] = ()) -> set[str]:
     if isinstance(node, dict):
         names_are_data = path in DYNAMIC_MAPPING_PATHS
         for key, value in node.items():
             if not names_are_data:
                 seen.add(key)
-            _all_keys(value, seen, path + (key,))
+            if key not in FORWARDED_PAYLOAD_KEYS:
+                _all_keys(value, seen, path + (key,))
     elif isinstance(node, list):
         for item in node:
             _all_keys(item, seen, path)
