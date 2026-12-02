@@ -1,0 +1,230 @@
+"""Writes the answer to a request from the items its searches found.
+
+Every sentence of the answer cites the items it rests on by their numbers. A
+sentence that cites nothing, or an item it was not given, fails the answer.
+When the items answer no part of the request the answer has no sentence and
+names what a further search should look for.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import List, Optional
+
+import dspy
+from pydantic import BaseModel, Field
+
+from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_agents.search_plan_agent import FoundItem, found_lines
+from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
+from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_foundation.config.lm_deadline import LMCallDeadline
+from cogniverse_foundation.config.semantic_router import routed_lm_context_for_async
+from cogniverse_foundation.dspy import StructuredJSONAdapter
+from cogniverse_foundation.telemetry.span_contract import (
+    OP_CITED_ANSWER,
+    record_span_io,
+)
+
+logger = logging.getLogger(__name__)
+
+CITED_ANSWER_AGENT = "cited_answer_agent"
+CITED_ANSWER_SPAN = "cogniverse.cited_answer"
+
+# Characters of an item's text the writer reads.
+ANSWER_ITEM_TEXT_CHARS = 600
+
+
+class CitedSentence(BaseModel):
+    """One sentence of an answer and the numbers of the items it rests on."""
+
+    text: str
+    cites: List[int]
+
+
+class UncitedAnswerError(ValueError):
+    """An answer holds a sentence that cites nothing, or cites an item the
+    writer was not given."""
+
+
+class CitedAnswerSignature(dspy.Signature):
+    """Answer the request from the numbered items alone.
+
+    Write each sentence from what the items say and give the numbers of the
+    items it rests on in ``cites``, never inside the sentence. Say nothing
+    the items do not support. When the items answer only part of the
+    request, answer that part and put a short search query for the rest in
+    ``missing``. When they answer none of it, write no sentence and put a
+    short search query for what is needed in ``missing``. Leave ``missing``
+    empty when the sentences answer the request."""
+
+    request: str = dspy.InputField(desc="What the person asked for")
+    items: str = dspy.InputField(desc="The items found, numbered, best first")
+    sentences: list[CitedSentence] = dspy.OutputField(
+        desc=(
+            "The answer, one sentence at a time, each with the numbers of the "
+            "items it rests on; the sentence text holds no item number"
+        )
+    )
+    missing: str = dspy.OutputField(
+        desc=(
+            "A short search query for the part of the request the items do "
+            "not answer; an empty string when the sentences answer the request"
+        )
+    )
+
+
+class CitedAnswerModule(dspy.Module):
+    """One LM call under ``StructuredJSONAdapter``, so the engine can only
+    answer with sentences that each carry a list of item numbers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dspy_adapter = StructuredJSONAdapter()
+        self.writer = dspy.Predict(CitedAnswerSignature)
+
+    def forward(self, request: str, items: str) -> dspy.Prediction:
+        with dspy.context(adapter=self.dspy_adapter):
+            return self.writer(request=request, items=items)
+
+
+def checked_sentences(
+    sentences: List[CitedSentence], item_count: int
+) -> List[CitedSentence]:
+    """``sentences`` with blank ones left out and each one's citations in
+    ascending order without repeats.
+
+    Raises:
+        UncitedAnswerError: a sentence cites nothing, or cites a number
+            outside ``1..item_count``.
+    """
+    checked: List[CitedSentence] = []
+    for sentence in sentences:
+        text = " ".join(sentence.text.split())
+        if not text:
+            continue
+        cites = sorted(set(sentence.cites))
+        if not cites:
+            raise UncitedAnswerError(f"a sentence cites no item: '{text}'")
+        outside = [number for number in cites if not 1 <= number <= item_count]
+        if outside:
+            raise UncitedAnswerError(
+                f"a sentence cites {outside} outside the {item_count} items "
+                f"given: '{text}'"
+            )
+        checked.append(CitedSentence(text=text, cites=cites))
+    return checked
+
+
+def answer_text(sentences: List[CitedSentence]) -> str:
+    """The answer as one paragraph, each sentence followed by its citations
+    as ``[n]``."""
+    return " ".join(
+        f"{sentence.text} {''.join(f'[{number}]' for number in sentence.cites)}"
+        for sentence in sentences
+    )
+
+
+class CitedAnswerInput(AgentInput):
+    query: str = Field(..., description="The request as the person typed it")
+    tenant_id: str = Field(..., description="Tenant identifier (per-request)")
+    items: List[FoundItem] = Field(
+        ..., description="The items found, best first; citation n is item n"
+    )
+    budget_s: Optional[float] = Field(
+        None, description="Seconds the answer may take; None: no bound"
+    )
+
+
+class CitedAnswerOutput(AgentOutput):
+    sentences: List[CitedSentence] = Field(
+        ...,
+        description=(
+            "The answer's sentences, each with the items it cites; none when "
+            "the items answer no part of the request"
+        ),
+    )
+    text: str = Field(..., description="The answer as one paragraph with [n] marks")
+    missing: str = Field("", description="The part of the request left unanswered")
+
+
+class CitedAnswerDeps(AgentDeps):
+    """Dependencies for CitedAnswerAgent."""
+
+
+class CitedAnswerAgent(
+    MemoryAwareMixin, A2AAgent[CitedAnswerInput, CitedAnswerOutput, CitedAnswerDeps]
+):
+    """Writes a request's answer from the items found, each sentence cited."""
+
+    def __init__(self, deps: CitedAnswerDeps) -> None:
+        self.answer_module = CitedAnswerModule()
+        super().__init__(
+            deps=deps,
+            config=A2AAgentConfig(
+                agent_name=CITED_ANSWER_AGENT,
+                agent_description=(
+                    "Writes an answer from found items, each sentence cited"
+                ),
+                capabilities=["cited_answer"],
+            ),
+            dspy_module=self.answer_module,
+        )
+
+    async def _process_impl(self, input: CitedAnswerInput) -> CitedAnswerOutput:
+        if not input.items:
+            raise ValueError("an answer needs at least one found item")
+        routed_lm = await routed_lm_context_for_async(
+            self._config_manager, input.tenant_id, CITED_ANSWER_AGENT
+        )
+        deadline = (
+            None if input.budget_s is None else LMCallDeadline.after(input.budget_s)
+        )
+        lines = found_lines(input.items, ANSWER_ITEM_TEXT_CHARS)
+        with routed_lm:
+            prediction = await asyncio.wait_for(
+                self.call_dspy(
+                    self.answer_module,
+                    output_field="sentences",
+                    deadline=deadline,
+                    request=input.query,
+                    items="\n".join(lines),
+                ),
+                timeout=input.budget_s,
+            )
+        sentences = checked_sentences(list(prediction.sentences), len(input.items))
+        missing = " ".join(str(prediction.missing or "").split())
+        if not sentences and not missing:
+            raise UncitedAnswerError(
+                "the answer has no sentence and names nothing missing"
+            )
+        output = CitedAnswerOutput(
+            sentences=sentences, text=answer_text(sentences), missing=missing
+        )
+        self._record_answer(input, lines, output)
+        return output
+
+    def _record_answer(
+        self, input: CitedAnswerInput, lines: List[str], output: CitedAnswerOutput
+    ) -> None:
+        """One ``cogniverse.cited_answer`` span carrying what the writer read
+        and what it wrote."""
+        if self.telemetry_manager is None:
+            return
+        try:
+            with self.telemetry_manager.span(
+                name=CITED_ANSWER_SPAN, tenant_id=input.tenant_id
+            ) as span:
+                record_span_io(
+                    span,
+                    input_value=input.query,
+                    output={"items": lines, **output.model_dump()},
+                    operation=OP_CITED_ANSWER,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Failed to emit cited answer telemetry: tenant=%s error=%s",
+                input.tenant_id,
+                exc,
+            )

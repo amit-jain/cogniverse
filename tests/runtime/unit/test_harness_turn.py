@@ -633,6 +633,91 @@ class TestNotesAndCodeMerged:
         )
 
 
+WRITTEN = {
+    "status": "written",
+    "text": "The notes give port 8090. [1] The code binds the same port. [1][2]",
+    "sentences": [
+        {"text": "The notes give port 8090.", "cites": [1]},
+        {"text": "The code binds the same port.", "cites": [1, 2]},
+    ],
+    "sources": [
+        {"n": 1, "source": "document", "id": "port_notes", "title": "Web Client Notes"},
+        {"n": 2, "source": "code", "id": "serve_1", "title": ""},
+    ],
+    "missing": "",
+}
+WRITTEN_ANSWER = (
+    "The notes give port 8090. [1] The code binds the same port. [1][2]\n"
+    "\n"
+    "Sources:\n"
+    "[1] [document] Web Client Notes\n"
+    "[2] [code] Result 2"
+)
+
+
+class TestAWrittenAnswer:
+    """A reply whose request wanted an answer written from its hits reads as
+    that answer and the items it cites, not as the hit list."""
+
+    def test_the_answer_reads_with_its_cited_items(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = WRITTEN
+        assert extract_answer_text(reply) == WRITTEN_ANSWER
+
+    def test_the_unanswered_part_is_named_after_the_sources(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = {**WRITTEN, "missing": "who chose the port"}
+        assert extract_answer_text(reply) == (
+            f"{WRITTEN_ANSWER}\n\nNot answered: who chose the port"
+        )
+
+    def test_the_wiki_section_follows_the_answer(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = WRITTEN
+        reply["wiki"] = WIKI_TIMED_OUT
+        assert extract_answer_text(reply) == (
+            f"{WRITTEN_ANSWER}\n\n"
+            "From the wiki: unavailable (wiki search timed out after 4 s)"
+        )
+
+    def test_an_answer_that_was_not_written_is_named_after_the_hits(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["written"] = {
+            "status": "unavailable",
+            "reason": "no answer within 30 s",
+        }
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\n"
+            "Written answer: unavailable (no answer within 30 s)\n\n"
+            f"Partial results: {CODE_FAILED}."
+        )
+
+    def test_hits_that_answered_nothing_name_what_is_missing(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["written"] = {"status": "unanswered", "missing": "who chose the port"}
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nNot answered: who chose the port\n\n"
+            f"Partial results: {CODE_FAILED}."
+        )
+
+    def test_nothing_found_reads_as_the_message(self):
+        reply = gateway_notes_and_code_reply()
+        reply.update(
+            results=[],
+            results_count=0,
+            message="No results found for 'the port'",
+            written={"status": "not_found"},
+        )
+        reply.pop("downstream_result")
+        assert extract_answer_text(reply) == "No results found for 'the port'"
+
+    def test_the_stamped_answer_reads_back_unchanged(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = WRITTEN
+        reply["answer"] = extract_answer_text(reply)
+        assert extract_answer_text(reply) == WRITTEN_ANSWER
+
+
 class TestErrorEnvelopesAreNotAnswers:
     def test_a2a_error_envelope_raises_naming_the_agent_and_cause(self):
         envelope = {

@@ -57,6 +57,7 @@ ACCESSOR_HIERARCHY = frozenset(
         "AudioAnalysisAgent",
         "AuditExplanationAgent",
         "CitationTracingAgent",
+        "CitedAnswerAgent",
         "CodingAgent",
         "ConfigManagerAware",
         "ContradictionReconciliationAgent",

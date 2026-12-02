@@ -201,6 +201,33 @@ def _format_search_results(results: List[Any], limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def _format_written(written: Mapping[str, Any]) -> str:
+    """A reply's written answer: its text with ``[n]`` marks, each cited item
+    by its number, source and title, and the part of the request the items
+    left unanswered."""
+    lines = [str(written["text"]), "", "Sources:"]
+    lines += [
+        f"[{source['n']}] [{source['source']}] "
+        f"{source['title'] or 'Result ' + str(source['n'])}"
+        for source in written["sources"]
+    ]
+    if written.get("missing"):
+        lines += ["", f"Not answered: {written['missing']}"]
+    return "\n".join(lines)
+
+
+def _format_unwritten(written: Any) -> Optional[str]:
+    """The section a reply adds after its hits when the answer it was asked
+    to write from them could not be written."""
+    if not isinstance(written, Mapping):
+        return None
+    if written.get("status") == "unavailable":
+        return f"Written answer: unavailable ({written.get('reason')})"
+    if written.get("status") == "unanswered":
+        return f"Not answered: {written.get('missing')}"
+    return None
+
+
 def _format_wiki(wiki: Any) -> Optional[str]:
     """The section a reply's ``wiki`` block adds after its hits: the pages
     the tenant's wiki search found, or why that search did not run."""
@@ -357,6 +384,7 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
         return None
     sections = (
         found,
+        _format_unwritten(result.get("written")),
         _format_searched_with(result.get("searched_with")),
         _format_wiki(result.get("wiki")),
     )
@@ -387,6 +415,10 @@ def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
         elif isinstance(payload, str) and payload.strip():
             return payload.strip()
 
+    written = result.get("written")
+    if isinstance(written, Mapping) and written.get("status") == "written":
+        return _format_written(written)
+
     message = result.get("message")
     if isinstance(message, str) and message.strip():
         hits = result.get("results")
@@ -415,8 +447,13 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     (each by title and time range). An entity extraction, query enhancement or
     profile selection result reads as one sentence; any other result declaring
     no text at all renders as structured JSON of its payload. A hit that a
-    merged list tags with its source reads ``[<source>] <title>``. Each
-    section that follows comes after a blank line: ``Partial results:
+    merged list tags with its source reads ``[<source>] <title>``. A reply
+    carrying a written answer reads as that answer, ``Sources:`` and each
+    cited item as ``[n] [<source>] <title>``, in place of the message and
+    hits. Each section that follows comes after a blank line: ``Written
+    answer: unavailable (<reason>)`` when a wanted answer was not written,
+    ``Not answered: <what is missing>`` when the hits answered none of it,
+    ``Partial results:
     <reason>.`` when the paired source's search did not run, then the reply's
     ``wiki`` block, ``From the wiki:`` and its pages rendered as hits, or
     ``From the wiki: unavailable (<reason>)``.

@@ -81,7 +81,7 @@ def _input(**overrides) -> SearchPlanInput:
             "tenant_id": "acme:prod",
             "found": FOUND,
             "sources": SOURCES,
-            "searched": {"video": QUERY, "wiki": QUERY},
+            "searched": [("video", QUERY), ("wiki", QUERY)],
             "past_outcomes": "1. SUCCESS - a snow comparison searched video twice",
             "budget_s": 10.0,
             **overrides,
@@ -108,7 +108,7 @@ class TestKeptSearches:
     def test_a_search_in_a_source_the_tenant_does_not_serve_is_refused(self):
         planned = [_search("plough on a road", "video"), _search("sirens", "audio")]
 
-        assert kept_searches(planned, SOURCES, {}) == (
+        assert kept_searches(planned, SOURCES, []) == (
             [_search("plough on a road", "video")],
             [_search("sirens", "audio")],
         )
@@ -122,7 +122,7 @@ class TestKeptSearches:
             _search("   ", "wiki"),
         ]
 
-        assert kept_searches(planned, SOURCES, {"video": QUERY}) == (
+        assert kept_searches(planned, SOURCES, [("video", QUERY)]) == (
             [_search(QUERY, "document"), _search("plough on a road", "video")],
             [],
         )
@@ -130,7 +130,7 @@ class TestKeptSearches:
     def test_the_first_searches_up_to_the_limit_run_in_plan_order(self):
         planned = [_search(f"part {n}", "video") for n in range(6)]
 
-        kept, refused = kept_searches(planned, SOURCES, {})
+        kept, refused = kept_searches(planned, SOURCES, [])
 
         assert MAX_PLANNED_SEARCHES == 4
         assert (kept, refused) == (planned[:4], [])
@@ -162,6 +162,7 @@ class TestThePlan:
             f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
             "[[ ## past_outcomes ## ]]\n"
             "1. SUCCESS - a snow comparison searched video twice\n\n"
+            "[[ ## missing ## ]]\n\n\n"
             "Respond with a JSON object in the following order of fields: "
             "`wants` (must be formatted as a valid Python Literal['list', "
             "'written']), then `searches` (must be formatted as a valid Python "
@@ -191,6 +192,7 @@ class TestThePlan:
             "found": FOUND_TEXT.split("\n"),
             "sources": SOURCES,
             "past_outcomes": "1. SUCCESS - a snow comparison searched video twice",
+            "missing": "",
             "wants": "written",
             "searches": [{"query": "snow plough clearing a road", "source": "video"}],
             "refused": [{"query": "sirens", "source": "audio"}],
@@ -213,6 +215,7 @@ class TestThePlan:
         assert (
             f"[[ ## found ## ]]\n\n\n[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
             f"[[ ## past_outcomes ## ]]\n{'o' * PAST_OUTCOMES_CHARS}\n\n"
+            "[[ ## missing ## ]]\n\n\n"
             "Respond with"
         ) in user
 
@@ -311,7 +314,7 @@ async def test_concurrent_plans_each_read_their_own_found_items():
                     _input(
                         query=f"request {n}",
                         found=[FoundItem(source="video", title=f"clip {n} x")],
-                        searched={},
+                        searched=[],
                     )
                 )
                 for n in range(count)
@@ -324,3 +327,32 @@ async def test_concurrent_plans_each_read_their_own_found_items():
         )
         for n in range(count)
     ]
+
+
+async def test_what_an_answer_lacked_reaches_the_planner_and_no_search_repeats():
+    """A second plan reads what the written answer lacked and leaves out every
+    search the request already ran, whichever round ran it."""
+    requests: list = []
+    answer = _answer(
+        "written",
+        ("snow plough clearing a road", "video"),
+        ("road closures in the storm", "document"),
+    )
+    with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        out = await _agent().process(
+            _input(
+                missing="which roads were closed",
+                searched=[
+                    ("video", QUERY),
+                    ("video", "Snow  plough clearing a ROAD"),
+                ],
+            )
+        )
+
+    assert out == SearchPlanOutput(
+        wants="written", searches=[_search("road closures in the storm", "document")]
+    )
+    assert (
+        "[[ ## missing ## ]]\nwhich roads were closed\n\nRespond with"
+        in requests[0]["messages"][1]["content"]
+    )

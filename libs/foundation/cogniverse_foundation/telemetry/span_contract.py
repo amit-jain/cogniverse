@@ -31,6 +31,7 @@ OP_ORCHESTRATION = "orchestration"
 OP_PROFILE_SELECTION = "profile_selection"
 OP_GATEWAY = "gateway"
 OP_SEARCH_PLAN = "search_plan"
+OP_CITED_ANSWER = "cited_answer"
 
 # The model the backend reports having served a routed LM call, as the
 # completion's ``model`` field; stamped on the span the call ran under.

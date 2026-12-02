@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import List, Literal, Optional, Tuple
 
 import dspy
 from pydantic import BaseModel, Field
@@ -59,12 +59,15 @@ class PlannedSearch(BaseModel):
     source: RouterSource
 
 
-def found_lines(found: List[FoundItem]) -> List[str]:
+def found_lines(
+    found: List[FoundItem], text_chars: int = FOUND_ITEM_TEXT_CHARS
+) -> List[str]:
     """``found`` in rank order, one numbered line per item: its source, its
-    title and the opening of its text with whitespace collapsed."""
+    title and the first ``text_chars`` of its text with whitespace
+    collapsed."""
     lines = []
     for number, item in enumerate(found, start=1):
-        text = re.sub(r"\s+", " ", item.text).strip()[:FOUND_ITEM_TEXT_CHARS]
+        text = re.sub(r"\s+", " ", item.text).strip()[:text_chars]
         title = re.sub(r"\s+", " ", item.title).strip() or "(untitled)"
         lines.append(
             f"[{number}] {item.source}: {title} - {text}"
@@ -85,7 +88,8 @@ class SearchPlanSignature(dspy.Signature):
     Read the items the first search found. Add a search only for a part of
     the request those items do not cover, in the collection that holds that
     part, worded the way that collection's content is written. Add no search
-    when the found items cover the request."""
+    when the found items cover the request. When ``missing`` names what an
+    answer written from the items lacked, search for that."""
 
     request: str = dspy.InputField(desc="What the person asked for")
     found: str = dspy.InputField(
@@ -96,6 +100,9 @@ class SearchPlanSignature(dspy.Signature):
     )
     past_outcomes: str = dspy.InputField(
         desc="How similar requests went before; empty when none"
+    )
+    missing: str = dspy.InputField(
+        desc="What an answer written from the found items lacked; empty when none"
     )
     wants: Wants = dspy.OutputField(
         desc=(
@@ -121,7 +128,12 @@ class SearchPlanModule(dspy.Module):
         self.planner = dspy.Predict(SearchPlanSignature)
 
     def forward(
-        self, request: str, found: str, collections: str, past_outcomes: str
+        self,
+        request: str,
+        found: str,
+        collections: str,
+        past_outcomes: str,
+        missing: str,
     ) -> dspy.Prediction:
         with dspy.context(adapter=self.dspy_adapter):
             return self.planner(
@@ -129,6 +141,7 @@ class SearchPlanModule(dspy.Module):
                 found=found,
                 collections=collections,
                 past_outcomes=past_outcomes,
+                missing=missing,
             )
 
 
@@ -139,11 +152,14 @@ class SearchPlanInput(AgentInput):
         default_factory=list, description="The first search's items, best first"
     )
     sources: List[str] = Field(..., description="The sources the tenant serves")
-    searched: Dict[str, str] = Field(
-        default_factory=dict,
-        description="Source to the query the first search already ran there",
+    searched: List[Tuple[str, str]] = Field(
+        default_factory=list,
+        description="Each (source, query) already searched for this request",
     )
     past_outcomes: str = Field("", description="Outcomes of similar past requests")
+    missing: str = Field(
+        "", description="What an answer written from the found items lacked"
+    )
     budget_s: Optional[float] = Field(
         None, description="Seconds the plan may take; None: no bound"
     )
@@ -165,17 +181,17 @@ class SearchPlanDeps(AgentDeps):
 
 
 def kept_searches(
-    planned: List[PlannedSearch], sources: List[str], searched: Dict[str, str]
+    planned: List[PlannedSearch],
+    sources: List[str],
+    searched: List[Tuple[str, str]],
 ) -> Tuple[List[PlannedSearch], List[PlannedSearch]]:
     """``(searches to run, searches refused)`` out of a plan, in plan order.
 
     A search in a source the tenant does not serve is refused. A search
-    without words, one that repeats an earlier one, and one that repeats what
-    the first search ran in that source are left out; the first
+    without words, one that repeats an earlier one, and one that repeats a
+    search already run in that source are left out; the first
     ``MAX_PLANNED_SEARCHES`` of the rest run."""
-    seen = {
-        (source, " ".join(query.lower().split())) for source, query in searched.items()
-    }
+    seen = {(source, " ".join(query.lower().split())) for source, query in searched}
     kept: List[PlannedSearch] = []
     refused: List[PlannedSearch] = []
     for search in planned:
@@ -232,6 +248,7 @@ class SearchPlanAgent(
                     found="\n".join(lines),
                     collections=collection_lines(tuple(input.sources)),
                     past_outcomes=input.past_outcomes[:PAST_OUTCOMES_CHARS],
+                    missing=input.missing,
                 ),
                 timeout=input.budget_s,
             )
@@ -294,6 +311,7 @@ class SearchPlanAgent(
                         "found": lines,
                         "sources": list(input.sources),
                         "past_outcomes": input.past_outcomes,
+                        "missing": input.missing,
                         **output.model_dump(),
                     },
                     operation=OP_SEARCH_PLAN,

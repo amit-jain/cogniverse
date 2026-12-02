@@ -78,6 +78,7 @@ FREE_FORM_CALL_SITES: frozenset[str] = frozenset(
         "audio_analysis_agent",
         "audit_explanation_agent",
         "citation_tracing_agent",
+        "cited_answer_agent",
         "coding_agent",
         "contradiction_reconciliation_agent",
         "cross_tenant_comparison_agent",

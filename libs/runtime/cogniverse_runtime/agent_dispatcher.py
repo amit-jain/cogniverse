@@ -723,6 +723,9 @@ def interleave_hits(
 # Seconds the plan of a request's further searches may take.
 SEARCH_PLAN_BUDGET_S = 30.0
 
+# Seconds one written answer may take.
+CITED_ANSWER_BUDGET_S = 30.0
+
 # Reciprocal rank fusion constant for a first search and the searches planned
 # after it.
 PLANNED_FUSION_K = 60
@@ -747,6 +750,42 @@ def plan_failure_reason(exc: BaseException) -> str:
     if isinstance(exc, TimeoutError):
         return f"no plan within {SEARCH_PLAN_BUDGET_S:g} s"
     return f"{type(exc).__name__}: {exc}"
+
+
+def answer_failure_reason(exc: BaseException) -> str:
+    """Why a request's answer was not written, as its reply names it: the
+    writer answered outside its schema, a sentence cited nothing or an item
+    it was not given, it did not answer within ``CITED_ANSWER_BUDGET_S``, or
+    the failure's own type and message."""
+    from dspy.utils.exceptions import AdapterParseError
+
+    from cogniverse_agents.cited_answer_agent import UncitedAnswerError
+
+    if isinstance(exc, AdapterParseError):
+        return "the writer answered outside its schema"
+    if isinstance(exc, UncitedAnswerError):
+        return f"the answer was not cited: {exc}"
+    if isinstance(exc, TimeoutError):
+        return f"no answer within {CITED_ANSWER_BUDGET_S:g} s"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def found_items(hits: List[Dict[str, Any]]) -> List[Any]:
+    """``hits`` as the planner and the answer writer read them, in order:
+    each one's source, title and text."""
+    from cogniverse_agents.search_plan_agent import FoundItem
+
+    return [
+        FoundItem(
+            source=str(hit.get("source") or ""),
+            title=str(flat.get("title") or ""),
+            text=next(
+                (str(flat[key]) for key in _FOUND_TEXT_KEYS if flat.get(key)), ""
+            ),
+        )
+        for hit in hits
+        for flat in (_flatten_search_hit(hit),)
+    ]
 
 
 def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
@@ -4223,7 +4262,6 @@ class AgentDispatcher:
         )
         from cogniverse_agents.search_plan_agent import (
             SEARCH_PLAN_AGENT,
-            FoundItem,
             SearchPlanAgent,
             SearchPlanDeps,
             SearchPlanInput,
@@ -4252,46 +4290,40 @@ class AgentDispatcher:
         if isinstance(wiki, dict) and "degraded" not in wiki:
             first.append(("wiki", wiki))
         asked = final.get("rewritten_query", query)
-        found = [
-            FoundItem(
-                source=hit["source"],
-                title=str(flat.get("title") or ""),
-                text=next(
-                    (str(flat[key]) for key in _FOUND_TEXT_KEYS if flat.get(key)), ""
-                ),
-            )
-            for hit in fuse_hits(first, top_k + WIKI_BESIDE_TOP_K)
-            for flat in (_flatten_search_hit(hit),)
-        ]
+        searched = [(source, asked) for source, _ in first]
         session_id = context.get("session_id")
-        try:
+        request_seed = str(
+            context.get("request_id") or context.get("request_seed") or ""
+        )
+
+        async def plan_from(found: List[Any], missing: str, outcomes: str) -> Any:
             sources = await asyncio.to_thread(
                 served_sources, self._config_manager, tenant_id
             )
-            request_seed = str(
-                context.get("request_id") or context.get("request_seed") or ""
+            agent.set_dispatched_artefact(
+                await self._request_overlay(SEARCH_PLAN_AGENT, tenant_id, request_seed)
             )
-            overlay = (
-                await self.resolve_artefact_for_request(
-                    SEARCH_PLAN_AGENT, tenant_id, request_seed
-                )
-                if request_seed and self._artifact_manager_factory is not None
-                else None
-            )
-            agent.set_dispatched_artefact(overlay)
             with self._session_context(agent, tenant_id, session_id):
                 with self._scoped_session(agent, session_id):
-                    plan = await agent.process(
+                    return await agent.process(
                         SearchPlanInput(
                             query=asked,
                             tenant_id=tenant_id,
                             found=found,
                             sources=list(sources),
-                            searched={source: asked for source, _ in first},
-                            past_outcomes=await remembered,
+                            searched=list(searched),
+                            past_outcomes=outcomes,
+                            missing=missing,
                             budget_s=SEARCH_PLAN_BUDGET_S,
                         )
                     )
+
+        try:
+            plan = await plan_from(
+                found_items(fuse_hits(first, top_k + WIKI_BESIDE_TOP_K)),
+                "",
+                await remembered,
+            )
         except TaskCancelled:
             raise
         except Exception as exc:
@@ -4310,30 +4342,74 @@ class AgentDispatcher:
             if not remembered.done():
                 remembered.cancel()
 
-        replies = await asyncio.gather(
-            *(
-                self._search_beside(
-                    search.source,
-                    search.query,
-                    tenant_id,
-                    top_k,
-                    None,
-                    context,
-                    enrichment={"enhanced_query": search.query},
+        outcomes = remembered.result()
+        planned: List[Tuple[Any, Dict[str, Any]]] = []
+        refused = list(plan.refused)
+
+        async def run(searches: List[Any]) -> List[Dict[str, Any]]:
+            replies = await asyncio.gather(
+                *(
+                    self._search_beside(
+                        search.source,
+                        search.query,
+                        tenant_id,
+                        top_k,
+                        None,
+                        context,
+                        enrichment={"enhanced_query": search.query},
+                    )
+                    for search in searches
                 )
-                for search in plan.searches
             )
-        )
-        ran = [
-            (search, reply)
-            for search, reply in zip(plan.searches, replies)
-            if "degraded" not in reply
-        ]
-        # The wiki's hits beside the routed search stay under ``wiki``, as in
-        # a reply with no plan.
-        hits = fuse_hits(
-            [first[0], *((search.source, reply) for search, reply in ran)], top_k
-        )
+            planned.extend(zip(searches, replies))
+            searched.extend((search.source, search.query) for search in searches)
+            # The wiki's hits beside the routed search stay under ``wiki``,
+            # as in a reply with no plan.
+            return fuse_hits(
+                [
+                    first[0],
+                    *(
+                        (search.source, reply)
+                        for search, reply in planned
+                        if "degraded" not in reply
+                    ),
+                ],
+                top_k,
+            )
+
+        hits = await run(plan.searches)
+        written: Optional[Dict[str, Any]] = None
+        if plan.wants == "written":
+            written = await self._cited_answer(
+                asked, hits, tenant_id, session_id, request_seed
+            )
+            if written.get("missing"):
+                try:
+                    again = await plan_from(
+                        found_items(hits), written["missing"], outcomes
+                    )
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "No further search plan for tenant %s after an answer "
+                        "missing '%s': %s",
+                        tenant_id,
+                        written["missing"],
+                        plan_failure_reason(exc),
+                    )
+                else:
+                    refused.extend(again.refused)
+                    if again.searches:
+                        more = await run(again.searches)
+                        rewritten = await self._cited_answer(
+                            asked, more, tenant_id, session_id, request_seed
+                        )
+                        if rewritten["status"] == "written" or (
+                            rewritten["status"] == written["status"] == "unanswered"
+                        ):
+                            hits, written = more, rewritten
+
         final["results"] = hits
         final["results_count"] = len(hits)
         final["message"] = (
@@ -4354,10 +4430,12 @@ class AgentDispatcher:
                         else {"results_count": reply["results_count"]}
                     ),
                 }
-                for search, reply in zip(plan.searches, replies)
+                for search, reply in planned
             ],
-            "refused": [search.model_dump() for search in plan.refused],
+            "refused": [search.model_dump() for search in refused],
         }
+        if written is not None:
+            final["written"] = written
         agent.remember_plan(
             query,
             tenant_id,
@@ -4365,11 +4443,95 @@ class AgentDispatcher:
                 *((source, asked, len(reply["results"])) for source, reply in first),
                 *(
                     (search.source, search.query, reply["results_count"])
-                    for search, reply in ran
+                    for search, reply in planned
+                    if "degraded" not in reply
                 ),
             ],
         )
         return final
+
+    async def _request_overlay(
+        self, agent_name: str, tenant_id: str, request_seed: str
+    ) -> Any:
+        """The trained artefact ``agent_name`` runs this request on; None when
+        the request carries no seed or no artefact store is configured."""
+        if not request_seed or self._artifact_manager_factory is None:
+            return None
+        return await self.resolve_artefact_for_request(
+            agent_name, tenant_id, request_seed
+        )
+
+    async def _cited_answer(
+        self,
+        query: str,
+        hits: List[Dict[str, Any]],
+        tenant_id: str,
+        session_id: Optional[str],
+        request_seed: str,
+    ) -> Dict[str, Any]:
+        """The ``written`` block of a reply whose request wants an answer
+        written from ``hits``.
+
+        ``written`` carries the answer's text, its sentences with the numbers
+        they cite, each cited hit under ``sources`` by that number, and the
+        part of the request left unanswered. ``unanswered`` with what is
+        missing when the hits answer no part of the request. ``not_found``
+        when there are no hits, without a call to the writer. ``unavailable``
+        with the reason when the writer failed; the hits stand."""
+        from cogniverse_agents.cited_answer_agent import (
+            CITED_ANSWER_AGENT,
+            CitedAnswerAgent,
+            CitedAnswerDeps,
+            CitedAnswerInput,
+        )
+
+        if not hits:
+            return {"status": "not_found"}
+        try:
+            writer = await self._get_or_build_generic_agent(
+                CITED_ANSWER_AGENT, tenant_id, CitedAnswerAgent, CitedAnswerDeps
+            )
+            writer.set_dispatched_artefact(
+                await self._request_overlay(CITED_ANSWER_AGENT, tenant_id, request_seed)
+            )
+            with self._session_context(writer, tenant_id, session_id):
+                with self._scoped_session(writer, session_id):
+                    answer = await writer.process(
+                        CitedAnswerInput(
+                            query=query,
+                            tenant_id=tenant_id,
+                            items=found_items(hits),
+                            budget_s=CITED_ANSWER_BUDGET_S,
+                        )
+                    )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            reason = answer_failure_reason(exc)
+            logger.warning(
+                "No written answer for tenant %s; replying with the hits: %s",
+                tenant_id,
+                reason,
+            )
+            return {"status": "unavailable", "reason": reason}
+        if not answer.sentences:
+            return {"status": "unanswered", "missing": answer.missing}
+        cited = sorted({n for sentence in answer.sentences for n in sentence.cites})
+        return {
+            "status": "written",
+            "text": answer.text,
+            "sentences": [sentence.model_dump() for sentence in answer.sentences],
+            "sources": [
+                {
+                    "n": number,
+                    "source": hits[number - 1].get("source"),
+                    "id": hit_identity(hits[number - 1])[1],
+                    "title": found_items([hits[number - 1]])[0].title,
+                }
+                for number in cited
+            ],
+            "missing": answer.missing,
+        }
 
     async def _sources_beside(
         self, modality: str, tenant_id: str, second: Optional[str]
