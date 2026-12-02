@@ -65,7 +65,7 @@ from tests.e2e.conftest import (
     _ensure_sample_content_ingested,
     _ingest_sample_documents,
     _matching_sample_results,
-    assert_orchestrated,
+    assert_complex_reply,
     expected_gateway_routing,
 )
 from tests.e2e.conftest import (
@@ -238,7 +238,7 @@ class TestRoutingPipeline:
             assert "downstream_result" in data
             assert gw["confidence"] >= gw["fast_path_confidence_threshold"]
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_routing_no_longer_returns_inline_entities(self):
         """Routing agent no longer returns entities/enhanced_query at top level.
@@ -336,7 +336,7 @@ class TestRoutingPipeline:
                     f"Results should be ranked by {score_key} descending, got: {scores}"
                 )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e
@@ -411,7 +411,7 @@ class TestQueryEnhancementViaGateway:
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # "analysis" is a complexity keyword, so this is complex at any threshold.
         assert gw["complexity"] == "complex", gw
-        assert_orchestrated(data, query, gw)
+        assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e

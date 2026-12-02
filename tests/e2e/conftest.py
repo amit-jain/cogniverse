@@ -33,7 +33,11 @@ import pytest
 from cogniverse_cli.images import DEPLOY_INPUT_PATHS
 from cogniverse_cli.secrets import read_secret
 
-from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP
+from cogniverse_agents.gateway_agent import (
+    RETRIEVAL_AGENT_OF_SOURCE,
+    SIMPLE_ROUTE_MAP,
+)
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_foundation.config.bootstrap import INFERENCE_API_KEY_ENV
 from cogniverse_foundation.config.inference_auth import (
     endpoint_root,
@@ -123,12 +127,57 @@ def expected_gateway_routing(gw: dict) -> tuple[str, str]:
     else:
         complexity = "simple"
 
-    if complexity == "complex":
+    if (
+        gw["steps_decision"] == "several"
+        and gw["modality"] in RETRIEVAL_AGENT_OF_SOURCE
+        and gw["generation_type"] != "detailed_report"
+    ):
+        routed_to = SEARCH_PLAN_AGENT
+    elif complexity == "complex":
         routed_to = "orchestrator_agent"
     else:
         route_key = (gw["modality"], gw["generation_type"])
         routed_to = SIMPLE_ROUTE_MAP.get(route_key, "orchestrator_agent")
     return complexity, routed_to
+
+
+def assert_complex_reply(data: dict, query: str, gw: dict) -> None:
+    """The payload the dispatcher builds for a query the gateway judged
+    complex: the planned search's when the router marked it several steps in
+    one source, the orchestrator's otherwise."""
+    if gw["routed_to"] == SEARCH_PLAN_AGENT:
+        assert_planned_search(data, query, gw)
+    else:
+        assert_orchestrated(data, query, gw)
+
+
+def assert_planned_search(data: dict, query: str, gw: dict) -> None:
+    """The reply of a query searched first and planned from what that found:
+    the first search's reply shape, the fused hits and the plan that ran."""
+    assert data["status"] == "success", data
+    assert data["agent"] == "gateway_agent", data
+    assert gw["steps_decision"] == "several", gw
+    hits = data["results"]
+    assert data["results_count"] == len(hits), data
+    assert data["message"] == (
+        f"Found {len(hits)} results for '{query}'"
+        if hits
+        else f"No results found for '{query}'"
+    ), data
+    plan = data["plan"]
+    assert set(plan) == {"status", "wants", "searches", "refused"}, plan
+    assert plan["status"] == "planned", plan
+    assert plan["wants"] in ("list", "written"), plan
+    assert plan["refused"] == [], plan
+    assert len(plan["searches"]) <= 4, plan
+    for search in plan["searches"]:
+        assert set(search) == {"query", "source", "results_count"}, search
+        assert search["source"] in RETRIEVAL_AGENT_OF_SOURCE, search
+        assert search["query"] == " ".join(search["query"].split()), search
+    planned = [(s["source"], s["query"].lower()) for s in plan["searches"]]
+    assert len(set(planned)) == len(planned), plan
+    sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
+    assert {hit["source"] for hit in hits} <= sources, (sources, hits)
 
 
 def assert_orchestrated(data: dict, query: str, gw: dict) -> None:

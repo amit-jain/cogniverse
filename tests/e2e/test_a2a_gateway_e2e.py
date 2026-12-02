@@ -38,6 +38,7 @@ from tests.e2e.conftest import (
     PHOENIX_URL,
     _ensure_sample_content_ingested,
     _ingest_sample_documents,
+    assert_complex_reply,
     assert_orchestrated,
     expected_gateway_routing,
     sample_audio_content_id,
@@ -268,7 +269,7 @@ class TestGatewaySimpleRouting:
                 f"Expected default video profile, got: {downstream.get('profile')}"
             )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_message_field_present(self):
         """Gateway response surfaces the downstream agent's answer as `message`.
@@ -314,7 +315,7 @@ class TestGatewaySimpleRouting:
             )
             assert "results" in data, f"got keys: {list(data.keys())}"
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e
@@ -644,7 +645,7 @@ class TestGatewayComplexRouting:
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["complexity"] == "complex", gw
-        assert_orchestrated(data, query, gw)
+        assert_complex_reply(data, query, gw)
 
     def test_gateway_consistent_across_calls(self):
         """Same query should produce same classification twice."""
@@ -727,7 +728,7 @@ class TestGatewaySearchPipeline:
             assert gw["modality"] == "video", gw
             assert gw["generation_type"] == "raw_results", gw
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_gateway_search_result_fields(self):
         """Search results from the gateway pipeline should have content fields.
@@ -796,7 +797,7 @@ class TestGatewaySearchPipeline:
                     f"end_time ({temporal['end_time']}) should be >= start_time ({temporal['start_time']})"
                 )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
 
 # ---------------------------------------------------------------------------
@@ -849,7 +850,7 @@ class TestGatewayAgentThin:
                 "Should return search results from ingested data"
             )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_routing_no_inline_entities(self):
         """Routing agent response must NOT have top-level entities or
@@ -918,7 +919,7 @@ class TestGatewayAgentThin:
                 f"s3://cogniverse-ingest/{TENANT_ID}/{sample_audio_content_id()}.wav"
             )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_image_modality_routes_to_image_agent(self):
         """'find images of neural network architectures' → image, image_search_agent.
@@ -947,7 +948,7 @@ class TestGatewayAgentThin:
             assert downstream["agent"] == "image_search_agent", downstream
             assert downstream["results_count"] >= 1, downstream
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_document_modality_routes_to_document_agent(self):
         """'find PDF documents about Python' → document, document_agent.
@@ -986,7 +987,7 @@ class TestGatewayAgentThin:
                 f"Found {len(results)} documents for '{query}'"
             ), downstream
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_document_search_does_not_block_the_loop(self, seeded_search_tenant):
         """The document route's memory write runs off the serving loop.

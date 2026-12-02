@@ -18,7 +18,7 @@ from cogniverse_messaging.runtime_client import RuntimeClient
 from cogniverse_messaging.telegram_handler import format_agent_response
 
 from tests.e2e.conftest import (
-    assert_orchestrated,
+    assert_complex_reply,
     assert_telegram_chunks,
     expected_gateway_routing,
 )
@@ -115,7 +115,7 @@ def _assert_gateway_response(response: dict, query: str) -> None:
         assert response["downstream_result"]["status"] == "success", response
         assert gw["confidence"] >= gw["fast_path_confidence_threshold"], gw
     else:
-        assert_orchestrated(response, query, gw)
+        assert_complex_reply(response, query, gw)
 
 
 async def _assert_runtime_ready() -> None:
