@@ -58,6 +58,7 @@ CLASSIFICATION_CALL_SITES: frozenset[str] = frozenset(
         "profile_selection_agent",
         "query_enhancement_agent",
         "search_agent",
+        "search_plan_agent",
         "wiki_search_agent",
     }
 )

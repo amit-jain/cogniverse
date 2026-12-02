@@ -26,6 +26,7 @@ from typing import (
 
 from pydantic import Field
 
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.common.models.model_loaders import (
@@ -340,7 +341,14 @@ class GatewayOutput(AgentOutput):
     generation_type: Literal["raw_results", "summary", "detailed_report"] = Field(
         ..., description="Requested generation type"
     )
-    routed_to: str = Field(..., description="Target agent name or 'orchestrator_agent'")
+    routed_to: str = Field(
+        ...,
+        description=(
+            "The agent a simple query runs on, 'search_plan_agent' for a "
+            "query searched first and planned from its results, else "
+            "'orchestrator_agent'"
+        ),
+    )
     confidence: float = Field(
         ..., ge=0.0, le=1.0, description="Classification confidence"
     )
@@ -822,6 +830,20 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             or several_steps
         )
 
+    def _is_planned_search(
+        self, modality: str, generation_type: str, several_steps: bool
+    ) -> bool:
+        """Whether a query is searched in its one routed source first and its
+        further searches planned from what that finds: the router judged it to
+        need several steps, the tenant's fast path is on, and it asked for no
+        detailed report."""
+        return (
+            several_steps
+            and self.deps.enable_fast_path
+            and modality in RETRIEVAL_AGENT_OF_SOURCE
+            and generation_type != "detailed_report"
+        )
+
     # ------------------------------------------------------------------
     # Telemetry
     # ------------------------------------------------------------------
@@ -1008,7 +1030,16 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             fast_path_threshold=thresholds.fast_path_confidence,
         )
 
-        if is_complex:
+        if is_complex and self._is_planned_search(
+            modality, generation_type, several_steps
+        ):
+            complexity = "complex"
+            routed_to = SEARCH_PLAN_AGENT
+            reasoning = (
+                f"Searched in {modality} first, then planned from what it "
+                "finds: the router judged it to need several steps"
+            )
+        elif is_complex:
             complexity = "complex"
             routed_to = "orchestrator_agent"
             reasoning = self._build_complex_reasoning(

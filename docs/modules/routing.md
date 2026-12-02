@@ -82,7 +82,9 @@ flowchart TB
 
     IsComplex -->|No: simple| RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP[(modality, generation_type)]<br/>e.g. (video, raw_results) → search_agent<br/>(*, summary) → summarizer_agent<br/>(*, detailed_report) → detailed_report_agent</span>"]
 
-    IsComplex -->|Yes: complex| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
+    IsComplex -->|Yes: several steps,<br/>one source, fast path on| Planned["<span style='color:#000'>Search as typed<br/>then SearchPlanAgent plans further searches<br/>from what it found, run together and fused</span>"]
+
+    IsComplex -->|Yes: otherwise| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
 
     RouteMap --> ExecAgent["<span style='color:#000'>Execution Agent<br/>(search_agent, summarizer_agent, ...)</span>"]
 
@@ -92,6 +94,7 @@ flowchart TB
     style IsComplex fill:#ffcc80,stroke:#ef6c00,color:#000
     style RouteMap fill:#b0bec5,stroke:#546e7a,color:#000
     style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Planned fill:#ce93d8,stroke:#7b1fa2,color:#000
     style ExecAgent fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
@@ -310,7 +313,8 @@ config_dict = config.to_dict()
   `gateway_steps` adapter, or the router's base model when none is active. `steps_decision` is `several`
   when that label has the higher probability, else `one`; `router_off` when the tenant turned the router
   off or the deployment runs no gliclass service, and `router_unavailable` or `adapter_unavailable` when
-  the call fails. Only `several` orchestrates; a tenant with one source is asked too
+  the call fails. Only `several` makes a query complex; a tenant with one source is asked too
+- Several steps: a query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search by reciprocal rank (`fuse_hits`) under `results`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory.
 - Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision` and `steps_several_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id` and `steps_several_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
   not by a circuit-breaker/retry wrapper
@@ -327,7 +331,8 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
        entity/keyword labels; classify generation_type from the entities
     3. Determine complexity via _is_complex() (a source the router did not bind is not
        complex for its probability alone)
-    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP or "orchestrator_agent")
+    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP, "search_plan_agent"
+       for a several-step query searched first, or "orchestrator_agent")
     """
 ```
 
@@ -1071,7 +1076,9 @@ breaker-open state.
 # GatewayAgent classification:
 # - No modality signal at all (confidence < fast_path_confidence_threshold) -> complexity=="complex"
 # - "both" modality, detailed_report generation_type, or steps_decision "several" -> complexity=="complex"
-# A "complex" classification routes to OrchestratorAgent rather than guessing a target agent.
+# A "complex" classification routes to OrchestratorAgent rather than guessing a target agent,
+# except a several-step query in one source on the fast path, which is searched as typed and
+# planned from its results (routed_to == "search_plan_agent").
 ```
 
 ### Monitoring

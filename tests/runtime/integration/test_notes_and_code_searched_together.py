@@ -58,6 +58,8 @@ from tests.runtime.integration.test_wiki_beside_routed_search import (
     _wait_for_documents,
 )
 from tests.utils.recorded_endpoints import (
+    RECORDED_REFUSAL,
+    recorded_completion_lm,
     recorded_gliclass_router,
     recorded_gliner_client,
 )
@@ -113,6 +115,18 @@ ANSWERS = {
         "wiki": 0.07,
     },
 }
+# Queries the router binds to the notes and judges to need several steps.
+PORT_COMPARISON = "compare the port in the web client notes with what the code binds"
+HEAP_COMPARISON = "compare the heap in the sizing notes with what the code sets"
+TIDE_COMPARISON = "compare the tide gauge notes with what the code polls"
+SEVERAL = {
+    f"{ROUTER_QUERY_PREFIX}{PORT_COMPARISON}": 0.9,
+    f"{ROUTER_QUERY_PREFIX}{HEAP_COMPARISON}": 0.9,
+    f"{ROUTER_QUERY_PREFIX}{TIDE_COMPARISON}": 0.9,
+}
+ANSWERS.update(
+    {text: {"document": 0.95, "code": 0.05, "wiki": 0.0} for text in SEVERAL}
+)
 GLINER_ANSWERS = {
     SUMMARY_QUERY: [
         {
@@ -254,7 +268,7 @@ def _beside_warnings(caplog, source: str) -> list:
 @pytest.fixture(scope="module")
 def services():
     with (
-        recorded_gliclass_router(ANSWERS) as (router, _),
+        recorded_gliclass_router(ANSWERS, several=SEVERAL) as (router, _),
         recorded_gliner_client(
             [],
             model_name=RoutingConfigUnified(tenant_id=BOTH).gliner_model,
@@ -1006,3 +1020,482 @@ async def test_a_summary_grounds_on_the_routed_source_the_other_and_the_wiki(
         # page.
         len(ALL_NOTES) + len(ALL_CODE) + len(ALL_PAGES) + 1,
     )
+
+
+# --- A query that needs several steps: searched first, then planned ---------
+
+PLANNED_REPLY_KEYS = DOCUMENT_REPLY_KEYS | {"plan"}
+PORT_SEARCH = "web client server listening port"
+HEAP_SEARCH = "vespa config server jvm heap"
+FOUND_NOTES = (
+    "[1] document: Web Client Notes - Web Client Notes. The web client's "
+    "server listens on port 8090 behind the ingress, and its dev server "
+    "proxies API calls to the runtime.\n"
+    "[2] document: Vespa Sizing Notes - Vespa Sizing Notes. The Vespa config "
+    "server is given a two gigabyte heap, and the content nodes keep the rest "
+    "of the pod memory for attributes."
+)
+
+
+def _plan_answer(wants: str, *searches: tuple) -> str:
+    return json.dumps(
+        {
+            "wants": wants,
+            "searches": [{"query": q, "source": source} for q, source in searches],
+        }
+    )
+
+
+def _planned(reply: dict) -> tuple:
+    gateway = reply["gateway"]
+    return (
+        gateway["complexity"],
+        gateway["router_decision"],
+        gateway["steps_decision"],
+        gateway["routed_to"],
+    )
+
+
+def _plan_warnings(caplog) -> list:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.agent_dispatcher"
+        and record.levelno == logging.WARNING
+        and record.getMessage().startswith("Search plan")
+    ]
+
+
+async def test_a_several_step_query_is_searched_then_planned_from_what_it_found(
+    stack,
+):
+    import dspy
+
+    events: list = []
+    requests: list = []
+
+    class _OrderedDispatcher(_RecordingDispatcher):
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            events.append(("search", kwargs.get("modality"), query))
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+        async def _execute_document_search_task(self, query, tenant_id, top_k):
+            events.append(("search", "document", query))
+            return await super()._execute_document_search_task(query, tenant_id, top_k)
+
+    def answer(_request):
+        events.append(("plan",))
+        return _plan_answer("written", (PORT_SEARCH, "code"), (HEAP_SEARCH, "code"))
+
+    dispatcher = _dispatcher(stack, _OrderedDispatcher)
+    notes = await _notes_alone(dispatcher, PORT_COMPARISON, BOTH)
+    port_code = await _code_alone(dispatcher, PORT_SEARCH, BOTH)
+    heap_code = await _code_alone(dispatcher, HEAP_SEARCH, BOTH)
+    assert (
+        _notes_ids(notes["results"]),
+        _code_ids(port_code["results"]),
+        _code_ids(heap_code["results"]),
+    ) == (
+        ["both_port_notes", "both_heap_notes"],
+        [WEB_SERVER, VESPA_SIZING],
+        [VESPA_SIZING, WEB_SERVER],
+    )
+    dispatcher.searches.clear()
+    events.clear()
+
+    with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+
+    assert set(reply) == PLANNED_REPLY_KEYS
+    assert _planned(reply) == ("complex", "bound", "several", "search_plan_agent")
+    assert events[:2] == [("search", "document", PORT_COMPARISON), ("plan",)]
+    assert sorted(events[2:]) == [
+        ("search", "code", HEAP_SEARCH),
+        ("search", "code", PORT_SEARCH),
+    ]
+    assert dispatcher.searches == [
+        (BOTH, "document", "document_agent", 10),
+        (BOTH, "code", "code_search_agent", 10),
+        (BOTH, "code", "code_search_agent", 10),
+    ]
+    [request] = requests
+    assert request["messages"][1]["content"].startswith(
+        f"[[ ## request ## ]]\n{PORT_COMPARISON}\n\n"
+        f"[[ ## found ## ]]\n{FOUND_NOTES}\n\n"
+        "[[ ## collections ## ]]\n"
+        "document = Documents: PDFs and scanned pages such as forms, letters, "
+        "reports and papers, with text, tables and charts\n"
+        "code = Code: a software project's source files, with functions, "
+        "classes, settings and comments\n\n"
+        "[[ ## past_outcomes ## ]]\n\n\n"
+    )
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "written",
+        "searches": [
+            {"query": PORT_SEARCH, "source": "code", "results_count": 2},
+            {"query": HEAP_SEARCH, "source": "code", "results_count": 2},
+        ],
+        "refused": [],
+    }
+    # Each code chunk is in both planned searches, first in one and second in
+    # the other, so it outscores a note found once.
+    assert _tagged_ids(reply["results"]) == [
+        ("code", WEB_SERVER),
+        ("code", VESPA_SIZING),
+        ("document", "both_port_notes"),
+        ("document", "both_heap_notes"),
+    ]
+    assert (reply["results_count"], reply["message"]) == (
+        4,
+        f"Found 4 results for '{PORT_COMPARISON}'",
+    )
+    assert reply["results"] == [
+        _tagged(port_code["results"][0], "code", port_code),
+        _tagged(port_code["results"][1], "code", port_code),
+        _tagged(notes["results"][0], "document", notes),
+        _tagged(notes["results"][1], "document", notes),
+    ]
+
+
+async def test_a_plan_with_no_further_search_replies_with_the_first_search(stack):
+    import dspy
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, PORT_COMPARISON, BOTH)
+    dispatcher.searches.clear()
+
+    with recorded_completion_lm(_plan_answer("list")) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert {k: v for k, v in _without_gateway(reply).items() if k != "span_id"} == {
+        **{k: v for k, v in _today(notes).items() if k != "span_id"},
+        "downstream_result": reply["downstream_result"],
+        "message": f"Found 2 results for '{PORT_COMPARISON}'",
+        "results": [_tagged(hit, "document", reply) for hit in notes["results"]],
+        "plan": {"status": "planned", "wants": "list", "searches": [], "refused": []},
+    }
+    assert reply["downstream_result"]["results"] == notes["results"]
+
+
+async def test_a_planned_search_in_a_source_the_tenant_lacks_is_refused(stack):
+    import dspy
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    answer = _plan_answer("list", ("server startup chime", "audio"))
+
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "list",
+        "searches": [],
+        "refused": [{"query": "server startup chime", "source": "audio"}],
+    }
+    assert _tagged_ids(reply["results"]) == [
+        ("document", "both_port_notes"),
+        ("document", "both_heap_notes"),
+    ]
+
+
+async def test_the_planned_searches_run_together(stack):
+    import dspy
+
+    delay_s = 2.0
+    barrier = asyncio.Barrier(2)
+    met = []
+
+    class _PairedDispatcher(AgentDispatcher):
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            await asyncio.wait_for(barrier.wait(), timeout=10)
+            met.append(query)
+            await asyncio.sleep(delay_s)
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+    dispatcher = _dispatcher(stack, _PairedDispatcher)
+    answer = _plan_answer("list", (PORT_SEARCH, "code"), (HEAP_SEARCH, "code"))
+
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        started = time.perf_counter()
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+        elapsed = time.perf_counter() - started
+
+    assert sorted(met) == [HEAP_SEARCH, PORT_SEARCH]
+    assert delay_s <= elapsed < 2 * delay_s, (
+        f"two planned searches each held {delay_s}s returned in {elapsed:.2f}s"
+    )
+    assert _tagged_ids(reply["results"]) == [
+        ("code", WEB_SERVER),
+        ("code", VESPA_SIZING),
+        ("document", "both_port_notes"),
+        ("document", "both_heap_notes"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (RECORDED_REFUSAL, "the planner answered outside its schema"),
+        (
+            _plan_answer("list", ("the quarterly numbers", "spreadsheet")),
+            "the planner answered outside its schema",
+        ),
+    ],
+    ids=["refusal", "unknown-source"],
+)
+async def test_a_plan_the_planner_cannot_give_leaves_the_first_search_and_says_why(
+    stack, caplog, content, reason
+):
+    import dspy
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, PORT_COMPARISON, BOTH)
+    dispatcher.searches.clear()
+
+    with caplog.at_level(logging.WARNING):
+        with recorded_completion_lm(content) as lm, dspy.context(lm=lm):
+            reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+
+    assert _planned(reply) == ("complex", "bound", "several", "search_plan_agent")
+    assert {k: v for k, v in _without_gateway(reply).items() if k != "span_id"} == {
+        **{k: v for k, v in _today(notes).items() if k != "span_id"},
+        "downstream_result": reply["downstream_result"],
+        "plan": {"status": "unavailable", "reason": reason},
+    }
+    assert reply["results"] == notes["results"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert _plan_warnings(caplog) == [
+        f"Search plan unavailable for tenant {BOTH}; replying with the first "
+        f"search: {reason}"
+    ]
+
+
+async def test_a_planner_that_is_down_leaves_the_first_search_and_names_the_failure(
+    stack,
+):
+    import dspy
+
+    lm = dspy.LM(
+        model="openai/dead",
+        api_base="http://127.0.0.1:9/v1",
+        api_key="not-required",
+        cache=False,
+        num_retries=0,
+        timeout=3,
+    )
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+
+    with dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+
+    assert reply["plan"] == {
+        "status": "unavailable",
+        "reason": (
+            "LMTransportError: [openai/dead] failed to connect to 127.0.0.1:9: "
+            "[Errno 111] Connection refused"
+        ),
+    }
+    assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+
+
+async def test_a_planner_past_its_budget_leaves_the_first_search(stack, monkeypatch):
+    import dspy
+
+    from cogniverse_runtime import agent_dispatcher
+
+    budget_s = 1.0
+    monkeypatch.setattr(agent_dispatcher, "SEARCH_PLAN_BUDGET_S", budget_s)
+
+    def slow(_request):
+        time.sleep(budget_s + 3.0)
+        return _plan_answer("list", (PORT_SEARCH, "code"))
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    # Builds the tenant's agents before the plan is timed.
+    with recorded_completion_lm(_plan_answer("list")) as lm, dspy.context(lm=lm):
+        await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+    dispatcher.searches.clear()
+
+    with recorded_completion_lm(slow) as lm, dspy.context(lm=lm):
+        started = time.perf_counter()
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+        elapsed = time.perf_counter() - started
+
+    assert reply["plan"] == {"status": "unavailable", "reason": "no plan within 1 s"}
+    assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert budget_s <= elapsed < budget_s + 2.0, (
+        f"a {budget_s}s plan budget returned in {elapsed:.2f}s"
+    )
+
+
+async def test_a_planned_search_that_fails_is_named_and_the_rest_reply(stack, caplog):
+    import dspy
+
+    answer = _plan_answer("list", (PORT_SEARCH, "code"))
+    reason = (
+        "code search failed: EncoderUnavailableError: Query encoder for profile "
+        f"'{CODE_SEARCH_PROFILE}' is unavailable — inference service "
+        f"'{CODE_SERVICE}' did not serve the request: RuntimeError"
+    )
+
+    with (
+        _encoder_service(delay_s=0.0) as stub,
+        _inference_at(stack.config_manager, CODE_SERVICE, stub),
+        recorded_completion_lm(answer) as lm,
+        dspy.context(lm=lm),
+    ):
+        reply = await _dispatcher(stack)._execute_gateway_task(
+            PORT_COMPARISON, {}, BOTH
+        )
+
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "list",
+        "searches": [{"query": PORT_SEARCH, "source": "code", "degraded": reason}],
+        "refused": [],
+    }
+    assert _tagged_ids(reply["results"]) == [
+        ("document", "both_port_notes"),
+        ("document", "both_heap_notes"),
+    ]
+    assert _beside_warnings(caplog, "code") == [
+        f"Code search beside the routed source degraded for tenant {BOTH}: {reason}"
+    ]
+
+
+async def test_concurrent_several_step_queries_each_get_their_own_plan(stack):
+    """Eight requests, all at the planner together: each reply carries the
+    plan made for its own request and the hits of its own searches."""
+    import dspy
+
+    per_query = 4
+    barrier = asyncio.Barrier(2 * per_query)
+    loop = asyncio.get_running_loop()
+    planned = {PORT_COMPARISON: PORT_SEARCH, HEAP_COMPARISON: HEAP_SEARCH}
+
+    def answer(request):
+        asyncio.run_coroutine_threadsafe(barrier.wait(), loop).result(timeout=60)
+        user = request["messages"][1]["content"]
+        [asked] = [query for query in planned if f"\n{query}\n" in user]
+        return _plan_answer("list", (planned[asked], "code"))
+
+    dispatcher = _dispatcher(stack)
+    queries = [PORT_COMPARISON, HEAP_COMPARISON] * per_query
+
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        replies = await asyncio.gather(
+            *(dispatcher._execute_gateway_task(query, {}, BOTH) for query in queries)
+        )
+
+    assert [reply["plan"]["searches"] for reply in replies] == [
+        [{"query": planned[query], "source": "code", "results_count": 2}]
+        for query in queries
+    ]
+    merged = {
+        PORT_COMPARISON: [
+            ("document", "both_port_notes"),
+            ("code", WEB_SERVER),
+            ("document", "both_heap_notes"),
+            ("code", VESPA_SIZING),
+        ],
+        HEAP_COMPARISON: [
+            ("document", "both_heap_notes"),
+            ("code", VESPA_SIZING),
+            ("document", "both_port_notes"),
+            ("code", WEB_SERVER),
+        ],
+    }
+    assert [_tagged_ids(reply["results"]) for reply in replies] == [
+        merged[query] for query in queries
+    ]
+
+
+async def test_past_outcomes_that_cannot_be_read_leave_the_first_search(
+    stack, monkeypatch
+):
+    import dspy
+
+    from cogniverse_agents.search_plan_agent import SearchPlanAgent
+
+    async def unreadable(self, query, tenant_id):
+        raise ConnectionError("memory store unreachable")
+
+    monkeypatch.setattr(SearchPlanAgent, "past_outcomes", unreadable)
+    requests: list = []
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    answer = _plan_answer("list", (PORT_SEARCH, "code"))
+
+    with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(PORT_COMPARISON, {}, BOTH)
+
+    assert reply["plan"] == {
+        "status": "unavailable",
+        "reason": "ConnectionError: memory store unreachable",
+    }
+    assert requests == []
+    assert _notes_ids(reply["results"]) == ["both_port_notes", "both_heap_notes"]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+
+
+async def test_the_planner_reads_the_wiki_beside_and_the_wiki_stays_its_own_block(
+    stack,
+):
+    import dspy
+
+    plans: list = []
+
+    def answer(request):
+        user = request["messages"][-1]["content"]
+        if "[[ ## found ## ]]" not in user:
+            # The wiki search's own query rewrite.
+            return RECORDED_REFUSAL
+        plans.append(user)
+        return _plan_answer("list", ("tide gauge poll interval", "code"))
+
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(TIDE_COMPARISON, {}, ALL)
+
+    assert set(reply) == PLANNED_REPLY_KEYS | {"wiki"}
+    assert _planned(reply) == ("complex", "bound", "several", "search_plan_agent")
+    assert (reply["wiki"]["agent"], reply["wiki"]["results_count"]) == (
+        "wiki_search_agent",
+        3,
+    )
+    [plan] = plans
+    found = plan.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
+    assert [line.split(": ")[0] for line in found.split("\n")] == [
+        "[1] document",
+        "[2] wiki",
+        "[3] wiki",
+        "[4] wiki",
+    ]
+    assert found.split("\n")[0] == (
+        "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
+        "gauge service polls the harbour sensor every ninety seconds and keeps "
+        "a week of readings."
+    )
+    assert sorted(dispatcher.searches) == [
+        (ALL, "code", "code_search_agent", 10),
+        (ALL, "document", "document_agent", 10),
+        (ALL, "wiki", "wiki_search_agent", 3),
+    ]
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "list",
+        "searches": [
+            {"query": "tide gauge poll interval", "source": "code", "results_count": 2}
+        ],
+        "refused": [],
+    }
+    assert _tagged_ids(reply["results"]) == [
+        ("document", "all_tide_notes"),
+        ("code", TIDE_GAUGE),
+        ("code", CRANE_SCHEDULE),
+    ]

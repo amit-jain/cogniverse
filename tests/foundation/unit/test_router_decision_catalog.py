@@ -38,10 +38,11 @@ _REPO = Path(__file__).resolve().parents[3]
 _SHIPPED_CONFIG = _REPO / "configs" / "config.json"
 _LIBS = _REPO / "libs"
 
-# Call sites that are not agents: a shared LM seam reached from many agents,
-# so it has no agent name of its own.
+# Call sites that are not registered agents: a shared LM seam reached from
+# many agents, so it has no agent name of its own, and the search planner the
+# dispatcher runs in-process for a gateway query.
 _NON_AGENT_CALL_SITES = frozenset(
-    {"dynamic_dspy_module", "rlm_inference", "vlm_interface"}
+    {"dynamic_dspy_module", "rlm_inference", "search_plan_agent", "vlm_interface"}
 )
 
 
@@ -95,6 +96,7 @@ class TestTheCatalogCoversTheShippedAgents:
                 "profile_selection_agent",
                 "query_enhancement_agent",
                 "search_agent",
+                "search_plan_agent",
                 "wiki_search_agent",
             }
         )

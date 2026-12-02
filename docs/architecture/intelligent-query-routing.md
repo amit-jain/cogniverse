@@ -272,6 +272,8 @@ When `GatewayAgent` classifies a query as `complexity="complex"`:
 | 4 | Several steps | `steps_decision == "several"`: asked `STEPS_INSTRUCTION` with the two `STEPS_CRITERIA` labels, the router's steps adapter (its base model when none is active) gives several steps the higher probability |
 | 5 | Fast path off | `enable_fast_path` is False for the tenant |
 
+A query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search by reciprocal rank (`fuse_hits`) under `results`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory.
+
 ### Workflow Planning & Execution
 
 ```mermaid

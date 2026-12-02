@@ -156,6 +156,7 @@ EXPECTED_MEMORY_AGENTS = {
     "ProfileSelectionAgent",
     "QueryEnhancementAgent",
     "SearchAgent",
+    "SearchPlanAgent",
     "SummarizerAgent",
     "TemporalReasoningAgent",
     "TextAnalysisAgent",

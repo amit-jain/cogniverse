@@ -77,6 +77,7 @@ ACCESSOR_HIERARCHY = frozenset(
         "QueryEnhancementAgent",
         "RLMAwareMixin",
         "SearchAgent",
+        "SearchPlanAgent",
         "SummarizerAgent",
         "TemporalReasoningAgent",
         "TenantAwareAgentMixin",

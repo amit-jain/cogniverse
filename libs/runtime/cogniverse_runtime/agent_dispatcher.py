@@ -720,6 +720,67 @@ def interleave_hits(
     return merged[:top_k]
 
 
+# Seconds the plan of a request's further searches may take.
+SEARCH_PLAN_BUDGET_S = 30.0
+
+# Reciprocal rank fusion constant for a first search and the searches planned
+# after it.
+PLANNED_FUSION_K = 60
+
+_HIT_ID_KEYS = ("document_id", "id", "image_id", "audio_id")
+
+
+# Where a hit carries the text the planner reads, in the order it is read: a
+# flattened search hit's or an image's description, a document's preview, an
+# audio transcript.
+_FOUND_TEXT_KEYS = ("description", "content_preview", "transcript")
+
+
+def plan_failure_reason(exc: BaseException) -> str:
+    """Why a request's further searches were not planned, as its reply names
+    it: the planner answered outside its schema, it did not answer within
+    ``SEARCH_PLAN_BUDGET_S``, or the failure's own type and message."""
+    from dspy.utils.exceptions import AdapterParseError
+
+    if isinstance(exc, AdapterParseError):
+        return "the planner answered outside its schema"
+    if isinstance(exc, TimeoutError):
+        return f"no plan within {SEARCH_PLAN_BUDGET_S:g} s"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
+    """What makes two hits the same item: the source and the id its search
+    gives it."""
+    return (
+        hit.get("source"),
+        next((hit[key] for key in _HIT_ID_KEYS if hit.get(key)), None),
+    )
+
+
+def fuse_hits(
+    searches: List[Tuple[str, Dict[str, Any]]], top_k: int
+) -> List[Dict[str, Any]]:
+    """The hits of several ``(source, search reply)`` pairs by reciprocal
+    rank: an item scores ``1 / (PLANNED_FUSION_K + rank)`` in each list it
+    is in, the best ``top_k`` first, ties in the order first met. Each hit is
+    tagged with its ``source`` and the ``span_id`` of the search that returned
+    it unless it already carries them; an item returned twice appears once."""
+    scores: Dict[Tuple[Any, Any], float] = {}
+    hits: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
+    for source, reply in searches:
+        for rank, hit in enumerate(reply["results"]):
+            tagged = {"source": source, "span_id": reply.get("span_id"), **hit}
+            key = hit_identity(tagged)
+            if key[1] is None:
+                key = (source, id(hit))
+            scores[key] = scores.get(key, 0.0) + 1.0 / (PLANNED_FUSION_K + rank)
+            hits.setdefault(key, tagged)
+    order = {key: position for position, key in enumerate(hits)}
+    ranked = sorted(hits, key=lambda key: (-scores[key], order[key]))
+    return [hits[key] for key in ranked[:top_k]]
+
+
 @dataclasses.dataclass(frozen=True)
 class AnswerGrounding:
     """Hits an answer agent is grounded in, and how they were obtained."""
@@ -3954,7 +4015,9 @@ class AgentDispatcher:
         """Route query through GatewayAgent for triage.
 
         Simple queries are dispatched directly to the target execution agent.
-        Complex queries are forwarded to OrchestratorAgent for multi-agent
+        A query the router judged to need several steps is searched as typed
+        and its further searches planned from what that found. Other complex
+        queries are forwarded to OrchestratorAgent for multi-agent
         coordination. Content rails run here (the front door): input rails on
         the incoming query, output rails on the final response.
         """
@@ -3982,10 +4045,8 @@ class AgentDispatcher:
                     "message": f"Request blocked by {exc.rail_name}",
                 }
 
-        from cogniverse_agents.gateway_agent import (
-            GatewayInput,
-            source_searched_beside,
-        )
+        from cogniverse_agents.gateway_agent import GatewayInput
+        from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
 
@@ -3994,7 +4055,11 @@ class AgentDispatcher:
         # implementation hop stays intentional here.
         result = await gateway_agent._process_impl(input_data)
 
-        if result.complexity == "complex":
+        if result.routed_to == SEARCH_PLAN_AGENT:
+            final = await self._execute_planned_search(
+                result, query, context, tenant_id, top_k
+            )
+        elif result.complexity == "complex":
             orchestration_context = dict(context)
             detected_modalities = getattr(result, "__dict__", {}).get(
                 "detected_modalities"
@@ -4015,70 +4080,14 @@ class AgentDispatcher:
                 )
             )
         else:
-            # Simple: route directly to the execution agent
-            conversation_history = context.get("conversation_history", [])
-            enrichment = {
-                k: context[k]
-                for k in (
-                    "enhanced_query",
-                    "entities",
-                    "relationships",
-                    "query_variants",
-                    "profiles",
-                )
-                if k in context
-            }
-            second = source_searched_beside(
-                result.router_decision, result.router_probabilities
-            )
-            beside = await self._sources_beside(result.modality, tenant_id, second)
-            routed_modalities = getattr(result, "detected_modalities", None)
-            modalities = (
-                list(routed_modalities)
-                if isinstance(routed_modalities, (list, tuple))
-                else []
-            )
-            if result.generation_type != "raw_results":
-                # An answer grounds on the sources a search would read beside
-                # the routed one, after the routed source.
-                added = [source for source in beside if source not in modalities]
-                if added:
-                    modalities = [*(modalities or [result.modality]), *added]
-            if modalities:
-                # The routed agent's grounding search reads the router's own
-                # modality decision from here instead of re-classifying.
-                context["detected_modalities"] = modalities
-            routed = self._execute_downstream_agent(
-                agent_name=result.routed_to,
-                query=query,
-                tenant_id=tenant_id,
-                top_k=top_k,
-                conversation_history=conversation_history,
-                enrichment=enrichment or None,
-                image_b64=context.get("media_content_b64"),
-                context=context,
-                modality=result.modality,
-            )
-            found: Dict[str, Dict[str, Any]] = {}
-            if beside and result.generation_type == "raw_results":
-                downstream, found = await self._with_searches_beside(
-                    routed,
-                    {
-                        source: self._search_beside(
-                            source,
-                            query,
-                            tenant_id,
-                            WIKI_BESIDE_TOP_K if source == "wiki" else top_k,
-                            conversation_history,
-                            context,
-                        )
-                        for source in beside
-                    },
-                )
-            else:
-                downstream = await routed
-            final = self._gateway_reply(
-                downstream, found, result.modality, second, query, top_k
+            final = await self._routed_reply(
+                result,
+                result.routed_to,
+                result.generation_type,
+                query,
+                context,
+                tenant_id,
+                top_k,
             )
 
         # Gateway triage is stamped under "gateway" on both paths so a caller can
@@ -4112,6 +4121,254 @@ class AgentDispatcher:
                     "reason": exc.reason,
                     "message": f"Response blocked by {exc.rail_name}",
                 }
+        return final
+
+    async def _routed_reply(
+        self,
+        result: Any,
+        routed_to: str,
+        generation_type: str,
+        query: str,
+        context: Dict[str, Any],
+        tenant_id: str,
+        top_k: int,
+    ) -> Dict[str, Any]:
+        """The gateway's reply for a query run on ``routed_to``, the agent of
+        its routed source, with the sources searched beside it."""
+        from cogniverse_agents.gateway_agent import source_searched_beside
+
+        conversation_history = context.get("conversation_history", [])
+        enrichment = {
+            k: context[k]
+            for k in (
+                "enhanced_query",
+                "entities",
+                "relationships",
+                "query_variants",
+                "profiles",
+            )
+            if k in context
+        }
+        second = source_searched_beside(
+            result.router_decision, result.router_probabilities
+        )
+        beside = await self._sources_beside(result.modality, tenant_id, second)
+        routed_modalities = getattr(result, "detected_modalities", None)
+        modalities = (
+            list(routed_modalities)
+            if isinstance(routed_modalities, (list, tuple))
+            else []
+        )
+        if generation_type != "raw_results":
+            # An answer grounds on the sources a search would read beside
+            # the routed one, after the routed source.
+            added = [source for source in beside if source not in modalities]
+            if added:
+                modalities = [*(modalities or [result.modality]), *added]
+        if modalities:
+            # The routed agent's grounding search reads the router's own
+            # modality decision from here instead of re-classifying.
+            context["detected_modalities"] = modalities
+        routed = self._execute_downstream_agent(
+            agent_name=routed_to,
+            query=query,
+            tenant_id=tenant_id,
+            top_k=top_k,
+            conversation_history=conversation_history,
+            enrichment=enrichment or None,
+            image_b64=context.get("media_content_b64"),
+            context=context,
+            modality=result.modality,
+        )
+        found: Dict[str, Dict[str, Any]] = {}
+        if beside and generation_type == "raw_results":
+            downstream, found = await self._with_searches_beside(
+                routed,
+                {
+                    source: self._search_beside(
+                        source,
+                        query,
+                        tenant_id,
+                        WIKI_BESIDE_TOP_K if source == "wiki" else top_k,
+                        conversation_history,
+                        context,
+                    )
+                    for source in beside
+                },
+            )
+        else:
+            downstream = await routed
+        return self._gateway_reply(
+            downstream, found, result.modality, second, query, top_k
+        )
+
+    async def _execute_planned_search(
+        self,
+        result: Any,
+        query: str,
+        context: Dict[str, Any],
+        tenant_id: str,
+        top_k: int,
+    ) -> Dict[str, Any]:
+        """The reply for a query the router judged to need several steps: the
+        reply of its search as typed, then the searches planned from what that
+        found, run together and fused with it under ``results``.
+
+        ``plan`` reports the plan: ``planned`` with what the person wants,
+        each further search and what it found, or ``unavailable`` with the
+        reason, in which case the first search's reply stands."""
+        from cogniverse_agents.gateway_agent import (
+            RETRIEVAL_AGENT_OF_SOURCE,
+            served_sources,
+        )
+        from cogniverse_agents.search_plan_agent import (
+            SEARCH_PLAN_AGENT,
+            FoundItem,
+            SearchPlanAgent,
+            SearchPlanDeps,
+            SearchPlanInput,
+        )
+
+        agent = await self._get_or_build_generic_agent(
+            SEARCH_PLAN_AGENT, tenant_id, SearchPlanAgent, SearchPlanDeps
+        )
+        remembered = asyncio.create_task(agent.past_outcomes(query, tenant_id))
+        try:
+            final = await self._routed_reply(
+                result,
+                RETRIEVAL_AGENT_OF_SOURCE[result.modality],
+                "raw_results",
+                query,
+                context,
+                tenant_id,
+                top_k,
+            )
+        except BaseException:
+            remembered.cancel()
+            await asyncio.gather(remembered, return_exceptions=True)
+            raise
+        first = [(result.modality, {**final, "results": list(final["results"])})]
+        wiki = final.get("wiki")
+        if isinstance(wiki, dict) and "degraded" not in wiki:
+            first.append(("wiki", wiki))
+        asked = final.get("rewritten_query", query)
+        found = [
+            FoundItem(
+                source=hit["source"],
+                title=str(flat.get("title") or ""),
+                text=next(
+                    (str(flat[key]) for key in _FOUND_TEXT_KEYS if flat.get(key)), ""
+                ),
+            )
+            for hit in fuse_hits(first, top_k + WIKI_BESIDE_TOP_K)
+            for flat in (_flatten_search_hit(hit),)
+        ]
+        session_id = context.get("session_id")
+        try:
+            sources = await asyncio.to_thread(
+                served_sources, self._config_manager, tenant_id
+            )
+            request_seed = str(
+                context.get("request_id") or context.get("request_seed") or ""
+            )
+            overlay = (
+                await self.resolve_artefact_for_request(
+                    SEARCH_PLAN_AGENT, tenant_id, request_seed
+                )
+                if request_seed and self._artifact_manager_factory is not None
+                else None
+            )
+            agent.set_dispatched_artefact(overlay)
+            with self._session_context(agent, tenant_id, session_id):
+                with self._scoped_session(agent, session_id):
+                    plan = await agent.process(
+                        SearchPlanInput(
+                            query=asked,
+                            tenant_id=tenant_id,
+                            found=found,
+                            sources=list(sources),
+                            searched={source: asked for source, _ in first},
+                            past_outcomes=await remembered,
+                            budget_s=SEARCH_PLAN_BUDGET_S,
+                        )
+                    )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            remembered.cancel()
+            await asyncio.gather(remembered, return_exceptions=True)
+            reason = plan_failure_reason(exc)
+            logger.warning(
+                "Search plan unavailable for tenant %s; replying with the "
+                "first search: %s",
+                tenant_id,
+                reason,
+            )
+            final["plan"] = {"status": "unavailable", "reason": reason}
+            return final
+        finally:
+            if not remembered.done():
+                remembered.cancel()
+
+        replies = await asyncio.gather(
+            *(
+                self._search_beside(
+                    search.source,
+                    search.query,
+                    tenant_id,
+                    top_k,
+                    None,
+                    context,
+                    enrichment={"enhanced_query": search.query},
+                )
+                for search in plan.searches
+            )
+        )
+        ran = [
+            (search, reply)
+            for search, reply in zip(plan.searches, replies)
+            if "degraded" not in reply
+        ]
+        # The wiki's hits beside the routed search stay under ``wiki``, as in
+        # a reply with no plan.
+        hits = fuse_hits(
+            [first[0], *((search.source, reply) for search, reply in ran)], top_k
+        )
+        final["results"] = hits
+        final["results_count"] = len(hits)
+        final["message"] = (
+            f"Found {len(hits)} results for '{query}'"
+            if hits
+            else f"No results found for '{query}'"
+        )
+        final["plan"] = {
+            "status": "planned",
+            "wants": plan.wants,
+            "searches": [
+                {
+                    "query": search.query,
+                    "source": search.source,
+                    **(
+                        {"degraded": reply["degraded"]}
+                        if "degraded" in reply
+                        else {"results_count": reply["results_count"]}
+                    ),
+                }
+                for search, reply in zip(plan.searches, replies)
+            ],
+            "refused": [search.model_dump() for search in plan.refused],
+        }
+        agent.remember_plan(
+            query,
+            tenant_id,
+            [
+                *((source, asked, len(reply["results"])) for source, reply in first),
+                *(
+                    (search.source, search.query, reply["results_count"])
+                    for search, reply in ran
+                ),
+            ],
+        )
         return final
 
     async def _sources_beside(
@@ -4162,10 +4419,13 @@ class AgentDispatcher:
         top_k: int,
         conversation_history: Optional[List[Dict[str, str]]],
         context: Dict[str, Any],
+        enrichment: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """``source``'s search reply beside the routed search, searched within
         the tenant's grounding search budget, or ``{"degraded": reason}`` when
-        that search failed or overran."""
+        that search failed or overran. ``enrichment`` reaches the search
+        agent's search; a query it carries as already rewritten is searched as
+        it stands."""
         from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
         timeout = None
@@ -4189,6 +4449,7 @@ class AgentDispatcher:
                     tenant_id,
                     top_k,
                     conversation_history=conversation_history,
+                    enrichment=enrichment,
                     context=context,
                     query_rewrite_timeout_s=dispatched_query_rewrite_budget_s(budget_s),
                     modality=source,

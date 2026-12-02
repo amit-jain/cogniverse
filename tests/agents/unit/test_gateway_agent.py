@@ -1070,7 +1070,9 @@ class TestIndexRouter:
             0.0,
         )
 
-    async def test_a_query_the_router_judges_several_steps_is_orchestrated(self):
+    async def test_a_query_the_router_judges_several_steps_is_searched_then_planned(
+        self,
+    ):
         import json
 
         from tests.utils.recorded_endpoints import (
@@ -1100,11 +1102,11 @@ class TestIndexRouter:
         ) == (
             "video",
             "complex",
-            "orchestrator_agent",
+            "search_plan_agent",
             "bound",
             "several",
             0.9,
-            "Orchestrator needed: no entities detected; "
+            "Searched in video first, then planned from what it finds: "
             "the router judged it to need several steps",
         )
         span = json.loads(
@@ -1115,6 +1117,63 @@ class TestIndexRouter:
         assert (span["steps_decision"], span["steps_several_probability"]) == (
             "several",
             0.9,
+        )
+
+    @pytest.mark.parametrize(
+        "modality, generation_type, several_steps, fast_path, expected",
+        [
+            ("video", "raw_results", True, True, True),
+            ("wiki", "summary", True, True, True),
+            ("video", "raw_results", False, True, False),
+            ("video", "raw_results", True, False, False),
+            ("both", "raw_results", True, True, False),
+            ("video", "detailed_report", True, True, False),
+        ],
+        ids=[
+            "several",
+            "several-summary",
+            "one",
+            "fast-path-off",
+            "two-media",
+            "detailed-report",
+        ],
+    )
+    def test_a_several_step_query_is_planned_only_from_one_source_on_the_fast_path(
+        self, modality, generation_type, several_steps, fast_path, expected
+    ):
+        agent = _make_gateway()
+        agent.deps.enable_fast_path = fast_path
+
+        assert (
+            agent._is_planned_search(modality, generation_type, several_steps)
+            is expected
+        )
+
+    async def test_a_several_step_query_with_the_fast_path_off_is_orchestrated(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "compare the bridge clips and write up the differences"
+        probs = {"video": 0.97, "image": 0.02, "audio": 0.005, "document": 0.005}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): probs}, several={_prefixed(query): 0.9}
+            ) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            agent.deps.enable_fast_path = False
+            out = await _route(agent, query)
+
+        assert (out.complexity, out.routed_to, out.steps_decision, out.reasoning) == (
+            "complex",
+            "orchestrator_agent",
+            "several",
+            "Orchestrator needed: no entities detected; "
+            "the router judged it to need several steps; "
+            "fast path disabled for this tenant",
         )
 
     @pytest.mark.parametrize(
@@ -1459,7 +1518,7 @@ class TestIndexRouter:
             out.steps_decision,
             out.steps_several_probability,
             out.routed_to,
-        ) == ("video", "router_off", {}, "several", 0.9, "orchestrator_agent")
+        ) == ("video", "router_off", {}, "several", 0.9, "search_plan_agent")
         span = json.loads(
             _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
                 "output.value"

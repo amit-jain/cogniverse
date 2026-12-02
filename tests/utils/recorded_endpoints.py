@@ -25,12 +25,16 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
     request_queue_size = 128
 
 
-def _handler(content: str):
+def _handler(content, requests):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 (http.server API)
-            self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            request = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            )
+            requests.append(request)
+            answer = content(request) if callable(content) else content
             body = json.dumps(
                 {
                     "id": "chatcmpl-recorded",
@@ -40,7 +44,7 @@ def _handler(content: str):
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": content},
+                            "message": {"role": "assistant", "content": answer},
                             "finish_reason": "stop",
                         }
                     ],
@@ -76,10 +80,14 @@ RECORDED_REFUSAL = "I'm sorry, I cannot help with that request."
 
 
 @contextmanager
-def recorded_completion_lm(content: str):
-    """Yield a ``dspy.LM`` whose endpoint answers every call with ``content``."""
+def recorded_completion_lm(content, requests: list | None = None):
+    """Yield a ``dspy.LM`` whose endpoint answers every call with ``content``,
+    or with ``content(request body)`` when it is callable. Each request body
+    the endpoint received is appended to ``requests``."""
     port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), _handler(content))
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port), _handler(content, [] if requests is None else requests)
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
