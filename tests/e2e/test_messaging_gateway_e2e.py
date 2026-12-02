@@ -108,6 +108,7 @@ def _assert_gateway_response(response: dict, query: str) -> None:
         "fast_path_confidence_threshold",
         "gliner_threshold",
         "router_decision",
+        "steps_decision",
     }, gw
     assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
     if gw["complexity"] == "simple":

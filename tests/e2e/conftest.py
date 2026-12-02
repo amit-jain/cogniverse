@@ -176,7 +176,11 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
         assert search["query"] == " ".join(search["query"].split()), search
     planned = [(s["source"], s["query"].lower()) for s in plan["searches"]]
     assert len(set(planned)) == len(planned), plan
+    # The first search merges the routed source with the one searched beside
+    # it; each planned search adds its own.
     sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
+    if "searched_with" in data:
+        sources.add(data["searched_with"]["source"])
     assert {hit["source"] for hit in hits} <= sources, (sources, hits)
 
 
