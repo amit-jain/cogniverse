@@ -312,11 +312,11 @@ class TestRoutingPipeline:
         assert data["status"] == "success"
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        # GLiNER tags "animal videos" video_content at 0.709 across the whole
-        # 0.15-0.5 range and nothing else, so modality and confidence are fixed.
+        # The router ranks video first without binding it, so the source it
+        # searches beside does not count against the fast path.
         assert gw["modality"] == "video", gw
         assert gw["generation_type"] == "raw_results", gw
-        assert gw["confidence"] == pytest.approx(0.709, abs=0.001), gw
+        assert (gw["router_decision"], gw["confidence"]) == ("unsure", 1.0), gw
         if gw["complexity"] == "simple":
             # Content assertion: animal video query should produce search results
             downstream = data["downstream_result"]
@@ -665,6 +665,7 @@ class TestProfileCRUD:
                         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                         "embedding_type": "multi_vector",
                         "model_loader": "colpali",
+                        "default_ranking": "default",
                         "deploy_schema": False,
                     },
                 )
@@ -717,6 +718,7 @@ class TestProfileCRUD:
                         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                         "embedding_type": "multi_vector",
                         "model_loader": "colpali",
+                        "default_ranking": "default",
                         "deploy_schema": False,
                     },
                 )

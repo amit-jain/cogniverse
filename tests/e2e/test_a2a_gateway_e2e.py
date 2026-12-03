@@ -40,6 +40,7 @@ from tests.e2e.conftest import (
     _ingest_sample_documents,
     assert_complex_reply,
     assert_orchestrated,
+    assert_searched_beside,
     expected_gateway_routing,
     sample_audio_content_id,
 )
@@ -416,7 +417,7 @@ class TestGatewaySeededSearchContract:
     ):
         """A request naming videos and documents returns the tenant's
         document hits as their own result group beside its video hits,
-        whichever agents the planner chose."""
+        whichever of the two the router ranked first."""
         tenant_id, seeded_documents = seeded_search_tenant
         query = "find videos and documents about washing dishes"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
@@ -433,36 +434,25 @@ class TestGatewaySeededSearchContract:
         assert response.status_code == 200, response.text
         data = response.json()
         gw = data["gateway"]
-        assert gw["modality"] == "both", gw
-        assert (gw["complexity"], gw["routed_to"]) == ("complex", "orchestrator_agent")
-        orchestration = data["orchestration_result"]
-        legs = {
-            leg["modality"]: (leg["agent"], leg["status"])
-            for leg in orchestration["metadata"]["modality_coverage"]
-        }
-        assert {modality: legs[modality] for modality in ("video", "document")} == {
-            "video": ("search_agent", "success"),
-            "document": ("document_agent", "success"),
-        }, orchestration["metadata"]["modality_coverage"]
+        assert (data["status"], data["agent"]) == ("success", "gateway_agent"), data
+        assert gw["generation_type"] == "raw_results", gw
+        groups = assert_searched_beside(data, gw, {"video", "document"})
+        assert data["results_count"] == len(data["results"]), data
+        assert {hit["source"] for hit in data["results"]} == {"video", "document"}
 
-        agent_results = orchestration["agent_results"]
-        documents = agent_results["document_agent"]
-        assert documents["status"] == "success", documents
-        assert sorted(hit["document_id"] for hit in documents["results"]) == sorted(
+        documents = groups["document"]
+        assert sorted(hit["document_id"] for hit in documents) == sorted(
             seeded_documents.values()
-        ), documents["results"]
-        scores = [hit["relevance_score"] for hit in documents["results"]]
+        ), documents
+        scores = [hit["relevance_score"] for hit in documents]
         assert scores == sorted(scores, reverse=True), scores
-
-        videos = agent_results["search_agent"]
-        assert videos["status"] == "success", videos
-        assert {hit["metadata"]["video_id"] for hit in videos["results"]} == {
+        assert {hit["metadata"]["video_id"] for hit in groups["video"]} == {
             sample_video_id()
-        }, videos["results"]
+        }, groups["video"]
 
         answer = data["answer"]
         for title in seeded_documents:
-            assert f"\n- {title}" in answer, answer
+            assert f"\n- [document] {title}: " in answer, answer
 
 
 # ---------------------------------------------------------------------------
@@ -475,15 +465,9 @@ class TestGatewayComplexRouting:
     """Gateway classifies complex/multi-modal queries and dispatches
     to orchestrator for multi-agent coordination."""
 
-    def test_complex_query_classified_as_complex(self):
-        """A multi-modal, multi-step query should be classified as complex
-        by the gateway regardless of whether the orchestrator succeeds.
-
-        This test asserts only on the gateway classification, which does not
-        depend on the LM or the orchestrator being healthy.  The query spans
-        both video and document modalities which forces complexity regardless
-        of GLiNER confidence.
-        """
+    def test_video_and_document_query_searches_both_sources(self):
+        """A query naming videos and documents is answered on the fast path
+        by one of the two sources with the other searched beside it."""
         query = "find videos and documents about neural networks"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -504,9 +488,9 @@ class TestGatewayComplexRouting:
         assert data["status"] == "success"
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        assert gw["modality"] == "both", gw
         assert gw["generation_type"] == "raw_results", gw
-        assert_orchestrated(data, query, gw)
+        groups = assert_searched_beside(data, gw, {"video", "document"})
+        assert [len(groups[source]) for source in ("video", "document")] == [5, 5]
 
     def test_complex_query_triggers_orchestration(self):
         """A clearly complex query should route to the orchestrator when it is
@@ -536,8 +520,12 @@ class TestGatewayComplexRouting:
         assert data["status"] == "success"
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        assert gw["modality"] == "both", gw
+        assert gw["modality"] in ("video", "document"), gw
         assert gw["generation_type"] == "detailed_report", gw
+        assert (gw["complexity"], gw["routed_to"]) == (
+            "complex",
+            "orchestrator_agent",
+        ), gw
         assert_orchestrated(data, query, gw)
         # The orchestrator planned real work: a non-empty plan of
         # (agent_name, reasoning, depends_on) steps.
@@ -547,9 +535,9 @@ class TestGatewayComplexRouting:
             {"agent_name", "reasoning", "depends_on"}
         ] * len(plan_steps), plan_steps
 
-    def test_complex_query_records_both_detected_modalities(self):
-        """The recorded orchestration evidence must keep every detected
-        modality for a multi-modal query."""
+    def test_video_and_document_query_keeps_hits_from_both_sources(self):
+        """The merged hits of a query naming two sources hold hits from
+        each of them."""
         query = "find videos and documents about neural networks"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -569,16 +557,12 @@ class TestGatewayComplexRouting:
         data = resp.json()
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        assert gw["modality"] == "both", gw
-        assert_orchestrated(data, query, gw)
-
-        iterative_loop = data["orchestration_result"]["metadata"]["iterative_loop"]
-        evidence_modalities = {
-            hit["modality"]
-            for hit in iterative_loop["accumulated_evidence"]
-            if isinstance(hit, dict) and hit.get("modality")
-        }
-        assert evidence_modalities == {"video", "document"}, iterative_loop
+        assert_searched_beside(data, gw, {"video", "document"})
+        assert data["results_count"] == 5, data
+        assert {hit["source"] for hit in data["results"]} == {
+            "video",
+            "document",
+        }, data["results"]
 
     def test_planner_repeating_an_agent_still_orchestrates(self):
         """The planner LM listed deep_research_agent twice for this exact
@@ -587,9 +571,9 @@ class TestGatewayComplexRouting:
         query = "find cooking recipe demonstrations run 15"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
-                "/agents/gateway_agent/process",
+                "/agents/orchestrator_agent/process",
                 json={
-                    "agent_name": "gateway_agent",
+                    "agent_name": "orchestrator_agent",
                     "query": query,
                     "context": {"tenant_id": TENANT_ID},
                     "top_k": 3,
@@ -598,10 +582,9 @@ class TestGatewayComplexRouting:
 
         assert resp.status_code == 200, f"HTTP {resp.status_code} {resp.text[:500]}"
         data = resp.json()
-        gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        assert gw["routed_to"] == "orchestrator_agent", gw
-        assert_orchestrated(data, query, gw)
+        assert (data["status"], data["agent"]) == ("success", "orchestrator_agent")
+        assert data["message"] == f"Orchestrated '{query[:50]}' via A2A pipeline"
+        assert data["orchestration_result"]["query"] == query, data
         plan_agents = [
             step["agent_name"] for step in data["orchestration_result"]["plan_steps"]
         ]

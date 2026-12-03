@@ -30,6 +30,7 @@ from tests.e2e.conftest import (
     _kubectl_e2e_command,
     _require_kubectl_success,
     assert_orchestrated,
+    assert_searched_beside,
     expected_gateway_routing,
 )
 from tests.e2e.tenants import _tenant_schema_name, register_tenant_and_wait, unique_id
@@ -806,9 +807,10 @@ class TestJobExecution:
         # picked is checked against the shipped classification rules.
         gw = data["gateway"]
         assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
-        # GLiNER tags "outdoor nature scenes" as image_content next to the
-        # explicit "videos" keyword, so the gateway reports both modalities.
-        assert gw["modality"] == "both", gw
+        # The router ranks video first and image next without binding
+        # either, so the image search runs beside the video one.
+        assert gw["modality"] == "video", gw
+        assert_searched_beside(data, gw, {"video", "image"})
         if gw["complexity"] == "simple":
             assert data["agent"] == "gateway_agent", data
             assert data["downstream_result"]["status"] == "success", data

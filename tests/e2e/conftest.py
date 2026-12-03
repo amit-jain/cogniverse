@@ -184,6 +184,26 @@ def assert_planned_search(data: dict, query: str, gw: dict) -> None:
     assert {hit["source"] for hit in hits} <= sources, (sources, hits)
 
 
+def assert_searched_beside(data: dict, gw: dict, sources: set[str]) -> dict:
+    """The fast-path reply of a query the router bound to no single source:
+    its top-ranked source answers and the next-ranked one is searched beside
+    it. Returns each source's own hits."""
+    assert gw["router_decision"] in ("top2", "unsure"), gw
+    assert gw["complexity"] == "simple", gw
+    beside = data["searched_with"]
+    assert {gw["modality"], beside["source"]} == sources, (gw, beside["source"])
+    assert gw["routed_to"] == RETRIEVAL_AGENT_OF_SOURCE[gw["modality"]], gw
+    assert (beside["status"], beside["agent"]) == (
+        "success",
+        RETRIEVAL_AGENT_OF_SOURCE[beside["source"]],
+    ), beside
+    assert beside["results_count"] == len(beside["results"]), beside
+    routed = data["downstream_result"]
+    assert routed["status"] == "success", routed
+    assert {hit["source"] for hit in data["results"]} <= sources, data["results"]
+    return {gw["modality"]: routed["results"], beside["source"]: beside["results"]}
+
+
 def assert_orchestrated(data: dict, query: str, gw: dict) -> None:
     """The complex-route payload the dispatcher builds for an orchestrated query."""
     assert data["status"] == "success", data
