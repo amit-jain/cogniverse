@@ -2692,7 +2692,10 @@ def assert_telegram_chunks(chunks, response):
             ),
             "Unknown",
         )
-        assert f"{position}. {title}" in joined, (
-            f"the reply must list the returned result {title!r} at "
+        # A hit of a merged list is listed after the source it came from.
+        source = result.get("source")
+        listed = f"[{source}] {title}" if source else title
+        assert f"\n{position}. {listed}" in joined, (
+            f"the reply must list the returned result {listed!r} at "
             f"{position}; got {joined!r}"
         )

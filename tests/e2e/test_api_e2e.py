@@ -665,7 +665,7 @@ class TestProfileCRUD:
                         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                         "embedding_type": "multi_vector",
                         "model_loader": "colpali",
-                        "default_ranking": "default",
+                        "extra_config": {"default_ranking": "default"},
                         "deploy_schema": False,
                     },
                 )
@@ -718,7 +718,7 @@ class TestProfileCRUD:
                         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                         "embedding_type": "multi_vector",
                         "model_loader": "colpali",
-                        "default_ranking": "default",
+                        "extra_config": {"default_ranking": "default"},
                         "deploy_schema": False,
                     },
                 )
