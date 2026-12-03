@@ -337,6 +337,9 @@ class TestQuerySet:
             "multi_part": 31,
             "vague": 20,
             "cross_source": 30,
+            "keyword": 30,
+            "reworded": 30,
+            "complex": 30,
         }
         singles = collections.Counter(
             row["source"] for row in QUERIES if row["kind"] == "single"
@@ -351,8 +354,8 @@ class TestQuerySet:
         }
 
     def test_ids_and_queries_are_distinct(self):
-        assert len({row["id"] for row in QUERIES}) == 475
-        assert len({row["query"] for row in QUERIES}) == 475
+        assert len({row["id"] for row in QUERIES}) == 565
+        assert len({row["query"] for row in QUERIES}) == 565
 
     def test_every_item_is_the_target_of_a_single_source_query(self):
         targeted = {
@@ -366,6 +369,57 @@ class TestQuerySet:
             2
         }
         assert {len(r["expected"]) for r in QUERIES if r["kind"] == "single"} == {1}
+
+    def test_a_keyword_or_reworded_row_expects_what_its_original_expects(self):
+        by_id = {row["id"]: row for row in QUERIES}
+        rows = [r for r in QUERIES if r["kind"] in ("keyword", "reworded")]
+        assert [
+            r["id"]
+            for r in rows
+            if by_id[r["of"]]["kind"] != "single"
+            or (r["source"], r["expected"])
+            != (by_id[r["of"]]["source"], by_id[r["of"]]["expected"])
+        ] == []
+        assert collections.Counter(
+            (r["kind"], r["source"]) for r in rows
+        ) == collections.Counter(
+            {
+                ("keyword", "video"): 6,
+                ("keyword", "audio"): 5,
+                ("keyword", "image"): 4,
+                ("keyword", "document"): 5,
+                ("keyword", "code"): 5,
+                ("keyword", "wiki"): 5,
+                ("reworded", "video"): 6,
+                ("reworded", "audio"): 5,
+                ("reworded", "image"): 4,
+                ("reworded", "document"): 5,
+                ("reworded", "code"): 4,
+                ("reworded", "wiki"): 6,
+            }
+        )
+
+    def test_a_keyword_row_is_two_or_three_words(self):
+        assert {len(r["query"].split()) for r in QUERIES if r["kind"] == "keyword"} == {
+            2,
+            3,
+        }
+
+    def test_a_complex_row_expects_the_items_of_its_two_originals(self):
+        by_id = {row["id"]: row for row in QUERIES}
+        rows = [r for r in QUERIES if r["kind"] == "complex"]
+        assert [
+            r["id"]
+            for r in rows
+            if len(r["of"]) != 2
+            or len(set(r["of"])) != 2
+            or r["expected"]
+            != [
+                {"source": by_id[o]["source"], **by_id[o]["expected"][0]}
+                for o in r["of"]
+            ]
+            or r["sources"] != [e["source"] for e in r["expected"]]
+        ] == []
 
     def test_cross_source_rows_name_two_different_sources(self):
         rows = [r for r in QUERIES if r["kind"] == "cross_source"]
@@ -396,13 +450,19 @@ class TestExpectationCheckGoesRed:
             "not only models-and-inference",
             "M09: '4224Mi' is in ['cache', 'models-and-inference'], "
             "not only models-and-inference",
+            "K16: '4224Mi' is in ['cache', 'models-and-inference'], "
+            "not only models-and-inference",
+            "Q16: '4224Mi' is in ['cache', 'models-and-inference'], "
+            "not only models-and-inference",
         ]
 
     def test_a_passage_removed_from_its_note(self, data_copy):
         note = data_copy / "notes" / "persistence-and-backup.md"
         note.write_text(note.read_text().replace("same failure domain", "same place"))
         assert media.expectation_problems(QUERIES, MANIFEST, data_copy) == [
-            "N03: 'same failure domain' is in [], not only persistence-and-backup"
+            "N03: 'same failure domain' is in [], not only persistence-and-backup",
+            "R17: 'same failure domain' is in [], not only persistence-and-backup",
+            "Q13: 'same failure domain' is in [], not only persistence-and-backup",
         ]
 
     def test_a_code_anchor_that_occurs_twice(self, data_copy):
@@ -411,6 +471,9 @@ class TestExpectationCheckGoesRed:
         assert media.expectation_problems(QUERIES, MANIFEST, data_copy) == [
             "C04: 'def decide_promotion' occurs 2 times in promotion.py",
             "X27: 'def decide_promotion' occurs 2 times in promotion.py",
+            "K23: 'def decide_promotion' occurs 2 times in promotion.py",
+            "R21: 'def decide_promotion' occurs 2 times in promotion.py",
+            "Q21: 'def decide_promotion' occurs 2 times in promotion.py",
         ]
 
     def test_an_item_dropped_from_the_manifest(self):
@@ -420,6 +483,7 @@ class TestExpectationCheckGoesRed:
             "A17: a_rooster is not in the corpus",
             "A18: a_rooster is not in the corpus",
             "L40: a_rooster is not in the corpus",
+            "K10: a_rooster is not in the corpus",
         ]
 
 
@@ -482,6 +546,12 @@ class TestRenderedPdfs:
             "X18",
             "M31",
             "M31",
+            "K19",
+            "R20",
+            "Q24",
+            "Q24",
+            "Q25",
+            "Q25",
         ]
         assert [
             row_id

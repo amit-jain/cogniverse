@@ -190,7 +190,8 @@ context, host ports, seeded tenant), `tenants.py`, `sample_corpus.py`,
 `tests/e2e/data/query_path/` holds the corpus the query-path tests search:
 `manifest.json` names every item and pins every source by sha256;
 `queries.json` holds the queries with the item, passage or code unit each one
-expects; `notes/`, `code/` and `pdf_text/` are frozen copies of repository
+expects (a `keyword`, `reworded` or `complex` row restates the queries its `of`
+names and expects what they expect); `notes/`, `code/` and `pdf_text/` are frozen copies of repository
 files. Video, audio, image and PDF files are not committed. Each sound clip's
 manifest `file` is a neutral `rec_NNN.wav`, the name it uploads under, so a
 file name never answers a query about what a clip sounds like.

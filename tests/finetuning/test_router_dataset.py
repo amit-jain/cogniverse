@@ -265,7 +265,7 @@ def test_the_shipped_gate_holds_twenty_questions_of_every_router_source():
 def test_the_shipped_gate_shares_no_question_with_the_realistic_set():
     rows = json.loads(REALISTIC_SET.read_text())
 
-    assert len(rows) == 475
+    assert len(rows) == 565
     assert _shared_with(read_router_gate(), rows) == []
 
 
