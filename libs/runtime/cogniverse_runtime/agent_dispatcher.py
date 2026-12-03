@@ -788,6 +788,21 @@ def found_items(hits: List[Dict[str, Any]]) -> List[Any]:
     ]
 
 
+# A wiki page that records an earlier reply, or lists the wiki's pages, is
+# no evidence for a new answer.
+_UNCITABLE_WIKI_PAGE_TYPES = frozenset({"session", "index"})
+
+
+def citable_hits(hits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """``hits`` an answer may cite, in order: every hit but a wiki session
+    page and the wiki index."""
+    return [
+        hit
+        for hit in hits
+        if _flatten_search_hit(hit).get("page_type") not in _UNCITABLE_WIKI_PAGE_TYPES
+    ]
+
+
 def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
     """What makes two hits the same item: the source and the id its search
     gives it."""
@@ -4386,7 +4401,7 @@ class AgentDispatcher:
             if written.get("missing"):
                 try:
                     again = await plan_from(
-                        found_items(hits), written["missing"], outcomes
+                        found_items(citable_hits(hits)), written["missing"], outcomes
                     )
                 except TaskCancelled:
                     raise
@@ -4477,7 +4492,12 @@ class AgentDispatcher:
         part of the request left unanswered. ``unanswered`` with what is
         missing when the hits answer no part of the request. ``not_found``
         when there are no hits, without a call to the writer. ``unavailable``
-        with the reason when the writer failed; the hits stand."""
+        with the reason when the writer failed; the hits stand.
+
+        The writer reads the hits an answer may cite, so its numbers count
+        those; hits that are all wiki session or index pages are
+        ``unanswered`` with the request as what is missing, without a call
+        to the writer."""
         from cogniverse_agents.cited_answer_agent import (
             CITED_ANSWER_AGENT,
             CitedAnswerAgent,
@@ -4487,6 +4507,9 @@ class AgentDispatcher:
 
         if not hits:
             return {"status": "not_found"}
+        hits = citable_hits(hits)
+        if not hits:
+            return {"status": "unanswered", "missing": query}
         try:
             writer = await self._get_or_build_generic_agent(
                 CITED_ANSWER_AGENT, tenant_id, CitedAnswerAgent, CitedAnswerDeps

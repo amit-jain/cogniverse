@@ -43,6 +43,7 @@ from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
     CODE_SEARCH_PROFILE,
     AgentDispatcher,
+    _flatten_search_hit,
 )
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.runtime.integration.test_wiki_beside_routed_search import (
@@ -2073,3 +2074,88 @@ async def test_concurrent_written_answers_each_cite_their_own_hits(stack):
     ] == [
         (f"Answer to: {query} [1]", [("document", first[query])]) for query in queries
     ]
+
+
+def _section(prompt: str, name: str) -> list:
+    return prompt.split(f"[[ ## {name} ## ]]\n")[1].split("\n\n")[0].split("\n")
+
+
+async def test_the_writer_and_the_second_plan_read_no_session_or_index_page(stack):
+    import dspy
+
+    prompts: list = []
+    gauge = "The tide gauge polls the harbour sensor every ninety seconds."
+
+    def answer(request):
+        user = request["messages"][-1]["content"]
+        if _is_writer(request):
+            prompts.append(("write", user))
+            return _written_answer((gauge, (1,)), missing="the code's interval")
+        if "[[ ## found ## ]]" not in user:
+            # The wiki search's own query rewrite.
+            return RECORDED_REFUSAL
+        prompts.append(("plan", user))
+        if len(prompts) == 1:
+            return _plan_answer("written", ("tide gauge poll", "wiki"))
+        return _plan_answer("written")
+
+    dispatcher = _dispatcher(stack)
+
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(TIDE_COMPARISON, {}, ALL)
+
+    assert [kind for kind, _ in prompts] == ["plan", "write", "plan"]
+    assert [
+        (hit["source"], _flatten_search_hit(hit).get("page_type"))
+        for hit in reply["results"]
+    ] == [
+        ("document", None),
+        ("wiki", "session"),
+        ("wiki", "session"),
+        ("wiki", "index"),
+    ]
+    assert _section(prompts[1][1], "items") == [
+        "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
+        "gauge service polls the harbour sensor every ninety seconds and keeps "
+        "a week of readings."
+    ]
+    assert _section(prompts[2][1], "found") == _section(prompts[1][1], "items")
+    assert reply["written"] == {
+        "status": "written",
+        "text": f"{gauge} [1]",
+        "sentences": [{"text": gauge, "cites": [1]}],
+        "sources": [
+            {
+                "n": 1,
+                "source": "document",
+                "id": "all_tide_notes",
+                "title": "Harbour Office Notes",
+            }
+        ],
+        "missing": "the code's interval",
+    }
+
+
+async def test_only_session_and_index_pages_are_unanswered_without_the_writer(stack):
+    import dspy
+
+    requests: list = []
+    dispatcher = _dispatcher(stack)
+    with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+        wiki = await dispatcher._execute_search_task(
+            ALL_NOTES_QUERY, ALL, 3, modality="wiki", agent_name="wiki_search_agent"
+        )
+    assert sorted(_flatten_search_hit(hit)["page_type"] for hit in wiki["results"]) == [
+        "index",
+        "session",
+        "session",
+    ]
+
+    with recorded_completion_lm(_port_answer(""), requests) as lm:
+        with dspy.context(lm=lm):
+            written = await dispatcher._cited_answer(
+                TIDE_COMPARISON, wiki["results"], ALL, None, ""
+            )
+
+    assert written == {"status": "unanswered", "missing": TIDE_COMPARISON}
+    assert requests == []
