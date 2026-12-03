@@ -35,12 +35,18 @@ from cogniverse_core.common.models.model_loaders import (
 )
 from cogniverse_foundation.config.inference_auth import endpoint_root, inference_headers
 from cogniverse_foundation.telemetry.context import trace_headers
+from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
+from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
 
 # One orchestrator request measures 155 s p95 and 232 s max on the e2e
 # cluster, and overshoots 240 s under load.
 ORCHESTRATOR_CALL_TIMEOUT_S = 480.0
+
+# A tenant's first wiki save deploys its wiki schema before it writes: one
+# deploy request and one convergence wait.
+WIKI_SAVE_TIMEOUT_S = float(DEPLOY_REQUEST_TIMEOUT_S[1] + SCHEMA_CONVERGENCE_TIMEOUT_S)
 
 _DELIVERY_DESCRIPTIONS = {
     "wiki": "save store add persist write to wiki knowledge base",
@@ -237,7 +243,9 @@ async def _deliver_to_wiki(
         "agent_name": "job_executor",
         "tenant_id": tenant_id,
     }
-    response = await client.post(f"{runtime_url}/wiki/save", json=payload, timeout=30.0)
+    response = await client.post(
+        f"{runtime_url}/wiki/save", json=payload, timeout=WIKI_SAVE_TIMEOUT_S
+    )
     # A lost delivery must fail the job so Argo retries — not be swallowed so
     # run_job reports "completed" for a save that never landed.
     response.raise_for_status()
