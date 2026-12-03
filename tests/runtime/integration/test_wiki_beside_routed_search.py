@@ -382,6 +382,7 @@ def _seed_tenant(
                 response=response,
                 entities=[],
                 agent_name="summarizer_agent",
+                origin="filed",
             ).doc_id
             for query, response in pages
         ]

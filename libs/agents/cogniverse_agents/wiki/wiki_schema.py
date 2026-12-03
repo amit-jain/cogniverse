@@ -89,12 +89,20 @@ def _safe_tenant(tenant_id: str) -> str:
     return tenant_id.replace(":", "_")
 
 
+# How a page's content reached the wiki: saved on purpose through the wiki's
+# save route, or filed by the dispatcher from a reply it sent.
+WIKI_ORIGIN_SAVED = "saved"
+WIKI_ORIGIN_FILED = "filed"
+WIKI_ORIGINS = (WIKI_ORIGIN_SAVED, WIKI_ORIGIN_FILED)
+
+
 @dataclass
 class WikiPage:
     """A single wiki page — either a topic or a session."""
 
     tenant_id: str
     page_type: str  # "topic" | "session"
+    origin: str  # one of WIKI_ORIGINS
     title: str
     content: str
     entities: list
@@ -107,6 +115,12 @@ class WikiPage:
     updated_at: str = field(default_factory=_utcnow_iso)
     # Internal: store timestamp once at creation so doc_id stays stable
     _session_ts: str = field(default_factory=_timestamp_digits, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.origin not in WIKI_ORIGINS:
+            raise ValueError(
+                f"wiki page origin must be one of {WIKI_ORIGINS}, got {self.origin!r}"
+            )
 
     @property
     def slug(self) -> str:
@@ -135,6 +149,7 @@ class WikiPage:
         metadata = {
             "tenant_id": self.tenant_id,
             "page_type": self.page_type,
+            "origin": self.origin,
             "slug": self.slug,
             "entities": json.dumps(self.entities),
             "sources": json.dumps(self.sources),

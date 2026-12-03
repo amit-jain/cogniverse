@@ -606,6 +606,7 @@ class DocumentAgent(
                     content_preview=fields.get("full_text", "")[:200],
                     relevance_score=hit["relevance"],
                     strategy_used="text",
+                    metadata={"full_text": fields.get("full_text", "")},
                 )
             )
 

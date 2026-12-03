@@ -460,6 +460,15 @@ async def test_text_returns_limit_distinct_documents_by_best_window(
         sources[doc][hit["fields"]["chunk_start"] : hit["fields"]["chunk_end"]][:200]
         for doc, hit in zip(TEXT_ORDER, best)
     ]
+    # The whole matched window rides the hit, past where the preview stops.
+    passages = [
+        sources[doc][hit["fields"]["chunk_start"] : hit["fields"]["chunk_end"]]
+        for doc, hit in zip(TEXT_ORDER, best)
+    ]
+    assert [r.metadata for r in results] == [
+        {"full_text": passage} for passage in passages
+    ]
+    assert [len(passage) > 200 for passage in passages] == [True] * len(passages)
     assert [
         (r.document_url, r.title, r.document_type, r.strategy_used) for r in results
     ] == [

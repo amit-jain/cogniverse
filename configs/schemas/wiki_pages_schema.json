@@ -50,6 +50,11 @@
         "indexing": ["summary", "attribute"]
       },
       {
+        "name": "origin",
+        "type": "string",
+        "indexing": ["summary", "attribute"]
+      },
+      {
         "name": "entities",
         "type": "string",
         "indexing": ["summary"]

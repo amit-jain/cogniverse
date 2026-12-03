@@ -38,6 +38,7 @@ from cogniverse_agents.optimizer.artifact_manager import (
     ARTIFACT_LOAD_LOADED,
     ARTIFACT_LOAD_STORE_UNAVAILABLE,
 )
+from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_FILED, WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
@@ -788,19 +789,17 @@ def found_items(hits: List[Dict[str, Any]]) -> List[Any]:
     ]
 
 
-# A wiki page that records an earlier reply, or lists the wiki's pages, is
-# no evidence for a new answer.
-_UNCITABLE_WIKI_PAGE_TYPES = frozenset({"session", "index"})
+def _is_citable(hit: Dict[str, Any]) -> bool:
+    flat = _flatten_search_hit(hit)
+    if not flat.get("page_type"):
+        return True
+    return flat["page_type"] != "index" and flat.get("origin") == WIKI_ORIGIN_SAVED
 
 
 def citable_hits(hits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """``hits`` an answer may cite, in order: every hit but a wiki session
-    page and the wiki index."""
-    return [
-        hit
-        for hit in hits
-        if _flatten_search_hit(hit).get("page_type") not in _UNCITABLE_WIKI_PAGE_TYPES
-    ]
+    """``hits`` an answer may cite, in order: every hit but the wiki index
+    and a wiki page holding only replies the dispatcher filed."""
+    return [hit for hit in hits if _is_citable(hit)]
 
 
 def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
@@ -2893,6 +2892,7 @@ class AgentDispatcher:
                     response=response_text,
                     entities=titles,
                     agent_name=filed_as,
+                    origin=WIKI_ORIGIN_FILED,
                 ),
             )
         except Exception as exc:
@@ -4495,9 +4495,8 @@ class AgentDispatcher:
         with the reason when the writer failed; the hits stand.
 
         The writer reads the hits an answer may cite, so its numbers count
-        those; hits that are all wiki session or index pages are
-        ``unanswered`` with the request as what is missing, without a call
-        to the writer."""
+        those; hits of which none may be cited are ``unanswered`` with the
+        request as what is missing, without a call to the writer."""
         from cogniverse_agents.cited_answer_agent import (
             CITED_ANSWER_AGENT,
             CitedAnswerAgent,

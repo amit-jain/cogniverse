@@ -407,6 +407,7 @@ def _seed_tenant(
                 response=response,
                 entities=[],
                 agent_name="summarizer_agent",
+                origin="filed",
             ).doc_id
             for query, response in pages
         ]
@@ -2080,7 +2081,7 @@ def _section(prompt: str, name: str) -> list:
     return prompt.split(f"[[ ## {name} ## ]]\n")[1].split("\n\n")[0].split("\n")
 
 
-async def test_the_writer_and_the_second_plan_read_no_session_or_index_page(stack):
+async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack):
     import dspy
 
     prompts: list = []
@@ -2106,13 +2107,14 @@ async def test_the_writer_and_the_second_plan_read_no_session_or_index_page(stac
 
     assert [kind for kind, _ in prompts] == ["plan", "write", "plan"]
     assert [
-        (hit["source"], _flatten_search_hit(hit).get("page_type"))
+        (hit["source"], flat.get("page_type"), flat.get("origin"))
         for hit in reply["results"]
+        for flat in (_flatten_search_hit(hit),)
     ] == [
-        ("document", None),
-        ("wiki", "session"),
-        ("wiki", "session"),
-        ("wiki", "index"),
+        ("document", None, None),
+        ("wiki", "session", "filed"),
+        ("wiki", "session", "filed"),
+        ("wiki", "index", None),
     ]
     assert _section(prompts[1][1], "items") == [
         "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
@@ -2136,7 +2138,7 @@ async def test_the_writer_and_the_second_plan_read_no_session_or_index_page(stac
     }
 
 
-async def test_only_session_and_index_pages_are_unanswered_without_the_writer(stack):
+async def test_only_filed_and_index_pages_are_unanswered_without_the_writer(stack):
     import dspy
 
     requests: list = []
@@ -2145,11 +2147,11 @@ async def test_only_session_and_index_pages_are_unanswered_without_the_writer(st
         wiki = await dispatcher._execute_search_task(
             ALL_NOTES_QUERY, ALL, 3, modality="wiki", agent_name="wiki_search_agent"
         )
-    assert sorted(_flatten_search_hit(hit)["page_type"] for hit in wiki["results"]) == [
-        "index",
-        "session",
-        "session",
-    ]
+    assert sorted(
+        (flat["page_type"], flat.get("origin", ""))
+        for hit in wiki["results"]
+        for flat in (_flatten_search_hit(hit),)
+    ) == [("index", ""), ("session", "filed"), ("session", "filed")]
 
     with recorded_completion_lm(_port_answer(""), requests) as lm:
         with dspy.context(lm=lm):

@@ -85,6 +85,7 @@ class TestWikiPage:
             entities=["ML", "AI"],
             sources=["doc1"],
             cross_references=[],
+            origin="filed",
         )
         assert page.tenant_id == "acme:production"
         assert page.page_type == "topic"
@@ -100,6 +101,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         assert page.doc_id == "wiki_topic_acme_production_machine_learning"
 
@@ -114,6 +116,7 @@ class TestWikiPage:
             cross_references=[],
             query="what is ML?",
             agent_used="video_search",
+            origin="filed",
         )
         assert page.query == "what is ML?"
         assert page.agent_used == "video_search"
@@ -127,6 +130,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         # Session doc_id uses timestamp digits
         assert page.doc_id.startswith("wiki_session_acme_production_")
@@ -142,6 +146,7 @@ class TestWikiPage:
             entities=["ML", "AI"],
             sources=["doc1", "doc2"],
             cross_references=["deep_learning"],
+            origin="filed",
         )
         fields = _schema_fields(page)
         assert fields["doc_id"] == page.doc_id
@@ -161,6 +166,7 @@ class TestWikiPage:
             entities=["ML", "AI"],
             sources=["doc1"],
             cross_references=["dl"],
+            origin="filed",
         )
         fields = _schema_fields(page)
         # Lists must be JSON strings
@@ -180,6 +186,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         assert page.query is None
         assert page.agent_used is None
@@ -197,6 +204,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         assert page.created_at
         assert page.updated_at
@@ -362,6 +370,7 @@ class TestSaveSession:
                 entities=["Machine Learning", "AI"],
                 agent_name="search_agent",
                 sources=["doc1"],
+                origin="filed",
             )
 
         # Two fresh topics via the conditional test-and-set write.
@@ -396,6 +405,7 @@ class TestSaveSession:
                 response="Neural networks are the backbone of deep learning.",
                 entities=["Neural Networks", "Deep Learning"],
                 agent_name="search_agent",
+                origin="filed",
             )
 
         # cross_references carry the topic doc_ids in entity order
@@ -432,6 +442,7 @@ class TestSaveSession:
                 entity="Machine Learning",
                 new_content="Machine learning is a subset of AI.",
                 sources=["doc1"],
+                origin="filed",
             )
 
         backend.get_document_fields.assert_called_once_with(
@@ -504,7 +515,10 @@ class TestTopicMergeIdempotency:
             ) as mock_feed,
         ):
             page = mgr._get_or_create_topic(
-                entity="Machine Learning", new_content=response, sources=[]
+                entity="Machine Learning",
+                new_content=response,
+                sources=[],
+                origin="filed",
             )
 
         # Not duplicated, and update_count NOT re-incremented.
@@ -526,6 +540,7 @@ class TestTopicMergeIdempotency:
                 entity="Machine Learning",
                 new_content="A genuinely new fact.",
                 sources=[],
+                origin="filed",
             )
 
         assert "Older content only." in page.content
@@ -578,7 +593,7 @@ class TestTopicCasRetry:
             patch.object(mgr, "_conditional_feed_topic", side_effect=feed),
         ):
             page = mgr._get_or_create_topic(
-                entity="Race", new_content="Loser content.", sources=[]
+                entity="Race", new_content="Loser content.", sources=[], origin="filed"
             )
 
         # First attempt conditioned on the empty state (0); the retry re-read
@@ -596,7 +611,9 @@ class TestTopicCasRetry:
             patch.object(mgr, "_conditional_feed_topic", return_value=False),
         ):
             with pytest.raises(RuntimeError, match="could not merge content after"):
-                mgr._get_or_create_topic(entity="Race", new_content="body", sources=[])
+                mgr._get_or_create_topic(
+                    entity="Race", new_content="body", sources=[], origin="filed"
+                )
 
 
 @pytest.mark.unit
@@ -1088,7 +1105,11 @@ class TestWikiFailureContract:
         mgr = _wired_manager(backend)
         with pytest.raises(ConnectionError):
             mgr.save_session(
-                query="q", response="r", entities=[], agent_name="search_agent"
+                query="q",
+                response="r",
+                entities=[],
+                agent_name="search_agent",
+                origin="filed",
             )
 
     def test_search_raises_on_outage(self, monkeypatch):
@@ -1158,6 +1179,7 @@ class TestWikiPageDocumentMapping:
             update_count=3,
             created_at="2026-01-01T10:00:00+00:00",
             updated_at="2026-01-02T11:30:00+00:00",
+            origin="filed",
         )
 
         fields = page.to_document().to_schema_fields(self._mapping())
@@ -1166,6 +1188,7 @@ class TestWikiPageDocumentMapping:
             "doc_id": "wiki_topic_acme_acme_vespa_schemas",
             "tenant_id": "acme:acme",
             "page_type": "topic",
+            "origin": "filed",
             "title": "Vespa Schemas",
             "content": "A schema declares fields.",
             "slug": "vespa_schemas",
@@ -1188,6 +1211,7 @@ class TestWikiPageDocumentMapping:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         fields = page.to_document().to_schema_fields(self._mapping())
         assert "query" not in fields
@@ -1202,6 +1226,7 @@ class TestWikiPageDocumentMapping:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         doc = page.to_document()
         doc.add_embedding("embedding", [0.1, 0.2])
@@ -1275,7 +1300,9 @@ class TestTopicMergeConcurrency:
 
         with patch.object(mgr, "_generate_embedding", return_value=[0.1] * 768):
             # Seed a base topic so both concurrent calls hit the merge path.
-            mgr._get_or_create_topic(entity="Paris", new_content="BASE", sources=["s0"])
+            mgr._get_or_create_topic(
+                entity="Paris", new_content="BASE", sources=["s0"], origin="filed"
+            )
             assert backend.store[doc_id]["update_count"] == 1
 
             backend.read_delay = 0.1  # both reads land before either write
@@ -1284,7 +1311,10 @@ class TestTopicMergeConcurrency:
             def worker(content, source):
                 gate.wait()
                 mgr._get_or_create_topic(
-                    entity="Paris", new_content=content, sources=[source]
+                    entity="Paris",
+                    new_content=content,
+                    sources=[source],
+                    origin="filed",
                 )
 
             t1 = threading.Thread(target=worker, args=("ALPHA", "s_a"))
@@ -1380,6 +1410,7 @@ class TestTopicMergeConcurrency:
                     response="Paris is a city.",
                     entities=[],
                     agent_name="deep_research_agent",
+                    origin="filed",
                 )
         # the session page WAS fed before the index rebuild failed
         assert mock_feed.called
@@ -1416,6 +1447,7 @@ class TestFedDocumentTimestamps:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         page.created_at = "2026-05-25T10:30:00+00:00"
         page.updated_at = "2026-05-25T10:30:00+00:00"
@@ -1487,3 +1519,30 @@ class TestEntityTitleContract:
 
     def test_empty_entities_project_to_empty(self):
         assert entity_titles([]) == []
+
+
+@pytest.mark.unit
+class TestWikiPageOrigin:
+    def _page(self, origin):
+        return WikiPage(
+            tenant_id="acme:acme",
+            page_type="session",
+            origin=origin,
+            title="Session — q",
+            content="c",
+            entities=[],
+            sources=[],
+            cross_references=[],
+        )
+
+    @pytest.mark.parametrize("origin", ["saved", "filed"])
+    def test_a_known_origin_is_written_to_the_document(self, origin):
+        assert self._page(origin).to_document().metadata["origin"] == origin
+
+    @pytest.mark.parametrize("origin", ["", "session", None])
+    def test_an_unknown_origin_is_refused(self, origin):
+        with pytest.raises(ValueError) as refused:
+            self._page(origin)
+        assert str(refused.value) == (
+            f"wiki page origin must be one of ('saved', 'filed'), got {origin!r}"
+        )

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from cogniverse_agents.inference.rlm_inference import RLMInference, route_rlm_endpoint
 from cogniverse_agents.wiki.wiki_schema import (
+    WIKI_ORIGIN_FILED,
+    WIKI_ORIGIN_SAVED,
     WikiIndex,
     WikiPage,
     generate_slug,
@@ -122,12 +124,15 @@ class WikiManager:
         response: str,
         entities: List[str],
         agent_name: str,
+        origin: str,
         sources: Optional[List[str]] = None,
     ) -> WikiPage:
         """Persist an agent interaction as a session wiki page.
 
         For each entity, a topic page is upserted and its doc_id collected as a
-        cross-reference on the session page.
+        cross-reference on the session page. ``origin`` records whether the
+        content was saved on purpose or filed from a reply; a topic page is
+        ``saved`` once any saved content is merged into it.
 
         Returns the saved session WikiPage.
         """
@@ -162,6 +167,7 @@ class WikiManager:
                             entity=entity,
                             new_content=response,
                             sources=sources,
+                            origin=origin,
                         ),
                         unique_entities,
                     )
@@ -172,6 +178,7 @@ class WikiManager:
         session = WikiPage(
             tenant_id=self._tenant_id,
             page_type="session",
+            origin=origin,
             title=f"Session — {query[:60]}",
             content=response,
             entities=entities,
@@ -228,6 +235,7 @@ class WikiManager:
                     "title": doc.metadata.get("title", ""),
                     "content": doc.text_content or "",
                     "page_type": doc.metadata.get("page_type", ""),
+                    "origin": doc.metadata.get("origin", ""),
                     "score": r.score,
                 }
             )
@@ -387,7 +395,7 @@ class WikiManager:
     # ------------------------------------------------------------------
 
     def _get_or_create_topic(
-        self, entity: str, new_content: str, sources: List[str]
+        self, entity: str, new_content: str, sources: List[str], origin: str
     ) -> WikiPage:
         """Upsert a topic page for *entity*.
 
@@ -405,17 +413,22 @@ class WikiManager:
         # per-topic lock keeps same-process filings from burning CAS retries
         # against each other.
         with _topic_lock(self._tenant_id, doc_id):
-            return self._upsert_topic(entity, new_content, sources, doc_id)
+            return self._upsert_topic(entity, new_content, sources, origin, doc_id)
 
     def _upsert_topic(
-        self, entity: str, new_content: str, sources: List[str], doc_id: str
+        self,
+        entity: str,
+        new_content: str,
+        sources: List[str],
+        origin: str,
+        doc_id: str,
     ) -> WikiPage:
         """Read-merge-write body of ``_get_or_create_topic``, retried until the
         test-and-set applies against the state the merge was built from."""
         for _ in range(_MAX_CAS_ATTEMPTS):
             existing = self._get_document_http(doc_id)
             page, expected_update_count = self._build_topic_page(
-                entity, new_content, sources, existing
+                entity, new_content, sources, origin, existing
             )
             embedding = self._generate_embedding(page.content)
             if self._conditional_feed_topic(page, embedding, expected_update_count):
@@ -431,6 +444,7 @@ class WikiManager:
         entity: str,
         new_content: str,
         sources: List[str],
+        origin: str,
         existing: Optional["Document"],
     ) -> "tuple[WikiPage, int]":
         """Build the topic page to write and the ``update_count`` its write is
@@ -441,6 +455,7 @@ class WikiManager:
             page = WikiPage(
                 tenant_id=self._tenant_id,
                 page_type="topic",
+                origin=origin,
                 title=entity,
                 content=new_content,
                 entities=[entity],
@@ -474,9 +489,11 @@ class WikiManager:
         base_count = int(existing.metadata.get("update_count", 1))
         update_count = base_count if already_merged else base_count + 1
 
+        saved = WIKI_ORIGIN_SAVED in (origin, existing.metadata.get("origin"))
         page = WikiPage(
             tenant_id=self._tenant_id,
             page_type="topic",
+            origin=WIKI_ORIGIN_SAVED if saved else WIKI_ORIGIN_FILED,
             title=entity,
             content=merged_content,
             entities=[entity],

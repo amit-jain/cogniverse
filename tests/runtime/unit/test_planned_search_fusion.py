@@ -122,3 +122,34 @@ def test_no_searches_fuse_to_no_hits():
 def test_a_plan_that_could_not_be_made_is_named(exc, reason):
     assert agent_dispatcher.SEARCH_PLAN_BUDGET_S == 30.0
     assert plan_failure_reason(exc) == reason
+
+
+def _wiki_hit(page_type: str, origin: str | None, nested: bool) -> dict:
+    fields = {"page_type": page_type, "content": "c"}
+    if origin is not None:
+        fields["origin"] = origin
+    return {"id": "w", "metadata": fields} if nested else {"doc_id": "w", **fields}
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_a_wiki_page_is_cited_only_when_its_content_was_saved_on_purpose(nested):
+    from cogniverse_runtime.agent_dispatcher import citable_hits
+
+    document = {"document_id": "d", "content_preview": "p", "metadata": {}}
+    video = {"id": "v", "metadata": {"video_id": "v", "segment_description": "s"}}
+    saved_session = _wiki_hit("session", "saved", nested)
+    saved_topic = _wiki_hit("topic", "saved", nested)
+    hits = [
+        document,
+        _wiki_hit("session", "filed", nested),
+        saved_session,
+        _wiki_hit("topic", "filed", nested),
+        saved_topic,
+        _wiki_hit("index", "saved", nested),
+        _wiki_hit("index", None, nested),
+        _wiki_hit("session", None, nested),
+        _wiki_hit("topic", None, nested),
+        video,
+    ]
+
+    assert citable_hits(hits) == [document, saved_session, saved_topic, video]

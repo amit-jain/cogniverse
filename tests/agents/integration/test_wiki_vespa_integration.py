@@ -214,6 +214,7 @@ class TestWikiVespaIntegration:
             response="Reinforcement learning is a type of machine learning.",
             entities=["reinforcement_learning"],
             agent_name="search_agent",
+            origin="filed",
         )
 
         doc = _get_vespa_doc(port, page.doc_id)
@@ -227,6 +228,35 @@ class TestWikiVespaIntegration:
         assert fields.get("tenant_id") == TENANT_ID
         assert "reinforcement learning" in fields.get("content", "").lower()
 
+    def test_a_pages_origin_is_stored_and_a_saved_topic_stays_saved(self, wiki_manager):
+        """A session keeps the origin it was saved with; a topic is filed
+        until saved content is merged into it and saved from then on."""
+        manager, port = wiki_manager
+        safe = TENANT_ID.replace(":", "_")
+        topic_id = f"wiki_topic_{safe}_{generate_slug('tide_gauge_origin')}"
+
+        def save(response: str, origin: str) -> str:
+            return manager.save_session(
+                query="how often does the tide gauge poll",
+                response=response,
+                entities=["tide_gauge_origin"],
+                agent_name="summarizer_agent",
+                origin=origin,
+            ).doc_id
+
+        def origin_of(doc_id: str) -> str:
+            return _get_vespa_doc(port, doc_id)["fields"]["origin"]
+
+        filed = save("Found 3 results for the tide gauge.", "filed")
+        assert (origin_of(filed), origin_of(topic_id)) == ("filed", "filed")
+
+        saved = save("The tide gauge polls every ninety seconds.", "saved")
+        assert (origin_of(saved), origin_of(topic_id)) == ("saved", "saved")
+
+        again = save("Found 5 results for the tide gauge.", "filed")
+        assert (origin_of(again), origin_of(topic_id)) == ("filed", "saved")
+        assert origin_of(filed) == "filed"
+
     def test_topic_pages_created_for_entities(self, wiki_manager):
         """save_session creates one topic page in Vespa for each entity."""
         manager, port = wiki_manager
@@ -237,6 +267,7 @@ class TestWikiVespaIntegration:
             response="Neural networks use gradient descent for training.",
             entities=entities,
             agent_name="search_agent",
+            origin="filed",
         )
 
         safe = TENANT_ID.replace(":", "_")
@@ -261,13 +292,15 @@ class TestWikiVespaIntegration:
         barrier = threading.Barrier(len(entities), timeout=20)
         real_topic = manager._get_or_create_topic
 
-        def barrier_gated(*, entity, new_content, sources):
+        def barrier_gated(*, entity, new_content, sources, origin):
             # The topic upserts share no state, so concurrent save_session gets
             # all four into the barrier at once. A serial loop processes them
             # one at a time — the first caller blocks until the 20s timeout
             # raises BrokenBarrierError and the test fails.
             barrier.wait()
-            return real_topic(entity=entity, new_content=new_content, sources=sources)
+            return real_topic(
+                entity=entity, new_content=new_content, sources=sources, origin=origin
+            )
 
         monkeypatch.setattr(manager, "_get_or_create_topic", barrier_gated)
 
@@ -276,6 +309,7 @@ class TestWikiVespaIntegration:
             response="Body referencing several entities at once.",
             entities=entities,
             agent_name="search_agent",
+            origin="filed",
         )
 
         assert len(page.cross_references) == len(entities)
@@ -306,6 +340,7 @@ class TestWikiVespaIntegration:
             response="Transformers use self-attention mechanisms.",
             entities=[entity],
             agent_name="search_agent",
+            origin="filed",
         )
 
         first_doc = _get_vespa_doc(port, doc_id)
@@ -320,6 +355,7 @@ class TestWikiVespaIntegration:
             response="Transformers use positional encoding for sequence order.",
             entities=[entity],
             agent_name="search_agent",
+            origin="filed",
         )
 
         updated_doc = _get_vespa_doc(port, doc_id)
@@ -368,6 +404,7 @@ class TestWikiVespaIntegration:
             response="BASE_attention_notes",
             entities=[entity],
             agent_name="search_agent",
+            origin="filed",
         )
         base_doc = _get_vespa_doc(port, doc_id)
         assert base_doc["id"] == f"id:wiki_content:{WIKI_SCHEMA}::{doc_id}"
@@ -379,6 +416,7 @@ class TestWikiVespaIntegration:
                 response=f"CONTENT_{marker}",
                 entities=[entity],
                 agent_name="search_agent",
+                origin="filed",
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
@@ -413,6 +451,7 @@ class TestWikiVespaIntegration:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         embedding = [0.1] * 768
         manager._feed_page(empty_page, embedding)
@@ -441,6 +480,7 @@ class TestWikiVespaIntegration:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         stale_page.updated_at = old_date
         stale_page.created_at = old_date
@@ -477,6 +517,7 @@ class TestWikiVespaIntegration:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         embedding = [0.1] * 768
         manager._feed_page(orphan_page, embedding)
@@ -498,6 +539,7 @@ class TestWikiVespaIntegration:
             response="Attention mechanism weights token importance.",
             entities=["attention_mechanism_delete_test"],
             agent_name="search_agent",
+            origin="filed",
         )
 
         safe = TENANT_ID.replace(":", "_")
@@ -573,6 +615,7 @@ class TestWikiVespaIntegration:
                     new_content=content,
                     sources=[f"src_{key}"],
                     doc_id=doc_id,
+                    origin="filed",
                 )
             except Exception as exc:  # surfaced by the assert below
                 errors[key] = exc
@@ -647,7 +690,10 @@ class TestWikiVespaIntegration:
             keys[threading.get_ident()] = key
             try:
                 manager._get_or_create_topic(
-                    entity=entity, new_content=content, sources=[f"src_{key}"]
+                    entity=entity,
+                    new_content=content,
+                    sources=[f"src_{key}"],
+                    origin="filed",
                 )
             except Exception as exc:  # surfaced by the assert below
                 errors[key] = exc
@@ -697,6 +743,7 @@ class TestExtractionRecordRoundTrip:
             response="Here are the videos.",
             entities=titles,
             agent_name="search_agent",
+            origin="filed",
         )
 
         safe = TENANT_ID.replace(":", "_")
@@ -733,6 +780,7 @@ class TestExtractionRecordRoundTrip:
                 response="r",
                 entities=records,
                 agent_name="search_agent",
+                origin="filed",
             )
 
         assert str(excinfo.value) == (

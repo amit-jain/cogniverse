@@ -105,16 +105,30 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
         response="ColPali is a late-interaction visual document retrieval model.",
         entities=["ColPali"],
         agent_name="search_agent",
+        origin="filed",
     )
     mgr.save_session(
         query="what is whisper",
         response="Whisper is an automatic speech recognition model by OpenAI.",
         entities=["Whisper"],
         agent_name="search_agent",
+        origin="saved",
     )
     time.sleep(2)
 
     results = mgr.search("ColPali visual document retrieval", top_k=5)
+    # Each page comes back with the origin it was saved under; the index,
+    # whose title names this run's tenant, has none.
+    assert sorted(
+        (r["page_type"], r["origin"], "" if r["page_type"] == "index" else r["title"])
+        for r in results
+    ) == [
+        ("index", "", ""),
+        ("session", "filed", "Session — what is colpali"),
+        ("session", "saved", "Session — what is whisper"),
+        ("topic", "filed", "ColPali"),
+        ("topic", "saved", "Whisper"),
+    ]
 
     assert results, "wiki search returned [] — the wiki profile did not resolve"
     blob = " ".join(
