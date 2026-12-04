@@ -206,12 +206,16 @@ graph TD
 The wiki implementation is the `libs/agents/cogniverse_agents/wiki/`
 subpackage; `wiki_manager.py` owns page persistence and lint reporting.
 Every page records its `origin`: `saved` for content saved on purpose through
-`POST /wiki/save`, `filed` for a reply the dispatcher filed. A topic page is
-`saved` once any saved content is merged into it. A tenant whose stored
+`POST /wiki/save` (`save_session`, which also merges the content into a topic
+page per entity), `filed` for a written answer the dispatcher filed
+(`file_answer`: one session page per question, keyed by `question_key`, with
+the cited items' ids as its sources and no topic page). `answer_support.py`
+decides whether an answer is filed: `unsupported_sentences` asks the router
+service whether each sentence is stated by an item it cites. A tenant whose stored
 `wiki_semantic` profile carries `search_filters: {"origin": "saved"}` searches
 saved pages only; the index and lint still read every page.
 
-**Total Files**: 97 Python files (36 at top level + 61 in subdirectories)
+**Total Files**: 108 Python files (39 at top level + 69 in subdirectories)
 
 **Key Agent Files** (all at top level):
 
@@ -219,6 +223,7 @@ saved pages only; the index and lint still read every page.
 - `orchestrator_agent.py`: A2A orchestrator with DSPy planning
 - `search_plan_agent.py`: plans a several-step query's further searches from its first results
 - `cited_answer_agent.py`: writes a several-step query's answer from its hits, each sentence cited
+- `answer_support.py`: whether each sentence of a written answer is stated by an item it cites
 
 
 ## Core Agents

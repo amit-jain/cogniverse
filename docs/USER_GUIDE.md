@@ -917,36 +917,35 @@ A separate `wiki_index` document is maintained per tenant listing all pages and 
 
 #### Auto-Filing
 
-After every agent dispatch, the system checks whether the interaction is substantial enough to auto-file as a wiki session. An interaction is filed automatically when **any** of the following is true:
+After every agent dispatch, the system files the reply's written answer as a wiki session when **all** of the following are true:
 
-- 3 or more entities were extracted from the response
-- The agent is `detailed_report_agent` or `deep_research_agent`
-- The conversation has 4 or more turns
+- The reply carries an answer written from cited items (`written.status` is `written`)
+- The answer leaves no part of the request unanswered (`written.missing` is empty)
+- Every sentence is supported by an item it cites, as judged by the router service
 
-An orchestrated run is one interaction. The dispatches the orchestrator makes for its steps carry `orchestration_step` in their context and file nothing, so no step of a run retrieves a page that run wrote. The run is filed once, by the dispatch that started it, as `orchestrator_agent`, with the entities its steps extracted, when any step meets a condition above, and only when the run's status is `success`.
+The page holds the answer and the ids of the items it cites. A question has one page: the same question, whatever its case and spacing, replaces it. Filing writes no topic page. A reply that lists results, a report and a summary file nothing.
 
-Auto-filing is fire-and-forget (non-blocking). Failures are logged but never surfaced to the user.
+The dispatches the orchestrator makes for its steps carry `orchestration_step` in their context and file nothing.
+
+Auto-filing is fire-and-forget (non-blocking). Failures are logged but never surfaced to the user; when the router service cannot be reached nothing is filed.
 
 #### Auto-Filing Flow
 
 ```mermaid
 flowchart TD
     AGENT["<span style='color:#000'>Agent Interaction<br/>(any agent dispatch)</span>"]
-    CHECK["<span style='color:#000'>_should_auto_file()<br/>entities ≥ 3<br/>agent in AUTO_FILE_AGENTS<br/>turn_count ≥ 4</span>"]
-    SKIP["<span style='color:#000'>Skip<br/>(interaction too brief)</span>"]
-    WM["<span style='color:#000'>WikiManager<br/>save_session()</span>"]
-    TOPIC["<span style='color:#000'>Topic Pages<br/>(upsert per entity)</span>"]
-    SESSION["<span style='color:#000'>Session Page<br/>(point-in-time capture)</span>"]
+    CHECK["<span style='color:#000'>Written answer?<br/>nothing unanswered<br/>every sentence supported<br/>by an item it cites</span>"]
+    SKIP["<span style='color:#000'>Skip<br/>(nothing filed)</span>"]
+    WM["<span style='color:#000'>WikiManager<br/>file_answer()</span>"]
+    SESSION["<span style='color:#000'>Session Page<br/>(one per question)</span>"]
     INDEX["<span style='color:#000'>wiki_index<br/>(rebuilt per tenant)</span>"]
     VESPA["<span style='color:#000'>Vespa wiki_pages schema<br/>hybrid search (semantic + BM25)</span>"]
 
     AGENT --> CHECK
     CHECK -->|"no"| SKIP
     CHECK -->|"yes"| WM
-    WM --> TOPIC
     WM --> SESSION
     WM --> INDEX
-    TOPIC --> VESPA
     SESSION --> VESPA
     INDEX --> VESPA
 
@@ -954,7 +953,6 @@ flowchart TD
     style CHECK fill:#ffcc80,stroke:#ef6c00,color:#000
     style SKIP fill:#b0bec5,stroke:#546e7a,color:#000
     style WM fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style TOPIC fill:#81c784,stroke:#388e3c,color:#000
     style SESSION fill:#81c784,stroke:#388e3c,color:#000
     style INDEX fill:#81c784,stroke:#388e3c,color:#000
     style VESPA fill:#90caf9,stroke:#1565c0,color:#000

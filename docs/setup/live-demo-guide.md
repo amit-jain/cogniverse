@@ -814,16 +814,15 @@ Conversation history is maintained via Mem0 across sessions. The gateway runs in
 
 ## 12. Wiki Knowledge Base
 
-The wiki automatically saves substantial agent interactions as searchable pages in Vespa. It requires no configuration — a per-tenant `wiki_pages_<tenant>` schema is deployed automatically on that tenant's first wiki access.
+The wiki keeps saved interactions and filed answers as searchable pages in Vespa. It requires no configuration — a per-tenant `wiki_pages_<tenant>` schema is deployed automatically on that tenant's first wiki access.
 
 ### Auto-Filing Triggers
 
-Interactions are automatically saved to the wiki when:
-- The response contains 3+ extracted entities
-- The agent is `detailed_report_agent` or `deep_research_agent`
-- The conversation spans 4+ turns
+A reply's written answer is filed in the wiki when:
+- It was written from cited items and leaves no part of the request unanswered
+- Every sentence is supported by an item it cites, as judged by the router service
 
-An orchestrated run counts as one interaction, with the entities and agents of its steps: it is saved once, after it finishes, and only when it succeeded.
+A question has one filed page, replaced when the question is answered again.
 
 ### REST API
 

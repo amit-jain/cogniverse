@@ -156,3 +156,11 @@ removed_symbols = [
     "scripts/setup_ollama.py:pull_deepseek_model",
 ]
 reason = "Semantic-version parsing and bumping tests, removed with scripts/version_bump.py: package versions come from git tags (hatch-vcs), released with make release. Ollama install, server and model-pull tests, removed with scripts/setup_ollama.py: chat LMs are served by the cluster's vLLM pods."
+
+[[waiver]]
+file = "tests/e2e/test_grounding_failure_contract_e2e.py"
+max_net_loss = 2
+removed_symbols = [
+    "libs/agents/cogniverse_agents/wiki/wiki_manager.py:_AUTO_FILE_AGENTS",
+]
+reason = "The pin that a report is auto-filed and the wait for the wiki schema that filing deployed, removed with the agent list: a report files nothing, so no schema appears beside the profile under test."

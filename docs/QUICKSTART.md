@@ -245,7 +245,7 @@ Via Telegram (after connecting the messaging gateway):
 /wiki lint            — Check wiki for orphan, stale, empty, or malformed pages
 ```
 
-Auto-filing triggers automatically when an interaction has 3+ extracted entities, comes from `detailed_report_agent` or `deep_research_agent`, or spans 4+ conversation turns. An orchestrated run is one interaction: it is filed once, after it finishes, and only when it succeeded.
+Auto-filing: A reply is filed in the wiki when it carries an answer written from cited items that leaves no part of the request unanswered and whose every sentence is supported by an item it cites, as judged by the router service. The page holds the answer and the ids of the items it cites; a question has one page, replaced when the question is answered again.
 
 ---
 

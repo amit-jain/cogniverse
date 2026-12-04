@@ -16,6 +16,7 @@ from cogniverse_agents.wiki.wiki_schema import (
     WikiPage,
     entity_titles,
     generate_slug,
+    question_key,
 )
 
 
@@ -130,7 +131,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
-            origin="filed",
+            origin="saved",
         )
         # Session doc_id uses timestamp digits
         assert page.doc_id.startswith("wiki_session_acme_production_")
@@ -305,36 +306,110 @@ class TestWikiManagerSchemaValidation:
 
 
 @pytest.mark.unit
-class TestAutoFileThreshold:
-    def _make_manager(self):
+class TestFileAnswerFailures:
+    def _manager(self):
         from cogniverse_agents.wiki.wiki_manager import WikiManager
 
         backend = MagicMock()
-        return WikiManager(
-            backend_resolver=lambda: backend,
-            tenant_id="acme:production",
-            schema_name="wiki_pages_acme_production",
+        return (
+            WikiManager(
+                backend_resolver=lambda: backend,
+                tenant_id="acme:production",
+                schema_name="wiki_pages_acme_production",
+            ),
+            backend,
         )
 
-    def test_fires_for_many_entities(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A", "B", "C"], "search_agent", 1) is True
+    def test_an_embedder_failure_writes_nothing(self):
+        mgr, backend = self._manager()
 
-    def test_fires_for_report_agent(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A"], "detailed_report_agent", 1) is True
+        with (
+            patch.object(
+                mgr, "_generate_embedding", side_effect=RuntimeError("embedder down")
+            ),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            mgr.file_answer("what is ML?", "An answer.", ["doc-1"], "gateway_agent")
 
-    def test_fires_for_deep_research(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A"], "deep_research_agent", 1) is True
+        assert str(raised.value) == "embedder down"
+        assert backend.mock_calls == []
 
-    def test_fires_for_long_conversation(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file([], "search_agent", 4) is True
+    def test_an_index_failure_names_the_page_that_was_filed(self):
+        mgr, backend = self._manager()
 
-    def test_skips_casual_query(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A"], "search_agent", 1) is False
+        with (
+            patch.object(mgr, "_generate_embedding", return_value=[0.1] * 768),
+            patch.object(mgr, "_rebuild_index", side_effect=RuntimeError("feed 500")),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            mgr.file_answer("what is ML?", "An answer.", ["doc-1"], "gateway_agent")
+
+        assert str(raised.value) == (
+            "Wiki session page wiki_session_acme_production_q95291e102ceec4947165 "
+            "was filed but the index rebuild failed (index will self-heal on the "
+            "next save): feed 500"
+        )
+        (put,) = backend.put_document.call_args_list
+        assert put.args[0].id == "wiki_session_acme_production_q95291e102ceec4947165"
+        assert put.args[0].text_content == "An answer."
+        assert put.args[0].metadata["origin"] == "filed"
+        assert put.args[0].metadata["sources"] == '["doc-1"]'
+
+
+@pytest.mark.unit
+class TestFiledSessionIdentity:
+    """A filed session page is the one page its question has."""
+
+    def _filed(self, query, tenant_id="acme:production"):
+        return WikiPage(
+            tenant_id=tenant_id,
+            page_type="session",
+            origin="filed",
+            title=f"Session — {query[:60]}",
+            content="An answer.",
+            entities=[],
+            sources=["doc-1"],
+            cross_references=[],
+            query=query,
+        )
+
+    def test_the_id_is_made_from_the_question(self):
+        assert question_key("what is ML?") == "95291e102ceec4947165"
+        assert self._filed("what is ML?").doc_id == (
+            "wiki_session_acme_production_q95291e102ceec4947165"
+        )
+
+    def test_case_and_spacing_do_not_make_another_question(self):
+        assert (
+            self._filed("  What is  ML?\n").doc_id == self._filed("what is ML?").doc_id
+        )
+
+    def test_other_words_make_another_question(self):
+        assert question_key("what is ML") == "32d7ddbdcb50e05281ed"
+        assert self._filed("what is ML").doc_id != self._filed("what is ML?").doc_id
+
+    def test_each_tenant_has_its_own_page_for_a_question(self):
+        assert self._filed("what is ML?", "other:tenant").doc_id == (
+            "wiki_session_other_tenant_q95291e102ceec4947165"
+        )
+
+    @pytest.mark.parametrize("query", [None, "", "  \n"])
+    def test_a_filed_session_without_its_question_is_refused(self, query):
+        with pytest.raises(ValueError) as refused:
+            WikiPage(
+                tenant_id="acme:production",
+                page_type="session",
+                origin="filed",
+                title="Session — q",
+                content="c",
+                entities=[],
+                sources=[],
+                cross_references=[],
+                query=query,
+            )
+        assert str(refused.value) == (
+            "a filed wiki session page needs the question it answers"
+        )
 
 
 @pytest.mark.unit
@@ -370,7 +445,6 @@ class TestSaveSession:
                 entities=["Machine Learning", "AI"],
                 agent_name="search_agent",
                 sources=["doc1"],
-                origin="filed",
             )
 
         # Two fresh topics via the conditional test-and-set write.
@@ -405,7 +479,6 @@ class TestSaveSession:
                 response="Neural networks are the backbone of deep learning.",
                 entities=["Neural Networks", "Deep Learning"],
                 agent_name="search_agent",
-                origin="filed",
             )
 
         # cross_references carry the topic doc_ids in entity order
@@ -442,7 +515,6 @@ class TestSaveSession:
                 entity="Machine Learning",
                 new_content="Machine learning is a subset of AI.",
                 sources=["doc1"],
-                origin="filed",
             )
 
         backend.get_document_fields.assert_called_once_with(
@@ -518,7 +590,6 @@ class TestTopicMergeIdempotency:
                 entity="Machine Learning",
                 new_content=response,
                 sources=[],
-                origin="filed",
             )
 
         # Not duplicated, and update_count NOT re-incremented.
@@ -540,7 +611,6 @@ class TestTopicMergeIdempotency:
                 entity="Machine Learning",
                 new_content="A genuinely new fact.",
                 sources=[],
-                origin="filed",
             )
 
         assert "Older content only." in page.content
@@ -593,7 +663,7 @@ class TestTopicCasRetry:
             patch.object(mgr, "_conditional_feed_topic", side_effect=feed),
         ):
             page = mgr._get_or_create_topic(
-                entity="Race", new_content="Loser content.", sources=[], origin="filed"
+                entity="Race", new_content="Loser content.", sources=[]
             )
 
         # First attempt conditioned on the empty state (0); the retry re-read
@@ -611,9 +681,7 @@ class TestTopicCasRetry:
             patch.object(mgr, "_conditional_feed_topic", return_value=False),
         ):
             with pytest.raises(RuntimeError, match="could not merge content after"):
-                mgr._get_or_create_topic(
-                    entity="Race", new_content="body", sources=[], origin="filed"
-                )
+                mgr._get_or_create_topic(entity="Race", new_content="body", sources=[])
 
 
 @pytest.mark.unit
@@ -1109,7 +1177,6 @@ class TestWikiFailureContract:
                 response="r",
                 entities=[],
                 agent_name="search_agent",
-                origin="filed",
             )
 
     def test_search_raises_on_outage(self, monkeypatch):
@@ -1300,9 +1367,7 @@ class TestTopicMergeConcurrency:
 
         with patch.object(mgr, "_generate_embedding", return_value=[0.1] * 768):
             # Seed a base topic so both concurrent calls hit the merge path.
-            mgr._get_or_create_topic(
-                entity="Paris", new_content="BASE", sources=["s0"], origin="filed"
-            )
+            mgr._get_or_create_topic(entity="Paris", new_content="BASE", sources=["s0"])
             assert backend.store[doc_id]["update_count"] == 1
 
             backend.read_delay = 0.1  # both reads land before either write
@@ -1314,7 +1379,6 @@ class TestTopicMergeConcurrency:
                     entity="Paris",
                     new_content=content,
                     sources=[source],
-                    origin="filed",
                 )
 
             t1 = threading.Thread(target=worker, args=("ALPHA", "s_a"))
@@ -1410,7 +1474,6 @@ class TestTopicMergeConcurrency:
                     response="Paris is a city.",
                     entities=[],
                     agent_name="deep_research_agent",
-                    origin="filed",
                 )
         # the session page WAS fed before the index rebuild failed
         assert mock_feed.called
@@ -1528,6 +1591,7 @@ class TestWikiPageOrigin:
             tenant_id="acme:acme",
             page_type="session",
             origin=origin,
+            query="q",
             title="Session — q",
             content="c",
             entities=[],

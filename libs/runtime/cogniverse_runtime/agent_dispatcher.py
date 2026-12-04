@@ -38,7 +38,7 @@ from cogniverse_agents.optimizer.artifact_manager import (
     ARTIFACT_LOAD_LOADED,
     ARTIFACT_LOAD_STORE_UNAVAILABLE,
 )
-from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_FILED, WIKI_ORIGIN_SAVED
+from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_core.agents.base import AgentDeps, AgentInput
 from cogniverse_core.common.tenant_utils import (
     canonical_tenant_id,
@@ -583,18 +583,6 @@ def _flatten_search_hit(hit: Dict[str, Any]) -> Dict[str, Any]:
         flat.setdefault("description", text)
         flat.setdefault("text_content", text)
     return flat
-
-
-def _describe_entity_shape(entities: Any) -> str:
-    """Describe an entity payload's shape (never its content) for a log line."""
-    items = list(entities or [])
-    types = sorted({type(item).__name__ for item in items})
-    rendered = "{" + ", ".join(repr(name) for name in types) + "}"
-    shape = f"{len(items)} items, item types={rendered}"
-    keys = sorted({key for item in items if isinstance(item, dict) for key in item})
-    if keys:
-        shape += ", dict keys={" + ", ".join(repr(key) for key in keys) + "}"
-    return shape
 
 
 # Named states an answer agent's envelope reports under "grounding", so a
@@ -2208,39 +2196,10 @@ class AgentDispatcher:
         # A run is one interaction: its steps are filed with it, by the
         # dispatch that started it, never one by one while it is running.
         if not context.get(ORCHESTRATION_STEP_CONTEXT_KEY):
-            turn_count = len(conversation_history or []) // 2 + 1
             self._spawn_background(
-                self._maybe_auto_file_wiki(
-                    query,
-                    result,
-                    result.get("entities", []),
-                    agent_name,
-                    tenant_id,
-                    turn_count,
-                )
+                self._maybe_auto_file_wiki(query, result, agent_name, tenant_id)
             )
         return result
-
-    @staticmethod
-    def _filed_answer(response: Dict[str, Any]) -> Optional[str]:
-        """The answer a wiki session files: the stamped answer, rendered
-        without the reply's ``wiki`` section, so the wiki never files its own
-        pages back as a session."""
-        answer = response.get("answer")
-        if not isinstance(answer, str):
-            return None
-        if "wiki" not in response:
-            return answer
-        try:
-            return extract_answer_text(
-                {
-                    key: value
-                    for key, value in response.items()
-                    if key not in ("answer", "wiki")
-                }
-            )
-        except NoAnswerError:
-            return None
 
     @staticmethod
     def _stamp_answer(result: Dict[str, Any]) -> None:
@@ -2818,95 +2777,120 @@ class AgentDispatcher:
         self,
         query: str,
         response: Dict[str, Any],
-        entities: List[str],
         agent_name: str,
         tenant_id: str,
-        turn_count: int,
     ) -> None:
-        """Fire-and-forget wiki auto-filing. Non-fatal: logs and returns on any error.
+        """File a reply's written answer in the tenant's wiki, in the
+        background. Never raises: a failure is logged with what failed.
 
-        Resolves the per-tenant WikiManager via the router factory so each
-        tenant's auto-filed pages land in their own wiki. Entity records from
-        the extraction agent are projected to wiki titles first.
-
-        An orchestrated run is filed once, as the orchestrator's interaction,
-        with the entities its steps extracted, and only when it succeeded.
+        Filed: an answer written from cited items that leaves no part of the
+        request unanswered and whose every sentence a source it cites
+        supports (``unsupported_sentences``). The page holds the answer and
+        the ids of the items it cites; a question has one page. A reply with
+        no such answer files nothing.
         """
         try:
-            from cogniverse_agents.wiki.wiki_manager import WikiManager
-            from cogniverse_agents.wiki.wiki_schema import entity_titles
+            from cogniverse_agents.answer_support import unsupported_sentences
             from cogniverse_runtime.routers import wiki as wiki_router
 
             if wiki_router._wiki_manager_factory is None:
                 return
-
-            run = response.get("orchestration_result")
-            if isinstance(run, dict):
-                if response.get("status") != "success":
-                    logger.info(
-                        "Wiki auto-filing skipped for the orchestrated run "
-                        "(tenant=%s): its status is %r",
-                        tenant_id,
-                        response.get("status"),
-                    )
-                    return
-                steps = {
-                    name: step
-                    for name, step in (run.get("agent_results") or {}).items()
-                    if isinstance(step, dict)
-                }
-                entities = [
-                    entity
-                    for step in steps.values()
-                    for entity in step.get("entities") or []
-                ]
-                filed_as = "orchestrator_agent"
-                filing_agents = [filed_as, *steps]
-            else:
-                filed_as = agent_name
-                filing_agents = [agent_name]
-
-            titles = entity_titles(entities)
-            if not any(
-                WikiManager._should_auto_file(titles, name, turn_count)
-                for name in filing_agents
-            ):
+            written = response.get("written")
+            if not isinstance(written, dict) or written.get("status") != "written":
                 return
-
-            response_text = self._filed_answer(response)
-            if not isinstance(response_text, str) or not response_text.strip():
+            if written.get("missing"):
                 logger.info(
-                    "Wiki auto-filing skipped for %s (tenant=%s): the dispatch "
-                    "carried no answer text",
-                    filed_as,
+                    "Wiki filing skipped for %s (tenant=%s): the answer leaves "
+                    "'%s' unanswered",
+                    agent_name,
                     tenant_id,
+                    written["missing"],
+                )
+                return
+            client = await asyncio.to_thread(self._support_client)
+            if client is None:
+                logger.info(
+                    "Wiki filing skipped for %s (tenant=%s): no gliclass "
+                    "inference service to check the answer with",
+                    agent_name,
+                    tenant_id,
+                )
+                return
+            cited = self._cited_sentences(written, response.get("results") or [])
+            unsupported = await asyncio.to_thread(unsupported_sentences, client, cited)
+            if unsupported:
+                logger.info(
+                    "Wiki filing skipped for %s (tenant=%s): %d of %d sentences "
+                    "are not supported by a source they cite",
+                    agent_name,
+                    tenant_id,
+                    len(unsupported),
+                    len(cited),
                 )
                 return
             wm = await asyncio.to_thread(wiki_router._wiki_manager_factory, tenant_id)
             if wm is None:
                 return
-            await asyncio.get_running_loop().run_in_executor(
-                None,
-                lambda: wm.save_session(
-                    query=query,
-                    response=response_text,
-                    entities=titles,
-                    agent_name=filed_as,
-                    origin=WIKI_ORIGIN_FILED,
-                ),
+            await asyncio.to_thread(
+                wm.file_answer,
+                query=query,
+                answer=written["text"],
+                sources=[str(source["id"]) for source in written["sources"]],
+                agent_name=agent_name,
             )
         except Exception as exc:
-            # Fire-and-forget: raising here reaches no caller, so the shape of
-            # what failed has to be in the record or a dead hook stays dead.
+            # Fire-and-forget: raising here reaches no caller, so what failed
+            # has to be in the record or a dead hook stays dead.
             logger.error(
-                "Wiki auto-filing failed for %s (tenant=%s): %s: %s; entities=%s",
+                "Wiki filing failed for %s (tenant=%s): %s: %s",
                 agent_name,
                 tenant_id,
                 type(exc).__name__,
                 exc,
-                _describe_entity_shape(entities),
                 exc_info=True,
             )
+
+    def _support_client(self) -> Optional[Any]:
+        """The router service client that checks a written answer against its
+        sources; None when the deployment runs no gliclass service. Blocking:
+        a config-store read."""
+        from cogniverse_foundation.inference_specs import get_inference_service_spec
+
+        url = (
+            self._config_manager.get_system_config().inference_service_urls or {}
+        ).get("gliclass")
+        if not url:
+            return None
+        return self._router_client(url, get_inference_service_spec("gliclass").model_id)
+
+    @staticmethod
+    def _cited_sentences(
+        written: Dict[str, Any], hits: List[Dict[str, Any]]
+    ) -> List[Tuple[str, List[str]]]:
+        """Each sentence of ``written`` with the text of the items it cites,
+        as the answer writer read them from ``hits``. Raises ``ValueError``
+        when a cited number is not the hit ``written`` names under it."""
+        citable = citable_hits(hits)
+        items = found_items(citable)
+        for source in written["sources"]:
+            number = source["n"]
+            held = (
+                hit_identity(citable[number - 1])[1]
+                if 0 < number <= len(citable)
+                else None
+            )
+            if held != source["id"]:
+                raise ValueError(
+                    f"written answer cites {source['id']!r} as [{number}], "
+                    f"but the reply's hits hold {held!r} there"
+                )
+        return [
+            (
+                sentence["text"],
+                [items[number - 1].text for number in sentence["cites"]],
+            )
+            for sentence in written["sentences"]
+        ]
 
     async def _build_generic_agent(
         self,

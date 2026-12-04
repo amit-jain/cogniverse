@@ -12,10 +12,12 @@ and that the stored content is retrievable via the Document v1 HTTP API.
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpr
 import pytest
 import requests
 
@@ -25,6 +27,7 @@ from cogniverse_agents.wiki.wiki_schema import (
     WikiPage,
     entity_titles,
     generate_slug,
+    question_key,
 )
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
@@ -214,7 +217,6 @@ class TestWikiVespaIntegration:
             response="Reinforcement learning is a type of machine learning.",
             entities=["reinforcement_learning"],
             agent_name="search_agent",
-            origin="filed",
         )
 
         doc = _get_vespa_doc(port, page.doc_id)
@@ -228,34 +230,175 @@ class TestWikiVespaIntegration:
         assert fields.get("tenant_id") == TENANT_ID
         assert "reinforcement learning" in fields.get("content", "").lower()
 
-    def test_a_pages_origin_is_stored_and_a_saved_topic_stays_saved(self, wiki_manager):
-        """A session keeps the origin it was saved with; a topic is filed
-        until saved content is merged into it and saved from then on."""
+    def test_a_filed_answer_is_the_one_page_its_question_has(self, wiki_manager):
+        """Filing writes the answer and the items it cites under an id made
+        from the question; the same question again, whatever its case and
+        spacing, replaces that page. No topic page is written, and a page
+        saved on purpose for the same question is a page of its own."""
         manager, port = wiki_manager
         safe = TENANT_ID.replace(":", "_")
-        topic_id = f"wiki_topic_{safe}_{generate_slug('tide_gauge_origin')}"
+        question = "how often does the tide gauge poll"
+        doc_id = f"wiki_session_{safe}_q{question_key(question)}"
+        assert question_key(question) == "d7860fc1e9e3b468bebc"
 
-        def save(response: str, origin: str) -> str:
-            return manager.save_session(
-                query="how often does the tide gauge poll",
-                response=response,
-                entities=["tide_gauge_origin"],
-                agent_name="summarizer_agent",
-                origin=origin,
-            ).doc_id
+        first = manager.file_answer(
+            query=question,
+            answer="The tide gauge polls every ninety seconds.",
+            sources=["doc-gauge-manual"],
+            agent_name="gateway_agent",
+        )
+        assert first.doc_id == doc_id
+        stored = _get_vespa_doc(port, doc_id)["fields"]
+        assert {
+            key: stored[key]
+            for key in (
+                "page_type",
+                "origin",
+                "title",
+                "content",
+                "query",
+                "agent_used",
+                "entities",
+                "sources",
+                "cross_references",
+            )
+        } == {
+            "page_type": "session",
+            "origin": "filed",
+            "title": "Session — how often does the tide gauge poll",
+            "content": "The tide gauge polls every ninety seconds.",
+            "query": question,
+            "agent_used": "gateway_agent",
+            "entities": "[]",
+            "sources": '["doc-gauge-manual"]',
+            "cross_references": "[]",
+        }
 
-        def origin_of(doc_id: str) -> str:
-            return _get_vespa_doc(port, doc_id)["fields"]["origin"]
+        again = manager.file_answer(
+            query="  How often does the  TIDE gauge poll ",
+            answer="It polls every sixty seconds since the March change.",
+            sources=["doc-gauge-manual", "doc-march-change"],
+            agent_name="gateway_agent",
+        )
+        assert again.doc_id == doc_id
+        saved = manager.save_session(
+            query=question,
+            response="We agreed to keep the ninety second poll.",
+            entities=[],
+            agent_name="summarizer_agent",
+        )
 
-        filed = save("Found 3 results for the tide gauge.", "filed")
-        assert (origin_of(filed), origin_of(topic_id)) == ("filed", "filed")
+        def pages_of_the_question():
+            return sorted(
+                (page["doc_id"], page["origin"], page["content"], page["sources"])
+                for page in manager._list_pages()
+                if " ".join(page.get("query", "").casefold().split()) == question
+            )
 
-        saved = save("The tide gauge polls every ninety seconds.", "saved")
-        assert (origin_of(saved), origin_of(topic_id)) == ("saved", "saved")
+        expected = sorted(
+            [
+                (
+                    doc_id,
+                    "filed",
+                    "It polls every sixty seconds since the March change.",
+                    '["doc-gauge-manual", "doc-march-change"]',
+                ),
+                (
+                    saved.doc_id,
+                    "saved",
+                    "We agreed to keep the ninety second poll.",
+                    "[]",
+                ),
+            ]
+        )
+        deadline = time.monotonic() + 30
+        while pages_of_the_question() != expected:
+            assert time.monotonic() < deadline, pages_of_the_question()
+            time.sleep(1)
+        assert [
+            page["doc_id"]
+            for page in manager._list_pages()
+            if page["page_type"] == "topic" and "tide" in page["title"].lower()
+        ] == []
 
-        again = save("Found 5 results for the tide gauge.", "filed")
-        assert (origin_of(again), origin_of(topic_id)) == ("filed", "saved")
-        assert origin_of(filed) == "filed"
+    def test_concurrent_filings_of_one_question_leave_one_whole_page(
+        self, wiki_manager
+    ):
+        """Eight filings of one question at once: one page, holding one
+        filing's answer with that same filing's sources."""
+        manager, port = wiki_manager
+        safe = TENANT_ID.replace(":", "_")
+        question = "which pier holds the spare gauge"
+        doc_id = f"wiki_session_{safe}_q{question_key(question)}"
+        barrier = threading.Barrier(8, timeout=30)
+        real_feed = manager._feed_page
+
+        def gated_feed(page, embedding):
+            barrier.wait()
+            return real_feed(page, embedding)
+
+        manager._feed_page = gated_feed
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                ids = list(
+                    pool.map(
+                        lambda i: (
+                            manager.file_answer(
+                                query=question,
+                                answer=f"Pier {i} holds the spare gauge.",
+                                sources=[f"doc-pier-{i}"],
+                                agent_name="gateway_agent",
+                            ).doc_id
+                        ),
+                        range(8),
+                    )
+                )
+        finally:
+            del manager._feed_page
+
+        assert ids == [doc_id] * 8
+        whole = {
+            (f"Pier {i} holds the spare gauge.", f'["doc-pier-{i}"]') for i in range(8)
+        }
+
+        def pages():
+            return [
+                (page["content"], page["sources"])
+                for page in manager._list_pages()
+                if page.get("query") == question
+            ]
+
+        deadline = time.monotonic() + 30
+        while len(pages()) != 1:
+            assert time.monotonic() < deadline, pages()
+            time.sleep(1)
+        assert pages()[0] in whole
+        stored = _get_vespa_doc(port, doc_id)["fields"]
+        assert (stored["content"], stored["sources"]) in whole
+
+    def test_a_filing_whose_feed_fails_raises_and_leaves_no_page(self, wiki_manager):
+        manager, port = wiki_manager
+        safe = TENANT_ID.replace(":", "_")
+        question = "where is the gauge logbook kept"
+        doc_id = f"wiki_session_{safe}_q{question_key(question)}"
+        live_port = manager._resolve_backend()._port
+        manager._resolve_backend()._port = 29071
+        try:
+            with pytest.raises(httpr.ConnectError) as raised:
+                manager.file_answer(
+                    query=question,
+                    answer="The logbook is kept in the harbour office.",
+                    sources=["doc-logbook"],
+                    agent_name="gateway_agent",
+                )
+        finally:
+            manager._resolve_backend()._port = live_port
+
+        assert str(raised.value).startswith(
+            "error sending request for url (http://localhost:29071/document/v1/"
+            f"wiki_content/{WIKI_SCHEMA}/docid/{doc_id})"
+        )
+        assert _get_vespa_doc(port, doc_id, retries=3) is None
 
     def test_topic_pages_created_for_entities(self, wiki_manager):
         """save_session creates one topic page in Vespa for each entity."""
@@ -267,7 +410,6 @@ class TestWikiVespaIntegration:
             response="Neural networks use gradient descent for training.",
             entities=entities,
             agent_name="search_agent",
-            origin="filed",
         )
 
         safe = TENANT_ID.replace(":", "_")
@@ -292,15 +434,13 @@ class TestWikiVespaIntegration:
         barrier = threading.Barrier(len(entities), timeout=20)
         real_topic = manager._get_or_create_topic
 
-        def barrier_gated(*, entity, new_content, sources, origin):
+        def barrier_gated(*, entity, new_content, sources):
             # The topic upserts share no state, so concurrent save_session gets
             # all four into the barrier at once. A serial loop processes them
             # one at a time — the first caller blocks until the 20s timeout
             # raises BrokenBarrierError and the test fails.
             barrier.wait()
-            return real_topic(
-                entity=entity, new_content=new_content, sources=sources, origin=origin
-            )
+            return real_topic(entity=entity, new_content=new_content, sources=sources)
 
         monkeypatch.setattr(manager, "_get_or_create_topic", barrier_gated)
 
@@ -309,7 +449,6 @@ class TestWikiVespaIntegration:
             response="Body referencing several entities at once.",
             entities=entities,
             agent_name="search_agent",
-            origin="filed",
         )
 
         assert len(page.cross_references) == len(entities)
@@ -340,7 +479,6 @@ class TestWikiVespaIntegration:
             response="Transformers use self-attention mechanisms.",
             entities=[entity],
             agent_name="search_agent",
-            origin="filed",
         )
 
         first_doc = _get_vespa_doc(port, doc_id)
@@ -355,7 +493,6 @@ class TestWikiVespaIntegration:
             response="Transformers use positional encoding for sequence order.",
             entities=[entity],
             agent_name="search_agent",
-            origin="filed",
         )
 
         updated_doc = _get_vespa_doc(port, doc_id)
@@ -404,7 +541,6 @@ class TestWikiVespaIntegration:
             response="BASE_attention_notes",
             entities=[entity],
             agent_name="search_agent",
-            origin="filed",
         )
         base_doc = _get_vespa_doc(port, doc_id)
         assert base_doc["id"] == f"id:wiki_content:{WIKI_SCHEMA}::{doc_id}"
@@ -416,7 +552,6 @@ class TestWikiVespaIntegration:
                 response=f"CONTENT_{marker}",
                 entities=[entity],
                 agent_name="search_agent",
-                origin="filed",
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
@@ -539,7 +674,6 @@ class TestWikiVespaIntegration:
             response="Attention mechanism weights token importance.",
             entities=["attention_mechanism_delete_test"],
             agent_name="search_agent",
-            origin="filed",
         )
 
         safe = TENANT_ID.replace(":", "_")
@@ -615,7 +749,6 @@ class TestWikiVespaIntegration:
                     new_content=content,
                     sources=[f"src_{key}"],
                     doc_id=doc_id,
-                    origin="filed",
                 )
             except Exception as exc:  # surfaced by the assert below
                 errors[key] = exc
@@ -693,7 +826,6 @@ class TestWikiVespaIntegration:
                     entity=entity,
                     new_content=content,
                     sources=[f"src_{key}"],
-                    origin="filed",
                 )
             except Exception as exc:  # surfaced by the assert below
                 errors[key] = exc
@@ -743,7 +875,6 @@ class TestExtractionRecordRoundTrip:
             response="Here are the videos.",
             entities=titles,
             agent_name="search_agent",
-            origin="filed",
         )
 
         safe = TENANT_ID.replace(":", "_")
@@ -780,7 +911,6 @@ class TestExtractionRecordRoundTrip:
                 response="r",
                 entities=records,
                 agent_name="search_agent",
-                origin="filed",
             )
 
         assert str(excinfo.value) == (

@@ -388,7 +388,10 @@ router's next-ranked source when the router did not bind the routed one, then th
 
   The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
   `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;
-  the wiki auto-file hook files the answer without the wiki section.
+  the wiki auto-file hook files a written answer only (`written.text` with the ids of the items it
+  cites), never the listed hits. Before filing, the router service's base model is asked `SUPPORT_INSTRUCTION`
+  (`SUPPORT_CRITERIA`, `SUPPORT_TEXT` in `router_vocabulary.py`) of each sentence beside each item it
+  cites.
 - A summary or report grounds on the routed source and the sources beside it (`detected_modalities`
   is `[<source>, <paired source>, "wiki"]`, each only when served) and carries neither block.
 

@@ -13,7 +13,6 @@ from typing import Any, Callable, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_SAVED
 from cogniverse_runtime.http_errors import failure_response
 
 logger = logging.getLogger(__name__)
@@ -85,7 +84,6 @@ async def save_wiki(request: WikiSaveRequest) -> Dict[str, Any]:
         response=response_text,
         entities=request.entities,
         agent_name=request.agent_name,
-        origin=WIKI_ORIGIN_SAVED,
     )
     return {
         "status": "saved",

@@ -32,7 +32,6 @@ logger = logging.getLogger(__name__)
 _WIKI_NAMESPACE = "wiki_content"
 _WIKI_BASE_SCHEMA = "wiki_pages"
 
-_AUTO_FILE_AGENTS = {"detailed_report_agent", "deep_research_agent"}
 _CONTENT_SEPARATOR = "\n\n---\n\n"
 _MAX_CAS_ATTEMPTS = 6
 
@@ -105,34 +104,18 @@ class WikiManager:
     # Public API
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _should_auto_file(
-        entities: List[str], agent_name: str, turn_count: int
-    ) -> bool:
-        """Return True when this interaction is substantial enough to auto-file."""
-        if len(entities) >= 3:
-            return True
-        if agent_name in _AUTO_FILE_AGENTS:
-            return True
-        if turn_count >= 4:
-            return True
-        return False
-
     def save_session(
         self,
         query: str,
         response: str,
         entities: List[str],
         agent_name: str,
-        origin: str,
         sources: Optional[List[str]] = None,
     ) -> WikiPage:
-        """Persist an agent interaction as a session wiki page.
+        """Persist an interaction saved on purpose as a session wiki page.
 
         For each entity, a topic page is upserted and its doc_id collected as a
-        cross-reference on the session page. ``origin`` records whether the
-        content was saved on purpose or filed from a reply; a topic page is
-        ``saved`` once any saved content is merged into it.
+        cross-reference on the session page.
 
         Returns the saved session WikiPage.
         """
@@ -167,7 +150,6 @@ class WikiManager:
                             entity=entity,
                             new_content=response,
                             sources=sources,
-                            origin=origin,
                         ),
                         unique_entities,
                     )
@@ -178,7 +160,7 @@ class WikiManager:
         session = WikiPage(
             tenant_id=self._tenant_id,
             page_type="session",
-            origin=origin,
+            origin=WIKI_ORIGIN_SAVED,
             title=f"Session — {query[:60]}",
             content=response,
             entities=entities,
@@ -198,6 +180,38 @@ class WikiManager:
             # all pages). Name the saved page so callers can tell what landed.
             raise RuntimeError(
                 f"Wiki session page {session.doc_id} was saved but the index "
+                f"rebuild failed (index will self-heal on the next save): {exc}"
+            ) from exc
+        return session
+
+    def file_answer(
+        self, query: str, answer: str, sources: List[str], agent_name: str
+    ) -> WikiPage:
+        """File the answer a reply gave to ``query`` as the one session page
+        that question has, with the items the answer cites as its sources.
+        Filing the same question again replaces that page. No topic page is
+        written.
+
+        Returns the filed session WikiPage.
+        """
+        session = WikiPage(
+            tenant_id=self._tenant_id,
+            page_type="session",
+            origin=WIKI_ORIGIN_FILED,
+            title=f"Session — {query[:60]}",
+            content=answer,
+            entities=[],
+            sources=sources,
+            cross_references=[],
+            query=query,
+            agent_used=agent_name,
+        )
+        self._feed_page(session, self._generate_embedding(answer))
+        try:
+            self._rebuild_index()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Wiki session page {session.doc_id} was filed but the index "
                 f"rebuild failed (index will self-heal on the next save): {exc}"
             ) from exc
         return session
@@ -395,7 +409,7 @@ class WikiManager:
     # ------------------------------------------------------------------
 
     def _get_or_create_topic(
-        self, entity: str, new_content: str, sources: List[str], origin: str
+        self, entity: str, new_content: str, sources: List[str]
     ) -> WikiPage:
         """Upsert a topic page for *entity*.
 
@@ -413,14 +427,13 @@ class WikiManager:
         # per-topic lock keeps same-process filings from burning CAS retries
         # against each other.
         with _topic_lock(self._tenant_id, doc_id):
-            return self._upsert_topic(entity, new_content, sources, origin, doc_id)
+            return self._upsert_topic(entity, new_content, sources, doc_id)
 
     def _upsert_topic(
         self,
         entity: str,
         new_content: str,
         sources: List[str],
-        origin: str,
         doc_id: str,
     ) -> WikiPage:
         """Read-merge-write body of ``_get_or_create_topic``, retried until the
@@ -428,7 +441,7 @@ class WikiManager:
         for _ in range(_MAX_CAS_ATTEMPTS):
             existing = self._get_document_http(doc_id)
             page, expected_update_count = self._build_topic_page(
-                entity, new_content, sources, origin, existing
+                entity, new_content, sources, existing
             )
             embedding = self._generate_embedding(page.content)
             if self._conditional_feed_topic(page, embedding, expected_update_count):
@@ -444,7 +457,6 @@ class WikiManager:
         entity: str,
         new_content: str,
         sources: List[str],
-        origin: str,
         existing: Optional["Document"],
     ) -> "tuple[WikiPage, int]":
         """Build the topic page to write and the ``update_count`` its write is
@@ -455,7 +467,7 @@ class WikiManager:
             page = WikiPage(
                 tenant_id=self._tenant_id,
                 page_type="topic",
-                origin=origin,
+                origin=WIKI_ORIGIN_SAVED,
                 title=entity,
                 content=new_content,
                 entities=[entity],
@@ -489,11 +501,10 @@ class WikiManager:
         base_count = int(existing.metadata.get("update_count", 1))
         update_count = base_count if already_merged else base_count + 1
 
-        saved = WIKI_ORIGIN_SAVED in (origin, existing.metadata.get("origin"))
         page = WikiPage(
             tenant_id=self._tenant_id,
             page_type="topic",
-            origin=WIKI_ORIGIN_SAVED if saved else WIKI_ORIGIN_FILED,
+            origin=WIKI_ORIGIN_SAVED,
             title=entity,
             content=merged_content,
             entities=[entity],

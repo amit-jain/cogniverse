@@ -402,12 +402,11 @@ def _seed_tenant(
     if pages:
         wiki = stack_parts["wiki_managers"](tenant_id)
         page_ids = [
-            wiki.save_session(
+            wiki.file_answer(
                 query=query,
-                response=response,
-                entities=[],
+                answer=response,
+                sources=[],
                 agent_name="summarizer_agent",
-                origin="filed",
             ).doc_id
             for query, response in pages
         ]

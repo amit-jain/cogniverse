@@ -47,6 +47,17 @@ STEPS_CRITERIA: dict[RouterSteps, str] = {
     "several things found",
 }
 
+AnswerSupport = Literal["supported", "unsupported"]
+
+# Asked of a sentence of a written answer with a source it cites, as
+# ``SUPPORT_TEXT``.
+SUPPORT_INSTRUCTION = "Does the source say what the claim says?"
+SUPPORT_CRITERIA: dict[AnswerSupport, str] = {
+    "supported": "Supported: the source states the claim",
+    "unsupported": "Unsupported: the source does not state the claim",
+}
+SUPPORT_TEXT = "Claim: {claim}\nSource: {source}"
+
 _INTERROGATIVES = frozenset(
     "what which who whom whose where when why how is are was were do does did "
     "can could should would will has have".split()

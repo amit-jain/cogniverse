@@ -2,6 +2,7 @@
 Wiki page dataclasses and index for the Cogniverse wiki knowledge layer.
 """
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -84,6 +85,13 @@ def _timestamp_digits() -> str:
     return now.strftime("%Y%m%d%H%M%S%f")
 
 
+def question_key(query: str) -> str:
+    """What makes two questions the same one: their words, whatever their
+    case and spacing."""
+    words = " ".join(query.casefold().split())
+    return hashlib.sha256(words.encode()).hexdigest()[:20]
+
+
 def _safe_tenant(tenant_id: str) -> str:
     """Replace colons with underscores so tenant_id is safe for doc_id use."""
     return tenant_id.replace(":", "_")
@@ -121,6 +129,12 @@ class WikiPage:
             raise ValueError(
                 f"wiki page origin must be one of {WIKI_ORIGINS}, got {self.origin!r}"
             )
+        if (
+            self.page_type == "session"
+            and self.origin == WIKI_ORIGIN_FILED
+            and not (self.query or "").strip()
+        ):
+            raise ValueError("a filed wiki session page needs the question it answers")
 
     @property
     def slug(self) -> str:
@@ -131,6 +145,8 @@ class WikiPage:
         safe = _safe_tenant(self.tenant_id)
         if self.page_type == "topic":
             return f"wiki_topic_{safe}_{self.slug}"
+        if self.origin == WIKI_ORIGIN_FILED:
+            return f"wiki_session_{safe}_q{question_key(self.query)}"
         return f"wiki_session_{safe}_{self._session_ts}"
 
     def to_document(self):

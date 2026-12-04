@@ -377,12 +377,11 @@ def _seed_tenant(
     if pages:
         wiki = stack_parts["wiki_managers"](tenant_id)
         page_ids = [
-            wiki.save_session(
+            wiki.file_answer(
                 query=query,
-                response=response,
-                entities=[],
+                answer=response,
+                sources=[],
                 agent_name="summarizer_agent",
-                origin="filed",
             ).doc_id
             for query, response in pages
         ]
@@ -935,7 +934,7 @@ def _wait_feedable(http_port: int, schema: str) -> None:
         time.sleep(1)
 
 
-async def test_the_wiki_files_the_routed_answer_and_the_turn_keeps_the_wiki_section(
+async def test_a_listed_reply_is_not_filed_and_the_turn_keeps_the_wiki_section(
     stack, conversation_ledger, ensure_served_llms, monkeypatch
 ):
     from cogniverse_core.memory.manager import (
@@ -1000,7 +999,7 @@ async def test_the_wiki_files_the_routed_answer_and_the_turn_keeps_the_wiki_sect
                 and page.get("agent_used") == "gateway_agent"
             ]
             turns = conversations.get_history(context_id, max_turns=None)
-            if (len(filed), len(turns)) == (1, 2 * len(PRIOR_TURNS) + 2):
+            if len(turns) == 2 * len(PRIOR_TURNS) + 2:
                 break
             if time.monotonic() > deadline:
                 break
@@ -1016,8 +1015,9 @@ async def test_the_wiki_files_the_routed_answer_and_the_turn_keeps_the_wiki_sect
     assert [line.split(": ", 1)[0] for line in section.split("\n")] == [
         f"- {hit['metadata']['title']}" for hit in reply["wiki"]["results"]
     ]
-    assert [page["content"] for page in filed] == [routed_answer]
-    assert [page["query"] for page in filed] == [DOC_QUERY]
+    # The reply lists what it found and writes no answer, so nothing is filed.
+    assert "written" not in reply
+    assert filed == []
     assert turns[-2:] == [
         {"role": "user", "content": DOC_QUERY},
         {"role": "assistant", "content": reply["answer"]},

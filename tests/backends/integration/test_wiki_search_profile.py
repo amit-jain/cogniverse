@@ -97,22 +97,28 @@ def wiki_manager(vespa_instance, monkeypatch):
     BackendRegistry._backend_instances.clear()
 
 
+SESSION_LINES = [
+    "- **Session — what is colpali**: ColPali is a late-interaction visual "
+    "document retrieval model.",
+    "- **Session — what is whisper**: Whisper is an automatic speech "
+    "recognition model by OpenAI.",
+]
+
+
 def test_wiki_search_returns_a_fed_page(wiki_manager):
     mgr, _, _ = wiki_manager
 
-    mgr.save_session(
+    mgr.file_answer(
         query="what is colpali",
-        response="ColPali is a late-interaction visual document retrieval model.",
-        entities=["ColPali"],
+        answer="ColPali is a late-interaction visual document retrieval model.",
+        sources=[],
         agent_name="search_agent",
-        origin="filed",
     )
     mgr.save_session(
         query="what is whisper",
         response="Whisper is an automatic speech recognition model by OpenAI.",
         entities=["Whisper"],
         agent_name="search_agent",
-        origin="saved",
     )
     time.sleep(2)
 
@@ -126,7 +132,6 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
         ("index", "", ""),
         ("session", "filed", "Session — what is colpali"),
         ("session", "saved", "Session — what is whisper"),
-        ("topic", "filed", "ColPali"),
         ("topic", "saved", "Whisper"),
     ]
 
@@ -154,15 +159,23 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
     # (which previously failed encoder resolution and reported zero pages).
     mgr._rebuild_index()
     index_md = mgr.get_index()
-    assert index_md is not None
-    assert "- **ColPali**" in index_md
-    assert "- **Whisper**" in index_md
-    assert "_No topics yet._" not in index_md
+    # The filed answer has its session page and no topic page; the saved one
+    # has both.
+    lines = [line for line in index_md.split("\n") if line]
+    assert lines[:2] == [
+        f"# Wiki Index — {mgr._tenant_id}",
+        "_3 pages: 1 topics, 2 sessions._",
+    ]
+    assert lines[lines.index("## Topics") + 1 : lines.index("## Sessions")] == [
+        "- **Whisper**: Whisper is an automatic speech recognition model by OpenAI."
+    ]
+    assert sorted(lines[lines.index("## Sessions") + 1 :]) == SESSION_LINES
+    assert len(lines) == 7
 
     time.sleep(2)
     report = mgr.lint()
-    assert report["total_pages"] == 5  # 2 topics + 2 sessions + 1 index
-    assert report["orphan_pages"] == []  # both topics are cross-referenced
+    assert report["total_pages"] == 4  # 1 topic + 2 sessions + 1 index
+    assert report["orphan_pages"] == []  # the topic is cross-referenced
     assert report["issues_found"] == 0
 
 
@@ -183,19 +196,17 @@ def test_a_wiki_profile_held_to_saved_pages_searches_only_those(wiki_manager):
         service="backend",
     )
 
-    mgr.save_session(
+    mgr.file_answer(
         query="what is colpali",
-        response="ColPali is a late-interaction visual document retrieval model.",
-        entities=["ColPali"],
+        answer="ColPali is a late-interaction visual document retrieval model.",
+        sources=[],
         agent_name="search_agent",
-        origin="filed",
     )
     mgr.save_session(
         query="what is whisper",
         response="Whisper is an automatic speech recognition model by OpenAI.",
         entities=["Whisper"],
         agent_name="search_agent",
-        origin="saved",
     )
     time.sleep(2)
 
@@ -209,5 +220,8 @@ def test_a_wiki_profile_held_to_saved_pages_searches_only_those(wiki_manager):
     # The pages left out of search are still enumerated for the index.
     mgr._rebuild_index()
     index_md = mgr.get_index()
-    assert "- **ColPali**" in index_md
-    assert "- **Whisper**" in index_md
+    lines = [line for line in index_md.split("\n") if line]
+    assert lines[lines.index("## Topics") + 1 : lines.index("## Sessions")] == [
+        "- **Whisper**: Whisper is an automatic speech recognition model by OpenAI."
+    ]
+    assert sorted(lines[lines.index("## Sessions") + 1 :]) == SESSION_LINES
