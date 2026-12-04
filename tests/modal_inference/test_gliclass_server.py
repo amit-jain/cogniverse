@@ -28,6 +28,23 @@ def test_the_client_splits_requests_at_the_servers_query_limit():
     assert server.CLASSIFY_MAX_QUERIES == GLICLASS_MAX_QUERIES_PER_REQUEST == 16
 
 
+def test_the_client_splits_requests_at_the_servers_character_limit():
+    from cogniverse_core.common.models.model_loaders import (
+        GLICLASS_MAX_CHARS_PER_REQUEST,
+    )
+
+    assert server.CLASSIFY_MAX_CHARS == GLICLASS_MAX_CHARS_PER_REQUEST == 4000
+
+
+def test_queries_holding_exactly_the_character_limit_pass_validation():
+    request = server.ClassifyRequest(
+        queries=["x" * 2000, "y" * 2000],
+        questions=[{"instruction": "", "labels": LABELS}],
+    )
+
+    assert [len(q) for q in request.queries] == [2000, 2000]
+
+
 def test_the_server_pins_the_shipped_spec():
     spec = get_inference_service_spec("gliclass")
 
@@ -75,6 +92,11 @@ def _body(queries=("a",), questions=None, **extra):
             "List should have at most 16 items after validation, not 17",
         ),
         (
+            _body(queries=["x" * 2000, "y" * 2001]),
+            ["body", "queries"],
+            "Value error, queries hold 4001 characters, more than 4000",
+        ),
+        (
             {"queries": ["a"], "instruction": "", "labels": LABELS},
             ["body", "questions"],
             "Field required",
@@ -96,6 +118,7 @@ def _body(queries=("a",), questions=None, **extra):
         "blank-query",
         "no-queries",
         "too-many-queries",
+        "too-many-characters",
         "no-questions-field",
         "no-questions",
         "too-many-questions",

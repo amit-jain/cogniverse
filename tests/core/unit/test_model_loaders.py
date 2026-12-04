@@ -2005,6 +2005,42 @@ class TestRemoteGliclassClientHTTPContract:
             [{"one": 0.5, "several": i / 100} for i in range(17)],
         ]
 
+    def test_long_texts_go_in_requests_under_the_character_limit(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GLICLASS_MAX_CHARS_PER_REQUEST,
+            RemoteGliclassClient,
+        )
+
+        assert GLICLASS_MAX_CHARS_PER_REQUEST == 4000
+        # 1500 + 1500 fit one request; the third would make 4500; the 4001
+        # one goes alone; the last two fit together again.
+        lengths = [1500, 1500, 1500, 4001, 10, 20]
+        texts = [f"{i} ".ljust(n, "x") for i, n in enumerate(lengths)]
+        seen = []
+
+        def handler(path, body, authorization):
+            queries = json.loads(body)["queries"]
+            seen.append([int(q.split(" ", 1)[0]) for q in queries])
+            return 200, _gliclass_answer(
+                predictions=[
+                    {"video": int(q.split(" ", 1)[0]) / 100, "image": 0.5}
+                    for q in queries
+                ]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                texts, "Which collection?", ROUTER_LABELS
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == [[0, 1], [2], [3], [4, 5]]
+        assert scores == [{"video": i / 100, "image": 0.5} for i in range(6)]
+
     def test_a_long_list_goes_in_requests_of_sixteen_answered_in_order(self):
         import json
 

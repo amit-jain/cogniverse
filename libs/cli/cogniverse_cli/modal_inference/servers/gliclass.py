@@ -50,6 +50,9 @@ ADAPTER_SLOTS = 16
 # its 4224Mi limit, and hold the lock ~5 s a pass; 32 add 0.9 GiB, and 600 add
 # 14.5 GiB.
 CLASSIFY_MAX_QUERIES = 16
+# Characters of all queries in one request. A pass's memory grows with them;
+# measured on CPU: 3,000 add ~260 MiB, 12,000 add 1.2 GiB, 48,000 add 3.8 GiB.
+CLASSIFY_MAX_CHARS = 4000
 CLASSIFY_MAX_QUESTIONS = 4
 
 if configured_model := os.environ.get("MODEL_NAME"):
@@ -87,6 +90,11 @@ class ClassifyRequest(BaseModel):
     def non_empty_queries(cls, queries: list[str]) -> list[str]:
         if any(not q.strip() for q in queries):
             raise ValueError("every query must be non-empty")
+        total = sum(len(q) for q in queries)
+        if total > CLASSIFY_MAX_CHARS:
+            raise ValueError(
+                f"queries hold {total} characters, more than {CLASSIFY_MAX_CHARS}"
+            )
         return queries
 
     @field_validator("model")

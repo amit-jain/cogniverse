@@ -1855,6 +1855,8 @@ class RemoteGlinerClient:
 GLICLASS_REQUEST_TIMEOUT_S = 30.0
 # The sidecar's CLASSIFY_MAX_QUERIES: it refuses a longer request.
 GLICLASS_MAX_QUERIES_PER_REQUEST = 16
+# The sidecar's CLASSIFY_MAX_CHARS: it refuses a request whose texts hold more.
+GLICLASS_MAX_CHARS_PER_REQUEST = 4000
 """Per-request budget for the GLiClass router service. A warm request scores
 in about 0.4 s on 8 CPU threads (measured on the host for one query); the
 first request naming an adapter also fetches the adapter and loads it."""
@@ -1878,6 +1880,23 @@ class GliclassQuestion(NamedTuple):
     instruction: str
     labels: Mapping[str, str]
     adapter: Optional[Tuple[str, str]] = None
+
+
+def _gliclass_requests(texts: Sequence[str]) -> List[List[str]]:
+    """``texts`` in order, split into the requests the router service takes."""
+    requests_: List[List[str]] = []
+    held = 0
+    for text in texts:
+        if (
+            not requests_
+            or len(requests_[-1]) == GLICLASS_MAX_QUERIES_PER_REQUEST
+            or held + len(text) > GLICLASS_MAX_CHARS_PER_REQUEST
+        ):
+            requests_.append([])
+            held = 0
+        requests_[-1].append(text)
+        held += len(text)
+    return requests_
 
 
 class RemoteGliclassClient:
@@ -1923,17 +1942,16 @@ class RemoteGliclassClient:
         self, texts: Sequence[str], questions: Sequence[GliclassQuestion]
     ) -> List[List[Dict[str, float]]]:
         """Each question's answer about ``texts``, in question order; a
-        request carries every question. Texts go in requests of at most
-        ``GLICLASS_MAX_QUERIES_PER_REQUEST``, in order. Raises
+        request carries every question. Texts go in order, in requests of at
+        most ``GLICLASS_MAX_QUERIES_PER_REQUEST`` texts holding at most
+        ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters; a longer text goes
+        alone and the service refuses it. Raises
         ``GliclassAdapterUnavailable`` when the service cannot load an
-        adapter, and the transport error on an outage."""
-        texts = list(texts)
+        adapter, and the transport error on an outage or a refusal."""
         questions = list(questions)
         answers: List[List[Dict[str, float]]] = [[] for _ in questions]
-        for start in range(0, len(texts), GLICLASS_MAX_QUERIES_PER_REQUEST):
-            chunk = self._classify_chunk(
-                texts[start : start + GLICLASS_MAX_QUERIES_PER_REQUEST], questions
-            )
+        for request in _gliclass_requests(texts):
+            chunk = self._classify_chunk(request, questions)
             for answer, predictions in zip(answers, chunk):
                 answer.extend(predictions)
         return answers

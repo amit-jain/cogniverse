@@ -2694,8 +2694,10 @@ answer per question, or an answer not holding exactly one
 prediction per text over exactly the labels sent, raises `ValueError`; a 424
 raises `GliclassAdapterUnavailable` (`adapter_id`, `adapter_uri`, `reason`); a
 transport or HTTP failure raises as itself. Texts go in requests of at most
-`GLICLASS_MAX_QUERIES_PER_REQUEST` (16, the service's limit), in order; a
-failed request raises rather than returning part of the list.
+`GLICLASS_MAX_QUERIES_PER_REQUEST` (16) texts holding at most
+`GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters, the service's limits, in
+order; a longer text goes alone and the service refuses it. A failed request
+raises rather than returning part of the list.
 `GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
 
 ### RemoteClapClient (model_loaders.py)
