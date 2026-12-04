@@ -114,6 +114,34 @@ def test_each_tenant_holds_exactly_the_seeded_items(client, query_path_tenants):
             assert held == _ids(seeded, source), f"{tenant_id} {source}"
 
 
+# The words printed in two of the images.
+PRINTED = {
+    "i_blazes_title": "FOR BIGGER BLAZES",
+    "i_blazes_price": "For $35. For everyone.",
+}
+
+
+def test_every_image_is_stored_with_a_description_that_reads_its_text(
+    client, query_path_tenants
+):
+    seeded = query_path_tenants[corpus.TENANT_MIXED]
+    described = {
+        row["source_id"]: row["metadata"].get("image_description", "")
+        for row in _search(
+            client,
+            corpus.TENANT_MIXED,
+            PROFILE["image"],
+            query="picture",
+            top_k=1000,
+        )
+    }
+    assert {image for image, text in described.items() if text} == _ids(seeded, "image")
+    assert {
+        name: phrase in described[seeded[name]["id"]]
+        for name, phrase in PRINTED.items()
+    } == dict.fromkeys(PRINTED, True)
+
+
 def test_every_media_item_is_first_for_its_file_title(client, query_path_tenants):
     seeded = query_path_tenants[corpus.TENANT_MIXED]
     first = {}
@@ -168,7 +196,14 @@ def test_every_text_item_is_first_for_its_own_words(client, query_path_tenants):
                 timeout=300.0,
             )
             assert response.status_code == 200, response.text[:500]
-            first[name] = response.json()["results"][0]["doc_id"]
+            # An answer filed from a note quotes it and can rank beside it;
+            # the seeding owns the saved pages only.
+            saved = [
+                page["doc_id"]
+                for page in response.json()["results"]
+                if page["origin"] == "saved"
+            ]
+            first[name] = saved[0]
     assert first == {name: seeded[name]["id"] for name in first}
     assert len(first) == 39
 

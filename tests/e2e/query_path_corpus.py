@@ -153,6 +153,59 @@ def ensure_tenant(
         )
 
 
+def ensure_image_descriptions(
+    client: httpx.Client, tenant_id: str, config: dict[str, Any]
+) -> None:
+    """Give ``tenant_id`` its own copy of the shipped image profile with the
+    description step switched on, so each image it uploads is stored with a
+    description."""
+    name = source_profiles(config)["image"]
+    shipped = config["backend"]["profiles"][name]
+    described = {**shipped["pipeline_config"], "generate_descriptions": True}
+    held = client.get(
+        f"/admin/profiles/{name}", params={"tenant_id": tenant_id}, timeout=60.0
+    )
+    if held.status_code == 200:
+        if held.json()["pipeline_config"] == described:
+            return
+        response = client.put(
+            f"/admin/profiles/{name}",
+            json={"tenant_id": tenant_id, "pipeline_config": described},
+            timeout=300.0,
+        )
+    elif held.status_code == 404:
+        response = client.post(
+            "/admin/profiles",
+            json={
+                "profile_name": name,
+                "tenant_id": tenant_id,
+                "type": shipped["type"],
+                "description": shipped["description"],
+                "schema_name": shipped["schema_name"],
+                "embedding_model": shipped["embedding_model"],
+                "pipeline_config": described,
+                "strategies": shipped["strategies"],
+                "embedding_type": shipped["embedding_type"],
+                "model_loader": shipped["model_loader"],
+                "schema_config": shipped["schema_config"],
+                "extra_config": {
+                    "inference_services": shipped["inference_services"],
+                    "model_config": shipped["model_config"],
+                    "default_ranking": shipped["default_ranking"],
+                },
+                "deploy_schema": False,
+            },
+            timeout=300.0,
+        )
+    else:
+        response = held
+    if response.status_code not in (200, 201):
+        raise CorpusSeedingFailed(
+            f"tenant {tenant_id}: image profile {name} answered "
+            f"{response.status_code} {response.text[:400]}"
+        )
+
+
 def upload(client: httpx.Client, tenant_id: str, item: CorpusItem) -> dict[str, Any]:
     """Submit ``item``; returns the application's answer. The answer's
     ``source_url`` must carry the item's sha256, which is its id."""
@@ -286,6 +339,7 @@ def seed(
             tenant_base_schemas(config, ("video", "image", "audio", "document", "code"))
             + ["wiki_pages"],
         )
+        ensure_image_descriptions(client, TENANT_MIXED, config)
         ensure_tenant(client, TENANT_NOTES, tenant_base_schemas(config, ("document",)))
         for tenant_id, items in corpus_items(manifest, media, config).items():
             for item in items:
