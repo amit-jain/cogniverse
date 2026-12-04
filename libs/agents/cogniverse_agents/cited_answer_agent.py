@@ -32,8 +32,9 @@ logger = logging.getLogger(__name__)
 CITED_ANSWER_AGENT = "cited_answer_agent"
 CITED_ANSWER_SPAN = "cogniverse.cited_answer"
 
-# Characters of an item's text the writer reads.
-ANSWER_ITEM_TEXT_CHARS = 600
+# Characters of each passage of an item the writer reads: a document window
+# of 300 encoder tokens fits whole.
+ANSWER_ITEM_TEXT_CHARS = 1500
 
 
 class CitedSentence(BaseModel):

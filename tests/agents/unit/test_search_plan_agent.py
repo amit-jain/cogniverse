@@ -356,3 +356,22 @@ async def test_what_an_answer_lacked_reaches_the_planner_and_no_search_repeats()
         "[[ ## missing ## ]]\nwhich roads were closed\n\nRespond with"
         in requests[0]["messages"][1]["content"]
     )
+
+
+def test_an_item_found_at_several_passages_shows_the_start_of_each():
+    from cogniverse_agents.search_plan_agent import found_lines
+
+    item = FoundItem(
+        source="document",
+        title="guide.md",
+        text="An  overview.",
+        passages=["An  overview.", "", "Scores\nare combined by weight."],
+    )
+
+    assert found_lines([item]) == [
+        "[1] document: guide.md - An overview. ... Scores are combined by weight."
+    ]
+    assert found_lines([item], 6) == ["[1] document: guide.md - An ove ... Scores"]
+    assert found_lines([FoundItem(source="image", title="a.png", passages=[])]) == [
+        "[1] image: a.png"
+    ]

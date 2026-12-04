@@ -50,6 +50,8 @@ class FoundItem(BaseModel):
     source: str
     title: str = ""
     text: str = ""
+    # Every different text the item was found at, when more than one.
+    passages: List[str] = Field(default_factory=list)
 
 
 class PlannedSearch(BaseModel):
@@ -64,10 +66,15 @@ def found_lines(
 ) -> List[str]:
     """``found`` in rank order, one numbered line per item: its source, its
     title and the first ``text_chars`` of its text with whitespace
-    collapsed."""
+    collapsed, or of each of its passages, `` ... `` between them."""
     lines = []
     for number, item in enumerate(found, start=1):
-        text = re.sub(r"\s+", " ", item.text).strip()[:text_chars]
+        text = " ... ".join(
+            cut
+            for passage in item.passages or [item.text]
+            for cut in (re.sub(r"\s+", " ", passage).strip()[:text_chars],)
+            if cut
+        )
         title = re.sub(r"\s+", " ", item.title).strip() or "(untitled)"
         lines.append(
             f"[{number}] {item.source}: {title} - {text}"

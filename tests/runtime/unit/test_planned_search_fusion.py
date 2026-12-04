@@ -153,3 +153,69 @@ def test_a_wiki_page_is_cited_only_when_its_content_was_saved_on_purpose(nested)
     ]
 
     assert citable_hits(hits) == [document, saved_session, saved_topic, video]
+
+
+def _window(text: str) -> dict:
+    return {
+        "document_id": "d",
+        "title": "guide.md",
+        "content_preview": text[:200],
+        "metadata": {"full_text": text},
+    }
+
+
+def test_a_file_found_at_two_passages_keeps_both_for_the_writer():
+    from cogniverse_runtime.agent_dispatcher import found_items
+
+    routed = _reply("s-routed", _window("The guide opens with an overview."))
+    planned = _reply("s-planned", _window("Scores are combined by weight."))
+    again = _reply("s-again", _window("The guide opens with an overview."))
+
+    hits = fuse_hits(
+        [("document", routed), ("document", planned), ("document", again)], 10
+    )
+
+    assert hits == [
+        {
+            "source": "document",
+            "span_id": "s-routed",
+            **_window("The guide opens with an overview."),
+            "passages": [
+                "The guide opens with an overview.",
+                "Scores are combined by weight.",
+            ],
+        }
+    ]
+    assert [item.model_dump() for item in found_items(hits)] == [
+        {
+            "source": "document",
+            "title": "guide.md",
+            "text": "The guide opens with an overview.",
+            "passages": [
+                "The guide opens with an overview.",
+                "Scores are combined by weight.",
+            ],
+        }
+    ]
+    # The searches' own hits are left as they were returned.
+    assert routed["results"] == [_window("The guide opens with an overview.")]
+
+
+def test_an_item_found_twice_at_one_passage_or_with_no_text_is_unchanged():
+    window = _reply("s-one", _window("Scores are combined by weight."))
+    same = _reply("s-two", _window("Scores are combined by weight."))
+    bare = _reply(None, {"image_id": "i", "description": ""})
+
+    hits = fuse_hits(
+        [("document", window), ("document", same), ("image", bare), ("image", bare)],
+        10,
+    )
+
+    assert hits == [
+        {
+            "source": "document",
+            "span_id": "s-one",
+            **_window("Scores are combined by weight."),
+        },
+        {"source": "image", "span_id": None, "image_id": "i", "description": ""},
+    ]

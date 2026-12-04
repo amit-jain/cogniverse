@@ -767,14 +767,17 @@ def found_items(hits: List[Dict[str, Any]]) -> List[Any]:
     return [
         FoundItem(
             source=str(hit.get("source") or ""),
-            title=str(flat.get("title") or ""),
-            text=next(
-                (str(flat[key]) for key in _FOUND_TEXT_KEYS if flat.get(key)), ""
-            ),
+            title=str(_flatten_search_hit(hit).get("title") or ""),
+            text=_found_text(hit),
+            passages=list(hit.get("passages") or []),
         )
         for hit in hits
-        for flat in (_flatten_search_hit(hit),)
     ]
+
+
+def _found_text(hit: Dict[str, Any]) -> str:
+    flat = _flatten_search_hit(hit)
+    return next((str(flat[key]) for key in _FOUND_TEXT_KEYS if flat.get(key)), "")
 
 
 def _is_citable(hit: Dict[str, Any]) -> bool:
@@ -806,9 +809,12 @@ def fuse_hits(
     rank: an item scores ``1 / (PLANNED_FUSION_K + rank)`` in each list it
     is in, the best ``top_k`` first, ties in the order first met. Each hit is
     tagged with its ``source`` and the ``span_id`` of the search that returned
-    it unless it already carries them; an item returned twice appears once."""
+    it unless it already carries them; an item returned twice appears once,
+    as first met, with every different text it was found at under
+    ``passages``."""
     scores: Dict[Tuple[Any, Any], float] = {}
     hits: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
+    texts: Dict[Tuple[Any, Any], List[str]] = {}
     for source, reply in searches:
         for rank, hit in enumerate(reply["results"]):
             tagged = {"source": source, "span_id": reply.get("span_id"), **hit}
@@ -817,9 +823,17 @@ def fuse_hits(
                 key = (source, id(hit))
             scores[key] = scores.get(key, 0.0) + 1.0 / (PLANNED_FUSION_K + rank)
             hits.setdefault(key, tagged)
+            text = _found_text(tagged)
+            if text and text not in texts.setdefault(key, []):
+                texts[key].append(text)
     order = {key: position for position, key in enumerate(hits)}
     ranked = sorted(hits, key=lambda key: (-scores[key], order[key]))
-    return [hits[key] for key in ranked[:top_k]]
+    return [
+        {**hits[key], "passages": texts[key]}
+        if len(texts.get(key, ())) > 1
+        else hits[key]
+        for key in ranked[:top_k]
+    ]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2887,7 +2901,12 @@ class AgentDispatcher:
         return [
             (
                 sentence["text"],
-                [items[number - 1].text for number in sentence["cites"]],
+                [
+                    passage
+                    for number in sentence["cites"]
+                    for item in (items[number - 1],)
+                    for passage in item.passages or [item.text]
+                ],
             )
             for sentence in written["sentences"]
         ]

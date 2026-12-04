@@ -182,6 +182,24 @@ async def test_a_sentence_one_of_its_two_sources_supports_is_supported(
 
 
 @pytest.mark.asyncio
+async def test_a_sentence_is_checked_against_each_passage_of_a_cited_item(
+    monkeypatch, router_service
+):
+    wm, _ = _wiki(monkeypatch)
+    overview = "The drill log opens with who took part."
+    reply = _reply(sentences=SENTENCES[:1])
+    reply["results"] = [{**HITS[0], "passages": [overview, DRILL]}, *HITS[1:]]
+    router_service["unsupported"] = (overview,)
+
+    await _file(_dispatcher(router_service["client"]), reply)
+
+    assert [payload["queries"] for _, payload in router_service["seen"]] == [
+        [_text(SENTENCES[0]["text"], overview), _text(SENTENCES[0]["text"], DRILL)]
+    ]
+    assert [call[0] for call in wm.mock_calls] == ["file_answer"]
+
+
+@pytest.mark.asyncio
 async def test_an_answer_with_an_unsupported_sentence_is_not_filed(
     monkeypatch, router_service, caplog
 ):

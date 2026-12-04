@@ -39,7 +39,7 @@ ITEMS = [
         title="Snow  day\nshovelling",
         text="A man  shovels\nsnow off a driveway   while a plough passes.",
     ),
-    FoundItem(source="video", title="Night blizzard", text="y" * 900),
+    FoundItem(source="video", title="Night blizzard", text="y" * 1501),
     FoundItem(source="wiki", title="", text=""),
 ]
 ITEMS_TEXT = (
