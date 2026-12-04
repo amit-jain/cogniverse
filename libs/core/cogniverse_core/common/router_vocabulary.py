@@ -47,6 +47,19 @@ STEPS_CRITERIA: dict[RouterSteps, str] = {
     "several things found",
 }
 
+RouterWants = Literal["answer", "items"]
+
+# Asked beside the steps question, of the router's base model.
+WANTS_INSTRUCTION = (
+    "Is this a question to answer, or a description of something to find?"
+)
+WANTS_CRITERIA: dict[RouterWants, str] = {
+    "answer": "A question: asks what, why, how, who, when, whether, or to "
+    "explain, compare or summarise",
+    "items": "A description: words describing a clip, picture, recording, "
+    "page or file to find",
+}
+
 AnswerSupport = Literal["supported", "unsupported"]
 
 # Asked of a sentence of a written answer with a source it cites, as

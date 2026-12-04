@@ -128,6 +128,15 @@ SEVERAL = {
 ANSWERS.update(
     {text: {"document": 0.95, "code": 0.05, "wiki": 0.0} for text in SEVERAL}
 )
+# Queries the router binds to the notes and judges one search that asks a
+# question.
+PORT_QUESTION = "which port does the web client's server listen on by default"
+TIDE_QUESTION = "how often is the harbour tide gauge serviced"
+WANTS = {
+    f"{ROUTER_QUERY_PREFIX}{PORT_QUESTION}": 0.9,
+    f"{ROUTER_QUERY_PREFIX}{TIDE_QUESTION}": 0.9,
+}
+ANSWERS.update({text: {"document": 0.95, "code": 0.05, "wiki": 0.0} for text in WANTS})
 GLINER_ANSWERS = {
     SUMMARY_QUERY: [
         {
@@ -270,7 +279,10 @@ def _beside_warnings(caplog, source: str) -> list:
 @pytest.fixture(scope="module")
 def services():
     with (
-        recorded_gliclass_router(ANSWERS, several=SEVERAL) as (router, _),
+        recorded_gliclass_router(ANSWERS, several=SEVERAL, wants=WANTS) as (
+            router,
+            _,
+        ),
         recorded_gliner_client(
             [],
             model_name=RoutingConfigUnified(tenant_id=BOTH).gliner_model,
@@ -2235,3 +2247,300 @@ async def test_only_filed_and_index_pages_are_unanswered_without_the_writer(stac
 
     assert written == {"status": "unanswered", "missing": TIDE_COMPARISON}
     assert requests == []
+
+
+ANSWERED_REPLY_KEYS = DOCUMENT_REPLY_KEYS | {"written"}
+PORT_NOTES = [("document", "both_port_notes"), ("document", "both_heap_notes")]
+PORT_SOURCE = {
+    "n": 1,
+    "source": "document",
+    "id": "both_port_notes",
+    "title": "Web Client Notes",
+}
+
+
+def _asked(reply: dict) -> tuple:
+    gateway = reply["gateway"]
+    return (
+        gateway["complexity"],
+        gateway["steps_decision"],
+        gateway["wants_decision"],
+        gateway["routed_to"],
+    )
+
+
+async def test_a_question_is_answered_from_its_one_search_with_no_plan(
+    stack, monkeypatch
+):
+    import dspy
+
+    requests: list = []
+    events: list = []
+    remembered = _remembered_plans(monkeypatch)
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    notes = await _notes_alone(dispatcher, PORT_QUESTION, BOTH)
+    assert _notes_ids(notes["results"]) == ["both_port_notes", "both_heap_notes"]
+    dispatcher.searches.clear()
+
+    with recorded_completion_lm(
+        _lane_lm([], [_port_answer("")], events), requests
+    ) as lm:
+        with dspy.context(lm=lm):
+            reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH)
+
+    assert _asked(reply) == ("simple", "one", "answer", "document_agent")
+    assert events == [("write",)]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert set(reply) == ANSWERED_REPLY_KEYS
+    assert _tagged_ids(reply["results"]) == PORT_NOTES
+    assert reply["results_count"] == 2
+    assert reply["message"] == f"Found 2 results for '{PORT_QUESTION}'"
+    assert [
+        line.split(" - ")[0]
+        for line in _section(requests[0]["messages"][-1]["content"], "items")
+    ] == ["[1] document: Web Client Notes", "[2] document: Vespa Sizing Notes"]
+    assert reply["written"] == {
+        "status": "written",
+        "text": "The web client's server listens on port 8090. [1]",
+        "sentences": [
+            {"text": "The web client's server listens on port 8090.", "cites": [1]}
+        ],
+        "sources": [PORT_SOURCE],
+        "missing": "",
+    }
+    assert remembered == []
+
+
+async def test_a_question_missing_a_piece_gets_a_plan_a_search_and_an_answer(
+    stack, monkeypatch
+):
+    import dspy
+
+    requests: list = []
+    events: list = []
+    remembered = _remembered_plans(monkeypatch)
+    answer = _lane_lm(
+        [PORT_PLAN],
+        [
+            _port_answer("the port the code binds"),
+            _written_answer(
+                ("The notes give port 8090.", (1,)),
+                ("The code binds the same port.", (2,)),
+            ),
+        ],
+        events,
+    )
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    port_code = await _code_alone(dispatcher, PORT_SEARCH, BOTH)
+    assert _code_ids(port_code["results"]) == [WEB_SERVER, VESPA_SIZING]
+    dispatcher.searches.clear()
+
+    with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH)
+
+    assert events == [("write",), ("plan",), ("write",)]
+    assert dispatcher.searches == [
+        (BOTH, "document", "document_agent", 10),
+        (BOTH, "code", "code_search_agent", 10),
+    ]
+    planner = requests[1]["messages"][1]["content"]
+    found = planner.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
+    assert [line.split(": ")[0] for line in found.split("\n")] == [
+        "[1] document",
+        "[2] document",
+    ]
+    assert "[[ ## missing ## ]]\nthe port the code binds\n\nRespond with" in planner
+    assert set(reply) == ANSWERED_REPLY_KEYS | {"plan"}
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "written",
+        "searches": [{"query": PORT_SEARCH, "source": "code", "results_count": 2}],
+        "refused": [],
+    }
+    assert _tagged_ids(reply["results"]) == ONE_ROUND
+    assert reply["written"] == {
+        "status": "written",
+        "text": "The notes give port 8090. [1] The code binds the same port. [2]",
+        "sentences": [
+            {"text": "The notes give port 8090.", "cites": [1]},
+            {"text": "The code binds the same port.", "cites": [2]},
+        ],
+        "sources": [PORT_SOURCE, _code_source(2, port_code["results"][0])],
+        "missing": "",
+    }
+    assert remembered == [
+        (
+            PORT_QUESTION,
+            BOTH,
+            [("document", PORT_QUESTION, 2), ("code", PORT_SEARCH, 2)],
+        )
+    ]
+
+
+async def test_a_description_of_items_calls_neither_the_writer_nor_the_planner(stack):
+    import dspy
+
+    requests: list = []
+    dispatcher = _dispatcher(stack)
+    alone = await _notes_alone(dispatcher, BOUND_NOTES_QUERY, BOTH)
+
+    with recorded_completion_lm(_port_answer(""), requests) as lm:
+        with dspy.context(lm=lm):
+            reply = await dispatcher._execute_gateway_task(BOUND_NOTES_QUERY, {}, BOTH)
+
+    assert _asked(reply) == ("simple", "one", "items", "document_agent")
+    assert requests == []
+    assert set(reply) == DOCUMENT_REPLY_KEYS
+    assert _notes_ids(reply["results"]) == _notes_ids(alone["results"])
+
+
+async def test_a_question_the_writer_cannot_answer_keeps_its_hits_and_says_why(
+    stack, caplog
+):
+    import dspy
+
+    requests: list = []
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+
+    with recorded_completion_lm(RECORDED_REFUSAL, requests) as lm:
+        with dspy.context(lm=lm):
+            with caplog.at_level(logging.WARNING, logger="cogniverse_runtime"):
+                reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH)
+
+    why = "the writer answered outside its schema"
+    assert [_is_writer(request) for request in requests] == [True]
+    assert set(reply) == ANSWERED_REPLY_KEYS
+    assert reply["written"] == {"status": "unavailable", "reason": why}
+    assert _tagged_ids(reply["results"]) == PORT_NOTES
+    assert _answer_warnings(caplog) == [
+        f"No written answer for tenant {BOTH}; replying with the hits: {why}"
+    ]
+
+
+async def test_a_planner_that_fails_for_what_is_missing_leaves_the_first_answer(
+    stack, caplog, monkeypatch
+):
+    import dspy
+
+    remembered = _remembered_plans(monkeypatch)
+    events: list = []
+    answer = _lane_lm(
+        [RECORDED_REFUSAL], [_port_answer("the port the code binds")], events
+    )
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        with caplog.at_level(logging.WARNING, logger="cogniverse_runtime"):
+            reply = await dispatcher._execute_gateway_task(PORT_QUESTION, {}, BOTH)
+
+    assert events == [("write",), ("plan",)]
+    assert dispatcher.searches == [(BOTH, "document", "document_agent", 10)]
+    assert set(reply) == ANSWERED_REPLY_KEYS
+    assert reply["written"] == {
+        "status": "written",
+        "text": "The web client's server listens on port 8090. [1]",
+        "sentences": [
+            {"text": "The web client's server listens on port 8090.", "cites": [1]}
+        ],
+        "sources": [PORT_SOURCE],
+        "missing": "the port the code binds",
+    }
+    assert _tagged_ids(reply["results"]) == PORT_NOTES
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("No further search plan")
+    ] == [
+        f"No further search plan for tenant {BOTH} after an answer missing "
+        "'the port the code binds': the planner answered outside its schema"
+    ]
+    assert remembered == []
+
+
+async def test_a_question_reads_the_saved_page_beside_its_search(stack):
+    import dspy
+
+    serviced = "The tide gauge is serviced every second Friday by the electrician."
+    prompts: list = []
+
+    def answer(request):
+        user = request["messages"][-1]["content"]
+        if _is_writer(request):
+            prompts.append(user)
+            return _written_answer((serviced, (2,)))
+        # The wiki search's own query rewrite.
+        return RECORDED_REFUSAL
+
+    wiki = stack.wiki_managers(ALL)
+    schema = f"{WIKI_SCHEMA}_{ALL.replace(':', '_')}"
+    saved = wiki.save_session(
+        query=TIDE_QUESTION,
+        response=serviced,
+        entities=[],
+        agent_name="search_agent",
+    )
+    try:
+        _wait_for_documents(stack.http_port, schema, len(ALL_PAGES) + 2)
+        dispatcher = _dispatcher(stack)
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            reply = await dispatcher._execute_gateway_task(TIDE_QUESTION, {}, ALL)
+    finally:
+        wiki.delete_page(saved.doc_id)
+        _wait_for_documents(stack.http_port, schema, len(ALL_PAGES) + 1)
+
+    title = f"Session — {TIDE_QUESTION}"
+    assert _asked(reply) == ("simple", "one", "answer", "document_agent")
+    assert [line.split(" - ")[0] for line in _section(prompts[0], "items")] == [
+        "[1] document: Harbour Office Notes",
+        f"[2] wiki: {title}",
+    ]
+    assert [
+        (hit["source"], flat.get("page_type"), flat.get("origin"))
+        for hit in reply["results"]
+        for flat in (_flatten_search_hit(hit),)
+    ] == [
+        ("document", None, None),
+        ("wiki", "session", "saved"),
+        ("wiki", "session", "filed"),
+        ("wiki", "index", None),
+    ]
+    assert reply["written"] == {
+        "status": "written",
+        "text": f"{serviced} [2]",
+        "sentences": [{"text": serviced, "cites": [2]}],
+        "sources": [
+            {
+                "n": 2,
+                "source": "wiki",
+                "id": f"id:wiki_content:{schema}::{saved.doc_id}",
+                "title": title,
+            }
+        ],
+        "missing": "",
+    }
+
+
+async def test_concurrent_questions_each_get_an_answer_from_their_own_hits(stack):
+    import dspy
+
+    def answer(request):
+        items = _section(request["messages"][-1]["content"], "items")
+        return _written_answer((f"read {items[0].split(' - ')[0]}", (1,)))
+
+    dispatcher = _dispatcher(stack)
+    asked = [(PORT_QUESTION, BOTH), (TIDE_QUESTION, ALL)] * 3
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        replies = await asyncio.gather(
+            *(
+                dispatcher._execute_gateway_task(query, {}, tenant)
+                for query, tenant in asked
+            )
+        )
+
+    assert [
+        (reply["written"]["text"], reply["written"]["sources"][0]["id"])
+        for reply in replies
+    ] == [
+        ("read [1] document: Web Client Notes [1]", "both_port_notes"),
+        ("read [1] document: Harbour Office Notes [1]", "all_tide_notes"),
+    ] * 3

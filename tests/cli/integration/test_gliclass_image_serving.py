@@ -294,6 +294,41 @@ def test_the_base_model_tells_a_sentences_own_source_from_another(served):
     assert either == []
 
 
+WANTS_AN_ANSWER = [
+    "how long did the object store take to restore in the last drill",
+    "what does the man use to start the fire and what colour is his shirt",
+    "why did eleven jobs end up dead last week",
+]
+WANTS_ITEMS = [
+    "knife spark campfire",
+    "church bell ringing in a narrow street",
+    "athlete spinning inside a netted cage before letting a discus go",
+]
+
+
+def test_the_base_model_tells_a_question_from_a_description_of_items(served):
+    from cogniverse_core.common.models.model_loaders import (
+        GliclassQuestion,
+        RemoteGliclassClient,
+    )
+    from cogniverse_core.common.router_vocabulary import (
+        ROUTER_QUERY_PREFIX,
+        WANTS_CRITERIA,
+        WANTS_INSTRUCTION,
+    )
+
+    queries = WANTS_AN_ANSWER + WANTS_ITEMS
+    (answers,) = RemoteGliclassClient(served, REFERENCE["model"]).classify_questions(
+        [f"{ROUTER_QUERY_PREFIX}{query}" for query in queries],
+        [GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, None)],
+    )
+
+    assert [
+        "answer" if answer["answer"] > answer["items"] else "items"
+        for answer in answers
+    ] == ["answer"] * 3 + ["items"] * 3
+
+
 def test_a_request_over_the_character_limit_is_refused_and_the_next_is_served(
     served,
 ):

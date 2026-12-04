@@ -39,6 +39,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_SOURCES,
     STEPS_CRITERIA,
     STEPS_INSTRUCTION,
+    WANTS_CRITERIA,
+    WANTS_INSTRUCTION,
 )
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
@@ -193,6 +195,21 @@ class StepsDecision:
     decision: StepsDecisionName
     several: Optional[float]
     adapter_id: Optional[str] = None
+
+
+WantsDecisionName = Literal[
+    "answer", "items", "router_off", "router_unavailable", "adapter_unavailable"
+]
+
+
+@dataclass(frozen=True)
+class WantsDecision:
+    """Whether a query asks a question to answer or describes items to find;
+    ``answer`` is that label's probability, None when the router did not
+    answer."""
+
+    decision: WantsDecisionName
+    answer: Optional[float]
 
 
 def decide_source(
@@ -392,6 +409,17 @@ class GatewayOutput(AgentOutput):
         None,
         description="The router's probability that the query needs several steps",
     )
+    wants_decision: Optional[WantsDecisionName] = Field(
+        None,
+        description=(
+            "Whether the router judged the query a question to answer or a "
+            "description of items to find; None when the tenant serves no source"
+        ),
+    )
+    wants_answer_probability: Optional[float] = Field(
+        None,
+        description="The router's probability that the query asks a question",
+    )
 
 
 class GatewayDeps(AgentDeps):
@@ -489,13 +517,13 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
 
     def _ask_router(
         self, binding: RouterBinding, query: str
-    ) -> Tuple[RouterDecision, StepsDecision]:
-        """The router's source decision and steps decision for ``query``.
+    ) -> Tuple[RouterDecision, StepsDecision, WantsDecision]:
+        """The router's source, steps and wants decisions for ``query``.
         Blocking: one HTTP call carrying every question the router is asked
         (the source question when it chooses the tenant's source, the steps
-        question whenever it is on). A call that fails leaves both
+        and wants questions whenever it is on). A call that fails leaves all
         undecided: GLiNER chooses the source and the query is taken as one
-        search."""
+        search for items."""
         source_adapter = binding.adapter[0] if binding.adapter else None
         steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
         single = len(binding.labels) == 1
@@ -507,10 +535,15 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         else:
             routed = RouterDecision("router_off", None, (), 0.0, {}, None)
         if binding.client is None:
-            return routed, StepsDecision("router_off", None)
+            return (
+                routed,
+                StepsDecision("router_off", None),
+                WantsDecision("router_off", None),
+            )
         ask_source = not single and binding.adapter is not None
         questions = [
-            GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter)
+            GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter),
+            GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, None),
         ]
         if ask_source:
             questions.insert(
@@ -523,13 +556,14 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         except GliclassAdapterUnavailable as exc:
             logger.error(
                 "Router adapter unavailable; GLiNER decides, query taken as "
-                "one search: %s",
+                "one search for items: %s",
                 exc,
             )
             failed = "adapter_unavailable"
         except Exception as exc:
             logger.error(
-                "Router unavailable; GLiNER decides, query taken as one search: %s",
+                "Router unavailable; GLiNER decides, query taken as one "
+                "search for items: %s",
                 exc,
             )
             failed = "router_unavailable"
@@ -538,7 +572,11 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         if failed is not None:
             if ask_source:
                 routed = RouterDecision(failed, None, (), 0.0, {}, source_adapter)
-            return routed, StepsDecision(failed, None, steps_adapter)
+            return (
+                routed,
+                StepsDecision(failed, None, steps_adapter),
+                WantsDecision(failed, None),
+            )
         if ask_source:
             (probabilities,) = answers[0]
             decision, modality, detected, confidence = decide_source(
@@ -547,11 +585,18 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             routed = RouterDecision(
                 decision, modality, detected, confidence, probabilities, source_adapter
             )
-        (steps,) = answers[-1]
-        return routed, StepsDecision(
-            "several" if steps["several"] > steps["one"] else "one",
-            steps["several"],
-            steps_adapter,
+        (steps,), (wants,) = answers[-2:]
+        return (
+            routed,
+            StepsDecision(
+                "several" if steps["several"] > steps["one"] else "one",
+                steps["several"],
+                steps_adapter,
+            ),
+            WantsDecision(
+                "answer" if wants["answer"] > wants["items"] else "items",
+                wants["answer"],
+            ),
         )
 
     def _load_artifact(self) -> None:
@@ -911,6 +956,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         entity_extraction_failed: bool = False,
         routed: Optional[RouterDecision] = None,
         steps: Optional[StepsDecision] = None,
+        wants: Optional[WantsDecision] = None,
     ) -> None:
         """Emit a cogniverse.routing span with the gateway's decision.
 
@@ -966,6 +1012,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         "steps_decision": steps.decision if steps else None,
                         "steps_adapter_id": steps.adapter_id if steps else None,
                         "steps_several_probability": (steps.several if steps else None),
+                        "wants_decision": wants.decision if wants else None,
+                        "wants_answer_probability": (wants.answer if wants else None),
                     },
                     operation=OP_ROUTING,
                 )
@@ -994,10 +1042,10 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             self._extract_entities, input.query, thresholds.gliner
         )
         router = self._router
-        routed, steps = (
+        routed, steps, wants = (
             await asyncio.to_thread(self._ask_router, router, input.query)
             if router is not None
-            else (None, None)
+            else (None, None, None)
         )
         several_steps = steps is not None and steps.decision == "several"
         if routed is not None and routed.modality is not None:
@@ -1089,6 +1137,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             entity_extraction_failed=entity_extraction_failed,
             routed=routed,
             steps=steps,
+            wants=wants,
         )
 
         return GatewayOutput(
@@ -1107,6 +1156,8 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             router_probabilities=dict(routed.probabilities) if routed else {},
             steps_decision=steps.decision if steps is not None else None,
             steps_several_probability=steps.several if steps is not None else None,
+            wants_decision=wants.decision if wants is not None else None,
+            wants_answer_probability=wants.answer if wants is not None else None,
         )
 
     def _build_complex_reasoning(

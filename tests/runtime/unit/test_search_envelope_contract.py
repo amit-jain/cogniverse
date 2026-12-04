@@ -251,6 +251,7 @@ class TestTheGatewayResponseDoesNotSpreadTheRewrite:
             "gliner_threshold": routed.gliner_threshold,
             "router_decision": "bound",
             "steps_decision": "one",
+            "wants_decision": None,
         }
         assert final["results"] == [_HIT]
         assert final["modality"] == "video"

@@ -26,6 +26,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_QUERY_PREFIX,
     STEPS_CRITERIA,
     STEPS_INSTRUCTION,
+    WANTS_CRITERIA,
+    WANTS_INSTRUCTION,
 )
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -243,6 +245,14 @@ def _steps_question(adapter=None) -> dict:
     }
 
 
+def _wants_question() -> dict:
+    return {
+        "instruction": WANTS_INSTRUCTION,
+        "labels": dict(WANTS_CRITERIA),
+        "adapter": None,
+    }
+
+
 def _source_question(sources, adapter) -> dict:
     return {
         "instruction": ROUTER_INSTRUCTION,
@@ -291,6 +301,7 @@ async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapte
             "man lifting",
             _source_question(("video", "document"), (adapter_id, adapter.adapter_uri)),
             _steps_question(),
+            _wants_question(),
         )
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
@@ -322,7 +333,7 @@ async def test_the_router_is_on_for_a_tenant_with_no_routing_config(
     ] == [
         (
             [f"{ROUTER_QUERY_PREFIX}man lifting"],
-            [ROUTER_INSTRUCTION, STEPS_INSTRUCTION],
+            [ROUTER_INSTRUCTION, STEPS_INSTRUCTION, WANTS_INSTRUCTION],
         )
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
@@ -352,6 +363,7 @@ async def test_code_and_wiki_queries_route_to_their_search_agents(
         [
             {source: ROUTER_CRITERIA[source] for source in ("video", "code", "wiki")},
             dict(STEPS_CRITERIA),
+            dict(WANTS_CRITERIA),
         ]
     ] * 2
     assert (_routed(code), _routed(wiki)) == (
@@ -381,7 +393,11 @@ async def test_a_notes_only_tenant_searches_its_documents_without_the_router(
 
     assert _binding(agent) == (["document"], True, None, None, None, None)
     assert services["sent"] == [
-        _request("what memory limit does the router sidecar get", _steps_question())
+        _request(
+            "what memory limit does the router sidecar get",
+            _steps_question(),
+            _wants_question(),
+        )
     ]
     assert _routed(out) == ("single_source", "document", "simple", "document_agent")
     assert out.steps_decision == "one"
@@ -412,8 +428,10 @@ async def test_with_the_router_off_gliner_decides_among_the_tenants_sources(
     assert _binding(agent) == (["code", "wiki"], router, None, None, None, None)
     assert services["sent"] == (
         [
-            _request("the wiki page about the reel", _steps_question()),
-            _request("a yellow t", _steps_question()),
+            _request(
+                "the wiki page about the reel", _steps_question(), _wants_question()
+            ),
+            _request("a yellow t", _steps_question(), _wants_question()),
         ]
         if router
         else []
@@ -510,14 +528,14 @@ async def test_concurrent_tenants_each_route_over_their_own_sources(
         [
             (
                 f"{ROUTER_QUERY_PREFIX}man lifting",
-                [("video", "document"), ("one", "several")],
+                [("video", "document"), ("one", "several"), ("answer", "items")],
             )
         ]
         * 6
         + [
             (
                 f"{ROUTER_QUERY_PREFIX}{CODE_QUERY}",
-                [("video", "code", "wiki"), ("one", "several")],
+                [("video", "code", "wiki"), ("one", "several"), ("answer", "items")],
             )
         ]
         * 6
@@ -591,8 +609,9 @@ async def test_every_tenant_is_asked_about_steps_with_the_shared_steps_adapter(
             "man lifting",
             _source_question(("video", "document"), source),
             _steps_question(steps),
+            _wants_question(),
         ),
-        _request("man lifting", _steps_question(steps)),
+        _request("man lifting", _steps_question(steps), _wants_question()),
     ]
     assert [(_routed(out), out.steps_decision) for out in outs] == [
         (("bound", "video", "simple", "search_agent"), "one"),

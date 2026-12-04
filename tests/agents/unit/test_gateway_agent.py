@@ -865,6 +865,8 @@ ROUTER_ONLY_FIELDS = {
     "router_probabilities",
     "steps_decision",
     "steps_several_probability",
+    "wants_decision",
+    "wants_answer_probability",
     "reasoning",
 }
 # Realistic searches worded with "report", "then", "next", "merge" or repeated "and".
@@ -926,6 +928,19 @@ def _routed_gateway(
 
 def _adapter_named(adapter):
     return {"id": adapter[0], "uri": adapter[1]} if adapter else None
+
+
+def _wants_question():
+    from cogniverse_core.common.router_vocabulary import (
+        WANTS_CRITERIA,
+        WANTS_INSTRUCTION,
+    )
+
+    return {
+        "instruction": WANTS_INSTRUCTION,
+        "labels": dict(WANTS_CRITERIA),
+        "adapter": None,
+    }
 
 
 def _source_question(labels, adapter=ROUTER_ADAPTER):
@@ -1046,6 +1061,7 @@ class TestIndexRouter:
                 query,
                 _source_question(_router_labels(*ALL_INDEXES)),
                 _steps_question(),
+                _wants_question(),
             )
         ]
         assert (
@@ -1058,6 +1074,8 @@ class TestIndexRouter:
             out.router_probabilities,
             out.steps_decision,
             out.steps_several_probability,
+            out.wants_decision,
+            out.wants_answer_probability,
         ) == (
             "video",
             ["video"],
@@ -1068,7 +1086,64 @@ class TestIndexRouter:
             probs,
             "one",
             0.0,
+            "items",
+            0.0,
         )
+
+    async def test_a_question_is_one_search_that_wants_an_answer(self):
+        import json
+
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "how long did the object store take to restore in the last drill"
+        probs = {"video": 0.01, "image": 0.01, "audio": 0.01, "document": 0.97}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): probs}, wants={_prefixed(query): 0.84}
+            ) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            agent = _routed_gateway(client, gliner)
+            out = await _route(agent, query)
+
+        assert (
+            out.modality,
+            out.complexity,
+            out.routed_to,
+            out.steps_decision,
+            out.wants_decision,
+            out.wants_answer_probability,
+        ) == ("document", "simple", "document_agent", "one", "answer", 0.84)
+        span = json.loads(
+            _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
+                "output.value"
+            ]
+        )
+        assert (span["wants_decision"], span["wants_answer_probability"]) == (
+            "answer",
+            0.84,
+        )
+
+    async def test_an_even_wants_answer_is_taken_as_items(self):
+        from tests.utils.recorded_endpoints import (
+            recorded_gliclass_router,
+            recorded_gliner_client,
+        )
+
+        query = "restore drill"
+        probs = {"video": 0.01, "image": 0.01, "audio": 0.01, "document": 0.97}
+        with (
+            recorded_gliclass_router(
+                {_prefixed(query): probs}, wants={_prefixed(query): 0.5}
+            ) as (client, _),
+            recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
+        ):
+            out = await _route(_routed_gateway(client, gliner), query)
+
+        assert (out.wants_decision, out.wants_answer_probability) == ("items", 0.5)
 
     async def test_a_query_the_router_judges_several_steps_is_searched_then_planned(
         self,
@@ -1359,7 +1434,7 @@ class TestIndexRouter:
         assert [
             [list(question["labels"]) for question in request["questions"]]
             for request in sent
-        ] == [[["video", "audio", "document"], ["one", "several"]]]
+        ] == [[["video", "audio", "document"], ["one", "several"], ["answer", "items"]]]
         assert (out.modality, out.routed_to, out.router_decision) == (
             "video",
             "search_agent",
@@ -1381,7 +1456,9 @@ class TestIndexRouter:
                 "a yellow t",
             )
 
-        assert sent == [_router_request("a yellow t", _steps_question())]
+        assert sent == [
+            _router_request("a yellow t", _steps_question(), _wants_question())
+        ]
         assert (
             out.modality,
             out.detected_modalities,
@@ -1459,6 +1536,11 @@ class TestIndexRouter:
             None,
             None,
         )
+        assert (routed.wants_decision, routed.wants_answer_probability) == steps
+        assert (unrouted.wants_decision, unrouted.wants_answer_probability) == (
+            None,
+            None,
+        )
         span = json.loads(
             _span_attributes(agent.telemetry_manager, "cogniverse.routing")[
                 "output.value"
@@ -1510,7 +1592,9 @@ class TestIndexRouter:
             )
             out = await _route(agent, query)
 
-        assert sent == [_router_request(query, _steps_question(steps_adapter))]
+        assert sent == [
+            _router_request(query, _steps_question(steps_adapter), _wants_question())
+        ]
         assert (
             out.modality,
             out.router_decision,
@@ -1586,8 +1670,15 @@ class TestIndexRouter:
         several = {
             _prefixed(query): 0.9 if i % 2 else 0.1 for i, query in enumerate(queries)
         }
+        wants = {
+            _prefixed(query): 0.8 if i % 4 < 2 else 0.2
+            for i, query in enumerate(queries)
+        }
         with (
-            recorded_gliclass_router(answers, several=several) as (client, sent),
+            recorded_gliclass_router(answers, several=several, wants=wants) as (
+                client,
+                sent,
+            ),
             recorded_gliner_client([], model_name=GLINER_MODEL) as gliner,
         ):
             agent = _routed_gateway(client, gliner)
@@ -1596,12 +1687,16 @@ class TestIndexRouter:
         assert sorted(
             (request["queries"][0], [len(q["labels"]) for q in request["questions"]])
             for request in sent
-        ) == sorted((_prefixed(query), [4, 2]) for query in queries)
+        ) == sorted((_prefixed(query), [4, 2, 2]) for query in queries)
         assert [(out.query, out.modality) for out in outs] == list(
             zip(queries, winners)
         )
         assert [(out.steps_decision, out.complexity) for out in outs] == [
             ("several", "complex") if i % 2 else ("one", "simple")
+            for i in range(len(queries))
+        ]
+        assert [(out.wants_decision, out.wants_answer_probability) for out in outs] == [
+            ("answer", 0.8) if i % 4 < 2 else ("items", 0.2)
             for i in range(len(queries))
         ]
 

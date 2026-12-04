@@ -205,6 +205,7 @@ class TestGatewayOrchestrationHandoff:
             "gliner_threshold": 0.3,
             "router_decision": "bound",
             "steps_decision": "one",
+            "wants_decision": None,
         }
         assert result["gateway"]["confidence"] == 0.9
         # Assert on the SHAPE the dispatcher must build, not on the literal
@@ -322,6 +323,7 @@ class TestGatewayOrchestrationHandoff:
             "gliner_threshold": 0.3,
             "router_decision": None,
             "steps_decision": None,
+            "wants_decision": None,
         }
         assert result["results_count"] == 3
         assert result["results"] == downstream_answer["results"]
@@ -394,6 +396,7 @@ class TestGatewayOrchestrationHandoff:
             "gliner_threshold": 0.35,
             "router_decision": "top2",
             "steps_decision": None,
+            "wants_decision": None,
         }
         assert result["gateway_context"]["modality"] == "both"
         # Strong shape assertion: the dispatcher must thread through every

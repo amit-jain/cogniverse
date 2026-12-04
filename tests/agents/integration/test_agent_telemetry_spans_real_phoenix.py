@@ -512,6 +512,8 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
             "router_probabilities": {},
             "steps_decision": None,
             "steps_several_probability": None,
+            "wants_decision": None,
+            "wants_answer_probability": None,
         }
 
         await asyncio.sleep(2)
@@ -593,6 +595,8 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "steps_decision": None,
                 "steps_adapter_id": None,
                 "steps_several_probability": None,
+                "wants_decision": None,
+                "wants_answer_probability": None,
             },
             "operation": OP_ROUTING,
             "modality": None,

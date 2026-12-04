@@ -163,8 +163,11 @@ GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
 GLICLASS_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 
 
-def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several):
-    from cogniverse_core.common.router_vocabulary import STEPS_CRITERIA
+def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several, wants):
+    from cogniverse_core.common.router_vocabulary import (
+        STEPS_CRITERIA,
+        WANTS_CRITERIA,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -195,6 +198,14 @@ def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several):
                             {
                                 "one": 1.0 - several.get(text, 0.0),
                                 "several": several.get(text, 0.0),
+                            }
+                            for text in request["queries"]
+                        ]
+                    elif labels == list(WANTS_CRITERIA):
+                        predictions = [
+                            {
+                                "answer": wants.get(text, 0.0),
+                                "items": 1.0 - wants.get(text, 0.0),
                             }
                             for text in request["queries"]
                         ]
@@ -232,14 +243,18 @@ def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several):
 
 
 @contextmanager
-def recorded_gliclass_router(answers, *, unavailable_adapters=None, several=None):
+def recorded_gliclass_router(
+    answers, *, unavailable_adapters=None, several=None, wants=None
+):
     """Yield ``(client, requests)``: the production ``RemoteGliclassClient``
     over a router service answering every question of a request, and the
     list of request bodies the service received. A source question is
     answered per text with ``answers[text]`` (label probabilities, returned
     for the labels the question names, in its order); the one-search or
     several-steps question with ``several[text]`` as the probability of
-    several steps, 0.0 for a text it does not name. A request naming an
+    several steps, 0.0 for a text it does not name; the answer-or-items
+    question with ``wants[text]`` as the probability of a question to answer,
+    0.0 for a text it does not name. A request naming an
     adapter id in ``unavailable_adapters`` is answered with the service's
     424."""
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
@@ -248,7 +263,9 @@ def recorded_gliclass_router(answers, *, unavailable_adapters=None, several=None
     port = _free_port()
     server = ThreadingHTTPServer(
         ("127.0.0.1", port),
-        _gliclass_handler(answers, requests, unavailable_adapters or {}, several or {}),
+        _gliclass_handler(
+            answers, requests, unavailable_adapters or {}, several or {}, wants or {}
+        ),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

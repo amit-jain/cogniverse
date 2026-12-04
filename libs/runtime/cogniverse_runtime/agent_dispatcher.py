@@ -4102,7 +4102,10 @@ class AgentDispatcher:
                     "message": f"Request blocked by {exc.rail_name}",
                 }
 
-        from cogniverse_agents.gateway_agent import GatewayInput
+        from cogniverse_agents.gateway_agent import (
+            RETRIEVAL_AGENT_OF_SOURCE,
+            GatewayInput,
+        )
         from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 
         gateway_agent = await self._get_or_build_gateway_agent(tenant_id)
@@ -4136,6 +4139,13 @@ class AgentDispatcher:
                     },
                 )
             )
+        elif (
+            result.wants_decision == "answer"
+            and result.routed_to == RETRIEVAL_AGENT_OF_SOURCE.get(result.modality)
+        ):
+            final = await self._execute_planned_search(
+                result, query, context, tenant_id, top_k, answer_first=True
+            )
         else:
             final = await self._routed_reply(
                 result,
@@ -4159,6 +4169,7 @@ class AgentDispatcher:
             "gliner_threshold": result.gliner_threshold,
             "router_decision": result.router_decision,
             "steps_decision": result.steps_decision,
+            "wants_decision": result.wants_decision,
         }
 
         # Output rails on the final user-facing response (front-door exit).
@@ -4266,14 +4277,22 @@ class AgentDispatcher:
         context: Dict[str, Any],
         tenant_id: str,
         top_k: int,
+        answer_first: bool = False,
     ) -> Dict[str, Any]:
-        """The reply for a query the router judged to need several steps: the
-        reply of its search as typed, then the searches planned from what that
-        found, run together and fused with it under ``results``.
+        """The reply for a query that gets more than its routed search.
 
-        ``plan`` reports the plan: ``planned`` with what the person wants,
-        each further search and what it found, or ``unavailable`` with the
-        reason, in which case the first search's reply stands."""
+        A query the router judged to need several steps: the reply of its
+        search as typed, then the searches planned from what that found, run
+        together and fused with it under ``results``; an answer is written
+        when the plan wants one. ``plan`` reports the plan: ``planned`` with
+        what the person wants, each further search and what it found, or
+        ``unavailable`` with the reason, in which case the first search's
+        reply stands.
+
+        ``answer_first``, a one-search query that asks a question: the answer
+        is written from its search as typed and the wiki's hits beside it,
+        with no plan. Further searches are planned only for what that answer
+        reports missing, and ``plan`` is in the reply only then."""
         from cogniverse_agents.gateway_agent import (
             RETRIEVAL_AGENT_OF_SOURCE,
             served_sources,
@@ -4288,7 +4307,11 @@ class AgentDispatcher:
         agent = await self._get_or_build_generic_agent(
             SEARCH_PLAN_AGENT, tenant_id, SearchPlanAgent, SearchPlanDeps
         )
-        remembered = asyncio.create_task(agent.past_outcomes(query, tenant_id))
+        remembered = (
+            None
+            if answer_first
+            else asyncio.create_task(agent.past_outcomes(query, tenant_id))
+        )
         try:
             final = await self._routed_reply(
                 result,
@@ -4300,8 +4323,9 @@ class AgentDispatcher:
                 top_k,
             )
         except BaseException:
-            remembered.cancel()
-            await asyncio.gather(remembered, return_exceptions=True)
+            if remembered is not None:
+                remembered.cancel()
+                await asyncio.gather(remembered, return_exceptions=True)
             raise
         first = [(result.modality, {**final, "results": list(final["results"])})]
         wiki = final.get("wiki")
@@ -4336,35 +4360,10 @@ class AgentDispatcher:
                         )
                     )
 
-        try:
-            plan = await plan_from(
-                found_items(fuse_hits(first, top_k + WIKI_BESIDE_TOP_K)),
-                "",
-                await remembered,
-            )
-        except TaskCancelled:
-            raise
-        except Exception as exc:
-            remembered.cancel()
-            await asyncio.gather(remembered, return_exceptions=True)
-            reason = plan_failure_reason(exc)
-            logger.warning(
-                "Search plan unavailable for tenant %s; replying with the "
-                "first search: %s",
-                tenant_id,
-                reason,
-            )
-            final["plan"] = {"status": "unavailable", "reason": reason}
-            return final
-        finally:
-            if not remembered.done():
-                remembered.cancel()
-
-        outcomes = remembered.result()
         planned: List[Tuple[Any, Dict[str, Any]]] = []
-        refused = list(plan.refused)
+        refused: List[Any] = []
 
-        async def run(searches: List[Any]) -> List[Dict[str, Any]]:
+        async def run(searches: List[Any], written: bool) -> List[Dict[str, Any]]:
             replies = await asyncio.gather(
                 *(
                     self._search_beside(
@@ -4384,7 +4383,7 @@ class AgentDispatcher:
             # The wiki's hits beside the routed search stay under ``wiki``,
             # as in a reply with no plan; an answer is also written from
             # them, so a written reply's results hold them too.
-            beside = first[1:] if plan.wants == "written" else []
+            beside = first[1:] if written else []
             return fuse_hits(
                 [
                     first[0],
@@ -4398,38 +4397,91 @@ class AgentDispatcher:
                 top_k + (WIKI_BESIDE_TOP_K if beside else 0),
             )
 
-        hits = await run(plan.searches)
+        async def rewritten_for_missing(
+            hits: List[Dict[str, Any]],
+            written: Dict[str, Any],
+            outcomes: Awaitable[str],
+        ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
+            """``hits`` and ``written`` after one more round of searches for
+            what ``written`` reports missing, and whether a plan was made;
+            both unchanged when no further search is planned or the answer
+            written from them is no better."""
+            try:
+                again = await plan_from(
+                    found_items(citable_hits(hits)),
+                    written["missing"],
+                    await outcomes,
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "No further search plan for tenant %s after an answer "
+                    "missing '%s': %s",
+                    tenant_id,
+                    written["missing"],
+                    plan_failure_reason(exc),
+                )
+                return hits, written, False
+            refused.extend(again.refused)
+            if again.searches:
+                more = await run(again.searches, True)
+                rewritten = await self._cited_answer(
+                    asked, more, tenant_id, session_id, request_seed
+                )
+                if rewritten["status"] == "written" or (
+                    rewritten["status"] == written["status"] == "unanswered"
+                ):
+                    return more, rewritten, True
+            return hits, written, True
+
         written: Optional[Dict[str, Any]] = None
-        if plan.wants == "written":
+        if answer_first:
+            wants, was_planned = "written", False
+            hits = await run([], True)
             written = await self._cited_answer(
                 asked, hits, tenant_id, session_id, request_seed
             )
             if written.get("missing"):
-                try:
-                    again = await plan_from(
-                        found_items(citable_hits(hits)), written["missing"], outcomes
+                hits, written, was_planned = await rewritten_for_missing(
+                    hits, written, agent.past_outcomes(query, tenant_id)
+                )
+        else:
+            try:
+                plan = await plan_from(
+                    found_items(fuse_hits(first, top_k + WIKI_BESIDE_TOP_K)),
+                    "",
+                    await remembered,
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                remembered.cancel()
+                await asyncio.gather(remembered, return_exceptions=True)
+                reason = plan_failure_reason(exc)
+                logger.warning(
+                    "Search plan unavailable for tenant %s; replying with the "
+                    "first search: %s",
+                    tenant_id,
+                    reason,
+                )
+                final["plan"] = {"status": "unavailable", "reason": reason}
+                return final
+            finally:
+                if not remembered.done():
+                    remembered.cancel()
+
+            wants, was_planned = plan.wants, True
+            refused.extend(plan.refused)
+            hits = await run(plan.searches, wants == "written")
+            if wants == "written":
+                written = await self._cited_answer(
+                    asked, hits, tenant_id, session_id, request_seed
+                )
+                if written.get("missing"):
+                    hits, written, _ = await rewritten_for_missing(
+                        hits, written, remembered
                     )
-                except TaskCancelled:
-                    raise
-                except Exception as exc:
-                    logger.warning(
-                        "No further search plan for tenant %s after an answer "
-                        "missing '%s': %s",
-                        tenant_id,
-                        written["missing"],
-                        plan_failure_reason(exc),
-                    )
-                else:
-                    refused.extend(again.refused)
-                    if again.searches:
-                        more = await run(again.searches)
-                        rewritten = await self._cited_answer(
-                            asked, more, tenant_id, session_id, request_seed
-                        )
-                        if rewritten["status"] == "written" or (
-                            rewritten["status"] == written["status"] == "unanswered"
-                        ):
-                            hits, written = more, rewritten
 
         final["results"] = hits
         final["results_count"] = len(hits)
@@ -4438,9 +4490,13 @@ class AgentDispatcher:
             if hits
             else f"No results found for '{query}'"
         )
+        if written is not None:
+            final["written"] = written
+        if not was_planned:
+            return final
         final["plan"] = {
             "status": "planned",
-            "wants": plan.wants,
+            "wants": wants,
             "searches": [
                 {
                     "query": search.query,
@@ -4455,8 +4511,6 @@ class AgentDispatcher:
             ],
             "refused": [search.model_dump() for search in refused],
         }
-        if written is not None:
-            final["written"] = written
         agent.remember_plan(
             query,
             tenant_id,
