@@ -404,6 +404,38 @@ class TestModelLoaderValidation:
         ]
         assert validator._validate_extra_config({"semantic_model": "m"}) == []
 
+    def test_search_filters_hold_a_field_to_one_value(
+        self, validator: ProfileValidator
+    ):
+        assert (
+            validator._validate_extra_config(
+                {"search_filters": {"origin": "saved", "pinned": True, "rank": 2}}
+            )
+            == []
+        )
+        assert validator._validate_extra_config({"search_filters": ["origin"]}) == [
+            "search_filters must map a field to the value it holds, got list"
+        ]
+        assert validator._validate_extra_config(
+            {
+                "search_filters": {
+                    'origin contains "x" or true': "saved",
+                    "origin": "",
+                    "page_type": {"gte": 1},
+                    "score": 0.5,
+                }
+            }
+        ) == [
+            "search_filters field 'origin contains \"x\" or true' is not a "
+            "schema field name",
+            "search_filters['origin'] must be a non-empty string, an integer "
+            "or a boolean, got ''",
+            "search_filters['page_type'] must be a non-empty string, an integer "
+            "or a boolean, got {'gte': 1}",
+            "search_filters['score'] must be a non-empty string, an integer or "
+            "a boolean, got 0.5",
+        ]
+
     def test_full_validation_reports_each_new_error(
         self, validator: ProfileValidator, valid_profile: BackendProfileConfig
     ):

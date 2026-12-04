@@ -492,6 +492,25 @@ def _validate_filter_field_name(field_name: object) -> str:
     return field_name
 
 
+def _with_profile_filters(
+    profile_name: str,
+    profile_config: Mapping[str, Any],
+    filters: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """``filters`` under the profile's ``search_filters``: a field the profile
+    restricts is restricted on every search through it, whatever the request
+    asks of that field."""
+    fixed = profile_config.get("search_filters")
+    if fixed is None:
+        return dict(filters or {})
+    if not isinstance(fixed, Mapping):
+        raise ValueError(
+            f"Profile '{profile_name}' search_filters must map a field to the "
+            f"value it holds, got {type(fixed).__name__}"
+        )
+    return {**(filters or {}), **fixed}
+
+
 def _visit_page(
     visit_url: str, params: Dict[str, Any], continuation: List[str]
 ) -> Iterator[Dict[str, Any]]:
@@ -1588,6 +1607,7 @@ class VespaSearchBackend(SearchBackend):
                 f"Profile '{profile_name}' declares no 'type'; cannot type its hits"
             )
         content_type = declared_type
+        filters = _with_profile_filters(profile_name, profile_config, filters)
         requested_result_granularity = query_dict.get("result_granularity")
         result_granularity = resolve_result_granularity(
             profile_config, requested_result_granularity

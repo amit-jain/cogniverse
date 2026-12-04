@@ -93,12 +93,12 @@ def wiki_manager(vespa_instance, monkeypatch):
     mgr = WikiManager(
         backend_resolver=lambda: backend, tenant_id=tenant_id, schema_name=tenant_schema
     )
-    yield mgr, wm_mod
+    yield mgr, wm_mod, cm
     BackendRegistry._backend_instances.clear()
 
 
 def test_wiki_search_returns_a_fed_page(wiki_manager):
-    mgr, _ = wiki_manager
+    mgr, _, _ = wiki_manager
 
     mgr.save_session(
         query="what is colpali",
@@ -164,3 +164,50 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
     assert report["total_pages"] == 5  # 2 topics + 2 sessions + 1 index
     assert report["orphan_pages"] == []  # both topics are cross-referenced
     assert report["issues_found"] == 0
+
+
+def test_a_wiki_profile_held_to_saved_pages_searches_only_those(wiki_manager):
+    import json
+
+    from cogniverse_foundation.config.unified_config import BackendProfileConfig
+
+    mgr, _, cm = wiki_manager
+    shipped = json.loads(Path("configs/config.json").read_text())["backend"][
+        "profiles"
+    ]["wiki_semantic"]
+    cm.add_backend_profile(
+        BackendProfileConfig.from_dict(
+            "wiki_semantic", {**shipped, "search_filters": {"origin": "saved"}}
+        ),
+        tenant_id=mgr._tenant_id,
+        service="backend",
+    )
+
+    mgr.save_session(
+        query="what is colpali",
+        response="ColPali is a late-interaction visual document retrieval model.",
+        entities=["ColPali"],
+        agent_name="search_agent",
+        origin="filed",
+    )
+    mgr.save_session(
+        query="what is whisper",
+        response="Whisper is an automatic speech recognition model by OpenAI.",
+        entities=["Whisper"],
+        agent_name="search_agent",
+        origin="saved",
+    )
+    time.sleep(2)
+
+    # The filed pages match this query's text best and are still left out.
+    results = mgr.search("ColPali visual document retrieval", top_k=5)
+    assert sorted((r["page_type"], r["origin"], r["title"]) for r in results) == [
+        ("session", "saved", "Session — what is whisper"),
+        ("topic", "saved", "Whisper"),
+    ]
+
+    # The pages left out of search are still enumerated for the index.
+    mgr._rebuild_index()
+    index_md = mgr.get_index()
+    assert "- **ColPali**" in index_md
+    assert "- **Whisper**" in index_md

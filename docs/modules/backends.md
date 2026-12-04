@@ -1098,6 +1098,11 @@ A named strategy or a `default_ranking` the schema lacks, and a profile with
 several rank profiles and no `default_ranking`, raise `RankingUnavailableError`
 (a `ValueError`) naming the profile and its rank profiles.
 
+A profile's `search_filters` (a field mapped to the one value it holds, e.g.
+`{"origin": "saved"}`) are added to every search through the profile and win
+over a request filter on the same field. `ProfileValidator` refuses a value
+that is not a non-empty string, an integer or a boolean.
+
 #### Benefits
 
 1. **Flexibility**: Clients can control or let backend auto-select

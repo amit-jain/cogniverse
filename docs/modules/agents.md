@@ -207,7 +207,9 @@ The wiki implementation is the `libs/agents/cogniverse_agents/wiki/`
 subpackage; `wiki_manager.py` owns page persistence and lint reporting.
 Every page records its `origin`: `saved` for content saved on purpose through
 `POST /wiki/save`, `filed` for a reply the dispatcher filed. A topic page is
-`saved` once any saved content is merged into it.
+`saved` once any saved content is merged into it. A tenant whose stored
+`wiki_semantic` profile carries `search_filters: {"origin": "saved"}` searches
+saved pages only; the index and lint still read every page.
 
 **Total Files**: 97 Python files (36 at top level + 61 in subdirectories)
 

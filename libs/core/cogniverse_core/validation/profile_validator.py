@@ -8,8 +8,9 @@ strategies, and profile settings are consistent.
 
 import json
 import logging
+import re
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from cogniverse_core.registries.ingestion_strategy_registry import (
     IngestionStrategyRegistry,
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SHIPPED_CONFIG_PATH = Path(__file__).resolve().parents[4] / "configs" / "config.json"
+_SEARCH_FILTER_FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NO_SHIPPED_PROFILE_TYPES_ERROR = (
     "Profile type validation failed: no backend profile types are "
     "configured in configs/config.json backend.profiles"
@@ -398,7 +400,37 @@ class ProfileValidator:
                 f"extra_config keys {clashing} are profile fields; "
                 "set them as fields instead"
             ]
-        return []
+        return self._validate_search_filters(extra_config.get("search_filters"))
+
+    @staticmethod
+    def _validate_search_filters(search_filters: Any) -> List[str]:
+        """``search_filters`` maps a schema field to the one value every
+        search through the profile holds it to."""
+        if search_filters is None:
+            return []
+        if not isinstance(search_filters, dict):
+            return [
+                "search_filters must map a field to the value it holds, "
+                f"got {type(search_filters).__name__}"
+            ]
+        errors = []
+        for field_name, value in search_filters.items():
+            if not isinstance(field_name, str) or not _SEARCH_FILTER_FIELD.match(
+                field_name
+            ):
+                errors.append(
+                    f"search_filters field {field_name!r} is not a schema field name"
+                )
+            elif isinstance(value, str) and value.strip():
+                continue
+            elif isinstance(value, (bool, int)):
+                continue
+            else:
+                errors.append(
+                    f"search_filters['{field_name}'] must be a non-empty string, "
+                    f"an integer or a boolean, got {value!r}"
+                )
+        return errors
 
     def _validate_embedding_type(self, embedding_type: str) -> List[str]:
         """Validate embedding type."""
