@@ -819,8 +819,10 @@
             "params": {}
           },
           "description": {
-            "class": "NoDescriptionStrategy",
-            "params": {}
+            "class": "VLMDescriptionStrategy",
+            "params": {
+              "vlm_endpoint": ""
+            }
           },
           "embedding": {
             "class": "MultiVectorEmbeddingStrategy",

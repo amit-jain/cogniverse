@@ -729,8 +729,10 @@
             "params": {}
           },
           "description": {
-            "class": "NoDescriptionStrategy",
-            "params": {}
+            "class": "VLMDescriptionStrategy",
+            "params": {
+              "vlm_endpoint": "{{ include "cogniverse.primaryLLMEndpoint" . }}"
+            }
           },
           "embedding": {
             "class": "MultiVectorEmbeddingStrategy",

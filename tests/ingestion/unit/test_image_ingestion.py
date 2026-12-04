@@ -9,18 +9,22 @@ Validates:
 """
 
 import json
+import logging
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from cogniverse_foundation.config.utils import merge_tenant_profile
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
+from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.strategies import (
     ImageSegmentationStrategy,
     MultiVectorEmbeddingStrategy,
     NoDescriptionStrategy,
     NoTranscriptionStrategy,
+    VLMDescriptionStrategy,
 )
 from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
 
@@ -69,8 +73,63 @@ class TestImageProfileConfig:
         strategies = profile["strategies"]
         assert strategies["segmentation"]["class"] == "ImageSegmentationStrategy"
         assert strategies["transcription"]["class"] == "NoTranscriptionStrategy"
-        assert strategies["description"]["class"] == "NoDescriptionStrategy"
+        assert strategies["description"] == {
+            "class": "VLMDescriptionStrategy",
+            "params": {"vlm_endpoint": ""},
+        }
         assert strategies["embedding"]["class"] == "MultiVectorEmbeddingStrategy"
+
+    def test_the_shipped_profile_describes_nothing_and_needs_no_endpoint(self):
+        with open("configs/config.json") as f:
+            profile = json.load(f)["backend"]["profiles"]["image_colpali_mv"]
+        strategy_set = StrategyFactory.create_from_profile_config(profile)
+        manager = ProcessorManager(logging.getLogger("image-profile"))
+        manager.initialize_from_strategies(
+            strategy_set,
+            {"vllm_colpali": "http://colpali:8000"},
+            generate_descriptions=profile["pipeline_config"]["generate_descriptions"],
+        )
+        assert isinstance(strategy_set.description, VLMDescriptionStrategy)
+        assert manager.list_processors() == []
+
+    def test_a_tenant_switches_descriptions_on_at_the_systems_endpoint(self):
+        with open("configs/config.json") as f:
+            shipped = json.load(f)["backend"]["profiles"]["image_colpali_mv"]
+        system = json.loads(json.dumps(shipped))
+        system["strategies"]["description"]["params"]["vlm_endpoint"] = (
+            "http://system-llm:8000/v1"
+        )
+        tenant = {
+            "pipeline_config": {"generate_descriptions": True},
+            "strategies": {
+                "description": {"params": {"vlm_endpoint": "http://tenant-named/v1"}}
+            },
+        }
+        merged = merge_tenant_profile(system, tenant)
+        assert merged == {
+            **system,
+            "pipeline_config": {
+                **shipped["pipeline_config"],
+                "generate_descriptions": True,
+            },
+        }
+        strategy_set = StrategyFactory.create_from_profile_config(merged)
+        assert (
+            strategy_set.description.get_required_processors()["vlm"]["vlm_endpoint"]
+            == "http://system-llm:8000/v1"
+        )
+
+    def test_descriptions_switched_on_with_no_endpoint_refuse_to_start(self):
+        with open("configs/config.json") as f:
+            profile = json.load(f)["backend"]["profiles"]["image_colpali_mv"]
+        strategy_set = StrategyFactory.create_from_profile_config(profile)
+        manager = ProcessorManager(logging.getLogger("image-profile"))
+        with pytest.raises(ValueError, match="VLMProcessor requires 'vlm_endpoint'"):
+            manager.initialize_from_strategies(
+                strategy_set,
+                {"vllm_colpali": "http://colpali:8000"},
+                generate_descriptions=True,
+            )
 
     def test_image_profile_disables_audio(self):
         with open("configs/config.json") as f:

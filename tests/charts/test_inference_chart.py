@@ -1055,7 +1055,7 @@ def _composition_failure(values: tuple[str, ...], *set_args: str) -> str:
     return first_line.removeprefix(prefix)
 
 
-def _video_description_endpoint(config: dict, profile: str) -> str:
+def _description_endpoint(config: dict, profile: str) -> str:
     strategies = config["backend"]["profiles"][profile]["strategies"]
     assert strategies["description"]["class"] == "VLMDescriptionStrategy"
     return strategies["description"]["params"]["vlm_endpoint"]
@@ -1107,7 +1107,7 @@ def test_rocm_composition_with_the_external_student_serves_its_selected_profile(
         "vllm_asr": profile["strategies"]["transcription"]["params"]["model"],
     }
     assert (
-        _video_description_endpoint(config, _SELECTED_VIDEO_PROFILE)
+        _description_endpoint(config, _SELECTED_VIDEO_PROFILE)
         == _values("values.modal-llm.yaml")["runtime"]["primaryLLM"]["apiBase"]
     )
 
@@ -1165,7 +1165,7 @@ def test_cuda_composition_serves_the_student_on_the_gpu(
     assert student["containers"][0]["image"] == f"vllm/vllm-openai:{VLLM_IMAGE_TAG}"
     assert student["nodeSelector"] == {"nvidia.com/gpu.present": "true"}
     assert (
-        _video_description_endpoint(config, _SELECTED_VIDEO_PROFILE)
+        _description_endpoint(config, _SELECTED_VIDEO_PROFILE)
         == "http://cogniverse-vllm-llm-student:8000/v1"
     )
 
@@ -1193,10 +1193,7 @@ def test_cuda_composition_with_an_explicit_student_endpoint_renders(
         deployments[key]["spec"]["template"]["spec"]["nodeSelector"]
         for key in ("vllm_colpali", "vllm_asr")
     ] == [{"nvidia.com/gpu.present": "true"}] * 2
-    assert (
-        _video_description_endpoint(config, _SELECTED_VIDEO_PROFILE)
-        == _STUDENT_API_BASE
-    )
+    assert _description_endpoint(config, _SELECTED_VIDEO_PROFILE) == _STUDENT_API_BASE
 
 
 def test_fully_external_composition_renders_without_local_model_pods():
@@ -1221,10 +1218,7 @@ def test_fully_external_composition_renders_without_local_model_pods():
         "vllm_asr": "https://asr.example.com",
     }
     assert _VISUAL_SERVICES & set(_inference_deployments(docs)) == set()
-    assert (
-        _video_description_endpoint(config, _SELECTED_VIDEO_PROFILE)
-        == _STUDENT_API_BASE
-    )
+    assert _description_endpoint(config, _SELECTED_VIDEO_PROFILE) == _STUDENT_API_BASE
 
 
 @pytest.mark.parametrize(
@@ -1365,7 +1359,8 @@ def test_an_api_base_naming_another_endpoint_renders_without_the_student(
         )
     )
 
-    assert _video_description_endpoint(config, _SELECTED_VIDEO_PROFILE) == api_base
+    assert _description_endpoint(config, _SELECTED_VIDEO_PROFILE) == api_base
+    assert _description_endpoint(config, "image_colpali_mv") == api_base
 
 
 def _schema_deployment_calls(docs: list[dict]) -> list[tuple[str, str]]:
