@@ -247,3 +247,68 @@ def test_an_unloadable_adapter_is_a_named_424_and_the_next_request_is_served(
     }
     assert after.status_code == 200
     _assert_scores(_answer(after)["predictions"], REFERENCE["base"])
+
+
+# Sentences of written answers the gateway served, each with the text of the
+# item it cited.
+CITED = [
+    (
+        "The maximum number of queries for classification is set to 16.",
+        "CLASSIFY_MAX_QUERIES = 16",
+    ),
+    (
+        "The furniture polish advert is tagged as 'product demo' and "
+        "'household', rather than 'cleaning', following a tagging review.",
+        "It is tagged 'product demo' and 'household', not 'cleaning', after the "
+        "tagging review. The presenter in the lab coat counts as an actor, not "
+        "an expert.",
+    ),
+    (
+        "The query rewrite budget is set based on the measured routed rewrite "
+        "P95, calculated as 2.2 times that value, rounded to one decimal place.",
+        "QUERY_REWRITE_BUDGET_S = round(2.2 * _MEASURED_ROUTED_REWRITE_P95_S, 1)",
+    ),
+]
+
+
+def test_the_base_model_tells_a_sentences_own_source_from_another(served):
+    from cogniverse_agents.answer_support import unsupported_sentences
+    from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+    client = RemoteGliclassClient(served, REFERENCE["model"])
+    sentences = [sentence for sentence, _ in CITED]
+    sources = [source for _, source in CITED]
+
+    own = unsupported_sentences(client, [(s, [t]) for s, t in CITED])
+    other = unsupported_sentences(
+        client,
+        [(s, [sources[(i + 1) % 3]]) for i, s in enumerate(sentences)],
+    )
+    either = unsupported_sentences(
+        client,
+        [(s, [sources[(i + 1) % 3], sources[i]]) for i, s in enumerate(sentences)],
+    )
+
+    assert own == []
+    assert other == sentences
+    assert either == []
+
+
+def test_a_request_over_the_character_limit_is_refused_and_the_next_is_served(
+    served,
+):
+    question = {"instruction": REFERENCE["instruction"], "labels": REFERENCE["labels"]}
+    long = httpx.post(
+        f"{served}/classify",
+        json={"queries": ["x" * 2000, "y" * 2001], "questions": [question]},
+        timeout=60,
+    )
+    assert long.status_code == 422
+    assert [(e["loc"], e["msg"]) for e in long.json()["detail"]] == [
+        (
+            ["body", "queries"],
+            "Value error, queries hold 4001 characters, more than 4000",
+        )
+    ]
+
+    assert _classify(served).status_code == 200
