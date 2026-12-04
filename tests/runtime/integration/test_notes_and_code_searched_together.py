@@ -223,6 +223,7 @@ class Stack:
     schema_loader: FilesystemSchemaLoader
     adapters: object
     pages: dict
+    wiki_managers: object
 
 
 def _notes_ids(hits) -> list:
@@ -500,6 +501,7 @@ def stack(
             schema_loader=schema_loader,
             adapters=adapters,
             pages=pages,
+            wiki_managers=stack_parts["wiki_managers"],
         )
     finally:
         tenant_manager.set_config_manager(previous[0])
@@ -2110,10 +2112,12 @@ async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack)
         for hit in reply["results"]
         for flat in (_flatten_search_hit(hit),)
     ] == [
-        ("document", None, None),
+        # Each wiki page is in two lists, the search beside the routed one
+        # and the planned one, so it outranks the note found once.
         ("wiki", "session", "filed"),
         ("wiki", "session", "filed"),
         ("wiki", "index", None),
+        ("document", None, None),
     ]
     assert _section(prompts[1][1], "items") == [
         "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
@@ -2134,6 +2138,77 @@ async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack)
             }
         ],
         "missing": "the code's interval",
+    }
+
+
+async def test_a_saved_page_beside_the_routed_search_reaches_the_writer(stack):
+    import dspy
+
+    serviced = "The tide gauge is serviced every second Friday by the electrician."
+    prompts: list = []
+
+    def answer(request):
+        user = request["messages"][-1]["content"]
+        if _is_writer(request):
+            prompts.append(user)
+            return _written_answer((serviced, (2,)))
+        if "[[ ## found ## ]]" not in user:
+            # The wiki search's own query rewrite.
+            return RECORDED_REFUSAL
+        return _plan_answer("written")
+
+    wiki = stack.wiki_managers(ALL)
+    schema = f"{WIKI_SCHEMA}_{ALL.replace(':', '_')}"
+    saved = wiki.save_session(
+        query="how often is the tide gauge serviced",
+        response=serviced,
+        entities=[],
+        agent_name="search_agent",
+    )
+    try:
+        _wait_for_documents(stack.http_port, schema, len(ALL_PAGES) + 2)
+        dispatcher = _dispatcher(stack)
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            reply = await dispatcher._execute_gateway_task(TIDE_COMPARISON, {}, ALL)
+    finally:
+        wiki.delete_page(saved.doc_id)
+        _wait_for_documents(stack.http_port, schema, len(ALL_PAGES) + 1)
+
+    title = "Session — how often is the tide gauge serviced"
+    assert reply["plan"] == {
+        "status": "planned",
+        "wants": "written",
+        "searches": [],
+        "refused": [],
+    }
+    assert _section(prompts[0], "items") == [
+        "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
+        "gauge service polls the harbour sensor every ninety seconds and keeps "
+        "a week of readings.",
+        f"[2] wiki: {title} - {serviced}",
+    ]
+    assert [
+        (hit["source"], _flatten_search_hit(hit).get("origin"))
+        for hit in reply["results"]
+    ] == [
+        ("document", None),
+        ("wiki", "filed"),
+        ("wiki", "saved"),
+        ("wiki", "filed"),
+    ]
+    assert reply["written"] == {
+        "status": "written",
+        "text": f"{serviced} [2]",
+        "sentences": [{"text": serviced, "cites": [2]}],
+        "sources": [
+            {
+                "n": 2,
+                "source": "wiki",
+                "id": f"id:wiki_content:{schema}::{saved.doc_id}",
+                "title": title,
+            }
+        ],
+        "missing": "",
     }
 
 

@@ -4363,17 +4363,20 @@ class AgentDispatcher:
             planned.extend(zip(searches, replies))
             searched.extend((search.source, search.query) for search in searches)
             # The wiki's hits beside the routed search stay under ``wiki``,
-            # as in a reply with no plan.
+            # as in a reply with no plan; an answer is also written from
+            # them, so a written reply's results hold them too.
+            beside = first[1:] if plan.wants == "written" else []
             return fuse_hits(
                 [
                     first[0],
+                    *beside,
                     *(
                         (search.source, reply)
                         for search, reply in planned
                         if "degraded" not in reply
                     ),
                 ],
-                top_k,
+                top_k + (WIKI_BESIDE_TOP_K if beside else 0),
             )
 
         hits = await run(plan.searches)
