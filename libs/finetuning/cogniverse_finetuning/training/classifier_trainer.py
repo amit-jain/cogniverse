@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 LORA_TARGET_MODULES = ("query_proj", "key_proj", "value_proj", "dense")
 ROUTER_LABELS_FILE = "router_labels.json"
 ADAPTER_DIR = "adapter"
+# Queries scored in one forward pass. One pass over 1,400 queries reserved
+# 32 GiB on the GPU and ran for two minutes.
+SCORING_BATCH = 16
 
 # Weight init and dropout draw from torch's process-wide generator, so
 # trainings and model loads in one process take turns: a load during a
@@ -488,6 +491,9 @@ def _probabilities(model, pipe, queries, labels) -> List[Dict[str, float]]:
     import torch
 
     model.eval()
+    probs: List[List[float]] = []
     with torch.no_grad():
-        probs = torch.softmax(_logits(model, pipe, queries, labels), dim=-1).tolist()
+        for start in range(0, len(queries), SCORING_BATCH):
+            batch = queries[start : start + SCORING_BATCH]
+            probs += torch.softmax(_logits(model, pipe, batch, labels), dim=-1).tolist()
     return [dict(zip(labels.criteria, row)) for row in probs]

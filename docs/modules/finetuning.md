@@ -1155,6 +1155,7 @@ an example labelled outside them is refused. Without it each batch is scored
 over `random_label_set`: the batch's labels and random others, in label
 order, at least two, every size up to all labels equally likely; validation
 examples get one such set each from `seed + 1` (`holdout_label_sets`).
+Both score `SCORING_BATCH` (16) queries per forward pass.
 `predict_sets` loads the model once and scores each query over its own label
 set.
 

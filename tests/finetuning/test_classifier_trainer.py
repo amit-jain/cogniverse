@@ -14,6 +14,7 @@ from cogniverse_core.common.router_vocabulary import (
 )
 from cogniverse_finetuning.dataset.router_dataset import RouterExample
 from cogniverse_finetuning.training.classifier_trainer import (
+    SCORING_BATCH,
     ClassifierFinetuner,
     RouterLabels,
     holdout_label_sets,
@@ -682,3 +683,43 @@ def test_each_query_is_scored_over_its_own_label_set(base):
     with pytest.raises(ValueError) as raised:
         ClassifierFinetuner.predict_sets(base, None, queries, sets[:2], LABELS)
     assert str(raised.value) == "2 label sets for 3 queries"
+
+
+def test_scoring_passes_the_model_sixteen_queries_at_a_time_in_query_order(base):
+    """Scoring every query in one forward pass reserved 32 GiB on the GPU
+    for 1,400 queries; the passes are bounded and the answers the same."""
+    import torch
+
+    from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
+    from cogniverse_finetuning.training import classifier_trainer
+
+    queries = [
+        f"{first} {second}" for first in WORDS for second in WORDS if first != second
+    ][: SCORING_BATCH * 2 + 3]
+    model = ClassifierFinetuner.load(base, None, "cpu")
+    _, pipe = classifier_trainer._load_base_pipe(model, base, "cpu")
+    passes: list = []
+    hook = model.register_forward_pre_hook(
+        lambda _, args, kwargs: passes.append(kwargs["input_ids"].clone()),
+        with_kwargs=True,
+    )
+    batched = classifier_trainer._probabilities(model, pipe, queries, LABELS)
+    hook.remove()
+
+    assert SCORING_BATCH == 16
+    assert [len(ids) for ids in passes] == [16, 16, 3]
+    criteria = list(LABELS.criteria.values())
+    for ids, start in zip(passes, (0, 16, 32)):
+        wanted = pipe.prepare_inputs(
+            [f"{ROUTER_QUERY_PREFIX}{q}" for q in queries[start : start + 16]],
+            criteria,
+            same_labels=True,
+            prompt=LABELS.instruction,
+        )["input_ids"]
+        assert torch.equal(ids, wanted), start
+    assert len({tuple(ids[0].tolist()) for ids in passes}) == 3
+    assert batched == [
+        classifier_trainer._probabilities(model, pipe, [query], LABELS)[0]
+        for query in queries
+    ]
+    assert [list(p) for p in batched] == [list(LABELS.criteria)] * len(queries)
