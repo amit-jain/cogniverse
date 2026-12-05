@@ -803,7 +803,7 @@ def hit_identity(hit: Dict[str, Any]) -> Tuple[Any, Any]:
 
 
 def fuse_hits(
-    searches: List[Tuple[str, Dict[str, Any]]], top_k: int
+    searches: List[Tuple[str, Dict[str, Any]]], top_k: int, citable_only: bool = False
 ) -> List[Dict[str, Any]]:
     """The hits of several ``(source, search reply)`` pairs by reciprocal
     rank: an item scores ``1 / (PLANNED_FUSION_K + rank)`` in each list it
@@ -811,7 +811,8 @@ def fuse_hits(
     tagged with its ``source`` and the ``span_id`` of the search that returned
     it unless it already carries them; an item returned twice appears once,
     as first met, with every different text it was found at under
-    ``passages``."""
+    ``passages``. ``citable_only`` ranks only the hits an answer may cite, so
+    the best ``top_k`` are all ones its writer reads."""
     scores: Dict[Tuple[Any, Any], float] = {}
     hits: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
     texts: Dict[Tuple[Any, Any], List[str]] = {}
@@ -828,6 +829,8 @@ def fuse_hits(
                 texts[key].append(text)
     order = {key: position for position, key in enumerate(hits)}
     ranked = sorted(hits, key=lambda key: (-scores[key], order[key]))
+    if citable_only:
+        ranked = [key for key in ranked if _is_citable(hits[key])]
     return [
         {**hits[key], "passages": texts[key]}
         if len(texts.get(key, ())) > 1
@@ -4382,7 +4385,7 @@ class AgentDispatcher:
             searched.extend((search.source, search.query) for search in searches)
             # The wiki's hits beside the routed search stay under ``wiki``,
             # as in a reply with no plan; an answer is also written from
-            # them, so a written reply's results hold them too.
+            # those it may cite, so a written reply's results hold them too.
             beside = first[1:] if written else []
             return fuse_hits(
                 [
@@ -4395,6 +4398,7 @@ class AgentDispatcher:
                     ),
                 ],
                 top_k + (WIKI_BESIDE_TOP_K if beside else 0),
+                citable_only=written,
             )
 
         async def rewritten_for_missing(

@@ -155,6 +155,32 @@ def test_a_wiki_page_is_cited_only_when_its_content_was_saved_on_purpose(nested)
     assert citable_hits(hits) == [document, saved_session, saved_topic, video]
 
 
+def test_pages_an_answer_may_not_cite_take_none_of_the_hits_kept_for_it():
+    filed = {
+        "id": "f",
+        "metadata": {"page_type": "session", "origin": "filed", "content": "c"},
+    }
+    index = {"id": "i", "metadata": {"page_type": "index", "content": "c"}}
+    saved = {
+        "id": "s",
+        "metadata": {"page_type": "session", "origin": "saved", "content": "c"},
+    }
+    wiki = _reply("s-wiki", filed, index, saved)
+    notes = _reply("s-notes", {"document_id": "a"}, {"document_id": "b"})
+    searches = [("document", notes), ("wiki", wiki)]
+
+    # Ranked together the two pages no answer cites come second and fourth.
+    assert _ids(fuse_hits(searches, 3)) == [
+        ("document", "a"),
+        ("wiki", "f"),
+        ("document", "b"),
+    ]
+    kept = fuse_hits(searches, 3, citable_only=True)
+    assert _ids(kept) == [("document", "a"), ("document", "b"), ("wiki", "s")]
+    assert kept[2] == {"source": "wiki", "span_id": "s-wiki", **saved}
+    assert _ids(fuse_hits(searches, 5, citable_only=True)) == _ids(kept)
+
+
 def _window(text: str) -> dict:
     return {
         "document_id": "d",

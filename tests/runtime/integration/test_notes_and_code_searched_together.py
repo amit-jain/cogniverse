@@ -2123,14 +2123,14 @@ async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack)
         (hit["source"], flat.get("page_type"), flat.get("origin"))
         for hit in reply["results"]
         for flat in (_flatten_search_hit(hit),)
-    ] == [
-        # Each wiki page is in two lists, the search beside the routed one
-        # and the planned one, so it outranks the note found once.
-        ("wiki", "session", "filed"),
-        ("wiki", "session", "filed"),
-        ("wiki", "index", None),
-        ("document", None, None),
-    ]
+    ] == [("document", None, None)]
+    # The wiki pages found beside the routed search and by the planned one
+    # are none an answer may cite, so none is among the hits kept for it.
+    assert [
+        (flat.get("page_type"), flat.get("origin"))
+        for hit in reply["wiki"]["results"]
+        for flat in (_flatten_search_hit(hit),)
+    ] == [("session", "filed"), ("session", "filed"), ("index", None)]
     assert _section(prompts[1][1], "items") == [
         "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
         "gauge service polls the harbour sensor every ninety seconds and keeps "
@@ -2202,12 +2202,12 @@ async def test_a_saved_page_beside_the_routed_search_reaches_the_writer(stack):
     assert [
         (hit["source"], _flatten_search_hit(hit).get("origin"))
         for hit in reply["results"]
-    ] == [
-        ("document", None),
-        ("wiki", "filed"),
-        ("wiki", "saved"),
-        ("wiki", "filed"),
-    ]
+    ] == [("document", None), ("wiki", "saved")]
+    assert [
+        (flat.get("page_type"), flat.get("origin"))
+        for hit in reply["wiki"]["results"]
+        for flat in (_flatten_search_hit(hit),)
+    ] == [("session", "filed"), ("session", "saved"), ("session", "filed")]
     assert reply["written"] == {
         "status": "written",
         "text": f"{serviced} [2]",
@@ -2498,12 +2498,12 @@ async def test_a_question_reads_the_saved_page_beside_its_search(stack):
         (hit["source"], flat.get("page_type"), flat.get("origin"))
         for hit in reply["results"]
         for flat in (_flatten_search_hit(hit),)
-    ] == [
-        ("document", None, None),
-        ("wiki", "session", "saved"),
-        ("wiki", "session", "filed"),
-        ("wiki", "index", None),
-    ]
+    ] == [("document", None, None), ("wiki", "session", "saved")]
+    assert [
+        (flat.get("page_type"), flat.get("origin"))
+        for hit in reply["wiki"]["results"]
+        for flat in (_flatten_search_hit(hit),)
+    ] == [("session", "saved"), ("session", "filed"), ("index", None)]
     assert reply["written"] == {
         "status": "written",
         "text": f"{serviced} [2]",
