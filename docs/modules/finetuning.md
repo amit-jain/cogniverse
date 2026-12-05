@@ -112,6 +112,9 @@ libs/finetuning/
     │   ├── router_steps.py
     │   ├── router_steps_gate_questions.json
     │   ├── router_steps_written.json
+    │   ├── router_wants.py
+    │   ├── router_wants_gate_questions.json
+    │   ├── router_wants_written.json
     │   ├── synthetic_reader.py
     │   ├── trace_converter.py
     │   └── utils.py
@@ -375,6 +378,7 @@ router_training_split(reviewed, generated, opened, holdout_fraction, validation_
 style_mix(examples) -> dict[str, dict[QueryStyle, int]]
 read_router_gate(path=None) -> list[GateQuestion]
 read_steps_gate(path=None) -> list[StepsGateQuestion]
+read_wants_gate(path=None) -> list[WantsGateQuestion]
 ```
 
 `routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
@@ -406,6 +410,11 @@ same way, `StepsGateQuestion(query, steps)` from
 `{"questions": [{"steps": "one" | "several", "query": ...}, ...]}`. The
 shipped file holds 20 plain searches and 20 requests that need several steps,
 sharing none with the realistic set or the recorded requests.
+`read_wants_gate` reads a wants adapter's, `WantsGateQuestion(query, wants)`
+from `dataset/router_wants_gate_questions.json`:
+`{"questions": [{"wants": "answer" | "items", "query": ...}, ...]}`. The
+shipped file holds 30 requests for an answer and 30 searches for items,
+sharing none with the realistic set or the recorded wants and steps requests.
 
 `dataset/router_steps.py` builds the examples of the steps question (does one
 search answer a query, or does it need several steps):
@@ -432,7 +441,39 @@ row from a source outside the manifest, with another label, or whose origin
 names the other kind. `steps_examples` returns the written requests followed
 by one-search queries drawn from the open router corpus until both labels have
 as many examples: the sources in turn, each shuffled from `seed`, skipping a
-query a written request repeats; too few open queries raise `ValueError`.
+query a written request repeats (`draw_open_queries`); too few open queries
+raise `ValueError`.
+
+`dataset/router_wants.py` builds the examples of the wants question (does a
+query ask for an answer, or describe items to find):
+
+```text
+async write_router_wants(examples, writer, judge, questions, two_questions, find_and_tell, seed) -> list[RouterExample]
+save_written_wants(rows, path)
+load_written_wants(path=None, manifest=None) -> list[RouterExample]
+wants_examples(written, steps_written, opened, several_steps, open_questions, seed) -> list[RouterExample]
+```
+
+`write_router_wants` asks `writer` for `questions` questions about one
+open-corpus item (`question_prompt`), `two_questions` questions about two
+items (`two_question_prompt`) and `find_and_tell` requests that ask for an
+item and to be told something about it (`find_and_tell_prompt`); each
+prompt's form turns with the position. A request is kept only when `judge`
+answers `wants_check_prompt` with `A`; an empty, many-line or repeated reply
+is dropped; a writer or judge failure raises naming the item. Each kept
+request is a `RouterExample` labelled `answer` in its first item's group,
+with origin `question:<group>`, `two_question:<group>` or
+`find_and_tell:<group>`. `dataset/router_wants_written.json` records the
+student LM's requests (772 questions, 431 two-item questions, 428
+find-and-tell); `load_written_wants` replays them and refuses a row from a
+source outside the manifest, with another label, or whose origin names no
+kind of written request. `wants_examples` returns the requests for an answer
+(the written ones, `several_steps` of the recorded several-steps requests
+shuffled from `seed`, and `open_questions` open-corpus queries phrased as
+questions) followed by as many items to find (the recorded two-part searches,
+then open-corpus queries not phrased as questions). Open queries are drawn by
+`draw_open_queries`, a request another one repeats is taken once, and too
+few several-steps requests or open queries raise `ValueError`.
 
 `dataset/open_router_corpus.py` reads `open` examples from public datasets
 listed in `dataset/open_router_corpus.json`. Each source names where its file
@@ -1287,7 +1328,7 @@ embedding path.
 | Identity | `tenant_id` | `str` | required |
 | Identity | `project` | `str` | required |
 | Model | `model_type` | `"llm" \| "embedding" \| "classifier"` | required |
-| Model | `agent_type` | routing/profile selection/entity extraction/`gateway_router`/`gateway_steps` or `None` | `None` |
+| Model | `agent_type` | routing/profile selection/entity extraction/`gateway_router`/`gateway_steps`/`gateway_wants` or `None` | `None` |
 | Model | `modality` | video/image/text or `None` | `None` |
 | Model | `base_model` | `str` | `HuggingFaceTB/SmolLM-135M` |
 | Threshold | `min_sft_examples` | `int` | `50` |
@@ -1328,8 +1369,12 @@ embedding path.
 | Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
 | Classifier | `open_corpus_uri` | `Optional[str]` | `None` (each source from where it is published) |
 | Classifier | `router_gate_questions` | `Optional[str]` | `None` (the shipped gate questions) |
-| Classifier | `steps_written` | `Optional[str]` | `None` (the shipped recorded requests); `gateway_steps` runs |
+| Classifier | `steps_written` | `Optional[str]` | `None` (the shipped recorded steps requests); `gateway_steps` and `gateway_wants` runs |
 | Classifier | `steps_gate_questions` | `Optional[str]` | `None` (the shipped steps gate questions); `gateway_steps` runs |
+| Classifier | `wants_written` | `Optional[str]` | `None` (the shipped recorded wants requests); `gateway_wants` runs |
+| Classifier | `wants_gate_questions` | `Optional[str]` | `None` (the shipped wants gate questions); `gateway_wants` runs |
+| Classifier | `wants_several_steps` | `int` | `400` several-steps requests trained as requests for an answer; `gateway_wants` runs |
+| Classifier | `wants_open_questions` | `int` | `400` open-corpus questions trained as requests for an answer; `gateway_wants` runs |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
@@ -1340,7 +1385,8 @@ method selection and always uses the SFT backend.
 
 `model_type="classifier"` trains a GLiClass router adapter:
 `agent_type="gateway_router"` the source adapter, `"gateway_steps"` the steps
-adapter (below); any other agent type, or `backend="remote"`, raises
+adapter and `"gateway_wants"` the wants adapter (below); any other agent
+type, or `backend="remote"`, raises
 `ValueError`. The source adapter carries every router label (`ROUTER_CRITERIA`). A
 tenant run trains and scores over the tenant's `router_sources`
 (`serving_labels`), and refuses fewer than two: a tenant with one source is
@@ -1394,10 +1440,22 @@ group is the holdout, `router_validation_fraction` of the rest picks the best
 epoch, and a holdout or validation set missing a label raises `ValueError`. It
 scores the base, the active `gateway_steps` adapter and the candidate on the
 holdout (`decide_promotion`) and the candidate on the gate questions
-(`check_steps_gate`); a candidate failing the gate is not promoted. `metrics`
-holds `counts` (`several`, `two_part`, `open`), `train_examples`,
-`validation_examples`, `holdout_examples`, `promotion` and `steps_gate`. The
-adapter is registered and activated on `promote` as a source adapter is.
+(`check_label_gate` with `STEPS_GATE_MIN_RIGHT`); a candidate failing the
+gate is not promoted. `metrics` holds `counts` (`several`, `two_part`,
+`open`), `train_examples`, `validation_examples`, `holdout_examples`,
+`promotion` and `steps_gate`. The adapter is registered and activated on
+`promote` as a source adapter is.
+
+A `gateway_wants` run trains the adapter that answers `WANTS_INSTRUCTION`
+over the two `WANTS_CRITERIA` labels the same way, for `__system__` only. It
+reads the wants gate questions (`read_wants_gate(wants_gate_questions)`),
+the open router corpus, the recorded steps requests and the recorded wants
+requests (`load_written_wants(wants_written)`), and trains on
+`wants_examples(written, steps_written, opened, wants_several_steps,
+wants_open_questions, seed)`. The candidate is checked on the gate questions
+with `WANTS_GATE_MIN_RIGHT`. `metrics` holds `counts` (`find_and_tell`,
+`question`, `several`, `two_part`, `two_question`, `open`) and `wants_gate`
+beside the fields a steps run reports.
 
 `OrchestrationResult.promotion` carries the decision. For a source run `metrics` adds
 `counts` per source (`real`, `annotated`, `generated`, `open`),
@@ -1601,7 +1659,7 @@ question's right source, `candidate`/`reference` whether each got it right;
 questions, raise `ValueError`.
 
 ```text
-check_steps_gate(labels, candidate, min_right=STEPS_GATE_MIN_RIGHT) -> StepsGate(
+check_label_gate(labels, candidate, min_right) -> LabelGate(
     passed,
     by_label: {label: {"questions": n, "candidate": right, "needed": n}},
 )
@@ -1609,8 +1667,10 @@ check_steps_gate(labels, candidate, min_right=STEPS_GATE_MIN_RIGHT) -> StepsGate
 
 `passed` when the candidate gets at least `min_right` of each label's gate
 questions right: `STEPS_GATE_MIN_RIGHT` is 0.95 of the `one` questions and
-0.9 of the `several` ones (19 and 18 of the shipped 20), `needed` the whole
-number that share rounds up to. Sequences of different lengths, no
+0.9 of the `several` ones (19 and 18 of the shipped 20),
+`WANTS_GATE_MIN_RIGHT` 0.9 of the `answer` questions and 0.95 of the `items`
+ones (27 and 29 of the shipped 30), `needed` the whole number that share
+rounds up to. Sequences of different lengths, no
 questions, a label without a minimum, or a minimum without a question raise
 `ValueError`.
 

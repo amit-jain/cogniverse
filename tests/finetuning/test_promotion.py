@@ -318,12 +318,14 @@ def _steps_right(one: int, several: int) -> list[bool]:
 def test_the_steps_gate_passes_at_nineteen_plain_searches_and_eighteen_analyses():
     from cogniverse_finetuning.evaluation.promotion import (
         STEPS_GATE_MIN_RIGHT,
-        StepsGate,
-        check_steps_gate,
+        LabelGate,
+        check_label_gate,
     )
 
     assert STEPS_GATE_MIN_RIGHT == {"one": 0.95, "several": 0.9}
-    assert check_steps_gate(STEPS_QUESTIONS, _steps_right(19, 18)) == StepsGate(
+    assert check_label_gate(
+        STEPS_QUESTIONS, _steps_right(19, 18), STEPS_GATE_MIN_RIGHT
+    ) == LabelGate(
         passed=True,
         by_label={
             "one": {"questions": 20, "candidate": 19, "needed": 19},
@@ -336,9 +338,14 @@ def test_the_steps_gate_passes_at_nineteen_plain_searches_and_eighteen_analyses(
     "one, several", [(18, 20), (20, 17), (0, 20), (20, 0)], ids=str
 )
 def test_the_steps_gate_fails_below_either_labels_minimum(one, several):
-    from cogniverse_finetuning.evaluation.promotion import check_steps_gate
+    from cogniverse_finetuning.evaluation.promotion import (
+        STEPS_GATE_MIN_RIGHT,
+        check_label_gate,
+    )
 
-    gate = check_steps_gate(STEPS_QUESTIONS, _steps_right(one, several))
+    gate = check_label_gate(
+        STEPS_QUESTIONS, _steps_right(one, several), STEPS_GATE_MIN_RIGHT
+    )
 
     assert (gate.passed, gate.by_label) == (
         False,
@@ -350,10 +357,15 @@ def test_the_steps_gate_fails_below_either_labels_minimum(one, several):
 
 
 def test_the_steps_gate_needs_a_whole_number_of_questions_right():
-    from cogniverse_finetuning.evaluation.promotion import check_steps_gate
+    from cogniverse_finetuning.evaluation.promotion import (
+        STEPS_GATE_MIN_RIGHT,
+        check_label_gate,
+    )
 
-    gate = check_steps_gate(
-        ["one"] * 7 + ["several"] * 3, [True] * 7 + [True, True, False]
+    gate = check_label_gate(
+        ["one"] * 7 + ["several"] * 3,
+        [True] * 7 + [True, True, False],
+        STEPS_GATE_MIN_RIGHT,
     )
 
     assert (gate.passed, gate.by_label) == (
@@ -388,9 +400,43 @@ def test_the_steps_gate_needs_a_whole_number_of_questions_right():
     ids=["empty", "unpaired", "unknown-label", "label-without-questions"],
 )
 def test_an_unusable_steps_gate_is_refused(labels, candidate, message):
-    from cogniverse_finetuning.evaluation.promotion import check_steps_gate
+    from cogniverse_finetuning.evaluation.promotion import (
+        STEPS_GATE_MIN_RIGHT,
+        check_label_gate,
+    )
 
     with pytest.raises(ValueError) as caught:
-        check_steps_gate(labels, candidate)
+        check_label_gate(labels, candidate, STEPS_GATE_MIN_RIGHT)
 
     assert str(caught.value) == message
+
+
+def test_the_wants_gate_passes_at_twenty_seven_questions_and_twenty_nine_items():
+    from cogniverse_finetuning.evaluation.promotion import (
+        WANTS_GATE_MIN_RIGHT,
+        LabelGate,
+        check_label_gate,
+    )
+
+    labels = ["answer"] * 30 + ["items"] * 30
+
+    def right(answer, items):
+        return (
+            [True] * answer
+            + [False] * (30 - answer)
+            + [True] * items
+            + [False] * (30 - items)
+        )
+
+    assert WANTS_GATE_MIN_RIGHT == {"answer": 0.9, "items": 0.95}
+    assert check_label_gate(labels, right(27, 29), WANTS_GATE_MIN_RIGHT) == LabelGate(
+        passed=True,
+        by_label={
+            "answer": {"questions": 30, "candidate": 27, "needed": 27},
+            "items": {"questions": 30, "candidate": 29, "needed": 29},
+        },
+    )
+    assert [
+        check_label_gate(labels, right(answer, items), WANTS_GATE_MIN_RIGHT).passed
+        for answer, items in [(26, 30), (30, 28)]
+    ] == [False, False]

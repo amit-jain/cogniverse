@@ -37,6 +37,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_INSTRUCTION,
     STEPS_CRITERIA,
     STEPS_INSTRUCTION,
+    WANTS_CRITERIA,
+    WANTS_INSTRUCTION,
 )
 from cogniverse_finetuning.dataset.embedding_extractor import TripletExtractor
 from cogniverse_finetuning.dataset.formatters import InstructionFormatter
@@ -53,13 +55,20 @@ from cogniverse_finetuning.dataset.router_dataset import (
     group_split,
     read_router_gate,
     read_steps_gate,
+    read_wants_gate,
     routed_examples,
     router_training_split,
     style_mix,
 )
 from cogniverse_finetuning.dataset.router_steps import (
+    STEPS_WRITTEN_KINDS,
     load_written_steps,
     steps_examples,
+)
+from cogniverse_finetuning.dataset.router_wants import (
+    WANTS_WRITTEN_KINDS,
+    load_written_wants,
+    wants_examples,
 )
 from cogniverse_finetuning.dataset.synthetic_reader import (
     load_approved_synthetic_examples,
@@ -74,9 +83,11 @@ from cogniverse_finetuning.evaluation.adapter_evaluator import (
     training_example_identity,
 )
 from cogniverse_finetuning.evaluation.promotion import (
+    STEPS_GATE_MIN_RIGHT,
+    WANTS_GATE_MIN_RIGHT,
     PromotionDecision,
+    check_label_gate,
     check_router_gate,
-    check_steps_gate,
     decide_promotion,
     router_thresholds,
 )
@@ -457,7 +468,8 @@ class OrchestrationConfig:
     model_type: Literal["llm", "embedding", "classifier"]
 
     # Agent type (for LLM; for the classifier router "gateway_router", its
-    # source adapter, or "gateway_steps", its steps adapter)
+    # source adapter, "gateway_steps", its steps adapter, or "gateway_wants",
+    # its wants adapter)
     agent_type: Optional[
         Literal[
             "routing",
@@ -465,6 +477,7 @@ class OrchestrationConfig:
             "entity_extraction",
             "gateway_router",
             "gateway_steps",
+            "gateway_wants",
         ]
     ] = None
 
@@ -536,8 +549,15 @@ class OrchestrationConfig:
     open_corpus_cache_dir: str = "outputs/open_router_corpus"
     open_corpus_uri: Optional[str] = None  # __system__ runs: corpus mirror; None = Hub
     router_gate_questions: Optional[str] = None  # __system__ runs; None = shipped
-    steps_written: Optional[str] = None  # gateway_steps runs; None = shipped
+    # gateway_steps and gateway_wants runs; None = shipped
+    steps_written: Optional[str] = None
     steps_gate_questions: Optional[str] = None  # gateway_steps runs; None = shipped
+    wants_written: Optional[str] = None  # gateway_wants runs; None = shipped
+    wants_gate_questions: Optional[str] = None  # gateway_wants runs; None = shipped
+    # gateway_wants runs: several-steps requests and open-corpus questions
+    # trained as requests for an answer beside the recorded wants requests.
+    wants_several_steps: int = 400
+    wants_open_questions: int = 400
 
     # Output
     output_dir: str = "outputs/adapters"
@@ -1043,12 +1063,12 @@ class FinetuningOrchestrator:
                 f"classifier training runs on the local backend only, not "
                 f"{config.backend!r}"
             )
-        if config.agent_type == "gateway_steps":
-            return await self._run_steps_finetuning(config)
+        if config.agent_type in ("gateway_steps", "gateway_wants"):
+            return await self._run_question_finetuning(config)
         if config.agent_type != "gateway_router":
             raise ValueError(
-                "classifier training trains gateway_router or gateway_steps, not "
-                f"{config.agent_type!r}"
+                "classifier training trains gateway_router, gateway_steps or "
+                f"gateway_wants, not {config.agent_type!r}"
             )
         labels = RouterLabels(
             instruction=ROUTER_INSTRUCTION, criteria=dict(ROUTER_CRITERIA)
@@ -1309,41 +1329,65 @@ class FinetuningOrchestrator:
                 ) from error
         return result
 
-    async def _run_steps_finetuning(
+    async def _run_question_finetuning(
         self, config: OrchestrationConfig
     ) -> OrchestrationResult:
         """Train, evaluate and publish the router's steps adapter, which
-        judges whether one search answers a query or it needs several steps.
+        judges whether one search answers a query or it needs several steps,
+        or its wants adapter, which judges whether a query asks for an answer
+        or describes items to find.
 
-        The examples are the recorded written requests balanced with
-        one-search queries of the open router corpus; the holdout and the
-        validation set that picks the best epoch are group splits of them.
-        Base, active adapter and candidate are scored on the holdout and the
-        candidate on the steps gate questions; it is promoted only when
-        ``decide_promotion`` says so and it passes ``check_steps_gate``. The
-        adapter is always registered. Every tenant is served by the
-        ``__system__`` steps adapter, so only ``__system__`` trains one.
+        A steps run's examples are the recorded steps requests balanced with
+        one-search queries of the open router corpus (``steps_examples``); a
+        wants run's are the recorded wants requests, recorded steps requests
+        and open-corpus queries ``wants_examples`` puts together. The holdout
+        and the validation set that picks the best epoch are group splits of
+        them. Base, active adapter and candidate are scored on the holdout
+        and the candidate on the question's gate questions; it is promoted
+        only when ``decide_promotion`` says so and it passes
+        ``check_label_gate``. The adapter is always registered. Every tenant
+        is served by the ``__system__`` adapter, so only ``__system__``
+        trains one.
         """
+        question = config.agent_type.removeprefix("gateway_")
         if config.tenant_id != SYSTEM_TENANT_ID:
             raise ValueError(
-                f"the steps adapter is trained for {SYSTEM_TENANT_ID}, which "
+                f"the {question} adapter is trained for {SYSTEM_TENANT_ID}, which "
                 f"every tenant is served by, not for {config.tenant_id}"
             )
         if config.shared_adapter_id is not None:
             raise ValueError(
-                "the steps adapter trains from the base model; shared_adapter_id "
-                "is for tenant source-adapter runs"
+                f"the {question} adapter trains from the base model; "
+                "shared_adapter_id is for tenant source-adapter runs"
             )
-        labels = RouterLabels(
-            instruction=STEPS_INSTRUCTION, criteria=dict(STEPS_CRITERIA)
-        )
-        gate_questions = await asyncio.to_thread(
-            read_steps_gate,
-            Path(config.steps_gate_questions) if config.steps_gate_questions else None,
-        )
-        manifest = (
-            Path(config.open_corpus_manifest) if config.open_corpus_manifest else None
-        )
+
+        def path(value: Optional[str]) -> Optional[Path]:
+            return Path(value) if value else None
+
+        if question == "steps":
+            labels = RouterLabels(
+                instruction=STEPS_INSTRUCTION, criteria=dict(STEPS_CRITERIA)
+            )
+            gate_questions = [
+                (q.query, q.steps)
+                for q in await asyncio.to_thread(
+                    read_steps_gate, path(config.steps_gate_questions)
+                )
+            ]
+            min_right, kinds = STEPS_GATE_MIN_RIGHT, tuple(STEPS_WRITTEN_KINDS)
+        else:
+            labels = RouterLabels(
+                instruction=WANTS_INSTRUCTION, criteria=dict(WANTS_CRITERIA)
+            )
+            gate_questions = [
+                (q.query, q.wants)
+                for q in await asyncio.to_thread(
+                    read_wants_gate, path(config.wants_gate_questions)
+                )
+            ]
+            min_right = WANTS_GATE_MIN_RIGHT
+            kinds = (*STEPS_WRITTEN_KINDS, *WANTS_WRITTEN_KINDS)
+        manifest = path(config.open_corpus_manifest)
         opened = await asyncio.to_thread(
             load_open_router_corpus,
             manifest,
@@ -1352,12 +1396,22 @@ class FinetuningOrchestrator:
             if config.open_corpus_uri
             else published_fetch,
         )
-        written = await asyncio.to_thread(
-            load_written_steps,
-            Path(config.steps_written) if config.steps_written else None,
-            manifest,
+        steps_written = await asyncio.to_thread(
+            load_written_steps, path(config.steps_written), manifest
         )
-        examples = steps_examples(written, opened, config.seed)
+        if question == "steps":
+            examples = steps_examples(steps_written, opened, config.seed)
+        else:
+            examples = wants_examples(
+                await asyncio.to_thread(
+                    load_written_wants, path(config.wants_written), manifest
+                ),
+                steps_written,
+                opened,
+                config.wants_several_steps,
+                config.wants_open_questions,
+                config.seed,
+            )
         rest, holdout = group_split(
             examples, config.router_holdout_fraction, config.seed
         )
@@ -1368,7 +1422,7 @@ class FinetuningOrchestrator:
             missing = sorted(set(labels.criteria) - {e.label for e in rows})
             if missing:
                 raise ValueError(
-                    f"gateway_steps training has no {name} examples of {missing}"
+                    f"{config.agent_type} training has no {name} examples of {missing}"
                 )
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
@@ -1377,7 +1431,7 @@ class FinetuningOrchestrator:
             validation,
             labels,
             config.base_model,
-            f"{config.output_dir}/classifier_gateway_steps_{timestamp}",
+            f"{config.output_dir}/classifier_{config.agent_type}_{timestamp}",
             {
                 "epochs": config.epochs,
                 "batch_size": config.batch_size,
@@ -1402,36 +1456,40 @@ class FinetuningOrchestrator:
             else None
         )
 
-        async def right(adapter_dir, rows, wanted):
+        async def right(adapter_dir, queries, wanted):
             predictions = await asyncio.to_thread(
                 ClassifierFinetuner.predict,
                 config.base_model,
                 adapter_dir,
-                [row.query for row in rows],
+                queries,
                 labels,
                 config.device or "cpu",
             )
             return [max(p, key=p.get) == want for p, want in zip(predictions, wanted)]
 
+        holdout_queries = [e.query for e in holdout]
         holdout_labels = [e.label for e in holdout]
-        gate = check_steps_gate(
-            [q.steps for q in gate_questions],
+        gate_labels = [label for _, label in gate_questions]
+        gate = check_label_gate(
+            gate_labels,
             await right(
-                trained.adapter_path, gate_questions, [q.steps for q in gate_questions]
+                trained.adapter_path,
+                [query for query, _ in gate_questions],
+                gate_labels,
             ),
+            min_right,
         )
         decision = decide_promotion(
-            await right(trained.adapter_path, holdout, holdout_labels),
-            await right(None, holdout, holdout_labels),
-            await right(active_dir, holdout, holdout_labels)
+            await right(trained.adapter_path, holdout_queries, holdout_labels),
+            await right(None, holdout_queries, holdout_labels),
+            await right(active_dir, holdout_queries, holdout_labels)
             if active_dir is not None
             else None,
             gate_passed=gate.passed,
         )
-        counts = dict(
-            sorted(Counter(e.origin.split(":", 1)[0] for e in written).items())
-        )
-        counts["open"] = len(examples) - len(written)
+        written = Counter(e.origin.split(":", 1)[0] for e in examples)
+        counts = {kind: written[kind] for kind in sorted(kinds) if written[kind]}
+        counts["open"] = len(examples) - sum(counts.values())
         result = OrchestrationResult(
             model_type="classifier",
             training_method="classifier_lora",
@@ -1443,7 +1501,7 @@ class FinetuningOrchestrator:
                 "validation_examples": len(validation),
                 "holdout_examples": len(holdout),
                 "promotion": asdict(decision),
-                "steps_gate": asdict(gate),
+                f"{question}_gate": asdict(gate),
             },
             base_model=config.base_model,
             lora_config={

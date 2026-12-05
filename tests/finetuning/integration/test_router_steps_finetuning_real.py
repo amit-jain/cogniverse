@@ -26,7 +26,8 @@ from cogniverse_finetuning.dataset.router_steps import (
     steps_examples,
 )
 from cogniverse_finetuning.evaluation.promotion import (
-    check_steps_gate,
+    STEPS_GATE_MIN_RIGHT,
+    check_label_gate,
     decide_promotion,
 )
 from cogniverse_finetuning.training.classifier_trainer import (
@@ -127,9 +128,10 @@ def _gate_check(base, adapter_dir, gate_path) -> dict:
         base, adapter_dir, [q.query for q in questions], LABELS
     )
     return asdict(
-        check_steps_gate(
+        check_label_gate(
             [q.steps for q in questions],
             [max(p, key=p.get) == q.steps for p, q in zip(predictions, questions)],
+            STEPS_GATE_MIN_RIGHT,
         )
     )
 

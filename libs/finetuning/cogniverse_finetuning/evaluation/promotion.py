@@ -124,11 +124,14 @@ def check_router_gate(
 # plain search sent to the orchestrator costs minutes, a missed analysis
 # request an incomplete answer.
 STEPS_GATE_MIN_RIGHT: Mapping[str, float] = {"one": 0.95, "several": 0.9}
+# The same for a wants adapter: an item search judged a question waits on a
+# written answer, a missed question gets a list of results in place of one.
+WANTS_GATE_MIN_RIGHT: Mapping[str, float] = {"answer": 0.9, "items": 0.95}
 
 
 @dataclass(frozen=True)
-class StepsGate:
-    """A candidate steps adapter on the steps gate questions. ``by_label``
+class LabelGate:
+    """A candidate steps or wants adapter on its gate questions. ``by_label``
     holds, per label in question order, its questions, how many the
     candidate got right and how many it needed."""
 
@@ -136,11 +139,9 @@ class StepsGate:
     by_label: Dict[str, Dict[str, int]]
 
 
-def check_steps_gate(
-    labels: Sequence[str],
-    candidate: Sequence[bool],
-    min_right: Mapping[str, float] = STEPS_GATE_MIN_RIGHT,
-) -> StepsGate:
+def check_label_gate(
+    labels: Sequence[str], candidate: Sequence[bool], min_right: Mapping[str, float]
+) -> LabelGate:
     """``passed`` when the candidate gets at least ``min_right`` of each
     label's gate questions right. ``labels`` is each question's right label;
     ``candidate`` whether the candidate got it. Every label with a minimum
@@ -165,7 +166,7 @@ def check_steps_gate(
         counts["candidate"] += right
     for label, counts in by_label.items():
         counts["needed"] = ceil(min_right[label] * counts["questions"] - 1e-9)
-    return StepsGate(
+    return LabelGate(
         passed=all(c["candidate"] >= c["needed"] for c in by_label.values()),
         by_label=by_label,
     )

@@ -374,3 +374,88 @@ def test_the_shipped_steps_gate_holds_twenty_questions_of_each_label_seen_nowher
     assert _shared_with(questions, json.loads(REALISTIC_SET.read_text())) == []
     written = [{"query": e.query} for e in load_written_steps()]
     assert _shared_with(questions, written) == []
+
+
+@pytest.mark.unit
+def test_wants_gate_questions_come_back_in_file_order(tmp_path):
+    from cogniverse_finetuning.dataset.router_dataset import (
+        WantsGateQuestion,
+        read_wants_gate,
+    )
+
+    path = tmp_path / "gate.json"
+    path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {"wants": "answer", "query": "who signed the lease"},
+                    {"query": "photo of a red tractor", "wants": "items"},
+                ]
+            }
+        )
+    )
+
+    assert read_wants_gate(path) == [
+        WantsGateQuestion(query="who signed the lease", wants="answer"),
+        WantsGateQuestion(query="photo of a red tractor", wants="items"),
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "document, message",
+    [
+        (
+            {"questions": [{"steps": "one", "query": "a"}]},
+            "question 0 has keys ['query', 'steps'], not ['query', 'wants']",
+        ),
+        (
+            {"questions": [{"wants": "list", "query": "find both clips"}]},
+            "question 0 has wants 'list', not one of ['answer', 'items']",
+        ),
+    ],
+    ids=["steps-question", "unknown-label"],
+)
+def test_a_malformed_wants_gate_file_raises_naming_the_question(
+    tmp_path, document, message
+):
+    from cogniverse_finetuning.dataset.router_dataset import read_wants_gate
+
+    path = tmp_path / "gate.json"
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(ValueError) as raised:
+        read_wants_gate(path)
+
+    assert str(raised.value) == f"wants gate questions {path} {message}"
+
+
+@pytest.mark.unit
+def test_an_unreadable_wants_gate_file_raises_naming_it(tmp_path):
+    from cogniverse_finetuning.dataset.router_dataset import read_wants_gate
+
+    path = tmp_path / "missing.json"
+
+    with pytest.raises(ValueError) as raised:
+        read_wants_gate(path)
+
+    assert str(raised.value) == f"wants gate questions {path} could not be read"
+    assert type(raised.value.__cause__) is FileNotFoundError
+
+
+@pytest.mark.unit
+def test_the_shipped_wants_gate_holds_thirty_questions_of_each_label_seen_nowhere_else():
+    from collections import Counter
+
+    from cogniverse_finetuning.dataset.router_dataset import read_wants_gate
+    from cogniverse_finetuning.dataset.router_steps import load_written_steps
+    from cogniverse_finetuning.dataset.router_wants import load_written_wants
+
+    questions = read_wants_gate()
+
+    assert Counter(q.wants for q in questions) == {"answer": 30, "items": 30}
+    assert _shared_with(questions, json.loads(REALISTIC_SET.read_text())) == []
+    trained_on = [
+        {"query": e.query} for e in [*load_written_wants(), *load_written_steps()]
+    ]
+    assert _shared_with(questions, trained_on) == []

@@ -201,17 +201,19 @@ def _dispatcher(config_manager, tenant_id: str, registry) -> AgentDispatcher:
     return dispatcher
 
 
-def _steps_adapter(registry) -> str:
+def _question_adapter(registry, question: str) -> str:
+    """An active ``__system__`` adapter for the ``steps`` or ``wants``
+    question."""
     adapter_id = registry.register_adapter(
         tenant_id=SYSTEM_TENANT_ID,
-        name="gateway_steps",
+        name=f"gateway_{question}",
         version=uuid.uuid4().hex[:6],
         base_model=GLICLASS_MODEL,
         model_type="classifier",
         training_method="classifier_lora",
-        adapter_path="/adapters/steps",
-        agent_type="gateway_steps",
-        adapter_uri=f"s3://router-adapters/steps/{uuid.uuid4().hex[:6]}",
+        adapter_path=f"/adapters/{question}",
+        agent_type=f"gateway_{question}",
+        adapter_uri=f"s3://router-adapters/{question}/{uuid.uuid4().hex[:6]}",
     )
     registry.activate_adapter(adapter_id)
     return adapter_id
@@ -219,7 +221,7 @@ def _steps_adapter(registry) -> str:
 
 def _binding(agent) -> tuple:
     """``(sources, router on, source adapter, bind, top2_floor, steps
-    adapter)`` the gateway holds."""
+    adapter, wants adapter)`` the gateway holds."""
     router = agent._router
     if router is None:
         return None
@@ -230,6 +232,7 @@ def _binding(agent) -> tuple:
         router.bind,
         router.top2_floor,
         router.steps_adapter,
+        router.wants_adapter,
     )
 
 
@@ -245,11 +248,11 @@ def _steps_question(adapter=None) -> dict:
     }
 
 
-def _wants_question() -> dict:
+def _wants_question(adapter=None) -> dict:
     return {
         "instruction": WANTS_INSTRUCTION,
         "labels": dict(WANTS_CRITERIA),
-        "adapter": None,
+        "adapter": _named(adapter),
     }
 
 
@@ -294,6 +297,7 @@ async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapte
         (adapter_id, adapter.adapter_uri),
         0.9,
         0.3,
+        None,
         None,
     )
     assert services["sent"] == [
@@ -391,7 +395,7 @@ async def test_a_notes_only_tenant_searches_its_documents_without_the_router(
         )
     )
 
-    assert _binding(agent) == (["document"], True, None, None, None, None)
+    assert _binding(agent) == (["document"], True, None, None, None, None, None)
     assert services["sent"] == [
         _request(
             "what memory limit does the router sidecar get",
@@ -425,7 +429,7 @@ async def test_with_the_router_off_gliner_decides_among_the_tenants_sources(
         GatewayInput(query="a yellow t", tenant_id=tenant_id)
     )
 
-    assert _binding(agent) == (["code", "wiki"], router, None, None, None, None)
+    assert _binding(agent) == (["code", "wiki"], router, None, None, None, None, None)
     assert services["sent"] == (
         [
             _request(
@@ -462,6 +466,7 @@ async def test_a_dead_router_leaves_gliner_deciding_among_the_tenants_sources(
             live.bind,
             live.top2_floor,
             live.steps_adapter,
+            live.wants_adapter,
         )
     )
 
@@ -568,18 +573,21 @@ async def test_a_tenant_without_its_own_adapter_routes_with_the_shared_one(
         0.9,
         0.3,
         None,
+        None,
     )
 
 
-async def test_every_tenant_is_asked_about_steps_with_the_shared_steps_adapter(
+async def test_every_tenant_is_asked_about_steps_and_wants_with_the_shared_adapters(
     config_manager, registry, services
 ):
     multi = _tenant(config_manager)
     single = _tenant(config_manager, ("video",))
     source_id = _adapter(registry, multi)
     source = (source_id, registry.get_adapter(source_id).adapter_uri)
-    steps_id = _steps_adapter(registry)
+    steps_id = _question_adapter(registry, "steps")
     steps = (steps_id, registry.get_adapter(steps_id).adapter_uri)
+    wants_id = _question_adapter(registry, "wants")
+    wants = (wants_id, registry.get_adapter(wants_id).adapter_uri)
     dispatcher = _dispatcher(config_manager, multi, registry)
     services["sent"].clear()
     try:
@@ -595,13 +603,15 @@ async def test_every_tenant_is_asked_about_steps_with_the_shared_steps_adapter(
         ]
         sent = list(services["sent"])
         registry.deactivate_adapter(steps_id)
+        registry.deactivate_adapter(wants_id)
         dispatcher._gateway_agents.get(multi).loaded_at = time.monotonic() - 10**6
         reloaded = await dispatcher._get_or_build_gateway_agent(multi)
     finally:
         registry.delete_adapter(steps_id)
+        registry.delete_adapter(wants_id)
 
     assert (_binding(agents[single]), _binding(reloaded)[:3]) == (
-        (["video"], True, None, None, None, steps),
+        (["video"], True, None, None, None, steps, wants),
         (["video", "document"], True, source),
     )
     assert sent == [
@@ -609,16 +619,19 @@ async def test_every_tenant_is_asked_about_steps_with_the_shared_steps_adapter(
             "man lifting",
             _source_question(("video", "document"), source),
             _steps_question(steps),
-            _wants_question(),
+            _wants_question(wants),
         ),
-        _request("man lifting", _steps_question(steps), _wants_question()),
+        _request("man lifting", _steps_question(steps), _wants_question(wants)),
     ]
     assert [(_routed(out), out.steps_decision) for out in outs] == [
         (("bound", "video", "simple", "search_agent"), "one"),
         (("single_source", "video", "simple", "search_agent"), "one"),
     ]
     assert reloaded is agents[multi]
-    assert reloaded._router.steps_adapter is None
+    assert (reloaded._router.steps_adapter, reloaded._router.wants_adapter) == (
+        None,
+        None,
+    )
 
 
 async def test_a_single_source_tenant_routes_there_without_an_adapter(
@@ -633,7 +646,7 @@ async def test_a_single_source_tenant_routes_there_without_an_adapter(
         GatewayInput(query="a yellow t", tenant_id=tenant_id)
     )
 
-    assert _binding(agent) == (["video"], True, None, None, None, None)
+    assert _binding(agent) == (["video"], True, None, None, None, None, None)
     assert _routed(out) == ("single_source", "video", "simple", "search_agent")
     assert (out.steps_decision, out.steps_several_probability) == ("one", 0.0)
 

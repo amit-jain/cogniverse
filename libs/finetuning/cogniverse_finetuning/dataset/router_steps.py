@@ -60,7 +60,7 @@ STEPS_FORMS = (
 )
 
 
-def _text_key(query: str) -> str:
+def text_key(query: str) -> str:
     return " ".join(query.split()).casefold()
 
 
@@ -141,7 +141,7 @@ async def write_router_steps(
     for kind, item, prompt in jobs:
         try:
             query = (await writer(prompt)).strip().strip('"').strip()
-            if not query or "\n" in query or _text_key(query) in seen:
+            if not query or "\n" in query or text_key(query) in seen:
                 dropped[f"{kind}:malformed_or_repeat"] += 1
                 continue
             if kind == "several":
@@ -153,7 +153,7 @@ async def write_router_steps(
             raise RuntimeError(
                 f"steps request writer failed for item {item.group}"
             ) from exc
-        seen.add(_text_key(query))
+        seen.add(text_key(query))
         written.append(
             RouterExample(
                 query=query,
@@ -227,19 +227,17 @@ def load_written_steps(
     return recorded
 
 
-def steps_examples(
-    written: Sequence[RouterExample], opened: Sequence[RouterExample], seed: int
+def draw_open_queries(
+    opened: Sequence[RouterExample],
+    needed: int,
+    taken: set[str],
+    rng: random.Random,
+    label: str,
 ) -> List[RouterExample]:
-    """The written requests, then one-search queries drawn from ``opened``
-    (the open router corpus, whose every query is one search) until both
-    labels have as many examples. The draw takes the sources in
-    ``ROUTER_SOURCES`` order in turn, each in an order shuffled from ``seed``,
-    and skips a query a written request repeats. Too few open queries to
-    balance the labels raises."""
-    counts = Counter(example.label for example in written)
-    needed = counts["several"] - counts["one"]
-    taken = {_text_key(example.query) for example in written}
-    rng = random.Random(seed)
+    """Up to ``needed`` queries of ``opened`` carrying ``label``. The draw
+    takes the sources in ``ROUTER_SOURCES`` order in turn, each in an order
+    shuffled by ``rng``, skips a query whose text is in ``taken`` and adds
+    each drawn one to it."""
     pools = []
     for source in ROUTER_SOURCES:
         pool = [e for e in opened if e.label == source]
@@ -251,14 +249,14 @@ def steps_examples(
         for pool in pools:
             while pool and len(drawn) < needed:
                 example = pool.pop()
-                key = _text_key(example.query)
+                key = text_key(example.query)
                 if key in taken:
                     continue
                 taken.add(key)
                 drawn.append(
                     RouterExample(
                         query=example.query,
-                        label="one",
+                        label=label,
                         source="open",
                         group=example.group,
                         style=example.style,
@@ -266,6 +264,20 @@ def steps_examples(
                     )
                 )
                 break
+    return drawn
+
+
+def steps_examples(
+    written: Sequence[RouterExample], opened: Sequence[RouterExample], seed: int
+) -> List[RouterExample]:
+    """The written requests, then one-search queries drawn from ``opened``
+    (the open router corpus, whose every query is one search) by
+    ``draw_open_queries`` until both labels have as many examples. Too few
+    open queries to balance the labels raises."""
+    counts = Counter(example.label for example in written)
+    needed = counts["several"] - counts["one"]
+    taken = {text_key(example.query) for example in written}
+    drawn = draw_open_queries(opened, needed, taken, random.Random(seed), "one")
     if len(drawn) < needed:
         raise ValueError(
             f"steps training has {counts['several']} several-steps requests and "

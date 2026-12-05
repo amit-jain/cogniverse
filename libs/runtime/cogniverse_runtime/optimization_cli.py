@@ -4966,9 +4966,10 @@ async def run_router_adapter_training(
     the base, the shared adapter and the active one on the holdout.
     Generated router queries make up a shortfall below
     ``min_router_examples``, through approval. A tenant run starts from the
-    active ``__system__`` adapter when one is registered. With ``"steps"`` it
-    is the steps adapter, trained for ``__system__`` from the recorded
-    requests and promoted when it also passes the steps gate. The outcome's
+    active ``__system__`` adapter when one is registered. With ``"steps"`` or
+    ``"wants"`` it is the steps or wants adapter, trained for ``__system__``
+    from the recorded requests and promoted when it also passes that
+    question's gate. The outcome's
     ``status`` is the promotion decision (``promote``, ``keep``, ``reject``),
     or ``pending_approval`` when generated examples await review.
     """
@@ -5023,11 +5024,11 @@ async def run_router_adapter_training(
         ),
         registry=registry,
     )
-    steps = options.question == "steps"
-    if steps and tenant_id != SYSTEM_TENANT_ID:
+    question = options.question
+    if question != "source" and tenant_id != SYSTEM_TENANT_ID:
         raise ValueError(
-            f"the steps adapter is trained for {SYSTEM_TENANT_ID}, which every "
-            f"tenant is served by, not for {tenant_id}"
+            f"the {question} adapter is trained for {SYSTEM_TENANT_ID}, which "
+            f"every tenant is served by, not for {tenant_id}"
         )
     shared = (
         None
@@ -5045,7 +5046,7 @@ async def run_router_adapter_training(
         tenant_id=tenant_id,
         project=telemetry_manager.config.get_project_name(tenant_id),
         model_type="classifier",
-        agent_type="gateway_steps" if steps else "gateway_router",
+        agent_type="gateway_router" if question == "source" else f"gateway_{question}",
         base_model=base_model,
         adapter_storage_uri=adapter_storage_uri,
         adapter_cache_dir=adapter_cache_dir,
@@ -5074,8 +5075,9 @@ async def run_router_adapter_training(
         "promotion": asdict(result.promotion),
         "counts": result.metrics["counts"],
     }
-    if steps:
-        return {**outcome, "steps_gate": result.metrics["steps_gate"]}
+    if question != "source":
+        gate = f"{question}_gate"
+        return {**outcome, gate: result.metrics[gate]}
     return {
         **outcome,
         "shared_adapter_id": run_config.shared_adapter_id,

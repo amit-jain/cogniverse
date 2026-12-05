@@ -359,8 +359,9 @@ async def test_a_run_with_storage_down_raises_naming_it_and_registers_nothing(
     assert registry.list_adapters(tenant_id, agent_type="gateway_router") == []
 
 
-async def test_a_tenant_is_refused_a_steps_run_before_any_work(
-    cli_telemetry, config_manager, registry, tmp_path
+@pytest.mark.parametrize("question", ["steps", "wants"])
+async def test_a_tenant_is_refused_a_steps_or_wants_run_before_any_work(
+    cli_telemetry, config_manager, registry, tmp_path, question
 ):
     before = {adapter.adapter_id for adapter in registry.list_adapters("acme:acme")}
 
@@ -373,12 +374,12 @@ async def test_a_tenant_is_refused_a_steps_run_before_any_work(
             config_manager,
             cli_telemetry,
             registry,
-            options=RouterAdapterRunOptions(question="steps"),
+            options=RouterAdapterRunOptions(question=question),
         )
 
     assert str(raised.value) == (
-        "the steps adapter is trained for __system__, which every tenant is "
-        "served by, not for acme:acme"
+        f"the {question} adapter is trained for __system__, which every tenant "
+        "is served by, not for acme:acme"
     )
     assert not (tmp_path / "cache").exists()
     assert {a.adapter_id for a in registry.list_adapters("acme:acme")} == before

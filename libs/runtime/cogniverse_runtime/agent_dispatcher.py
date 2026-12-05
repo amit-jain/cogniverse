@@ -1091,8 +1091,10 @@ class AgentDispatcher:
     def _router_binding(self, tenant_id: str, routing_cfg: Any) -> Optional[Any]:
         """What ``tenant_id``'s gateway routes with: its sources and, when the
         router is on, the router client, which judges whether a query needs
-        several steps with ``__system__``'s ``gateway_steps`` adapter (its
-        base model when none is active) and, with the calibrated
+        several steps with ``__system__``'s ``gateway_steps`` adapter and
+        whether it asks for an answer with ``__system__``'s ``gateway_wants``
+        adapter (its base model for either when none is active) and, with
+        the calibrated
         ``gateway_router`` adapter (the tenant's, else ``__system__``'s),
         chooses the source. The router is off when the tenant turned it off
         or the deployment runs no gliclass service. It does not choose the
@@ -1111,23 +1113,30 @@ class AgentDispatcher:
             return None
         labels = {source: ROUTER_CRITERIA[source] for source in sources}
         if not routing_cfg.router_enabled:
-            return RouterBinding(None, labels, None, None, None, None)
+            return RouterBinding(None, labels, None, None, None, None, None)
         url = (
             self._config_manager.get_system_config().inference_service_urls or {}
         ).get("gliclass")
         if not url:
             logger.info("No gliclass inference service; GLiNER routes %s", tenant_id)
-            return RouterBinding(None, labels, None, None, None, None)
+            return RouterBinding(None, labels, None, None, None, None, None)
         client = self._router_client(
             url, get_inference_service_spec("gliclass").model_id
         )
         resolver = self._adapter_resolver or active_adapter_resolver()
         steps = resolver.resolve(SYSTEM_TENANT_ID, "gateway_steps")
-        steps_only = RouterBinding(
-            client, labels, None, None, None, _adapter_ref(steps) if steps else None
+        wants = resolver.resolve(SYSTEM_TENANT_ID, "gateway_wants")
+        unrouted = RouterBinding(
+            client,
+            labels,
+            None,
+            None,
+            None,
+            _adapter_ref(steps) if steps else None,
+            _adapter_ref(wants) if wants else None,
         )
         if len(labels) == 1:
-            return steps_only
+            return unrouted
         adapter = resolver.resolve(tenant_id, "gateway_router") or resolver.resolve(
             SYSTEM_TENANT_ID, "gateway_router"
         )
@@ -1140,14 +1149,15 @@ class AgentDispatcher:
                 tenant_id,
                 SYSTEM_TENANT_ID,
             )
-            return steps_only
+            return unrouted
         return RouterBinding(
             client,
             labels,
             _adapter_ref(adapter),
             thresholds["bind"],
             thresholds["top2_floor"],
-            steps_only.steps_adapter,
+            unrouted.steps_adapter,
+            unrouted.wants_adapter,
         )
 
     def _refresh_router(self, agent: Any) -> None:

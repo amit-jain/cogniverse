@@ -31,6 +31,8 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_SOURCES,
     STEPS_CRITERIA,
     STEPS_INSTRUCTION,
+    WANTS_CRITERIA,
+    WANTS_INSTRUCTION,
 )
 from cogniverse_core.query.serving_pause import current_serving_pause
 from cogniverse_finetuning.dataset.open_router_corpus import (
@@ -44,16 +46,25 @@ from cogniverse_finetuning.dataset.router_dataset import (
     group_split,
     read_router_gate,
     read_steps_gate,
+    read_wants_gate,
     routed_examples,
     router_training_split,
 )
 from cogniverse_finetuning.dataset.router_steps import (
+    STEPS_WRITTEN_KINDS,
     load_written_steps,
     steps_examples,
 )
+from cogniverse_finetuning.dataset.router_wants import (
+    WANTS_WRITTEN_KINDS,
+    load_written_wants,
+    wants_examples,
+)
 from cogniverse_finetuning.evaluation.promotion import (
+    STEPS_GATE_MIN_RIGHT,
+    WANTS_GATE_MIN_RIGHT,
+    check_label_gate,
     check_router_gate,
-    check_steps_gate,
 )
 from cogniverse_finetuning.orchestrator import OrchestrationConfig
 from cogniverse_finetuning.training.classifier_trainer import (
@@ -483,32 +494,55 @@ def test_an_operator_run_trains_the_system_adapter_from_the_corpus_mirror(regist
             registry.activate_adapter(previous.adapter_id)
 
 
-def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
-    """An operator run for ``__system__`` with ``question: steps`` trains the
-    steps adapter on the cluster from the recorded requests and the corpus
-    mirror. The served model learns the question: the adapter passes the
-    gate and is promoted, and the gliclass sidecar answers the holdout and the
-    gate questions with it as the run scored them."""
+@pytest.mark.parametrize("question", ["steps", "wants"])
+def test_an_operator_run_trains_the_question_adapter_the_router_serves(
+    registry, question
+):
+    """An operator run for ``__system__`` with ``question: steps`` or
+    ``question: wants`` trains that adapter on the cluster from the recorded
+    requests and the corpus mirror. The served model learns the question: the
+    adapter passes the gate and is promoted, and the gliclass sidecar answers
+    the holdout and the gate questions with it as the run scored them."""
     kubectl = Kubectl()
     paused = teacher_run_plan(
         kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
     ).paused
-    previous = registry.get_active_adapter(SYSTEM_TENANT_ID, "gateway_steps")
-    steps = RouterLabels(instruction=STEPS_INSTRUCTION, criteria=dict(STEPS_CRITERIA))
+    agent_type = f"gateway_{question}"
+    previous = registry.get_active_adapter(SYSTEM_TENANT_ID, agent_type)
     defaults = OrchestrationConfig(
         tenant_id=SYSTEM_TENANT_ID,
         project="experiments",
         model_type="classifier",
-        agent_type="gateway_steps",
+        agent_type=agent_type,
     )
     # The same pinned bytes the cluster reads, from the host's Hub cache.
-    written = load_written_steps()
-    examples = steps_examples(
-        written,
-        load_open_router_corpus(None, "outputs/open_router_corpus"),
-        defaults.seed,
-    )
-    counts = dict(sorted(Counter(e.origin.split(":")[0] for e in written).items()))
+    opened = load_open_router_corpus(None, "outputs/open_router_corpus")
+    if question == "steps":
+        labels = RouterLabels(
+            instruction=STEPS_INSTRUCTION, criteria=dict(STEPS_CRITERIA)
+        )
+        examples = steps_examples(load_written_steps(), opened, defaults.seed)
+        kinds = tuple(STEPS_WRITTEN_KINDS)
+        gate = [(q.query, q.steps) for q in read_steps_gate()]
+        min_right = STEPS_GATE_MIN_RIGHT
+    else:
+        labels = RouterLabels(
+            instruction=WANTS_INSTRUCTION, criteria=dict(WANTS_CRITERIA)
+        )
+        examples = wants_examples(
+            load_written_wants(),
+            load_written_steps(),
+            opened,
+            defaults.wants_several_steps,
+            defaults.wants_open_questions,
+            defaults.seed,
+        )
+        kinds = (*STEPS_WRITTEN_KINDS, *WANTS_WRITTEN_KINDS)
+        gate = [(q.query, q.wants) for q in read_wants_gate()]
+        min_right = WANTS_GATE_MIN_RIGHT
+    written = Counter(e.origin.split(":")[0] for e in examples)
+    counts = {kind: written[kind] for kind in sorted(kinds) if written[kind]}
+    counts["open"] = len(examples) - sum(counts.values())
     _, holdout = group_split(examples, defaults.router_holdout_fraction, defaults.seed)
 
     row = None
@@ -516,7 +550,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
         # The run is judged against the base model alone.
         if previous is not None:
             registry.deactivate_adapter(previous.adapter_id)
-        workflow = _through_the_operator_route(SYSTEM_TENANT_ID, {"question": "steps"})
+        workflow = _through_the_operator_route(SYSTEM_TENANT_ID, {"question": question})
         try:
             status = _wait_for_workflow_terminal(workflow, timeout_s=WORKFLOW_TIMEOUT_S)
             if status.get("phase") != "Succeeded":
@@ -538,20 +572,20 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
             "adapter_id": row.adapter_id,
             "adapter_uri": row.adapter_uri,
             "promotion": row.metrics["promotion"],
-            "counts": {**counts, "open": len(examples) - len(written)},
-            "steps_gate": row.metrics["steps_gate"],
+            "counts": counts,
+            f"{question}_gate": row.metrics[f"{question}_gate"],
         }
         assert (
             outcome["promotion"]["decision"],
             outcome["promotion"]["gate_passed"],
-            row.metrics["steps_gate"]["passed"],
+            row.metrics[f"{question}_gate"]["passed"],
         ) == ("promote", True, True)
         run_name = row.adapter_uri.removeprefix(
             f"s3://{ADAPTER_BUCKET}/{SYSTEM_TENANT_ID}/"
         )
-        assert re.fullmatch(r"classifier_gateway_steps_\d{8}_\d{6}_\d{6}", run_name), (
-            row.adapter_uri
-        )
+        assert re.fullmatch(
+            rf"classifier_{agent_type}_\d{{8}}_\d{{6}}_\d{{6}}", run_name
+        ), row.adapter_uri
         assert (
             row.tenant_id,
             row.agent_type,
@@ -561,7 +595,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
             row.metrics["holdout_examples"],
         ) == (
             SYSTEM_TENANT_ID,
-            "gateway_steps",
+            agent_type,
             "classifier",
             "active",
             "cuda",
@@ -569,7 +603,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
         )
 
         model = get_inference_service_spec("gliclass").model_id
-        both = [tuple(steps.criteria)]
+        both = [tuple(labels.criteria)]
 
         def served(queries, adapter):
             return _served(
@@ -577,7 +611,7 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
                 [f"{ROUTER_QUERY_PREFIX}{query}" for query in queries],
                 both * len(queries),
                 adapter,
-                steps,
+                labels,
             )
 
         candidate = [row.adapter_id, row.adapter_uri]
@@ -590,12 +624,12 @@ def test_an_operator_run_trains_the_steps_adapter_the_router_serves(registry):
             outcome["promotion"]["candidate_accuracy"],
             outcome["promotion"]["base_accuracy"],
         )
-        gate = read_steps_gate()
-        answers = served([q.query for q in gate], candidate)
-        assert row.metrics["steps_gate"] == asdict(
-            check_steps_gate(
-                [q.steps for q in gate],
-                [max(p, key=p.get) == q.steps for p, q in zip(answers, gate)],
+        answers = served([query for query, _ in gate], candidate)
+        assert row.metrics[f"{question}_gate"] == asdict(
+            check_label_gate(
+                [label for _, label in gate],
+                [max(p, key=p.get) == label for p, (_, label) in zip(answers, gate)],
+                min_right,
             )
         )
         assert serving_replicas(kubectl, paused) == {

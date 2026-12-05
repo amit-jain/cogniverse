@@ -859,6 +859,7 @@ class TestArtifactLoading:
 
 ROUTER_ADAPTER = ("tenant-a-v3", "s3://router-adapters/tenant-a/v3")
 STEPS_ADAPTER = ("steps-v2", "s3://router-adapters/__system__/steps-v2")
+WANTS_ADAPTER = ("wants-v1", "s3://router-adapters/__system__/wants-v1")
 GLINER_MODEL = "urchade/gliner_large-v2.1"
 ROUTER_ONLY_FIELDS = {
     "router_decision",
@@ -907,6 +908,7 @@ def _routed_gateway(
     top2_floor=0.3,
     adapter=ROUTER_ADAPTER,
     steps_adapter=STEPS_ADAPTER,
+    wants_adapter=WANTS_ADAPTER,
 ):
     from cogniverse_agents.gateway_agent import RouterBinding
 
@@ -921,6 +923,7 @@ def _routed_gateway(
             bind=bind if adapter else None,
             top2_floor=top2_floor if adapter else None,
             steps_adapter=steps_adapter,
+            wants_adapter=wants_adapter,
         )
     )
     return agent
@@ -930,7 +933,7 @@ def _adapter_named(adapter):
     return {"id": adapter[0], "uri": adapter[1]} if adapter else None
 
 
-def _wants_question():
+def _wants_question(adapter=WANTS_ADAPTER):
     from cogniverse_core.common.router_vocabulary import (
         WANTS_CRITERIA,
         WANTS_INSTRUCTION,
@@ -939,7 +942,7 @@ def _wants_question():
     return {
         "instruction": WANTS_INSTRUCTION,
         "labels": dict(WANTS_CRITERIA),
-        "adapter": None,
+        "adapter": _adapter_named(adapter),
     }
 
 
@@ -1326,7 +1329,7 @@ class TestIndexRouter:
             agent.telemetry_manager = RecordingTelemetryManager()
             agent.set_router(
                 RouterBinding(
-                    None, _router_labels(*ALL_INDEXES), None, None, None, None
+                    None, _router_labels(*ALL_INDEXES), None, None, None, None, None
                 )
             )
             out = await _route(agent, query)
@@ -1483,8 +1486,14 @@ class TestIndexRouter:
             (None, "router_unavailable"),
             ({ROUTER_ADAPTER[0]: "FileNotFoundError: gone"}, "adapter_unavailable"),
             ({STEPS_ADAPTER[0]: "FileNotFoundError: gone"}, "adapter_unavailable"),
+            ({WANTS_ADAPTER[0]: "FileNotFoundError: gone"}, "adapter_unavailable"),
         ],
-        ids=["service-down", "source-adapter-unloadable", "steps-adapter-unloadable"],
+        ids=[
+            "service-down",
+            "source-adapter-unloadable",
+            "steps-adapter-unloadable",
+            "wants-adapter-unloadable",
+        ],
     )
     async def test_a_router_that_cannot_answer_leaves_the_gliner_decision_and_says_so(
         self, unavailable, decision
@@ -1556,12 +1565,19 @@ class TestIndexRouter:
             span["steps_several_probability"],
             span["steps_adapter_id"],
         ) == (*steps, STEPS_ADAPTER[0])
+        assert (
+            span["wants_decision"],
+            span["wants_answer_probability"],
+            span["wants_adapter_id"],
+        ) == (*steps, WANTS_ADAPTER[0])
 
     @pytest.mark.parametrize(
-        "steps_adapter", [STEPS_ADAPTER, None], ids=["steps-adapter", "base-model"]
+        "steps_adapter, wants_adapter",
+        [(STEPS_ADAPTER, None), (None, WANTS_ADAPTER), (None, None)],
+        ids=["steps-adapter", "wants-adapter", "base-model"],
     )
-    async def test_a_tenant_without_a_source_adapter_is_asked_only_about_steps(
-        self, steps_adapter
+    async def test_a_tenant_without_a_source_adapter_is_asked_only_about_steps_and_wants(
+        self, steps_adapter, wants_adapter
     ):
         import json
 
@@ -1588,12 +1604,18 @@ class TestIndexRouter:
             recorded_gliner_client(entities, model_name=GLINER_MODEL) as gliner,
         ):
             agent = _routed_gateway(
-                client, gliner, adapter=None, steps_adapter=steps_adapter
+                client,
+                gliner,
+                adapter=None,
+                steps_adapter=steps_adapter,
+                wants_adapter=wants_adapter,
             )
             out = await _route(agent, query)
 
         assert sent == [
-            _router_request(query, _steps_question(steps_adapter), _wants_question())
+            _router_request(
+                query, _steps_question(steps_adapter), _wants_question(wants_adapter)
+            )
         ]
         assert (
             out.modality,
@@ -1608,9 +1630,14 @@ class TestIndexRouter:
                 "output.value"
             ]
         )
-        assert (span["router_adapter_id"], span["steps_adapter_id"]) == (
+        assert (
+            span["router_adapter_id"],
+            span["steps_adapter_id"],
+            span["wants_adapter_id"],
+        ) == (
             None,
             steps_adapter[0] if steps_adapter else None,
+            wants_adapter[0] if wants_adapter else None,
         )
 
     async def test_the_routing_span_records_the_router_decision(self):
@@ -1643,6 +1670,9 @@ class TestIndexRouter:
                 "steps_decision",
                 "steps_several_probability",
                 "steps_adapter_id",
+                "wants_decision",
+                "wants_answer_probability",
+                "wants_adapter_id",
             )
         } == {
             "router_decision": "bound",
@@ -1651,6 +1681,9 @@ class TestIndexRouter:
             "steps_decision": "one",
             "steps_several_probability": 0.0,
             "steps_adapter_id": STEPS_ADAPTER[0],
+            "wants_decision": "items",
+            "wants_answer_probability": 0.0,
+            "wants_adapter_id": WANTS_ADAPTER[0],
         }
 
     async def test_concurrent_queries_each_get_their_own_route(self):

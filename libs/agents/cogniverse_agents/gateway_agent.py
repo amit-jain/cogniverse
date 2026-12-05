@@ -156,9 +156,9 @@ class RouterBinding:
     (None when the router is off for the tenant), the labels (the tenant's
     sources in router order, each with its criterion), the source adapter
     ``(id, uri)`` with the thresholds calibrated with it (None when the
-    router does not choose the tenant's source), and the adapter ``(id,
-    uri)`` for the one-search or several-steps question (None: the router's
-    base model answers it)."""
+    router does not choose the tenant's source), and the adapters ``(id,
+    uri)`` for the one-search or several-steps question and for the
+    answer-or-items question (None: the router's base model answers it)."""
 
     client: Any
     labels: Mapping[str, str]
@@ -166,6 +166,7 @@ class RouterBinding:
     bind: Optional[float]
     top2_floor: Optional[float]
     steps_adapter: Optional[Tuple[str, str]]
+    wants_adapter: Optional[Tuple[str, str]]
 
 
 @dataclass(frozen=True)
@@ -206,10 +207,11 @@ WantsDecisionName = Literal[
 class WantsDecision:
     """Whether a query asks a question to answer or describes items to find;
     ``answer`` is that label's probability, None when the router did not
-    answer."""
+    answer, and ``adapter_id`` the adapter asked (None: the base model)."""
 
     decision: WantsDecisionName
     answer: Optional[float]
+    adapter_id: Optional[str] = None
 
 
 def decide_source(
@@ -526,6 +528,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         search for items."""
         source_adapter = binding.adapter[0] if binding.adapter else None
         steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
+        wants_adapter = binding.wants_adapter[0] if binding.wants_adapter else None
         single = len(binding.labels) == 1
         if single:
             (only,) = binding.labels
@@ -543,7 +546,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         ask_source = not single and binding.adapter is not None
         questions = [
             GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter),
-            GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, None),
+            GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, binding.wants_adapter),
         ]
         if ask_source:
             questions.insert(
@@ -575,7 +578,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             return (
                 routed,
                 StepsDecision(failed, None, steps_adapter),
-                WantsDecision(failed, None),
+                WantsDecision(failed, None, wants_adapter),
             )
         if ask_source:
             (probabilities,) = answers[0]
@@ -596,6 +599,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             WantsDecision(
                 "answer" if wants["answer"] > wants["items"] else "items",
                 wants["answer"],
+                wants_adapter,
             ),
         )
 
@@ -1013,6 +1017,7 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         "steps_adapter_id": steps.adapter_id if steps else None,
                         "steps_several_probability": (steps.several if steps else None),
                         "wants_decision": wants.decision if wants else None,
+                        "wants_adapter_id": wants.adapter_id if wants else None,
                         "wants_answer_probability": (wants.answer if wants else None),
                     },
                     operation=OP_ROUTING,

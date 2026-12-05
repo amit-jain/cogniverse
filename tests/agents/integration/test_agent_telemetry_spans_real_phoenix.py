@@ -596,6 +596,7 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                 "steps_adapter_id": None,
                 "steps_several_probability": None,
                 "wants_decision": None,
+                "wants_adapter_id": None,
                 "wants_answer_probability": None,
             },
             "operation": OP_ROUTING,

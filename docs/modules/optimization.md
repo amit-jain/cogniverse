@@ -1244,11 +1244,14 @@ finetuning package (`router_gate`). The adapter is published to
 A steps run (`question: "steps"`, tenant `__system__` only; another tenant
 raises before any work) trains the `gateway_steps` adapter from the recorded
 requests and the mirrored open corpus, and is promoted only when it also
-passes the steps gate questions (`steps_gate`). Its examples do not change
-between runs, so it is submitted by an operator, not on a schedule.
+passes the steps gate questions (`steps_gate`). A wants run (`question:
+"wants"`, `__system__` only) trains the `gateway_wants` adapter the same way
+from the recorded wants and steps requests and is promoted only when it
+passes the wants gate questions (`wants_gate`). Their examples do not change
+between runs, so they are submitted by an operator, not on a schedule.
 
 `--options` is a `RouterAdapterRunOptions`: `question` (`source`, the
-default, or `steps`), `min_router_examples`, `router_holdout_fraction`,
+default, `steps` or `wants`), `min_router_examples`, `router_holdout_fraction`,
 `epochs`, `batch_size`, `learning_rate` (default
 `ROUTER_ADAPTER_LEARNING_RATE`, 5e-5), `head_learning_rate`, `lora_r`,
 `lora_alpha`, `lora_dropout`, `seed`; any other unset field keeps
@@ -1257,7 +1260,8 @@ default, or `steps`), `min_router_examples`, `router_holdout_fraction`,
 A source run returns `{status, tenant_id, adapter_id, adapter_uri,
 promotion, counts, shared_adapter_id, router_gate, router_thresholds}`
 (`router_gate` `None` for a tenant run), a steps run `{status, tenant_id,
-adapter_id, adapter_uri, promotion, counts, steps_gate}`, with `status` the
+adapter_id, adapter_uri, promotion, counts, steps_gate}` and a wants run the
+same with `wants_gate` in place of `steps_gate`, with `status` the
 promotion decision
 (`promote`, `keep`, `reject`), or `{status: "pending_approval", tenant_id,
 batch_id, approved_count, pending_count}` when generated examples await

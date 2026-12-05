@@ -21,6 +21,7 @@ from cogniverse_core.common.router_vocabulary import (
     ROUTER_SOURCES,
     QueryStyle,
     RouterSteps,
+    RouterWants,
     query_style,
 )
 from cogniverse_finetuning.dataset.preference_extractor import (
@@ -34,6 +35,7 @@ ExampleOrigin = Literal["real", "annotated", "generated", "open"]
 ROUTING_AGENT_TYPE = "routing"
 ROUTER_GATE_QUESTIONS = Path(__file__).with_name("router_gate_questions.json")
 STEPS_GATE_QUESTIONS = Path(__file__).with_name("router_steps_gate_questions.json")
+WANTS_GATE_QUESTIONS = Path(__file__).with_name("router_wants_gate_questions.json")
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,12 @@ class StepsGateQuestion:
     steps: str
 
 
+@dataclass(frozen=True)
+class WantsGateQuestion:
+    query: str
+    wants: str
+
+
 def _gate_rows(path: Path, name: str, key: str, allowed: Sequence[str]) -> list[dict]:
     """The questions of the gate file at ``path``, in file order:
     ``{"questions": [{<key>: ..., "query": ...}, ...]}``. Raises ValueError
@@ -259,3 +267,16 @@ def read_steps_gate(path: Optional[Path] = None) -> list[StepsGateQuestion]:
         get_args(RouterSteps),
     )
     return [StepsGateQuestion(query=row["query"], steps=row["steps"]) for row in rows]
+
+
+def read_wants_gate(path: Optional[Path] = None) -> list[WantsGateQuestion]:
+    """The wants gate questions at ``path`` (the shipped set when None), in
+    file order, each a request for an ``answer`` or for ``items``; see
+    ``_gate_rows``."""
+    rows = _gate_rows(
+        path or WANTS_GATE_QUESTIONS,
+        "wants gate questions",
+        "wants",
+        get_args(RouterWants),
+    )
+    return [WantsGateQuestion(query=row["query"], wants=row["wants"]) for row in rows]

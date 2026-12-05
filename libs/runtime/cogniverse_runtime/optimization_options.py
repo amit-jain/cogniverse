@@ -97,18 +97,20 @@ ROUTER_ADAPTER_LEARNING_RATE = 5e-5
 
 class RouterAdapterRunOptions(BaseModel):
     """How a router-adapter run trains a GLiClass router adapter: the
-    tenant's source adapter, or with ``question="steps"`` the steps adapter
-    every tenant is served by, which only ``__system__`` trains. An unset
+    tenant's source adapter, or with ``question="steps"`` or ``"wants"`` the
+    steps or wants adapter every tenant is served by, which only
+    ``__system__`` trains. An unset
     field other than ``learning_rate`` keeps the trainer's own default
     (``OrchestrationConfig``)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    question: Literal["source", "steps"] = Field(
+    question: Literal["source", "steps", "wants"] = Field(
         "source",
         description=(
-            "Which question the adapter answers: the source to search, or "
-            "whether a query needs one search or several steps"
+            "Which question the adapter answers: the source to search, "
+            "whether a query needs one search or several steps, or whether "
+            "it asks for an answer or describes items to find"
         ),
     )
     min_router_examples: Optional[int] = Field(
