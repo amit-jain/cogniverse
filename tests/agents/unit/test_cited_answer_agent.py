@@ -14,6 +14,7 @@ from dspy.utils.exceptions import AdapterParseError, LMTransportError
 
 from cogniverse_agents.cited_answer_agent import (
     ANSWER_ITEM_TEXT_CHARS,
+    CHECK_ACCEPTED,
     CITED_ANSWER_SPAN,
     CitedAnswerAgent,
     CitedAnswerDeps,
@@ -81,6 +82,13 @@ def _agent(telemetry=None) -> CitedAnswerAgent:
     agent = CitedAnswerAgent(deps=CitedAnswerDeps())
     agent.telemetry_manager = telemetry
     return agent
+
+
+class _AnswerSpanFails(RecordingTelemetryManager):
+    def span(self, name, tenant_id, start_time=None):
+        if name == CITED_ANSWER_SPAN:
+            return FailingTelemetryManager().span(name, tenant_id)
+        return super().span(name, tenant_id, start_time)
 
 
 class TestCheckedSentences:
@@ -182,6 +190,7 @@ class TestTheWriterReadsAndAnswers:
             "sentences": [sentence.model_dump() for sentence in sentences],
             "text": out.text,
             "missing": "who filmed them",
+            "check": CHECK_ACCEPTED,
         }
 
     async def test_items_that_answer_nothing_give_no_sentence_and_what_is_missing(
@@ -209,12 +218,6 @@ class TestTheWriterReadsAndAnswers:
     async def test_an_answer_span_that_cannot_be_recorded_leaves_the_answer(
         self, caplog
     ):
-        class _AnswerSpanFails(RecordingTelemetryManager):
-            def span(self, name, tenant_id, start_time=None):
-                if name == CITED_ANSWER_SPAN:
-                    return FailingTelemetryManager().span(name, tenant_id)
-                return super().span(name, tenant_id, start_time)
-
         with recorded_completion_lm(_answer(("Day clip.", (1,)))) as lm:
             with dspy.context(lm=lm):
                 out = await _agent(_AnswerSpanFails()).process(_input())
@@ -229,6 +232,94 @@ class TestTheWriterReadsAndAnswers:
         ] == [
             "Failed to emit cited answer telemetry: tenant=acme:prod "
             "error=collector unreachable"
+        ]
+
+
+def _recorded_reply(telemetry: RecordingTelemetryManager) -> dict:
+    """The one writer reply ``telemetry`` recorded, with its span input."""
+    [index] = [
+        i for i, call in enumerate(telemetry.calls) if call["name"] == CITED_ANSWER_SPAN
+    ]
+    attributes = telemetry.spans[index].attributes
+    return {
+        "tenant_id": telemetry.calls[index]["tenant_id"],
+        "input": attributes["input.value"],
+        "operation": attributes["operation"],
+        "output": json.loads(attributes["output.value"]),
+    }
+
+
+class TestARejectedReplyIsRecorded:
+    @pytest.mark.parametrize(
+        "written, missing, check",
+        [
+            (
+                [
+                    ("Day clip.", (1,)),
+                    ("Who  filmed them is not in the provided items.", ()),
+                ],
+                "",
+                "a sentence cites no item: 'Who filmed them is not in the "
+                "provided items.'",
+            ),
+            (
+                [("Day clip.", (1,)), ("A third clip shows rain.", (4, 1))],
+                " who filmed\nthem ",
+                "a sentence cites [4] outside the 3 items given: 'A third clip "
+                "shows rain.'",
+            ),
+            ([(" ", (1,))], "", "the answer has no sentence and names nothing missing"),
+        ],
+    )
+    async def test_the_span_holds_what_was_written_and_why_it_was_rejected(
+        self, written, missing, check
+    ):
+        telemetry = RecordingTelemetryManager()
+        answer = _answer(*written, missing=missing)
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            with pytest.raises(UncitedAnswerError) as raised:
+                await _agent(telemetry).process(_input())
+
+        assert str(raised.value) == check
+        sentences = [_sentence(text, *cites) for text, cites in written]
+        assert _recorded_reply(telemetry) == {
+            "tenant_id": "acme:prod",
+            "input": QUERY,
+            "operation": OP_CITED_ANSWER,
+            "output": {
+                "items": ITEMS_TEXT.split("\n"),
+                "sentences": [sentence.model_dump() for sentence in sentences],
+                "text": answer_text(sentences),
+                "missing": " ".join(missing.split()),
+                "check": check,
+            },
+        }
+
+    @pytest.mark.expects_telemetry_loss_warning
+    async def test_a_span_that_cannot_be_recorded_leaves_the_rejection(self, caplog):
+        answer = _answer(("Snow is cold.", ()))
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            with pytest.raises(UncitedAnswerError) as raised:
+                await _agent(_AnswerSpanFails()).process(_input())
+
+        assert str(raised.value) == "a sentence cites no item: 'Snow is cold.'"
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "cogniverse_agents.cited_answer_agent"
+        ] == [
+            "Failed to emit cited answer telemetry: tenant=acme:prod "
+            "error=collector unreachable"
+        ]
+
+    async def test_a_reply_outside_the_schema_records_no_answer(self):
+        telemetry = RecordingTelemetryManager()
+        with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+            with pytest.raises(AdapterParseError):
+                await _agent(telemetry).process(_input())
+
+        assert [call["name"] for call in telemetry.calls] == [
+            "CitedAnswerAgent.process"
         ]
 
 

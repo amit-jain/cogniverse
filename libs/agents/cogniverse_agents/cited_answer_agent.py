@@ -3,7 +3,8 @@
 Every sentence of the answer cites the items it rests on by their numbers. A
 sentence that cites nothing, or an item it was not given, fails the answer.
 When the items answer no part of the request the answer has no sentence and
-names what a further search should look for.
+names what a further search should look for. Every reply the writer gives,
+accepted or rejected, is recorded with the outcome of that check.
 """
 
 from __future__ import annotations
@@ -31,6 +32,10 @@ logger = logging.getLogger(__name__)
 
 CITED_ANSWER_AGENT = "cited_answer_agent"
 CITED_ANSWER_SPAN = "cogniverse.cited_answer"
+
+# The ``check`` recorded for a reply whose every sentence is cited; a rejected
+# reply records why it was rejected instead.
+CHECK_ACCEPTED = "accepted"
 
 # Characters of each passage of an item the writer reads: a document window
 # of 300 encoder tokens fits whole.
@@ -194,23 +199,39 @@ class CitedAnswerAgent(
                 ),
                 timeout=input.budget_s,
             )
-        sentences = checked_sentences(list(prediction.sentences), len(input.items))
+        written = list(prediction.sentences)
         missing = " ".join(str(prediction.missing or "").split())
-        if not sentences and not missing:
-            raise UncitedAnswerError(
-                "the answer has no sentence and names nothing missing"
+        try:
+            sentences = checked_sentences(written, len(input.items))
+            if not sentences and not missing:
+                raise UncitedAnswerError(
+                    "the answer has no sentence and names nothing missing"
+                )
+        except UncitedAnswerError as exc:
+            self._record_answer(
+                input,
+                lines,
+                {
+                    "sentences": [sentence.model_dump() for sentence in written],
+                    "text": answer_text(written),
+                    "missing": missing,
+                    "check": str(exc),
+                },
             )
+            raise
         output = CitedAnswerOutput(
             sentences=sentences, text=answer_text(sentences), missing=missing
         )
-        self._record_answer(input, lines, output)
+        self._record_answer(
+            input, lines, {**output.model_dump(), "check": CHECK_ACCEPTED}
+        )
         return output
 
     def _record_answer(
-        self, input: CitedAnswerInput, lines: List[str], output: CitedAnswerOutput
+        self, input: CitedAnswerInput, lines: List[str], reply: dict
     ) -> None:
-        """One ``cogniverse.cited_answer`` span carrying what the writer read
-        and what it wrote."""
+        """One ``cogniverse.cited_answer`` span carrying what the writer read,
+        what it wrote and the outcome of the citation check."""
         if self.telemetry_manager is None:
             return
         try:
@@ -220,7 +241,7 @@ class CitedAnswerAgent(
                 record_span_io(
                     span,
                     input_value=input.query,
-                    output={"items": lines, **output.model_dump()},
+                    output={"items": lines, **reply},
                     operation=OP_CITED_ANSWER,
                 )
         except Exception as exc:
