@@ -192,7 +192,7 @@ def _response_cache_plugin() -> dict:
         for recipe in yaml.safe_load(_STACK_ROUTER_CONFIG.read_text())["recipes"]
         for decision in recipe["decisions"]
     ]
-    assert len(decisions) == 12
+    assert len(decisions) == 15
     policies = [
         plugin["configuration"]
         for decision in decisions

@@ -47,8 +47,10 @@ if TYPE_CHECKING:
 # transformation — enters on the classification entrypoint, which serves the
 # basic model with reasoning off to every tier. A free-form call enters on the
 # auto alias, which serves the pro tier the reasoning model with thinking
-# allowed and the other tiers the basic model with reasoning off. Every entry
-# decides from the tenant tier alone.
+# allowed and the other tiers the basic model with reasoning off. A written
+# answer enters on the answer entrypoint, which serves the reasoning model
+# with reasoning off to every tier. Every entry decides from the tenant tier
+# alone.
 CLASSIFICATION_CALL_SITES: frozenset[str] = frozenset(
     {
         "code_search_agent",
@@ -73,12 +75,14 @@ SHORT_REASONING_CALL_SITES: frozenset[str] = frozenset(
     }
 )
 
+# Answers written from found items. They enter on the answer entrypoint.
+ANSWER_CALL_SITES: frozenset[str] = frozenset({"cited_answer_agent"})
+
 FREE_FORM_CALL_SITES: frozenset[str] = frozenset(
     {
         "audio_analysis_agent",
         "audit_explanation_agent",
         "citation_tracing_agent",
-        "cited_answer_agent",
         "coding_agent",
         "contradiction_reconciliation_agent",
         "cross_tenant_comparison_agent",
@@ -103,7 +107,7 @@ FREE_FORM_CALL_SITES: frozenset[str] = frozenset(
 def routed_model_for(config: SemanticRouterConfig, call_site: str) -> str:
     """The router model name ``call_site`` sends.
 
-    A call site in neither named set takes the auto alias, so an agent added
+    A call site in no named set takes the auto alias, so an agent added
     without a classification takes the free-form entry rather than silently
     inheriting a bounded decision that does not fit it.
     """
@@ -111,6 +115,8 @@ def routed_model_for(config: SemanticRouterConfig, call_site: str) -> str:
         return config.classification_model
     if call_site in SHORT_REASONING_CALL_SITES:
         return config.short_reasoning_model
+    if call_site in ANSWER_CALL_SITES:
+        return config.answer_model
     return config.routed_model
 
 
@@ -212,8 +218,9 @@ def record_served_model(response: object) -> None:
         span.set_attribute(LLM_SERVED_MODEL_ATTRIBUTE, str(model))
 
 
-# The inference service the router serves the pro tier's free-form calls
-# from. Without it deployed, the student serves them.
+# The inference service the router serves the pro tier's free-form calls and
+# every tier's written answers from. Without it deployed, the student serves
+# them.
 TEACHER_SERVICE = "vllm_llm_teacher"
 
 
@@ -222,7 +229,8 @@ def pro_tier_endpoint(
     inference_service_urls: Mapping[str, str],
     student: LLMEndpointConfig,
 ) -> Optional[LLMEndpointConfig]:
-    """The endpoint the router serves the pro tier's free-form calls from.
+    """The endpoint the router serves the pro tier's free-form calls and
+    every tier's written answers from.
 
     The teacher when ``TEACHER_SERVICE`` is deployed and the teacher endpoint
     is configured, ``student`` when it is not deployed, ``None`` when it is
@@ -271,8 +279,10 @@ def create_routed_lm(
     the student: it serves the classification and vision entries on every
     tier and the free-form entries on free and base. On pro the free-form
     entries are served by ``pro_endpoint``, or by the student when that
-    fails; with no ``pro_endpoint`` those endpoints are not known. None are
-    known when ``endpoint`` is the router itself.
+    fails; with no ``pro_endpoint`` those endpoints are not known. The answer
+    entry is served by ``pro_endpoint`` alone on every tier, and a failure
+    there is the call's failure. None are known when ``endpoint`` is the
+    router itself.
     """
     routed = apply_semantic_routing(
         endpoint=endpoint,
@@ -293,6 +303,8 @@ def create_routed_lm(
     )
     if student is None:
         served_by = ()
+    elif routed.model == config.answer_model:
+        served_by = (_serving_endpoint(pro_endpoint),) if pro_endpoint else ()
     elif tier != "pro" or routed.model == config.classification_model:
         served_by = (student,)
     elif pro_endpoint is None:

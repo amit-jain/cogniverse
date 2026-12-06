@@ -225,5 +225,8 @@ def test_the_shipped_configuration_keys_every_decision_on_the_exact_request():
         "short-reasoning/short-reasoning-pro": ["exact"],
         "short-reasoning/short-reasoning-free": ["exact"],
         "short-reasoning/short-reasoning-base": ["exact"],
+        "answer/answer-pro": ["exact"],
+        "answer/answer-free": ["exact"],
+        "answer/answer-base": ["exact"],
     }
     assert "model_catalog" not in config["global"]

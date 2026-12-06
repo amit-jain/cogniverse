@@ -37,7 +37,7 @@ def _load(path: Path) -> dict:
 
 
 _AUTO_RECIPE = "default"
-_RECIPES = ["default", "classification", "vision", "short-reasoning"]
+_RECIPES = ["default", "classification", "vision", "short-reasoning", "answer"]
 
 
 def _recipe(config: dict, name: str) -> dict:
@@ -134,6 +134,23 @@ class TestTheShortReasoningRecipeRunsNoClassifier:
         assert sorted(recipe["signals"]) == ["role_bindings"]
 
 
+class TestTheAnswerRecipeRunsNoClassifier:
+    def test_the_recipe_conditions_are_authz_only(self):
+        config = _load(_CHART_ROUTER_CONFIG)
+        recipe = _recipe(config, "answer")
+        types = [
+            condition["type"]
+            for decision in recipe["decisions"]
+            for condition in decision["rules"]["conditions"]
+        ]
+        assert types == ["authz"] * 3
+
+    def test_the_recipe_declares_no_classifying_signal(self):
+        config = _load(_CHART_ROUTER_CONFIG)
+        recipe = _recipe(config, "answer")
+        assert sorted(recipe["signals"]) == ["role_bindings"]
+
+
 class TestTheAutoRecipeRunsNoClassifier:
     """The auto alias decides on the tier alone, as the named entries do."""
 
@@ -196,6 +213,7 @@ class TestTheClassificationRecipeRunsNoClassifier:
             "cogniverse-classification",
             "cogniverse-vision",
             "cogniverse-short-reasoning",
+            "cogniverse-answer",
         }
         assert served & (catalog | set(auto["model_names"])) == set()
 

@@ -313,6 +313,10 @@ class SemanticRouterConfig:
     # `cogniverse-short-reasoning` entrypoint, whose recipe serves each tier
     # the model and reasoning mode the auto alias serves it.
     short_reasoning_model: str = "openai/cogniverse-short-reasoning"
+    # Model name sent on a written answer. It names the router's
+    # `cogniverse-answer` entrypoint, whose recipe serves the reasoning model
+    # with reasoning off to every tier.
+    answer_model: str = "openai/cogniverse-answer"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -326,6 +330,7 @@ class SemanticRouterConfig:
             "classification_model": self.classification_model,
             "vision_model": self.vision_model,
             "short_reasoning_model": self.short_reasoning_model,
+            "answer_model": self.answer_model,
         }
 
     @classmethod
@@ -349,6 +354,7 @@ class SemanticRouterConfig:
             short_reasoning_model=data.get(
                 "short_reasoning_model", "openai/cogniverse-short-reasoning"
             ),
+            answer_model=data.get("answer_model", "openai/cogniverse-answer"),
         )
 
 

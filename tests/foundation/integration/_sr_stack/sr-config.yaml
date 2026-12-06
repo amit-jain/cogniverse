@@ -46,6 +46,8 @@ entrypoints:
     recipe: vision
   - model_names: [cogniverse-short-reasoning]
     recipe: short-reasoning
+  - model_names: [cogniverse-answer]
+    recipe: answer
 
 recipes:
   - name: default
@@ -222,6 +224,44 @@ recipes:
               name: base_tier
         modelRefs:
           - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+  - name: answer
+    description: Routing of written answers to the reasoning model, reasoning off.
+    signals:
+      role_bindings: *role_bindings
+    decisions:
+      - name: answer-pro
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: pro_tier
+        modelRefs:
+          - model: pro-reasoning
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: answer-free
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: free_tier
+        modelRefs:
+          - model: pro-reasoning
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: answer-base
+        priority: 50
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: base_tier
+        modelRefs:
+          - model: pro-reasoning
             use_reasoning: false
         plugins: *exact_cache
 

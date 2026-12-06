@@ -123,8 +123,8 @@ of labor:
 - **cogniverse** sends *who* the tenant is — the tenant identity
   (`x-authz-user-id` = `tenant_id`) and its tier (`x-authz-user-groups`,
   the tenant's stored tier) — and names the router entry the call takes
-  (`auto`, `cogniverse-classification`, `cogniverse-vision` or
-  `cogniverse-short-reasoning`).
+  (`auto`, `cogniverse-classification`, `cogniverse-vision`,
+  `cogniverse-short-reasoning` or `cogniverse-answer`).
 - **the router** picks the model + reasoning mode from the tier and the entry
   (its authz signal requires the identity header and refuses to evaluate role
   bindings without it). It does not read the request content and loads no
@@ -140,6 +140,14 @@ one recipe of decisions per entry — lives in the chart at
 | `cogniverse-short-reasoning` | `short-reasoning` | `pro-reasoning`, thinking allowed | `basic-chat`, reasoning off |
 | `cogniverse-classification` | `classification` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
 | `cogniverse-vision` | `vision` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
+| `cogniverse-answer` | `answer` | `pro-reasoning`, reasoning off | `pro-reasoning`, reasoning off |
+
+`cogniverse-answer` is the entry the cited answer writer takes. It reaches the
+teacher only while one is served (`inference.vllm_llm_teacher.replicaCount`
+above 0, or its `externalUrl`); otherwise `pro-reasoning` is the student. The
+writer sends every found item it may cite, 1,500 characters of each passage,
+so a teacher serving it needs a `--max-model-len` that holds them: 16384 was
+measured to, the shipped 4096 does not.
 
 Where thinking is allowed the model decides how much to think. Every decision
 caches responses on the exact request, partitioned by tenant. Extend

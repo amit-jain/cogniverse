@@ -12,11 +12,14 @@
 #   cogniverse-vision           vision           calls carrying image parts
 #   cogniverse-short-reasoning  short-reasoning  deep-research decomposition
 #                                                and evidence evaluation
+#   cogniverse-answer           answer           answers written from found
+#                                                items
 # default and short-reasoning serve pro-reasoning with reasoning allowed for
 # the pro tier (the model decides how much to think) and basic-chat with
 # reasoning off for free and base. classification and vision serve basic-chat
 # with reasoning off for every tier: pro-reasoning is a text-only teacher and
-# bounded calls never cross to it. basic-chat is the student the runtime's own
+# bounded calls never cross to it. answer serves pro-reasoning with reasoning
+# off for every tier. basic-chat is the student the runtime's own
 # LLM endpoint serves; pro-reasoning is the teacher
 # (inference.vllm_llm_teacher), which Envoy reaches on its own cluster.
 version: v0.5
@@ -65,6 +68,8 @@ entrypoints:
     recipe: vision
   - model_names: [cogniverse-short-reasoning]
     recipe: short-reasoning
+  - model_names: [cogniverse-answer]
+    recipe: answer
 
 recipes:
   - name: default
@@ -241,6 +246,44 @@ recipes:
               name: base_tier
         modelRefs:
           - model: basic-chat
+            use_reasoning: false
+        plugins: *exact_cache
+  - name: answer
+    description: Routing of written answers to the reasoning model, reasoning off.
+    signals:
+      role_bindings: *role_bindings
+    decisions:
+      - name: answer-pro
+        priority: 200
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: pro_tier
+        modelRefs:
+          - model: pro-reasoning
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: answer-free
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: free_tier
+        modelRefs:
+          - model: pro-reasoning
+            use_reasoning: false
+        plugins: *exact_cache
+      - name: answer-base
+        priority: 50
+        rules:
+          operator: AND
+          conditions:
+            - type: authz
+              name: base_tier
+        modelRefs:
+          - model: pro-reasoning
             use_reasoning: false
         plugins: *exact_cache
 

@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from cogniverse_foundation.config.semantic_router import (
+    ANSWER_CALL_SITES,
     CLASSIFICATION_CALL_SITES,
     FREE_FORM_CALL_SITES,
     SHORT_REASONING_CALL_SITES,
@@ -89,7 +90,9 @@ class TestTheCatalogCoversTheShippedAgents:
     def test_the_catalog_names_nothing_the_deployment_does_not_run(self):
         """A name in neither configs/config.json nor the non-agent seam list is
         a dead entry the router will never be asked for."""
-        classified = CLASSIFICATION_CALL_SITES | FREE_FORM_CALL_SITES
+        classified = (
+            CLASSIFICATION_CALL_SITES | FREE_FORM_CALL_SITES | ANSWER_CALL_SITES
+        )
         assert classified - _shipped_agents() == set(_NON_AGENT_CALL_SITES)
 
     def test_the_bounded_output_agents_are_exactly_these(self):
@@ -141,12 +144,32 @@ class TestTheShortReasoningCallSites:
         )
 
 
+class TestTheAnswerCallSites:
+    """A written answer enters on the answer entrypoint, whose recipe serves
+    the reasoning model with reasoning off to every tier."""
+
+    def test_the_answer_call_sites_are_exactly_these(self):
+        assert ANSWER_CALL_SITES == frozenset({"cited_answer_agent"})
+
+    def test_an_answer_call_site_is_in_no_other_set(self):
+        assert ANSWER_CALL_SITES & CLASSIFICATION_CALL_SITES == frozenset()
+        assert ANSWER_CALL_SITES & FREE_FORM_CALL_SITES == frozenset()
+        assert ANSWER_CALL_SITES & SHORT_REASONING_CALL_SITES == frozenset()
+
+    def test_the_answer_writer_takes_the_answer_entrypoint(self):
+        assert (
+            routed_model_for(SemanticRouterConfig(), "cited_answer_agent")
+            == "openai/cogniverse-answer"
+        )
+
+
 class TestEveryCallSiteInLibsIsClassified:
     def test_every_literal_call_site_is_in_the_catalog(self):
         classified = (
             CLASSIFICATION_CALL_SITES
             | FREE_FORM_CALL_SITES
             | SHORT_REASONING_CALL_SITES
+            | ANSWER_CALL_SITES
         )
         unknown = {
             value: where
@@ -172,8 +195,8 @@ class TestTheModelNameMatchesTheChart:
     def test_the_configured_entries_name_the_charts_entrypoints(self):
         """The runtime's virtual model names are exactly the chart's
         entrypoints: bounded calls on classification, image-bearing calls on
-        vision, short free-form calls on short-reasoning, all sent with
-        litellm's openai/ prefix."""
+        vision, short free-form calls on short-reasoning, written answers on
+        answer, all sent with litellm's openai/ prefix."""
         entrypoints = _chart_router_config()["entrypoints"]
         (auto,) = [e for e in entrypoints if e.get("default")]
         served = {
@@ -194,10 +217,12 @@ class TestTheModelNameMatchesTheChart:
             "openai",
             "cogniverse-short-reasoning",
         ]
+        assert config.answer_model.split("/", 1) == ["openai", "cogniverse-answer"]
         assert served == {
             config.classification_model.split("/", 1)[1],
             config.vision_model.split("/", 1)[1],
             config.short_reasoning_model.split("/", 1)[1],
+            config.answer_model.split("/", 1)[1],
         }
 
     def test_the_free_form_model_is_the_routers_auto_alias(self):
@@ -233,4 +258,5 @@ class TestTheModelNameMatchesTheChart:
             "classification_model": "openai/cogniverse-classification",
             "vision_model": "openai/cogniverse-vision",
             "short_reasoning_model": "openai/cogniverse-short-reasoning",
+            "answer_model": "openai/cogniverse-answer",
         }

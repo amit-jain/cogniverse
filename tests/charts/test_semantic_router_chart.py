@@ -278,6 +278,15 @@ class TestTheTeacherHasItsOwnEnvoyCluster:
         assert [ref["model"] for ref in short_pro["modelRefs"]] == [
             header["string_match"]["exact"]
         ]
+        assert [
+            (decision["name"], ref["model"])
+            for decision in _recipe(cfg, "answer")["decisions"]
+            for ref in decision["modelRefs"]
+        ] == [
+            ("answer-pro", header["string_match"]["exact"]),
+            ("answer-free", header["string_match"]["exact"]),
+            ("answer-base", header["string_match"]["exact"]),
+        ]
         assert header["string_match"]["exact"] in {
             m["name"] for m in cfg["providers"]["models"]
         }
@@ -414,6 +423,7 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             "classification",
             "vision",
             "short-reasoning",
+            "answer",
         ]
 
     def test_an_on_demand_teacher_names_the_student_substitution(self):
@@ -621,6 +631,7 @@ def test_no_recipe_reads_the_request_content():
         "classification",
         "vision",
         "short-reasoning",
+        "answer",
     ]
     assert _content_signal_uses(cfg) == []
 
@@ -782,12 +793,14 @@ def test_the_classification_entrypoint_selects_the_tier_only_recipe():
             "model_names": ["cogniverse-short-reasoning"],
             "recipe": "short-reasoning",
         },
+        {"model_names": ["cogniverse-answer"], "recipe": "answer"},
     ]
     assert [recipe["name"] for recipe in cfg["recipes"]] == [
         "default",
         "classification",
         "vision",
         "short-reasoning",
+        "answer",
     ]
     decisions = _recipe(cfg, "classification")["decisions"]
     assert [decision["name"] for decision in decisions] == [
@@ -860,6 +873,36 @@ def test_the_short_reasoning_entrypoint_serves_each_tiers_auto_choice():
     ]
 
 
+def test_the_answer_entrypoint_serves_every_tier_the_teacher_with_reasoning_off():
+    """A written answer enters on cogniverse-answer. Its recipe tests the tier
+    only and serves pro-reasoning with reasoning off to each."""
+    cfg = _sr_config(_render())
+    (entry,) = [e for e in cfg["entrypoints"] if e["recipe"] == "answer"]
+    assert entry == {"model_names": ["cogniverse-answer"], "recipe": "answer"}
+    recipe = _recipe(cfg, "answer")
+    decisions = recipe["decisions"]
+    assert [decision["name"] for decision in decisions] == [
+        "answer-pro",
+        "answer-free",
+        "answer-base",
+    ]
+    assert [decision["priority"] for decision in decisions] == [200, 100, 50]
+    assert [
+        [(cond["type"], cond["name"]) for cond in decision["rules"]["conditions"]]
+        for decision in decisions
+    ] == [
+        [("authz", "pro_tier")],
+        [("authz", "free_tier")],
+        [("authz", "base_tier")],
+    ]
+    assert [
+        [(ref["model"], ref["use_reasoning"]) for ref in decision["modelRefs"]]
+        for decision in decisions
+    ] == [[("pro-reasoning", False)]] * 3
+    assert sorted(recipe["signals"]) == ["role_bindings"]
+    assert [d["plugins"] for d in decisions] == [[_EXACT_CACHE_PLUGIN]] * 3
+
+
 def test_the_short_reasoning_recipe_caches_exactly_as_the_auto_alias_does():
     cfg = _sr_config(_render())
     recipe = _recipe(cfg, "short-reasoning")
@@ -882,7 +925,7 @@ def test_no_decision_in_any_routing_profile_matches_on_similarity():
     another request's entry, so no decision may enable it."""
     cfg = _sr_config(_render())
     profiles = cfg["recipes"]
-    assert len(profiles) == 4
+    assert len(profiles) == 5
     modes = {
         plugin["configuration"]["mode"]
         for profile in profiles
@@ -897,7 +940,7 @@ def test_no_decision_in_any_routing_profile_matches_on_similarity():
         for decision in profile["decisions"]
         for plugin in decision["plugins"]
     ]
-    assert thresholds == [None] * 12
+    assert thresholds == [None] * 15
 
 
 def test_the_rewrite_budget_fires_before_the_ext_proc_message_timeout():

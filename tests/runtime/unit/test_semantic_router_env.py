@@ -89,6 +89,7 @@ class TestSemanticRouterConfigFromEnv:
             "classification_model": "openai/cogniverse-classification",
             "vision_model": "openai/cogniverse-vision",
             "short_reasoning_model": "openai/cogniverse-short-reasoning",
+            "answer_model": "openai/cogniverse-answer",
         }
 
     def test_a_stale_tenant_tiers_env_changes_nothing(self, monkeypatch):
