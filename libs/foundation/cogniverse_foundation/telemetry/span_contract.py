@@ -33,6 +33,10 @@ OP_GATEWAY = "gateway"
 OP_SEARCH_PLAN = "search_plan"
 OP_CITED_ANSWER = "cited_answer"
 
+# The ``check`` a cited answer span records for a reply whose every sentence
+# is cited; a rejected reply records why it was rejected instead.
+CITED_ANSWER_CHECK_ACCEPTED = "accepted"
+
 # The model the backend reports having served a routed LM call, as the
 # completion's ``model`` field; stamped on the span the call ran under.
 LLM_SERVED_MODEL_ATTRIBUTE = "llm.served_model"

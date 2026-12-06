@@ -23,7 +23,9 @@ from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_foundation.config.lm_deadline import LMCallDeadline
 from cogniverse_foundation.config.semantic_router import routed_lm_context_for_async
 from cogniverse_foundation.dspy import StructuredJSONAdapter
+from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
 from cogniverse_foundation.telemetry.span_contract import (
+    CITED_ANSWER_CHECK_ACCEPTED,
     OP_CITED_ANSWER,
     record_span_io,
 )
@@ -31,11 +33,6 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 CITED_ANSWER_AGENT = "cited_answer_agent"
-CITED_ANSWER_SPAN = "cogniverse.cited_answer"
-
-# The ``check`` recorded for a reply whose every sentence is cited; a rejected
-# reply records why it was rejected instead.
-CHECK_ACCEPTED = "accepted"
 
 # Characters of each passage of an item the writer reads: a document window
 # of 300 encoder tokens fits whole.
@@ -223,7 +220,7 @@ class CitedAnswerAgent(
             sentences=sentences, text=answer_text(sentences), missing=missing
         )
         self._record_answer(
-            input, lines, {**output.model_dump(), "check": CHECK_ACCEPTED}
+            input, lines, {**output.model_dump(), "check": CITED_ANSWER_CHECK_ACCEPTED}
         )
         return output
 
@@ -236,7 +233,7 @@ class CitedAnswerAgent(
             return
         try:
             with self.telemetry_manager.span(
-                name=CITED_ANSWER_SPAN, tenant_id=input.tenant_id
+                name=SPAN_NAME_CITED_ANSWER, tenant_id=input.tenant_id
             ) as span:
                 record_span_io(
                     span,

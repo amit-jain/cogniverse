@@ -24,6 +24,9 @@ import pytest
 
 from cogniverse_evaluation.evaluators.agent_evaluators import (
     AGENT_EVALUATORS,
+    CITATION_CHECK,
+    AgentEvaluator,
+    StructuralEvalResult,
     build_entity_extraction_judge_prompt,
     build_profile_selection_judge_prompt,
     build_query_enhancement_judge_prompt,
@@ -46,7 +49,12 @@ ALL_AGENT_TYPES = {
     "query_enhancement",
     "entity_extraction",
     "profile_selection",
+    "cited_answer",
 }
+
+# Agent types whose live score is read from the recorded output, by the
+# structural evaluator named; every other type is scored by the judge.
+RECORDED_SCORE_TYPES = {"cited_answer": "citation_check"}
 
 
 def _routing_span(
@@ -83,11 +91,26 @@ class TestRegistryCoverage:
     def test_get_agent_evaluator_unknown_returns_none(self):
         assert get_agent_evaluator("nonexistent") is None
 
-    def test_every_entry_has_judge_prompt_and_span_name(self):
-        for agent_type, entry in AGENT_EVALUATORS.items():
-            assert entry.agent_type == agent_type
-            assert entry.span_name, f"{agent_type} has no span name"
-            assert callable(entry.judge_prompt), f"{agent_type} has no judge"
+    def test_every_entry_is_scored_by_a_judge_or_from_its_recorded_output(self):
+        assert {
+            agent_type: entry.agent_type
+            for agent_type, entry in AGENT_EVALUATORS.items()
+        } == {agent_type: agent_type for agent_type in ALL_AGENT_TYPES}
+        assert {
+            agent_type: entry.recorded_score
+            for agent_type, entry in AGENT_EVALUATORS.items()
+            if entry.recorded_score is not None
+        } == RECORDED_SCORE_TYPES
+        assert {
+            agent_type
+            for agent_type, entry in AGENT_EVALUATORS.items()
+            if callable(entry.judge_prompt) and callable(entry.extract_judge_payload)
+        } == ALL_AGENT_TYPES - set(RECORDED_SCORE_TYPES)
+        assert {
+            agent_type
+            for agent_type, entry in AGENT_EVALUATORS.items()
+            if entry.judge_prompt is None and entry.extract_judge_payload is None
+        } == set(RECORDED_SCORE_TYPES)
 
     def test_quality_monitor_agent_types_align_with_registry(self):
         from cogniverse_runtime.quality_monitor import (
@@ -384,6 +407,141 @@ class TestProfileSelectionEvaluator:
         assert "Score: X/10" in prompt
 
 
+REJECTED = "a sentence cites no item: 'Who filmed them is not in the items.'"
+
+
+def _writer_output(check):
+    output = {
+        "items": ["[1] video: Snow day - A man shovels snow."],
+        "sentences": [{"text": "A man shovels snow.", "cites": [1]}],
+        "text": "A man shovels snow. [1]",
+        "missing": "",
+    }
+    if check is not None:
+        output["check"] = check
+    return output
+
+
+class TestCitedAnswerEvaluator:
+    def test_the_entry_scores_the_writers_span_from_its_recorded_check(self):
+        from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
+
+        entry = get_agent_evaluator("cited_answer")
+        assert (entry.span_name, entry.recorded_score, sorted(entry.structural)) == (
+            SPAN_NAME_CITED_ANSWER,
+            CITATION_CHECK,
+            [CITATION_CHECK],
+        )
+
+    def test_an_accepted_answer_scores_one(self):
+        from cogniverse_foundation.telemetry.span_contract import (
+            CITED_ANSWER_CHECK_ACCEPTED,
+        )
+
+        entry = get_agent_evaluator("cited_answer")
+        assert entry.score_recorded_output(
+            _writer_output(CITED_ANSWER_CHECK_ACCEPTED)
+        ) == StructuralEvalResult(
+            evaluator_name="citation_check",
+            score=1.0,
+            label="accepted",
+            explanation="accepted",
+        )
+
+    def test_a_rejected_answer_scores_zero_and_keeps_the_reason(self):
+        entry = get_agent_evaluator("cited_answer")
+        assert entry.score_recorded_output(
+            _writer_output(REJECTED)
+        ) == StructuralEvalResult(
+            evaluator_name="citation_check",
+            score=0.0,
+            label="rejected",
+            explanation=REJECTED,
+        )
+
+    @pytest.mark.parametrize(
+        "output", [_writer_output(None), _writer_output(""), "text", None, []]
+    )
+    def test_an_output_without_a_check_raises(self, output):
+        entry = get_agent_evaluator("cited_answer")
+        with pytest.raises(ValueError) as raised:
+            entry.score_recorded_output(output)
+
+        assert str(raised.value) == "the cited answer span records no check"
+
+    def test_the_raw_span_row_scores_the_same_through_the_structural_path(self):
+        entry = get_agent_evaluator("cited_answer")
+        row = {
+            "context.span_id": "span-1",
+            "attributes.input.value": "who filmed the snow clips",
+            "attributes.output.value": json.dumps(_writer_output(REJECTED)),
+        }
+        assert entry.structural_evaluations(row) == [
+            StructuralEvalResult(
+                evaluator_name="citation_check",
+                score=0.0,
+                label="rejected",
+                explanation=REJECTED,
+            )
+        ]
+
+    def test_a_judged_entry_has_no_recorded_score_to_read(self):
+        with pytest.raises(ValueError) as raised:
+            get_agent_evaluator("summary").score_recorded_output("a summary")
+
+        assert str(raised.value) == "summary is scored by a judge"
+
+
+class TestAnEvaluatorIsJudgedOrRecorded:
+    def test_neither_a_judge_nor_a_recorded_score_is_refused(self):
+        with pytest.raises(ValueError) as raised:
+            AgentEvaluator(agent_type="x", span_name="cogniverse.x")
+
+        assert str(raised.value) == (
+            "x: an evaluator needs a judge prompt with its payload extractor, "
+            "or a recorded score"
+        )
+
+    def test_a_judge_prompt_without_its_payload_extractor_is_refused(self):
+        with pytest.raises(ValueError) as raised:
+            AgentEvaluator(
+                agent_type="x", span_name="cogniverse.x", judge_prompt=lambda q, p: q
+            )
+
+        assert str(raised.value) == (
+            "x: an evaluator needs a judge prompt with its payload extractor, "
+            "or a recorded score"
+        )
+
+    def test_a_recorded_score_beside_a_judge_is_refused(self):
+        with pytest.raises(ValueError) as raised:
+            AgentEvaluator(
+                agent_type="x",
+                span_name="cogniverse.x",
+                judge_prompt=lambda q, p: q,
+                extract_judge_payload=lambda a, o: o,
+                structural={"s": lambda span, io: None},
+                recorded_score="s",
+            )
+
+        assert str(raised.value) == (
+            "x: an evaluator with a recorded score takes no judge"
+        )
+
+    def test_a_recorded_score_that_names_no_structural_evaluator_is_refused(self):
+        with pytest.raises(ValueError) as raised:
+            AgentEvaluator(
+                agent_type="x",
+                span_name="cogniverse.x",
+                structural={"s": lambda span, io: None},
+                recorded_score="t",
+            )
+
+        assert str(raised.value) == (
+            "x: recorded score 't' is not one of its structural evaluators ['s']"
+        )
+
+
 class TestQualityMonitorDispatchesThroughRegistry:
     """QM's live judging routes every agent type through the registry —
     extraction parity for the legacy four, coverage for the new four."""
@@ -481,3 +639,78 @@ class TestQualityMonitorDispatchesThroughRegistry:
         assert captured["prompt"] == build_search_judge_prompt(
             "cats", [{"video_id": "v1", "score": 0.9}]
         )
+
+    @pytest.mark.asyncio
+    async def test_written_answers_are_scored_from_their_check_with_no_judge(
+        self, caplog
+    ):
+        import pandas as pd
+
+        from cogniverse_foundation.telemetry.span_contract import (
+            CITED_ANSWER_CHECK_ACCEPTED,
+        )
+        from cogniverse_runtime.quality_monitor import AgentType
+
+        class _Judge:
+            calls = 0
+
+            async def _call_llm(self, prompt, system_prompt):
+                type(self).calls += 1
+                return "Score: 10/10"
+
+            def _extract_score_from_response(self, response):
+                return 1.0, "ok"
+
+        monitor = self._monitor(_Judge())
+        checks = [CITED_ANSWER_CHECK_ACCEPTED] * 9 + [REJECTED] * 3 + [None]
+        spans_df = pd.DataFrame(
+            [
+                {
+                    "span_id": f"answer-{n}",
+                    "attributes": {"query": f"request {n}"},
+                    "outputs": {"results": [], "value": _writer_output(check)},
+                }
+                for n, check in enumerate(checks)
+            ]
+        )
+
+        with caplog.at_level("WARNING", logger="cogniverse_runtime.quality_monitor"):
+            result = await monitor._evaluate_agent_spans(
+                AgentType.CITED_ANSWER, spans_df, None
+            )
+
+        assert _Judge.calls == 0
+        assert (result.score, result.sample_count, result.judge_failures) == (
+            0.75,
+            12,
+            [],
+        )
+        assert result.high_scoring_examples == [
+            {
+                "query": f"request {n}",
+                "agent": "cited_answer",
+                "score": 1.0,
+                "explanation": "accepted",
+                "span_id": f"answer-{n}",
+                "output": {
+                    "results": [],
+                    "value": _writer_output(CITED_ANSWER_CHECK_ACCEPTED),
+                },
+            }
+            for n in range(9)
+        ]
+        assert result.low_scoring_examples == [
+            {
+                "query": f"request {n}",
+                "agent": "cited_answer",
+                "score": 0.0,
+                "explanation": REJECTED,
+                "span_id": f"answer-{n}",
+                "output": {"results": [], "value": _writer_output(REJECTED)},
+            }
+            for n in range(9, 12)
+        ]
+        assert [record.getMessage() for record in caplog.records] == [
+            "Skipping cited_answer span answer-12: the cited answer span "
+            "records no check"
+        ]

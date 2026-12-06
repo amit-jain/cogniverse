@@ -69,6 +69,17 @@ def _deployment_config_manager():
     return create_default_config_manager()
 
 
+def _quality_thresholds(tenant_id: str, config_manager):
+    """The monitor's thresholds, with the tenant's floor on written answers
+    the citation check accepts (``cited_answer_accept_floor``)."""
+    from cogniverse_runtime.quality_monitor import QualityThresholds
+
+    triggers = _load_automation_rules(tenant_id, config_manager).optimization_triggers
+    return QualityThresholds(
+        cited_answer_accept_floor=triggers.cited_answer_accept_floor
+    )
+
+
 def _tenant_search_profile(tenant_id: str, config_manager=None) -> str | None:
     """The tenant's selected default video profile, through the resolver
     upload, search and the dispatcher share; None when none is selected."""
@@ -937,9 +948,11 @@ def main():
     )
     search_profile = None
     trigger_hold_store = None
+    thresholds = None
     if not one_shot:
         config_manager = _deployment_config_manager()
         trigger_hold_store = config_manager.store
+        thresholds = _quality_thresholds(args.tenant_id, config_manager)
         search_profile = _tenant_search_profile(args.tenant_id, config_manager)
         if golden_queries is not None:
             asyncio.run(
@@ -1005,6 +1018,7 @@ def main():
         search_profile=search_profile,
         workflow_template=workflow_template,
         trigger_hold_store=trigger_hold_store,
+        thresholds=thresholds,
     )
     monitor = QualityMonitor(**monitor_kwargs)
 

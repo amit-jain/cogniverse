@@ -105,6 +105,15 @@ class OptimizationTriggersConfig(BaseModel):
     reflective_max_metric_calls: int = Field(
         60, description="GEPA metric-call budget cap for a reflective recompile"
     )
+    cited_answer_accept_floor: float = Field(
+        0.95,
+        gt=0.0,
+        le=1.0,
+        description=(
+            "Share of written answers the citation check must accept; below "
+            "it the quality monitor triggers the answer writer's optimization"
+        ),
+    )
 
 
 class FeedbackConfig(BaseModel):

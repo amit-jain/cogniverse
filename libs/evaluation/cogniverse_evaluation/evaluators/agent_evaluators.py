@@ -3,14 +3,17 @@
 Each agent type registers:
 
 - ``judge_prompt`` — builds the LLM-judge prompt from an extracted
-  ``(query, payload)`` pair. QualityMonitor's live eval scores every agent
-  type through this.
+  ``(query, payload)`` pair. QualityMonitor's live eval scores an agent type
+  through this unless the entry names a ``recorded_score``.
 - ``extract_judge_payload`` — pulls the judge payload out of a normalized
   SpanEvaluator row (``attributes``/``outputs`` dicts), per the agent's own
   output shape (search-result list, summary/report string, domain dict).
 - ``structural`` — named no-LLM evaluators over a raw Phoenix span row
   (dotted attribute columns). The online span-eval cycle persists one
   ``online_eval.<name>`` annotation per structural result.
+- ``recorded_score`` — the structural evaluator whose score is the agent's
+  live score: QualityMonitor reads it from each recorded output and calls no
+  judge.
 
 Adding an agent type to the optimization loop = one entry here plus an
 ``AgentType`` member in ``cogniverse_runtime.quality_monitor``.
@@ -29,12 +32,16 @@ from cogniverse_evaluation.evaluators.routing_evaluator import (
 )
 from cogniverse_foundation.confidence import parse_confidence
 from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_PROFILE_SELECTION,
     SPAN_NAME_QUERY_ENHANCEMENT,
     SPAN_NAME_ROUTING,
 )
-from cogniverse_foundation.telemetry.span_contract import read_span_io
+from cogniverse_foundation.telemetry.span_contract import (
+    CITED_ANSWER_CHECK_ACCEPTED,
+    read_span_io,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -312,6 +319,29 @@ def _eval_profile_calibration(
     )
 
 
+CITATION_CHECK = "citation_check"
+
+
+def _eval_citation_check(span_data: Dict[str, Any], io: dict) -> StructuralEvalResult:
+    """1.0 for a written answer the citation check accepted, 0.0 for one it
+    rejected; the explanation is the recorded reason.
+
+    Raises:
+        ValueError: the span records no ``check``.
+    """
+    output = io["output"] if isinstance(io.get("output"), dict) else {}
+    check = output.get("check")
+    if not isinstance(check, str) or not check:
+        raise ValueError("the cited answer span records no check")
+    accepted = check == CITED_ANSWER_CHECK_ACCEPTED
+    return StructuralEvalResult(
+        evaluator_name=CITATION_CHECK,
+        score=1.0 if accepted else 0.0,
+        label="accepted" if accepted else "rejected",
+        explanation=check,
+    )
+
+
 # ── registry ─────────────────────────────────────────────────────────────
 
 StructuralFn = Callable[[Dict[str, Any], dict], StructuralEvalResult]
@@ -323,9 +353,46 @@ class AgentEvaluator:
 
     agent_type: str
     span_name: str
-    judge_prompt: Callable[[str, Any], str]
-    extract_judge_payload: Callable[[dict, dict], Any]
+    judge_prompt: Optional[Callable[[str, Any], str]] = None
+    extract_judge_payload: Optional[Callable[[dict, dict], Any]] = None
     structural: Dict[str, StructuralFn] = field(default_factory=dict)
+    recorded_score: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        judged = (
+            self.judge_prompt is not None and self.extract_judge_payload is not None
+        )
+        if self.recorded_score is None and not judged:
+            raise ValueError(
+                f"{self.agent_type}: an evaluator needs a judge prompt with its "
+                "payload extractor, or a recorded score"
+            )
+        if self.recorded_score is not None and (
+            self.judge_prompt is not None or self.extract_judge_payload is not None
+        ):
+            raise ValueError(
+                f"{self.agent_type}: an evaluator with a recorded score takes no judge"
+            )
+        if (
+            self.recorded_score is not None
+            and self.recorded_score not in self.structural
+        ):
+            raise ValueError(
+                f"{self.agent_type}: recorded score {self.recorded_score!r} is "
+                f"not one of its structural evaluators {sorted(self.structural)}"
+            )
+
+    def score_recorded_output(self, output: Any) -> StructuralEvalResult:
+        """The live score of one recorded output, from the entry's
+        ``recorded_score`` evaluator.
+
+        Raises:
+            ValueError: the entry has no recorded score, or the output does
+                not carry what the evaluator reads.
+        """
+        if self.recorded_score is None:
+            raise ValueError(f"{self.agent_type} is scored by a judge")
+        return self.structural[self.recorded_score]({}, {"output": output})
 
     def structural_evaluations(
         self, span_data: Dict[str, Any]
@@ -413,6 +480,12 @@ AGENT_EVALUATORS: Dict[str, AgentEvaluator] = {
         judge_prompt=build_profile_selection_judge_prompt,
         extract_judge_payload=_payload_dict,
         structural={"profile_confidence_calibration": _eval_profile_calibration},
+    ),
+    "cited_answer": AgentEvaluator(
+        agent_type="cited_answer",
+        span_name=SPAN_NAME_CITED_ANSWER,
+        structural={CITATION_CHECK: _eval_citation_check},
+        recorded_score=CITATION_CHECK,
     ),
 }
 

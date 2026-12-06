@@ -15,6 +15,7 @@ from cogniverse_runtime.quality_monitor import (
     LiveEvalResult,
     OptimizationTrigger,
     QualityMonitor,
+    QualityThresholds,
     Verdict,
 )
 from tests.evaluation.fakes import (
@@ -1288,6 +1289,7 @@ class TestForceOptimizationCycle:
             "query_enhancement",
             "entity_extraction",
             "profile_selection",
+            "cited_answer",
         }
 
     @pytest.mark.asyncio
@@ -1469,6 +1471,7 @@ class TestSpanNameByAgent:
             AgentType.QUERY_ENHANCEMENT: "cogniverse.query_enhancement",
             AgentType.ENTITY_EXTRACTION: "cogniverse.entity_extraction",
             AgentType.PROFILE_SELECTION: "cogniverse.profile_selection",
+            AgentType.CITED_ANSWER: "cogniverse.cited_answer",
         }
         assert SPAN_NAME_BY_AGENT == {**process_span_types, **domain_span_types}
 
@@ -1614,6 +1617,61 @@ class TestNewThresholdCeilings:
         assert verdicts[AgentType.SEARCH] == Verdict.SKIP
 
 
+class TestTheWrittenAnswerFloor:
+    """Written answers are optimized when the share the citation check accepts
+    falls below ``cited_answer_accept_floor``, not the judged agents' floor."""
+
+    def _live(self, agent, score, sample_count=12):
+        return LiveEvalResult(
+            timestamp=datetime.now(),
+            tenant_id="t",
+            agent_results={
+                agent: AgentEvalResult(
+                    agent=agent,
+                    score=score,
+                    baseline_score=None,
+                    degradation_pct=0.0,
+                    sample_count=sample_count,
+                )
+            },
+        )
+
+    def test_the_floors_per_agent(self):
+        thresholds = QualityThresholds()
+        assert {agent: thresholds.live_floor(agent) for agent in AgentType} == {
+            **{agent: 0.5 for agent in AgentType},
+            AgentType.CITED_ANSWER: 0.95,
+        }
+
+    @pytest.mark.parametrize(
+        "score, verdict",
+        [(0.75, Verdict.OPTIMIZE), (0.94, Verdict.OPTIMIZE), (0.95, Verdict.SKIP)],
+    )
+    def test_an_accepted_share_below_the_floor_optimizes(self, monitor, score, verdict):
+        assert monitor.check_thresholds(
+            None, self._live(AgentType.CITED_ANSWER, score)
+        ) == {AgentType.CITED_ANSWER: verdict}
+
+    def test_a_judged_agent_at_the_same_score_is_left_alone(self, monitor):
+        assert monitor.check_thresholds(None, self._live(AgentType.SUMMARY, 0.75)) == {
+            AgentType.SUMMARY: Verdict.SKIP
+        }
+
+    def test_too_few_answers_give_no_verdict(self, monitor):
+        assert (
+            monitor.check_thresholds(
+                None, self._live(AgentType.CITED_ANSWER, 0.0, sample_count=9)
+            )
+            == {}
+        )
+
+    def test_the_configured_floor_is_the_one_applied(self, monitor):
+        monitor.thresholds = QualityThresholds(cited_answer_accept_floor=0.7)
+        assert monitor.check_thresholds(
+            None, self._live(AgentType.CITED_ANSWER, 0.75)
+        ) == {AgentType.CITED_ANSWER: Verdict.SKIP}
+
+
 class TestOperationalHealth:
     def test_error_rate_and_p95_from_spans(self):
         import pandas as pd
@@ -1746,12 +1804,14 @@ class TestBaselineReads:
             ]
         )
 
-        class _StubEvaluator:
-            def extract_judge_payload(self, attributes, outputs):
-                return outputs
+        from cogniverse_evaluation.evaluators.agent_evaluators import AgentEvaluator
 
-            def judge_prompt(self, query, payload):
-                return f"judge:{query}"
+        evaluator = AgentEvaluator(
+            agent_type="search",
+            span_name="SearchAgent.process",
+            judge_prompt=lambda query, payload: f"judge:{query}",
+            extract_judge_payload=lambda attributes, outputs: outputs,
+        )
 
         class _StubJudge:
             async def _call_llm(self, prompt, system_prompt=None, images=None):
@@ -1763,7 +1823,7 @@ class TestBaselineReads:
         monitor._llm_judge = _StubJudge()
         with patch(
             "cogniverse_runtime.quality_monitor.get_agent_evaluator",
-            return_value=_StubEvaluator(),
+            return_value=evaluator,
         ):
             result = await monitor._evaluate_agent_spans(
                 AgentType.SEARCH, spans, baseline

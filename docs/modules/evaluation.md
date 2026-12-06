@@ -118,8 +118,9 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
    - Integration with Phoenix session tracking
 
 7. **Per-Agent Evaluator Registry** (`evaluators/agent_evaluators.py`)
-   - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection
+   - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection, cited_answer
    - Each entry carries the agent's LLM-judge prompt builder, its judge-payload extraction (search-result list vs summary/report string vs domain dict), and named no-LLM structural evaluators (e.g. `routing_outcome`, `confidence_calibration`, `enhancement_effect`, `extraction_yield`, `profile_confidence_calibration`)
+   - An entry with a `recorded_score` has no judge: its live score is that structural evaluator's score, read from each recorded output (`score_recorded_output`). `cited_answer` is scored this way by `citation_check`: 1.0 for a written answer whose span records `check: accepted`, 0.0 for one the citation check rejected, with the recorded reason as the explanation
    - `QualityMonitor` and `OnlineEvaluator` both dispatch through the registry — adding an agent type to the optimization loop is one registry entry plus an `AgentType` member
    - Structural evaluators read the canonical `output.value` span JSON (`read_span_io`), with legacy attribute fallbacks
 
@@ -1735,7 +1736,7 @@ success (`well_calibrated` / `moderately_calibrated` / `poorly_calibrated`).
 
 **Purpose:** Continuous, scheduled quality monitor across all agents. Runs two evaluation strategies and decides whether to trigger an Argo optimization workflow — it composes `SpanEvaluator`, `LLMJudgeCore`, and the telemetry provider's `datasets` store rather than reimplementing them. Golden queries come from the tenant's versioned `config/golden_set_ground_truth` blob via `ArtifactManager`.
 
-**`AgentType` enum:** `SEARCH`, `SUMMARY`, `REPORT`, `GATEWAY`, `ROUTING`, `QUERY_ENHANCEMENT`, `ENTITY_EXTRACTION`, `PROFILE_SELECTION` — mapped to span names via `SPAN_NAME_BY_AGENT` (e.g. `"SearchAgent.process"`), matching the `f"{ClassName}.process"` convention emitted by `AgentBase.process_span()`.
+**`AgentType` enum:** `SEARCH`, `SUMMARY`, `REPORT`, `GATEWAY`, `ROUTING`, `QUERY_ENHANCEMENT`, `ENTITY_EXTRACTION`, `PROFILE_SELECTION`, `CITED_ANSWER` — mapped to span names via `SPAN_NAME_BY_AGENT` (e.g. `"SearchAgent.process"`), matching the `f"{ClassName}.process"` convention emitted by `AgentBase.process_span()`.
 
 **`Verdict` enum:** `SKIP = 0`, `OPTIMIZE = 1`, `FULL = 2`.
 
@@ -1785,7 +1786,14 @@ live_score_floor: float = 0.5
 error_rate_ceiling: float = 0.05
 latency_p95_ceiling_ms: float = 1000.0
 min_samples_for_verdict: int = 10
+cited_answer_accept_floor: float = 0.95
 ```
+
+`live_floor(agent)` is the live score below which an agent is optimized:
+`cited_answer_accept_floor` for `CITED_ANSWER` (the share of written answers
+the citation check accepted), `live_score_floor` for every other agent. The
+monitor CLI sets `cited_answer_accept_floor` from the tenant's
+`automation_rules.optimization_triggers.cited_answer_accept_floor`.
 
 **Golden matching:** a golden set names each expected video by its original
 filename stem (`v_-uJnucdW6DY`). `evaluate_golden_set` keys every `/search`

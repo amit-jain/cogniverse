@@ -498,9 +498,11 @@ the quality-monitor Deployment — not by a live in-process RL loop:
 | `OptimizationTriggersConfig` | `enable_reflective_recompile` | True | Recompile an all-failure agent (empty positives trainset) with `dspy.GEPA` reflective prompt evolution instead of skipping; on for the three servable agents |
 | `OptimizationTriggersConfig` | `min_reflective_failures` | 10 | Minimum rows in the post-split GEPA trainset (not the raw failing-row count) before a reflective recompile runs |
 | `OptimizationTriggersConfig` | `reflective_max_metric_calls` | 60 | GEPA metric-call budget cap for a reflective recompile |
+| `OptimizationTriggersConfig` | `cited_answer_accept_floor` | 0.95 | Share of written answers the citation check must accept; below it the quality monitor flags the answer writer `OPTIMIZE`; in (0, 1] |
 | `FeedbackConfig` | `min_annotations_for_update` | 10 | Minimum new annotations in a polling cycle before triggering an optimizer update |
 | `QualityThresholds` | `golden_mrr_drop_pct` | 0.10 | Golden-set MRR drop that flags `OPTIMIZE` |
 | `QualityThresholds` | `live_score_floor` | 0.5 | Live-traffic LLM-judge score floor that flags `OPTIMIZE` |
+| `QualityThresholds` | `cited_answer_accept_floor` | 0.95 | Floor on the answer writer's live score, set from the `OptimizationTriggersConfig` value of the same name |
 | `QualityThresholds` | `min_samples_for_verdict` | 10 | Minimum live samples before a verdict is issued for an agent |
 
 Each batch optimization run (see the diagram above) builds a `dspy.Example` trainset from
@@ -896,7 +898,7 @@ flowchart TD
 ```
 
 - **Golden set evaluation**: runs curated queries against the runtime API, scores with IR metrics (MRR, NDCG@K, Precision@5). When MRR improves, the baseline is updated in Phoenix. Verdict flips to `OPTIMIZE` when MRR drops ≥ `golden_mrr_drop_pct` (10%) from the stored baseline.
-- **Live traffic evaluation**: samples recent spans from Phoenix (default: 20 per agent, `min_samples_for_verdict`=10 required before a verdict is issued), uses an LLM judge to assess quality. Verdict flips to `OPTIMIZE` when a per-agent score falls below `live_score_floor` (0.5) or degrades more than `golden_mrr_drop_pct` (10%) from that agent's baseline.
+- **Live traffic evaluation**: samples recent spans from Phoenix (default: 20 per agent, `min_samples_for_verdict`=10 required before a verdict is issued), uses an LLM judge to assess quality. Verdict flips to `OPTIMIZE` when a per-agent score falls below `live_score_floor` (0.5) or degrades more than `golden_mrr_drop_pct` (10%) from that agent's baseline. The answer writer is not judged: every `cogniverse.cited_answer` span in the window is scored from its recorded `check` (1.0 accepted, 0.0 rejected), and its verdict flips to `OPTIMIZE` when the accepted share falls below `cited_answer_accept_floor` (0.95). Its accepted answers are the trigger dataset's high-scoring rows and its rejected answers the low-scoring rows, each with the request, the items the writer read and what it wrote.
 - **XGBoost `TrainingDecisionModel`**, once trained, then runs on every verdict (not only `OPTIMIZE` ones) and can move it either direction: override a naive `OPTIMIZE` down to `SKIP` when expected improvement is too low, or upgrade a naive `SKIP` up to `OPTIMIZE` when data volume/staleness signals warrant it. While it is untrained the threshold verdicts stand: whether there is enough data to train is each optimizer's population floor (lookback spans plus approved synthetic data), not a live-sample count.
 
 The monitor also **grows the golden set** by promoting high-scoring live queries (score ≥ 0.8) into the curated evaluation dataset.

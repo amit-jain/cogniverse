@@ -41,6 +41,7 @@ from cogniverse_core.agents.base import (
     AgentOutput,
 )
 from cogniverse_foundation.telemetry.config import (
+    SPAN_NAME_CITED_ANSWER,
     SPAN_NAME_ENTITY_EXTRACTION,
     SPAN_NAME_GATEWAY,
     SPAN_NAME_ORCHESTRATION,
@@ -332,8 +333,10 @@ class TestAgentTelemetrySpansRealPhoenix:
         exercised end-to-end: emit via AgentBase.process() and verify the
         lookup table's name is queryable in real Phoenix. The four domain
         span types are pinned to their emission sites: the lookup table's
-        name must be the literal each agent passes to
-        telemetry_manager.span(), so a rename on either side fails here."""
+        name must be the literal, or the declared span-name constant, each
+        agent passes to telemetry_manager.span(), so a rename on either side
+        fails here."""
+        from cogniverse_agents.cited_answer_agent import CitedAnswerAgent
         from cogniverse_agents.entity_extraction_agent import EntityExtractionAgent
         from cogniverse_agents.gateway_agent import GatewayAgent as A2AGatewayAgent
         from cogniverse_agents.profile_selection_agent import ProfileSelectionAgent
@@ -350,6 +353,7 @@ class TestAgentTelemetrySpansRealPhoenix:
             AgentType.QUERY_ENHANCEMENT: QueryEnhancementAgent._emit_enhancement_span,
             AgentType.ENTITY_EXTRACTION: EntityExtractionAgent._emit_extraction_span,
             AgentType.PROFILE_SELECTION: ProfileSelectionAgent._emit_profile_span,
+            AgentType.CITED_ANSWER: CitedAnswerAgent._record_answer,
         }
         assert set(agent_classes).isdisjoint(domain_span_emitters)
         assert set(agent_classes) | set(domain_span_emitters) == set(
@@ -384,12 +388,20 @@ class TestAgentTelemetrySpansRealPhoenix:
             )
             assert span["name"] == expected_span_name
 
+        from cogniverse_foundation.telemetry import config as telemetry_config
+
+        declared_names = {
+            value: name
+            for name, value in vars(telemetry_config).items()
+            if name.startswith("SPAN_NAME_")
+        }
         for agent_type, emitter in domain_span_emitters.items():
             expected_span_name = SPAN_NAME_BY_AGENT[agent_type]
             emitter_source = re.sub(r"\s+", "", inspect.getsource(emitter))
             assert (
                 f'.span("{expected_span_name}"' in emitter_source
                 or f'name="{expected_span_name}"' in emitter_source
+                or f"name={declared_names.get(expected_span_name)}," in emitter_source
             ), (
                 f"SPAN_NAME_BY_AGENT[{agent_type.value}] = "
                 f"{expected_span_name!r} but {emitter.__qualname__} does not "
@@ -423,6 +435,10 @@ A2A_CUSTOM_SPANS = {
 # Span names this module covers outside the A2A custom-span class.
 SPANS_COVERED_OUTSIDE_A2A = {
     SPAN_NAME_ROUTING: "test_routing_span_records_entity_extraction_failed",
+    SPAN_NAME_CITED_ANSWER: (
+        "tests/runtime/integration/test_quality_monitor_cited_answer.py::"
+        "test_rejected_answers_pull_the_score_below_the_floor"
+    ),
 }
 
 

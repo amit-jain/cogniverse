@@ -661,6 +661,7 @@ class TestForceOptimizationCycle:
                 "query_enhancement",
                 "entity_extraction",
                 "profile_selection",
+                "cited_answer",
             ],
             "submitted_to_argo": False,
         }
@@ -725,6 +726,7 @@ class TestForceOptimizationCycle:
                 "query_enhancement",
                 "entity_extraction",
                 "profile_selection",
+                "cited_answer",
             ],
             "submitted_to_argo": False,
         }

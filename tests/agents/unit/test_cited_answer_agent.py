@@ -14,8 +14,6 @@ from dspy.utils.exceptions import AdapterParseError, LMTransportError
 
 from cogniverse_agents.cited_answer_agent import (
     ANSWER_ITEM_TEXT_CHARS,
-    CHECK_ACCEPTED,
-    CITED_ANSWER_SPAN,
     CitedAnswerAgent,
     CitedAnswerDeps,
     CitedAnswerInput,
@@ -26,7 +24,11 @@ from cogniverse_agents.cited_answer_agent import (
     checked_sentences,
 )
 from cogniverse_agents.search_plan_agent import FoundItem
-from cogniverse_foundation.telemetry.span_contract import OP_CITED_ANSWER
+from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
+from cogniverse_foundation.telemetry.span_contract import (
+    CITED_ANSWER_CHECK_ACCEPTED,
+    OP_CITED_ANSWER,
+)
 from tests.agents.unit._recording_telemetry import (
     FailingTelemetryManager,
     RecordingTelemetryManager,
@@ -86,7 +88,7 @@ def _agent(telemetry=None) -> CitedAnswerAgent:
 
 class _AnswerSpanFails(RecordingTelemetryManager):
     def span(self, name, tenant_id, start_time=None):
-        if name == CITED_ANSWER_SPAN:
+        if name == SPAN_NAME_CITED_ANSWER:
             return FailingTelemetryManager().span(name, tenant_id)
         return super().span(name, tenant_id, start_time)
 
@@ -178,7 +180,7 @@ class TestTheWriterReadsAndAnswers:
         }
         assert [call["name"] for call in telemetry.calls] == [
             "CitedAnswerAgent.process",
-            CITED_ANSWER_SPAN,
+            SPAN_NAME_CITED_ANSWER,
         ]
         recorded = telemetry.spans[1].attributes
         assert (recorded["input.value"], recorded["operation"]) == (
@@ -190,7 +192,7 @@ class TestTheWriterReadsAndAnswers:
             "sentences": [sentence.model_dump() for sentence in sentences],
             "text": out.text,
             "missing": "who filmed them",
-            "check": CHECK_ACCEPTED,
+            "check": CITED_ANSWER_CHECK_ACCEPTED,
         }
 
     async def test_items_that_answer_nothing_give_no_sentence_and_what_is_missing(
@@ -238,7 +240,9 @@ class TestTheWriterReadsAndAnswers:
 def _recorded_reply(telemetry: RecordingTelemetryManager) -> dict:
     """The one writer reply ``telemetry`` recorded, with its span input."""
     [index] = [
-        i for i, call in enumerate(telemetry.calls) if call["name"] == CITED_ANSWER_SPAN
+        i
+        for i, call in enumerate(telemetry.calls)
+        if call["name"] == SPAN_NAME_CITED_ANSWER
     ]
     attributes = telemetry.spans[index].attributes
     return {

@@ -65,6 +65,7 @@ class AgentType(str, Enum):
     QUERY_ENHANCEMENT = "query_enhancement"
     ENTITY_EXTRACTION = "entity_extraction"
     PROFILE_SELECTION = "profile_selection"
+    CITED_ANSWER = "cited_answer"
 
 
 class Verdict(int, Enum):
@@ -159,6 +160,14 @@ class QualityThresholds:
     error_rate_ceiling: float = 0.05
     latency_p95_ceiling_ms: float = 1000.0
     min_samples_for_verdict: int = 10
+    # Share of written answers the citation check must accept.
+    cited_answer_accept_floor: float = 0.95
+
+    def live_floor(self, agent: AgentType) -> float:
+        """The live score below which ``agent`` is optimized."""
+        if agent is AgentType.CITED_ANSWER:
+            return self.cited_answer_accept_floor
+        return self.live_score_floor
 
 
 # The parameter set the chart's optimization WorkflowTemplate declares. Its
@@ -783,7 +792,12 @@ class QualityMonitor:
             # optimization. A genuine missing baseline maps to None.
             baseline_score = await self._get_agent_baseline(agent_type)
 
-            sampled = spans_df.sample(n=min(self.live_sample_count, len(spans_df)))
+            # A score read from the recorded output costs no judge call, so
+            # every span in the window is scored.
+            if get_agent_evaluator(agent_type.value).recorded_score is not None:
+                sampled = spans_df
+            else:
+                sampled = spans_df.sample(n=min(self.live_sample_count, len(spans_df)))
 
             try:
                 agent_result = await self._evaluate_agent_spans(
@@ -802,7 +816,9 @@ class QualityMonitor:
         spans_df: pd.DataFrame,
         baseline_score: Optional[float],
     ) -> AgentEvalResult:
-        """Score sampled spans for a specific agent using LLM judge.
+        """Score sampled spans for a specific agent: with the LLM judge, or
+        from each recorded output when the agent's registry entry names a
+        ``recorded_score``.
 
         ``baseline_score`` is read by the caller (outside the per-agent guard)
         so a telemetry outage fails the whole cycle rather than being
@@ -810,13 +826,35 @@ class QualityMonitor:
         """
         from cogniverse_evaluation.evaluators.llm_judge import JudgeCallError
 
-        judge = self._get_llm_judge()
         scores = []
         low_scoring = []
         high_scoring = []
         judge_failures: List[Dict[str, str]] = []
 
         evaluator = get_agent_evaluator(agent_type.value)
+        recorded = evaluator is not None and evaluator.recorded_score is not None
+        judge = None if recorded else self._get_llm_judge()
+
+        def _score_recorded(span) -> Optional[tuple]:
+            outputs = span.get("outputs", {})
+            try:
+                result = evaluator.score_recorded_output(outputs.get("value"))
+            except ValueError as e:
+                logger.warning(
+                    "Skipping %s span %s: %s",
+                    agent_type.value,
+                    span.get("span_id", ""),
+                    e,
+                )
+                return None
+            example = {
+                "query": span.get("attributes", {}).get("query", ""),
+                "agent": agent_type.value,
+                "score": result.score,
+                "explanation": result.explanation,
+                "span_id": span.get("span_id", ""),
+            }
+            return result.score, example, outputs
 
         async def _score_span(span) -> Optional[tuple | Dict[str, str]]:
             attributes = span.get("attributes", {})
@@ -875,9 +913,12 @@ class QualityMonitor:
 
         # Each span is an independent judge call — score them concurrently.
         # Aggregation below stays serial and in span order for stable output.
-        scored = await asyncio.gather(
-            *(_score_span(span) for _, span in spans_df.iterrows())
-        )
+        if recorded:
+            scored = [_score_recorded(span) for _, span in spans_df.iterrows()]
+        else:
+            scored = await asyncio.gather(
+                *(_score_span(span) for _, span in spans_df.iterrows())
+            )
         for item in scored:
             if item is None:
                 continue
@@ -1020,11 +1061,12 @@ class QualityMonitor:
 
                 verdict = Verdict.SKIP
 
-                if agent_result.score < self.thresholds.live_score_floor:
+                floor = self.thresholds.live_floor(agent_type)
+                if agent_result.score < floor:
                     verdict = Verdict.OPTIMIZE
                     logger.warning(
                         f"{agent_type.value} live score {agent_result.score:.3f} "
-                        f"< floor {self.thresholds.live_score_floor}"
+                        f"< floor {floor}"
                     )
                 elif agent_result.degradation_pct > self.thresholds.golden_mrr_drop_pct:
                     verdict = Verdict.OPTIMIZE

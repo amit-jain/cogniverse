@@ -19,7 +19,12 @@ from unittest.mock import AsyncMock
 import httpr
 import pytest
 
+from cogniverse_agents.routing.config import (
+    AutomationRulesConfig,
+    OptimizationTriggersConfig,
+)
 from cogniverse_runtime import quality_monitor_cli as qm
+from cogniverse_runtime.quality_monitor import QualityThresholds
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -109,6 +114,11 @@ def patched(monkeypatch):
         qm, "_wait_for_runtime_search", lambda **kwargs: None, raising=False
     )
     monkeypatch.setattr(qm, "_deployment_config_manager", _StubConfigManager)
+    monkeypatch.setattr(
+        qm,
+        "_load_automation_rules",
+        lambda tenant_id, config_manager=None: AutomationRulesConfig(),
+    )
     monkeypatch.setattr(
         qm,
         "_tenant_search_profile",
@@ -242,6 +252,31 @@ def test_main_waits_for_runtime_search_before_constructing_monitor(patched):
         _StubMonitor.instances[-1].kwargs["trigger_hold_store"]
         is _StubConfigManager.store
     )
+    assert _StubMonitor.instances[-1].kwargs["thresholds"] == QualityThresholds()
+
+
+def test_the_monitor_runs_on_the_tenants_written_answer_floor(patched):
+    """The floor comes from the tenant's ``automation_rules``, read through
+    the config manager main() built."""
+    read = []
+
+    def rules(tenant_id, config_manager=None):
+        read.append((tenant_id, config_manager))
+        return AutomationRulesConfig(
+            optimization_triggers=OptimizationTriggersConfig(
+                cited_answer_accept_floor=0.8
+            )
+        )
+
+    patched.setattr(qm, "_load_automation_rules", rules)
+
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    [(tenant_id, config_manager)] = read
+    assert tenant_id == "acme:acme"
+    assert isinstance(config_manager, _StubConfigManager)
+    assert _StubMonitor.instances[-1].kwargs["thresholds"] == QualityThresholds(
+        cited_answer_accept_floor=0.8
+    )
 
 
 def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eval(
@@ -333,7 +368,6 @@ def _silence_annotation_loop(monkeypatch):
         return {}
 
     monkeypatch.setattr(qm, "run_annotation_cycle", _noop_cycle)
-    monkeypatch.setattr(qm, "_load_automation_rules", lambda tenant_id: None)
 
 
 def test_default_monitor_run_error_retries_and_logs(patched, caplog):
@@ -853,3 +887,46 @@ def test_without_a_seed_path_or_a_golden_set_the_probe_is_skipped_with_a_warning
         "No golden set for tenant acme:acme; skipping the search readiness probe. "
         "Upload one via PUT /admin/tenants/{tenant_id}/golden_set_ground_truth."
     ]
+
+
+class TestTheWrittenAnswerFloorFromConfig:
+    @staticmethod
+    def _published(tmp_path, monkeypatch, triggers: dict):
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        path = tmp_path / "config.json"
+        path.write_text(
+            json.dumps({"automation_rules": {"optimization_triggers": triggers}})
+        )
+        monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
+        return ConfigManager(store=InMemoryConfigStore())
+
+    def test_the_published_floor_reaches_the_thresholds(self, tmp_path, monkeypatch):
+        manager = self._published(
+            tmp_path, monkeypatch, {"cited_answer_accept_floor": 0.8}
+        )
+
+        assert qm._quality_thresholds("acme:acme", manager) == QualityThresholds(
+            cited_answer_accept_floor=0.8
+        )
+
+    def test_a_config_that_names_no_floor_runs_on_the_default(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._published(tmp_path, monkeypatch, {})
+
+        assert qm._quality_thresholds("acme:acme", manager) == QualityThresholds(
+            cited_answer_accept_floor=0.95
+        )
+
+    @pytest.mark.parametrize("floor", [0.0, -0.1, 1.01])
+    def test_a_floor_outside_its_range_is_refused(self, floor):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as raised:
+            OptimizationTriggersConfig(cited_answer_accept_floor=floor)
+
+        assert [error["loc"] for error in raised.value.errors()] == [
+            ("cited_answer_accept_floor",)
+        ]
