@@ -858,12 +858,15 @@ the cluster does not serve:
   refuses to start when it cannot, and releases them in its EXIT trap. The
   monitor keeps evaluating while held; a hold left by a killed run lapses at
   its expiry.
-- **The on-demand teacher.** The cluster runs ``vllm_llm_teacher`` at
-  replicas 0. When a collected test carries the teacher role and no
+- **The on-demand teacher.** The chart's ROCm values run ``vllm_llm_teacher``
+  at replicas 0. When a collected test carries the teacher role and no
   ``INFERENCE_SERVICE_URLS`` entry names the teacher, the session acquires a
   ``TeacherLease`` (``tests/utils/teacher_lease.py``) before resolving it.
   The lease reads the deployed ``cogniverse-optimization-runner``
-  WorkflowTemplate and executes its ``make-room-for-teacher`` steps, waits
+  WorkflowTemplate. A template with no ``make-room-for-teacher`` steps is a
+  cluster that keeps the teacher up: the lease checks that the teacher
+  reports its model and answers a completion, and scales nothing. Otherwise
+  it executes the ``make-room-for-teacher`` steps, waits
   included: record the serving pause with ``optimization_cli --mode
   pause-serving`` (run from this checkout against the cluster Vespa's host
   port, with the config map the step mounts), scale the paused deployments

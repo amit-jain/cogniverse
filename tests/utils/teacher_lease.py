@@ -1,11 +1,12 @@
 """Bring the e2e cluster's on-demand teacher up for a test session.
 
-The ``cogniverse-e2e`` cluster runs ``vllm_llm_teacher`` at replicas 0: an
-optimization run makes room for it by stopping the services its GPU share
-comes out of, and restores them when it ends. A session whose tests call the
-teacher does the same through a :class:`TeacherLease`, executing the steps the
-DEPLOYED ``cogniverse-optimization-runner`` WorkflowTemplate declares in
-``make-room-for-teacher`` and ``restore-serving``.
+A cluster that runs ``vllm_llm_teacher`` at replicas 0 has an optimization run
+make room for it by stopping the services its GPU share comes out of, and
+restore them when it ends. A session whose tests call the teacher does the
+same through a :class:`TeacherLease`, executing the steps the DEPLOYED
+``cogniverse-optimization-runner`` WorkflowTemplate declares in
+``make-room-for-teacher`` and ``restore-serving``. A cluster that keeps the
+teacher up declares no such steps, and the lease only checks it answers.
 
 The lease holds the template's teacher mutex for its whole life through a
 holder Workflow whose ``hold`` node is a mutex-guarded suspend, so a real run
@@ -283,6 +284,12 @@ def _steps_of(templates: dict[str, dict], volumes: list, name: str, ns: str):
 
 def _mutex_of(template: dict) -> str | None:
     return (template.get("synchronization") or {}).get("mutex", {}).get("name")
+
+
+def declares_teacher_run(template: dict) -> bool:
+    """Whether the template makes room for a teacher. A chart whose teacher is
+    always up renders none."""
+    return any(t["name"] == MAKE_ROOM for t in template["spec"]["templates"])
 
 
 def teacher_run_plan(template: dict) -> TeacherRunPlan:
@@ -679,17 +686,20 @@ class TeacherLease:
     def acquire(self) -> bool:
         """Bring the teacher up, or join the lease already holding it.
 
-        Returns False when the cluster serves the teacher outside any lease and
-        no Workflow claims the teacher mutex, True once this holder shares a
-        lease whose teacher answers. Raises :class:`TeacherLeaseRefused` when
+        Returns False when the cluster serves the teacher outside any lease:
+        its template declares no teacher run and the teacher answers, or the
+        teacher is up and no Workflow claims the teacher mutex. Returns True
+        once this holder shares a lease whose teacher answers. Raises :class:`TeacherLeaseRefused` when
         another Workflow holds or waits on the mutex, and
         :class:`TeacherLeaseError` (after restoring serving) when making room
         fails.
         """
         with self._locked() as state:
-            plan = self.plan = teacher_run_plan(
-                self.kubectl.json("get", "workflowtemplate", self.template_name)
-            )
+            template = self.kubectl.json("get", "workflowtemplate", self.template_name)
+            if not declares_teacher_run(template):
+                self._verify_teacher_answers()
+                return False
+            plan = self.plan = teacher_run_plan(template)
             claims = self._claims(plan)
             holding = {c.workflow for c in claims if c.state == "holding"}
             if state.workflow in holding and state.holders:

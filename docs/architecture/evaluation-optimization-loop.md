@@ -235,7 +235,7 @@ Every `--mode` value `python -m cogniverse_runtime.optimization_cli` accepts:
 |---|---|
 | `cleanup` | Daily cleanup workflow: memory + logs + temp files + config vacuum |
 | `monthly-reports` | Generates the monthly usage + performance report |
-| `triggered` | Compiles DSPy modules for `--agents` from a scored `--trigger-dataset`; runs `StrategyLearner` afterward |
+| `triggered` | Compiles DSPy modules for `--agents` from a scored `--trigger-dataset`, and gives the answer writer worked examples from its recorded answers; runs `StrategyLearner` afterward |
 | `simba` | Compiles `QueryEnhancementAgent`'s module from a scored trigger dataset (name is historical — still uses `BootstrapFewShot`) |
 | `workflow` | Compiles orchestration workflow strategies via `WorkflowIntelligence` |
 | `gateway-thresholds` | Recalibrates `fast_path_confidence_threshold` / `gliner_threshold` from `cogniverse.gateway` spans |
@@ -522,6 +522,14 @@ per-request overlay serves it on the next dispatch. A losing candidate never tou
 traffic; it is recorded in the experiments ledger with `promoted=False` and a
 `rejection_reason`. Every version is snapshotted, so `--mode rollback` restores a prior
 one, and operators can still stage a manual canary via `promote_to_canary`.
+
+For the answer writer `--mode triggered` compiles nothing: it picks worked examples from the
+writer's own accepted answers (up to two of each answer shape, each reduced to the items it cites),
+fills the shapes still short from the writer's rewrites of rejected answers, cuts them to what fits
+the window the writer is served on, and promotes the writer carrying them through the same gate.
+Its probes are held-out accepted answers (the candidate must still be accepted and still answer)
+and held-out rejected ones (the candidate must be accepted without repeating the rejected
+sentence). Every call runs on the LM that serves the writer.
 
 **Reflective recompile for all-failure agents.** An agent whose scored rows are all failures has an
 empty positives trainset, so `BootstrapFewShot` (which imitates good exemplars) has nothing to compile.

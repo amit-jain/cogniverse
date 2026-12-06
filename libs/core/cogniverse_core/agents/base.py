@@ -479,7 +479,11 @@ def compiled_module_identity(module: Any) -> str:
 
 
 def serialize_compiled_module(module: Any) -> str:
-    """The published payload for ``module``: its state, class and DSPy version."""
+    """The published payload for ``module``: its state, class and DSPy version.
+
+    Keys keep the order the module holds them in, so a demonstration whose
+    value is an object is served with its fields in the order it was scored.
+    """
     import dspy
 
     return json.dumps(
@@ -487,8 +491,7 @@ def serialize_compiled_module(module: Any) -> str:
             "dspy_version": dspy.__version__,
             "module": compiled_module_identity(module),
             "state": module.dump_state(),
-        },
-        sort_keys=True,
+        }
     )
 
 

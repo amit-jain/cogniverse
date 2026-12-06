@@ -9,6 +9,8 @@
 
 ```text
 libs/agents/cogniverse_agents/optimizer/
+├── cited_answer_examples.py        # Worked examples for the answer writer, built from its
+│                                    #   recorded answers (RecordedAnswer, worked_example, pick_examples)
 ├── artifact_manager.py             # ArtifactManager: ExperimentMetrics, promote_if_better,
 │                                    #   promote_to_canary, promote_canary_to_active, retire_canary,
 │                                    #   rollback_to_version, snapshot_active, save/load prompts+demos+blobs
@@ -84,8 +86,9 @@ gateway agent refreshes on a `GATEWAY_ARTIFACT_TTL_S` interval).
   (scaled to 8/16/2-round settings once ≥50 training examples are available, 4/8/1-round below that). The one
   exception is `--mode triggered`'s reflective recompile for an all-failure agent, which compiles with
   `dspy.teleprompt.GEPA` (see [Triggered Optimization](#8-triggered-optimization-quality-monitor-driven)); no
-  mode invokes MIPROv2 or SIMBA. `ExperimentMetrics.optimizer` is a free-text field intended to record
-  whichever optimizer produced a run, but every serving call site passes `"BootstrapFewShot"`.
+  mode invokes MIPROv2 or SIMBA. The answer writer (`cited_answer`) is not compiled: `--mode triggered`
+  gives it worked examples picked from its own recorded answers. `ExperimentMetrics.optimizer` records
+  `"WorkedExamples"` for the writer and `"BootstrapFewShot"` for every other serving call site.
   The `--mode simba` name is historical (it optimizes `QueryEnhancementAgent`'s DSPy module); it does not run
   the SIMBA algorithm.
 - **Gateway Threshold Tuning**: `_compute_gateway_thresholds()` derives GLiNER/fast-path thresholds from
@@ -694,6 +697,39 @@ splits each agent's rows into `low_scoring`/`high_scoring` by `category`, and fo
    experiments ledger with `promoted=False`, `--mode rollback` restores a prior version, and the
    result reports the outcome under `"served"` (`served_agent`, `version`, `active`, `promoted`, plus
    `baseline_score`/`candidate_score` when eval material was available or a `reason` when it wasn't).
+
+**The answer writer (`cited_answer`).** The quality monitor flags the writer when the share of its
+answers the citation check accepted falls below `cited_answer_accept_floor`; the trigger dataset's
+high-scoring rows are then its accepted answers and its low-scoring rows the rejected ones, each
+holding the request, the numbered items the writer read, what it wrote and the check's outcome
+(`recorded_answer`). `_optimize_cited_answer` runs every call on the LM that serves the writer
+(`_cited_answer_lm`: the semantic router's answer entry, or the writer's endpoint when routing is
+off) and calls no bootstrap teacher:
+
+1. The newest quarter of the accepted answers and the later half of the rejected ones are held out
+   as probes. `_written_answer_score` scores a writer's reply to a probe: nothing when the citation
+   check rejects it; against an accepted answer 1.0 unless the reply has no sentence where the
+   recorded answer had one; against a rejected answer one less the closest token overlap between a
+   sentence of the reply and a sentence the recorded answer left uncited, so repeating the rejected
+   sentence with a citation attached earns nothing. The served writer is scored first and nothing
+   more is done at or above `optimization_skip_above_score`.
+2. `pick_examples` takes the remaining accepted answers as worked examples: at most
+   `EXAMPLES_PER_SHAPE` (2) of each answer shape (every part answered, part answered with the rest
+   in `missing`, no sentence with all of it in `missing`), the smallest first, each within
+   `EXAMPLE_MAX_CHARS` (2000), no request twice. An example (`worked_example`) keeps the items its
+   answer cites, whole, and the first two it does not cite cut to 200 characters, renumbered.
+3. While a shape is short of examples the writer carrying the picked ones answers the remaining
+   rejected requests, and a reply scoring `REWRITTEN_EXAMPLE_MIN_SCORE` (0.5) or more becomes an
+   example too (`_writer_with_examples`).
+4. The examples are cut to the leading ones with which every recorded request still fits the
+   window serving the writer (`_fit_writer_examples`); an LM that does not know that window fails
+   the run. With none left the result is `{"status": "skipped", "reason": "no_example_fits"}`.
+5. The writer carrying the examples is scored on the same probes and published through the same
+   [promotion gate](#promotion-gate) as step 4 above, under `cited_answer_agent`. The result adds
+   `"examples": {"picked": {<shape>: n}, "kept": n}`.
+
+With no accepted row the result is `{"status": "skipped", "reason": "no_positive_examples",
+"negative_examples": N}`.
 
 **Reflective recompile (all-failure agents).** When an agent's rows are all failures there are no
 positives to bootstrap from, so `BootstrapFewShot` cannot run. With `enable_reflective_recompile`

@@ -577,11 +577,17 @@ def _student_demo_budget(endpoint):
 
 
 def _bound_candidate_demos(
-    program, *, budget, count_tokens, inputs: List[Dict[str, Any]]
+    program,
+    *,
+    budget,
+    count_tokens,
+    inputs: List[Dict[str, Any]],
+    adapters: Optional[list] = None,
 ) -> Dict[str, tuple[int, int]]:
     """Cut each predictor's demonstrations to the longest prefix whose
-    request fits ``budget`` with every one of ``inputs``, under the adapter
-    the optimizer scores with and the one the runtime serves with.
+    request fits ``budget`` with every one of ``inputs``, under each of
+    ``adapters``: by default the adapter the optimizer scores with and the
+    one the runtime serves with.
 
     BootstrapFewShot fills up to ``max_labeled_demos`` demonstrations
     whatever they cost, and served inputs carry whole source texts, so an
@@ -593,7 +599,8 @@ def _bound_candidate_demos(
     from cogniverse_foundation.config.token_budget import fitting_demonstrations
     from cogniverse_foundation.dspy import LenientJSONAdapter
 
-    adapters = [dspy.settings.adapter or dspy.ChatAdapter(), LenientJSONAdapter()]
+    if adapters is None:
+        adapters = [dspy.settings.adapter or dspy.ChatAdapter(), LenientJSONAdapter()]
     bounded: Dict[str, tuple[int, int]] = {}
     for name, predictor in program.named_predictors():
         compiled = list(predictor.demos)
@@ -1867,18 +1874,29 @@ async def run_triggered_optimization(
         )
 
         try:
-            teacher_endpoint = resolve_teacher_endpoint(llm_config)
-            probe_teacher_endpoint(teacher_endpoint)
-            result = await _optimize_agent(
-                agent_name=agent_name,
-                low_scoring_df=low_scoring,
-                high_scoring_df=high_scoring,
-                llm_endpoint=llm_endpoint,
-                config_manager=config_manager,
-                telemetry_provider=telemetry_provider,
-                tenant_id=tenant_id,
-                teacher_endpoint=teacher_endpoint,
-            )
+            if agent_name == CITED_ANSWER:
+                # The writer is scored and rewritten on the LM that serves
+                # it; no bootstrap teacher takes part.
+                result = await _optimize_cited_answer(
+                    low_scoring_df=low_scoring,
+                    high_scoring_df=high_scoring,
+                    config_manager=config_manager,
+                    telemetry_provider=telemetry_provider,
+                    tenant_id=tenant_id,
+                )
+            else:
+                teacher_endpoint = resolve_teacher_endpoint(llm_config)
+                probe_teacher_endpoint(teacher_endpoint)
+                result = await _optimize_agent(
+                    agent_name=agent_name,
+                    low_scoring_df=low_scoring,
+                    high_scoring_df=high_scoring,
+                    llm_endpoint=llm_endpoint,
+                    config_manager=config_manager,
+                    telemetry_provider=telemetry_provider,
+                    tenant_id=tenant_id,
+                    teacher_endpoint=teacher_endpoint,
+                )
             results[agent_name] = result
             if checkpointer is not None:
                 await checkpointer.record(agent_name, result)
@@ -2131,6 +2149,239 @@ async def _optimize_agent(
         return {"status": "failed", "error": str(e)}
 
 
+# What a rewritten rejected answer must score (``_written_answer_score``) to
+# become an example: at most half the words of any of its sentences shared
+# with a sentence the rejected answer left uncited.
+REWRITTEN_EXAMPLE_MIN_SCORE = 0.5
+WORKED_EXAMPLES_OPTIMIZER = "WorkedExamples"
+
+
+def _written_answer_score(reply, recorded) -> float:
+    """What a writer's ``reply`` to a recorded request earns, 0.0 to 1.0.
+
+    A reply the citation check rejects earns nothing. Against an accepted
+    answer the reply earns 1.0 unless it has no sentence where the recorded
+    answer had one. Against a rejected answer it earns one less the closest
+    token overlap between one of its sentences and a sentence the recorded
+    answer left uncited, so repeating the rejected sentence with a citation
+    attached earns nothing.
+    """
+    if not reply.accepted:
+        return 0.0
+    if recorded.accepted:
+        return 1.0 if reply.sentences or not recorded.sentences else 0.0
+    repeated = max(
+        (
+            _token_f1(sentence.text, uncited)
+            for sentence in reply.sentences
+            for uncited in recorded.uncited
+        ),
+        default=0.0,
+    )
+    return 1.0 - repeated
+
+
+def _recorded_answers(scored_df) -> list:
+    """The written answers a trigger dataset's rows hold, in row order."""
+    from cogniverse_agents.optimizer.cited_answer_examples import recorded_answer
+
+    return [
+        recorded_answer(str(row.get("query", "")), json.loads(row.get("output")))
+        for _, row in scored_df.iterrows()
+    ]
+
+
+def _cited_answer_lm(config_manager, tenant_id: str):
+    """The LM the tenant's answer writer is served by."""
+    import dspy
+
+    from cogniverse_agents.cited_answer_agent import CITED_ANSWER_AGENT
+    from cogniverse_foundation.config.semantic_router import routed_lm_context_for
+    from cogniverse_foundation.config.utils import get_config
+
+    llm_config = get_config(
+        tenant_id=tenant_id, config_manager=config_manager
+    ).get_llm_config()
+    with routed_lm_context_for(
+        config_manager,
+        tenant_id,
+        CITED_ANSWER_AGENT,
+        endpoint=llm_config.resolve(CITED_ANSWER_AGENT),
+    ):
+        return dspy.settings.lm
+
+
+def _writer_with_examples(accepted: list, rejected: list):
+    """A writer carrying worked examples, and the examples it carries.
+
+    Examples are picked from ``accepted``. While a shape is short of
+    examples the writer answers the ``rejected`` requests in turn, and a
+    reply scoring ``REWRITTEN_EXAMPLE_MIN_SCORE`` or more against the answer
+    that was rejected is offered as an example too.
+    """
+    from cogniverse_agents.optimizer.cited_answer_examples import (
+        pick_examples,
+        written_reply,
+    )
+
+    picked = pick_examples(accepted)
+    module = _served_module(CITED_ANSWER)
+    module.writer.demos = picked.in_order()
+    for recorded in rejected:
+        if not picked.has_room():
+            break
+        reply = written_reply(module, recorded.request, recorded.items)
+        if _written_answer_score(reply, recorded) < REWRITTEN_EXAMPLE_MIN_SCORE:
+            continue
+        if picked.offer(reply):
+            module.writer.demos = picked.in_order()
+    return module, picked
+
+
+def _fit_writer_examples(module, writer_lm, answers: list) -> tuple[int, int]:
+    """Cut ``module``'s examples to the leading ones with which every one of
+    the recorded requests in ``answers`` still fits the window serving
+    ``writer_lm``. Returns ``(kept, picked)``.
+
+    Raises:
+        ContextWindowUnavailableError: ``writer_lm`` does not know the window
+            of the endpoint serving it.
+    """
+    from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+    from cogniverse_foundation.config.token_budget import (
+        ContextWindowUnavailableError,
+        TokenBudget,
+    )
+
+    allowance = (
+        writer_lm.prompt_allowance() if isinstance(writer_lm, BodyBoundedLM) else None
+    )
+    if allowance is None:
+        raise ContextWindowUnavailableError(
+            f"{getattr(writer_lm, 'model', writer_lm)!r} does not know the "
+            "context window of the endpoint serving the answer writer, so its "
+            "examples cannot be sized"
+        )
+    bounded = _bound_candidate_demos(
+        module,
+        budget=TokenBudget(
+            model=allowance.budget.model,
+            context_window=allowance.budget.context_window,
+            reserved_output=allowance.budget.reserved_output + allowance.margin,
+        ),
+        count_tokens=allowance.count_tokens,
+        inputs=[
+            {"request": answer.request, "items": "\n".join(answer.items)}
+            for answer in answers
+        ],
+        adapters=[module.dspy_adapter],
+    )
+    return bounded["writer"]
+
+
+async def _optimize_cited_answer(
+    *,
+    low_scoring_df,
+    high_scoring_df,
+    config_manager,
+    telemetry_provider,
+    tenant_id: str,
+) -> dict:
+    """Give the answer writer worked examples from its own recorded answers.
+
+    The high-scoring rows are answers the citation check accepted, the
+    low-scoring rows answers it rejected. The newest quarter of the accepted
+    answers and the later half of the rejected ones are held out as probes;
+    what is served is scored on them first and nothing more is done when it
+    is at the tenant's ceiling. Otherwise examples are picked from the
+    remaining accepted answers and the writer's own rewrites of the remaining
+    rejected ones (``_writer_with_examples``), cut to what fits the served
+    window, and the writer carrying them is promoted only when the tenant's
+    gate finds it enough above the served score on the same probes. Every
+    call is made on the LM that serves the writer.
+    """
+    import dspy
+
+    from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+
+    accepted = _recorded_answers(high_scoring_df)
+    rejected = _recorded_answers(low_scoring_df)
+    if not accepted:
+        return {
+            "status": "skipped",
+            "reason": "no_positive_examples",
+            "negative_examples": len(rejected),
+        }
+    train, holdout = _split_train_holdout(accepted)
+    to_rewrite, rejected_probes = (
+        rejected[: len(rejected) // 2],
+        rejected[len(rejected) // 2 :],
+    )
+    gate = _promotion_gate_from_config(tenant_id, config_manager)
+    writer_lm = _cited_answer_lm(config_manager, tenant_id)
+
+    try:
+        artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
+        baseline_score, skipped = await _score_served_or_skip(
+            artifact_manager,
+            CITED_ANSWER,
+            holdout,
+            rejected_probes,
+            writer_lm,
+            gate,
+            tenant_id,
+            len(train),
+        )
+        if skipped is not None:
+            return skipped
+
+        with dspy.context(lm=writer_lm):
+            candidate, picked = _writer_with_examples(train, to_rewrite)
+        kept, offered = _fit_writer_examples(
+            candidate, writer_lm, [*accepted, *rejected]
+        )
+        examples = {"picked": picked.counts(), "kept": kept}
+        if not kept:
+            return {
+                "status": "skipped",
+                "reason": "no_example_fits",
+                "examples": examples,
+                "training_examples": len(train),
+                "holdout_examples": len(holdout),
+                "negative_probes": len(rejected_probes),
+            }
+        if kept < offered:
+            logger.warning(
+                "Kept %d of %d examples for the answer writer of %s to fit its "
+                "served window",
+                kept,
+                offered,
+                tenant_id,
+            )
+        return await _score_and_serve(
+            artifact_manager,
+            CITED_ANSWER,
+            candidate,
+            holdout,
+            rejected_probes,
+            writer_lm,
+            gate,
+            baseline_score,
+            len(train),
+            extra_result={"examples": examples},
+            optimizer=WORKED_EXAMPLES_OPTIMIZER,
+        )
+    except BaselineNotReconstructableError as exc:
+        return {
+            "status": "failed",
+            "reason": "baseline_not_reconstructable",
+            "error": str(exc),
+        }
+    except Exception as e:
+        logger.error(f"Worked examples for the answer writer failed: {e}")
+        return {"status": "failed", "error": f"{type(e).__name__}: {e}"}
+
+
 class BaselineNotReconstructableError(RuntimeError):
     """The active artifact is not a compiled module state the baseline can load."""
 
@@ -2173,6 +2424,10 @@ def _served_module(agent_name: str):
         from cogniverse_agents.detailed_report_agent import ReportGenerationModule
 
         return ReportGenerationModule()
+    if agent_name == CITED_ANSWER:
+        from cogniverse_agents.cited_answer_agent import CitedAnswerModule
+
+        return CitedAnswerModule()
     raise KeyError(f"no served module for agent {agent_name!r}")
 
 
@@ -2190,6 +2445,10 @@ def _signature_for_agent(agent_name: str):
         from cogniverse_agents.detailed_report_agent import ReportGenerationSignature
 
         return ReportGenerationSignature
+    if agent_name == CITED_ANSWER:
+        from cogniverse_agents.cited_answer_agent import CitedAnswerSignature
+
+        return CitedAnswerSignature
     raise KeyError(f"no served signature for agent {agent_name!r}")
 
 
@@ -2315,6 +2574,7 @@ async def _score_and_serve(
     baseline_score: Optional[float],
     train_examples: int,
     extra_result: Optional[dict] = None,
+    optimizer: str = "BootstrapFewShot",
 ) -> dict:
     """Score a compiled candidate and serve it when it beats the baseline.
 
@@ -2340,6 +2600,7 @@ async def _score_and_serve(
         candidate_score=candidate_score,
         gate=gate,
         train_examples=train_examples,
+        optimizer=optimizer,
     )
 
     result = {
@@ -2888,10 +3149,12 @@ def _reflective_compile(
 # Where a triggered-mode compile is served from: the DISPATCH agent name the
 # overlay resolves artefacts under, and the predictor attribute on that
 # agent's DSPy module whose instructions the overlay swaps.
+CITED_ANSWER = "cited_answer"
 _SERVE_TARGET = {
     "search": ("search_agent", "search_optimizer"),
     "summary": ("summarizer_agent", "summarizer"),
     "report": ("detailed_report_agent", "report_generator"),
+    CITED_ANSWER: ("cited_answer_agent", "writer"),
 }
 
 # Held-out eval wiring per agent, matching the signatures the runtime SERVES:
@@ -3144,9 +3407,23 @@ def _probe_set_score(module, holdout, negatives, agent_name: str) -> float:
 
     Held-out positives contribute ``_probe_score`` against the labeled output;
     negatives contribute ``1 - F1`` against the recorded failing output, so a
-    module is rewarded for not reproducing it. The baseline and the candidate
-    are each scored by one call over the same probes.
+    module is rewarded for not reproducing it. The answer writer's probes are
+    recorded answers, each scored by ``_written_answer_score``. The baseline
+    and the candidate are each scored by one call over the same probes.
     """
+    if agent_name == CITED_ANSWER:
+        from cogniverse_agents.optimizer.cited_answer_examples import written_reply
+
+        scores = [
+            _written_answer_score(
+                written_reply(module, recorded.request, recorded.items), recorded
+            )
+            for recorded in (*holdout, *negatives)
+        ]
+        if not scores:
+            raise ValueError(f"no probes to score the {agent_name} module on")
+        return sum(scores) / len(scores)
+
     input_keys = _EVAL_INPUTS[agent_name]
     label_field = _EVAL_FIELD[agent_name]
 
@@ -3172,6 +3449,7 @@ async def _serve_compiled_prompts(
     candidate_score: Optional[float] = None,
     gate: PromotionGate,
     train_examples: Optional[int] = None,
+    optimizer: str = "BootstrapFewShot",
 ):
     """Publish a compiled module's whole state IF it beats the active baseline.
 
@@ -3230,7 +3508,7 @@ async def _serve_compiled_prompts(
         gate=gate,
         max_score=PROBE_SET_MAX_SCORE,
         serve_versioned=True,
-        optimizer="BootstrapFewShot",
+        optimizer=optimizer,
         train_examples=train_examples,
     )
     promoted = bool(record.promoted)

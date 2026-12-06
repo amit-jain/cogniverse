@@ -6,6 +6,7 @@ The lease against the live cluster is tested in test_teacher_lease_cluster.py.
 from __future__ import annotations
 
 import copy
+import json
 import subprocess
 import threading
 import time
@@ -15,6 +16,8 @@ import pytest
 import yaml
 
 from tests.utils import teacher_lease
+from tests.utils.hermetic_llm import TEACHER_MODEL
+from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 from tests.utils.teacher_lease import (
     HOLD_DURATION,
     LEASE_LABEL,
@@ -807,6 +810,123 @@ class TestRestore:
             ("rollout", "status", "deployment/enc-b", "--timeout=1800s"),
         ]
         assert cleared == ["resume-serving"]
+
+
+class _TemplateKubectl(teacher_lease.Kubectl):
+    """kubectl that answers every read with one WorkflowTemplate."""
+
+    def __init__(self, template: dict):
+        super().__init__(context="lab", namespace="lab")
+        self.template = template
+        self.calls: list[tuple[str, ...]] = []
+
+    def run(self, *args, stdin=None, timeout=60.0) -> str:
+        self.calls.append(args)
+        return json.dumps(self.template)
+
+
+def _always_up(template: dict) -> dict:
+    """The template as a chart whose teacher is always up renders it."""
+    template = copy.deepcopy(template)
+    template["spec"]["templates"] = [
+        t for t in template["spec"]["templates"] if t["name"] != teacher_lease.MAKE_ROOM
+    ]
+    return template
+
+
+class TestTeacherThatIsAlwaysUp:
+    READ = ("get", "workflowtemplate", "cogniverse-optimization-runner", "-o", "json")
+
+    def _lease(self, tmp_path, teacher_url: str, **options):
+        kubectl = _TemplateKubectl(_always_up(_synthetic()))
+        lease = teacher_lease.TeacherLease(
+            kubectl=kubectl, state_dir=tmp_path, teacher_url=teacher_url, **options
+        )
+        return kubectl, lease
+
+    def test_the_synthetic_template_stops_declaring_a_teacher_run(self) -> None:
+        assert teacher_lease.declares_teacher_run(_synthetic()) is True
+        assert teacher_lease.declares_teacher_run(_always_up(_synthetic())) is False
+
+    def test_a_teacher_that_answers_is_used_without_scaling_anything(
+        self, tmp_path
+    ) -> None:
+        teacher = serve_llm_endpoint(model=TEACHER_MODEL)
+        try:
+            kubectl, lease = self._lease(tmp_path, teacher.api_base.removesuffix("/v1"))
+
+            leased = lease.acquire()
+            lease.release()
+        finally:
+            teacher.close()
+
+        assert leased is False
+        assert kubectl.calls == [self.READ]
+        assert (lease.workflow, lease.plan) == (None, None)
+        assert json.loads((tmp_path / "lease.json").read_text()) == {
+            "workflow": "",
+            "holders": [],
+        }
+        assert [path for path, _ in teacher.received] == [
+            "/health",
+            "/v1/models",
+            "/v1/chat/completions",
+        ]
+
+    def test_a_teacher_that_does_not_answer_fails_the_acquire(self, tmp_path) -> None:
+        kubectl, lease = self._lease(
+            tmp_path, "http://127.0.0.1:9", boot_deadline_seconds=0
+        )
+
+        with pytest.raises(TeacherLeaseError) as caught:
+            lease.acquire()
+
+        assert str(caught.value) == (
+            "teacher at http://127.0.0.1:9 reported no model within its 0s "
+            "boot deadline"
+        )
+        assert kubectl.calls == [self.READ]
+
+    def test_a_teacher_serving_another_model_fails_the_acquire(self, tmp_path) -> None:
+        teacher = serve_llm_endpoint(model="lab/another-model")
+        try:
+            _, lease = self._lease(tmp_path, teacher.api_base.removesuffix("/v1"))
+
+            with pytest.raises(RuntimeError) as caught:
+                lease.acquire()
+        finally:
+            teacher.close()
+
+        assert str(caught.value) == (
+            f"LLM teacher endpoint {teacher.api_base} serves 'lab/another-model' "
+            f"but the configured teacher model is 'openai/{TEACHER_MODEL}'; "
+            "requests for an unserved model id are rejected"
+        )
+
+    def test_sessions_acquiring_at_once_each_use_the_teacher(self, tmp_path) -> None:
+        teacher = serve_llm_endpoint(model=TEACHER_MODEL)
+        barrier = threading.Barrier(4)
+        outcomes: list = []
+
+        def acquire() -> None:
+            kubectl, lease = self._lease(tmp_path, teacher.api_base.removesuffix("/v1"))
+            barrier.wait()
+            outcomes.append((lease.acquire(), kubectl.calls))
+
+        try:
+            threads = [threading.Thread(target=acquire) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            teacher.close()
+
+        assert outcomes == [(False, [self.READ])] * 4
+        assert json.loads((tmp_path / "lease.json").read_text()) == {
+            "workflow": "",
+            "holders": [],
+        }
 
 
 class _CountingLease:

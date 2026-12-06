@@ -120,6 +120,22 @@ def checked_sentences(
     return checked
 
 
+def checked_reply(
+    sentences: List[CitedSentence], missing: str, item_count: int
+) -> List[CitedSentence]:
+    """The sentences of a reply that passes the citation check
+    (``checked_sentences``).
+
+    Raises:
+        UncitedAnswerError: a sentence fails the check, or the reply has no
+            sentence and ``missing`` is empty.
+    """
+    checked = checked_sentences(sentences, item_count)
+    if not checked and not missing:
+        raise UncitedAnswerError("the answer has no sentence and names nothing missing")
+    return checked
+
+
 def answer_text(sentences: List[CitedSentence]) -> str:
     """The answer as one paragraph, each sentence followed by its citations
     as ``[n]``."""
@@ -199,11 +215,7 @@ class CitedAnswerAgent(
         written = list(prediction.sentences)
         missing = " ".join(str(prediction.missing or "").split())
         try:
-            sentences = checked_sentences(written, len(input.items))
-            if not sentences and not missing:
-                raise UncitedAnswerError(
-                    "the answer has no sentence and names nothing missing"
-                )
+            sentences = checked_reply(written, missing, len(input.items))
         except UncitedAnswerError as exc:
             self._record_answer(
                 input,
