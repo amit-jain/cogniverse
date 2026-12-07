@@ -115,8 +115,10 @@ runtime would otherwise call directly — the chart's `srUpstream*` helpers deri
 its host/port from `primaryLLMEndpoint` (the `-vllm-llm-student` Service, or
 `runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the teacher, whose `srTeacher*`
 helpers derive from `llmTeacherEndpoint` (`inference.vllm_llm_teacher`, or its
-`externalUrl`). With no served teacher the router serves `pro-reasoning` from
-the student and the render prints a `pro_model_unavailable` warning. Claim
+`externalUrl`). With no served teacher, or with
+`inference.vllm_llm_teacher.trainingOnly: true`, the router serves
+`pro-reasoning` from the student and the render prints a
+`pro_model_unavailable` warning. Claim
 extraction during ingestion keeps the direct primary LLM endpoint. The division
 of labor:
 
@@ -144,7 +146,8 @@ one recipe of decisions per entry — lives in the chart at
 
 `cogniverse-answer` is the entry the cited answer writer takes. It reaches the
 teacher only while one is served (`inference.vllm_llm_teacher.replicaCount`
-above 0, or its `externalUrl`); otherwise `pro-reasoning` is the student. The
+above 0, or its `externalUrl`) and not marked `trainingOnly`; otherwise
+`pro-reasoning` is the student. The
 writer sends every found item it may cite, 1,500 characters of each passage,
 so a teacher serving it needs a `--max-model-len` that holds them: 16384 was
 measured to, the shipped 4096 does not.
@@ -593,9 +596,17 @@ from Secret `cogniverse-inference-api-key` (synced by
 `cogniverse secrets sync`). Deploy and warm the Modal side with
 `cogniverse inference modal deploy/warm <svc>`.
 
-`externalUrl` is rejected at render time on `vllm_llm_student` and
-`vllm_llm_teacher`: the LLM endpoints are derived by their own chart helpers
-and are overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead.
+`externalUrl` is rejected at render time on `vllm_llm_student`: that endpoint
+is overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead.
+
+On `vllm_llm_teacher`, `externalUrl` names the endpoint training jobs call as
+their teacher (`llm_config.teacher.api_base`) and renders no teacher pod. With
+`trainingOnly: true` that endpoint answers training only and every served
+answer stays on the student. The chat client sends
+`COGNIVERSE_INFERENCE_API_KEY` as the bearer. On a development host the
+endpoint can be `cogniverse teacher-bridge serve` (see
+[CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
+that key and `model` set to the id the bridge serves.
 
 ### Selected video profile (`config.defaultProfiles.video`)
 

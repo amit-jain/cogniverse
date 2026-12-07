@@ -491,17 +491,19 @@ endpoint. */}}
 {{- include "cogniverse.srEndpointProtocol" (include "cogniverse.primaryLLMEndpoint" .) -}}
 {{- end -}}
 
-{{/* A teacher that is not serving serves pro decisions on the student and names why. */}}
+{{/* A teacher that is not serving, or that answers training only, serves pro decisions on the student and names why. */}}
 {{- define "cogniverse.srTierDegraded" -}}
 {{- $teacher := .Values.inference.vllm_llm_teacher -}}
-{{- if and .Values.semanticRouter.enabled (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)) -}}
+{{- if and .Values.semanticRouter.enabled (or $teacher.trainingOnly (and (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)))) -}}
 pro_model_unavailable
 {{- end -}}
 {{- end -}}
 
 {{- define "cogniverse.srTierWarning" -}}
 {{- if include "cogniverse.srTierDegraded" . -}}
-{{- if .Values.inference.vllm_llm_teacher.enabled -}}
+{{- if .Values.inference.vllm_llm_teacher.trainingOnly -}}
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher.trainingOnly=true.
+{{- else if .Values.inference.vllm_llm_teacher.enabled -}}
 WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher runs only during optimization (replicaCount=0) and inference.vllm_llm_teacher.externalUrl is empty.
 {{- else -}}
 WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.

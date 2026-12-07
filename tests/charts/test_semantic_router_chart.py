@@ -478,6 +478,51 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
             if "tier_degraded" in decision
         ] == []
 
+    TRAINING_ONLY = (
+        "inference.vllm_llm_teacher.externalUrl=http://teacher.example:28450",
+        "inference.vllm_llm_teacher.trainingOnly=true",
+        "inference.vllm_llm_teacher.model=sonnet",
+    )
+    TRAINING_ONLY_WARNING = (
+        "WARNING: pro_model_unavailable: pro-reasoning uses the student because "
+        "inference.vllm_llm_teacher.trainingOnly=true."
+    )
+
+    def test_a_training_only_teacher_keeps_every_answer_on_the_student(self):
+        """An outside teacher marked training-only is what training jobs call;
+        the router's pro entry, and the written answers on it, stay on the
+        student."""
+        result = _helm_template(*self.TRAINING_ONLY)
+        assert result.returncode == 0, result.stderr
+        docs = list(filter(None, yaml.safe_load_all(result.stdout)))
+        cfg = _sr_config(docs)
+        assert [route["route"]["cluster"] for route in _envoy_routes(docs)] == [
+            "llm_upstream",
+            "llm_upstream",
+        ]
+        assert _backend_endpoints(cfg) == {
+            "basic-chat": "cogniverse-vllm-llm-student:8000",
+            "pro-reasoning": "cogniverse-vllm-llm-student:8000",
+        }
+        assert _provider_model_ids(cfg) == {
+            "basic-chat": "google/gemma-4-e4b-it",
+            "pro-reasoning": "google/gemma-4-e4b-it",
+        }
+        assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == [
+            "# " + self.TRAINING_ONLY_WARNING
+        ]
+        teacher = _rendered_config_json(docs)["llm_config"]["teacher"]
+        assert (teacher["model"], teacher["api_base"]) == (
+            "openai/sonnet",
+            "http://teacher.example:28450/v1",
+        )
+        assert [
+            doc["metadata"]["name"]
+            for doc in docs
+            if doc["kind"] in ("Deployment", "Service")
+            and "teacher" in doc["metadata"]["name"]
+        ] == []
+
     def test_router_off_renders_without_a_teacher(self):
         result = _helm_template(*self.UNSERVED, "semanticRouter.enabled=false")
         assert result.returncode == 0, result.stderr
