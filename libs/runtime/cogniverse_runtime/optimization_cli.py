@@ -2149,10 +2149,10 @@ async def _optimize_agent(
         return {"status": "failed", "error": str(e)}
 
 
-# What a rewritten rejected answer must score (``_written_answer_score``) to
-# become an example: at most half the words of any of its sentences shared
-# with a sentence the rejected answer left uncited.
-REWRITTEN_EXAMPLE_MIN_SCORE = 0.5
+# What the teacher's reply to a rejected answer's request must score
+# (``_written_answer_score``) to become an example: at most half the words of
+# any of its sentences shared with a sentence the rejected answer left uncited.
+TEACHER_EXAMPLE_MIN_SCORE = 0.5
 WORKED_EXAMPLES_OPTIMIZER = "WorkedExamples"
 
 
@@ -2161,14 +2161,19 @@ def _written_answer_score(reply, recorded) -> float:
 
     A reply the citation check rejects earns nothing. Against an accepted
     answer the reply earns 1.0 unless it has no sentence where the recorded
-    answer had one. Against a rejected answer it earns one less the closest
-    token overlap between one of its sentences and a sentence the recorded
-    answer left uncited, so repeating the rejected sentence with a citation
-    attached earns nothing.
+    answer had one, or the teacher's reply recorded with that answer answers
+    more of the request than it does. Against a rejected answer it earns one
+    less the closest token overlap between one of its sentences and a
+    sentence the recorded answer left uncited, so repeating the rejected
+    sentence with a citation attached earns nothing.
     """
+    from cogniverse_agents.optimizer.cited_answer_examples import answers_more
+
     if not reply.accepted:
         return 0.0
     if recorded.accepted:
+        if recorded.teacher is not None and answers_more(recorded.teacher, reply):
+            return 0.0
         return 1.0 if reply.sentences or not recorded.sentences else 0.0
     repeated = max(
         (
@@ -2211,30 +2216,40 @@ def _cited_answer_lm(config_manager, tenant_id: str):
         return dspy.settings.lm
 
 
-def _writer_with_examples(accepted: list, rejected: list):
+def _writer_with_examples(accepted: list, rejected: list, teacher_lm):
     """A writer carrying worked examples, and the examples it carries.
 
     Examples are picked from ``accepted``. While a shape is short of
-    examples the writer answers the ``rejected`` requests in turn, and a
-    reply scoring ``REWRITTEN_EXAMPLE_MIN_SCORE`` or more against the answer
-    that was rejected is offered as an example too.
+    examples the teacher's reply to each of the ``rejected`` requests in turn
+    is offered: the one recorded with the answer, else what the stock writer
+    writes on the LM ``teacher_lm()`` builds, which is called at most once.
+    A reply scoring ``TEACHER_EXAMPLE_MIN_SCORE`` or more against the answer
+    that was rejected becomes an example.
     """
+    import dspy
+
     from cogniverse_agents.optimizer.cited_answer_examples import (
         pick_examples,
         written_reply,
     )
 
     picked = pick_examples(accepted)
-    module = _served_module(CITED_ANSWER)
-    module.writer.demos = picked.in_order()
+    lm = None
     for recorded in rejected:
         if not picked.has_room():
             break
-        reply = written_reply(module, recorded.request, recorded.items)
-        if _written_answer_score(reply, recorded) < REWRITTEN_EXAMPLE_MIN_SCORE:
-            continue
-        if picked.offer(reply):
-            module.writer.demos = picked.in_order()
+        reply = recorded.teacher
+        if reply is None:
+            if lm is None:
+                lm = teacher_lm()
+            with dspy.context(lm=lm):
+                reply = written_reply(
+                    _served_module(CITED_ANSWER), recorded.request, recorded.items
+                )
+        if _written_answer_score(reply, recorded) >= TEACHER_EXAMPLE_MIN_SCORE:
+            picked.offer(reply)
+    module = _served_module(CITED_ANSWER)
+    module.writer.demos = picked.in_order()
     return module, picked
 
 
@@ -2287,20 +2302,21 @@ async def _optimize_cited_answer(
     telemetry_provider,
     tenant_id: str,
 ) -> dict:
-    """Give the answer writer worked examples from its own recorded answers.
+    """Give the answer writer worked examples: its own accepted answers and
+    the teacher's replies to the requests it answered badly.
 
     The high-scoring rows are answers the citation check accepted, the
-    low-scoring rows answers it rejected. The newest quarter of the accepted
-    answers and the later half of the rejected ones are held out as probes;
-    what is served is scored on them first and nothing more is done when it
-    is at the tenant's ceiling. Otherwise examples are picked from the
-    remaining accepted answers and the writer's own rewrites of the remaining
-    rejected ones (``_writer_with_examples``), cut to what fits the served
-    window, and the writer carrying them is promoted only when the tenant's
-    gate finds it enough above the served score on the same probes. Every
-    call is made on the LM that serves the writer.
+    low-scoring rows answers it rejected or answers the teacher answered more
+    of. The newest quarter of the high rows and the later half of the low
+    ones are held out as probes; what is served is scored on them first and
+    nothing more is done when it is at the tenant's ceiling. Otherwise
+    examples are picked from the remaining high rows and the teacher's
+    replies to the remaining low ones (``_writer_with_examples``), cut to
+    what fits the served window, and the writer carrying them is promoted
+    only when the tenant's gate finds it enough above the served score on the
+    same probes. Scoring runs on the LM that serves the writer; only the
+    teacher's replies come from the tenant's teacher endpoint.
     """
-    import dspy
 
     from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
 
@@ -2320,6 +2336,15 @@ async def _optimize_cited_answer(
     gate = _promotion_gate_from_config(tenant_id, config_manager)
     writer_lm = _cited_answer_lm(config_manager, tenant_id)
 
+    def teacher_lm():
+        from cogniverse_foundation.config.utils import get_config
+
+        return teacher_lm_or_raise(
+            get_config(
+                tenant_id=tenant_id, config_manager=config_manager
+            ).get_llm_config()
+        )
+
     try:
         artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
         baseline_score, skipped = await _score_served_or_skip(
@@ -2335,8 +2360,7 @@ async def _optimize_cited_answer(
         if skipped is not None:
             return skipped
 
-        with dspy.context(lm=writer_lm):
-            candidate, picked = _writer_with_examples(train, to_rewrite)
+        candidate, picked = _writer_with_examples(train, to_rewrite, teacher_lm)
         kept, offered = _fit_writer_examples(
             candidate, writer_lm, [*accepted, *rejected]
         )

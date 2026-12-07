@@ -702,14 +702,18 @@ splits each agent's rows into `low_scoring`/`high_scoring` by `category`, and fo
 answers the citation check accepted falls below `cited_answer_accept_floor`; the trigger dataset's
 high-scoring rows are then its accepted answers and its low-scoring rows the rejected ones, each
 holding the request, the numbered items the writer read, what it wrote and the check's outcome
-(`recorded_answer`). `_optimize_cited_answer` runs every call on the LM that serves the writer
-(`_cited_answer_lm`: the semantic router's answer entry, or the writer's endpoint when routing is
-off) and calls no bootstrap teacher:
+(`recorded_answer`). A row may also hold the teacher's reply to the same request from the same
+items (`teacher`); an accepted answer the teacher answered more of (`answers_more`: every part
+where the answer named one missing, or a part where it answered none) is a low-scoring row.
+`_optimize_cited_answer` scores on the LM that serves the writer (`_cited_answer_lm`: the semantic
+router's answer entry, or the writer's endpoint when routing is off); only the teacher's replies
+come from the tenant's teacher endpoint:
 
 1. The newest quarter of the accepted answers and the later half of the rejected ones are held out
    as probes. `_written_answer_score` scores a writer's reply to a probe: nothing when the citation
    check rejects it; against an accepted answer 1.0 unless the reply has no sentence where the
-   recorded answer had one; against a rejected answer one less the closest token overlap between a
+   recorded answer had one or the teacher's recorded reply answers more than the reply does;
+   against a rejected answer one less the closest token overlap between a
    sentence of the reply and a sentence the recorded answer left uncited, so repeating the rejected
    sentence with a citation attached earns nothing. The served writer is scored first and nothing
    more is done at or above `optimization_skip_above_score`.
@@ -718,9 +722,11 @@ off) and calls no bootstrap teacher:
    in `missing`, no sentence with all of it in `missing`), the smallest first, each within
    `EXAMPLE_MAX_CHARS` (2000), no request twice. An example (`worked_example`) keeps the items its
    answer cites, whole, and the first two it does not cite cut to 200 characters, renumbered.
-3. While a shape is short of examples the writer carrying the picked ones answers the remaining
-   rejected requests, and a reply scoring `REWRITTEN_EXAMPLE_MIN_SCORE` (0.5) or more becomes an
-   example too (`_writer_with_examples`).
+3. While a shape is short of examples the teacher's reply to each remaining low-scoring request is
+   offered: the one recorded with the row, else what the stock writer writes on the teacher LM
+   (`teacher_lm_or_raise`, built once and only when a row holds no reply). A reply scoring
+   `TEACHER_EXAMPLE_MIN_SCORE` (0.5) or more becomes an example too (`_writer_with_examples`). A
+   teacher that is not serving fails the run.
 4. The examples are cut to the leading ones with which every recorded request still fits the
    window serving the writer (`_fit_writer_examples`); an LM that does not know that window fails
    the run. With none left the result is `{"status": "skipped", "reason": "no_example_fits"}`.

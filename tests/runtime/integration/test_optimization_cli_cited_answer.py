@@ -4,7 +4,8 @@ The trigger dataset, the experiments ledger and the promoted artifact live in
 the Phoenix container the module owns. The writer's LM is an endpoint that
 publishes a context window, counts tokens and answers each request from what
 the request holds: a rejected kind of request is answered with an uncited
-sentence unless the prompt carries worked examples.
+sentence, and a short kind with no sentence, unless the prompt carries worked
+examples. The teacher is a second endpoint that answers what the items hold.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ pytestmark = pytest.mark.integration
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 WRITER_MODEL = "stub-writer"
+TEACHER_MODEL = "stub-teacher"
 MAX_TOKENS = 400
 UNCITED = "Who repaired it is not in the items."
 REJECTED_CHECK = f"a sentence cites no item: '{UNCITED}'"
@@ -87,16 +89,19 @@ def _writer_reply(examples_help: bool):
     """The endpoint's answer to one request. A ``who repaired`` request is
     answered with an uncited sentence, or with no sentence and the request
     as what is missing when ``examples_help`` and the prompt carries
-    examples. ``when and who`` is answered in part, anything else in full."""
+    examples. A ``when and by whom`` request is answered with no sentence,
+    or in part when ``examples_help`` and the prompt carries examples.
+    ``when and who`` is answered in part, anything else in full."""
 
     def reply(body: dict) -> str:
         messages = body["messages"]
         asked = messages[-1]["content"].split("\n")[1]
         marker = asked.rsplit(" ", 1)[-1]
+        helped = examples_help and len(messages) > 2
         if asked.startswith("who repaired"):
-            if examples_help and len(messages) > 2:
-                return json.dumps(_unanswered(asked))
-            return json.dumps(_rejected(marker))
+            return json.dumps(_unanswered(asked) if helped else _rejected(marker))
+        if asked.startswith("when and by whom"):
+            return json.dumps(_partial(marker) if helped else _unanswered(asked))
         if asked.startswith("when and who"):
             return json.dumps(_partial(marker))
         return json.dumps(_answered(marker))
@@ -104,25 +109,42 @@ def _writer_reply(examples_help: bool):
     return reply
 
 
-def _row(category: str, request: str, reply: dict, check: str, padding: int = 0):
+def _teacher_reply(body: dict) -> str:
+    """The teacher's answer to one request: what the item holds, and the
+    rest named missing."""
+    asked = body["messages"][-1]["content"].split("\n")[1]
+    marker = asked.rsplit(" ", 1)[-1]
+    if asked.startswith("who repaired"):
+        return json.dumps(_unanswered(asked))
+    if asked.startswith("when and"):
+        return json.dumps(_partial(marker))
+    return json.dumps(_answered(marker))
+
+
+def _row(
+    category: str,
+    request: str,
+    reply: dict,
+    check: str,
+    padding: int = 0,
+    teacher: dict | None = None,
+):
     marker = request.rsplit(" ", 1)[-1]
+    value = {
+        "items": [_item(marker, padding)],
+        "sentences": reply["sentences"],
+        "text": "",
+        "missing": reply["missing"],
+        "check": check,
+    }
+    if teacher is not None:
+        value["teacher"] = {**teacher, "check": CITED_ANSWER_CHECK_ACCEPTED}
     return {
         "agent": "cited_answer",
         "category": category,
         "query": request,
         "score": 1.0 if category == "high_scoring" else 0.0,
-        "output": json.dumps(
-            {
-                "results": [],
-                "value": {
-                    "items": [_item(marker, padding)],
-                    "sentences": reply["sentences"],
-                    "text": "",
-                    "missing": reply["missing"],
-                    "check": check,
-                },
-            }
-        ),
+        "output": json.dumps({"results": [], "value": value}),
     }
 
 
@@ -137,6 +159,19 @@ def _accepted_row(request: str, padding: int = 0) -> dict:
 def _rejected_row(request: str) -> dict:
     marker = request.rsplit(" ", 1)[-1]
     return _row("low_scoring", request, _rejected(marker), REJECTED_CHECK)
+
+
+def _short_row(request: str) -> dict:
+    """An accepted answer with no sentence to a request the teacher answered
+    in part from the same item."""
+    marker = request.rsplit(" ", 1)[-1]
+    return _row(
+        "low_scoring",
+        request,
+        _unanswered(request),
+        CITED_ANSWER_CHECK_ACCEPTED,
+        teacher=_partial(marker),
+    )
 
 
 def _store_trigger(phoenix_container, rows: list[dict]) -> str:
@@ -166,16 +201,27 @@ def _tenant(real_telemetry, name: str) -> str:
 
 @pytest.fixture
 def writer_endpoint(tmp_path, monkeypatch):
-    """Serve the writer's LM and point the deployment's primary endpoint at
-    it. ``serve(reply, context_window)`` returns the endpoint."""
+    """Serve the writer's LM and the teacher's, and point the deployment's
+    primary and teacher endpoints at them. ``serve(reply, context_window)``
+    returns the writer's endpoint; ``serve.teacher`` is the teacher's."""
     stubs = []
 
     def serve(reply, context_window: int = 100_000):
         stub = serve_llm_endpoint(
             model=WRITER_MODEL, context_window=context_window, reply=reply
         )
-        stubs.append(stub)
+        serve.teacher = serve_llm_endpoint(
+            model=TEACHER_MODEL, context_window=100_000, reply=_teacher_reply
+        )
+        stubs.extend([stub, serve.teacher])
         config = _load_config()
+        config["llm_config"]["teacher"] = {
+            **config["llm_config"]["teacher"],
+            "model": f"openai/{TEACHER_MODEL}",
+            "api_base": serve.teacher.api_base,
+            "max_tokens": MAX_TOKENS,
+            "num_retries": 0,
+        }
         config["llm_config"]["primary"] = {
             **config["llm_config"]["primary"],
             "model": f"openai/{WRITER_MODEL}",
@@ -188,9 +234,11 @@ def writer_endpoint(tmp_path, monkeypatch):
         monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
         return stub
 
+    serve.closed = []
     yield serve
     for stub in stubs:
-        stub.close()
+        if stub not in serve.closed:
+            stub.close()
 
 
 def _manager(real_telemetry, tenant_id: str) -> ArtifactManager:
@@ -326,8 +374,8 @@ async def test_examples_from_recorded_answers_are_promoted_and_served(
     }
     assert after == {"status": "unanswered", "missing": "who repaired r9"}
 
-    # One request before training; four probes on the served writer, the two
-    # rewrites, four probes on the candidate; one request after.
+    # One request before training; four probes on the served writer, four
+    # on the candidate; one request after.
     asked = [_asked(request) for request in _chat_requests(stub)]
     assert asked == [
         "who repaired r9",
@@ -335,15 +383,22 @@ async def test_examples_from_recorded_answers_are_promoted_and_served(
         "when was it repaired a5",
         "who repaired r3",
         "who repaired r4",
-        "who repaired r1",
-        "who repaired r2",
         "when was it repaired a4",
         "when was it repaired a5",
         "who repaired r3",
         "who repaired r4",
         "who repaired r9",
     ]
-    assert training_requests == 11
+    assert training_requests == 9
+    # The teacher answered the two rejected requests left for examples, each
+    # from the stock prompt.
+    assert [
+        (request["model"], _asked(request), len(request["messages"]))
+        for request in _chat_requests(writer_endpoint.teacher)
+    ] == [
+        (TEACHER_MODEL, "who repaired r1", 2),
+        (TEACHER_MODEL, "who repaired r2", 2),
+    ]
 
     examples = [
         _example_turns("when was it repaired a2", _item("a2"), _answered("a2")),
@@ -419,8 +474,8 @@ async def test_examples_that_do_not_help_are_not_promoted(
         "holdout_examples": 2,
         "negative_probes": 2,
         "examples": {
-            "picked": {"answered": 2, "partial": 2, "unanswered": 0},
-            "kept": 4,
+            "picked": {"answered": 2, "partial": 2, "unanswered": 2},
+            "kept": 6,
         },
         "served": {
             "served_agent": "cited_answer_agent",
@@ -468,6 +523,7 @@ async def test_a_writer_already_accepted_everywhere_is_left_alone(
         "when was it repaired a4",
         "when was it repaired a5",
     ]
+    assert writer_endpoint.teacher.received == []
     manager = _manager(real_telemetry, tenant_id)
     assert await manager.load_experiments("cited_answer_agent") == []
     assert await manager.load_prompts("cited_answer_agent") is None
@@ -621,6 +677,95 @@ async def test_a_writer_endpoint_that_goes_down_leaves_the_served_writer(
     assert [
         entry.promoted for entry in await manager.load_experiments("cited_answer_agent")
     ] == [True]
+
+
+async def test_a_teacher_that_is_down_fails_the_run_and_promotes_nothing(
+    real_telemetry, phoenix_container, writer_endpoint
+):
+    stub = writer_endpoint(_writer_reply(examples_help=True))
+    tenant_id = _tenant(real_telemetry, "noteacher")
+    dataset = _store_trigger(phoenix_container, _trigger_rows())
+    teacher_base = writer_endpoint.teacher.api_base
+    writer_endpoint.teacher.close()
+    writer_endpoint.closed.append(writer_endpoint.teacher)
+
+    trained = await _train(tenant_id, dataset, phoenix_container)
+
+    assert trained == {
+        "status": "failed",
+        "error": (
+            f"RuntimeError: LLM teacher endpoint {teacher_base} is unreachable; "
+            "DSPy bootstrap requires it to generate demonstrations. Enable "
+            "inference.vllm_llm_teacher and wait for the pod to report ready."
+        ),
+    }
+    # The served writer was scored on its four probes; no candidate was.
+    assert len(_chat_requests(stub)) == 4
+    manager = _manager(real_telemetry, tenant_id)
+    assert await manager.load_prompts("cited_answer_agent") is None
+    assert await manager.load_experiments("cited_answer_agent") == []
+
+
+async def test_answers_short_of_the_teacher_train_the_writer_on_its_replies(
+    real_telemetry, phoenix_container, writer_endpoint
+):
+    """Low rows that passed the citation check but answered less than the
+    teacher did: the teacher's recorded replies are the examples, and a
+    probe is passed only by answering as much as the teacher."""
+    stub = writer_endpoint(_writer_reply(examples_help=True))
+    tenant_id = _tenant(real_telemetry, "short")
+    rows = [
+        _accepted_row(request, padding)
+        for request, padding in ACCEPTED_REQUESTS
+        if request.startswith("when was")
+    ] + [_short_row(f"when and by whom s{n}") for n in range(1, 5)]
+    dataset = _store_trigger(phoenix_container, rows)
+
+    before = await _served_answer(
+        real_telemetry, tenant_id, stub, "when and by whom s9"
+    )
+    trained = await _train(tenant_id, dataset, phoenix_container)
+    after = await _served_answer(real_telemetry, tenant_id, stub, "when and by whom s9")
+
+    assert before == {"status": "unanswered", "missing": "when and by whom s9"}
+    assert trained == {
+        "status": "success",
+        "training_examples": 4,
+        "holdout_examples": 1,
+        "negative_probes": 2,
+        "examples": {
+            "picked": {"answered": 2, "partial": 2, "unanswered": 0},
+            "kept": 4,
+        },
+        "served": {
+            "served_agent": "cited_answer_agent",
+            "version": 1,
+            "active": True,
+            "promoted": True,
+            "baseline_score": pytest.approx(1 / 3),
+            "candidate_score": 1.0,
+        },
+    }
+    assert after == {
+        "status": "written",
+        "text": "The gate s9 was repaired on Tuesday. [1]",
+        "sentences": _partial("s9")["sentences"],
+        "sources": [
+            {"n": 1, "source": "document", "id": "doc-s9", "title": "Gate log s9"}
+        ],
+        "missing": "who repaired gate s9",
+    }
+    # Every example the teacher gave was recorded with its row: it was not asked.
+    assert writer_endpoint.teacher.received == []
+    demos = _served_demos(
+        await _manager(real_telemetry, tenant_id).load_prompts("cited_answer_agent")
+    )
+    assert [(demo["request"], demo["missing"]) for demo in demos] == [
+        ("when was it repaired a2", ""),
+        ("when and by whom s1", "who repaired gate s1"),
+        ("when was it repaired a4", ""),
+        ("when and by whom s2", "who repaired gate s2"),
+    ]
 
 
 async def test_answers_the_monitor_flags_train_the_writer_that_serves_them(

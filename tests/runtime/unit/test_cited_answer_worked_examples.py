@@ -22,7 +22,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACCEPTED
 from cogniverse_runtime.optimization_cli import (
     CITED_ANSWER,
-    REWRITTEN_EXAMPLE_MIN_SCORE,
+    TEACHER_EXAMPLE_MIN_SCORE,
     _fit_writer_examples,
     _probe_set_score,
     _recorded_answers,
@@ -119,6 +119,34 @@ class TestScoringAReply:
         assert _written_answer_score(ACCEPTED, outside) == 1.0
         assert _written_answer_score(outside, outside) == 0.0
 
+    @pytest.mark.parametrize(
+        "reply, score",
+        [
+            # Still nothing answered where the teacher answered in part.
+            (_answer("q", missing="gate repair date and repairer"), 0.0),
+            # As much answered as the teacher answered.
+            (_answer("q", (_sentence("On Tuesday.", 1),), "the repairer"), 1.0),
+            # More answered than the teacher answered.
+            (_answer("q", (_sentence("On Tuesday.", 1),)), 1.0),
+            # Rejected by the citation check.
+            (_answer("q", (_sentence("On Tuesday."),), check=REJECTED_CHECK), 0.0),
+        ],
+    )
+    def test_against_an_answer_short_of_its_teacher_a_reply_must_answer_as_much(
+        self, reply, score
+    ):
+        short = RecordedAnswer(
+            "q",
+            ITEMS,
+            (),
+            "gate repair date and repairer",
+            CITED_ANSWER_CHECK_ACCEPTED,
+            teacher=_answer("q", (_sentence("On Tuesday.", 1),), "the repairer"),
+        )
+
+        assert short.short_of_teacher is True
+        assert _written_answer_score(reply, short) == score
+
     def test_a_probe_set_scores_the_mean_over_accepted_and_rejected_probes(self):
         def answer(request):
             asked = request["messages"][-1]["content"]
@@ -189,12 +217,20 @@ def _rejected(request: str) -> RecordedAnswer:
     )
 
 
-class TestFillingExamplesFromRewrites:
-    def test_a_rewrite_that_passes_becomes_an_example_and_one_that_repeats_does_not(
+def _teacher(lm, built: list):
+    def build():
+        built.append(lm)
+        return lm
+
+    return build
+
+
+class TestFillingExamplesFromTheTeachersReplies:
+    def test_a_reply_that_passes_becomes_an_example_and_one_that_repeats_does_not(
         self,
     ):
         replies = {
-            # Rejected again.
+            # Rejected by the citation check.
             "who repaired gate one": {
                 "sentences": [{"text": UNCITED, "cites": []}],
                 "missing": "",
@@ -209,17 +245,20 @@ class TestFillingExamplesFromRewrites:
             "who repaired gate five": {"sentences": [], "missing": "gate five"},
         }
         requests: list = []
+        built: list = []
 
         def answer(request):
             asked = request["messages"][-1]["content"].split("\n")[1]
             return json.dumps(replies[asked])
 
-        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        with recorded_completion_lm(answer, requests) as lm:
             module, picked = _writer_with_examples(
-                [ACCEPTED], [_rejected(request) for request in replies]
+                [ACCEPTED],
+                [_rejected(request) for request in replies],
+                _teacher(lm, built),
             )
 
-        assert REWRITTEN_EXAMPLE_MIN_SCORE == 0.5
+        assert TEACHER_EXAMPLE_MIN_SCORE == 0.5
         assert picked.counts() == {"answered": 1, "partial": 0, "unanswered": 2}
         assert [demo["request"] for demo in module.writer.demos] == [
             "when was the gate repaired",
@@ -231,16 +270,71 @@ class TestFillingExamplesFromRewrites:
         assert [
             request["messages"][-1]["content"].split("\n")[1] for request in requests
         ] == list(replies)
-        # Each rewrite was asked with the examples picked before it.
-        assert [(len(request["messages"]) - 2) // 2 for request in requests] == [
-            1,
-            1,
-            1,
-            2,
-            3,
+        # The teacher answers with the stock writer: a system and a user turn.
+        assert [len(request["messages"]) for request in requests] == [2] * 5
+        assert built == [lm]
+
+    def test_a_reply_recorded_with_the_answer_is_the_example_and_nothing_is_asked(
+        self,
+    ):
+        def short(request: str, teacher: RecordedAnswer) -> RecordedAnswer:
+            return RecordedAnswer(
+                request,
+                ITEMS,
+                (),
+                "all of it",
+                CITED_ANSWER_CHECK_ACCEPTED,
+                teacher=teacher,
+            )
+
+        rows = [
+            short(
+                "when was gate six repaired",
+                _answer("when was gate six repaired", (_sentence("On Tuesday.", 1),)),
+            ),
+            # The teacher's own reply failed the citation check.
+            short(
+                "when was gate seven repaired",
+                _answer(
+                    "when was gate seven repaired",
+                    (_sentence("On Tuesday."),),
+                    check=REJECTED_CHECK,
+                ),
+            ),
+            short(
+                "when and who repaired gate eight",
+                _answer(
+                    "when and who repaired gate eight",
+                    (_sentence("On Tuesday.", 1),),
+                    "who repaired gate eight",
+                ),
+            ),
+        ]
+        requests: list = []
+        built: list = []
+
+        with recorded_completion_lm("unused", requests) as lm:
+            module, picked = _writer_with_examples([], rows, _teacher(lm, built))
+
+        assert (requests, built) == ([], [])
+        assert picked.counts() == {"answered": 1, "partial": 1, "unanswered": 0}
+        assert [
+            (demo["request"], demo["sentences"], demo["missing"])
+            for demo in module.writer.demos
+        ] == [
+            (
+                "when was gate six repaired",
+                [{"text": "On Tuesday.", "cites": [1]}],
+                "",
+            ),
+            (
+                "when and who repaired gate eight",
+                [{"text": "On Tuesday.", "cites": [1]}],
+                "who repaired gate eight",
+            ),
         ]
 
-    def test_no_rewrite_is_asked_for_once_every_shape_is_full(self):
+    def test_no_reply_is_asked_for_once_every_shape_is_full(self):
         def sized(request, missing=""):
             return _answer(request, (_sentence("On Tuesday.", 1),), missing)
 
@@ -253,10 +347,13 @@ class TestFillingExamplesFromRewrites:
             _answer("u two", missing="gate weight"),
         ]
         requests: list = []
-        with recorded_completion_lm("unused", requests) as lm, dspy.context(lm=lm):
-            module, picked = _writer_with_examples(accepted, [REJECTED])
+        built: list = []
+        with recorded_completion_lm("unused", requests) as lm:
+            module, picked = _writer_with_examples(
+                accepted, [REJECTED], _teacher(lm, built)
+            )
 
-        assert requests == []
+        assert (requests, built) == ([], [])
         assert picked.counts() == {"answered": 2, "partial": 2, "unanswered": 2}
         assert [demo["request"] for demo in module.writer.demos] == [
             "a one",
@@ -266,6 +363,15 @@ class TestFillingExamplesFromRewrites:
             "p two",
             "u two",
         ]
+
+    def test_a_teacher_that_cannot_be_built_stops_the_step(self):
+        def no_teacher():
+            raise RuntimeError("LLM teacher endpoint http://t/v1 is unreachable")
+
+        with pytest.raises(RuntimeError) as raised:
+            _writer_with_examples([ACCEPTED], [REJECTED], no_teacher)
+
+        assert str(raised.value) == "LLM teacher endpoint http://t/v1 is unreachable"
 
 
 def _writer(count: int) -> CitedAnswerModule:

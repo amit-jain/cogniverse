@@ -18,9 +18,11 @@ from cogniverse_agents.optimizer.cited_answer_examples import (
     EXAMPLES_PER_SHAPE,
     RecordedAnswer,
     WorkedExamples,
+    answers_more,
     example_chars,
     pick_examples,
     recorded_answer,
+    reply_value,
     worked_example,
     written_reply,
 )
@@ -134,6 +136,130 @@ class TestARecordedAnswer:
             recorded_answer("q", output)
 
         assert str(raised.value) == message
+
+
+class TestTheTeachersReply:
+    """The teacher answers the same request from the same items; its reply
+    rides on the recorded answer."""
+
+    def _row(self, teacher) -> dict:
+        return {
+            "value": {
+                "items": list(ITEMS),
+                "sentences": [],
+                "missing": "When the west fence is due.",
+                "check": CITED_ANSWER_CHECK_ACCEPTED,
+                "teacher": teacher,
+            }
+        }
+
+    def test_a_row_holding_the_teachers_reply_is_read_back_with_it(self):
+        teacher = {
+            "sentences": [{"text": "The west fence is due in May.", "cites": [3]}],
+            "missing": "",
+            "check": CITED_ANSWER_CHECK_ACCEPTED,
+        }
+
+        answer = recorded_answer("when is the west fence due", self._row(teacher))
+
+        assert answer == RecordedAnswer(
+            "when is the west fence due",
+            ITEMS,
+            (),
+            "When the west fence is due.",
+            CITED_ANSWER_CHECK_ACCEPTED,
+            teacher=RecordedAnswer(
+                "when is the west fence due",
+                ITEMS,
+                (_sentence("The west fence is due in May.", 3),),
+                "",
+                CITED_ANSWER_CHECK_ACCEPTED,
+            ),
+        )
+        assert answer.short_of_teacher is True
+
+    def test_a_reply_is_stored_as_its_sentences_what_is_missing_and_its_check(self):
+        assert [reply_value(answer) for answer in (PARTIAL, REJECTED)] == [
+            {
+                "sentences": [
+                    {"text": "The north gate was repaired on Tuesday.", "cites": [5]}
+                ],
+                "missing": "who repaired the north gate",
+                "check": CITED_ANSWER_CHECK_ACCEPTED,
+            },
+            {
+                "sentences": [
+                    {"text": "The north gate was repaired on Tuesday.", "cites": [5]},
+                    {"text": "Who repaired it is not in the items.", "cites": []},
+                ],
+                "missing": "",
+                "check": REJECTED_CHECK,
+            },
+        ]
+        stored = self._row(reply_value(PARTIAL))
+        assert recorded_answer(PARTIAL.request, stored).teacher == PARTIAL
+
+    @pytest.mark.parametrize(
+        "teacher, message",
+        [
+            ("a reply", "the teacher's reply to 'q' is not an object"),
+            (
+                {"sentences": [], "missing": ""},
+                "the teacher's reply to 'q' lacks ['check']",
+            ),
+            (
+                {"missing": "", "check": 3},
+                "the teacher's reply to 'q' lacks ['sentences', 'check']",
+            ),
+        ],
+    )
+    def test_a_teachers_reply_of_another_form_is_refused(self, teacher, message):
+        with pytest.raises(ValueError) as raised:
+            recorded_answer("q", self._row(teacher))
+
+        assert str(raised.value) == message
+
+    def test_an_accepted_reply_of_a_fuller_shape_answers_more(self):
+        grid = {
+            (a.shape if a.accepted else "rejected", b.shape): answers_more(a, b)
+            for a in (ANSWERED, PARTIAL, UNANSWERED, REJECTED)
+            for b in (ANSWERED, PARTIAL, UNANSWERED)
+        }
+
+        assert grid == {
+            ("answered", "answered"): False,
+            ("answered", "partial"): True,
+            ("answered", "unanswered"): True,
+            ("partial", "answered"): False,
+            ("partial", "partial"): False,
+            ("partial", "unanswered"): True,
+            ("unanswered", "answered"): False,
+            ("unanswered", "partial"): False,
+            ("unanswered", "unanswered"): False,
+            ("rejected", "answered"): False,
+            ("rejected", "partial"): False,
+            ("rejected", "unanswered"): False,
+        }
+
+    def test_an_answer_is_short_only_of_a_teacher_that_answered_more(self):
+        def short(answer: RecordedAnswer, teacher) -> bool:
+            return RecordedAnswer(
+                answer.request,
+                answer.items,
+                answer.sentences,
+                answer.missing,
+                answer.check,
+                teacher=teacher,
+            ).short_of_teacher
+
+        assert [
+            short(UNANSWERED, None),
+            short(UNANSWERED, PARTIAL),
+            short(PARTIAL, ANSWERED),
+            short(PARTIAL, PARTIAL),
+            short(ANSWERED, UNANSWERED),
+            short(UNANSWERED, REJECTED),
+        ] == [False, True, True, False, False, False]
 
 
 class TestAWorkedExample:

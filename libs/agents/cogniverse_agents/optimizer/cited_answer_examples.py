@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import dspy
 from dspy.utils.exceptions import AdapterParseError
@@ -31,6 +31,8 @@ ANSWERED = "answered"
 PARTIAL = "partial"
 UNANSWERED = "unanswered"
 ANSWER_SHAPES = (ANSWERED, PARTIAL, UNANSWERED)
+# How much of a request each shape answers.
+_SHAPE_RANK = {UNANSWERED: 0, PARTIAL: 1, ANSWERED: 2}
 
 EXAMPLES_PER_SHAPE = 2
 # Characters one example may add to every prompt the writer sends.
@@ -47,14 +49,16 @@ _ITEM_NUMBER = re.compile(r"^\[\d+\] ")
 
 @dataclass(frozen=True)
 class RecordedAnswer:
-    """One reply of the writer: what it read, what it wrote and the outcome
-    of the citation check."""
+    """One reply to a request: what was read, what was written and the
+    outcome of the citation check. ``teacher`` is the teacher's reply to the
+    same request from the same items, when it was asked."""
 
     request: str
     items: Tuple[str, ...]
     sentences: Tuple[CitedSentence, ...]
     missing: str
     check: str
+    teacher: Optional["RecordedAnswer"] = None
 
     @property
     def accepted(self) -> bool:
@@ -67,6 +71,11 @@ class RecordedAnswer:
         return PARTIAL if self.missing else ANSWERED
 
     @property
+    def short_of_teacher(self) -> bool:
+        """Whether the teacher answered more of the request than this did."""
+        return self.teacher is not None and answers_more(self.teacher, self)
+
+    @property
     def uncited(self) -> Tuple[str, ...]:
         """The text of each sentence written with no citation."""
         return tuple(
@@ -76,8 +85,44 @@ class RecordedAnswer:
         )
 
 
+def answers_more(reply: RecordedAnswer, other: RecordedAnswer) -> bool:
+    """Whether ``reply`` passed the citation check and answers more of the
+    request than ``other``: all of it where ``other`` named a part missing,
+    or part of it where ``other`` answered none."""
+    return reply.accepted and _SHAPE_RANK[reply.shape] > _SHAPE_RANK[other.shape]
+
+
+def reply_value(reply: RecordedAnswer) -> Dict[str, Any]:
+    """``reply`` as a recorded answer's output holds a teacher's reply."""
+    return {
+        "sentences": [sentence.model_dump() for sentence in reply.sentences],
+        "missing": reply.missing,
+        "check": reply.check,
+    }
+
+
+def _teachers_reply(request: str, items: Tuple[str, ...], value: Any) -> RecordedAnswer:
+    if not isinstance(value, dict):
+        raise ValueError(f"the teacher's reply to {request!r} is not an object")
+    absent = [
+        name
+        for name, kind in (("sentences", list), ("check", str))
+        if not isinstance(value.get(name), kind)
+    ]
+    if absent:
+        raise ValueError(f"the teacher's reply to {request!r} lacks {absent}")
+    return RecordedAnswer(
+        request=request,
+        items=items,
+        sentences=tuple(CitedSentence(**sentence) for sentence in value["sentences"]),
+        missing=" ".join(str(value.get("missing") or "").split()),
+        check=value["check"],
+    )
+
+
 def recorded_answer(request: str, output: Dict[str, Any]) -> RecordedAnswer:
-    """The answer a trigger dataset row holds under ``output``.
+    """The answer a trigger dataset row holds under ``output``, with the
+    teacher's reply when the row holds one.
 
     Raises:
         ValueError: the row does not hold a cited answer span's output.
@@ -94,12 +139,18 @@ def recorded_answer(request: str, output: Dict[str, Any]) -> RecordedAnswer:
         raise ValueError(
             f"the recorded answer to {request!r} lacks {absent or ['items']}"
         )
+    items = tuple(str(item) for item in value["items"])
     return RecordedAnswer(
         request=request,
-        items=tuple(str(item) for item in value["items"]),
+        items=items,
         sentences=tuple(CitedSentence(**sentence) for sentence in value["sentences"]),
         missing=" ".join(str(value.get("missing") or "").split()),
         check=value["check"],
+        teacher=(
+            _teachers_reply(request, items, value["teacher"])
+            if "teacher" in value
+            else None
+        ),
     )
 
 
