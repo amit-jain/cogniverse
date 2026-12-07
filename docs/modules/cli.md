@@ -356,7 +356,7 @@ One test module per source module: `test_main.py` (`up`/`down`/`status`/`logs`/`
 
 `tests/cli/integration/test_gateway_reboot_survival.py` starts its own OpenShell gateway through `ensure_host_gateway()` (`cogniverse_cli/sandbox.py`) in a private config root, terminates the container's init, and asserts Docker restarts the same container with the same certs, the same certificate served on the same port, and that the next bootstrap reuses it.
 
-`tests/cli/unit/test_teacher_bridge.py` drives the bridge with a stand-in `claude` executable that replays replies recorded from the real CLI (`tests/cli/data/claude_cli/`) and logs how it was called; `tests/cli/integration/test_teacher_bridge_live.py` (`local_only`) makes real calls with the CLI signed in on the host and fails when the CLI's result fields differ from the recordings.
+`tests/cli/unit/test_teacher_bridge.py` drives the bridge with a stand-in `claude` executable (`tests/utils/claude_cli_stand_in.py`) that replays replies recorded from the real CLI (`tests/cli/data/claude_cli/`) and logs how it was called; `tests/cli/integration/test_teacher_bridge_live.py` (`local_only`) makes real calls with the CLI signed in on the host and fails when the CLI's result fields differ from the recordings. `tests/runtime/integration/test_teacher_through_bridge.py` builds training's teacher LM on the served bridge and reads the request back from what the CLI was handed.
 
 `tests/e2e/test_coding_cli_e2e.py` and `tests/e2e/test_graph_cli_e2e.py` exercise the `index`, `code`, and `graph` commands against a real running runtime (upload → ingest → graph upsert round-trip).
 

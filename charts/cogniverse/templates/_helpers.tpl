@@ -133,17 +133,15 @@ Call with (dict "url" $url "root" $).
 
 {{/*
 vLLM teacher LLM endpoint: the DSPy compile-time teacher and the backend
-the semantic router serves pro-reasoning from. Resolves to the teacher
-entry in ``cogniverse.inferenceServiceUrls`` when that service is rendered
-with ``externalUrl``; otherwise to the in-cluster vllm-llm-teacher service,
-which ships at scale-to-zero (replicaCount: 0) until a device overlay or an
-optimization_cli run scales it.
+the semantic router serves pro-reasoning from. Resolves to the teacher's
+``externalUrl`` when it has one; otherwise to the in-cluster vllm-llm-teacher
+service, which ships at scale-to-zero (replicaCount: 0) until a device overlay
+or an optimization_cli run scales it.
 */}}
 {{- define "cogniverse.llmTeacherEndpoint" -}}
-{{- $urls := include "cogniverse.inferenceServiceUrls" . | fromJson -}}
-{{- $teacher := index $urls "vllm_llm_teacher" -}}
-{{- if $teacher -}}
-{{- printf "%s/v1" $teacher -}}
+{{- $external := .Values.inference.vllm_llm_teacher.externalUrl -}}
+{{- if $external -}}
+{{- printf "%s/v1" $external -}}
 {{- else -}}
 {{- printf "http://%s-vllm-llm-teacher:%d/v1" (include "cogniverse.fullname" .) (int .Values.inference.vllm_llm_teacher.service.port) -}}
 {{- end -}}
@@ -634,7 +632,7 @@ point at Modal.
 {{/*
 An in-cluster inference service shipped at replicaCount 0 is on demand: it
 runs only while a workflow scales it up, so nothing routes to it and it is
-left out of the inference service URLs.
+left out of the inference service URLs. So is a training-only teacher.
 */}}
 {{- define "cogniverse.inferenceOnDemand" -}}
 {{- if and .enabled (not .externalUrl) (hasKey . "replicaCount") (eq (int .replicaCount) 0) -}}
@@ -657,7 +655,7 @@ true
 {
 {{- $first := true -}}
 {{- range $name, $cfg := .Values.inference -}}
-{{- if or (and $cfg.enabled (not (include "cogniverse.inferenceOnDemand" $cfg))) $cfg.externalUrl }}
+{{- if and (not $cfg.trainingOnly) (or (and $cfg.enabled (not (include "cogniverse.inferenceOnDemand" $cfg))) $cfg.externalUrl) }}
 {{- if not $first }},{{ end -}}
 {{- $first = false }}
   "{{ $name }}": "{{ if $cfg.externalUrl }}{{ $cfg.externalUrl }}{{ else }}http://{{ $fullName }}-{{ $name | kebabcase }}:{{ $cfg.service.port }}{{ end }}"

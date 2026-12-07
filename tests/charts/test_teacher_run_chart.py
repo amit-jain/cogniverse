@@ -642,6 +642,39 @@ def test_a_resident_teacher_runs_every_mode_directly_and_is_routed_to():
     assert urls["vllm_llm_teacher"] == "http://cogniverse-vllm-llm-teacher:8000"
 
 
+def test_a_training_only_teacher_outside_the_cluster_is_called_by_training_alone():
+    """Training reads the teacher's address from llm_config; the runtime reads
+    where pro answers go from the service map, which leaves the teacher out."""
+    external = ("inference.vllm_llm_teacher.externalUrl=http://teacher.example:28450",)
+    routed = json.loads(_runtime_env(_render(*external))["INFERENCE_SERVICE_URLS"])
+    resident = _templates(
+        _one(
+            _render("inference.vllm_llm_teacher.replicaCount=1"),
+            "WorkflowTemplate",
+            RUNNER,
+        )["spec"]
+    )
+    docs = _render(*external, "inference.vllm_llm_teacher.trainingOnly=true")
+
+    urls = json.loads(_runtime_env(docs)["INFERENCE_SERVICE_URLS"])
+    assert routed["vllm_llm_teacher"] == "http://teacher.example:28450"
+    assert urls == {k: v for k, v in routed.items() if k != "vllm_llm_teacher"}
+    config = json.loads(
+        _one(docs, "ConfigMap", "cogniverse-config")["data"]["config.json"]
+    )
+    assert config["llm_config"]["teacher"]["api_base"] == (
+        "http://teacher.example:28450/v1"
+    )
+    assert [
+        d["metadata"]["name"]
+        for d in docs
+        if d["kind"] == "Deployment" and d["metadata"]["name"] == TEACHER
+    ] == []
+    templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
+    assert templates["optimize"]["steps"] == resident["optimize"]["steps"]
+    assert sorted(templates) == sorted(resident)
+
+
 def _make_room_steps(servers, ingestor):
     return [
         [_pause_step("record-pause", "pause-serving")],

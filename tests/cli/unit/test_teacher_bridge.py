@@ -10,10 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
-import socket
-import subprocess
-import sys
 import time
 from datetime import date
 from pathlib import Path
@@ -33,8 +29,14 @@ from cogniverse_cli.teacher_bridge import (
     build_app,
 )
 
-RECORDINGS = Path(__file__).resolve().parents[1] / "data" / "claude_cli"
-TOKEN = "bridge-test-token"
+from tests.utils.claude_cli_stand_in import (
+    RECORDINGS,
+    TOKEN,
+    StandIn,
+    serving_bridge,
+)
+from tests.utils.claude_cli_stand_in import recording as _recording
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -74,93 +76,6 @@ ANSWERED_FIELDS = {
     "ttft_ms",
     "ttft_stream_ms",
 }
-
-STAND_IN = """#!{python}
-import json, os, pathlib, sys, time
-
-argv = sys.argv[1:]
-plan = json.loads(pathlib.Path(os.environ["BRIDGE_TEST_PLAN"]).read_text())
-log = pathlib.Path(os.environ["BRIDGE_TEST_LOG"])
-prompt = sys.stdin.read()
-at = argv.index("--system-prompt-file") + 1
-system = pathlib.Path(argv[at]).read_text()
-argv[at] = "<system>"
-
-
-def note(event):
-    with log.open("a") as out:
-        out.write(json.dumps(event) + "\\n")
-
-
-note({{"event": "start", "pid": os.getpid(), "argv": argv, "stdin": prompt,
-      "system": system, "cwd": os.getcwd(), "cwd_entries": os.listdir("."),
-      "api_key": os.environ.get("ANTHROPIC_API_KEY"), "at": time.time()}})
-if plan["mode"] == "hang":
-    time.sleep(120)
-time.sleep(plan.get("delay", 0))
-note({{"event": "end", "pid": os.getpid(), "at": time.time()}})
-if plan["mode"] == "garbage":
-    sys.stderr.write("boom")
-    print("not a result")
-else:
-    reply = dict(plan["reply"])
-    if plan["mode"] == "echo":
-        reply["result"] = prompt
-    print(json.dumps(reply))
-sys.exit(plan.get("exit", 0))
-"""
-
-
-def _recording(name: str) -> dict:
-    return json.loads((RECORDINGS / f"{name}.json").read_text())
-
-
-class StandIn:
-    """A ``claude`` executable that answers as ``plan`` says."""
-
-    def __init__(self, root: Path) -> None:
-        self.bin_dir = root / "bin"
-        self.bin_dir.mkdir()
-        self.path = self.bin_dir / "claude"
-        self.path.write_text(STAND_IN.format(python=sys.executable))
-        self.path.chmod(0o755)
-        self.plan_file = root / "plan.json"
-        self.log_file = root / "calls.jsonl"
-        self.work_dir = root / "work"
-        self.work_dir.mkdir()
-        self.env = {
-            "BRIDGE_TEST_PLAN": str(self.plan_file),
-            "BRIDGE_TEST_LOG": str(self.log_file),
-        }
-
-    def plan(self, mode: str = "reply", reply: dict | None = None, **rest) -> None:
-        self.plan_file.write_text(json.dumps({"mode": mode, "reply": reply, **rest}))
-
-    def events(self) -> list[dict]:
-        if not self.log_file.exists():
-            return []
-        return [json.loads(line) for line in self.log_file.read_text().splitlines()]
-
-    def calls(self) -> list[dict]:
-        return [
-            {
-                key: event[key]
-                for key in ("argv", "stdin", "system", "cwd", "cwd_entries")
-            }
-            for event in self.events()
-            if event["event"] == "start"
-        ]
-
-    def settings(self, **overrides) -> BridgeSettings:
-        values = dict(
-            cli=str(self.path),
-            model="sonnet",
-            effort="medium",
-            token=TOKEN,
-            work_dir=self.work_dir,
-            env=self.env,
-        )
-        return BridgeSettings(**{**values, **overrides})
 
 
 @pytest.fixture
@@ -870,12 +785,6 @@ class TestConcurrencyAndCap:
         )
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 class TestServeCommand:
     def _token_file(self, tmp_path, token: str = TOKEN) -> Path:
         path = tmp_path / "token"
@@ -941,44 +850,10 @@ class TestServeCommand:
     ):
         recorded = _recording("text")
         stand_in.plan(reply=recorded)
-        port = _free_port()
-        env = {
-            **{k: v for k, v in os.environ.items() if k != API_KEY_ENV},
-            **stand_in.env,
-            "PATH": f"{stand_in.bin_dir}{os.pathsep}{os.environ['PATH']}",
-        }
-        server = subprocess.Popen(
-            [
-                str(Path(sys.executable).parent / "cogniverse"),
-                "teacher-bridge",
-                "serve",
-                "--port",
-                str(port),
-                "--token-file",
-                str(self._token_file(tmp_path)),
-                "--effort",
-                "low",
-                "--context-window",
-                "4321",
-            ],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            base = f"http://127.0.0.1:{port}"
-            deadline = time.monotonic() + 30
-            while True:
-                try:
-                    if httpx.get(f"{base}/health", timeout=1).status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                if server.poll() is not None or time.monotonic() > deadline:
-                    raise AssertionError(
-                        f"the bridge did not start: {server.stdout.read().decode()}"
-                    )
-                time.sleep(0.2)
+        token_file = self._token_file(tmp_path)
+        with serving_bridge(
+            stand_in, token_file, "--effort", "low", "--context-window", "4321"
+        ) as base:
             models = httpx.get(f"{base}/v1/models", timeout=5).json()
             response = httpx.post(
                 f"{base}/v1/chat/completions",
@@ -986,9 +861,6 @@ class TestServeCommand:
                 json=_chat(ASKED),
                 timeout=30,
             )
-        finally:
-            server.send_signal(signal.SIGINT)
-            server.wait(timeout=20)
 
         assert models["data"] == [
             {

@@ -601,8 +601,8 @@ is overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead.
 
 On `vllm_llm_teacher`, `externalUrl` names the endpoint training jobs call as
 their teacher (`llm_config.teacher.api_base`) and renders no teacher pod. With
-`trainingOnly: true` that endpoint answers training only and every served
-answer stays on the student. The chat client sends
+`trainingOnly: true` that endpoint answers training only: it is left out of
+`INFERENCE_SERVICE_URLS` and every served answer stays on the student. The chat client sends
 `COGNIVERSE_INFERENCE_API_KEY` as the bearer. On a development host the
 endpoint can be `cogniverse teacher-bridge serve` (see
 [CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
