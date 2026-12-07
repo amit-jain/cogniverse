@@ -97,6 +97,44 @@ def _tenant_search_profile(tenant_id: str, config_manager=None) -> str | None:
     )
 
 
+def _wait_for_runtime_ready(
+    *,
+    runtime_url: str,
+    timeout_seconds: float = 300.0,
+    poll_interval_seconds: float = 2.0,
+    probe_timeout_seconds: float = 10.0,
+) -> dict:
+    """Wait until the runtime's readiness route answers 200; returns its reply.
+
+    The startup timeout is a grace window for noisy logging only. Once it
+    elapses, keep retrying. One probe waits ``probe_timeout_seconds`` at most.
+    """
+    import requests
+
+    from cogniverse_runtime.startup_wait import (
+        RUNTIME_READY_ROUTE,
+        wait_for_startup_dependency,
+    )
+
+    def ready() -> dict:
+        response = requests.get(
+            f"{runtime_url.rstrip('/')}{RUNTIME_READY_ROUTE}",
+            timeout=probe_timeout_seconds,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    return wait_for_startup_dependency(
+        ready,
+        dependency="Runtime readiness dependency",
+        process="sidecar",
+        timeout_seconds=timeout_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+        retry_forever=True,
+        log=logger,
+    )
+
+
 def _wait_for_runtime_search(
     *,
     runtime_url: str,
@@ -1000,6 +1038,11 @@ def main():
                     tenant_id=args.tenant_id,
                 )
             )
+        _wait_for_runtime_ready(
+            runtime_url=args.runtime_url,
+            timeout_seconds=args.startup_timeout,
+            poll_interval_seconds=args.startup_poll_interval,
+        )
         if golden_queries and search_profile is None:
             logger.warning(
                 "Tenant %s has no default video profile selected; skipping the "

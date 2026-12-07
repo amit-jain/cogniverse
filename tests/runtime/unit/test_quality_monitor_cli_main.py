@@ -113,6 +113,7 @@ def patched(monkeypatch):
     monkeypatch.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: None, raising=False
     )
+    monkeypatch.setattr(qm, "_wait_for_runtime_ready", lambda **kwargs: None)
     monkeypatch.setattr(qm, "_deployment_config_manager", _StubConfigManager)
     monkeypatch.setattr(
         qm,
@@ -887,6 +888,97 @@ def test_without_a_seed_path_or_a_golden_set_the_probe_is_skipped_with_a_warning
         "No golden set for tenant acme:acme; skipping the search readiness probe. "
         "Upload one via PUT /admin/tenants/{tenant_id}/golden_set_ground_truth."
     ]
+
+
+def _startup_waits(patched) -> list:
+    """Record each startup wait main() makes on the runtime, with how many
+    monitors had been built when it was made."""
+    waits: list = []
+    for name in ("ready", "search"):
+        patched.setattr(
+            qm,
+            f"_wait_for_runtime_{name}",
+            lambda name=name, **kwargs: waits.append(
+                (name, len(_StubMonitor.instances), kwargs)
+            ),
+        )
+    return waits
+
+
+def test_the_monitor_waits_for_the_runtime_to_be_ready_before_it_searches(patched):
+    waits = _startup_waits(patched)
+    built = len(_StubMonitor.instances)
+
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+
+    assert waits == [
+        (
+            "ready",
+            built,
+            {
+                "runtime_url": "http://localhost:28000",
+                "timeout_seconds": 300.0,
+                "poll_interval_seconds": 2.0,
+            },
+        ),
+        (
+            "search",
+            built,
+            {
+                "runtime_url": "http://localhost:28000",
+                "tenant_id": "acme:acme",
+                "search_profile": SELECTED_PROFILE,
+                "golden_queries": list(READINESS_ROWS),
+                "timeout_seconds": 300.0,
+                "poll_interval_seconds": 2.0,
+            },
+        ),
+    ]
+    assert len(_StubMonitor.instances) == built + 1
+
+
+def test_without_a_golden_set_the_monitor_still_waits_for_the_runtime(patched):
+    patched.setattr(qm, "_golden_rows_for_readiness", AsyncMock(return_value=None))
+    waits = _startup_waits(patched)
+    built = len(_StubMonitor.instances)
+
+    assert (
+        _main_exit(
+            patched,
+            [
+                *_BASE,
+                "--once",
+                "--runtime-url",
+                "http://runtime:8000",
+                "--startup-timeout",
+                "45",
+                "--startup-poll-interval",
+                "0.5",
+            ],
+        )
+        == 0
+    )
+
+    assert waits == [
+        (
+            "ready",
+            built,
+            {
+                "runtime_url": "http://runtime:8000",
+                "timeout_seconds": 45.0,
+                "poll_interval_seconds": 0.5,
+            },
+        )
+    ]
+    assert len(_StubMonitor.instances) == built + 1
+
+
+def test_a_one_shot_annotation_run_does_not_wait_for_the_runtime(patched):
+    waits = _startup_waits(patched)
+
+    assert _main_exit(patched, [*_BASE, "--annotation-feedback"]) == 2
+
+    assert waits == []
 
 
 def test_the_teacher_comparison_is_off_unless_asked_for(patched):

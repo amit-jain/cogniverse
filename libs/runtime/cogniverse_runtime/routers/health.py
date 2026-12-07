@@ -21,6 +21,7 @@ from cogniverse_foundation.config.lm_endpoint_availability import (
 )
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_runtime.http_errors import record_failure
+from cogniverse_runtime.startup_wait import RUNTIME_READY_ROUTE
 
 logger = logging.getLogger(__name__)
 
@@ -243,7 +244,7 @@ async def liveness_probe() -> Dict[str, str]:
     return {"status": "alive"}
 
 
-@router.get("/health/ready")
+@router.get(RUNTIME_READY_ROUTE)
 async def readiness_probe(request: Request) -> Any:
     """Kubernetes readiness probe - checks if service is ready to accept traffic.
 

@@ -22,6 +22,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
+# The runtime route that answers 200 once it can serve and 503 until then.
+RUNTIME_READY_ROUTE = "/health/ready"
+
 _POLL_INTERVAL_SECONDS = 0.1
 _PROBE_TIMEOUT_SECONDS = 1.0
 
