@@ -523,6 +523,41 @@ class TestTheAnswerEntry:
             ("http://vllm-teacher:8102/v1", "openai/Qwen/Qwen3-14B-AWQ")
         ]
 
+    def test_the_context_resolves_a_deployed_pro_pod_ahead_of_the_teacher(
+        self, monkeypatch
+    ):
+        pro = LLMEndpointConfig(
+            model="openai/cyankiwi/gemma-4-12B-it-AWQ-INT4",
+            api_base="http://vllm-pro:8103/v1",
+            request_timeout=210.0,
+        )
+        cfg = TestRoutedLMContextFor._Accessor(
+            SystemConfig(
+                semantic_router=_enabled_config(),
+                inference_service_urls={
+                    "vllm_llm_pro": "http://pro",
+                    "vllm_llm_teacher": "http://teacher",
+                },
+            ),
+            LLMConfig(primary=self.STUDENT, teacher=self.TEACHER, pro=pro),
+        )
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config", lambda **kw: cfg
+        )
+        with routed_lm_context_for(object(), "other:tenant", "cited_answer_agent"):
+            lm = dspy.settings.lm
+        assert (lm.tier, lm.model) == ("default", "openai/cogniverse-answer")
+        assert lm.served_by == (
+            ServingEndpoint(
+                api_base="http://vllm-pro:8103/v1",
+                model="openai/cyankiwi/gemma-4-12B-it-AWQ-INT4",
+                context_window=None,
+                num_retries=1,
+                request_timeout=210.0,
+            ),
+        )
+        assert lm._student is None
+
 
 class TestRoutedLMContextFor:
     """Per-request routing context for tenant-agnostic agents."""

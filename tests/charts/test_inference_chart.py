@@ -617,10 +617,10 @@ def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
     )
 
     assert images == {
-        "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 4,
+        "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 5,
         "values.cpu.yaml": [],
         "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 2,
-        "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 5,
+        "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 6,
     }
     assert audio_bases == [
         ("CPU_BASE", f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}"),
@@ -2608,11 +2608,82 @@ def test_every_engine_the_shipped_values_select_is_one_the_chart_implements():
         "gliner": "gliner",
         "vllm_asr": "vllm_transcription",
         "vllm_colpali": "vllm_token_embed",
+        "vllm_llm_pro": "vllm_chat",
         "vllm_llm_student": "vllm_chat",
         "vllm_llm_teacher": "vllm_chat",
         "vllm_omni_embed": "vllm_embed",
     }
     assert set(shipped.values()) == set(_ENGINE_CONTAINER_NAMES) - {"vllm"}
+
+
+def test_the_pro_pod_serves_its_pinned_model_and_restarts_no_other_model_pod():
+    from cogniverse_foundation.inference_specs import INFERENCE_SERVICE_SPECS
+
+    overlays = ("values.k3s.yaml", "values.rocm.yaml")
+    without = _inference_deployments(_render(values=overlays))
+    docs = _render("inference.vllm_llm_pro.enabled=true", values=overlays)
+    deployments = _inference_deployments(docs)
+    pro = deployments.pop("vllm_llm_pro")
+    pod = pro["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    spec = INFERENCE_SERVICE_SPECS["vllm_llm_pro"]
+
+    assert deployments == without
+    assert pro["metadata"]["name"] == "cogniverse-vllm-llm-pro"
+    assert container["image"] == f"vllm/vllm-openai-rocm:{VLLM_IMAGE_TAG}"
+    assert container["args"] == [
+        "serve",
+        spec.model_id,
+        "--revision",
+        spec.model_revision,
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--max-model-len",
+        "16384",
+        "--enforce-eager",
+        "--gpu-memory-utilization",
+        "0.17",
+        "--max-num-seqs",
+        "4",
+        "--reasoning-parser",
+        "gemma4",
+    ]
+    assert container["resources"] == {
+        "limits": {"cpu": "4", "memory": "20Gi"},
+        "requests": {"cpu": "4", "memory": "20Gi"},
+    }
+    assert [
+        entry["name"] for entry in container["env"] if entry["name"] == "HF_TOKEN"
+    ] == []
+    (gate,) = [c for c in pod["initContainers"] if c["name"] == "startup-gate"]
+    assert {
+        entry["name"]: entry["value"]
+        for entry in gate["env"]
+        if entry["name"].startswith("GATE_")
+    } == {
+        "GATE_URL": "http://cogniverse-code-colbert-pylate:8000/health",
+        "GATE_DEADLINE_SECONDS": "4800",
+    }
+    (service,) = [
+        d
+        for d in docs
+        if d.get("kind") == "Service"
+        and d["metadata"]["name"] == "cogniverse-vllm-llm-pro"
+    ]
+    assert (service["spec"]["type"], service["spec"]["ports"]) == (
+        "NodePort",
+        [
+            {
+                "port": 8000,
+                "targetPort": "http",
+                "protocol": "TCP",
+                "name": "http",
+                "nodePort": 29013,
+            }
+        ],
+    )
 
 
 def test_the_colpali_native_engine_is_refused():

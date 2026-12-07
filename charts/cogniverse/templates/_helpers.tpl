@@ -381,6 +381,29 @@ served model name an OAI-compatible endpoint expects. */}}
 {{- .Values.inference.vllm_llm_teacher.model -}}
 {{- end -}}
 
+{{/* Set when the pro pod serves: enabled, and resident or at an externalUrl. */}}
+{{- define "cogniverse.llmProServes" -}}
+{{- $pro := .Values.inference.vllm_llm_pro -}}
+{{- if or $pro.externalUrl (and $pro.enabled (not (include "cogniverse.inferenceOnDemand" $pro))) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The pro pod's /v1 endpoint: its ``externalUrl`` when it has one, else its in-cluster Service. */}}
+{{- define "cogniverse.llmProEndpoint" -}}
+{{- $pro := .Values.inference.vllm_llm_pro -}}
+{{- if $pro.externalUrl -}}
+{{- printf "%s/v1" $pro.externalUrl -}}
+{{- else -}}
+{{- printf "http://%s-vllm-llm-pro:%d/v1" (include "cogniverse.fullname" .) (int $pro.service.port) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The pro pod's model as ``dspy.LM`` takes it. */}}
+{{- define "cogniverse.proLLMModel" -}}
+{{- printf "%s/%s" (include "cogniverse.llmProviderPrefix" .) .Values.inference.vllm_llm_pro.model -}}
+{{- end -}}
+
 {{/*
 Runtime primary LLM model, the id the runtime hands to ``dspy.LM`` verbatim:
 ``runtime.primaryLLM.model`` when set, else the student's model with
@@ -489,10 +512,10 @@ endpoint. */}}
 {{- include "cogniverse.srEndpointProtocol" (include "cogniverse.primaryLLMEndpoint" .) -}}
 {{- end -}}
 
-{{/* A teacher that is not serving, or that answers training only, serves pro decisions on the student and names why. */}}
+{{/* With no pro pod, a teacher that is not serving, or that answers training only, serves pro decisions on the student and names why. */}}
 {{- define "cogniverse.srTierDegraded" -}}
 {{- $teacher := .Values.inference.vllm_llm_teacher -}}
-{{- if and .Values.semanticRouter.enabled (or $teacher.trainingOnly (and (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)))) -}}
+{{- if and .Values.semanticRouter.enabled (not (include "cogniverse.llmProServes" .)) (or $teacher.trainingOnly (and (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)))) -}}
 pro_model_unavailable
 {{- end -}}
 {{- end -}}
@@ -500,11 +523,11 @@ pro_model_unavailable
 {{- define "cogniverse.srTierWarning" -}}
 {{- if include "cogniverse.srTierDegraded" . -}}
 {{- if .Values.inference.vllm_llm_teacher.trainingOnly -}}
-WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher.trainingOnly=true.
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving and inference.vllm_llm_teacher.trainingOnly=true.
 {{- else if .Values.inference.vllm_llm_teacher.enabled -}}
-WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher runs only during optimization (replicaCount=0) and inference.vllm_llm_teacher.externalUrl is empty.
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving and inference.vllm_llm_teacher runs only during optimization (replicaCount=0) and inference.vllm_llm_teacher.externalUrl is empty.
 {{- else -}}
-WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving, inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -518,7 +541,9 @@ llm_teacher
 {{- end -}}
 
 {{- define "cogniverse.srProEndpoint" -}}
-{{- if include "cogniverse.srTierDegraded" . -}}
+{{- if include "cogniverse.llmProServes" . -}}
+{{- include "cogniverse.llmProEndpoint" . -}}
+{{- else if include "cogniverse.srTierDegraded" . -}}
 {{- include "cogniverse.primaryLLMEndpoint" . -}}
 {{- else -}}
 {{- include "cogniverse.llmTeacherEndpoint" . -}}
@@ -526,14 +551,16 @@ llm_teacher
 {{- end -}}
 
 {{- define "cogniverse.srProModelBare" -}}
-{{- if include "cogniverse.srTierDegraded" . -}}
+{{- if include "cogniverse.llmProServes" . -}}
+{{- .Values.inference.vllm_llm_pro.model -}}
+{{- else if include "cogniverse.srTierDegraded" . -}}
 {{- include "cogniverse.primaryLLMModelBare" . -}}
 {{- else -}}
 {{- include "cogniverse.teacherLLMModelBare" . -}}
 {{- end -}}
 {{- end -}}
 
-{{/* The teacher backend Envoy serves pro-reasoning from. */}}
+{{/* The backend Envoy serves pro-reasoning from: the pro pod, else the teacher, else the student. */}}
 {{- define "cogniverse.srTeacherHost" -}}
 {{- include "cogniverse.srEndpointHost" (include "cogniverse.srProEndpoint" .) -}}
 {{- end -}}

@@ -113,9 +113,11 @@ through it. Envoy has one cluster per backend and routes on the catalog model
 the router selected (`x-vsr-route-model`): `basic-chat` goes to the same LLM the
 runtime would otherwise call directly — the chart's `srUpstream*` helpers derive
 its host/port from `primaryLLMEndpoint` (the `-vllm-llm-student` Service, or
-`runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the teacher, whose `srTeacher*`
-helpers derive from `llmTeacherEndpoint` (`inference.vllm_llm_teacher`, or its
-`externalUrl`). With no served teacher, or with
+`runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the
+backend `srProEndpoint` names, on Envoy's `llm_teacher` cluster. That is the pro
+pod (`inference.vllm_llm_pro`, or its `externalUrl`) when it serves; otherwise
+the teacher (`inference.vllm_llm_teacher`, or its `externalUrl`). With no pro
+pod and no served teacher, or with
 `inference.vllm_llm_teacher.trainingOnly: true`, the router serves
 `pro-reasoning` from the student and the render prints a
 `pro_model_unavailable` warning. Claim
@@ -145,12 +147,33 @@ one recipe of decisions per entry — lives in the chart at
 | `cogniverse-answer` | `answer` | `pro-reasoning`, reasoning off | `pro-reasoning`, reasoning off |
 
 `cogniverse-answer` is the entry the cited answer writer takes. It reaches the
+pro pod while one serves (`inference.vllm_llm_pro.enabled` with `replicaCount`
+above 0, or its `externalUrl`). Without one it reaches the
 teacher only while one is served (`inference.vllm_llm_teacher.replicaCount`
 above 0, or its `externalUrl`) and not marked `trainingOnly`; otherwise
 `pro-reasoning` is the student. The
 writer sends every found item it may cite, 1,500 characters of each passage,
-so a teacher serving it needs a `--max-model-len` that holds them: 16384 was
-measured to, the shipped 4096 does not.
+so the model serving it needs a `--max-model-len` that holds them: 16384 was
+measured to, the teacher's shipped 4096 does not.
+
+### Pro model (written answers)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.vllm_llm_pro` |
+| Model | `cyankiwi/gemma-4-12B-it-AWQ-INT4` (AWQ-INT4) |
+| Thinking | `--reasoning-parser gemma4` |
+| Image | same as the student |
+| NodePort | 29013 |
+| Default state | **`enabled: false`** |
+| `--max-model-len` | 16384 |
+| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, 20Gi; last in `inferenceStartup.sequence` |
+
+Enabled, it serves `pro-reasoning` in place of the teacher, so a training-only
+teacher and a larger answer model run side by side. The chart writes its
+endpoint to `llm_config.pro`, and the runtime budgets answer prompts against
+it. On the ROCm host it does not fit beside every other model: take another
+pool reservation out before enabling it.
 
 Where thinking is allowed the model decides how much to think. Every decision
 caches responses on the exact request, partitioned by tenant. Extend
@@ -522,6 +545,7 @@ keyframes`.
 |---|---|---|
 | `vllm_llm_student` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai` / `vllm/vllm-openai-rocm` | No (official) |
 | `vllm_llm_teacher` | same as student | No |
+| `vllm_llm_pro` | same as student | No |
 | `vllm_colpali` (base and CPU/k3d dev composition; disabled) | `vllm/vllm-openai-cpu` | No |
 | `vllm_colpali` (ROCm 7.12+ / CUDA) | `vllm/vllm-openai-rocm` / `vllm/vllm-openai` | No |
 | `vllm_asr` | `cogniverse/vllm-audio-{cpu,cuda,rocm}` | **Yes** (`deploy/vllm_audio/Dockerfile`, one build per device) |

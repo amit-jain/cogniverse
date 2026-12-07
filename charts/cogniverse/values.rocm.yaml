@@ -20,6 +20,7 @@ inferenceStartup:
     - denseon
     - colbert_pylate
     - code_colbert_pylate
+    - vllm_llm_pro
 
 inference:
   vllm_colpali:
@@ -198,6 +199,28 @@ inference:
       requests:
         cpu: "4"
         memory: "20Gi"
+
+  # Gemma 4 12B at AWQ-INT4. Resident only where it is enabled, and it does
+  # not fit this host beside every other model: enabling it means taking
+  # another pool reservation out (docs/operations/models-and-inference.md).
+  vllm_llm_pro:
+    device: rocm
+    gpuCount: 1
+    imagesByDevice: *vllmRocmImage
+    extraArgs:
+      - "--max-model-len"
+      - "16384"
+      - "--enforce-eager"
+      # 0.17 = 16.3 GiB against the 96 GiB pool: the AWQ weights plus a
+      # 16384-token cache at max-num-seqs 4.
+      - "--gpu-memory-utilization"
+      - "0.17"
+      - "--max-num-seqs"
+      - "4"
+      - "--reasoning-parser"
+      - "gemma4"
+    # Eager mode, like the student: a new prompt length is a new GEMM shape.
+    tunableOpTuning: false
 
   # PyLate pods reuse the locally built cogniverse/pylate image — the
   # build bakes the host's torch backend (rocm here), so no per-device

@@ -656,6 +656,10 @@ All DSPy-based agents and optimizers use a centralized LLM configuration system 
 }
 ```
 
+`llm_config.pro` is optional: the endpoint of the pod that serves the semantic
+router's pro model (`inference.vllm_llm_pro`). The chart writes it when that pod
+serves.
+
 **Key classes and factory**:
 
 ```python

@@ -218,9 +218,10 @@ def record_served_model(response: object) -> None:
         span.set_attribute(LLM_SERVED_MODEL_ATTRIBUTE, str(model))
 
 
-# The inference service the router serves the pro tier's free-form calls and
-# every tier's written answers from. Without it deployed, the student serves
-# them.
+# The inference services the router serves the pro tier's free-form calls and
+# every tier's written answers from: the pro pod when it is deployed, else the
+# teacher when it is, else the student.
+PRO_SERVICE = "vllm_llm_pro"
 TEACHER_SERVICE = "vllm_llm_teacher"
 
 
@@ -232,10 +233,12 @@ def pro_tier_endpoint(
     """The endpoint the router serves the pro tier's free-form calls and
     every tier's written answers from.
 
-    The teacher when ``TEACHER_SERVICE`` is deployed and the teacher endpoint
-    is configured, ``student`` when it is not deployed, ``None`` when it is
-    deployed but no teacher endpoint is configured.
+    ``llm_config.pro`` when ``PRO_SERVICE`` is deployed. Otherwise the teacher
+    when ``TEACHER_SERVICE`` is deployed, and ``student`` when neither is.
+    ``None`` when the deployed service has no endpoint configured.
     """
+    if PRO_SERVICE in inference_service_urls:
+        return llm_config.pro
     if TEACHER_SERVICE not in inference_service_urls:
         return student
     return llm_config.teacher

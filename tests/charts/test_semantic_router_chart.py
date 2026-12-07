@@ -375,11 +375,13 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
     )
     WARNING = (
         "WARNING: pro_model_unavailable: pro-reasoning uses the student because "
+        "inference.vllm_llm_pro is not serving, "
         "inference.vllm_llm_teacher.enabled=false and "
         "inference.vllm_llm_teacher.externalUrl is empty."
     )
     ON_DEMAND_WARNING = (
         "WARNING: pro_model_unavailable: pro-reasoning uses the student because "
+        "inference.vllm_llm_pro is not serving and "
         "inference.vllm_llm_teacher runs only during optimization (replicaCount=0) "
         "and inference.vllm_llm_teacher.externalUrl is empty."
     )
@@ -485,6 +487,7 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
     )
     TRAINING_ONLY_WARNING = (
         "WARNING: pro_model_unavailable: pro-reasoning uses the student because "
+        "inference.vllm_llm_pro is not serving and "
         "inference.vllm_llm_teacher.trainingOnly=true."
     )
 
@@ -527,6 +530,227 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         result = _helm_template(*self.UNSERVED, "semanticRouter.enabled=false")
         assert result.returncode == 0, result.stderr
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == []
+
+
+PRO_MODEL = "cyankiwi/gemma-4-12B-it-AWQ-INT4"
+PRO_ENDPOINT_CONFIG = {
+    "model": f"openai/{PRO_MODEL}",
+    "api_base": "http://cogniverse-vllm-llm-pro:8000/v1",
+    "api_key": "placeholder-no-auth-needed",
+    "temperature": 0.1,
+    "max_tokens": 1000,
+    "adapter_path": None,
+    "request_timeout": 210.0,
+}
+
+
+def _warnings(result: subprocess.CompletedProcess) -> list[str]:
+    return [line for line in result.stdout.splitlines() if "WARNING:" in line]
+
+
+def _service_urls(docs: list[dict]) -> dict:
+    (entry,) = [
+        entry
+        for entry in _container_env_entries(docs, "cogniverse-runtime", "runtime")
+        if entry["name"] == "INFERENCE_SERVICE_URLS"
+    ]
+    return json.loads(entry["value"])
+
+
+def _pro_and_teacher_workloads(docs: list[dict]) -> list[tuple[str, str]]:
+    return sorted(
+        (doc["kind"], doc["metadata"]["name"])
+        for doc in docs
+        if doc["kind"] in ("Deployment", "Service")
+        and doc["metadata"]["name"].endswith(("-llm-pro", "-llm-teacher"))
+    )
+
+
+class TestAProPodServesProReasoning:
+    PRO = ("inference.vllm_llm_pro.enabled=true",)
+    TRAINING_ONLY = TestAnUnservedTeacherUsesTheStudentWithAWarning.TRAINING_ONLY
+
+    def _docs(self, *set_args: str) -> tuple[subprocess.CompletedProcess, list[dict]]:
+        result = _helm_template(*set_args)
+        assert result.returncode == 0, result.stderr
+        return result, list(filter(None, yaml.safe_load_all(result.stdout)))
+
+    def test_beside_a_training_only_teacher_the_pro_pod_writes_the_answers(self):
+        result, docs = self._docs(*self.PRO, *self.TRAINING_ONLY)
+        cfg = _sr_config(docs)
+
+        assert [route["route"]["cluster"] for route in _envoy_routes(docs)] == [
+            "llm_teacher",
+            "llm_upstream",
+        ]
+        assert _cluster_address(_envoy_cluster(docs, "llm_teacher")) == (
+            "cogniverse-vllm-llm-pro:8000"
+        )
+        assert _cluster_address(_envoy_cluster(docs, "llm_upstream")) == (
+            "cogniverse-vllm-llm-student:8000"
+        )
+        assert _backend_endpoints(cfg) == {
+            "basic-chat": "cogniverse-vllm-llm-student:8000",
+            "pro-reasoning": "cogniverse-vllm-llm-pro:8000",
+        }
+        assert _provider_model_ids(cfg) == {
+            "basic-chat": "google/gemma-4-e4b-it",
+            "pro-reasoning": PRO_MODEL,
+        }
+        assert _warnings(result) == []
+        llm_config = _rendered_config_json(docs)["llm_config"]
+        assert list(llm_config) == ["primary", "teacher", "pro", "overrides"]
+        assert llm_config["pro"] == PRO_ENDPOINT_CONFIG
+        assert (llm_config["teacher"]["model"], llm_config["teacher"]["api_base"]) == (
+            "openai/sonnet",
+            "http://teacher.example:28450/v1",
+        )
+        assert _pro_and_teacher_workloads(docs) == [
+            ("Deployment", "cogniverse-vllm-llm-pro"),
+            ("Service", "cogniverse-vllm-llm-pro"),
+        ]
+        urls = _service_urls(docs)
+        assert urls["vllm_llm_pro"] == "http://cogniverse-vllm-llm-pro:8000"
+        assert sorted(name for name in urls if name.startswith("vllm_llm_")) == [
+            "vllm_llm_pro",
+            "vllm_llm_student",
+        ]
+
+    def test_the_pro_pod_takes_pro_reasoning_from_a_resident_teacher(self):
+        result, docs = self._docs(
+            *self.PRO, "inference.vllm_llm_teacher.replicaCount=1"
+        )
+        cfg = _sr_config(docs)
+
+        assert _cluster_address(_envoy_cluster(docs, "llm_teacher")) == (
+            "cogniverse-vllm-llm-pro:8000"
+        )
+        assert _backend_endpoints(cfg)["pro-reasoning"] == (
+            "cogniverse-vllm-llm-pro:8000"
+        )
+        assert _provider_model_ids(cfg)["pro-reasoning"] == PRO_MODEL
+        assert _warnings(result) == []
+        llm_config = _rendered_config_json(docs)["llm_config"]
+        assert llm_config["pro"] == PRO_ENDPOINT_CONFIG
+        assert (llm_config["teacher"]["model"], llm_config["teacher"]["api_base"]) == (
+            "openai/Qwen/Qwen3-14B-AWQ",
+            "http://cogniverse-vllm-llm-teacher:8000/v1",
+        )
+        assert _pro_and_teacher_workloads(docs) == [
+            ("Deployment", "cogniverse-vllm-llm-pro"),
+            ("Deployment", "cogniverse-vllm-llm-teacher"),
+            ("Service", "cogniverse-vllm-llm-pro"),
+            ("Service", "cogniverse-vllm-llm-teacher"),
+        ]
+
+    def test_a_pro_pod_scaled_to_zero_leaves_the_answers_on_the_student(self):
+        result, docs = self._docs(
+            *self.PRO, *self.TRAINING_ONLY, "inference.vllm_llm_pro.replicaCount=0"
+        )
+        cfg = _sr_config(docs)
+
+        assert [route["route"]["cluster"] for route in _envoy_routes(docs)] == [
+            "llm_upstream",
+            "llm_upstream",
+        ]
+        assert _backend_endpoints(cfg)["pro-reasoning"] == (
+            "cogniverse-vllm-llm-student:8000"
+        )
+        assert _provider_model_ids(cfg)["pro-reasoning"] == "google/gemma-4-e4b-it"
+        assert _warnings(result) == [
+            "# " + TestAnUnservedTeacherUsesTheStudentWithAWarning.TRAINING_ONLY_WARNING
+        ]
+        assert list(_rendered_config_json(docs)["llm_config"]) == [
+            "primary",
+            "teacher",
+            "overrides",
+        ]
+        assert sorted(
+            name for name in _service_urls(docs) if name.startswith("vllm_llm_")
+        ) == ["vllm_llm_student"]
+
+    def test_a_pro_model_served_off_cluster_is_reached_over_tls(self):
+        result, docs = self._docs(
+            *self.TRAINING_ONLY,
+            "inference.vllm_llm_pro.externalUrl=https://pro.example.modal.run",
+        )
+        cfg = _sr_config(docs)
+        cluster = _envoy_cluster(docs, "llm_teacher")
+
+        assert _cluster_address(cluster) == "pro.example.modal.run:443"
+        assert cluster["transport_socket"]["typed_config"]["sni"] == (
+            "pro.example.modal.run"
+        )
+        assert _backend_endpoints(cfg)["pro-reasoning"] == "pro.example.modal.run:443"
+        assert _provider_model_ids(cfg)["pro-reasoning"] == PRO_MODEL
+        assert _warnings(result) == []
+        assert _rendered_config_json(docs)["llm_config"]["pro"] == {
+            **PRO_ENDPOINT_CONFIG,
+            "api_base": "https://pro.example.modal.run/v1",
+        }
+        assert _pro_and_teacher_workloads(docs) == []
+        assert _service_urls(docs)["vllm_llm_pro"] == "https://pro.example.modal.run"
+
+    @pytest.mark.parametrize(
+        ("set_args", "expected"),
+        [
+            (
+                PRO + TRAINING_ONLY,
+                (f"openai/{PRO_MODEL}", "http://cogniverse-vllm-llm-pro:8000/v1"),
+            ),
+            (
+                PRO + ("inference.vllm_llm_teacher.replicaCount=1",),
+                (f"openai/{PRO_MODEL}", "http://cogniverse-vllm-llm-pro:8000/v1"),
+            ),
+            (
+                ("inference.vllm_llm_teacher.replicaCount=1",),
+                (
+                    "openai/Qwen/Qwen3-14B-AWQ",
+                    "http://cogniverse-vllm-llm-teacher:8000/v1",
+                ),
+            ),
+            (
+                TRAINING_ONLY,
+                (
+                    "openai/google/gemma-4-e4b-it",
+                    "http://cogniverse-vllm-llm-student:8000/v1",
+                ),
+            ),
+        ],
+        ids=["pro-pod", "pro-pod-and-teacher", "teacher", "student"],
+    )
+    def test_the_runtime_budgets_answers_against_the_backend_the_router_serves(
+        self, set_args, expected
+    ):
+        """The rendered config and service map, read the way the runtime
+        reads them, name the endpoint the router's pro-reasoning entry
+        reaches."""
+        from cogniverse_foundation.config.inference_service import (
+            parse_inference_service_urls,
+        )
+        from cogniverse_foundation.config.semantic_router import pro_tier_endpoint
+        from cogniverse_foundation.config.unified_config import LLMConfig
+
+        _, docs = self._docs(*set_args)
+        (urls_entry,) = [
+            entry
+            for entry in _container_env_entries(docs, "cogniverse-runtime", "runtime")
+            if entry["name"] == "INFERENCE_SERVICE_URLS"
+        ]
+        llm_config = LLMConfig.from_dict(_rendered_config_json(docs)["llm_config"])
+
+        endpoint = pro_tier_endpoint(
+            llm_config,
+            parse_inference_service_urls(urls_entry["value"]),
+            llm_config.primary,
+        )
+
+        cfg = _sr_config(docs)
+        assert (endpoint.model, endpoint.api_base) == expected
+        assert endpoint.model == "openai/" + _provider_model_ids(cfg)["pro-reasoning"]
+        assert endpoint.api_base == (
+            "http://" + _backend_endpoints(cfg)["pro-reasoning"] + "/v1"
+        )
 
 
 def _envoy_config(docs: list[dict]) -> dict:

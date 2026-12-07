@@ -165,6 +165,15 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
             requires_hf_token=True,
             context_window=4096,
         ),
+        "vllm_llm_pro": InferenceServiceSpec(
+            name="vllm_llm_pro",
+            model_id="cyankiwi/gemma-4-12B-it-AWQ-INT4",
+            model_revision="26b1ea81593d6a085d7bd2c202f6c7b697741f14",
+            output_dimension=None,
+            gpu_candidates=(),
+            context_window=16384,
+            modal_deployable=False,
+        ),
         "vllm_asr": _spec(
             "vllm_asr",
             "openai/whisper-large-v3-turbo",

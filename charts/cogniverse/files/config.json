@@ -239,6 +239,17 @@
         }
       }
     },
+{{- if include "cogniverse.llmProServes" . }}
+    "pro": {
+      "model": "{{ include "cogniverse.proLLMModel" . }}",
+      "api_base": "{{ include "cogniverse.llmProEndpoint" . }}",
+      "api_key": "{{ include "cogniverse.llmPlaceholderApiKey" . }}",
+      "temperature": 0.1,
+      "max_tokens": 1000,
+      "adapter_path": null,
+      "request_timeout": 210.0
+    },
+{{- end }}
     "overrides": {
       "llm_auto_annotator": null
     }

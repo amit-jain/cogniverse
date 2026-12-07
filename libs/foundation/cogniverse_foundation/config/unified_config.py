@@ -163,12 +163,15 @@ class LLMConfig:
     - teacher: Optional bootstrap-teacher endpoint for DSPy optimization.
       resolve_teacher() feeds BootstrapFewShot(teacher_settings={"lm": ...})
       and fails explicitly when no verified teacher was configured.
+    - pro: Optional endpoint of the pod that serves the semantic router's
+      pro model (the pro tier's free-form calls and every written answer).
     - overrides: Per-component partial dicts merged with primary.
       None = use primary unchanged. Only differing fields need to be specified.
     """
 
     primary: LLMEndpointConfig
     teacher: Optional[LLMEndpointConfig] = None
+    pro: Optional[LLMEndpointConfig] = None
     overrides: Dict[str, Optional[Dict[str, Any]]] = field(default_factory=dict)
 
     def resolve(self, component: str) -> LLMEndpointConfig:
@@ -223,6 +226,8 @@ class LLMConfig:
         }
         if self.teacher is not None:
             result["teacher"] = self.teacher.to_dict()
+        if self.pro is not None:
+            result["pro"] = self.pro.to_dict()
         return result
 
     @classmethod
@@ -235,13 +240,15 @@ class LLMConfig:
             if teacher_data is not None
             else None
         )
+        pro_data = data.get("pro")
+        pro = LLMEndpointConfig.from_dict(pro_data) if pro_data is not None else None
 
         # Store overrides as raw dicts — they are partial and may lack "model"
         overrides: Dict[str, Optional[Dict[str, Any]]] = {}
         for key, val in data.get("overrides", {}).items():
             overrides[key] = val
 
-        return cls(primary=primary, teacher=teacher, overrides=overrides)
+        return cls(primary=primary, teacher=teacher, pro=pro, overrides=overrides)
 
 
 @dataclass

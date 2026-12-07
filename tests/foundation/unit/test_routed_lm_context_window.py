@@ -20,6 +20,7 @@ from cogniverse_foundation.config.routed_lm import (
     classify_routed_failure,
 )
 from cogniverse_foundation.config.semantic_router import (
+    PRO_SERVICE,
     TEACHER_SERVICE,
     create_routed_lm,
     pro_tier_endpoint,
@@ -507,6 +508,63 @@ class TestAPromptMustFitEveryServingEndpoint:
 class TestTheProTierEndpoint:
     STUDENT_ENDPOINT = _endpoint("http://127.0.0.1:11/v1")
     TEACHER_ENDPOINT = _endpoint("http://127.0.0.1:12/v1", TEACHER)
+
+    PRO_ENDPOINT = _endpoint("http://127.0.0.1:13/v1", "openai/pro-model")
+
+    def _with_all(self) -> LLMConfig:
+        return LLMConfig(
+            primary=self.STUDENT_ENDPOINT,
+            teacher=self.TEACHER_ENDPOINT,
+            pro=self.PRO_ENDPOINT,
+        )
+
+    def test_a_deployed_pro_pod_serves_the_pro_tier_ahead_of_a_deployed_teacher(self):
+        assert (
+            pro_tier_endpoint(
+                self._with_all(),
+                {PRO_SERVICE: "http://pro", TEACHER_SERVICE: "http://teacher"},
+                self.STUDENT_ENDPOINT,
+            )
+            is self.PRO_ENDPOINT
+        )
+        assert PRO_SERVICE == "vllm_llm_pro"
+
+    def test_a_configured_pro_endpoint_whose_pod_is_not_deployed_serves_nothing(self):
+        llm = self._with_all()
+        assert (
+            pro_tier_endpoint(
+                llm, {TEACHER_SERVICE: "http://teacher"}, self.STUDENT_ENDPOINT
+            )
+            is self.TEACHER_ENDPOINT
+        )
+        assert (
+            pro_tier_endpoint(llm, {"vllm_asr": "http://asr"}, self.STUDENT_ENDPOINT)
+            is self.STUDENT_ENDPOINT
+        )
+
+    def test_a_deployed_pro_pod_without_an_endpoint_is_unknown(self):
+        llm = LLMConfig(primary=self.STUDENT_ENDPOINT, teacher=self.TEACHER_ENDPOINT)
+        assert (
+            pro_tier_endpoint(
+                llm,
+                {PRO_SERVICE: "http://pro", TEACHER_SERVICE: "http://teacher"},
+                self.STUDENT_ENDPOINT,
+            )
+            is None
+        )
+
+    def test_the_pro_endpoint_survives_the_config_round_trip(self):
+        llm = self._with_all()
+        stored = llm.to_dict()
+
+        assert list(stored) == ["primary", "overrides", "teacher", "pro"]
+        assert stored["pro"] == self.PRO_ENDPOINT.to_dict()
+        assert LLMConfig.from_dict(stored) == llm
+        assert list(LLMConfig(primary=self.STUDENT_ENDPOINT).to_dict()) == [
+            "primary",
+            "overrides",
+        ]
+        assert LLMConfig.from_dict({"primary": stored["primary"]}).pro is None
 
     def test_a_deployed_teacher_serves_the_pro_tier(self):
         llm = LLMConfig(primary=self.STUDENT_ENDPOINT, teacher=self.TEACHER_ENDPOINT)

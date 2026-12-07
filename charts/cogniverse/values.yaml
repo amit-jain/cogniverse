@@ -1513,6 +1513,62 @@ inference:
       timeoutSeconds: 10
       failureThreshold: 24
 
+  # The semantic router's pro-reasoning model on its own pod: the pro tier's
+  # free-form calls and every tier's written answers. Disabled, pro-reasoning
+  # is served by a resident teacher, else by the student.
+  vllm_llm_pro:
+    enabled: false
+    externalUrl: ""
+    engine: vllm_chat
+    type: chat
+    # AWQ-INT4 Gemma 4 12B.
+    model: cyankiwi/gemma-4-12B-it-AWQ-INT4
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_pro"].model_revision.
+    revision: 26b1ea81593d6a085d7bd2c202f6c7b697741f14
+    device: cpu
+    gpuCount: 1
+    nodeSelector: {}
+    tolerations: []
+    image:
+      repository: vllm/vllm-openai-cpu
+      tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+      pullPolicy: IfNotPresent
+    imagesByDevice: {}
+    extraArgs:
+      - "--max-model-len"
+      - "16384"
+      - "--reasoning-parser"
+      - "gemma4"
+    hfTokenSecret: ""
+    replicaCount: 1
+    service:
+      type: NodePort
+      port: 8000
+      nodePort: 29013
+    resources:
+      limits:
+        cpu: "4"
+        memory: "20Gi"
+      requests:
+        cpu: "4"
+        memory: "20Gi"
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 900
+      periodSeconds: 30
+      timeoutSeconds: 10
+      failureThreshold: 24
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 0
+      periodSeconds: 30
+      timeoutSeconds: 10
+      failureThreshold: 24
+
   # CLAP acoustic and text embeddings served in one shared vector space.
   # CPU-only; /health loads the pinned model before reporting readiness.
   clap_embed:

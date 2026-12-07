@@ -48,6 +48,11 @@ EXPECTED_MODELS = {
         "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
         None,
     ),
+    "vllm_llm_pro": (
+        "cyankiwi/gemma-4-12B-it-AWQ-INT4",
+        "26b1ea81593d6a085d7bd2c202f6c7b697741f14",
+        None,
+    ),
     "vllm_asr": (
         "openai/whisper-large-v3-turbo",
         "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
@@ -70,7 +75,7 @@ EXPECTED_MODELS = {
     ),
 }
 
-CLUSTER_ONLY_SERVICES = {"gliclass", "vllm_omni_embed"}
+CLUSTER_ONLY_SERVICES = {"gliclass", "vllm_llm_pro", "vllm_omni_embed"}
 
 EXPECTED_HF_TOKEN_SERVICES = {"vllm_llm_student", "vllm_llm_teacher"}
 
@@ -148,12 +153,24 @@ def test_mutable_or_missing_model_revisions_are_rejected():
         assert spec.model_revision not in {"main", "master", "latest"}
 
 
-def test_cluster_only_services_are_exactly_the_router_and_the_omni_embedder():
+def test_cluster_only_services_are_exactly_the_router_the_pro_pod_and_the_omni_embedder():
     assert {
         name
         for name, spec in INFERENCE_SERVICE_SPECS.items()
         if not spec.modal_deployable
     } == CLUSTER_ONLY_SERVICES
+
+
+def test_pro_definition_pins_the_cluster_only_chat_contract():
+    assert get_inference_service_spec("vllm_llm_pro") == InferenceServiceSpec(
+        name="vllm_llm_pro",
+        model_id="cyankiwi/gemma-4-12B-it-AWQ-INT4",
+        model_revision="26b1ea81593d6a085d7bd2c202f6c7b697741f14",
+        output_dimension=None,
+        gpu_candidates=(),
+        context_window=16384,
+        modal_deployable=False,
+    )
 
 
 def test_omni_embed_definition_pins_the_cluster_only_contract():
