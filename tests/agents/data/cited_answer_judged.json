@@ -1,0 +1,166 @@
+[
+ {
+  "request": "compare the port the Telegram webhook uses with the web client's default port",
+  "items": [
+   "[1] code: /tmp/cogniverse-media-cache/qp/mixed/media/6e/6e2dd070eeb117e35d24067b0d5b7e2a0f6afd65ad53a719776529387322011e/0ac0142d6f25c3523645979f39a26e08876c95d5940969f370e55bbf65f05e99.py:TELEGRAM_TOKEN_KEY - TELEGRAM_TOKEN_KEY = \"telegram-bot-token\"",
+   "[2] document: p_messaging.pdf - | `TELEGRAM_WEBHOOK_URL` | Required when `GATEWAY_MODE=webhook`. | | `GATEWAY_WEBHOOK_LISTEN` | Webhook server bind address (default `0.0.0.0`). | | `GATEWAY_WEBHOOK_PORT` | Webhook server bind port (default `8443`). | | `GATEWAY_WEBHOOK_PATH` | URL path Telegram POSTs updates to (default `\"\"`). | | `GATEWAY_OUTBOUND_POLL_SECONDS` | Seconds between outbound-queue drains for delivery (default `5`). | --- ## Testing ```bash uv run pytest tests/messaging/unit/ -v --tb=long ``` Covers command parsing, invite-token auth, gateway command dispatch, and the `RuntimeClient` CRUD wrappers. `tests/messaging/integration/test_gateway_webhook_serves.py` verifies `run_webhook()` actually binds and serves an HTTP server that Telegram can POST updates to, not just registers the webhook URL. Round-trip coverage against a real runtime lives in `tests/runtime/integration/test_inbound_",
+   "[3] code: /tmp/cogniverse-media-cache/qp/mixed/media/6e/6e2dd070eeb117e35d24067b0d5b7e2a0f6afd65ad53a719776529387322011e/0ac0142d6f25c3523645979f39a26e08876c95d5940969f370e55bbf65f05e99.py:_read_telegram_token - def _read_telegram_token() -> Optional[str]: \"\"\"Telegram bot token via the shared lookup order.\"\"\" return read_secret(\"TELEGRAM_BOT_TOKEN\")",
+   "[4] document: p_web_client.pdf - ients/web/README.md#operations-views). ## Server Routes | Route | Purpose | |---|---| | `/healthz` | Liveness and readiness: `{\"status\":\"ok\"}` while the process serves, whatever the runtime's state | | `/ui-api/agents` | The runtime's agent registry | | `/ui-api/copilotkit/*` | CopilotKit runtime; runs go to the runtime's `/ag-ui/{agent}` | | `/ui-api/runtime/*` | Forwards an allowlist of the runtime's admin, ingestion and event routes (`src/server/proxy.ts`), streaming server-sent events | | everything else | The built client (`index.html` for client-side routes) | The server's own routes live under `/ui-api`, so they never collide with the runtime's `/api` ingress prefix. ## Configuration | Variable | Meaning | |---|---| | `COGNIVERSE_RUNTIME_URL` | Runtime base URL, including any ingress prefix; the server needs its `/admin` routes, `/admin/harness/keys` among them | | `PORT` | Port the server listens on (default `4000`) | | `HOST` |",
+   "[5] code: /tmp/cogniverse-media-cache/qp/mixed/media/6e/6e2dd070eeb117e35d24067b0d5b7e2a0f6afd65ad53a719776529387322011e/0ac0142d6f25c3523645979f39a26e08876c95d5940969f370e55bbf65f05e99.py:PROJECT_ENV - PROJECT_ENV = Path(\".env\")",
+   "[6] document: multi-tenant-ops.md - RUNTIME_URL/admin/organizations/acme\" ``` The web client's **Tenants** view wraps the same endpoints with a form-based UI for creating, listing, and deleting organizations and tenants without hand-writing curl. Auth is not yet wired into this API — it currently trusts the caller to pass `tenant_id` / `created_by` honestly in the request body. ### 1. Tenant Creation ```python from pathlib import Path # Imports from layered architecture from cogniverse_foundation.config.unified_config import SystemConfig # Foundation layer from cogniverse_foundation.config.utils import create_default_config_manager # Foundation layer from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader # Core layer # Initialize managers config_manager = create_default_config_manager() schema_loader = FilesystemSchemaLoader(Path(\"configs/schemas\")) # Create new tenant tenant_id = \"acme_corp\" # 1. Ensure global system configuration is set (once for the whole deployment) # SystemConfig is NOT per-tenant — it holds deployment-wide infrastructure settings. system_config = SystemConfig( llm_model=\"openai/google/",
+   "[7] code: /tmp/cogniverse-media-cache/qp/mixed/media/6e/6e2dd070eeb117e35d24067b0d5b7e2a0f6afd65ad53a719776529387322011e/0ac0142d6f25c3523645979f39a26e08876c95d5940969f370e55bbf65f05e99.py:HOME_ENV - HOME_ENV = Path.home() / \".env\"",
+   "[8] document: argo-workflows.md - Namespace` with the tenant id's underscores replaced by hyphens (`resource: action: create`). 3. `deploy-schemas` — `python -m cogniverse_runtime.provision_tenant --step schemas --profiles <list>`. 4. `create-phoenix-project` — the same entry point with `--step telemetry`. 5. `setup-resource-quotas` — creates a `ResourceQuota` in the tenant namespace from the `cpu-quota` / `memory-quota` / `storage-quota` parameters. 6. `create-storage` — creates a `PersistentVolumeClaim` in the tenant namespace sized to `storage-quota`. 7. `initialize-memory` — the same entry point with `--step memory`. 8. `set-tier` — the same entry point with `--step tier --tier <tier>` (parameter default `default`). 9. `verify-namespace` — reads the `Namespace` back (`resource: action: get`). 10. `verify-storage` — reads the `PersistentVolumeClaim` back (`resource: action: get`). 11. `verify-tenant` — the same entry point with `--step verify --profiles <list>`. 12. `notify-completion` — logs a completion summary (webhook call",
+   "[9] code: /tmp/cogniverse-media-cache/qp/mixed/media/6e/6e2dd070eeb117e35d24067b0d5b7e2a0f6afd65ad53a719776529387322011e/0ac0142d6f25c3523645979f39a26e08876c95d5940969f370e55bbf65f05e99.py:sync_telegram_token_to_cluster - def sync_telegram_token_to_cluster(required: bool = False) -> bool: \"\"\"Create or update the messaging Secret holding the Telegram bot token. The chart's messaging deployment reads TELEGRAM_BOT_TOKEN from ``<release>-messaging-secrets`` key ``telegram-bot-token``; without this the gateway pod cannot start. Safe no-op when no token is available unless ``required=True`` (callers set that when messaging is being enabled). \"\"\" token = _read_telegram_token() if not token: message = ( \"TELEGRAM_BOT_TOKEN not found. Export it, or put it in \" f\"{PROJECT_ENV}/TELEGRAM_BOT_TOKEN.env or {HOME_ENV}, \" \"before enabling messaging.\" ) if required: console.print(f\"[red]{message}[/red]\") return False console.print( f\"[yellow]{message} Skipping — the messaging gateway will not \" f\"start without it.[/yellow]\" ) return False ns_check = _kubectl([\"get\", \"namespace\", NAMESPACE]) if ns_check.returncode != 0: _kubectl([\"create\", \"namespace\", NAMESPACE]) rendered = _kubectl( [ \"create\", \"secret\", \"generic\", MESSAGING_SECRET, \"-n\", NAMESPACE, f\"--from-literal={TELEGRAM_TOKEN_KEY}={token}\", \"--dry-run=client\", \"-o\", \"yaml\", ] ) if rendered.returncode != 0: console.print( f\"[red]Failed to render {MESSAGING_SECRET} Secret: {rendered.stderr}[/red]\" ) return False applied = _kubectl([\"apply\", \"-f\", \"-\"], input_data=rendered.stdout) if applied.returncode != 0: console.print( f\"[red]Failed to apply {MESSAGING_SECRET} Secret: {applied.stderr}[/red]\" ) return False console.print( f\"[green]Telegram bot token syn",
+   "[10] document: models-and-inference.md - Route through the vLLM Semantic Router `cogniverse up` deploys the vLLM Semantic Router (Envoy front-end + the router) in front of the LLM backend, and the runtime routes every agent's LLM call through it. Envoy has one cluster per backend and routes on the catalog model the router selected (`x-selected-model`): `basic-chat` goes to the same LLM the runtime would otherwise call directly — the chart's `srUpstream*` helpers derive its host/port from `primaryLLMEndpoint`, so it tracks the `llm.engine` in use (ollama → the `-llm` service, vllm → the `-vllm-llm-student` service, external → the configured URL) — and `pro-reasoning` goes to the teacher, whose `srTeacher*` helpers derive from `llmTeacherEndpoint` (`inference.vllm_llm_teacher`, or its `externalUrl`). A render with the router on and no served teacher fails. Claim extraction during ingestion keeps the direct primary LLM endpoint. The division of labor: - **cogniverse** sends only *who* the tenant is — the tenant identity (`x-authz-user-"
+  ],
+  "answer": {
+   "sentences": [
+    {
+     "text": "The default port for the webhook server is 8443 when `GATEWAY_MODE=webhook` is used, and the bind address defaults to `0.0.0.0`.",
+     "cites": [
+      2
+     ]
+    },
+    {
+     "text": "The web client server listens on a default port of 4000.",
+     "cites": [
+      4
+     ]
+    }
+   ],
+   "missing": "",
+   "check": "accepted"
+  },
+  "teacher": {
+   "sentences": [
+    {
+     "text": "The Telegram webhook server binds to port 8443 by default, set through `GATEWAY_WEBHOOK_PORT`.",
+     "cites": [
+      2
+     ]
+    },
+    {
+     "text": "The web client's server listens on port 4000 by default, set through `PORT`.",
+     "cites": [
+      4
+     ]
+    },
+    {
+     "text": "The two defaults therefore differ, and each can be configured through its own variable.",
+     "cites": [
+      2,
+      4
+     ]
+    }
+   ],
+   "missing": "",
+   "check": "accepted"
+  },
+  "parts": [
+   {
+    "asks": "The port the Telegram webhook uses",
+    "in_items": true,
+    "answer": true,
+    "teacher": true
+   },
+   {
+    "asks": "The web client's default port",
+    "in_items": true,
+    "answer": true,
+    "teacher": true
+   },
+   {
+    "asks": "A comparison of the two ports (how they relate or differ)",
+    "in_items": true,
+    "answer": false,
+    "teacher": true
+   }
+  ]
+ },
+ {
+  "request": "explain how old serving blobs are moved into ring slots and what happens when a workflow id is reused",
+  "items": [
+   "[1] document: argo-workflows.md - `), then `run-optimizer` runs. The `restore-serving` step follows: under the same mutex it scales the teacher to 0 and waits until its pod has exited, scales the model services back to their chart replica counts and waits until each is ready, then does the same for the ingestor, and clears the pause (`--mode resume-serving`); `golden-eval` runs after it. Every lease-mode run runs `restore-serving` again from its exit handler `restore-after-optimize`: a run stopped between its steps (the cancel route, a tenant deletion) skips its own restore and still ends `Succeeded`, and each restore step is idempotent. Holding the mutex for the restore means one run's restore never stops the teacher under another run. A run deleted before it ends never runs its exit handler, so the `serving-pause-reaper` CronWorkflow (`argo.optimization.servingPauseReaper.schedule`, every 10 minutes, rendered with any lease mode) runs `restore-recorded-pause`: `check-serving-pause` (`--mode serving-pause-check`), then `restore-serving` when it printed `paused`. Each wait fails its step after `argo.optimization.teacherRun.readyTimeout` (30m). The steps run `argo.kubectlImage`; the workflow service ... -workflow-template.yaml`; see [Tenant Scheduled Jobs](#tenant-scheduled-jobs)) - `{release}-optimization-runner` — runs `optimization_cli --mode <mode>` for scheduled and on-demand optimization (`charts/cogniverse/templates/optimization-workflow-template.yaml`) Every chart-managed runtime-image workflow that invokes `optimization_cli` or `quality_monitor_cli` waits up to 1,200 seconds for both Vespa planes. The container plane must return HTTP 200 from `/ApplicationStatus`; the feed plane must return HTTP 200 or 404 from `/document/v1/config_metadata/config_metadata/docid/probe`. The missing probe document's 404 response proves that the document route is serving requests. Every other status is retried within the same deadline. Once both probes pass, the wrapper replaces itself with the requested CLI; a timeout fails the workflow without starting it. This also covers a cron firing while Helm is still bringing Vespa up. Runtime-derived pods—including scheduled jobs, optimization and backup workflows, HF-cache population, and model-warm init containers that read the MinIO mirror—use only `runtime.imagesByBackend[runtime.backend]`. Helm rendering fails when the backend",
+   "[2] document: p_events.pdf - message\": \"Workflow <id> was cancelled: <reason>\"}` | | raises | `ErrorEvent(error_type, error_message=\"<agent> failed with <type>\", recoverable=False)` | the exception propagates | | loses its request first | `StatusEvent(state=cancelled, message=\"the request running the workflow ended before it finished\")` | — | `POST /agents/{name}/process` answers a taken `workflow_id` with 409 and a store that does not answer with 503 `task_events_unavailable`; `/v1/chat/completions` answers that store's outage with 503 `service_unavailable` naming it (an SSE error frame when streaming). Without a configured store (a dispatcher built outside the runtime) a run is not reported unless the caller named a `workflow_id`, which then raises `TaskEventsUnavailable`. An `InstrumentedRLM` runs on a worker thread; it publishes through the event loop its queue was created on and waits for the append, so a refused event fails the RLM call. ### Ingestion An ingestion job's events are its status stream `ingest:status:<id>`, the one `/ingestion/{id}/events` serves. ... - **`/ingestion/start`** opens the job's `ingestion` task before it answers and hands its queue to `VideoIngestionPipeline(event_queue=...)`, whose job id is the task id. The pipeline's events are stored as status entries `{\"state\": \"running\", \"ingest_id\", \"event\": <task event>}`; its own end-of-job event is held until the job's outcome is recorded, then stored with the terminal status `complete`, `partial`, `failed` or `cancelled` (with `result`, and `error`/`error_type` or `reason`). A cancellation stops the pipeline before its next video. - **Queue-driven ingestion** (`/ingestion/upload`) registers the job's task at submit. The worker that claims the job attaches to it for the run: a job cancelled while queued settles as `cancelled` without running (its inflight marker cleared, its tenant slot released, its entry acked); a job is one video, so a cancellation that arrives once it runs lets it finish. The submit (`enqueue_ingestion(redis, task_events=...)`) registers the task in the task event store its caller passes",
+   "[3] document: routing.md - is seeded into # GatewayDeps by the dispatcher; when False the gateway routes every query # through orchestration (skips the fast path). routing_mode: str = \"tiered\" enable_fast_path: bool = True # fast_path_confidence_threshold IS seeded into GatewayDeps by the dispatcher # (default aligned to 0.4 so an untouched tenant is a no-op); the optimization # artifact still overrides it when present. fast_path_confidence_threshold: float = 0.4 # GLiNER configuration. gliner_model, gliner_threshold, and gliner_device ARE # seeded into GatewayDeps by the dispatcher (_get_or_build_gateway_agent), so # the tenant's routing config reaches the live gateway; the optimization # artifact loaded afterward still overrides gliner_threshold. gliner_device # moves a locally-loaded GLiNER onto the given torch device (ignored for the # remote gliner sidecar). gliner_model: str = \"urchade/gliner_large-v2.1\" gliner_threshold: float = 0.3 gliner_device: str = \"cpu\" # The index router's model (the g ... s `AnnotationStorage` persists completed annotations under a per-agent-type Phoenix annotation name (`review_annotation_name(agent_type)`, i.e. `{agent_type}_annotation`; routing keeps `routing_annotation`, and `RoutingAnnotationStorage` remains as an alias); `routing/orchestration_annotation_storage.py`'s `OrchestrationAnnotationStorage` does the same for orchestration-workflow-level annotations, under `ORCHESTRATION_ANNOTATION_NAME` (`orchestration_quality`); `store_annotation()` raises when the backend refuses the write. `AnnotationStorage.get_annotation(span_id)` returns a span's latest annotation as `{label, score, metadata}`, or `None` when it has none. `approve_llm_annotation(span_id, annotator_id)` marks the LLM's label as reviewed: it keeps the label, score and reasoning and adds `human_reviewed: true`, `requires_review: false`, `approved_by` and `approval_timestamp` to the metadata, returning the stored annotation. A span without an annotation raises `LLMAnnotationNotFoundError`; one labelled by someone other than the LLM raises `NotAnLLMAnnotationError`; one",
+   "[4] document: approval-workflow.md - fresh identical # retry reuses that timestamp and is a no-op at the dataset boundary; the same # item_id with different content or decision intent raises. item = batch.items[0] decision = ReviewDecision( item_id=item.item_id, approved=True, feedback=\"High quality example\", reviewer=\"alice@example.com\", timestamp=datetime.now(timezone.utc), ) approved = await storage.persist_approved_item( batch_id=batch.batch_id, dataset_name=approved_synthetic_dataset_name(storage.tenant_id), item=item, decision=decision, project_context=batch.context, ) # The rejection path uses a separate pending item because one immutable review # decision is selected for each batch/original identity. rejected_source = ReviewItem( item_id=\"item_002\", data={ \"query\": \"find the Vespa deployment walkthrough\", \"chosen_agent\": \"video_search_agent\", }, confidence=0.61, metadata={\"agent_type\": \"routing\"}, ) rejection_batch = ApprovalBatch( batch_ ... before it is stored or sent to `HumanApprovalAgent`. After a human decision, the exact item returned by the persistence call is retained even if an immediate Phoenix query still exposes an older pending snapshot. A persisted regenerated item keeps the orchestrator in `AWAITING_APPROVAL`; only approval of that replacement advances the step. Superseded rejected ancestors remain in the batch as history and do not cause the completed step to re-run. **State Machine** (`WorkflowState`): `INITIALIZING` → `RUNNING` → (`AWAITING_APPROVAL` → `APPROVED` | `REJECTED` → `REGENERATING` → `RUNNING`) → `COMPLETED` | `FAILED`. A step whose output is a list is auto-routed through the approval agent; if every item comes back auto-approved or the step produces an empty/non-list result, the state machine advances straight from `RUNNING` to `APPROVED` instead of waiting on `AWAITING_APPROVAL` — otherwise a zero-pending step would never leave `RUNNING` and would re-execute indefinitely. ### 5. Review Interfaces #### Python API ```python from collections.abc import Awaitable",
+   "[5] document: p_serving_blob_ring_migration.pdf - # Serving Blob Ring Migration `ArtifactManager.load_blob` resolves serving blobs from the ring slot datasets `dspy-{kind}-{tenant}-{key}--r0`, `--r1` and `--r2`. A Phoenix store written by an earlier release holds each blob under its base name `dspy-{kind}-{tenant}-{key}`, which the ring does not read. Every serving blob is affected: `config/artefact_state_{agent}` (unmigrated, a tenant serves un-optimized prompts), each `config/blob_state_{kind}_{key}` activation pointer, `config/*_ground_truth`, `model/*`, `xgboost/*` and `workflow/*`. ## Deploy sequence The old and new pods read and write different datasets for the same blob, so the fleet is replaced, not rolled: old replicas are stopped, the migration is run once, new replicas are started. 1. Stop every replica that writes serving blobs — the runtime deployment and any optimization CronWorkflow in flight. 2. Collect the tenant ids to migrate. `scripts/discover_tenants.py` prints the tenants that have a routing configuration; any tenant it misses is named by the migration's own `",
+   "[6] document: models-and-inference.md - kernels once per shape and reuses the fastest. The key only takes effect when a pod's `device` is `rocm` — the `cogniverse.tunableOpEnv` helper gates on both the device and the toggle, so CPU/CUDA pods are unaffected. Services on the `pylate` engine are excluded: their server faults the GPU (exit 139, `Memory access fault by GPU node-1`) while TunableOp benchmarks an untuned GEMM shape, and each new batch size or sequence length is a new shape. Set `inference.<service>.tunableOp` to override the engine-derived default in either direction. Each participating rocm pod gets `PYTORCH_TUNABLEOP_ENABLED=1`, `PYTORCH_TUNABLEOP_TUNING=1`, and a per-service `PYTORCH_TUNABLEOP_FILENAME=/root/.cache/huggingface/tunableop_<svc>_%d.csv`. The results file lives in the persistent `model-cache` volume, so tuning survives pod restarts and rollouts — a shape is benchmarked once over the file's lifetime. The first request hitting a not-yet-tuned shape pays a one-time tuning latency; the persisted ... when it starts; packages are baked in at image build time. - Each model server runs with `HF_HUB_OFFLINE=1` and loads its pinned revision from the cache. - The `model-warm` init container puts that revision in the cache first. It resolves the revision with `local_files_only=True` and makes no network call when it is cached; only a missing revision is fetched (from the MinIO mirror when configured, then the Hub). It covers every service that loads Hub weights (`inference.<svc>.model` and `revision`/`modelRevision`); GLiNER and InsightFace serve artifacts baked into their images. `tests/charts/test_model_pod_offline_startup.py` enforces this for every inference pod the chart renders. `scripts/check_offline_model_pods.py` applies the same checks to a running cluster, read-only, and also fails a pod that is not Ready or has restarted: ```bash uv run python scripts/check_offline_model_pods.py [deployment ...] \\ --context k3d-cogniverse-e2e --namespace cogniverse ``` ### Modal-hosted",
+   "[7] document: multi-tenant-ops.md - result = response.json() print(f\"Workflow submitted: {result['workflow_name']}\") print(f\"Track progress: {result['status_url']}\") return result # Available modes: gateway-thresholds, simba, workflow, profile, entity-extraction # (synthetic-data generation runs on its own scheduled CronWorkflow, not # through this on-demand endpoint) trigger_tenant_optimization(\"acme_corp\", mode=\"gateway-thresholds\") ``` --- ## Backup & Recovery ### Tenant Data Backup Tenant data can be backed up using backend-specific tools: ```bash # Example: Backup tenant data manually using backend API # Use explicit org:tenant form — the schema suffix below is # TENANT_ID with \":\" replaced by \"_\" (see \"Schema Naming Convention\"). # A bare tenant_id (no colon) gets doubled by canonicalization before # the suffix is derived, so this substitution would be wrong for one. TENANT_ID=\"acme:production\" SCHEMA_SUFFIX=\"${TENANT_ID//:/_}\" BACKUP_DIR=\"backups/${SCHEMA_SUFFIX}/$(date +%Y%m ... Catches operator config drift (someone moved the Vespa port without updating the policy) as a logged warning before the first request runs into a CNI deny or an `EgressDeniedError`. ### Why no app-layer enforcement on Vespa / LLM egress App-layer egress checks for SearchAgent / SummarizerAgent / GatewayAgent would protect against **unintended URLs being requested at runtime**. For these agents that scenario doesn't exist: - The Vespa endpoint is set ONCE in `BackendConfig.url:port` and read by `VespaBackend.__init__`. It never changes per request. - The LLM endpoint is similarly one configured value per agent. - Neither URL is ever sourced from a prompt, from user input, or from the agent registry — i.e. there is no path by which an LLM injection or a registry corruption could redirect the call. The realistic threats reduce to: - **Config drift** (policy YAML and `BackendConfig` disagree on the port) — caught by `validate_dispatch_endpoints` at boot, before any request runs. - **Code drift** (a new hard-coded URL slips into the data-plane code) — caught by code review; if",
+   "[8] document: finetuning.md - `/`gateway_router` adapter, else `ValueError`, and lands in `metrics[\"shared_adapter_id\"]`. A `__system__` run trains the shared adapter itself: it reads only `load_open_router_corpus(open_corpus_manifest, open_corpus_cache_dir)`, from the mirror under `open_corpus_uri` when it is set (`mirror_fetch`) and from the Hub otherwise, requests no synthetic examples, takes its holdout and validation set as group splits of the open examples, and refuses `shared_adapter_id`. A tenant run: 1. reads the tenant's reviewed routing decisions (`routed_examples`) and its approved generated router queries; 2. when the two together fall below `min_router_examples`, requests the shortfall from the `router_queries` generator through the approval workflow (batch id `synthetic_gateway_router_<hash>`); items still awaiting review raise `SyntheticApprovalPending`; 3. splits with `router_training_split`: `router_holdout_fraction` of the reviewed examples by group (of the generated ones when the tenant has no reviewed decisions) is the holdout, `router_validation_fraction` of the rest is ... examples: Sequence[RouterExample], labels: RouterLabels, config: Dict, validation: Sequence[RouterExample]) -> Dict ClassifierFinetuner.predict(model_dir, adapter_dir, queries, labels, device=\"cpu\") -> List[Dict[str, float]] ClassifierFinetuner.load(model_dir, adapter_dir, device=\"cpu\") ``` LoRA (`lora_r`, `lora_alpha`, `lora_dropout`) wraps every `query_proj`, `key_proj`, `value_proj` and `dense` linear inside `encoder_model` (six per DeBERTa layer); every module outside the encoder (text and class projectors, scorer, calibrator) trains fully as `modules_to_save`, and the logit scale keeps its pretrained value. The base model loads in float32 whatever dtype its config declares. AdamW uses `learning_rate` for LoRA and `head_learning_rate` for the heads; `epochs`, `batch_size`, `seed` and `device` complete the config. A batch is scored as serving scores it: `search: <query>` after the labels and instruction, cross-entropy over the label logits. Every epoch, and the starting weights as epoch 0, are",
+   "[9] document: cache.md - `.keys` encoding are cache entries. Earlier path shapes such as `profile/transcripts/<video-id>.pkl` or `profile/keyframes/<video-id>/metadata.pkl` are invalid: they are not read, listed, counted, migrated, or used as fallbacks. Because the full key is encoded in the leaf path, parameter variants never alias. For example, `lang=en:model=base` and `lang=fr:model=base` produce two different files and round-trip independently. **Expiry** Expiry is stored in each canonical cache file's modification time. `set()` applies `os.utime()` to the temp file with `expires_at` (or a far-future never-expires sentinel when no ttl is given), so a cached entry costs one filesystem write, not two. `get`/`exists`/cleanup read the mtime. ```python # Canonical .keys file: k<base64url-full-key>.pkl # mtime == expires_at == write time + ttl # No sidecar file is written. ``` Writes are atomic: `set()` writes a temp file, stamps its mtime, then `os.replace`s it into place — a concurrent",
+   "[10] code: /tmp/cogniverse-media-cache/qp/mixed/media/dc/dc3f8ae6a85c372c18c4b14ceb2f8b1fce6dafc682f697105a14ce3db813e509/73af53bb036a4f554bdb746a1f71306a92300b8fc57d35139ef2fece5d3f1d68.py:ADAPTER_SLOTS - ADAPTER_SLOTS = 16",
+   "[11] code: /tmp/cogniverse-media-cache/qp/mixed/media/ff/ff9f85c7bd308f655006e870ad720fcb528d1cec076d1454a2a930d8ddbeb6b5/28a844e8f51bb643dae4995e1360a2dd9bf11a98e90ea7e13769d79e30a65ce3.py:ALLOWED_KINDS - ALLOWED_KINDS = {\"WorkflowTemplate\", \"CronWorkflow\"}",
+   "[12] document: synthetic.md - . The supported pairs are `video`/`VIDEO`, `document`/`DOCUMENT`, `image`/`IMAGE`, `audio`/`AUDIO`, `code`/`CODE`, and `wiki`/`WIKI`. Schema names and embedding types are opaque storage identifiers and never participate in modality inference. Agent sequences use only enabled agent IDs from configuration; missing, malformed, mismatched, unsupported, or unmapped modalities raise. The shared topic helper uses the same descriptive-first order as the other generators and ignores bare identifier-like hex strings. A sample without a topic is skipped with a warning; generation raises `sampled workflow content requires a non-empty topic` only when no sample has one. Each source yields at most three unique plans: search, summarize, and analyze. Requests above the unique source-plan capacity return the surviving floor-sized subset instead of duplicating a query with a different workflow identifier; the generator only raises when the floor is not met. Workflow examples use a 32-character random suffix in `workflow_id`, making collisions negligibly likely across repeated or concurrent generation. They are plans, not execution records: `user_satisfaction` and `error_details` remain `None`, while the schema-required `execution_time`, `parallel_efficiency`,",
+   "[13] document: troubleshooting.md - live on activation (no restart); once unflushed data is older than 1800 s the flush engine flushes it, prunes the transaction log and removes the superseded config snapshots, so a restart replays at most the operations of the last 30 minutes. **Reading replay progress on a live pod:** ```bash kubectl exec -n cogniverse statefulset/cogniverse-vespa -- sh -c \\ 'vespa-logfmt -l all -s time,message | grep -cE \"transactionlog.replay.(start|complete)\"' ``` `replay.start` events carry `\"serialnum\":{\"first\":F,\"last\":L}` per domain; `L - F` is the number of operations still to replay for that DocumentDB. The last `Replayed config … serialNum=<n>` line per DocumentDB against that domain's `last` shows how far replay has come. **Confirming the log was pruned:** ```bash kubectl exec -n cogniverse statefulset/cogniverse-vespa -- sh -c \\ 'vespa-logfmt -l all -s time,message | grep \"transactionlog.prune.complete\" | tail' kubectl exec -n cogniverse statefulset/cogniverse-"
+  ],
+  "answer": {
+   "sentences": [
+    {
+     "text": "The old and new pods read and write different datasets for the same blob, which means the fleet is replaced, not rolled, during the Serving Blob Ring Migration.",
+     "cites": [
+      5
+     ]
+    }
+   ],
+   "missing": "how old serving blobs are moved into ring slots and what happens when a workflow id is reused",
+   "check": "accepted"
+  },
+  "teacher": {
+   "sentences": [
+    {
+     "text": "`ArtifactManager.load_blob` reads serving blobs from the ring slot datasets `dspy-{kind}-{tenant}-{key}--r0`, `--r1` and `--r2`, but a Phoenix store written by an earlier release holds each blob under its base name `dspy-{kind}-{tenant}-{key}`, which the ring does not read.",
+     "cites": [
+      5
+     ]
+    },
+    {
+     "text": "This affects every serving blob, including artefact state, activation pointers, ground truth, `model/*`, `xgboost/*` and `workflow/*` blobs; for example, a tenant whose artefact state is not migrated serves un-optimized prompts.",
+     "cites": [
+      5
+     ]
+    },
+    {
+     "text": "Because old and new pods use different datasets for the same blob, the fleet is replaced rather than rolled: old replicas are stopped, the migration is run once, and then new replicas are started.",
+     "cites": [
+      5
+     ]
+    },
+    {
+     "text": "Before migrating, stop every replica that writes serving blobs, including the runtime deployment and any optimization CronWorkflow in flight.",
+     "cites": [
+      5
+     ]
+    },
+    {
+     "text": "Then collect the tenant ids to migrate; `scripts/discover_tenants.py` prints the tenants that have a routing configuration, and it can miss some.",
+     "cites": [
+      5
+     ]
+    },
+    {
+     "text": "On reuse of a workflow id, `POST /agents/{name}/process` answers a `workflow_id` that is already taken with HTTP 409.",
+     "cites": [
+      2
+     ]
+    }
+   ],
+   "missing": "serving blob ring migration script command: how base-name datasets are copied into --r0/--r1/--r2 slots",
+   "check": "accepted"
+  },
+  "parts": [
+   {
+    "asks": "Explain how old serving blobs (stored under base names) are moved into ring slots",
+    "in_items": false,
+    "answer": false,
+    "teacher": false
+   },
+   {
+    "asks": "Explain what happens when a workflow id is reused",
+    "in_items": true,
+    "answer": false,
+    "teacher": true
+   }
+  ]
+ }
+]

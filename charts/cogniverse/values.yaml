@@ -565,8 +565,9 @@ runtime:
     liveIntervalSeconds: 14400    # 4 hours
     liveSampleCount: 20
     # true: each live evaluation also has the teacher answer liveSampleCount
-    # written answers and counts an answer the teacher answered more of
-    # against the writer. Needs a teacher that serves between optimization
+    # written answers and judge each part by part; an answer that leaves out
+    # a part the items hold, or states one they do not, counts against the
+    # writer. Needs a teacher that serves between optimization
     # runs (replicaCount above 0, or an externalUrl).
     compareAnswersWithTeacher: false
     # One-shot seed source for the tenant's golden set: when set, the sidecar

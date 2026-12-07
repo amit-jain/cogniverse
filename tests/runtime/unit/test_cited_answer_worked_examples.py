@@ -13,6 +13,7 @@ import pytest
 
 from cogniverse_agents.cited_answer_agent import CitedAnswerModule, CitedSentence
 from cogniverse_agents.optimizer.cited_answer_examples import (
+    JudgedPart,
     RecordedAnswer,
     worked_example,
 )
@@ -23,6 +24,7 @@ from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACC
 from cogniverse_runtime.optimization_cli import (
     CITED_ANSWER,
     TEACHER_EXAMPLE_MIN_SCORE,
+    AnswerProbe,
     _fit_writer_examples,
     _probe_set_score,
     _recorded_answers,
@@ -58,6 +60,9 @@ REJECTED = _answer(
     (_sentence("It was repaired on Tuesday.", 1), _sentence(UNCITED)),
     check=REJECTED_CHECK,
 )
+
+
+TEACHERS_REPLY = _answer("q", (_sentence("On Tuesday.", 1),), "the repairer")
 
 
 def test_the_writers_step_is_named_as_the_quality_monitor_names_the_writer():
@@ -120,32 +125,70 @@ class TestScoringAReply:
         assert _written_answer_score(outside, outside) == 0.0
 
     @pytest.mark.parametrize(
-        "reply, score",
+        "verdicts, score",
         [
-            # Still nothing answered where the teacher answered in part.
-            (_answer("q", missing="gate repair date and repairer"), 0.0),
-            # As much answered as the teacher answered.
-            (_answer("q", (_sentence("On Tuesday.", 1),), "the repairer"), 1.0),
-            # More answered than the teacher answered.
-            (_answer("q", (_sentence("On Tuesday.", 1),)), 1.0),
-            # Rejected by the citation check.
-            (_answer("q", (_sentence("On Tuesday."),), check=REJECTED_CHECK), 0.0),
+            # Every part the items hold is stated, and no other.
+            ([(True, True), (False, False)], 1.0),
+            # A part the items hold is left out.
+            ([(True, True), (True, False)], 0.0),
+            # A part the items do not hold is stated.
+            ([(True, True), (False, True)], 0.0),
+            # The items hold nothing asked for and nothing is stated.
+            ([(False, False)], 1.0),
         ],
     )
-    def test_against_an_answer_short_of_its_teacher_a_reply_must_answer_as_much(
-        self, reply, score
+    def test_against_an_answer_recorded_with_the_teachers_reply_the_judge_decides(
+        self, verdicts, score
     ):
-        short = RecordedAnswer(
+        recorded = RecordedAnswer(
             "q",
             ITEMS,
             (),
             "gate repair date and repairer",
             CITED_ANSWER_CHECK_ACCEPTED,
-            teacher=_answer("q", (_sentence("On Tuesday.", 1),), "the repairer"),
+            teacher=TEACHERS_REPLY,
+            parts=(JudgedPart("when", True, False, True),),
+        )
+        reply = _answer("q", (_sentence("On Tuesday.", 1),), "the repairer")
+        judged: list = []
+
+        def judge(written, teacher):
+            judged.append((written, teacher))
+            return tuple(
+                JudgedPart(f"part {n}", held, stated, True)
+                for n, (held, stated) in enumerate(verdicts)
+            )
+
+        assert _written_answer_score(reply, recorded, judge) == score
+        assert judged == [(reply, TEACHERS_REPLY)]
+
+    def test_a_reply_the_citation_check_rejects_is_not_sent_to_the_judge(self):
+        recorded = RecordedAnswer(
+            "q", ITEMS, (), "all of it", CITED_ANSWER_CHECK_ACCEPTED, TEACHERS_REPLY
+        )
+        rejected = _answer("q", (_sentence("On Tuesday."),), check=REJECTED_CHECK)
+        judged: list = []
+
+        assert _written_answer_score(rejected, recorded, judged.append) == 0.0
+        assert judged == []
+
+    def test_an_answer_recorded_with_the_teachers_reply_needs_the_judge(self):
+        recorded = RecordedAnswer(
+            "when was gate nine repaired",
+            ITEMS,
+            (),
+            "all of it",
+            CITED_ANSWER_CHECK_ACCEPTED,
+            TEACHERS_REPLY,
         )
 
-        assert short.short_of_teacher is True
-        assert _written_answer_score(reply, short) == score
+        with pytest.raises(ValueError) as raised:
+            _written_answer_score(ACCEPTED, recorded)
+
+        assert str(raised.value) == (
+            "the reply to 'when was gate nine repaired' can only be scored by the "
+            "teacher's judge: the answer was recorded with the teacher's reply"
+        )
 
     def test_a_probe_set_scores_the_mean_over_accepted_and_rejected_probes(self):
         def answer(request):
@@ -158,14 +201,47 @@ class TestScoringAReply:
                 {"sentences": [{"text": "On Tuesday.", "cites": [1]}], "missing": ""}
             )
 
+        judged_alone = RecordedAnswer(
+            "when was gate nine repaired",
+            ITEMS,
+            (),
+            "all of it",
+            CITED_ANSWER_CHECK_ACCEPTED,
+            TEACHERS_REPLY,
+        )
+        judged: list = []
+
+        def judge(written, teacher):
+            judged.append((written.request, written.sentences, teacher))
+            return (JudgedPart("when", True, False, True),)
+
+        def never(written, teacher):
+            raise AssertionError("an answer recorded alone is not judged")
+
         requests: list = []
         with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
             score = _probe_set_score(
-                CitedAnswerModule(), [ACCEPTED, UNANSWERED], [REJECTED], CITED_ANSWER
+                CitedAnswerModule(),
+                [
+                    AnswerProbe(ACCEPTED, never),
+                    AnswerProbe(UNANSWERED, never),
+                    AnswerProbe(judged_alone, judge),
+                ],
+                [AnswerProbe(REJECTED, never)],
+                CITED_ANSWER,
             )
 
-        assert score == pytest.approx(2 / 3)
-        assert len(requests) == 3
+        # The accepted and the unanswered probes earn 1.0 each, the judged one
+        # and the repeated rejected sentence nothing.
+        assert score == pytest.approx(2 / 4)
+        assert len(requests) == 4
+        assert judged == [
+            (
+                "when was gate nine repaired",
+                (_sentence("On Tuesday.", 1),),
+                TEACHERS_REPLY,
+            )
+        ]
 
     def test_an_empty_probe_set_is_refused(self):
         with pytest.raises(ValueError) as raised:
@@ -277,7 +353,7 @@ class TestFillingExamplesFromTheTeachersReplies:
     def test_a_reply_recorded_with_the_answer_is_the_example_and_nothing_is_asked(
         self,
     ):
-        def short(request: str, teacher: RecordedAnswer) -> RecordedAnswer:
+        def short(request: str, teacher: RecordedAnswer, *parts) -> RecordedAnswer:
             return RecordedAnswer(
                 request,
                 ITEMS,
@@ -285,12 +361,16 @@ class TestFillingExamplesFromTheTeachersReplies:
                 "all of it",
                 CITED_ANSWER_CHECK_ACCEPTED,
                 teacher=teacher,
+                parts=tuple(parts),
             )
 
+        when = JudgedPart("when it was repaired", True, False, True)
+        who = JudgedPart("who repaired it", False, False, False)
         rows = [
             short(
                 "when was gate six repaired",
                 _answer("when was gate six repaired", (_sentence("On Tuesday.", 1),)),
+                when,
             ),
             # The teacher's own reply failed the citation check.
             short(
@@ -300,6 +380,7 @@ class TestFillingExamplesFromTheTeachersReplies:
                     (_sentence("On Tuesday."),),
                     check=REJECTED_CHECK,
                 ),
+                when,
             ),
             short(
                 "when and who repaired gate eight",
@@ -308,6 +389,20 @@ class TestFillingExamplesFromTheTeachersReplies:
                     (_sentence("On Tuesday.", 1),),
                     "who repaired gate eight",
                 ),
+                when,
+                who,
+            ),
+            # The teacher's reply leaves out a part the items hold.
+            short(
+                "when was gate nine repaired",
+                _answer("when was gate nine repaired", missing="gate nine repair"),
+                JudgedPart("when it was repaired", True, False, False),
+            ),
+            # The teacher's reply states a part the items do not hold.
+            short(
+                "who repaired gate ten",
+                _answer("who repaired gate ten", (_sentence("Imran did.", 1),)),
+                JudgedPart("who repaired it", False, False, True),
             ),
         ]
         requests: list = []

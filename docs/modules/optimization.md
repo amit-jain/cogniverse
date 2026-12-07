@@ -703,18 +703,24 @@ answers the citation check accepted falls below `cited_answer_accept_floor`; the
 high-scoring rows are then its accepted answers and its low-scoring rows the rejected ones, each
 holding the request, the numbered items the writer read, what it wrote and the check's outcome
 (`recorded_answer`). With `--compare-answers-with-teacher` the monitor also has the teacher answer
-a sample of the accepted answers' requests from the same items, so a row may hold the teacher's
-reply (`teacher`), and an accepted answer the teacher answered more of (`answers_more`: every part
-where the answer named one missing, or a part where it answered none) scores 0.0 and is a
-low-scoring row.
+a sample of the accepted answers' requests from the same items and then judge the request part by
+part (`judged_parts`, one more teacher call): for each thing the request asks for, whether the
+items hold it and whether the answer and the teacher's reply each state it. The two answers reach
+the judge unlabelled, in an order fixed by the request (`answer_shown_first`). A row then holds
+the teacher's reply (`teacher`) and the judged parts (`parts`), always together, and an accepted
+answer scores 1.0 only when it states every part the items hold and no other
+(`answers_what_items_hold`); otherwise it scores 0.0, is a low-scoring row, and its explanation
+names the parts (`judgment`).
 `_optimize_cited_answer` scores on the LM that serves the writer (`_cited_answer_lm`: the semantic
 router's answer entry, or the writer's endpoint when routing is off); only the teacher's replies
 come from the tenant's teacher endpoint:
 
 1. The newest quarter of the accepted answers and the later half of the rejected ones are held out
    as probes. `_written_answer_score` scores a writer's reply to a probe: nothing when the citation
-   check rejects it; against an accepted answer 1.0 unless the reply has no sentence where the
-   recorded answer had one or the teacher's recorded reply answers more than the reply does;
+   check rejects it; against an accepted answer recorded with the teacher's reply, 1.0 when the
+   teacher judges the reply to state every part the items hold and no other (one teacher call
+   per probe, carried by `AnswerProbe`) and 0.0 otherwise; against an accepted answer recorded
+   alone, 1.0 unless the reply has no sentence where the recorded answer had one;
    against a rejected answer one less the closest token overlap between a
    sentence of the reply and a sentence the recorded answer left uncited, so repeating the rejected
    sentence with a citation attached earns nothing. The served writer is scored first and nothing
@@ -725,10 +731,11 @@ come from the tenant's teacher endpoint:
    `EXAMPLE_MAX_CHARS` (2000), no request twice. An example (`worked_example`) keeps the items its
    answer cites, whole, and the first two it does not cite cut to 200 characters, renumbered.
 3. While a shape is short of examples the teacher's reply to each remaining low-scoring request is
-   offered: the one recorded with the row, else what the stock writer writes on the teacher LM
-   (`teacher_lm_or_raise`, built once and only when a row holds no reply). A reply scoring
-   `TEACHER_EXAMPLE_MIN_SCORE` (0.5) or more becomes an example too (`_writer_with_examples`). A
-   teacher that is not serving fails the run.
+   offered: the one recorded with the row when the judged parts say it states every part the
+   items hold and no other (`teacher_answers_what_items_hold`), else what the stock writer writes
+   on the teacher LM (`teacher_lm_or_raise`, built once and only when it is first needed) when
+   that scores `TEACHER_EXAMPLE_MIN_SCORE` (0.5) or more (`_writer_with_examples`). A teacher
+   that is not serving fails the run.
 4. The examples are cut to the leading ones with which every recorded request still fits the
    window serving the writer (`_fit_writer_examples`); an LM that does not know that window fails
    the run. With none left the result is `{"status": "skipped", "reason": "no_example_fits"}`.

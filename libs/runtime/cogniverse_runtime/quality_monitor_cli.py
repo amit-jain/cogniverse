@@ -868,8 +868,9 @@ def main():
         action="store_true",
         help=(
             "Also compare a sample of --live-sample-count written answers per "
-            "live evaluation with the teacher's reply to the same request, "
-            "one teacher call per accepted answer. Needs a teacher endpoint "
+            "live evaluation with the teacher's reply to the same request and "
+            "have the teacher judge each part by part, two teacher calls per "
+            "accepted answer. Needs a teacher endpoint "
             "that serves between optimization runs."
         ),
     )

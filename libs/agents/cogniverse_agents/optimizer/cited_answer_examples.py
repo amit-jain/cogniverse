@@ -6,10 +6,17 @@ writer read, what it wrote and the outcome of the citation check. An accepted
 answer becomes a worked example holding the items it cites, so the writer's
 prompt can carry several of them. Examples are picked evenly across the three
 shapes an answer takes.
+
+A recorded answer the teacher was asked about also holds the teacher's reply
+to the same request from the same items, and the parts of the request as the
+teacher judged them (``judged_parts``): which the items hold, and which each
+of the two answers states.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -17,12 +24,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import dspy
 from dspy.utils.exceptions import AdapterParseError
+from pydantic import BaseModel
 
 from cogniverse_agents.cited_answer_agent import (
     CitedSentence,
     UncitedAnswerError,
     checked_reply,
 )
+from cogniverse_foundation.dspy import StructuredJSONAdapter
 from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACCEPTED
 
 # An answer's shape: every part of the request answered, part of it answered
@@ -31,8 +40,6 @@ ANSWERED = "answered"
 PARTIAL = "partial"
 UNANSWERED = "unanswered"
 ANSWER_SHAPES = (ANSWERED, PARTIAL, UNANSWERED)
-# How much of a request each shape answers.
-_SHAPE_RANK = {UNANSWERED: 0, PARTIAL: 1, ANSWERED: 2}
 
 EXAMPLES_PER_SHAPE = 2
 # Characters one example may add to every prompt the writer sends.
@@ -44,14 +51,34 @@ EXAMPLE_UNCITED_ITEM_CHARS = 200
 
 CHECK_UNPARSED_REPLY = "the writer answered outside its schema"
 
+# How an answer with no sentence, and one naming nothing missing, are shown to
+# the judge.
+NO_SENTENCE = "(no sentence)"
+NOTHING_TO_FIND = "(nothing)"
+LEAVES_OUT = "leaves out what the items hold: "
+STATES_UNHELD = "states what the items do not hold: "
+
 _ITEM_NUMBER = re.compile(r"^\[\d+\] ")
+
+
+@dataclass(frozen=True)
+class JudgedPart:
+    """One thing a request asks for, as the teacher judged it: whether the
+    items hold it, and whether the answer and the teacher's reply each state
+    it."""
+
+    asks: str
+    in_items: bool
+    answer: bool
+    teacher: bool
 
 
 @dataclass(frozen=True)
 class RecordedAnswer:
     """One reply to a request: what was read, what was written and the
     outcome of the citation check. ``teacher`` is the teacher's reply to the
-    same request from the same items, when it was asked."""
+    same request from the same items and ``parts`` the request's parts as the
+    teacher judged them, when it was asked."""
 
     request: str
     items: Tuple[str, ...]
@@ -59,6 +86,7 @@ class RecordedAnswer:
     missing: str
     check: str
     teacher: Optional["RecordedAnswer"] = None
+    parts: Tuple[JudgedPart, ...] = ()
 
     @property
     def accepted(self) -> bool:
@@ -71,11 +99,6 @@ class RecordedAnswer:
         return PARTIAL if self.missing else ANSWERED
 
     @property
-    def short_of_teacher(self) -> bool:
-        """Whether the teacher answered more of the request than this did."""
-        return self.teacher is not None and answers_more(self.teacher, self)
-
-    @property
     def uncited(self) -> Tuple[str, ...]:
         """The text of each sentence written with no citation."""
         return tuple(
@@ -85,11 +108,63 @@ class RecordedAnswer:
         )
 
 
-def answers_more(reply: RecordedAnswer, other: RecordedAnswer) -> bool:
-    """Whether ``reply`` passed the citation check and answers more of the
-    request than ``other``: all of it where ``other`` named a part missing,
-    or part of it where ``other`` answered none."""
-    return reply.accepted and _SHAPE_RANK[reply.shape] > _SHAPE_RANK[other.shape]
+def left_out(parts: Sequence[JudgedPart]) -> Tuple[str, ...]:
+    """What the items hold and the answer does not state."""
+    return tuple(part.asks for part in parts if part.in_items and not part.answer)
+
+
+def states_unheld(parts: Sequence[JudgedPart]) -> Tuple[str, ...]:
+    """What the answer states though the items do not hold it."""
+    return tuple(part.asks for part in parts if part.answer and not part.in_items)
+
+
+def answers_what_items_hold(parts: Sequence[JudgedPart]) -> bool:
+    """Whether the answer states every part the items hold and no other."""
+    return all(part.answer == part.in_items for part in parts)
+
+
+def teacher_answers_what_items_hold(parts: Sequence[JudgedPart]) -> bool:
+    """Whether the teacher's reply states every part the items hold and no
+    other."""
+    return all(part.teacher == part.in_items for part in parts)
+
+
+def judgment(parts: Sequence[JudgedPart]) -> str:
+    """Where the answer falls short of what the items hold; empty when it
+    does not."""
+    return ". ".join(
+        lead + "; ".join(asks)
+        for lead, asks in (
+            (LEAVES_OUT, left_out(parts)),
+            (STATES_UNHELD, states_unheld(parts)),
+        )
+        if asks
+    )
+
+
+def parts_value(parts: Sequence[JudgedPart]) -> List[Dict[str, Any]]:
+    """``parts`` as a recorded answer's output holds them."""
+    return [dataclasses.asdict(part) for part in parts]
+
+
+def _stored_parts(request: str, value: Any) -> Tuple[JudgedPart, ...]:
+    well_formed = (
+        isinstance(value, list)
+        and value
+        and all(
+            isinstance(part, dict)
+            and set(part) == {"asks", "in_items", "answer", "teacher"}
+            and isinstance(part["asks"], str)
+            and all(
+                isinstance(part[name], bool)
+                for name in ("in_items", "answer", "teacher")
+            )
+            for part in value
+        )
+    )
+    if not well_formed:
+        raise ValueError(f"the judged parts of {request!r} are not a list of parts")
+    return tuple(JudgedPart(**part) for part in value)
 
 
 def reply_value(reply: RecordedAnswer) -> Dict[str, Any]:
@@ -140,6 +215,11 @@ def recorded_answer(request: str, output: Dict[str, Any]) -> RecordedAnswer:
             f"the recorded answer to {request!r} lacks {absent or ['items']}"
         )
     items = tuple(str(item) for item in value["items"])
+    if ("teacher" in value) != ("parts" in value):
+        raise ValueError(
+            f"the recorded answer to {request!r} holds the teacher's reply or "
+            "the judged parts without the other"
+        )
     return RecordedAnswer(
         request=request,
         items=items,
@@ -151,6 +231,7 @@ def recorded_answer(request: str, output: Dict[str, Any]) -> RecordedAnswer:
             if "teacher" in value
             else None
         ),
+        parts=_stored_parts(request, value["parts"]) if "parts" in value else (),
     )
 
 
@@ -170,6 +251,104 @@ def written_reply(module: Any, request: str, items: Sequence[str]) -> RecordedAn
         return RecordedAnswer(request, tuple(items), written, missing, str(exc))
     return RecordedAnswer(
         request, tuple(items), tuple(checked), missing, CITED_ANSWER_CHECK_ACCEPTED
+    )
+
+
+class PartOfRequest(BaseModel):
+    """One thing the request asks for, as the judge reports it."""
+
+    asks: str
+    in_items: bool
+    first: bool
+    second: bool
+
+
+class AnswerPartsSignature(dspy.Signature):
+    """Split the request into the separate things it asks for. For each one
+    say whether the items hold what it asks for and whether each answer
+    states it.
+
+    The items hold a part when what they say is enough to answer it: for a
+    comparison, when they hold both sides. Text that is merely related does
+    not count. An answer states a part only when one of its sentences gives
+    what the part asks for; a sentence saying the information is not
+    available, or a mention under "Still to find", does not."""
+
+    request: str = dspy.InputField(desc="What the person asked for")
+    items: str = dspy.InputField(desc="The items both answers were written from")
+    first_answer: str = dspy.InputField()
+    second_answer: str = dspy.InputField()
+    parts: list[PartOfRequest] = dspy.OutputField(
+        desc="Each separate thing the request asks for, in the request's order"
+    )
+
+
+class AnswerPartsModule(dspy.Module):
+    """One LM call under ``StructuredJSONAdapter``: the judge can only answer
+    with a list of parts, each carrying its three verdicts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dspy_adapter = StructuredJSONAdapter()
+        self.judge = dspy.Predict(AnswerPartsSignature)
+
+    def forward(
+        self, request: str, items: str, first_answer: str, second_answer: str
+    ) -> dspy.Prediction:
+        with dspy.context(adapter=self.dspy_adapter):
+            return self.judge(
+                request=request,
+                items=items,
+                first_answer=first_answer,
+                second_answer=second_answer,
+            )
+
+
+def answer_shown(answer: RecordedAnswer) -> str:
+    """``answer`` as the judge reads it: its sentences without their
+    citations, then what it names missing."""
+    sentences = [sentence.text for sentence in answer.sentences] or [NO_SENTENCE]
+    return "\n".join(
+        [*sentences, f"Still to find: {answer.missing or NOTHING_TO_FIND}"]
+    )
+
+
+def answer_shown_first(request: str) -> bool:
+    """Whether the answer, not the teacher's reply, is the first of the two
+    the judge reads. The request decides, so neither is always first and the
+    judge is not told which is which."""
+    return hashlib.sha256(request.encode()).digest()[0] % 2 == 0
+
+
+def judged_parts(
+    module: Any, answer: RecordedAnswer, teacher: RecordedAnswer
+) -> Tuple[JudgedPart, ...]:
+    """The parts of ``answer``'s request as ``module`` judges them against
+    the items ``answer`` was written from: which the items hold, and which
+    ``answer`` and ``teacher`` each state.
+
+    Raises:
+        ValueError: the judge named no part.
+        AdapterParseError: the judge answered outside its schema.
+    """
+    first_is_answer = answer_shown_first(answer.request)
+    first, second = (answer, teacher) if first_is_answer else (teacher, answer)
+    reported = module(
+        request=answer.request,
+        items="\n".join(answer.items),
+        first_answer=answer_shown(first),
+        second_answer=answer_shown(second),
+    ).parts
+    if not reported:
+        raise ValueError(f"the judge named no part of {answer.request!r}")
+    return tuple(
+        JudgedPart(
+            asks=" ".join(part.asks.split()),
+            in_items=part.in_items,
+            answer=part.first if first_is_answer else part.second,
+            teacher=part.second if first_is_answer else part.first,
+        )
+        for part in reported
     )
 
 

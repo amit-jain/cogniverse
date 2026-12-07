@@ -77,9 +77,6 @@ class Verdict(int, Enum):
 # The first four use the AgentBase.process_span() convention
 # (f"{ClassName}.process"); the rest score the richer cogniverse.* domain
 # spans their agents emit. The registry is the single source of truth.
-# Why a written answer the citation check accepted still scores 0.0.
-ANSWER_SHORT_OF_TEACHER = "the teacher answered more of the request from the same items"
-
 SPAN_NAME_BY_AGENT = {
     agent_type: AGENT_EVALUATORS[agent_type.value].span_name for agent_type in AgentType
 }
@@ -982,13 +979,15 @@ class QualityMonitor:
         return agent_type is AgentType.CITED_ANSWER and self.answer_teacher is not None
 
     async def _compare_with_teacher(self, scored: List[Optional[tuple]]) -> list:
-        """Rescore written answers against the teacher's reply to each.
+        """Rescore written answers on what the teacher judges them to state.
 
         The teacher answers each accepted answer's request from the same
-        items, through the stock writer and the citation check. Its reply is
-        stored beside the answer under ``teacher``, and an answer the teacher
-        answered more of scores 0.0 with ``ANSWER_SHORT_OF_TEACHER`` as its
-        explanation. A rejected answer keeps its score and is not sent.
+        items, through the stock writer and the citation check, then judges
+        the request part by part (``judged_parts``). Its reply and the judged
+        parts are stored beside the answer under ``teacher`` and ``parts``.
+        An answer that leaves out a part the items hold, or states one they
+        do not, scores 0.0 with ``judgment`` as its explanation. A rejected
+        answer keeps its score and is not sent.
 
         Raises whatever building or calling the teacher raises: a teacher
         that is not serving leaves the writer unscored for the cycle and
@@ -998,7 +997,11 @@ class QualityMonitor:
 
         from cogniverse_agents.cited_answer_agent import CitedAnswerModule
         from cogniverse_agents.optimizer.cited_answer_examples import (
-            answers_more,
+            AnswerPartsModule,
+            answers_what_items_hold,
+            judged_parts,
+            judgment,
+            parts_value,
             recorded_answer,
             reply_value,
             written_reply,
@@ -1015,18 +1018,19 @@ class QualityMonitor:
                 return item
             with dspy.context(lm=teacher_lm):
                 reply = written_reply(CitedAnswerModule(), answer.request, answer.items)
+                parts = judged_parts(AnswerPartsModule(), answer, reply)
             outputs = {
                 **outputs,
-                "value": {**outputs["value"], "teacher": reply_value(reply)},
+                "value": {
+                    **outputs["value"],
+                    "teacher": reply_value(reply),
+                    "parts": parts_value(parts),
+                },
             }
-            if answers_more(reply, answer):
-                example = {
-                    **example,
-                    "score": 0.0,
-                    "explanation": ANSWER_SHORT_OF_TEACHER,
-                }
-                return 0.0, example, outputs
-            return score, example, outputs
+            if answers_what_items_hold(parts):
+                return score, example, outputs
+            example = {**example, "score": 0.0, "explanation": judgment(parts)}
+            return 0.0, example, outputs
 
         return list(
             await asyncio.gather(*(asyncio.to_thread(compare, item) for item in scored))

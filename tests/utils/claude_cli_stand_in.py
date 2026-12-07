@@ -118,15 +118,17 @@ def free_port() -> int:
 
 
 @contextlib.contextmanager
-def serving_bridge(stand_in: StandIn, token_file: Path, *options: str) -> Iterator[str]:
-    """``cogniverse teacher-bridge serve`` with the stand-in as its ``claude``;
-    yields the server's root URL."""
+def serving_bridge(
+    stand_in: StandIn | None, token_file: Path, *options: str
+) -> Iterator[str]:
+    """``cogniverse teacher-bridge serve`` with the stand-in as its ``claude``,
+    or the ``claude`` on PATH when there is none; yields the server's root
+    URL."""
     port = free_port()
-    env = {
-        **{k: v for k, v in os.environ.items() if k != API_KEY_ENV},
-        **stand_in.env,
-        "PATH": f"{stand_in.bin_dir}{os.pathsep}{os.environ['PATH']}",
-    }
+    env = {k: v for k, v in os.environ.items() if k != API_KEY_ENV}
+    if stand_in is not None:
+        env.update(stand_in.env)
+        env["PATH"] = f"{stand_in.bin_dir}{os.pathsep}{os.environ['PATH']}"
     server = subprocess.Popen(
         [
             str(Path(sys.executable).parent / "cogniverse"),

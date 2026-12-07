@@ -2149,32 +2149,57 @@ async def _optimize_agent(
         return {"status": "failed", "error": str(e)}
 
 
-# What the teacher's reply to a rejected answer's request must score
-# (``_written_answer_score``) to become an example: at most half the words of
-# any of its sentences shared with a sentence the rejected answer left uncited.
+# What the teacher's reply to the request of an answer the citation check
+# rejected must score (``_written_answer_score``) to become an example: at most
+# half the words of any of its sentences shared with a sentence that answer
+# left uncited.
 TEACHER_EXAMPLE_MIN_SCORE = 0.5
 WORKED_EXAMPLES_OPTIMIZER = "WorkedExamples"
 
 
-def _written_answer_score(reply, recorded) -> float:
-    """What a writer's ``reply`` to a recorded request earns, 0.0 to 1.0.
+@dataclass(frozen=True)
+class AnswerProbe:
+    """A recorded answer a writer is scored on. ``judge(reply, teacher)``
+    gives the request's parts as the teacher judges ``reply`` beside the
+    teacher's reply recorded with the answer."""
+
+    recorded: Any
+    judge: Callable[[Any, Any], tuple]
+
+
+def _written_answer_score(reply, recorded, judge=None) -> float:
+    """What a writer's ``reply`` to a recorded request earns, 0.0 or more.
 
     A reply the citation check rejects earns nothing. Against an accepted
-    answer the reply earns 1.0 unless it has no sentence where the recorded
-    answer had one, or the teacher's reply recorded with that answer answers
-    more of the request than it does. Against a rejected answer it earns one
-    less the closest token overlap between one of its sentences and a
-    sentence the recorded answer left uncited, so repeating the rejected
-    sentence with a citation attached earns nothing.
+    answer recorded with the teacher's reply, ``judge`` reads the reply
+    beside the teacher's and it earns 1.0 only when it states every part the
+    items hold and no other. Against an accepted answer recorded alone it
+    earns 1.0 unless it has no sentence where the recorded answer had one.
+    Against a rejected answer it earns one less the closest token overlap
+    between one of its sentences and a sentence the recorded answer left
+    uncited, so repeating the rejected sentence with a citation attached
+    earns nothing.
+
+    Raises:
+        ValueError: the answer was recorded with the teacher's reply and no
+            ``judge`` was given.
     """
-    from cogniverse_agents.optimizer.cited_answer_examples import answers_more
+    from cogniverse_agents.optimizer.cited_answer_examples import (
+        answers_what_items_hold,
+    )
 
     if not reply.accepted:
         return 0.0
     if recorded.accepted:
-        if recorded.teacher is not None and answers_more(recorded.teacher, reply):
-            return 0.0
-        return 1.0 if reply.sentences or not recorded.sentences else 0.0
+        if recorded.teacher is None:
+            return 1.0 if reply.sentences or not recorded.sentences else 0.0
+        if judge is None:
+            raise ValueError(
+                f"the reply to {recorded.request!r} can only be scored by the "
+                "teacher's judge: the answer was recorded with the teacher's reply"
+            )
+        parts = judge(reply, recorded.teacher)
+        return 1.0 if answers_what_items_hold(parts) else 0.0
     repeated = max(
         (
             _token_f1(sentence.text, uncited)
@@ -2221,15 +2246,17 @@ def _writer_with_examples(accepted: list, rejected: list, teacher_lm):
 
     Examples are picked from ``accepted``. While a shape is short of
     examples the teacher's reply to each of the ``rejected`` requests in turn
-    is offered: the one recorded with the answer, else what the stock writer
-    writes on the LM ``teacher_lm()`` builds, which is called at most once.
-    A reply scoring ``TEACHER_EXAMPLE_MIN_SCORE`` or more against the answer
-    that was rejected becomes an example.
+    is offered. The reply recorded with an answer is offered when the judged
+    parts say it states every part the items hold and no other. An answer
+    recorded alone has the stock writer answer on the LM ``teacher_lm()``
+    builds, which is called at most once, and that reply is offered when it
+    scores ``TEACHER_EXAMPLE_MIN_SCORE`` or more against the rejected answer.
     """
     import dspy
 
     from cogniverse_agents.optimizer.cited_answer_examples import (
         pick_examples,
+        teacher_answers_what_items_hold,
         written_reply,
     )
 
@@ -2239,14 +2266,17 @@ def _writer_with_examples(accepted: list, rejected: list, teacher_lm):
         if not picked.has_room():
             break
         reply = recorded.teacher
-        if reply is None:
+        if reply is not None:
+            usable = teacher_answers_what_items_hold(recorded.parts)
+        else:
             if lm is None:
                 lm = teacher_lm()
             with dspy.context(lm=lm):
                 reply = written_reply(
                     _served_module(CITED_ANSWER), recorded.request, recorded.items
                 )
-        if _written_answer_score(reply, recorded) >= TEACHER_EXAMPLE_MIN_SCORE:
+            usable = _written_answer_score(reply, recorded) >= TEACHER_EXAMPLE_MIN_SCORE
+        if usable:
             picked.offer(reply)
     module = _served_module(CITED_ANSWER)
     module.writer.demos = picked.in_order()
@@ -2306,16 +2336,18 @@ async def _optimize_cited_answer(
     the teacher's replies to the requests it answered badly.
 
     The high-scoring rows are answers the citation check accepted, the
-    low-scoring rows answers it rejected or answers the teacher answered more
-    of. The newest quarter of the high rows and the later half of the low
-    ones are held out as probes; what is served is scored on them first and
-    nothing more is done when it is at the tenant's ceiling. Otherwise
-    examples are picked from the remaining high rows and the teacher's
-    replies to the remaining low ones (``_writer_with_examples``), cut to
-    what fits the served window, and the writer carrying them is promoted
-    only when the tenant's gate finds it enough above the served score on the
-    same probes. Scoring runs on the LM that serves the writer; only the
-    teacher's replies come from the tenant's teacher endpoint.
+    low-scoring rows answers it rejected or answers the teacher judged to
+    leave out a part the items hold or to state one they do not. The newest
+    quarter of the high rows and the later half of the low ones are held out
+    as probes; what is served is scored on them first and nothing more is
+    done when it is at the tenant's ceiling. Otherwise examples are picked
+    from the remaining high rows and the teacher's replies to the remaining
+    low ones (``_writer_with_examples``), cut to what fits the served window,
+    and the writer carrying them is promoted only when the tenant's gate
+    finds it enough above the served score on the same probes. Replies are
+    written on the LM that serves the writer; the tenant's teacher endpoint
+    writes the examples it is asked for and judges every reply to a probe
+    recorded with the teacher's reply.
     """
 
     from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
@@ -2335,15 +2367,34 @@ async def _optimize_cited_answer(
     )
     gate = _promotion_gate_from_config(tenant_id, config_manager)
     writer_lm = _cited_answer_lm(config_manager, tenant_id)
+    built_teacher: list = []
 
     def teacher_lm():
         from cogniverse_foundation.config.utils import get_config
 
-        return teacher_lm_or_raise(
-            get_config(
-                tenant_id=tenant_id, config_manager=config_manager
-            ).get_llm_config()
+        if not built_teacher:
+            built_teacher.append(
+                teacher_lm_or_raise(
+                    get_config(
+                        tenant_id=tenant_id, config_manager=config_manager
+                    ).get_llm_config()
+                )
+            )
+        return built_teacher[0]
+
+    def judge(reply, teacher_reply) -> tuple:
+        import dspy
+
+        from cogniverse_agents.optimizer.cited_answer_examples import (
+            AnswerPartsModule,
+            judged_parts,
         )
+
+        with dspy.context(lm=teacher_lm()):
+            return judged_parts(AnswerPartsModule(), reply, teacher_reply)
+
+    holdout = [AnswerProbe(recorded, judge) for recorded in holdout]
+    rejected_probes = [AnswerProbe(recorded, judge) for recorded in rejected_probes]
 
     try:
         artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
@@ -3432,17 +3483,20 @@ def _probe_set_score(module, holdout, negatives, agent_name: str) -> float:
     Held-out positives contribute ``_probe_score`` against the labeled output;
     negatives contribute ``1 - F1`` against the recorded failing output, so a
     module is rewarded for not reproducing it. The answer writer's probes are
-    recorded answers, each scored by ``_written_answer_score``. The baseline
-    and the candidate are each scored by one call over the same probes.
+    ``AnswerProbe`` recorded answers, each scored by ``_written_answer_score``.
+    The baseline and the candidate are each scored by one call over the same
+    probes.
     """
     if agent_name == CITED_ANSWER:
         from cogniverse_agents.optimizer.cited_answer_examples import written_reply
 
         scores = [
             _written_answer_score(
-                written_reply(module, recorded.request, recorded.items), recorded
+                written_reply(module, probe.recorded.request, probe.recorded.items),
+                probe.recorded,
+                probe.judge,
             )
-            for recorded in (*holdout, *negatives)
+            for probe in (*holdout, *negatives)
         ]
         if not scores:
             raise ValueError(f"no probes to score the {agent_name} module on")

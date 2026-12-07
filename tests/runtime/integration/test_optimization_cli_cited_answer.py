@@ -5,7 +5,8 @@ the Phoenix container the module owns. The writer's LM is an endpoint that
 publishes a context window, counts tokens and answers each request from what
 the request holds: a rejected kind of request is answered with an uncited
 sentence, and a short kind with no sentence, unless the prompt carries worked
-examples. The teacher is a second endpoint that answers what the items hold.
+examples. The teacher is a second endpoint that answers what the items hold
+and judges a pair of answers on whether each has a sentence.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import asyncio
 import json
 import threading
 import uuid
+from collections import Counter
 from pathlib import Path
 
 import dspy
@@ -34,6 +36,8 @@ from cogniverse_runtime.optimization_cli import (
 )
 from cogniverse_runtime.quality_monitor import AgentType, Verdict
 from tests.runtime.integration.test_quality_monitor_cited_answer import (
+    FIRST_ANSWER,
+    SECOND_ANSWER,
     _monitor,
     _wait_for_answers,
 )
@@ -49,6 +53,10 @@ TEACHER_MODEL = "stub-teacher"
 MAX_TOKENS = 400
 UNCITED = "Who repaired it is not in the items."
 REJECTED_CHECK = f"a sentence cites no item: '{UNCITED}'"
+# What the served judge names the two things a request here can ask for: the
+# item holds the first and never the second.
+WHEN = "when the gate was repaired"
+WHO = "who repaired the gate"
 
 
 def _item(marker: str, padding: int = 0) -> str:
@@ -109,16 +117,61 @@ def _writer_reply(examples_help: bool):
     return reply
 
 
+def _judged_pair(turn: str) -> str:
+    """The teacher's verdict on the two answers in ``turn``: an answer states
+    when the gate was repaired if it has a sentence, and nothing says who
+    repaired it."""
+    asked = turn.split("\n")[1]
+    first, rest = turn.split(FIRST_ANSWER)[1].split(SECOND_ANSWER)
+    second = rest.split("\n\n")[0]
+    parts = [
+        {
+            "asks": WHEN,
+            "in_items": True,
+            "first": not first.startswith("(no sentence)"),
+            "second": not second.startswith("(no sentence)"),
+        }
+    ]
+    if asked.startswith("when and"):
+        parts.append({"asks": WHO, "in_items": False, "first": False, "second": False})
+    return json.dumps({"parts": parts})
+
+
 def _teacher_reply(body: dict) -> str:
     """The teacher's answer to one request: what the item holds, and the
-    rest named missing."""
-    asked = body["messages"][-1]["content"].split("\n")[1]
+    rest named missing. A pair of answers is judged instead."""
+    turn = body["messages"][-1]["content"]
+    if FIRST_ANSWER in turn:
+        return _judged_pair(turn)
+    asked = turn.split("\n")[1]
     marker = asked.rsplit(" ", 1)[-1]
     if asked.startswith("who repaired"):
         return json.dumps(_unanswered(asked))
     if asked.startswith("when and"):
         return json.dumps(_partial(marker))
     return json.dumps(_answered(marker))
+
+
+def _teacher_asked(stub) -> dict[str, list[str]]:
+    """The requests the teacher was asked to answer and to judge."""
+    asked: dict[str, list[str]] = {"written": [], "judged": []}
+    for body in stub.posted("/v1/chat/completions"):
+        turn = body["messages"][-1]["content"]
+        asked["judged" if FIRST_ANSWER in turn else "written"].append(
+            turn.split("\n")[1]
+        )
+    return {kind: sorted(requests) for kind, requests in asked.items()}
+
+
+def _answers_judged(stub, request: str) -> set[frozenset[str]]:
+    """Each pair of answers the teacher was sent to judge for ``request``."""
+    pairs = set()
+    for body in stub.posted("/v1/chat/completions"):
+        turn = body["messages"][-1]["content"]
+        if FIRST_ANSWER in turn and turn.split("\n")[1] == request:
+            first, rest = turn.split(FIRST_ANSWER)[1].split(SECOND_ANSWER)
+            pairs.add(frozenset((first, rest.split("\n\n")[0])))
+    return pairs
 
 
 def _row(
@@ -128,6 +181,7 @@ def _row(
     check: str,
     padding: int = 0,
     teacher: dict | None = None,
+    parts: list[dict] | None = None,
 ):
     marker = request.rsplit(" ", 1)[-1]
     value = {
@@ -139,6 +193,7 @@ def _row(
     }
     if teacher is not None:
         value["teacher"] = {**teacher, "check": CITED_ANSWER_CHECK_ACCEPTED}
+        value["parts"] = parts
     return {
         "agent": "cited_answer",
         "category": category,
@@ -163,7 +218,7 @@ def _rejected_row(request: str) -> dict:
 
 def _short_row(request: str) -> dict:
     """An accepted answer with no sentence to a request the teacher answered
-    in part from the same item."""
+    in part from the same item, judged to leave out what the item holds."""
     marker = request.rsplit(" ", 1)[-1]
     return _row(
         "low_scoring",
@@ -171,6 +226,10 @@ def _short_row(request: str) -> dict:
         _unanswered(request),
         CITED_ANSWER_CHECK_ACCEPTED,
         teacher=_partial(marker),
+        parts=[
+            {"asks": WHEN, "in_items": True, "answer": False, "teacher": True},
+            {"asks": WHO, "in_items": False, "answer": False, "teacher": False},
+        ],
     )
 
 
@@ -709,9 +768,9 @@ async def test_a_teacher_that_is_down_fails_the_run_and_promotes_nothing(
 async def test_answers_short_of_the_teacher_train_the_writer_on_its_replies(
     real_telemetry, phoenix_container, writer_endpoint
 ):
-    """Low rows that passed the citation check but answered less than the
-    teacher did: the teacher's recorded replies are the examples, and a
-    probe is passed only by answering as much as the teacher."""
+    """Low rows that passed the citation check but left out what the item
+    holds: the teacher's recorded replies are the examples, and a probe is
+    passed only by a reply the teacher judges to state what the item holds."""
     stub = writer_endpoint(_writer_reply(examples_help=True))
     tenant_id = _tenant(real_telemetry, "short")
     rows = [
@@ -755,8 +814,19 @@ async def test_answers_short_of_the_teacher_train_the_writer_on_its_replies(
         ],
         "missing": "who repaired gate s9",
     }
-    # Every example the teacher gave was recorded with its row: it was not asked.
-    assert writer_endpoint.teacher.received == []
+    # Every example the teacher gave was recorded with its row: it wrote
+    # nothing, and judged the served and the candidate reply to each probe.
+    assert _teacher_asked(writer_endpoint.teacher) == {
+        "written": [],
+        "judged": ["when and by whom s3"] * 2 + ["when and by whom s4"] * 2,
+    }
+    teachers = (
+        "The gate s3 was repaired on Tuesday.\nStill to find: who repaired gate s3"
+    )
+    assert _answers_judged(writer_endpoint.teacher, "when and by whom s3") == {
+        frozenset(("(no sentence)\nStill to find: when and by whom s3", teachers)),
+        frozenset((teachers,)),
+    }
     demos = _served_demos(
         await _manager(real_telemetry, tenant_id).load_prompts("cited_answer_agent")
     )
@@ -765,6 +835,146 @@ async def test_answers_short_of_the_teacher_train_the_writer_on_its_replies(
         ("when and by whom s1", "who repaired gate s1"),
         ("when was it repaired a4", ""),
         ("when and by whom s2", "who repaired gate s2"),
+    ]
+
+
+async def test_a_judge_that_is_down_fails_the_run_and_promotes_nothing(
+    real_telemetry, phoenix_container, writer_endpoint
+):
+    """Every example is recorded with its row, so the teacher is first needed
+    to judge the served writer's reply to a probe."""
+    stub = writer_endpoint(_writer_reply(examples_help=True))
+    tenant_id = _tenant(real_telemetry, "nojudge")
+    rows = [
+        _accepted_row(request, padding)
+        for request, padding in ACCEPTED_REQUESTS
+        if request.startswith("when was")
+    ] + [_short_row(f"when and by whom s{n}") for n in range(1, 5)]
+    dataset = _store_trigger(phoenix_container, rows)
+    teacher_base = writer_endpoint.teacher.api_base
+    writer_endpoint.teacher.close()
+    writer_endpoint.closed.append(writer_endpoint.teacher)
+
+    trained = await _train(tenant_id, dataset, phoenix_container)
+
+    assert trained == {
+        "status": "failed",
+        "error": (
+            f"RuntimeError: LLM teacher endpoint {teacher_base} is unreachable; "
+            "DSPy bootstrap requires it to generate demonstrations. Enable "
+            "inference.vllm_llm_teacher and wait for the pod to report ready."
+        ),
+    }
+    # The served writer answered the held-out accepted request and the first
+    # probe the teacher has to judge; nothing was written after that.
+    assert [_asked(request) for request in _chat_requests(stub)] == [
+        "when was it repaired a5",
+        "when and by whom s3",
+    ]
+    manager = _manager(real_telemetry, tenant_id)
+    assert await manager.load_prompts("cited_answer_agent") is None
+    assert await manager.load_experiments("cited_answer_agent") == []
+
+
+async def test_answers_the_teacher_judges_incomplete_train_the_writer_that_serves_them(
+    real_telemetry, phoenix_container, writer_endpoint
+):
+    """The whole loop with the teacher in it: the served writer's answers are
+    recorded, the monitor has the teacher answer and judge each, the answers
+    that leave out what the item holds are stored with the teacher's replies,
+    the triggered run promotes a writer carrying those replies, and the next
+    request is answered by it."""
+    stub = writer_endpoint(_writer_reply(examples_help=True))
+    tenant_id = _tenant(real_telemetry, "judged")
+    requests = [f"when was it repaired g{n}" for n in range(8)] + [
+        f"when and by whom k{n}" for n in range(4)
+    ]
+
+    replies = [
+        await _served_answer(real_telemetry, tenant_id, stub, request)
+        for request in requests
+    ]
+    real_telemetry.force_flush(timeout_millis=10000)
+    await _wait_for_answers(tenant_id, 12)
+    teacher_lm = create_dspy_lm(
+        LLMEndpointConfig(
+            model=f"openai/{TEACHER_MODEL}",
+            api_base=writer_endpoint.teacher.api_base,
+            max_tokens=MAX_TOKENS,
+            num_retries=0,
+        )
+    )
+    monitor = _monitor(real_telemetry, tenant_id, answer_teacher=lambda: teacher_lm)
+    try:
+        live = await monitor.evaluate_live_traffic()
+        verdicts = monitor.check_thresholds(None, live)
+        dataset = await monitor._store_trigger_dataset(
+            monitor._build_trigger([AgentType.CITED_ANSWER], None, live)
+        )
+    finally:
+        await monitor.close()
+    checked = _teacher_asked(writer_endpoint.teacher)
+    trained = await _train(tenant_id, dataset, phoenix_container)
+    after = await _served_answer(real_telemetry, tenant_id, stub, "when and by whom k9")
+
+    assert [reply["status"] for reply in replies] == ["written"] * 8 + [
+        "unanswered"
+    ] * 4
+    result = live.agent_results[AgentType.CITED_ANSWER]
+    assert (live.failed, result.score, result.sample_count) == (
+        {},
+        pytest.approx(8 / 12),
+        12,
+    )
+    assert sorted(
+        (example["query"], example["explanation"])
+        for example in result.low_scoring_examples
+    ) == [
+        (f"when and by whom k{n}", f"leaves out what the items hold: {WHEN}")
+        for n in range(4)
+    ]
+    assert verdicts == {AgentType.CITED_ANSWER: Verdict.OPTIMIZE}
+    assert checked == {"written": sorted(requests), "judged": sorted(requests)}
+    assert trained == {
+        "status": "success",
+        "training_examples": 6,
+        "holdout_examples": 2,
+        "negative_probes": 2,
+        "examples": {
+            "picked": {"answered": 2, "partial": 2, "unanswered": 0},
+            "kept": 4,
+        },
+        "served": {
+            "served_agent": "cited_answer_agent",
+            "version": 1,
+            "active": True,
+            "promoted": True,
+            "baseline_score": 0.5,
+            "candidate_score": 1.0,
+        },
+    }
+    assert after == {
+        "status": "written",
+        "text": "The gate k9 was repaired on Tuesday. [1]",
+        "sentences": _partial("k9")["sentences"],
+        "sources": [
+            {"n": 1, "source": "document", "id": "doc-k9", "title": "Gate log k9"}
+        ],
+        "missing": "who repaired gate k9",
+    }
+    # The run wrote nothing with the teacher: its examples were stored with
+    # the rows. It judged the served and the candidate reply to four probes.
+    trained_with = _teacher_asked(writer_endpoint.teacher)
+    assert trained_with["written"] == checked["written"]
+    assert sorted(Counter(trained_with["judged"]).values()) == [1] * 8 + [3] * 4
+    demos = _served_demos(
+        await _manager(real_telemetry, tenant_id).load_prompts("cited_answer_agent")
+    )
+    assert sorted((demo["request"][:-1], demo["missing"][:-1]) for demo in demos) == [
+        ("when and by whom k", "who repaired gate k"),
+        ("when and by whom k", "who repaired gate k"),
+        ("when was it repaired g", ""),
+        ("when was it repaired g", ""),
     ]
 
 
