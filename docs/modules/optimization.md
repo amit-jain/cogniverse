@@ -702,9 +702,11 @@ splits each agent's rows into `low_scoring`/`high_scoring` by `category`, and fo
 answers the citation check accepted falls below `cited_answer_accept_floor`; the trigger dataset's
 high-scoring rows are then its accepted answers and its low-scoring rows the rejected ones, each
 holding the request, the numbered items the writer read, what it wrote and the check's outcome
-(`recorded_answer`). A row may also hold the teacher's reply to the same request from the same
-items (`teacher`); an accepted answer the teacher answered more of (`answers_more`: every part
-where the answer named one missing, or a part where it answered none) is a low-scoring row.
+(`recorded_answer`). With `--compare-answers-with-teacher` the monitor also has the teacher answer
+a sample of the accepted answers' requests from the same items, so a row may hold the teacher's
+reply (`teacher`), and an accepted answer the teacher answered more of (`answers_more`: every part
+where the answer named one missing, or a part where it answered none) scores 0.0 and is a
+low-scoring row.
 `_optimize_cited_answer` scores on the LM that serves the writer (`_cited_answer_lm`: the semantic
 router's answer entry, or the writer's endpoint when routing is off); only the teacher's replies
 come from the tenant's teacher endpoint:

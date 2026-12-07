@@ -189,6 +189,7 @@ Monitor configuration (Helm values under `runtime.qualityMonitor.*`):
 | `goldenIntervalSeconds` | `7200` | Seconds between golden set evaluations (2h) |
 | `liveIntervalSeconds` | `14400` | Seconds between live traffic evaluations (4h) |
 | `liveSampleCount` | `20` | Number of spans sampled per agent for live eval |
+| `compareAnswersWithTeacher` | `false` | Also have the teacher answer the sampled written answers; one it answered more of counts against the writer. Needs a teacher that serves between optimization runs |
 | `goldenDatasetPath` | `/app/data/quality-monitor/golden_dataset.json` | Path to golden evaluation dataset JSON, mounted from a ConfigMap |
 
 CLI equivalent:

@@ -2,7 +2,8 @@
 
 The answers are written by the real ``CitedAnswerAgent`` through the real
 telemetry manager, so what the monitor scores is the span production emits.
-No judge is reachable: the monitor's judge endpoint is a dead port.
+No judge is reachable: the monitor's judge endpoint is a dead port. Where a
+teacher is compared with, it is an LM endpoint the test serves.
 """
 
 from __future__ import annotations
@@ -24,14 +25,18 @@ from cogniverse_agents.cited_answer_agent import (
 )
 from cogniverse_agents.search_plan_agent import FoundItem
 from cogniverse_evaluation.span_evaluator import SpanEvaluator
+from cogniverse_foundation.config.llm_factory import create_dspy_lm
+from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.telemetry.config import SPAN_NAME_CITED_ANSWER
 from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACCEPTED
-from cogniverse_runtime.optimization_cli import _trigger_frame
+from cogniverse_runtime.optimization_cli import _recorded_answers, _trigger_frame
 from cogniverse_runtime.quality_monitor import (
+    ANSWER_SHORT_OF_TEACHER,
     AgentType,
     QualityMonitor,
     Verdict,
 )
+from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 from tests.utils.recorded_endpoints import recorded_completion_lm
 
 pytestmark = pytest.mark.integration
@@ -56,6 +61,8 @@ REJECTED = {
 REJECTED_CHECK = (
     "a sentence cites no item: 'Who repaired it is not specified in the items.'"
 )
+UNANSWERED = {"sentences": [], "missing": "when the gate was repaired"}
+TEACHER_MODEL = "stub-teacher"
 
 
 def _tenant(real_telemetry, name: str) -> str:
@@ -116,8 +123,9 @@ async def _wait_for_answers(tenant_id: str, count: int, deadline_s: float = 90.0
     raise AssertionError(f"{seen} of {count} written answers reached Phoenix")
 
 
-def _monitor(real_telemetry, tenant_id: str, phoenix: str | None = None):
+def _monitor(real_telemetry, tenant_id: str, phoenix: str | None = None, **settings):
     return QualityMonitor(
+        **settings,
         tenant_id=tenant_id,
         search_profile=None,
         runtime_url="http://127.0.0.1:9",
@@ -130,33 +138,68 @@ def _monitor(real_telemetry, tenant_id: str, phoenix: str | None = None):
     )
 
 
-def _stored_rows(real_telemetry, dataset: str) -> list[dict]:
-    """The dataset's rows as a triggered run reads them."""
+def _phoenix_client(real_telemetry):
     from phoenix.client import Client
 
-    frame = _trigger_frame(
-        Client(base_url=real_telemetry.config.provider_config["http_endpoint"]),
-        dataset,
-    )
-    return frame.to_dict("records")
+    return Client(base_url=real_telemetry.config.provider_config["http_endpoint"])
 
 
-def _recorded(reply: dict, check: str) -> dict:
+def _stored_rows(real_telemetry, dataset: str) -> list[dict]:
+    """The dataset's rows as a triggered run reads them."""
+    return _trigger_frame(_phoenix_client(real_telemetry), dataset).to_dict("records")
+
+
+def _recorded(reply: dict, check: str, teacher: dict | None = None) -> dict:
     sentences = reply["sentences"]
     text = " ".join(
         f"{sentence['text']} {''.join(f'[{n}]' for n in sentence['cites'])}"
         for sentence in sentences
     )
-    return {
-        "results": [],
-        "value": {
-            "items": [ITEM_LINE],
-            "sentences": sentences,
-            "text": text,
-            "missing": "",
-            "check": check,
-        },
+    value = {
+        "items": [ITEM_LINE],
+        "sentences": sentences,
+        "text": text,
+        "missing": reply["missing"],
+        "check": check,
     }
+    if teacher is not None:
+        value["teacher"] = {**teacher, "check": CITED_ANSWER_CHECK_ACCEPTED}
+    return {"results": [], "value": value}
+
+
+@pytest.fixture
+def teacher():
+    """``serve(reply)`` serves a teacher answering every request with
+    ``reply`` and returns ``(endpoint, build)``: ``build()`` is its LM."""
+    stubs = []
+
+    def serve(reply: dict):
+        stub = serve_llm_endpoint(
+            model=TEACHER_MODEL,
+            context_window=100_000,
+            reply=lambda body: json.dumps(reply),
+        )
+        stubs.append(stub)
+        lm = create_dspy_lm(
+            LLMEndpointConfig(
+                model=f"openai/{TEACHER_MODEL}",
+                api_base=stub.api_base,
+                max_tokens=400,
+                num_retries=0,
+            )
+        )
+        return stub, lambda: lm
+
+    yield serve
+    for stub in stubs:
+        stub.close()
+
+
+def _asked_of(stub) -> list[str]:
+    return sorted(
+        body["messages"][-1]["content"].split("\n")[1]
+        for body in stub.posted("/v1/chat/completions")
+    )
 
 
 def _by_query(examples: list[dict]) -> dict[str, dict]:
@@ -318,3 +361,172 @@ async def test_a_phoenix_that_is_down_fails_the_check(real_telemetry):
         await monitor.close()
 
     assert str(raised.value) == "All connection attempts failed"
+
+
+async def test_an_answer_the_teacher_answers_more_of_counts_against_the_writer(
+    real_telemetry, teacher
+):
+    tenant_id = _tenant(real_telemetry, "short")
+    replies = [ACCEPTED] * 6 + [UNANSWERED] * 4 + [REJECTED] * 2
+    await _write_answers(real_telemetry, tenant_id, replies)
+    await _wait_for_answers(tenant_id, 12)
+    stub, build = teacher(ACCEPTED)
+
+    monitor = _monitor(real_telemetry, tenant_id, answer_teacher=build)
+    try:
+        live = await monitor.evaluate_live_traffic()
+        verdicts = monitor.check_thresholds(None, live)
+        dataset = await monitor._store_trigger_dataset(
+            monitor._build_trigger([AgentType.CITED_ANSWER], None, live)
+        )
+    finally:
+        await monitor.close()
+
+    result = live.agent_results[AgentType.CITED_ANSWER]
+    assert (live.failed, result.score, result.sample_count) == ({}, 0.5, 12)
+    assert _by_query(result.high_scoring_examples) == {
+        f"request {n}": {
+            "agent": "cited_answer",
+            "score": 1.0,
+            "explanation": CITED_ANSWER_CHECK_ACCEPTED,
+            "output": _recorded(ACCEPTED, CITED_ANSWER_CHECK_ACCEPTED, ACCEPTED),
+        }
+        for n in range(6)
+    }
+    assert _by_query(result.low_scoring_examples) == {
+        **{
+            f"request {n}": {
+                "agent": "cited_answer",
+                "score": 0.0,
+                "explanation": ANSWER_SHORT_OF_TEACHER,
+                "output": _recorded(UNANSWERED, CITED_ANSWER_CHECK_ACCEPTED, ACCEPTED),
+            }
+            for n in range(6, 10)
+        },
+        **{
+            f"request {n}": {
+                "agent": "cited_answer",
+                "score": 0.0,
+                "explanation": REJECTED_CHECK,
+                "output": _recorded(REJECTED, REJECTED_CHECK),
+            }
+            for n in range(10, 12)
+        },
+    }
+    assert verdicts == {AgentType.CITED_ANSWER: Verdict.OPTIMIZE}
+    # The teacher was asked each accepted answer's request once, from the
+    # stock prompt; the rejected two were not sent.
+    assert _asked_of(stub) == sorted(f"request {n}" for n in range(10))
+    assert {len(body["messages"]) for body in stub.posted("/v1/chat/completions")} == {
+        2
+    }
+    # A triggered run reads the stored rows back with the teacher's replies.
+    rows = _trigger_frame(_phoenix_client(real_telemetry), dataset)
+    low = _recorded_answers(rows[rows["category"] == "low_scoring"])
+    assert sorted(
+        (answer.request, answer.accepted, answer.short_of_teacher) for answer in low
+    ) == sorted(
+        [(f"request {n}", True, True) for n in range(6, 10)]
+        + [(f"request {n}", False, False) for n in range(10, 12)]
+    )
+
+
+async def test_the_sample_size_bounds_what_the_teacher_is_asked(
+    real_telemetry, teacher
+):
+    tenant_id = _tenant(real_telemetry, "sampled")
+    await _write_answers(real_telemetry, tenant_id, [UNANSWERED] * 12)
+    await _wait_for_answers(tenant_id, 12)
+    stub, build = teacher(UNANSWERED)
+
+    monitor = _monitor(
+        real_telemetry, tenant_id, answer_teacher=build, live_sample_count=5
+    )
+    try:
+        live = await monitor.evaluate_live_traffic()
+    finally:
+        await monitor.close()
+
+    result = live.agent_results[AgentType.CITED_ANSWER]
+    # The teacher answered no more than the writer did: nothing is short.
+    assert (result.score, result.sample_count) == (1.0, 5)
+    asked = _asked_of(stub)
+    assert len(asked) == 5
+    assert sorted(set(asked)) == asked
+    assert set(asked) < {f"request {n}" for n in range(12)}
+    assert sorted(_by_query(result.high_scoring_examples)) == asked
+
+
+async def test_a_teacher_that_is_not_serving_leaves_the_writer_unscored(
+    real_telemetry, teacher
+):
+    tenant_id = _tenant(real_telemetry, "noteacher")
+    await _write_answers(real_telemetry, tenant_id, [ACCEPTED] * 12)
+    await _wait_for_answers(tenant_id, 12)
+    stub, build = teacher(ACCEPTED)
+    stub.close()
+
+    def refused():
+        raise RuntimeError("LLM teacher endpoint http://teacher/v1 is unreachable")
+
+    results = []
+    for answer_teacher in (refused, build):
+        monitor = _monitor(real_telemetry, tenant_id, answer_teacher=answer_teacher)
+        try:
+            live = await monitor.evaluate_live_traffic()
+            results.append((live, monitor.check_thresholds(None, live)))
+        finally:
+            await monitor.close()
+
+    (refused_live, refused_verdicts), (down_live, down_verdicts) = results
+    assert (refused_live.agent_results, refused_verdicts) == ({}, {})
+    assert refused_live.failed == {
+        AgentType.CITED_ANSWER: (
+            "RuntimeError: LLM teacher endpoint http://teacher/v1 is unreachable"
+        )
+    }
+    assert (down_live.agent_results, down_verdicts) == ({}, {})
+    assert down_live.failed == {
+        AgentType.CITED_ANSWER: (
+            "InternalServerError: litellm.InternalServerError: "
+            "InternalServerError: OpenAIException - Connection error."
+        )
+    }
+
+
+async def test_two_tenants_compared_at_once_each_ask_only_their_own_teacher(
+    real_telemetry, teacher
+):
+    behind = _tenant(real_telemetry, "behind")
+    level = _tenant(real_telemetry, "level")
+    await _write_answers(real_telemetry, behind, [UNANSWERED] * 10)
+    await _write_answers(real_telemetry, level, [UNANSWERED] * 11)
+    await _wait_for_answers(behind, 10)
+    await _wait_for_answers(level, 11)
+    answers, answers_lm = teacher(ACCEPTED)
+    declines, declines_lm = teacher(UNANSWERED)
+
+    monitors = [
+        _monitor(real_telemetry, behind, answer_teacher=answers_lm),
+        _monitor(real_telemetry, level, answer_teacher=declines_lm),
+    ]
+    barrier = asyncio.Barrier(2)
+
+    async def check(monitor):
+        await barrier.wait()
+        return await monitor.evaluate_live_traffic()
+
+    try:
+        left, right = await asyncio.gather(*(check(monitor) for monitor in monitors))
+    finally:
+        for monitor in monitors:
+            await monitor.close()
+
+    assert (
+        left.agent_results[AgentType.CITED_ANSWER].score,
+        left.agent_results[AgentType.CITED_ANSWER].sample_count,
+        right.agent_results[AgentType.CITED_ANSWER].score,
+        right.agent_results[AgentType.CITED_ANSWER].sample_count,
+    ) == (0.0, 10, 1.0, 11)
+    assert _asked_of(answers) == sorted(f"request {n}" for n in range(10))
+    assert _asked_of(declines) == sorted(f"request {n}" for n in range(11))

@@ -889,6 +889,89 @@ def test_without_a_seed_path_or_a_golden_set_the_probe_is_skipped_with_a_warning
     ]
 
 
+def test_the_teacher_comparison_is_off_unless_asked_for(patched):
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    assert _StubMonitor.instances[-1].kwargs["answer_teacher"] is None
+
+
+def test_asked_for_the_monitor_gets_the_tenants_teacher(patched):
+    asked = []
+
+    def teacher(tenant_id, config_manager):
+        asked.append((tenant_id, type(config_manager)))
+        return "the tenant's teacher"
+
+    patched.setattr(qm, "_answer_teacher", teacher)
+
+    assert (
+        _main_exit(patched, [*_BASE, "--once", "--compare-answers-with-teacher"]) == 0
+    )
+    assert asked == [("acme:acme", _StubConfigManager)]
+    assert _StubMonitor.instances[-1].kwargs["answer_teacher"] == "the tenant's teacher"
+
+
+class TestTheTenantsTeacher:
+    """``_answer_teacher`` against a served teacher endpoint."""
+
+    @staticmethod
+    def _published(tmp_path, monkeypatch, api_base: str):
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.llm_config import _load_config
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        config = _load_config()
+        config["llm_config"]["teacher"] = {
+            **config["llm_config"]["teacher"],
+            "model": "openai/stub-teacher",
+            "api_base": api_base,
+            "max_tokens": 64,
+            "num_retries": 0,
+        }
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(config))
+        monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
+        return ConfigManager(store=InMemoryConfigStore())
+
+    def test_it_builds_the_lm_of_the_teacher_endpoint_the_tenant_configures(
+        self, tmp_path, monkeypatch
+    ):
+        from tests.utils.llm_endpoint_stub import serve_llm_endpoint
+
+        stub = serve_llm_endpoint(
+            model="stub-teacher", context_window=8192, reply=lambda body: "pong"
+        )
+        try:
+            build = qm._answer_teacher(
+                "acme:acme", self._published(tmp_path, monkeypatch, stub.api_base)
+            )
+            replies = build()(messages=[{"role": "user", "content": "ping"}])
+        finally:
+            stub.close()
+
+        assert replies == ["pong"]
+        assert [
+            (body["model"], body["messages"])
+            for body in stub.posted("/v1/chat/completions")
+        ] == [("stub-teacher", [{"role": "user", "content": "ping"}])]
+
+    def test_a_teacher_that_is_not_serving_is_refused_when_it_is_built(
+        self, tmp_path, monkeypatch
+    ):
+        api_base = "http://127.0.0.1:9/v1"
+        build = qm._answer_teacher(
+            "acme:acme", self._published(tmp_path, monkeypatch, api_base)
+        )
+
+        with pytest.raises(RuntimeError) as raised:
+            build()
+
+        assert str(raised.value) == (
+            f"LLM teacher endpoint {api_base} is unreachable; DSPy bootstrap "
+            "requires it to generate demonstrations. Enable "
+            "inference.vllm_llm_teacher and wait for the pod to report ready."
+        )
+
+
 class TestTheWrittenAnswerFloorFromConfig:
     @staticmethod
     def _published(tmp_path, monkeypatch, triggers: dict):

@@ -1791,7 +1791,8 @@ cited_answer_accept_floor: float = 0.95
 
 `live_floor(agent)` is the live score below which an agent is optimized:
 `cited_answer_accept_floor` for `CITED_ANSWER` (the share of written answers
-the citation check accepted), `live_score_floor` for every other agent. The
+the citation check accepted and, when the monitor compares with the teacher,
+the teacher did not answer more of), `live_score_floor` for every other agent. The
 monitor CLI sets `cited_answer_accept_floor` from the tenant's
 `automation_rules.optimization_triggers.cited_answer_accept_floor`.
 

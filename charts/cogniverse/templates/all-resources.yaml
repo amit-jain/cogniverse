@@ -735,6 +735,12 @@ spec:
         - {{ .Values.runtime.qualityMonitor.liveIntervalSeconds | quote }}
         - "--live-sample-count"
         - {{ .Values.runtime.qualityMonitor.liveSampleCount | quote }}
+        {{- if .Values.runtime.qualityMonitor.compareAnswersWithTeacher }}
+        {{- if and (not .Values.inference.vllm_llm_teacher.externalUrl) (or (not .Values.inference.vllm_llm_teacher.enabled) (include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher)) }}
+        {{- fail "runtime.qualityMonitor.compareAnswersWithTeacher needs a teacher that serves between optimization runs: set inference.vllm_llm_teacher.replicaCount above 0 or its externalUrl" }}
+        {{- end }}
+        - "--compare-answers-with-teacher"
+        {{- end }}
         {{- if .Values.runtime.qualityMonitor.goldenDatasetPath }}
         - "--golden-dataset-path"
         - {{ .Values.runtime.qualityMonitor.goldenDatasetPath | quote }}

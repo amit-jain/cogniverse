@@ -779,6 +779,23 @@ async def _run_quality_monitor_iteration(
         await monitor.close()
 
 
+def _answer_teacher(tenant_id: str, config_manager):
+    """Builds the tenant's teacher LM, refusing when its endpoint is not
+    serving; called once per live evaluation."""
+
+    def build():
+        from cogniverse_foundation.config.utils import get_config
+        from cogniverse_runtime.optimization_cli import teacher_lm_or_raise
+
+        return teacher_lm_or_raise(
+            get_config(
+                tenant_id=tenant_id, config_manager=config_manager
+            ).get_llm_config()
+        )
+
+    return build
+
+
 def main():
     parser = argparse.ArgumentParser(description="Cogniverse Quality Monitor")
     parser.add_argument("--tenant-id", required=True, help="Tenant ID to monitor")
@@ -845,6 +862,16 @@ def main():
         type=int,
         default=20,
         help="Number of spans to sample per agent for live eval",
+    )
+    parser.add_argument(
+        "--compare-answers-with-teacher",
+        action="store_true",
+        help=(
+            "Also compare a sample of --live-sample-count written answers per "
+            "live evaluation with the teacher's reply to the same request, "
+            "one teacher call per accepted answer. Needs a teacher endpoint "
+            "that serves between optimization runs."
+        ),
     )
     parser.add_argument(
         "--startup-timeout",
@@ -949,9 +976,12 @@ def main():
     search_profile = None
     trigger_hold_store = None
     thresholds = None
+    answer_teacher = None
     if not one_shot:
         config_manager = _deployment_config_manager()
         trigger_hold_store = config_manager.store
+        if args.compare_answers_with_teacher:
+            answer_teacher = _answer_teacher(args.tenant_id, config_manager)
         thresholds = _quality_thresholds(args.tenant_id, config_manager)
         search_profile = _tenant_search_profile(args.tenant_id, config_manager)
         if golden_queries is not None:
@@ -1019,6 +1049,7 @@ def main():
         workflow_template=workflow_template,
         trigger_hold_store=trigger_hold_store,
         thresholds=thresholds,
+        answer_teacher=answer_teacher,
     )
     monitor = QualityMonitor(**monitor_kwargs)
 

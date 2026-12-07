@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from numbers import Real
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 import pandas as pd
@@ -77,6 +77,9 @@ class Verdict(int, Enum):
 # The first four use the AgentBase.process_span() convention
 # (f"{ClassName}.process"); the rest score the richer cogniverse.* domain
 # spans their agents emit. The registry is the single source of truth.
+# Why a written answer the citation check accepted still scores 0.0.
+ANSWER_SHORT_OF_TEACHER = "the teacher answered more of the request from the same items"
+
 SPAN_NAME_BY_AGENT = {
     agent_type: AGENT_EVALUATORS[agent_type.value].span_name for agent_type in AgentType
 }
@@ -129,11 +132,14 @@ class GoldenEvalResult:
 
 @dataclass
 class LiveEvalResult:
-    """Result of live traffic evaluation across all agents."""
+    """Result of live traffic evaluation across all agents. ``failed`` names
+    each agent whose spans could not be scored, with the error; such an
+    agent has no entry in ``agent_results``."""
 
     timestamp: datetime
     tenant_id: str
     agent_results: Dict[AgentType, AgentEvalResult] = field(default_factory=dict)
+    failed: Dict[AgentType, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -291,6 +297,9 @@ class QualityMonitor:
     golden set is searched on; with none, golden evaluation is skipped.
     ``trigger_hold_store`` is the config store the scheduled loop reads
     trigger holds from before it submits (``quality_trigger_hold``).
+    ``answer_teacher`` builds the tenant's teacher LM; with it, a sample of
+    the written answers is also compared with the teacher's reply to the
+    same request (``_compare_with_teacher``).
 
     Composes existing evaluation infrastructure:
     - SpanEvaluator for pulling/evaluating search spans
@@ -322,6 +331,7 @@ class QualityMonitor:
         search_profile: Optional[str] = None,
         workflow_template: Optional[str] = None,
         trigger_hold_store: Optional[ConfigStore] = None,
+        answer_teacher: Optional[Callable[[], Any]] = None,
     ):
         # Canonical org:tenant form — span writers canonicalize at the request
         # boundary, so every project/dataset name derived here must match.
@@ -340,6 +350,7 @@ class QualityMonitor:
         self.thresholds = thresholds or QualityThresholds()
         self.search_profile = search_profile
         self.workflow_template = workflow_template
+        self.answer_teacher = answer_teacher
         self._telemetry_provider = telemetry_provider
         self._training_decision_model = None
         self._artifact_manager = None
@@ -793,8 +804,10 @@ class QualityMonitor:
             baseline_score = await self._get_agent_baseline(agent_type)
 
             # A score read from the recorded output costs no judge call, so
-            # every span in the window is scored.
-            if get_agent_evaluator(agent_type.value).recorded_score is not None:
+            # every span in the window is scored, unless each also costs a
+            # teacher call.
+            recorded = get_agent_evaluator(agent_type.value).recorded_score
+            if recorded is not None and not self._compares_with_teacher(agent_type):
                 sampled = spans_df
             else:
                 sampled = spans_df.sample(n=min(self.live_sample_count, len(spans_df)))
@@ -805,7 +818,8 @@ class QualityMonitor:
                 )
                 result.agent_results[agent_type] = agent_result
             except Exception as e:
-                logger.warning(f"Live eval failed for {agent_type.value}: {e}")
+                result.failed[agent_type] = f"{type(e).__name__}: {e}"
+                logger.error(f"Live eval failed for {agent_type.value}: {e}")
 
         await self._store_live_eval_result(result)
         return result
@@ -915,6 +929,8 @@ class QualityMonitor:
         # Aggregation below stays serial and in span order for stable output.
         if recorded:
             scored = [_score_recorded(span) for _, span in spans_df.iterrows()]
+            if self._compares_with_teacher(agent_type):
+                scored = await self._compare_with_teacher(scored)
         else:
             scored = await asyncio.gather(
                 *(_score_span(span) for _, span in spans_df.iterrows())
@@ -960,6 +976,60 @@ class QualityMonitor:
             error_rate=error_rate,
             latency_p95_ms=latency_p95,
             judge_failures=judge_failures,
+        )
+
+    def _compares_with_teacher(self, agent_type: AgentType) -> bool:
+        return agent_type is AgentType.CITED_ANSWER and self.answer_teacher is not None
+
+    async def _compare_with_teacher(self, scored: List[Optional[tuple]]) -> list:
+        """Rescore written answers against the teacher's reply to each.
+
+        The teacher answers each accepted answer's request from the same
+        items, through the stock writer and the citation check. Its reply is
+        stored beside the answer under ``teacher``, and an answer the teacher
+        answered more of scores 0.0 with ``ANSWER_SHORT_OF_TEACHER`` as its
+        explanation. A rejected answer keeps its score and is not sent.
+
+        Raises whatever building or calling the teacher raises: a teacher
+        that is not serving leaves the writer unscored for the cycle and
+        named in the result's ``failed``.
+        """
+        import dspy
+
+        from cogniverse_agents.cited_answer_agent import CitedAnswerModule
+        from cogniverse_agents.optimizer.cited_answer_examples import (
+            answers_more,
+            recorded_answer,
+            reply_value,
+            written_reply,
+        )
+
+        teacher_lm = await asyncio.to_thread(self.answer_teacher)
+
+        def compare(item: Optional[tuple]) -> Optional[tuple]:
+            if item is None:
+                return None
+            score, example, outputs = item
+            answer = recorded_answer(example["query"], outputs)
+            if not answer.accepted:
+                return item
+            with dspy.context(lm=teacher_lm):
+                reply = written_reply(CitedAnswerModule(), answer.request, answer.items)
+            outputs = {
+                **outputs,
+                "value": {**outputs["value"], "teacher": reply_value(reply)},
+            }
+            if answers_more(reply, answer):
+                example = {
+                    **example,
+                    "score": 0.0,
+                    "explanation": ANSWER_SHORT_OF_TEACHER,
+                }
+                return 0.0, example, outputs
+            return score, example, outputs
+
+        return list(
+            await asyncio.gather(*(asyncio.to_thread(compare, item) for item in scored))
         )
 
     @staticmethod
