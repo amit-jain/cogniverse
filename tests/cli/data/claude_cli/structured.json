@@ -1,0 +1,113 @@
+{
+ "api_error_status": null,
+ "credential_expires_at": "2000-01-01T00:00:00.000Z",
+ "duration_api_ms": 1424,
+ "duration_ms": 2222,
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "fast_mode_state": "off",
+ "first_content_frame_ms": 1609,
+ "is_error": false,
+ "modelUsage": {
+  "claude-sonnet-5-5": {
+   "cacheCreationEphemeral1hInputTokens": 1226,
+   "cacheCreationEphemeral5mInputTokens": 0,
+   "cacheCreationInputTokens": 1226,
+   "cacheReadInputTokens": 0,
+   "canonicalModel": "claude-sonnet-5-5",
+   "contextWindow": 1000000,
+   "costBasis": "list",
+   "costUSD": 0.006248,
+   "inputTokens": 2,
+   "maxOutputTokens": 128000,
+   "outputTokens": 134,
+   "provider": "firstParty",
+   "thinkingTokens": 0,
+   "webSearchRequests": 0
+  }
+ },
+ "num_turns": 2,
+ "permission_denials": [],
+ "queued_turn_count": 0,
+ "result": "{\"sentences\":[{\"text\":\"The gate was repaired on Tuesday.\",\"cites\":[1]}],\"missing\":\"The items do not say who repaired the gate. They also give no specific date for the Tuesday mentioned.\"}",
+ "result_index": 0,
+ "safety_stops": 0,
+ "session_id": "d6866654-2655-452e-9025-743d27b2bcfb",
+ "stop_reason": "tool_use",
+ "structured_output": {
+  "missing": "The items do not say who repaired the gate. They also give no specific date for the Tuesday mentioned.",
+  "sentences": [
+   {
+    "cites": [
+     1
+    ],
+    "text": "The gate was repaired on Tuesday."
+   }
+  ]
+ },
+ "subagent_stats": {
+  "by_type": {},
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "system": 0,
+   "user": 0
+  },
+  "max_depth": 0,
+  "refused": {
+   "budget": 0,
+   "concurrency_limit": 0,
+   "depth_limit": 0
+  },
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "spawned": 0,
+  "spawned_by_subagents": 0,
+  "started_in_background": 0
+ },
+ "subtype": "success",
+ "terminal_reason": "completed",
+ "time_to_request_ms": 799,
+ "total_cost_usd": 0.006248,
+ "ttft_ms": 2194,
+ "ttft_stream_ms": 1608,
+ "type": "result",
+ "usage": {
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 1226,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "cache_creation_input_tokens": 1226,
+  "cache_read_input_tokens": 0,
+  "fallback_credit": null,
+  "inference_geo": "global",
+  "input_tokens": 2,
+  "iterations": [
+   {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 1226,
+     "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 1226,
+    "cache_read_input_tokens": 0,
+    "input_tokens": 2,
+    "output_tokens": 134,
+    "type": "message"
+   }
+  ],
+  "output_tokens": 134,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_fetch_requests": 0,
+   "web_search_requests": 0
+  },
+  "service_tier": "standard",
+  "speed": "standard"
+ },
+ "uuid": "06225143-5238-4fba-bcc1-b4d4dfed544e"
+}

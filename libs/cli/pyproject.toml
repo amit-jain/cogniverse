@@ -17,6 +17,7 @@ dependencies = [
     "pathspec==1.0.4",
     "pyyaml==6.0.3",
     "setuptools-scm>=8",
+    "uvicorn==0.44.0",
 ]
 
 [tool.uv.sources]

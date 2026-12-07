@@ -46,6 +46,7 @@ graph TD
     Root --> Health["<span style='color:#000'>health.py<br/>Service health polling</span>"]
     Root --> Secrets["<span style='color:#000'>secrets.py<br/>HuggingFace + Telegram + inference-key Secret sync</span>"]
     Root --> Sandbox["<span style='color:#000'>sandbox.py<br/>OpenShell sandbox gateway</span>"]
+    Root --> Bridge["<span style='color:#000'>teacher_bridge.py<br/>Chat endpoint answered by the Claude Code CLI</span>"]
     Root --> Admin["<span style='color:#000'>admin.py<br/>Orphan reconciliation + messaging invites</span>"]
     Root --> Graph["<span style='color:#000'>graph.py<br/>Knowledge graph CLI commands</span>"]
     Root --> Code["<span style='color:#000'>code.py<br/>Interactive coding agent REPL</span>"]
@@ -283,6 +284,43 @@ cogniverse sandbox sync     # re-sync OpenShell gateway certs after rotation
 cogniverse sandbox status   # show gateway install/running/cluster-sync state
 ```
 
+### Teacher bridge
+
+```bash
+cogniverse teacher-bridge serve --token-file ~/.cogniverse/teacher-bridge.token \
+    --host 172.21.0.1 --port 28450 --model sonnet --effort medium
+```
+
+Serves an OpenAI-compatible chat endpoint on this host whose every request is
+answered by one `claude --print` call (`teacher_bridge.py`), so a development
+cluster can name the Claude Code CLI signed in here as its training teacher.
+The CLI's own sign-in pays for each call: the endpoint is for the person
+signed in on this host and is not a deployment option.
+
+| Route | Token | Answer |
+|---|---|---|
+| `GET /health` | no | `{"status": "ok"}` |
+| `GET /v1/models` | no | the one id (`--model`) with `max_model_len` (`--context-window`) |
+| `POST /tokenize` | no | `count`: the messages' bytes plus 8 per message, a bound no tokenizer exceeds |
+| `POST /v1/chat/completions` | bearer from `--token-file` | one CLI call's reply |
+
+Each CLI call runs in an empty directory with `CLI_FLAGS`: no tools, no user
+or project settings, hooks, skills or MCP servers, no stored session. System
+messages become the system prompt; earlier turns are written out above the
+last user message; a `json_schema` response format becomes the CLI's
+`--json-schema` and the reply is its structured output. `temperature`,
+`max_tokens` and `seed` have no CLI counterpart and are ignored; `stream` and
+`n` above 1 are refused.
+
+At most `--max-concurrent` (2) calls run at once and at most `--daily-calls`
+(500) start per UTC day of the process; past the cap a request gets 429. A CLI
+error is a 502 carrying the CLI's message and its name for the failure
+(`no_credential` when it is not signed in), a 429 from the model API is a 429,
+and a call still running after `--call-timeout` (180 s) is killed and answered
+504. `serve` refuses to start when `claude` is not on `PATH` or when
+`ANTHROPIC_API_KEY` is set, since print mode would bill that key instead of
+the sign-in.
+
 ---
 
 ## Configuration
@@ -317,6 +355,8 @@ One test module per source module: `test_main.py` (`up`/`down`/`status`/`logs`/`
 `tests/cli/integration/test_installed_assets.py` builds the wheel from the checkout and from an unpacked sdist, installs it into a clean Python 3.12 environment, resolves every path helper from an unrelated directory against the tracked source files' hashes, and renders the packaged chart with `helm template`.
 
 `tests/cli/integration/test_gateway_reboot_survival.py` starts its own OpenShell gateway through `ensure_host_gateway()` (`cogniverse_cli/sandbox.py`) in a private config root, terminates the container's init, and asserts Docker restarts the same container with the same certs, the same certificate served on the same port, and that the next bootstrap reuses it.
+
+`tests/cli/unit/test_teacher_bridge.py` drives the bridge with a stand-in `claude` executable that replays replies recorded from the real CLI (`tests/cli/data/claude_cli/`) and logs how it was called; `tests/cli/integration/test_teacher_bridge_live.py` (`local_only`) makes real calls with the CLI signed in on the host and fails when the CLI's result fields differ from the recordings.
 
 `tests/e2e/test_coding_cli_e2e.py` and `tests/e2e/test_graph_cli_e2e.py` exercise the `index`, `code`, and `graph` commands against a real running runtime (upload → ingest → graph upsert round-trip).
 

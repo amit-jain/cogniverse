@@ -7,6 +7,7 @@ deploying and managing the multi-agent RAG stack.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1029,6 +1030,76 @@ def admin_invite(tenant_id: str, expires_in_hours: int, runtime_url: str) -> Non
     from cogniverse_cli.admin import run_invite
 
     run_invite(runtime_url, tenant_id, expires_in_hours=expires_in_hours)
+
+
+@cli.group(name="teacher-bridge")
+def teacher_bridge() -> None:
+    """Answer training's teacher requests with the Claude Code CLI signed in here."""
+
+
+@teacher_bridge.command(name="serve")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=28450, show_default=True, type=int)
+@click.option(
+    "--token-file",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="File holding the bearer token chat requests must carry.",
+)
+@click.option("--model", default="sonnet", show_default=True)
+@click.option(
+    "--effort",
+    default="medium",
+    show_default=True,
+    type=click.Choice(["low", "medium", "high", "xhigh", "max"]),
+)
+@click.option("--context-window", default=200_000, show_default=True, type=int)
+@click.option("--max-concurrent", default=2, show_default=True, type=int)
+@click.option("--daily-calls", default=500, show_default=True, type=int)
+@click.option("--call-timeout", default=180.0, show_default=True, type=float)
+def teacher_bridge_serve(
+    host: str,
+    port: int,
+    token_file: Path,
+    model: str,
+    effort: str,
+    context_window: int,
+    max_concurrent: int,
+    daily_calls: int,
+    call_timeout: float,
+) -> None:
+    """Serve an OpenAI-compatible chat endpoint answered by ``claude -p``."""
+    import tempfile
+
+    import uvicorn
+
+    from cogniverse_cli.teacher_bridge import API_KEY_ENV, BridgeSettings, build_app
+
+    cli_path = shutil.which("claude")
+    if cli_path is None:
+        raise click.ClickException("the claude CLI is not on PATH")
+    if os.environ.get(API_KEY_ENV):
+        raise click.ClickException(
+            f"{API_KEY_ENV} is set: the CLI would bill that key instead of the "
+            "sign-in on this host. Unset it and start again."
+        )
+    token = token_file.read_text(encoding="utf-8").strip()
+    if not token:
+        raise click.ClickException(f"{token_file} holds no token")
+    with tempfile.TemporaryDirectory(prefix="teacher-bridge-") as work_dir:
+        settings = BridgeSettings(
+            cli=cli_path,
+            model=model,
+            effort=effort,
+            token=token,
+            work_dir=Path(work_dir),
+            env=dict(os.environ),
+            context_window=context_window,
+            max_concurrent=max_concurrent,
+            daily_calls=daily_calls,
+            call_timeout_s=call_timeout,
+        )
+        uvicorn.run(build_app(settings), host=host, port=port)
 
 
 @cli.group()

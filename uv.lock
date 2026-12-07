@@ -939,6 +939,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
     { name = "setuptools-scm" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
@@ -954,6 +955,7 @@ requires-dist = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rich", specifier = "==14.3.4" },
     { name = "setuptools-scm", specifier = ">=8" },
+    { name = "uvicorn", specifier = "==0.44.0" },
 ]
 
 [[package]]
