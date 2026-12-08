@@ -16,6 +16,7 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
   const [lookback, setLookback] = useState('30');
   const [dataset, setDataset] = useState<Record<string, GoldenEntry>>();
   const [untitled, setUntitled] = useState(0);
+  const [unplaced, setUnplaced] = useState(0);
   // Each build starts the golden set save over.
   const [builds, setBuilds] = useState(0);
   const [filename, setFilename] = useState(`golden_dataset_${fileSafe(tenant)}_${compactDate(new Date())}.json`);
@@ -37,6 +38,7 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
               const body = await buildGoldenDataset(tenant, minRating, days);
               setDataset(body.dataset);
               setUntitled(body.untitled_results);
+              setUnplaced(body.unplaced_searches);
               setBuilds((n) => n + 1);
               onBuilt(Object.keys(body.dataset).length);
             });
@@ -66,6 +68,11 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
         {dataset && <p role="status">Built a golden dataset of {size} queries.</p>}
         {dataset && untitled > 0 && (
           <p className="muted">{untitled} annotated results carry no source title and were left out.</p>
+        )}
+        {dataset && unplaced > 0 && (
+          <p className="muted">
+            {unplaced} annotated searches ran on a profile of no searchable modality and were left out.
+          </p>
         )}
       </Panel>
       {dataset && size > 0 && (

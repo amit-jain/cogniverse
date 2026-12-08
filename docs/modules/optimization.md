@@ -782,9 +782,10 @@ It records `results["strategy_distillation"]`: `{"status": "success", "strategie
 memory read failing during de-duplication), which fails the run once the agents have compiled.
 
 The golden-set score is the separate `--stage eval` (`run_triggered_evaluation(tenant_id,
-trigger_dataset)`), which the workflow runs after serving is restored: it searches the golden set
-through the runtime on the tenant's default video profile, returns
-`{"status": "skipped", "reason": "search_profile_missing", ...}` when the tenant selected none,
+trigger_dataset)`), which the workflow runs after serving is restored: it searches each golden row
+through the runtime on the tenant's default profile for the row's modality, returns
+`{"status": "skipped", "reason": "search_profile_missing", ...}` when the tenant selected none for
+a modality its rows name,
 `{"status": "skipped", "reason": "golden_set_missing", ...}` when it never uploaded a golden set, and
 otherwise `{"status": "success", "mrr", "ndcg", "precision_at_5", "baseline_mrr",
 "baseline_updated", "golden_set_growth"}`, moving the baseline when the MRR beat it and growing the
@@ -2169,7 +2170,7 @@ After optimization, artifacts are persisted to the telemetry store via `Artifact
 - `dspy-experiments-{tenant_id}-{agent_type}` — Optimization run metrics as typed `ExperimentMetrics` rows (one per run via `save_experiment`; read the latest with `load_latest_experiment`)
 - `("model", <key>)` blobs — compiled DSPy module state for `profile_selection`, `entity_extraction`, `simba_query_enhancement` (triggered mode publishes compiled instructions as versioned prompts instead of a module-state blob); each version ledger stores `consumed_example_ids`, `decision`, `scored`, `score`, `metric_id`, `base_score`, `candidate_score`, and `created_at`; rows written before a field existed omit it and read back as `None`. A version that records a score must name its metric.
 - `("config", "gateway_thresholds")` blob — calibrated gateway thresholds
-- `("config", "golden_set_ground_truth")` blob — tenant-uploaded retrieval golden set, validated as rows with `query` plus normalized `expected_videos`; the quality-monitor Deployment seeds it once from its mounted JSON file, then reads it through `ArtifactManager` for golden evals
+- `("config", "golden_set_ground_truth")` blob — tenant-uploaded retrieval golden set, validated as rows with `query`, normalized `expected_videos`, a `modality` from `GOLDEN_SET_MODALITIES` and a non-empty `set`; the quality-monitor Deployment seeds it once from its mounted JSON file, then reads it through `ArtifactManager` for golden evals
 - `("config", "profile_selection_ground_truth")` blob — tenant-uploaded profile-selection labels, validated as rows with `query` plus normalized `expected_videos`
 - `("config", "entity_extraction_ground_truth")` blob — tenant-uploaded entity-extraction labels, validated as rows with `query` plus normalized `entities[{text, type}]`
 

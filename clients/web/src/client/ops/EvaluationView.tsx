@@ -92,8 +92,8 @@ function GoldenSetUpload({ tenant, onSaved }: { tenant: string; onSaved: () => v
         }}
       >
         <p className="muted">
-          A JSON array of rows, each a query and its expected_videos. Saving replaces the golden set the evaluation
-          scores searches against.
+          A JSON array of rows, each a query, its expected_videos, the modality it is searched on and the set it is
+          scored in. Saving replaces the golden set the evaluation scores searches against.
         </p>
         <label>
           Golden set file

@@ -73,6 +73,8 @@ GOLDEN_QUERIES = [
         "ground_truth": "A solid red square",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "squares",
     },
     {
         "query": "a solid blue square",
@@ -80,6 +82,8 @@ GOLDEN_QUERIES = [
         "ground_truth": "A solid blue square",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "squares",
     },
     {
         "query": "cat sleeping on sofa",
@@ -87,6 +91,8 @@ GOLDEN_QUERIES = [
         "ground_truth": "Cat sleeping",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "squares",
     },
 ]
 
@@ -323,7 +329,7 @@ async def monitor_with_real_search(
     )
     monitor = QualityMonitor(
         tenant_id=qm_tenant,
-        search_profile=SEARCH_PROFILE,
+        search_profiles={"video": SEARCH_PROFILE},
         runtime_url="http://testserver",
         phoenix_http_endpoint=phoenix_container["http_endpoint"],
         llm_base_url=get_llm_base_url(),
@@ -424,6 +430,14 @@ class TestGoldenEvalRealVespa:
             "mean_precision_at_5": pytest.approx(2 / 9),
             "query_count": 3,
             "failed_query_count": 0,
+            "sets": {
+                "squares": {
+                    "mrr": pytest.approx(2 / 3),
+                    "ndcg": pytest.approx(2 / 3),
+                    "precision@5": pytest.approx(2 / 9),
+                    "query_count": 3,
+                }
+            },
         }
 
     @pytest.mark.asyncio
@@ -765,7 +779,7 @@ def _live_result(tenant_id, sample_count):
 async def phoenix_monitor(phoenix_container, real_telemetry, qm_tenant):
     monitor = QualityMonitor(
         tenant_id=qm_tenant,
-        search_profile=SEARCH_PROFILE,
+        search_profiles={"video": SEARCH_PROFILE},
         runtime_url="http://testserver",
         phoenix_http_endpoint=phoenix_container["http_endpoint"],
         llm_base_url=get_llm_base_url(),
@@ -883,7 +897,7 @@ class TestQualityMonitorTenantOwnership:
         runtime_url = f"http://127.0.0.1:{port}"
         monitor = QualityMonitor(
             tenant_id=qm_tenant,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url=runtime_url,
             phoenix_http_endpoint=phoenix_container["http_endpoint"],
             llm_base_url=runtime_url,
@@ -1103,7 +1117,7 @@ class TestQualityMonitorTenantOwnership:
             missing_tenant = f"qm:{uuid.uuid4().hex}"
             present_monitor = QualityMonitor(
                 tenant_id=qm_tenant,
-                search_profile=SEARCH_PROFILE,
+                search_profiles={"video": SEARCH_PROFILE},
                 runtime_url=runtime_url,
                 phoenix_http_endpoint=phoenix_container["http_endpoint"],
                 llm_base_url=runtime_url,
@@ -1113,7 +1127,7 @@ class TestQualityMonitorTenantOwnership:
             )
             missing_monitor = QualityMonitor(
                 tenant_id=missing_tenant,
-                search_profile=SEARCH_PROFILE,
+                search_profiles={"video": SEARCH_PROFILE},
                 runtime_url=runtime_url,
                 phoenix_http_endpoint=phoenix_container["http_endpoint"],
                 llm_base_url=runtime_url,
@@ -1169,11 +1183,18 @@ class TestQualityMonitorTenantOwnership:
         )
         second_tenant = f"qm:{uuid.uuid4().hex}"
         second_provider = real_telemetry.get_provider(tenant_id=second_tenant)
-        second_rows = [{"query": "tenant two only", "expected_videos": ["v_second"]}]
+        second_rows = [
+            {
+                "query": "tenant two only",
+                "expected_videos": ["v_second"],
+                "modality": "video",
+                "set": "squares",
+            }
+        ]
         await _seed_golden_rows(second_provider, second_tenant, second_rows)
         second = QualityMonitor(
             tenant_id=second_tenant,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://unused",
             phoenix_http_endpoint=first.phoenix_http_endpoint,
             llm_base_url=first.llm_base_url,
@@ -1241,7 +1262,7 @@ class TestQualityMonitorTenantOwnership:
             )
             monitor = QualityMonitor(
                 tenant_id=healthy.tenant_id,
-                search_profile=SEARCH_PROFILE,
+                search_profiles={"video": SEARCH_PROFILE},
                 runtime_url=healthy.runtime_url,
                 phoenix_http_endpoint=unavailable_url,
                 llm_base_url=healthy.llm_base_url,
@@ -1422,7 +1443,7 @@ class TestXGBoostGateViaPhoenixProvider:
 
         monitor = QualityMonitor(
             tenant_id="xgboost_gate_test",
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint=phoenix_url,
             llm_base_url=get_llm_base_url(),
@@ -1461,7 +1482,7 @@ class TestXGBoostGateViaPhoenixProvider:
 
         monitor = QualityMonitor(
             tenant_id="xgboost_skip_test",
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint="http://localhost:99999",
             llm_base_url=get_llm_base_url(),
@@ -1523,6 +1544,7 @@ class TestStoreOperationsRealPhoenix:
             "mean_precision_at_5": 0.5,
             "query_count": 10,
             "failed_query_count": 0,
+            "sets": {},
         }
 
     @pytest.mark.asyncio
@@ -1772,7 +1794,7 @@ class TestLiveTrafficRealPhoenix:
         judge = serve_llm_endpoint(model="stub-judge", reply="Score: 8/10")
         monitor = QualityMonitor(
             tenant_id=tenant_id,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint=real_telemetry.config.provider_config[
                 "http_endpoint"
@@ -1845,7 +1867,7 @@ class TestLiveTrafficRealPhoenix:
 
         monitor = QualityMonitor(
             tenant_id=tenant_id,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint=real_telemetry.config.provider_config[
                 "http_endpoint"

@@ -541,6 +541,8 @@ def test_analytics_of_a_quiet_tenant_says_there_are_no_traces(page, web_url, tel
 
 
 SUNSET, RED_CAR, DOG = "sunset over the sea", "a red car", "dog on a beach"
+# Golden rows searched on the tenant's video profile, scored as one set.
+CLIPS = {"modality": "video", "set": "clips"}
 
 
 @pytest.fixture()
@@ -555,9 +557,9 @@ def upload_golden(runtime_url, phoenix_container, monkeypatch):
         response = httpx.put(
             f"{runtime_url}/admin/tenants/{tenant}/golden_set_ground_truth",
             json=[
-                {"query": SUNSET, "expected_videos": ["sunset"]},
-                {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
-                {"query": DOG, "expected_videos": ["dog"]},
+                {"query": SUNSET, "expected_videos": ["sunset"], **CLIPS},
+                {"query": RED_CAR, "expected_videos": ["red_car", "garage"], **CLIPS},
+                {"query": DOG, "expected_videos": ["dog"], **CLIPS},
             ],
             timeout=60,
         )

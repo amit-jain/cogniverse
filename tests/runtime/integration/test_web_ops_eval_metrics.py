@@ -51,10 +51,12 @@ from tests.utils.web_ops import serve_ops_runtime
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast, pytest.mark.no_shared_vespa]
 
 SUNSET, RED_CAR, DOG = "sunset over the sea", "a red car", "dog on a beach"
+# Golden rows searched on the tenant's video profile, scored as one set.
+CLIPS = {"modality": "video", "set": "clips"}
 QUERIES = [
-    {"query": SUNSET, "expected_videos": ["sunset"]},
-    {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
-    {"query": DOG, "expected_videos": ["dog"]},
+    {"query": SUNSET, "expected_videos": ["sunset"], **CLIPS},
+    {"query": RED_CAR, "expected_videos": ["red_car", "garage"], **CLIPS},
+    {"query": DOG, "expected_videos": ["dog"], **CLIPS},
 ]
 
 
@@ -505,9 +507,10 @@ class TestGoldenSetUpload:
                 "query": f"  {SUNSET} ",
                 "expected_videos": "sunset, beach",
                 "source": "qa.json",
+                **CLIPS,
             },
-            {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
-            {"query": DOG, "expected_videos": ["dog"]},
+            {"query": RED_CAR, "expected_videos": ["red_car", "garage"], **CLIPS},
+            {"query": DOG, "expected_videos": ["dog"], **CLIPS},
         ]
         _show(page, web_url, "evaluation", "Evaluation", "Evaluate", tenant)
         panel = _region(page, f"Golden set evaluation of {tenant}")
@@ -520,7 +523,9 @@ class TestGoldenSetUpload:
         expect(save).to_be_disabled()
 
         upload.get_by_label("Golden set file").set_input_files(
-            _golden_file(tmp_path, "missing.json", [uploaded[0], {"query": RED_CAR}])
+            _golden_file(
+                tmp_path, "missing.json", [uploaded[0], {"query": RED_CAR, **CLIPS}]
+            )
         )
         expect(upload.locator("p.muted").nth(1)).to_have_text(
             f"missing.json holds 2 rows; saving makes them the golden set of {tenant}."
@@ -548,9 +553,10 @@ class TestGoldenSetUpload:
                 "query": SUNSET,
                 "expected_videos": ["sunset", "beach"],
                 "source": "qa.json",
+                **CLIPS,
             },
-            {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
-            {"query": DOG, "expected_videos": ["dog"]},
+            {"query": RED_CAR, "expected_videos": ["red_car", "garage"], **CLIPS},
+            {"query": DOG, "expected_videos": ["dog"], **CLIPS},
         ]
         expect(panel.locator("p.muted")).to_have_text(UNSEARCHED.format(tenant=tenant))
         expect(panel.get_by_role("alert")).to_have_count(0)
@@ -564,7 +570,9 @@ class TestGoldenSetUpload:
 
         upload.get_by_label("Golden set file").set_input_files(
             _golden_file(
-                tmp_path, "smaller.json", [{"query": DOG, "expected_videos": ["dog"]}]
+                tmp_path,
+                "smaller.json",
+                [{"query": DOG, "expected_videos": ["dog"], **CLIPS}],
             )
         )
         save.click()
@@ -572,7 +580,7 @@ class TestGoldenSetUpload:
             f"Saved 1 row as version 2 of the golden set of {tenant}."
         )
         assert _stored_golden_set(telemetry, tenant) == [
-            {"query": DOG, "expected_videos": ["dog"]}
+            {"query": DOG, "expected_videos": ["dog"], **CLIPS}
         ]
         expect(
             panel.locator('dl[aria-label="Evaluation summary"] dd').first

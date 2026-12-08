@@ -862,10 +862,12 @@ async def test_a_search_traced_by_the_search_service_is_reported(telemetry, app)
 
 
 SUNSET, RED_CAR, DOG = "sunset over the sea", "a red car", "dog on a beach"
+# Golden rows searched on the tenant's video profile, scored as one set.
+CLIPS = {"modality": "video", "set": "clips"}
 GOLDEN = [
-    {"query": SUNSET, "expected_videos": "sunset"},
-    {"query": RED_CAR, "expected_videos": ["red_car", "garage"]},
-    {"query": DOG, "expected_videos": ["dog"]},
+    {"query": SUNSET, "expected_videos": "sunset", **CLIPS},
+    {"query": RED_CAR, "expected_videos": ["red_car", "garage"], **CLIPS},
+    {"query": DOG, "expected_videos": ["dog"], **CLIPS},
 ]
 
 

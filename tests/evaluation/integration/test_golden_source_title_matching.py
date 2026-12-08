@@ -53,12 +53,18 @@ SHIPPED_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"]
 ][BASE_SCHEMA]
 ENCODER_SERVICE = SHIPPED_PROFILE["inference_services"]["embedding"]
 PROFILE = "golden_frames"
+PHOTO_SCHEMA = "image_colpali_mv"
+SHIPPED_PHOTO_PROFILE = json.loads(Path("configs/config.json").read_text())["backend"][
+    "profiles"
+][PHOTO_SCHEMA]
+PHOTO_PROFILE = "golden_photos"
 DIM = schema_tensor_dim(BASE_SCHEMA, "embedding")
 BLOCK = 32
 RUN = uuid.uuid4().hex[:8]
 HASH_TENANT = f"goldhash{RUN}:prod"
 FILENAME_TENANT = f"goldname{RUN}:prod"
 UNTITLED_TENANT = f"goldnotitle{RUN}:prod"
+MIXED_TENANT = f"goldmixed{RUN}:prod"
 
 TITLES = {
     "v_-uJnucdW6DY": "v_-uJnucdW6DY.mp4",
@@ -66,7 +72,17 @@ TITLES = {
     "v_-IMXSEIabMM": "v_-IMXSEIabMM.mp4",
 }
 STEMS = list(TITLES)
-BLOCK_OF = {stem: index for index, stem in enumerate(STEMS)}
+PHOTO_TITLES = {
+    "p_harbour": "p_harbour.jpg",
+    "p_market": "p_market.png",
+    "p_bridge": "p_bridge.jpg",
+}
+# A photo sits in the same embedding block as the clip at its position, so a
+# photo query searched on the clip index ranks clips instead.
+BLOCK_OF = {
+    **{stem: index for index, stem in enumerate(STEMS)},
+    **{stem: index for index, stem in enumerate(PHOTO_TITLES)},
+}
 HASH_ID = {
     stem: hashlib.sha256(title.encode()).hexdigest() for stem, title in TITLES.items()
 }
@@ -100,9 +116,31 @@ GOLDEN_ROWS = [
         "ground_truth": query,
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "clips",
     }
     for query in RANKINGS
 ]
+PHOTO_RANKINGS = {
+    "photo query delta": ["p_harbour", "p_market", "p_bridge"],
+    "photo query epsilon": ["p_bridge", "p_harbour", "p_market"],
+    "photo query zeta": ["p_market", "p_bridge", "p_harbour"],
+}
+PHOTO_EXPECTED = {
+    "photo query delta": "p_harbour",
+    "photo query epsilon": "p_harbour",
+    "photo query zeta": "p_market",
+}
+PHOTO_ROWS = [
+    {
+        "query": query,
+        "expected_videos": [PHOTO_EXPECTED[query]],
+        "modality": "image",
+        "set": "photos",
+    }
+    for query in PHOTO_RANKINGS
+]
+ALL_RANKINGS = {**RANKINGS, **PHOTO_RANKINGS}
 
 
 def _block(stem: str) -> slice:
@@ -114,7 +152,7 @@ def _query_vector(query: str) -> list[float]:
     """Positive on the first video's block and half the second's, so both the
     binary first phase and the float second phase rank first > second > third.
     """
-    first, second, _ = RANKINGS[query]
+    first, second, _ = ALL_RANKINGS[query]
     vector = np.zeros(DIM, dtype=np.float32)
     vector[_block(first)] = 3.0
     second_block = _block(second)
@@ -135,7 +173,7 @@ class _PoolingStandIn(http.server.BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         text = body["messages"][0]["content"][0]["text"]
-        if self.path != "/pooling" or text not in RANKINGS:
+        if self.path != "/pooling" or text not in ALL_RANKINGS:
             self.send_response(500)
             self.end_headers()
             return
@@ -175,6 +213,25 @@ def encoder_url():
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
+
+
+def _feed_photo(shared_vespa, schema: str, stem: str, title: str):
+    embedding, binary = _document_tensors(stem)
+    response = requests.post(
+        f"http://localhost:{shared_vespa['http_port']}/document/v1/"
+        f"content/{schema}/docid/{stem}",
+        json={
+            "fields": {
+                "image_id": stem,
+                "image_title": title,
+                "embedding": embedding,
+                "embedding_binary": binary,
+                "source_url": f"s3://cogniverse-ingest/tenant/{title}",
+            }
+        },
+        timeout=30,
+    )
+    assert response.status_code == 200, response.text
 
 
 def _feed(shared_vespa, schema: str, video_id: str, stem: str, title: str | None):
@@ -225,8 +282,29 @@ def corpus(shared_vespa, encoder_url):
                     None if tenant == UNTITLED_TENANT and index == 1 else title
                 )
                 _feed(shared_vespa, schema, HASH_ID[stem], stem, stored_title)
+    for name, shipped in (
+        (PROFILE, SHIPPED_PROFILE),
+        (PHOTO_PROFILE, SHIPPED_PHOTO_PROFILE),
+    ):
+        config_manager.add_backend_profile(
+            BackendProfileConfig.from_dict(name, shipped), tenant_id=MIXED_TENANT
+        )
+    clip_schema, photo_schema = (
+        deploy_tenant_schema(
+            shared_vespa,
+            tenant_id=MIXED_TENANT,
+            base_schema_name=base,
+            config_manager=config_manager,
+        )
+        for base in (BASE_SCHEMA, PHOTO_SCHEMA)
+    )
+    for stem, title in TITLES.items():
+        _feed(shared_vespa, clip_schema, HASH_ID[stem], stem, title)
+    for stem, title in PHOTO_TITLES.items():
+        _feed_photo(shared_vespa, photo_schema, stem, title)
     with serve_search_route(
-        config_manager, tenants=[HASH_TENANT, FILENAME_TENANT, UNTITLED_TENANT]
+        config_manager,
+        tenants=[HASH_TENANT, FILENAME_TENANT, UNTITLED_TENANT, MIXED_TENANT],
     ) as runtime_url:
         yield {"runtime_url": runtime_url, "config_manager": config_manager}
     BackendRegistry.clear_instances()
@@ -234,7 +312,11 @@ def corpus(shared_vespa, encoder_url):
 
 
 async def _monitor(
-    phoenix_container, runtime_url: str, tenant_id: str
+    phoenix_container,
+    runtime_url: str,
+    tenant_id: str,
+    rows: list[dict] = GOLDEN_ROWS,
+    profiles: dict[str, str] | None = None,
 ) -> QualityMonitor:
     provider = PhoenixProvider()
     provider.initialize(
@@ -245,7 +327,7 @@ async def _monitor(
         }
     )
     manager = ArtifactManager(telemetry_provider=provider, tenant_id=tenant_id)
-    content = json.dumps(GOLDEN_ROWS)
+    content = json.dumps(rows)
     if await manager.load_blob("config", "golden_set_ground_truth") != content:
         _, version = await manager.save_blob_versioned(
             "config",
@@ -261,7 +343,7 @@ async def _monitor(
         await manager.activate_version("config", "golden_set_ground_truth", version)
     return QualityMonitor(
         tenant_id=tenant_id,
-        search_profile=PROFILE,
+        search_profiles=profiles or {"video": PROFILE},
         runtime_url=runtime_url,
         phoenix_http_endpoint=phoenix_container["http_endpoint"],
         llm_base_url="http://127.0.0.1:1",
@@ -346,6 +428,39 @@ class TestQualityMonitorGoldenSet:
             await monitor._get_dataset_store().get_dataset(
                 f"quality-baseline-{monitor.tenant_id}"
             )
+
+
+class TestGoldenRowsOnTheirOwnModality:
+    @pytest.mark.asyncio
+    async def test_photo_and_clip_rows_are_answered_from_their_own_index(
+        self, corpus, phoenix_container
+    ):
+        """One tenant holds clips and photos laid out in the same embedding
+        blocks: a photo row searched on the clip index would rank clips."""
+        monitor = await _monitor(
+            phoenix_container,
+            corpus["runtime_url"],
+            MIXED_TENANT,
+            rows=GOLDEN_ROWS + PHOTO_ROWS,
+            profiles={"video": PROFILE, "image": PHOTO_PROFILE},
+        )
+
+        result = await monitor.evaluate_golden_set()
+
+        assert (result.failed_query_count, result.failed_queries) == (0, [])
+        assert _per_query(result, "retrieved_videos") == ALL_RANKINGS
+        assert _per_query(result, "profile") == {
+            **{query: PROFILE for query in RANKINGS},
+            **{query: PHOTO_PROFILE for query in PHOTO_RANKINGS},
+        }
+        assert {
+            name: (scores["mrr"], scores["query_count"])
+            for name, scores in result.per_set.items()
+        } == {
+            "clips": (pytest.approx(11 / 18, abs=1e-12), 3),
+            "photos": (pytest.approx(5 / 6, abs=1e-12), 3),
+        }
+        assert result.mean_mrr == pytest.approx((11 / 18 + 5 / 6) / 2, abs=1e-12)
 
 
 class _State:

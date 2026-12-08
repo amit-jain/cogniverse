@@ -70,7 +70,14 @@ class _BreakLoop(BaseException):
 
 # The tenant's golden rows the readiness probe uses when main() is not given a
 # seed file; the fixture's readiness stub returns them.
-READINESS_ROWS = ({"query": "ready probe", "expected_videos": ["v1"]},)
+READINESS_ROWS = (
+    {
+        "query": "ready probe",
+        "expected_videos": ["v1"],
+        "modality": "video",
+        "set": "clips",
+    },
+)
 
 # The chart's shared optimization WorkflowTemplate, which every submitted
 # optimization Workflow references.
@@ -78,6 +85,14 @@ TEMPLATE = "cogniverse-optimization-runner"
 
 # The default video profile the fixture's tenant selected.
 SELECTED_PROFILE = "tenant_selected_frames"
+SELECTED_PROFILES = {"video": SELECTED_PROFILE}
+
+PROBE_ROW = {
+    "query": "probe",
+    "expected_videos": ["v1"],
+    "modality": "video",
+    "set": "clips",
+}
 
 
 class _StubConfigManager:
@@ -122,8 +137,8 @@ def patched(monkeypatch):
     )
     monkeypatch.setattr(
         qm,
-        "_tenant_search_profile",
-        lambda tenant_id, config_manager: SELECTED_PROFILE,
+        "_tenant_search_profiles",
+        lambda tenant_id, config_manager: SELECTED_PROFILES,
     )
     _StubMonitor.force_result = {"status": "ok"}
     _StubMonitor.run_exc = None
@@ -242,13 +257,13 @@ def test_main_waits_for_runtime_search_before_constructing_monitor(patched):
         {
             "runtime_url": "http://localhost:28000",
             "tenant_id": "acme:acme",
-            "search_profile": SELECTED_PROFILE,
+            "search_profiles": SELECTED_PROFILES,
             "golden_queries": expected_queries,
             "timeout_seconds": 300.0,
             "poll_interval_seconds": 2.0,
         }
     ]
-    assert _StubMonitor.instances[-1].kwargs["search_profile"] == SELECTED_PROFILE
+    assert _StubMonitor.instances[-1].kwargs["search_profiles"] == SELECTED_PROFILES
     assert (
         _StubMonitor.instances[-1].kwargs["trigger_hold_store"]
         is _StubConfigManager.store
@@ -280,14 +295,20 @@ def test_the_monitor_runs_on_the_tenants_written_answer_floor(patched):
     )
 
 
-def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eval(
-    patched, caplog
+@pytest.mark.parametrize(
+    "selected,unprofiled",
+    [({}, "['video']"), ({"image": "acme_photos"}, "['video']")],
+    ids=["no-profiles", "image-only"],
+)
+def test_a_tenant_without_a_profile_for_a_golden_modality_skips_the_probe(
+    patched, caplog, selected, unprofiled
 ):
-    """A CPU-only composition selects no video profile; the sidecar must not
-    wait on a search that can never succeed, nor search a profile it guessed."""
+    """A golden row on a modality the tenant selected no profile for must not
+    be waited on (that search can never succeed) nor searched on a profile
+    of another modality."""
     calls = []
     patched.setattr(
-        qm, "_tenant_search_profile", lambda tenant_id, config_manager: None
+        qm, "_tenant_search_profiles", lambda tenant_id, config_manager: selected
     )
     patched.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: calls.append(kwargs)
@@ -297,14 +318,15 @@ def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eva
         assert _main_exit(patched, [*_BASE, "--once"]) == 0
 
     assert calls == []
-    assert _StubMonitor.instances[-1].kwargs["search_profile"] is None
+    assert _StubMonitor.instances[-1].kwargs["search_profiles"] == selected
     assert [
         record.getMessage()
         for record in caplog.records
         if record.name == qm.logger.name and record.levelname == "WARNING"
     ] == [
-        "Tenant acme:acme has no default video profile selected; skipping the "
-        "search readiness probe and golden-set evaluation."
+        "Tenant acme:acme has no default profile selected for golden-set "
+        f"modalities {unprofiled}; skipping the search readiness probe and "
+        "golden-set evaluation."
     ]
 
 
@@ -312,13 +334,20 @@ def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eva
     "backend,expected",
     [
         (
-            {"profiles": {}, "default_profiles": {"video": {"profile": "acme_frames"}}},
-            "acme_frames",
+            {
+                "profiles": {},
+                "default_profiles": {
+                    "video": {"profile": "acme_frames"},
+                    "image": {"profile": "acme_photos"},
+                    "audio": {"profile": "acme_sounds"},
+                },
+            },
+            {"audio": "acme_sounds", "image": "acme_photos", "video": "acme_frames"},
         ),
-        ({"profiles": {}}, None),
+        ({"profiles": {}}, {}),
     ],
 )
-def test_the_tenant_search_profile_is_the_shared_resolvers_answer(
+def test_the_tenant_search_profiles_are_the_shared_resolvers_answers(
     tmp_path, monkeypatch, backend, expected
 ):
     from cogniverse_foundation.config.manager import ConfigManager
@@ -331,7 +360,7 @@ def test_the_tenant_search_profile_is_the_shared_resolvers_answer(
     store.initialize()
 
     assert (
-        qm._tenant_search_profile("acme:acme", ConfigManager(store=store)) == expected
+        qm._tenant_search_profiles("acme:acme", ConfigManager(store=store)) == expected
     )
 
 
@@ -522,7 +551,10 @@ def test_startup_dependency_retries_past_timeout_and_logs_exact_failure_once(
 def test_runtime_search_readiness_uses_real_request_and_exact_payload(tmp_path):
     golden = tmp_path / "golden.json"
     golden.write_text(
-        '[{"query":"man lifting a barbell","expected_videos":["video-7"]}]',
+        '[{"query":"man lifting a barbell","expected_videos":["photo-7"],'
+        '"modality":"image","set":"photos"},'
+        '{"query":"second row","expected_videos":["video-7"],'
+        '"modality":"video","set":"clips"}]',
         encoding="utf-8",
     )
     requests_seen = []
@@ -559,7 +591,7 @@ def test_runtime_search_readiness_uses_real_request_and_exact_payload(tmp_path):
         result = qm._wait_for_runtime_search(
             runtime_url=f"http://127.0.0.1:{server.server_port}",
             tenant_id="acme:production",
-            search_profile=SELECTED_PROFILE,
+            search_profiles={"video": SELECTED_PROFILE, "image": "tenant_photos"},
             golden_dataset_path=str(golden),
             timeout_seconds=2,
             poll_interval_seconds=0.001,
@@ -573,7 +605,7 @@ def test_runtime_search_readiness_uses_real_request_and_exact_payload(tmp_path):
         "path": "/search/",
         "body": {
             "query": "man lifting a barbell",
-            "profile": SELECTED_PROFILE,
+            "profile": "tenant_photos",
             "top_k": 1,
             "tenant_id": "acme:production",
         },
@@ -610,8 +642,8 @@ def test_runtime_search_waiters_keep_independent_attempt_counts():
         return qm._wait_for_runtime_search(
             runtime_url="http://runtime",
             tenant_id="acme:production",
-            search_profile=SELECTED_PROFILE,
-            golden_queries=[{"query": "probe"}],
+            search_profiles={"video": SELECTED_PROFILE},
+            golden_queries=[PROBE_ROW],
             timeout_seconds=2,
             poll_interval_seconds=0,
             post=post,
@@ -646,8 +678,8 @@ def test_runtime_search_keeps_retrying_past_startup_timeout():
         observed["result"] = qm._wait_for_runtime_search(
             runtime_url="http://runtime",
             tenant_id="acme:production",
-            search_profile=SELECTED_PROFILE,
-            golden_queries=[{"query": "probe"}],
+            search_profiles={"video": SELECTED_PROFILE},
+            golden_queries=[PROBE_ROW],
             timeout_seconds=0,
             poll_interval_seconds=0,
             post=post,
@@ -742,6 +774,8 @@ async def test_seed_golden_set_blob_promotes_the_cli_dataset_once(monkeypatch):
             "ground_truth": "basketball",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": "video",
+            "set": "highlights",
         }
     ]
 
@@ -831,7 +865,14 @@ async def test_seed_golden_set_blob_promotes_the_cli_dataset_once(monkeypatch):
 def test_golden_dataset_path_seeds_the_blob_and_probes_with_the_file_rows(
     patched, tmp_path
 ):
-    rows = [{"query": "man lifting barbell", "expected_videos": ["v_-HpCLXdtcas"]}]
+    rows = [
+        {
+            "query": "man lifting barbell",
+            "expected_videos": ["v_-HpCLXdtcas"],
+            "modality": "video",
+            "set": "clips",
+        }
+    ]
     golden = tmp_path / "golden.json"
     golden.write_text(json.dumps(rows))
     seed = AsyncMock(return_value=True)
@@ -855,7 +896,14 @@ def test_golden_dataset_path_seeds_the_blob_and_probes_with_the_file_rows(
 def test_without_a_seed_path_readiness_uses_the_tenant_blob_rows(patched):
     seed = AsyncMock(return_value=True)
     patched.setattr(qm, "_seed_golden_set_blob", seed)
-    blob_rows = [{"query": "blob query", "expected_videos": ["v9"]}]
+    blob_rows = [
+        {
+            "query": "blob query",
+            "expected_videos": ["v9"],
+            "modality": "video",
+            "set": "clips",
+        }
+    ]
     patched.setattr(qm, "_golden_rows_for_readiness", AsyncMock(return_value=blob_rows))
     probes: list[dict] = []
     patched.setattr(
@@ -927,7 +975,7 @@ def test_the_monitor_waits_for_the_runtime_to_be_ready_before_it_searches(patche
             {
                 "runtime_url": "http://localhost:28000",
                 "tenant_id": "acme:acme",
-                "search_profile": SELECTED_PROFILE,
+                "search_profiles": SELECTED_PROFILES,
                 "golden_queries": list(READINESS_ROWS),
                 "timeout_seconds": 300.0,
                 "poll_interval_seconds": 2.0,

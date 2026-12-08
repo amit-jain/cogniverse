@@ -15,6 +15,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -203,6 +204,10 @@ def _finish(argo, name: str, outcome: dict | None, case: str = "succeeded") -> N
     )
 
 
+SHIPPED_CONFIG = json.loads(Path("configs/config.json").read_text())
+# Two of the tenant's own profiles, of different modalities.
+SUNSET_PROFILE = SHIPPED_CONFIG["backend"]["default_profiles"]["video"]["profile"]
+HARBOUR_PROFILE = SHIPPED_CONFIG["backend"]["default_profiles"]["audio"]["profile"]
 SUNSET = "sunset over the sea"
 HARBOUR = "boats in the harbour"
 SUNSET_TITLES = ["Sunset Reel", "Beach Walk", "Night Sky", "Pier", "Waves", "Gulls"]
@@ -237,10 +242,10 @@ class TestSearchAnnotationsAndGoldenDataset:
         self, page, web_url, telemetry, golden_store
     ):
         tenant = _tenant("webannotate")
-        record_search(tenant, SUNSET, "video_colpali", "hybrid", SUNSET_TITLES)
+        record_search(tenant, SUNSET, SUNSET_PROFILE, "hybrid", SUNSET_TITLES)
         time.sleep(0.01)
         record_search(
-            tenant, HARBOUR, "video_embeddinggemma2", "bm25", ["Harbour Tour", "Ferry"]
+            tenant, HARBOUR, HARBOUR_PROFILE, "bm25", ["Harbour Tour", "Ferry"]
         )
         telemetry.force_flush(timeout_millis=10000)
 
@@ -251,7 +256,7 @@ class TestSearchAnnotationsAndGoldenDataset:
         expect(queue.get_by_label("Page").locator("option")).to_have_text(["1"])
         sunset = queue.get_by_role("group", name=f"Result 2: {SUNSET}")
         sunset.locator("summary").click()
-        expect(_fact(sunset, "Profile")).to_have_text("video_colpali")
+        expect(_fact(sunset, "Profile")).to_have_text(SUNSET_PROFILE)
         expect(_fact(sunset, "Strategy")).to_have_text("hybrid")
         expect(
             sunset.get_by_role("list", name="Top results").locator("li")
@@ -308,7 +313,7 @@ class TestSearchAnnotationsAndGoldenDataset:
             keys,
             {key: 1 / (rank + 1) for rank, key in enumerate(keys)},
             1.0,
-            "video_colpali",
+            SUNSET_PROFILE,
         )
 
         golden_set = page.get_by_role("region", name="Golden set", exact=True)
@@ -322,7 +327,12 @@ class TestSearchAnnotationsAndGoldenDataset:
         )
         artifacts = ArtifactManager(telemetry.get_provider(tenant_id=tenant), tenant)
         assert run_in_own_loop(load_golden_set_ground_truth_rows(artifacts)) == [
-            {"query": SUNSET, "expected_videos": keys}
+            {
+                "query": SUNSET,
+                "expected_videos": keys,
+                "modality": "video",
+                "set": "annotated",
+            }
         ]
 
         page.get_by_role("navigation", name="Optimization sections").get_by_role(

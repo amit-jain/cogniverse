@@ -516,15 +516,37 @@ class TestTriggeredEvaluation:
         return calls
 
     @pytest.mark.asyncio
-    async def test_a_tenant_without_a_default_video_profile_is_skipped(
-        self, config_manager, trigger_reads, monitor_calls, monkeypatch, tmp_path
+    async def test_a_tenant_without_a_profile_for_a_golden_modality_is_skipped(
+        self,
+        provider,
+        config_manager,
+        trigger_reads,
+        monitor_calls,
+        monkeypatch,
+        tmp_path,
     ):
+        """The golden set holds a video row; the tenant selected no video
+        profile, so nothing is searched on another modality's profile."""
         shipped = json.loads(SHIPPED_CONFIG.read_text())
         del shipped["backend"]["default_profiles"]["video"]
         del shipped["active_video_profile"]
         config_path = tmp_path / "config.json"
         config_path.write_text(json.dumps(shipped))
         monkeypatch.setenv("COGNIVERSE_CONFIG", str(config_path))
+        await ArtifactManager(provider, TENANT).save_blob(
+            "config",
+            "golden_set_ground_truth",
+            json.dumps(
+                [
+                    {
+                        "query": "man lifting a barbell",
+                        "expected_videos": ["v_lift"],
+                        "modality": "video",
+                        "set": "clips",
+                    }
+                ]
+            ),
+        )
 
         result = await oc.run_triggered_evaluation(
             TENANT,
@@ -538,8 +560,8 @@ class TestTriggeredEvaluation:
             "reason": "search_profile_missing",
             "retryable": False,
             "error": (
-                "tenant 'acme:stages' has no default video profile selected to "
-                "search its golden set on"
+                "tenant 'acme:stages' has no default profile selected for "
+                "golden-set modalities ['video']"
             ),
         }
         assert monitor_calls == [("close",)]
@@ -598,7 +620,7 @@ class TestTriggeredEvaluation:
                     "phoenix_http_endpoint": self.phoenix_http_endpoint,
                     "llm_base_url": self.llm_base_url,
                     "llm_model": self.llm_model,
-                    "search_profile": self.search_profile,
+                    "search_profiles": self.search_profiles,
                 }
             )
             return golden
@@ -625,9 +647,12 @@ class TestTriggeredEvaluation:
                 "phoenix_http_endpoint": _PHOENIX,
                 "llm_base_url": endpoint.api_base,
                 "llm_model": endpoint.model,
-                "search_profile": shipped["backend"]["default_profiles"]["video"][
-                    "profile"
-                ],
+                "search_profiles": {
+                    modality: selection["profile"]
+                    for modality, selection in shipped["backend"][
+                        "default_profiles"
+                    ].items()
+                },
             }
         ]
         assert result == {

@@ -93,6 +93,7 @@ describe('goldenSample', () => {
       relevance_scores: {},
       avg_relevance: avg,
       profile: 'p',
+      modality: 'video',
       timestamp: '',
     });
     const dataset = Object.fromEntries(
@@ -109,7 +110,7 @@ describe('goldenSample', () => {
 });
 
 describe('goldenSetFromDataset', () => {
-  it('makes each built query a golden set row of the query and its expected videos, in order', () => {
+  it('makes each built query a golden set row of its expected sources, its modality and the annotated set, in order', () => {
     expect(
       goldenSetFromDataset({
         'sunset over the sea': {
@@ -117,19 +118,21 @@ describe('goldenSetFromDataset', () => {
           relevance_scores: { sunset_reel: 1, beach: 0.5 },
           avg_relevance: 1,
           profile: 'video_colpali',
+          modality: 'video',
           timestamp: '2026-10-08T09:05:07+00:00',
         },
         'harbour tour': {
           expected_videos: ['harbour_tour'],
           relevance_scores: { harbour_tour: 1 },
           avg_relevance: 0.8,
-          profile: 'video_embeddinggemma2',
+          profile: 'image_colpali_mv',
+          modality: 'image',
           timestamp: '2026-10-08T09:06:00+00:00',
         },
       }),
     ).toEqual([
-      { query: 'sunset over the sea', expected_videos: ['sunset_reel', 'beach'] },
-      { query: 'harbour tour', expected_videos: ['harbour_tour'] },
+      { query: 'sunset over the sea', expected_videos: ['sunset_reel', 'beach'], modality: 'video', set: 'annotated' },
+      { query: 'harbour tour', expected_videos: ['harbour_tour'], modality: 'image', set: 'annotated' },
     ]);
   });
 });

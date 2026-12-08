@@ -416,6 +416,7 @@ class GoldenEntry(BaseModel):
     relevance_scores: Dict[str, float]
     avg_relevance: float
     profile: str
+    modality: str
     timestamp: str
 
 
@@ -427,29 +428,40 @@ class GoldenDatasetRequest(BaseModel):
 class GoldenDataset(BaseModel):
     dataset: Dict[str, GoldenEntry]
     untitled_results: int
+    unplaced_searches: int
 
 
 def build_golden_dataset(
-    searches: pd.DataFrame, annotations: pd.DataFrame, min_rating: float
-) -> tuple[Dict[str, Dict[str, Any]], int]:
-    """Golden entries from annotated searches, and how many results were left
-    out for carrying no source title.
+    searches: pd.DataFrame,
+    annotations: pd.DataFrame,
+    min_rating: float,
+    profile_modalities: Dict[str, str],
+) -> tuple[Dict[str, Dict[str, Any]], int, int]:
+    """Golden entries from annotated searches, how many results were left out
+    for carrying no source title, and how many well-rated searches were left
+    out for running on a profile with no golden-set modality.
 
     A search whose search-quality scores average ``min_rating`` or higher
     contributes its query and its top results, keyed by
     ``result_source_title_key``; each source's relevance is its reciprocal
-    rank. A search left with no titled result contributes nothing.
+    rank, and its modality is its profile's in ``profile_modalities``. A
+    search left with no titled result contributes nothing.
     """
     if searches.empty or annotations is None or annotations.empty:
-        return {}, 0
+        return {}, 0, 0
     ratings = annotations["result.score"].groupby(level=0).mean()
     if "start_time" in searches.columns:
         searches = searches.sort_values("start_time")
     dataset: Dict[str, Dict[str, Any]] = {}
     untitled = 0
+    unplaced = 0
     for span in searches.to_dict("records"):
         rating = ratings.get(str(span["context.span_id"]))
         if rating is None or pd.isna(rating) or float(rating) < min_rating:
+            continue
+        profile = _text(span.get("attributes.profile")) or ""
+        if profile not in profile_modalities:
+            unplaced += 1
             continue
         io = read_span_io(span)
         query = str(io["input"] or "").strip()
@@ -471,10 +483,29 @@ def build_golden_dataset(
                 source: 1.0 / (rank + 1) for rank, source in enumerate(expected)
             },
             "avg_relevance": float(rating),
-            "profile": _text(span.get("attributes.profile")) or "unknown",
+            "profile": profile,
+            "modality": profile_modalities[profile],
             "timestamp": _text(span.get("start_time")) or "",
         }
-    return dataset, untitled
+    return dataset, untitled, unplaced
+
+
+def _profile_modalities(config_manager, tenant_id: str) -> Dict[str, str]:
+    """The tenant's configured profiles whose type is a golden-set modality,
+    by name: the catalog ``resolve_default_profile`` reads."""
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        GOLDEN_SET_MODALITIES,
+    )
+    from cogniverse_foundation.config.utils import get_config
+
+    backend = get_config(tenant_id=tenant_id, config_manager=config_manager).get(
+        "backend"
+    )
+    return {
+        name: profile["type"]
+        for name, profile in (backend or {}).get("profiles", {}).items()
+        if profile.get("type") in GOLDEN_SET_MODALITIES
+    }
 
 
 @router.post("/{tenant_id}/golden-dataset", response_model=GoldenDataset)
@@ -493,8 +524,17 @@ async def golden_dataset(tenant_id: str, body: GoldenDatasetRequest):
     annotations = await _search_annotations(
         tenant_id, spans, "the search-quality annotations"
     )
-    dataset, untitled = build_golden_dataset(spans, annotations, body.min_rating)
-    return GoldenDataset(dataset=dataset, untitled_results=untitled)
+    from cogniverse_runtime.routers import approvals
+
+    profile_modalities = await asyncio.to_thread(
+        _profile_modalities, approvals._require_config_manager(), tenant_id
+    )
+    dataset, untitled, unplaced = build_golden_dataset(
+        spans, annotations, body.min_rating, profile_modalities
+    )
+    return GoldenDataset(
+        dataset=dataset, untitled_results=untitled, unplaced_searches=unplaced
+    )
 
 
 # ------------------------------------------------------------ synthetic data

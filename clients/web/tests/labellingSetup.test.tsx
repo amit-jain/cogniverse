@@ -122,8 +122,8 @@ function facts(label: string): [string | null, string | null][] {
 }
 
 const GOLDEN_ROWS = [
-  { query: ' sunset over the sea ', expected_videos: 'sunset, beach', source: 'qa.json' },
-  { query: 'a red car', expected_videos: ['red_car', 'garage'] },
+  { query: ' sunset over the sea ', expected_videos: 'sunset, beach', source: 'qa.json', modality: 'video', set: 'qa' },
+  { query: 'a red car', expected_videos: ['red_car', 'garage'], modality: 'image', set: 'cars' },
 ];
 
 const missing = (tenant: string) => ({
@@ -188,14 +188,14 @@ describe('saving the golden set from the Evaluation view', { timeout: 20000 }, (
     );
     const upload = region('Upload golden set');
     expect(textOf(upload, 'p.muted')).toEqual([
-      'A JSON array of rows, each a query and its expected_videos. Saving replaces the golden set the evaluation scores searches against.',
+      'A JSON array of rows, each a query, its expected_videos, the modality it is searched on and the set it is scored in. Saving replaces the golden set the evaluation scores searches against.',
     ]);
     expect(button(upload, 'Save golden set').disabled).toBe(true);
 
     chooseFile(upload, 'golden.json', JSON.stringify(GOLDEN_ROWS));
     await until(() =>
       expect(textOf(upload, 'p.muted')).toEqual([
-        'A JSON array of rows, each a query and its expected_videos. Saving replaces the golden set the evaluation scores searches against.',
+        'A JSON array of rows, each a query, its expected_videos, the modality it is searched on and the set it is scored in. Saving replaces the golden set the evaluation scores searches against.',
         `golden.json holds 2 rows; saving makes them the golden set of ${tenant}.`,
       ]),
     );
@@ -326,6 +326,7 @@ describe('saving a built golden dataset as the golden set', { timeout: 20000 }, 
               relevance_scores: { sunset_reel: 1, beach: 0.5 },
               avg_relevance: 1,
               profile: 'video_colpali',
+              modality: 'video',
               timestamp: '2026-10-08T09:05:07+00:00',
             },
             'harbour tour': {
@@ -333,10 +334,12 @@ describe('saving a built golden dataset as the golden set', { timeout: 20000 }, 
               relevance_scores: { harbour_tour: 1 },
               avg_relevance: 0.8,
               profile: 'video_embeddinggemma2',
+              modality: 'video',
               timestamp: '2026-10-08T09:06:00+00:00',
             },
           },
           untitled_results: 0,
+          unplaced_searches: 0,
         });
       json(res, 200, savedBody(tenant, 2, 3));
     });
@@ -364,10 +367,41 @@ describe('saving a built golden dataset as the golden set', { timeout: 20000 }, 
         url: '/admin/tenants/acme%3Abuilt/golden_set_ground_truth',
         type: 'application/json',
         body: [
-          { query: 'sunset over the sea', expected_videos: ['sunset_reel', 'beach'] },
-          { query: 'harbour tour', expected_videos: ['harbour_tour'] },
+          { query: 'sunset over the sea', expected_videos: ['sunset_reel', 'beach'], modality: 'video', set: 'annotated' },
+          { query: 'harbour tour', expected_videos: ['harbour_tour'], modality: 'video', set: 'annotated' },
         ],
       },
+    ]);
+  });
+
+  it('says how many results and searches the build left out', async () => {
+    const tenant = 'acme:builtleftout';
+    await runtime(tenant, (request, res) => {
+      if (request.method === 'POST')
+        return json(res, 200, {
+          dataset: {
+            'harbour tour': {
+              expected_videos: ['harbour_tour'],
+              relevance_scores: { harbour_tour: 1 },
+              avg_relevance: 0.8,
+              profile: 'video_embeddinggemma2',
+              modality: 'video',
+              timestamp: '2026-10-08T09:06:00+00:00',
+            },
+          },
+          untitled_results: 2,
+          unplaced_searches: 1,
+        });
+      json(res, 500, {});
+    });
+    mount(tenant, <GoldenDatasetTab tenant={tenant} onBuilt={() => {}} />);
+    (await vi.waitFor(() => button(document, 'Build golden dataset'))).click();
+    await until(() => expect(textOf(document, '[role="status"]')).toEqual(['Built a golden dataset of 1 queries.']));
+
+    expect(textOf(region('Golden dataset builder'), 'p.muted')).toEqual([
+      "Ground truth from the tenant's annotated searches.",
+      '2 annotated results carry no source title and were left out.',
+      '1 annotated searches ran on a profile of no searchable modality and were left out.',
     ]);
   });
 
@@ -382,10 +416,12 @@ describe('saving a built golden dataset as the golden set', { timeout: 20000 }, 
               relevance_scores: { harbour_tour: 1 },
               avg_relevance: 0.8,
               profile: 'video_embeddinggemma2',
+              modality: 'video',
               timestamp: '2026-10-08T09:06:00+00:00',
             },
           },
           untitled_results: 0,
+          unplaced_searches: 0,
         });
       json(res, 503, {
         detail: {

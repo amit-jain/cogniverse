@@ -1931,20 +1931,22 @@ async def run_triggered_evaluation(
 ) -> dict:
     """Score the tenant's golden set after a triggered run's training.
 
-    Runs once serving is restored, since the golden set is searched through
-    the runtime on the tenant's default video profile; a tenant that selected
-    none, or never uploaded a golden set, is skipped. Moves the baseline when the golden MRR beat it, and grows
-    the golden set with the trigger dataset's high-scoring live queries.
+    Runs once serving is restored, since each golden row is searched through
+    the runtime on the tenant's default profile for its modality; a tenant
+    missing one of those profiles, or that never uploaded a golden set, is
+    skipped. Moves the baseline when the golden MRR beat it, and grows the
+    golden set with the trigger dataset's high-scoring live queries.
     """
     from phoenix.client import Client as PhoenixSyncClient
 
     from cogniverse_agents.optimizer.golden_set_ground_truth import (
         GoldenSetGroundTruthMissingError,
     )
-    from cogniverse_foundation.config.utils import get_config, resolve_default_profile
+    from cogniverse_foundation.config.utils import get_config
     from cogniverse_runtime.quality_monitor import (
         QualityMonitor,
         SearchProfileNotSelectedError,
+        golden_search_profiles,
     )
 
     if config_manager is None:
@@ -1967,7 +1969,7 @@ async def run_triggered_evaluation(
         llm_base_url=llm_endpoint.api_base,
         llm_model=llm_endpoint.model,
         golden_dataset_path="data/testset/evaluation/sample_videos_retrieval_queries.json",
-        search_profile=resolve_default_profile(tenant_config),
+        search_profiles=golden_search_profiles(tenant_config),
     )
     try:
         try:

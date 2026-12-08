@@ -80,16 +80,16 @@ def _quality_thresholds(tenant_id: str, config_manager):
     )
 
 
-def _tenant_search_profile(tenant_id: str, config_manager=None) -> str | None:
-    """The tenant's selected default video profile, through the resolver
-    upload, search and the dispatcher share; None when none is selected."""
+def _tenant_search_profiles(tenant_id: str, config_manager=None) -> dict[str, str]:
+    """The tenant's golden-set search profiles by modality
+    (``golden_search_profiles``)."""
     from cogniverse_foundation.config.utils import (
         create_default_config_manager,
         get_config,
-        resolve_default_profile,
     )
+    from cogniverse_runtime.quality_monitor import golden_search_profiles
 
-    return resolve_default_profile(
+    return golden_search_profiles(
         get_config(
             tenant_id=tenant_id,
             config_manager=config_manager or create_default_config_manager(),
@@ -139,42 +139,36 @@ def _wait_for_runtime_search(
     *,
     runtime_url: str,
     tenant_id: str,
-    search_profile: str,
+    search_profiles: dict[str, str],
     golden_dataset_path: str | None = None,
     golden_queries: list[dict] | None = None,
     timeout_seconds: float = 300.0,
     poll_interval_seconds: float = 2.0,
     post=None,
 ) -> dict:
-    """Wait until the production search route accepts a real golden query.
+    """Wait until the production search route accepts a real golden query:
+    the first golden row, on the tenant's profile for its modality.
 
     The startup timeout is a grace window for noisy logging only. Once it
     elapses, keep retrying until the tenant exists and search succeeds.
     """
     import requests
 
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        canonicalize_golden_set_ground_truth_rows,
+    )
+
     if golden_queries is None:
         if golden_dataset_path is None:
             raise ValueError("golden_dataset_path or golden_queries is required")
         with open(golden_dataset_path, encoding="utf-8") as golden_file:
             golden_queries = json.load(golden_file)
-    query = next(
-        (
-            entry["query"]
-            for entry in golden_queries
-            if isinstance(entry, dict)
-            and isinstance(entry.get("query"), str)
-            and entry["query"].strip()
-        ),
-        None,
-    )
-    if query is None:
-        raise ValueError("Golden dataset has no non-empty query for readiness")
+    row = canonicalize_golden_set_ground_truth_rows(golden_queries)[0]
 
     post = post or requests.post
     payload = {
-        "query": query,
-        "profile": search_profile,
+        "query": row["query"],
+        "profile": search_profiles[row["modality"]],
         "top_k": 1,
         "tenant_id": tenant_id,
     }
@@ -1012,7 +1006,7 @@ def main():
         http_endpoint=telemetry_http_endpoint,
         grpc_endpoint=telemetry_otlp_endpoint,
     )
-    search_profile = None
+    search_profiles: dict[str, str] = {}
     trigger_hold_store = None
     thresholds = None
     answer_teacher = None
@@ -1022,7 +1016,7 @@ def main():
         if args.compare_answers_with_teacher:
             answer_teacher = _answer_teacher(args.tenant_id, config_manager)
         thresholds = _quality_thresholds(args.tenant_id, config_manager)
-        search_profile = _tenant_search_profile(args.tenant_id, config_manager)
+        search_profiles = _tenant_search_profiles(args.tenant_id, config_manager)
         if golden_queries is not None:
             asyncio.run(
                 _seed_golden_set_blob(
@@ -1043,17 +1037,22 @@ def main():
             timeout_seconds=args.startup_timeout,
             poll_interval_seconds=args.startup_poll_interval,
         )
-        if golden_queries and search_profile is None:
+        unprofiled = sorted(
+            {row.get("modality") for row in golden_queries or []} - set(search_profiles)
+        )
+        if golden_queries and unprofiled:
             logger.warning(
-                "Tenant %s has no default video profile selected; skipping the "
-                "search readiness probe and golden-set evaluation.",
+                "Tenant %s has no default profile selected for golden-set "
+                "modalities %s; skipping the search readiness probe and "
+                "golden-set evaluation.",
                 args.tenant_id,
+                unprofiled,
             )
         elif golden_queries:
             _wait_for_runtime_search(
                 runtime_url=args.runtime_url,
                 tenant_id=args.tenant_id,
-                search_profile=search_profile,
+                search_profiles=search_profiles,
                 golden_queries=golden_queries,
                 timeout_seconds=args.startup_timeout,
                 poll_interval_seconds=args.startup_poll_interval,
@@ -1089,7 +1088,7 @@ def main():
         live_eval_interval_seconds=args.live_interval,
         live_sample_count=args.live_sample_count,
         telemetry_provider=telemetry_provider,
-        search_profile=search_profile,
+        search_profiles=search_profiles,
         workflow_template=workflow_template,
         trigger_hold_store=trigger_hold_store,
         thresholds=thresholds,

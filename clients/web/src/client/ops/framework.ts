@@ -58,6 +58,7 @@ export interface GoldenEntry {
   relevance_scores: Record<string, number>;
   avg_relevance: number;
   profile: string;
+  modality: string;
   timestamp: string;
 }
 
@@ -74,8 +75,16 @@ export function goldenSample(dataset: Record<string, GoldenEntry>, limit = 10) {
 
 /** The golden set rows of a built golden dataset: each query with its
  * expected videos, in the dataset's order. */
+/** The golden set rows saved from annotated searches: each searched on its profile's modality, scored in one set. */
+export const ANNOTATED_GOLDEN_SET = 'annotated';
+
 export function goldenSetFromDataset(dataset: Record<string, GoldenEntry>) {
-  return Object.entries(dataset).map(([query, entry]) => ({ query, expected_videos: entry.expected_videos }));
+  return Object.entries(dataset).map(([query, entry]) => ({
+    query,
+    expected_videos: entry.expected_videos,
+    modality: entry.modality,
+    set: ANNOTATED_GOLDEN_SET,
+  }));
 }
 
 /** ``YYYYMMDD`` of ``date`` in UTC. */

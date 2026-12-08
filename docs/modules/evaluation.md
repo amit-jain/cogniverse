@@ -1758,7 +1758,7 @@ QualityMonitor(
     live_sample_count: int = 20,
     thresholds: QualityThresholds | None = None,
     telemetry_provider=None,
-    search_profile: str | None = None,
+    search_profiles: Mapping[str, str] | None = None,
     workflow_template: str | None = None,
     trigger_hold_store: ConfigStore | None = None,
 )
@@ -1797,6 +1797,21 @@ the teacher judged to state every part the items hold and no other), `live_score
 monitor CLI sets `cited_answer_accept_floor` from the tenant's
 `automation_rules.optimization_triggers.cited_answer_accept_floor`.
 
+**Golden rows:** each row names the `modality` it is searched on (one of
+`GOLDEN_SET_MODALITIES`: audio, code, document, image, video, wiki) and the
+`set` it is scored in; `canonicalize_golden_set_ground_truth_rows` refuses a
+row without either. `search_profiles` maps each modality to the tenant's
+selected default profile (`golden_search_profiles(tenant_config)`, through
+`resolve_default_profile`), and each row is searched on its modality's
+profile. A golden set naming a modality with no profile raises
+`SearchProfileNotSelectedError` before any search, and the run is skipped
+(`reason: search_profile_missing`, the modalities named). Every set gets its
+own MRR, nDCG and P@5 (`GoldenEvalResult.per_set`), stored with the run under
+`sets` in the `quality-baseline-*` payload; `check_thresholds` gives search
+`OPTIMIZE` when the overall mean or any one set drops by
+`golden_mrr_drop_pct` / `golden_ndcg_drop_pct` against the last complete
+run's value (`baseline_per_set`).
+
 **Golden matching:** a golden set names each expected video by its original
 filename stem (`v_-uJnucdW6DY`). `evaluate_golden_set` keys every `/search`
 result by `result_source_title_key` (`cogniverse_sdk.document`): the
@@ -1808,7 +1823,8 @@ whose `source_id` is the filename stem key identically. A query that returns a
 result with no `source_title` counts as failed.
 
 **Result dataclasses:** `AgentEvalResult` (per-agent score/baseline/degradation),
-`GoldenEvalResult` (mean_mrr, mean_ndcg, mean_precision_at_5, per-query scores,
+`GoldenEvalResult` (mean_mrr, mean_ndcg, mean_precision_at_5, per-query scores
+with each row's `set` and `profile`, `per_set` and `baseline_per_set`,
 `baseline_mrr` captured before the new result is stored, plus
 `failed_query_count`/`failed_queries` naming the `/search` calls that failed —
 a partial run is persisted for the record but never used as a comparison
@@ -1816,7 +1832,8 @@ baseline), `LiveEvalResult` (per-`AgentType` `AgentEvalResult` map),
 `OptimizationTrigger` (payload submitted to the Argo optimization workflow).
 
 **Fault contracts:** baseline reads (`_read_baseline_metric`,
-`_get_agent_baseline`) return `None` only for a genuinely absent baseline
+`_read_baseline_sets`, `_get_agent_baseline`) return `None` (`{}` for the
+sets) only for a genuinely absent baseline
 (first run / only partial runs) and raise on a telemetry outage; the golden
 blob loader reports `{"status": "skipped", "reason": "golden_set_missing"}`
 only when the tenant blob is absent, and raises with `{"status": "failed"}` on
@@ -3281,7 +3298,7 @@ calls, without a live Phoenix.
 - `test_end_to_end.py` — full evaluation pipeline against a real backend
 - `test_incremental_span_eval.py` — `SpanEvaluator` incremental skip-set behavior
 - `test_golden_baseline_capture.py` — golden-set baseline MRR capture for `QualityMonitor`
-- `test_golden_source_title_matching.py` — a content-hash tenant and a filename-id tenant served by the real `/search` route over real Vespa score the same golden set identically through `QualityMonitor`, the retrieval solver's scorers and `GoldenDatasetEvaluator`; an untitled result fails its queries without storing a baseline
+- `test_golden_source_title_matching.py` — a content-hash tenant and a filename-id tenant served by the real `/search` route over real Vespa score the same golden set identically through `QualityMonitor`, the retrieval solver's scorers and `GoldenDatasetEvaluator`; an untitled result fails its queries without storing a baseline; one tenant's clip and photo rows are each answered from their own modality's index and scored in their own set
 - `test_xgboost_quality_monitor.py` — quality-monitor training-decision modeling
 - `test_provider_resolution.py` — `EvaluationRegistry` provider discovery/resolution
 - `test_schema_driven_pipeline.py` — schema-aware ground truth extraction

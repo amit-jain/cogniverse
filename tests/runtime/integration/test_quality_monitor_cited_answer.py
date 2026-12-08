@@ -129,7 +129,7 @@ def _monitor(real_telemetry, tenant_id: str, phoenix: str | None = None, **setti
     return QualityMonitor(
         **settings,
         tenant_id=tenant_id,
-        search_profile=None,
+        search_profiles={},
         runtime_url="http://127.0.0.1:9",
         phoenix_http_endpoint=phoenix
         or real_telemetry.config.provider_config["http_endpoint"],

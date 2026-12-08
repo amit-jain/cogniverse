@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from numbers import Real
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import httpx
 import pandas as pd
@@ -125,6 +125,10 @@ class GoldenEvalResult:
     # biased toward whichever queries happened to survive.
     failed_query_count: int = 0
     failed_queries: List[str] = field(default_factory=list)
+    # Set name -> {"mrr", "ndcg", "precision@5", "query_count"} over that
+    # set's scored rows; baseline_per_set is the prior complete run's.
+    per_set: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    baseline_per_set: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass
@@ -274,8 +278,25 @@ async def submit_argo_optimization_workflow(
             await http_client.aclose()
 
 
+def golden_search_profiles(tenant_config: Any) -> Dict[str, str]:
+    """Modality -> the tenant's selected default profile (the resolver
+    upload, search and the dispatcher share), for every golden-set modality
+    the tenant selected one for."""
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        GOLDEN_SET_MODALITIES,
+    )
+    from cogniverse_foundation.config.utils import resolve_default_profile
+
+    profiles = {
+        modality: resolve_default_profile(tenant_config, modality)
+        for modality in sorted(GOLDEN_SET_MODALITIES)
+    }
+    return {modality: name for modality, name in profiles.items() if name}
+
+
 class SearchProfileNotSelectedError(RuntimeError):
-    """The tenant selected no default video profile to search its golden set on."""
+    """The tenant selected no default profile for a modality its golden set
+    is searched on."""
 
     def to_result(self) -> Dict[str, Any]:
         return {
@@ -290,8 +311,9 @@ class QualityMonitor:
     """
     Continuous quality monitor for all agents.
 
-    ``search_profile`` is the tenant's selected default video profile the
-    golden set is searched on; with none, golden evaluation is skipped.
+    ``search_profiles`` maps each modality to the tenant's selected default
+    profile for it; a golden row is searched on its modality's profile, and a
+    golden set naming a modality with no profile is skipped.
     ``trigger_hold_store`` is the config store the scheduled loop reads
     trigger holds from before it submits (``quality_trigger_hold``).
     ``answer_teacher`` builds the tenant's teacher LM; with it, a sample of
@@ -325,7 +347,7 @@ class QualityMonitor:
         live_sample_count: int = 20,
         thresholds: Optional[QualityThresholds] = None,
         telemetry_provider=None,
-        search_profile: Optional[str] = None,
+        search_profiles: Optional[Mapping[str, str]] = None,
         workflow_template: Optional[str] = None,
         trigger_hold_store: Optional[ConfigStore] = None,
         answer_teacher: Optional[Callable[[], Any]] = None,
@@ -345,7 +367,7 @@ class QualityMonitor:
         self.live_eval_interval = live_eval_interval_seconds
         self.live_sample_count = live_sample_count
         self.thresholds = thresholds or QualityThresholds()
-        self.search_profile = search_profile
+        self.search_profiles = dict(search_profiles or {})
         self.workflow_template = workflow_template
         self.answer_teacher = answer_teacher
         self._telemetry_provider = telemetry_provider
@@ -623,24 +645,27 @@ class QualityMonitor:
     async def evaluate_golden_set(self) -> GoldenEvalResult:
         """Run golden queries against /search, score with IR metrics.
 
-        A result matches an expected video when its ``source_title`` key
-        (``result_source_title_key``) equals the expected id. A query whose
-        search fails or returns an untitled result counts as failed, and a run
-        with failed queries never becomes a baseline.
+        Each row is searched on the tenant's profile for its ``modality`` and
+        scored in its ``set``. A result matches an expected id when its
+        ``source_title`` key (``result_source_title_key``) equals it. A query
+        whose search fails or returns an untitled result counts as failed, and
+        a run with failed queries never becomes a baseline.
         """
-        if self.search_profile is None:
-            raise SearchProfileNotSelectedError(
-                f"tenant {self.tenant_id!r} has no default video profile selected "
-                "to search its golden set on"
-            )
         queries = await self._load_golden_queries_async()
+        unprofiled = sorted(
+            {row["modality"] for row in queries} - set(self.search_profiles)
+        )
+        if unprofiled:
+            raise SearchProfileNotSelectedError(
+                f"tenant {self.tenant_id!r} has no default profile selected for "
+                f"golden-set modalities {unprofiled}"
+            )
         client = self._get_http_client()
 
         async def _score_query(query_data: Dict[str, Any]) -> Dict[str, Any]:
-            query = query_data.get("query")
-            if not query:
-                logger.warning("Golden entry has no 'query' field: %r", query_data)
-                return {"query": query or "<no-query>", "failed": True}
+            query = query_data["query"]
+            golden_set = query_data["set"]
+            profile = self.search_profiles[query_data["modality"]]
             # expected_videos may be persisted comma-joined (the export shape);
             # split into ids so IR scoring does list membership, not substring
             # matching ("video" in "video1,video2").
@@ -650,7 +675,7 @@ class QualityMonitor:
                     f"{self.runtime_url}/search/",
                     json={
                         "query": query,
-                        "profile": self.search_profile,
+                        "profile": profile,
                         "top_k": 10,
                         "tenant_id": self.tenant_id,
                     },
@@ -674,6 +699,8 @@ class QualityMonitor:
 
                 return {
                     "query": query,
+                    "set": golden_set,
+                    "profile": profile,
                     "expected_videos": expected_videos,
                     "retrieved_videos": retrieved_ids[:10],
                     **metrics,
@@ -715,11 +742,21 @@ class QualityMonitor:
         mean_p5 = sum(s["precision@5"] for s in per_query_scores) / len(
             per_query_scores
         )
+        per_set: Dict[str, Dict[str, float]] = {}
+        for name in dict.fromkeys(s["set"] for s in per_query_scores):
+            rows = [s for s in per_query_scores if s["set"] == name]
+            per_set[name] = {
+                "mrr": sum(s["mrr"] for s in rows) / len(rows),
+                "ndcg": sum(s["ndcg"] for s in rows) / len(rows),
+                "precision@5": sum(s["precision@5"] for s in rows) / len(rows),
+                "query_count": len(rows),
+            }
 
         # Read the prior baseline BEFORE storing this run, so the drop check
         # compares against the previous baseline, not the value stored below.
         prior_baseline = await self._read_baseline_metric("mean_mrr")
         prior_baseline_ndcg = await self._read_baseline_metric("mean_ndcg")
+        prior_baseline_sets = await self._read_baseline_sets()
 
         result = GoldenEvalResult(
             timestamp=datetime.now(timezone.utc),
@@ -735,6 +772,8 @@ class QualityMonitor:
             baseline_ndcg=prior_baseline_ndcg,
             failed_query_count=len(failed_queries),
             failed_queries=failed_queries,
+            per_set=per_set,
+            baseline_per_set=prior_baseline_sets,
         )
 
         await self._store_golden_eval_result(result)
@@ -1125,6 +1164,24 @@ class QualityMonitor:
                         f"Golden nDCG dropped {ndcg_drop:.1%} "
                         f"({baseline_ndcg:.3f} → {golden.mean_ndcg:.3f})"
                     )
+
+            # A drop confined to one set is diluted in the overall mean.
+            for name, scores in golden.per_set.items():
+                prior = golden.baseline_per_set.get(name) or {}
+                for metric, threshold in (
+                    ("mrr", self.thresholds.golden_mrr_drop_pct),
+                    ("ndcg", self.thresholds.golden_ndcg_drop_pct),
+                ):
+                    before = prior.get(metric)
+                    if not before or before <= 0:
+                        continue
+                    set_drop = (before - scores[metric]) / before
+                    if set_drop >= threshold:
+                        search_verdict = Verdict.OPTIMIZE
+                        logger.warning(
+                            f"Golden set {name!r} {metric} dropped {set_drop:.1%} "
+                            f"({before:.3f} → {scores[metric]:.3f})"
+                        )
             verdicts[AgentType.SEARCH] = search_verdict
 
         # Live traffic covers all agents
@@ -1323,26 +1380,20 @@ class QualityMonitor:
     def _is_number(value: Any) -> bool:
         return isinstance(value, Real) and not isinstance(value, bool)
 
-    async def _read_baseline_metric(self, metric: str) -> Optional[float]:
-        """Load the last COMPLETE golden baseline value for ``metric`` from
-        the tenant's baseline dataset.
-
-        None means genuinely no baseline (first run, or only partial runs). A
-        backend outage raises — silently reading "no baseline" would skip the
-        regression check for the whole outage.
-        """
+    async def _complete_baseline_payloads(self) -> List[Dict[str, Any]]:
+        """The tenant's baseline payloads, newest first, without golden runs
+        that had failed queries. A backend outage raises — silently reading
+        "no baseline" would skip the regression check for the whole outage."""
         dataset_name = f"quality-baseline-{self.tenant_id}"
         try:
             df = await self._get_dataset_store().get_dataset(dataset_name)
         except DatasetNotFoundError:
-            return None
-        if df.empty:
-            return None
+            return []
 
         columns = list(df.columns)
+        payloads = []
         for i in range(len(df) - 1, -1, -1):
-            row = df.iloc[i]
-            payload = self._baseline_payload(row, columns)
+            payload = self._baseline_payload(df.iloc[i], columns)
             failed = payload.get("failed_query_count")
             if failed is not None:
                 if not self._is_number(failed):
@@ -1351,10 +1402,33 @@ class QualityMonitor:
                         f"'failed_query_count' must be numeric, got "
                         f"{type(failed).__name__}"
                     )
-                if pd.isna(failed):
+                if pd.isna(failed) or failed > 0:
                     continue
-                if failed > 0:
-                    continue
+            payloads.append(payload)
+        return payloads
+
+    async def _read_baseline_sets(self) -> Dict[str, Dict[str, float]]:
+        """Per-set metrics of the last COMPLETE golden run that recorded
+        them; empty when there is none."""
+        for payload in await self._complete_baseline_payloads():
+            sets = payload.get("sets")
+            if sets is None:
+                continue
+            if not isinstance(sets, dict):
+                raise TypeError(
+                    "QualityMonitor baseline payload field 'sets' must be an "
+                    f"object, got {type(sets).__name__}"
+                )
+            return sets
+        return {}
+
+    async def _read_baseline_metric(self, metric: str) -> Optional[float]:
+        """Load the last COMPLETE golden baseline value for ``metric`` from
+        the tenant's baseline dataset.
+
+        None means genuinely no baseline (first run, or only partial runs).
+        """
+        for payload in await self._complete_baseline_payloads():
             if metric not in payload:
                 continue
             value = payload[metric]
@@ -1418,6 +1492,7 @@ class QualityMonitor:
             "mean_precision_at_5": result.mean_precision_at_5,
             "query_count": result.query_count,
             "failed_query_count": result.failed_query_count,
+            "sets": result.per_set,
         }
         df = pd.DataFrame([{"payload": json.dumps(payload, default=str)}])
 

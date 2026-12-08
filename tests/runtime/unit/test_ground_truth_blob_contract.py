@@ -137,6 +137,15 @@ async def test_uploaded_rows_load(blob_key):
                 "entities": [{"text": "red kite", "type": "CONCEPT"}],
             }
         ]
+    elif blob_key == "golden_set_ground_truth":
+        rows = [
+            {
+                "query": "red kite over the field",
+                "expected_videos": ["kite1"],
+                "modality": "image",
+                "set": "birds",
+            }
+        ]
     else:
         rows = [{"query": "red kite over the field", "expected_videos": ["kite1"]}]
 

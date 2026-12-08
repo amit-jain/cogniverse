@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,6 +16,7 @@ from cogniverse_runtime.quality_monitor import (
     OptimizationTrigger,
     QualityMonitor,
     QualityThresholds,
+    SearchProfileNotSelectedError,
     Verdict,
 )
 from tests.evaluation.fakes import (
@@ -43,6 +44,8 @@ GOLDEN_ROWS = [
         "ground_truth": "Man lifting a barbell",
         "query_type": "answer_phrase",
         "source": "test",
+        "modality": "video",
+        "set": "clips",
     },
     {
         "query": "dog playing in park",
@@ -50,8 +53,13 @@ GOLDEN_ROWS = [
         "ground_truth": "Dog playing fetch in a park",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "clips",
     },
 ]
+
+
+LIVE_SET = {"modality": "video", "set": "live"}
 
 
 @pytest.fixture
@@ -75,7 +83,7 @@ def monitor(golden_dataset):
     """
     m = QualityMonitor(
         tenant_id="test_tenant",
-        search_profile="video_colpali_smol500_mv_frame",
+        search_profiles={"video": "video_colpali_smol500_mv_frame"},
         runtime_url="http://localhost:28000",
         phoenix_http_endpoint="http://localhost:6006",
         llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -107,7 +115,7 @@ class TestSpanEvaluatorEndpoint:
         the default endpoint is unreachable and every span query fails."""
         monitor = QualityMonitor(
             tenant_id="test_tenant",
-            search_profile="video_colpali_smol500_mv_frame",
+            search_profiles={"video": "video_colpali_smol500_mv_frame"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://cogniverse-phoenix:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -153,7 +161,7 @@ class TestGoldenDatasetLoading:
         )
         m = QualityMonitor(
             tenant_id="test_tenant",
-            search_profile="video_colpali_smol500_mv_frame",
+            search_profiles={"video": "video_colpali_smol500_mv_frame"},
             runtime_url="http://localhost:28000",
             phoenix_http_endpoint="http://localhost:6006",
             llm_base_url="http://cogniverse-vllm-llm-student:8000",
@@ -313,6 +321,8 @@ class TestGoldenSetGrowth:
             "ground_truth": "Cat on couch",
             "query_type": "live_traffic",
             "source": "quality_monitor",
+            "modality": "video",
+            "set": "live",
         }
         await monitor.grow_golden_set([new_row])
 
@@ -351,12 +361,12 @@ class TestGoldenSetGrowth:
             [
                 {"query": "unanswerable live query", "expected_videos": []},
                 {"query": "also empty", "expected_videos": ""},
-                {"query": "good one", "expected_videos": ["v9"]},
+                {"query": "good one", "expected_videos": ["v9"], **LIVE_SET},
             ]
         )
 
         assert [json.loads(call["content"]) for call in golden_dataset.save_calls] == [
-            GOLDEN_ROWS + [{"query": "good one", "expected_videos": ["v9"]}]
+            GOLDEN_ROWS + [{"query": "good one", "expected_videos": ["v9"], **LIVE_SET}]
         ]
 
     @pytest.mark.asyncio
@@ -374,7 +384,7 @@ class TestGoldenSetGrowth:
 
         with pytest.raises(RuntimeError, match="store down"):
             await monitor.grow_golden_set(
-                [{"query": "new q", "expected_videos": ["v1"]}]
+                [{"query": "new q", "expected_videos": ["v1"], **LIVE_SET}]
             )
 
         assert manager.save_calls == []
@@ -389,6 +399,7 @@ class TestGoldenSetGrowth:
             {
                 "query": "man lifting barbell",  # Already exists
                 "expected_videos": ["v_-HpCLXdtcas"],
+                **LIVE_SET,
             },
         ]
 
@@ -474,7 +485,7 @@ class TestArgoSubmission:
 
         monitor = QualityMonitor(
             tenant_id="acme",
-            search_profile="video_colpali_smol500_mv_frame",
+            search_profiles={"video": "video_colpali_smol500_mv_frame"},
             runtime_url="http://runtime:8000",
             phoenix_http_endpoint="http://phoenix:6006",
             llm_base_url="http://llm:8000/v1",
@@ -759,6 +770,244 @@ class TestGoldenEvaluation:
         assert result.query_count == n
 
 
+MIXED_ROWS = [
+    {
+        "query": "red bus",
+        "expected_videos": ["p_bus"],
+        "modality": "image",
+        "set": "photos",
+    },
+    {
+        "query": "eiffel tower",
+        "expected_videos": ["p_tower", "p_tower2"],
+        "modality": "image",
+        "set": "landmarks",
+    },
+    {
+        "query": "dog barking",
+        "expected_videos": ["a_dog"],
+        "modality": "audio",
+        "set": "sounds",
+    },
+    {
+        "query": "man lifting barbell",
+        "expected_videos": ["v_lift"],
+        "modality": "video",
+        "set": "clips",
+    },
+]
+MIXED_PROFILES = {
+    "image": "tenant_photos",
+    "audio": "tenant_sounds",
+    "video": "tenant_frames",
+}
+# What each profile's index returns for each query, best first.
+MIXED_RESULTS = {
+    ("tenant_photos", "red bus"): ["p_bus", "p_car"],
+    ("tenant_photos", "eiffel tower"): ["p_bridge", "p_tower", "p_tower2"],
+    ("tenant_sounds", "dog barking"): ["a_cat", "a_cow", "a_dog"],
+    ("tenant_frames", "man lifting barbell"): ["v_lift"],
+}
+
+
+def _mixed_monitor(monkeypatch, profiles, rows=MIXED_ROWS):
+    monkeypatch.setattr(
+        "cogniverse_agents.optimizer.artifact_manager.ArtifactManager",
+        lambda *args, **kwargs: StubArtifactManager(raw=json.dumps(rows)),
+    )
+    monitor = QualityMonitor(
+        tenant_id="test_tenant",
+        search_profiles=profiles,
+        runtime_url="http://localhost:28000",
+        phoenix_http_endpoint="http://localhost:6006",
+        llm_base_url="http://cogniverse-vllm-llm-student:8000",
+        llm_model="qwen3:4b",
+        golden_dataset_path="unused-by-the-monitor",
+    )
+    monitor._dataset_store = InMemoryDatasetStore()
+    return monitor
+
+
+class TestGoldenRowsAcrossModalities:
+    @pytest.mark.asyncio
+    async def test_each_row_is_searched_on_its_modalitys_profile_and_scored_in_its_set(
+        self, monkeypatch
+    ):
+        import httpx
+
+        monitor = _mixed_monitor(monkeypatch, MIXED_PROFILES)
+        searched = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            searched.append((body["profile"], body["query"]))
+            ids = MIXED_RESULTS.get((body["profile"], body["query"]), [])
+            return httpx.Response(
+                200, json={"results": [_hashed_row(f"{i}.jpg") for i in ids]}
+            )
+
+        monitor._http_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="http://testserver"
+        )
+
+        result = await monitor.evaluate_golden_set()
+
+        assert sorted(searched) == sorted(MIXED_RESULTS)
+        assert {
+            s["query"]: (s["set"], s["profile"], s["mrr"])
+            for s in result.per_query_scores
+        } == {
+            "red bus": ("photos", "tenant_photos", 1.0),
+            "eiffel tower": ("landmarks", "tenant_photos", 0.5),
+            "dog barking": ("sounds", "tenant_sounds", pytest.approx(1 / 3)),
+            "man lifting barbell": ("clips", "tenant_frames", 1.0),
+        }
+        assert {
+            name: (scores["mrr"], scores["query_count"])
+            for name, scores in result.per_set.items()
+        } == {
+            "photos": (1.0, 1),
+            "landmarks": (0.5, 1),
+            "sounds": (pytest.approx(1 / 3), 1),
+            "clips": (1.0, 1),
+        }
+        assert result.mean_mrr == pytest.approx((1.0 + 0.5 + 1 / 3 + 1.0) / 4)
+        assert result.baseline_per_set == {}
+
+        second = await monitor.evaluate_golden_set()
+        assert second.baseline_per_set == json.loads(json.dumps(result.per_set))
+
+    @pytest.mark.asyncio
+    async def test_a_modality_without_a_profile_stops_the_run_before_any_search(
+        self, monkeypatch
+    ):
+        """No guess at another modality's profile: an audio row searched on the
+        photo index would score a corpus that cannot hold its answer."""
+        monitor = _mixed_monitor(
+            monkeypatch, {"image": "tenant_photos", "video": "tenant_frames"}
+        )
+        searched = []
+
+        class _RecordingClient:
+            async def post(self, url, json=None):
+                searched.append(json)
+
+        monitor._http_client = _RecordingClient()
+
+        with pytest.raises(SearchProfileNotSelectedError) as caught:
+            await monitor.evaluate_golden_set()
+
+        assert caught.value.to_result() == {
+            "status": "skipped",
+            "reason": "search_profile_missing",
+            "retryable": False,
+            "error": "tenant 'test_tenant:test_tenant' has no default profile "
+            "selected for golden-set modalities ['audio']",
+        }
+        assert searched == []
+
+    @pytest.mark.asyncio
+    async def test_rows_scored_concurrently_keep_their_own_set(self, monkeypatch):
+        """Twelve rows across four sets in flight at once: each answer is
+        scored in the set of the row that asked."""
+        import asyncio
+
+        rows = [
+            {
+                "query": f"{name} q{i}",
+                "expected_videos": [f"{name}_{i}"],
+                "modality": "image",
+                "set": name,
+            }
+            for name in ("a", "b", "c", "d")
+            for i in range(3)
+        ]
+        monitor = _mixed_monitor(monkeypatch, {"image": "tenant_photos"}, rows)
+        barrier = asyncio.Barrier(len(rows))
+
+        class _Resp:
+            status_code = 200
+
+            def __init__(self, ids):
+                self._ids = ids
+
+            def json(self):
+                return {"results": [_hashed_row(f"{i}.jpg") for i in self._ids]}
+
+        class _GatedClient:
+            async def post(self, url, json=None):
+                await barrier.wait()
+                name, index = json["query"].split(" q")
+                # Sets a and c find their row's item first; b and d second.
+                hit = f"{name}_{index}"
+                return _Resp([hit] if name in "ac" else ["other", hit])
+
+        monitor._http_client = _GatedClient()
+
+        result = await asyncio.wait_for(monitor.evaluate_golden_set(), timeout=10)
+
+        assert {s["query"]: s["set"] for s in result.per_query_scores} == {
+            row["query"]: row["set"] for row in rows
+        }
+        assert {
+            name: (scores["mrr"], scores["query_count"])
+            for name, scores in result.per_set.items()
+        } == {"a": (1.0, 3), "b": (0.5, 3), "c": (1.0, 3), "d": (0.5, 3)}
+
+
+class TestGoldenSetDropThresholds:
+    def _golden(self, per_set, baseline_per_set, mean_mrr=0.8, baseline_mrr=0.8):
+        return GoldenEvalResult(
+            timestamp=datetime(2026, 12, 8, tzinfo=timezone.utc),
+            tenant_id=CANON,
+            mean_mrr=mean_mrr,
+            mean_ndcg=mean_mrr,
+            mean_precision_at_5=0.5,
+            query_count=20,
+            baseline_mrr=baseline_mrr,
+            baseline_ndcg=baseline_mrr,
+            per_set=per_set,
+            baseline_per_set=baseline_per_set,
+        )
+
+    @staticmethod
+    def _scores(mrr, ndcg):
+        return {"mrr": mrr, "ndcg": ndcg, "precision@5": 0.5, "query_count": 10}
+
+    def test_a_drop_in_one_set_optimizes_search_while_the_overall_mean_holds(
+        self, monitor, caplog
+    ):
+        golden = self._golden(
+            per_set={
+                "photos": self._scores(0.9, 0.9),
+                "sounds": self._scores(0.6, 0.7),
+            },
+            baseline_per_set={
+                "photos": self._scores(0.8, 0.8),
+                "sounds": self._scores(0.7, 0.7),
+            },
+        )
+        with caplog.at_level("WARNING", logger="cogniverse_runtime.quality_monitor"):
+            verdicts = monitor.check_thresholds(golden, None)
+
+        assert verdicts == {AgentType.SEARCH: Verdict.OPTIMIZE}
+        assert [
+            r.getMessage() for r in caplog.records if "Golden set" in r.getMessage()
+        ] == ["Golden set 'sounds' mrr dropped 14.3% (0.700 → 0.600)"]
+
+    def test_sets_within_the_drop_threshold_or_new_since_the_baseline_skip(
+        self, monitor
+    ):
+        golden = self._golden(
+            per_set={"photos": self._scores(0.75, 0.75), "new": self._scores(0.1, 0.1)},
+            baseline_per_set={"photos": self._scores(0.8, 0.8)},
+        )
+
+        assert monitor.check_thresholds(golden, None) == {
+            AgentType.SEARCH: Verdict.SKIP
+        }
+
+
 class TestUpdateBaseline:
     @pytest.mark.asyncio
     async def test_update_baseline_stores_golden(self, monitor):
@@ -778,6 +1027,10 @@ class TestUpdateBaseline:
 
     @pytest.mark.asyncio
     async def test_update_baseline_round_trips_golden_payload(self, monitor):
+        per_set = {
+            "photos": {"mrr": 1.0, "ndcg": 0.9, "precision@5": 0.2, "query_count": 4},
+            "clips": {"mrr": 0.5, "ndcg": 0.5, "precision@5": 0.8, "query_count": 6},
+        }
         result = GoldenEvalResult(
             timestamp=datetime(2026, 4, 4, 0, 0, 0),
             tenant_id="test_tenant",
@@ -785,6 +1038,7 @@ class TestUpdateBaseline:
             mean_ndcg=0.7,
             mean_precision_at_5=0.5,
             query_count=10,
+            per_set=per_set,
         )
 
         await monitor.update_baseline(golden_result=result)
@@ -797,11 +1051,13 @@ class TestUpdateBaseline:
             "mean_precision_at_5": 0.5,
             "query_count": 10,
             "failed_query_count": 0,
+            "sets": per_set,
         }
         assert stored["payload"].iloc[-1] == json.dumps(expected_payload, default=str)
         assert await monitor._read_baseline_metric("mean_mrr") == 0.75
         assert await monitor._read_baseline_metric("mean_ndcg") == 0.7
         assert await monitor._read_baseline_metric("mean_precision_at_5") == 0.5
+        assert await monitor._read_baseline_sets() == per_set
 
     @pytest.mark.asyncio
     async def test_grow_golden_set_empty_list(self, monitor):
@@ -1905,9 +2161,18 @@ class TestGoldenPartialBatch:
             "mean_precision_at_5": 1.0,
             "query_count": 1,
             "failed_query_count": 1,
+            "sets": {
+                "clips": {
+                    "mrr": 1.0,
+                    "ndcg": 1.0,
+                    "precision@5": 1.0,
+                    "query_count": 1,
+                }
+            },
         }
         # And a subsequent baseline read refuses the partial row
         assert await monitor._read_baseline_metric("mean_mrr") is None
+        assert await monitor._read_baseline_sets() == {}
 
 
 class TestTriggerDatasetContract:
@@ -2032,7 +2297,7 @@ class TestGoldenScoringRobustness:
         import httpx
 
         monitor._golden_queries = [
-            {"query": "q", "expected_videos": "video1,video2"},
+            {"query": "q", "expected_videos": "video1,video2", **LIVE_SET},
         ]
 
         def handler(request):
@@ -2048,28 +2313,77 @@ class TestGoldenScoringRobustness:
 
         assert result.mean_mrr == 0.0
 
+    @pytest.mark.parametrize(
+        "row,reason",
+        [
+            (
+                {"expected_videos": ["v1"], **LIVE_SET},
+                "profile_selection_ground_truth row 1 missing query",
+            ),
+            (
+                {"query": "ok", "expected_videos": ["v2"], "set": "live"},
+                "golden_set_ground_truth row 1 needs a non-empty 'modality' "
+                "string, got None",
+            ),
+            (
+                {"query": "ok", "expected_videos": ["v2"], "modality": "video"},
+                "golden_set_ground_truth row 1 needs a non-empty 'set' string, "
+                "got None",
+            ),
+            (
+                {
+                    "query": "ok",
+                    "expected_videos": ["v2"],
+                    "modality": "film",
+                    "set": "x",
+                },
+                "golden_set_ground_truth row 1 modality 'film' is not one of "
+                "['audio', 'code', 'document', 'image', 'video', 'wiki']",
+            ),
+        ],
+        ids=["no-query", "no-modality", "no-set", "unknown-modality"],
+    )
     @pytest.mark.asyncio
-    async def test_missing_query_key_is_a_failed_entry_not_a_crash(self, monitor):
-        """A malformed golden entry without a 'query' key must be recorded as
-        a failed query, not raise a bare KeyError that aborts the whole eval."""
-        import httpx
-
-        monitor._golden_queries = [
-            {"expected_videos": ["v1"]},  # no "query"
-            {"query": "ok", "expected_videos": ["v2"]},
-        ]
-
-        def handler(request):
-            return httpx.Response(200, json={"results": [_hashed_row("v2.mp4")]})
-
-        monitor._http_client = httpx.AsyncClient(
-            transport=httpx.MockTransport(handler), base_url="http://testserver"
+    async def test_a_malformed_golden_row_fails_the_load_before_any_search(
+        self, monkeypatch, row, reason
+    ):
+        """Rows reach scoring only through the canonicalizing load, so a row
+        without a query, modality or set stops the run with its index named and
+        never sends a search."""
+        from cogniverse_agents.optimizer.golden_set_ground_truth import (
+            GoldenSetGroundTruthInvalidError,
         )
-        with patch.object(monitor, "_store_golden_eval_result", new_callable=AsyncMock):
-            result = await monitor.evaluate_golden_set()
 
-        assert result.query_count == 1
-        assert result.failed_query_count == 1
+        monkeypatch.setattr(
+            "cogniverse_agents.optimizer.artifact_manager.ArtifactManager",
+            lambda *args, **kwargs: StubArtifactManager(raw=json.dumps([row])),
+        )
+        monitor = QualityMonitor(
+            tenant_id="test_tenant",
+            search_profiles={"video": "video_colpali_smol500_mv_frame"},
+            runtime_url="http://localhost:28000",
+            phoenix_http_endpoint="http://localhost:6006",
+            llm_base_url="http://cogniverse-vllm-llm-student:8000",
+            llm_model="qwen3:4b",
+            golden_dataset_path="unused-by-the-monitor",
+            telemetry_provider=StubTelemetryProvider(InMemoryDatasetStore()),
+        )
+        searched = []
+
+        class _RecordingClient:
+            async def post(self, url, json=None):
+                searched.append(json)
+
+        monitor._http_client = _RecordingClient()
+
+        with pytest.raises(GoldenSetGroundTruthInvalidError) as caught:
+            await monitor.evaluate_golden_set()
+
+        assert (str(caught.value), str(caught.value.__cause__)) == (
+            "golden_set_ground_truth payload is not usable",
+            reason,
+        )
+        assert searched == []
 
 
 class TestLiveEvalOutageContracts:
@@ -2331,7 +2645,7 @@ class TestRunLoop:
 
         present = QualityMonitor(
             tenant_id="second:tenant",
-            search_profile="video_colpali_smol500_mv_frame",
+            search_profiles={"video": "video_colpali_smol500_mv_frame"},
             runtime_url=monitor.runtime_url,
             phoenix_http_endpoint=monitor.phoenix_http_endpoint,
             llm_base_url=monitor.llm_base_url,

@@ -55,7 +55,7 @@ async def test_dataset_store_comes_from_telemetry_provider_identity():
     provider = StubTelemetryProvider(store)
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profile="video_colpali_smol500_mv_frame",
+        search_profiles={"video": "video_colpali_smol500_mv_frame"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -80,6 +80,8 @@ async def test_evaluate_golden_set_iterates_loaded_blob_queries_exactly(monkeypa
             "ground_truth": "basketball",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": "video",
+            "set": "highlights",
         },
         {
             "query": "find ocean waves",
@@ -87,6 +89,8 @@ async def test_evaluate_golden_set_iterates_loaded_blob_queries_exactly(monkeypa
             "ground_truth": "ocean",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": "video",
+            "set": "highlights",
         },
     ]
     stub_manager = StubArtifactManager(raw=json.dumps(rows))
@@ -97,7 +101,7 @@ async def test_evaluate_golden_set_iterates_loaded_blob_queries_exactly(monkeypa
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profile="tenant_selected_frames",
+        search_profiles={"video": "tenant_selected_frames"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -143,7 +147,7 @@ async def test_missing_blob_returns_status_without_opening_shipped_file(monkeypa
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profile="video_colpali_smol500_mv_frame",
+        search_profiles={"video": "video_colpali_smol500_mv_frame"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -182,7 +186,7 @@ async def test_store_unavailable_propagates_chained(monkeypatch):
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profile="video_colpali_smol500_mv_frame",
+        search_profiles={"video": "video_colpali_smol500_mv_frame"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -208,6 +212,8 @@ async def test_golden_set_update_uses_versioned_blob(monkeypatch):
             "ground_truth": "basketball",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": "video",
+            "set": "highlights",
         }
     ]
     stub_manager = StubArtifactManager(raw=json.dumps(rows))
@@ -218,7 +224,7 @@ async def test_golden_set_update_uses_versioned_blob(monkeypatch):
     provider = StubTelemetryProvider(InMemoryDatasetStore())
     monitor = QualityMonitor(
         tenant_id="test_tenant",
-        search_profile="video_colpali_smol500_mv_frame",
+        search_profiles={"video": "video_colpali_smol500_mv_frame"},
         runtime_url="http://runtime",
         phoenix_http_endpoint="http://phoenix:6006",
         llm_base_url="http://llm",
@@ -235,6 +241,8 @@ async def test_golden_set_update_uses_versioned_blob(monkeypatch):
                 "ground_truth": "ocean",
                 "query_type": "question",
                 "source": "live",
+                "modality": "video",
+                "set": "highlights",
             }
         ]
     )
@@ -251,6 +259,8 @@ async def test_golden_set_update_uses_versioned_blob(monkeypatch):
                         "ground_truth": "basketball",
                         "query_type": "question",
                         "source": "tenant_upload",
+                        "modality": "video",
+                        "set": "highlights",
                     },
                     {
                         "query": "find ocean waves",
@@ -258,6 +268,8 @@ async def test_golden_set_update_uses_versioned_blob(monkeypatch):
                         "ground_truth": "ocean",
                         "query_type": "question",
                         "source": "live",
+                        "modality": "video",
+                        "set": "highlights",
                     },
                 ],
                 separators=(",", ":"),
@@ -280,7 +292,16 @@ async def test_no_selected_search_profile_skips_golden_eval_without_searching(
     monkeypatch, caplog
 ):
     stub_manager = StubArtifactManager(
-        raw=json.dumps([{"query": "find ocean waves", "expected_videos": ["v"]}])
+        raw=json.dumps(
+            [
+                {
+                    "query": "find ocean waves",
+                    "expected_videos": ["v"],
+                    "modality": "video",
+                    "set": "highlights",
+                }
+            ]
+        )
     )
     monkeypatch.setattr(
         "cogniverse_agents.optimizer.artifact_manager.ArtifactManager",
@@ -312,8 +333,8 @@ async def test_no_selected_search_profile_skips_golden_eval_without_searching(
         "status": "skipped",
         "reason": "search_profile_missing",
         "retryable": False,
-        "error": "tenant 'test_tenant:test_tenant' has no default video profile "
-        "selected to search its golden set on",
+        "error": "tenant 'test_tenant:test_tenant' has no default profile "
+        "selected for golden-set modalities ['video']",
     }
     assert attempted == (10_000.0, 10_000.0)
     assert [
@@ -322,7 +343,7 @@ async def test_no_selected_search_profile_skips_golden_eval_without_searching(
         if record.getMessage().startswith("Golden eval skipped")
     ] == [
         "Golden eval skipped: tenant 'test_tenant:test_tenant' has no default "
-        "video profile selected to search its golden set on"
+        "profile selected for golden-set modalities ['video']"
     ]
     assert search.calls == []
-    assert stub_manager.load_calls == []
+    assert stub_manager.load_calls == [("config", "golden_set_ground_truth")]
