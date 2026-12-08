@@ -125,6 +125,15 @@ argo:
     scheduledDistillation:
       enabled: true
       schedule: "0 5 * * *"  # Daily 5 AM UTC (after the optimization cycle)
+    # Daily slice of the monitored tenant's question bank sent through the
+    # gateway (question_bank_cli), so a tenant without user traffic still
+    # records answers for the quality monitor. Upload the bank with
+    # PUT /admin/tenants/{tenant_id}/question_bank.
+    questionBank:
+      enabled: false
+      schedule: "30 6 * * *"  # Daily 6:30 AM UTC
+      questionsPerDay: 40
+      timeoutSeconds: 600
     annotationCycle:
       enabled: true
       # Mirrors automation_rules.intervals.annotation_interval_minutes (30);

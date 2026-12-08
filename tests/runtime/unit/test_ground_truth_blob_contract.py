@@ -27,6 +27,10 @@ from cogniverse_agents.optimizer.profile_selection_ground_truth import (
     ProfileSelectionGroundTruthError,
     load_profile_selection_ground_truth_rows,
 )
+from cogniverse_agents.optimizer.question_bank import (
+    QuestionBankError,
+    load_question_bank_rows,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -45,6 +49,11 @@ LOADERS = {
         load_golden_set_ground_truth_rows,
         GoldenSetGroundTruthError,
         "golden_set",
+    ),
+    "question_bank": (
+        load_question_bank_rows,
+        QuestionBankError,
+        "question_bank",
     ),
 }
 
@@ -137,6 +146,8 @@ async def test_uploaded_rows_load(blob_key):
                 "entities": [{"text": "red kite", "type": "CONCEPT"}],
             }
         ]
+    elif blob_key == "question_bank":
+        rows = [{"question": "red kite over the field", "set": "birds"}]
     elif blob_key == "golden_set_ground_truth":
         rows = [
             {

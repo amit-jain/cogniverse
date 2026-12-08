@@ -27,6 +27,12 @@ from cogniverse_agents.optimizer.profile_selection_ground_truth import (
     canonicalize_profile_selection_ground_truth_rows,
     serialize_profile_selection_ground_truth_rows,
 )
+from cogniverse_agents.optimizer.question_bank import (
+    QUESTION_BANK_BLOB_KEY,
+    QUESTION_BANK_BLOB_KIND,
+    canonicalize_question_bank_rows,
+    serialize_question_bank_rows,
+)
 from cogniverse_core.common.tenant_utils import (
     TenantDeletedError,
     canonical_tenant_id,
@@ -1957,6 +1963,56 @@ async def set_golden_set_ground_truth(
 
     logger.info(
         "Updated + persisted golden_set_ground_truth for tenant=%s with %d rows",
+        key,
+        len(canonical_rows),
+    )
+    return GoldenSetGroundTruthResponse(
+        tenant_id=key,
+        row_count=len(canonical_rows),
+        version=version,
+        active=state["active"],
+    )
+
+
+@router.put(
+    "/tenants/{tenant_id}/question_bank",
+    response_model=GoldenSetGroundTruthResponse,
+)
+async def set_question_bank(
+    tenant_id: str, rows: List[Dict[str, Any]]
+) -> GoldenSetGroundTruthResponse:
+    """Persist the tenant's question bank as the active blob."""
+
+    try:
+        canonical_rows = canonicalize_question_bank_rows(rows)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    key = canonical_tenant_or_400(tenant_id)
+    content = serialize_question_bank_rows(canonical_rows)
+    try:
+        am = _build_artifact_manager(key)
+        _, version = await am.save_blob_versioned(
+            QUESTION_BANK_BLOB_KIND,
+            QUESTION_BANK_BLOB_KEY,
+            content,
+            consumed_example_ids=["admin_upload:question_bank"],
+            decision="promote",
+            scored=False,
+            score=None,
+            base_score=None,
+            candidate_score=None,
+        )
+        state = await am.activate_version_guarded(
+            QUESTION_BANK_BLOB_KIND, QUESTION_BANK_BLOB_KEY, version
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _store_unavailable("question_bank", exc, tenant_id) from exc
+
+    logger.info(
+        "Updated + persisted question_bank for tenant=%s with %d rows",
         key,
         len(canonical_rows),
     )

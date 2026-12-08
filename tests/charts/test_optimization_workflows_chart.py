@@ -497,3 +497,68 @@ class TestProfileStepIsGatedOnUploadedGroundTruth:
             i for i, names in enumerate(groups) if "train-agents" in names
         )
         assert precheck_group < labels_group < train_group
+
+
+class TestQuestionBankCronWorkflow:
+    """The daily question bank runs only when enabled, for the tenant the
+    quality monitor watches, against the runtime and Phoenix the monitor's
+    own scheduled run uses."""
+
+    ENABLED = "argo.optimization.questionBank.enabled=true"
+
+    def test_it_is_rendered_only_when_enabled(self):
+        def names(docs):
+            return sorted(
+                d["metadata"]["name"]
+                for d in docs
+                if d.get("kind") == "CronWorkflow"
+                and d["metadata"]["name"].endswith("-question-bank")
+            )
+
+        assert names(_render()) == []
+        assert names(_render(self.ENABLED)) == ["cogniverse-question-bank"]
+
+    def test_it_sends_the_monitored_tenants_slice_with_the_configured_values(self):
+        docs = _render(
+            self.ENABLED,
+            "argo.optimization.questionBank.questionsPerDay=25",
+            "argo.optimization.questionBank.timeoutSeconds=300",
+            "argo.optimization.questionBank.schedule=15 7 * * *",
+        )
+        cron = _find_cron_workflow(docs, "-question-bank")
+        distill = _find_cron_workflow(docs, "-scheduled-distillation")
+        monitor = _entrypoint_container(
+            distill["spec"]["workflowSpec"]["templates"], "scheduled-distillation"
+        )
+        container = _entrypoint_container(
+            cron["spec"]["workflowSpec"]["templates"], "question-bank"
+        )
+
+        def flag(args, name):
+            return args[args.index(name) + 1]
+
+        assert (
+            cron["spec"]["schedule"],
+            cron["spec"]["timezone"],
+            cron["spec"]["concurrencyPolicy"],
+        ) == ("15 7 * * *", "UTC", "Forbid")
+        assert container["command"] == [
+            "python",
+            "-m",
+            "cogniverse_runtime.question_bank_cli",
+        ]
+        assert container["args"] == [
+            "--tenant-id",
+            flag(monitor["args"], "--tenant-id"),
+            "--runtime-url",
+            flag(monitor["args"], "--runtime-url"),
+            "--phoenix-url",
+            flag(monitor["args"], "--phoenix-url"),
+            "--phoenix-grpc",
+            _container_env(distill)["TELEMETRY_OTLP_ENDPOINT"],
+            "--count",
+            "25",
+            "--timeout",
+            "300",
+        ]
+        assert flag(container["args"], "--tenant-id") == "test-tenant"

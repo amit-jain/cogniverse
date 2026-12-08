@@ -76,6 +76,7 @@ cogniverse_runtime/
 ├── openshell_health.py              # OpenShell gateway health probing
 ├── optimization_cli.py              # DSPy optimizer entrypoint (compile/serve)
 ├── quality_monitor_cli.py           # Quality-monitor CLI entry
+├── question_bank_cli.py             # Daily question-bank run through the gateway
 ├── quality_monitor.py               # QualityMonitor: golden-set + live-traffic evaluation, Argo triggers
 ├── online_evaluator.py              # OnlineEvaluator: per-span scoring persisted as annotations
 ├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
@@ -1426,6 +1427,8 @@ Response: `{tenant_id, quotas: {"user": int, "tenant_admin": int, "org_admin": i
 
 **PUT /admin/tenants/{tenant_id}/golden_set_ground_truth** — Upload tenant golden-set ground truth. Body: a JSON array of rows with `query`, `expected_videos`, `modality` and `set`. `query` must be non-empty after trimming, `expected_videos` must normalize to at least one non-empty source title, `modality` (the tenant profile a row is searched on) must be one of `GOLDEN_SET_MODALITIES` (audio, code, document, image, video, wiki), and `set` (the group a row is scored in) must be non-empty after trimming. The upload is canonicalized and stored as the tenant's versioned `config/golden_set_ground_truth` blob, then activated in the artifact store. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400 with the row index and reason; store failures return 503.
 
+**PUT /admin/tenants/{tenant_id}/question_bank** — Upload the tenant's question bank, the questions the daily question-bank run sends through the gateway. Body: a JSON array of rows, each with a non-empty `question` and `set` (trimmed); other keys (expected sources, a reference answer) are kept as uploaded. A question repeated in another row (compared case-insensitively) is refused with both row numbers. Stored as the tenant's versioned `config/question_bank` blob (`cogniverse_agents.optimizer.question_bank`), then activated. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400; store failures return 503.
+
 **PUT /admin/tenants/{tenant_id}/entity_extraction_ground_truth** — Upload tenant entity-extraction ground truth. Body: a JSON array of rows with `query` and `entities`, where each entity has `text` and `type`. `query` must be non-empty after trimming; `entities` must be a non-empty array; each entity `text` and `type` must be non-empty after trimming; `type` must be in `ENTITY_TYPES`; each entity `text` must casefold-match a substring of the row query; duplicate queries across rows and duplicate casefolded `text`/`type` pairs within a row are rejected. The upload is canonicalized and stored as the tenant's versioned `config/entity_extraction_ground_truth` blob, then activated in the artifact store. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400; store failures return 503.
 
 **POST /admin/tenants/{tenant_id}/memories/{memory_id}/endorse** — Bump a memory's trust score.
@@ -2694,6 +2697,36 @@ bounded and linear instead of splitting time windows.
 Hot reload: the dispatcher re-reads `_load_artifact` on a TTL cadence for cached agents — the gateway agent, the generic A2A agents (`entity_extraction`, `query_enhancement`, `profile_selection`, etc.), and the `orchestrator_agent`, each cached per `(tenant[, agent_name])` and reloaded every `GATEWAY_ARTIFACT_TTL_S`/`GENERIC_AGENT_TTL_S`/`ORCHESTRATOR_ARTIFACT_TTL_S` (5 minutes). The orchestrator resolves through the same per-tenant cache for both the dispatch and the streaming path, so a warm pod reads the workflow corpus once per TTL instead of on every complex query (and streaming loads the workflow templates it previously ran without). The answer/media agents that are still rebuilt fresh per request re-read on every dispatch (their heavy deps — encoder, search backend, mem0 — are shared-cached), so a promoted or rolled-back artefact lands without a process restart — within one TTL window at worst. See [Evaluation & Optimization Loop § Hot reload note](../architecture/evaluation-optimization-loop.md) for the full cache/TTL/eviction details.
 
 See [Evaluation & Optimization Loop](../architecture/evaluation-optimization-loop.md) for the full `ArtifactManager.promote_if_better`, canary state machine, and rollback details.
+
+---
+
+## Question Bank CLI
+
+**Location:** `libs/runtime/cogniverse_runtime/question_bank_cli.py`
+
+Sends one day's slice of a tenant's question bank through the gateway
+(`POST /agents/gateway_agent/process`, one question at a time), so a tenant
+without user traffic still records the searches and written answers the
+quality monitor scores and trains on.
+
+```bash
+python -m cogniverse_runtime.question_bank_cli --tenant-id bench:public \
+    --runtime-url http://cogniverse-runtime:8000 \
+    --phoenix-url http://cogniverse-phoenix:6006 --phoenix-grpc cogniverse-phoenix:4317 \
+    --count 40 [--day 2026-12-08] [--timeout 600]
+```
+
+The day's slice is `questions_for_day(rows, day, count)`: the bank in its
+stored order, `count` rows at a time from where the previous day stopped,
+wrapping round, so every question is sent before any is sent again. A
+failed question (non-200, a body that is not JSON, or a transport error) is
+recorded with its error and the rest are still sent. Prints a JSON summary
+`{tenant_id, day, bank_size, sent, answered, failed: [{question, error}],
+questions: [{question, set, status, seconds, routed_to, error}]}`. Exit 0
+when every question was answered, 1 when any failed or the bank could not
+be read (the bank's `to_result()` is printed, `reason`
+`question_bank_missing`, `question_bank_store_unavailable` or
+`question_bank_invalid`).
 
 ---
 

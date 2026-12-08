@@ -538,6 +538,66 @@ spec:
           type: Directory
       {{- end }}
 {{- end }}
+{{- if .Values.argo.optimization.questionBank.enabled }}
+---
+# Daily question bank: one day's slice of the monitored tenant's bank sent
+# through the gateway, one question at a time.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: {{ $fullName }}-question-bank
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: optimization
+spec:
+  schedule: {{ .Values.argo.optimization.questionBank.schedule | quote }}
+  timezone: "UTC"
+  concurrencyPolicy: "Forbid"
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    entrypoint: question-bank
+    serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
+    templates:
+    - name: question-bank
+      container:
+        image: "{{ $workflowImage.repository }}:{{ $workflowImage.tag }}"
+        imagePullPolicy: {{ $workflowImage.pullPolicy }}
+        command: ["python", "-m", "cogniverse_runtime.question_bank_cli"]
+        args:
+          - "--tenant-id"
+          - {{ .Values.runtime.qualityMonitor.tenantId | default "default" | quote }}
+          - "--runtime-url"
+          - "http://{{ $fullName }}-runtime:{{ .Values.runtime.service.port }}"
+          - "--phoenix-url"
+          - "http://{{ $fullName }}-phoenix:{{ .Values.phoenix.service.port }}"
+          - "--phoenix-grpc"
+          - "{{ $fullName }}-phoenix:4317"
+          - "--count"
+          - {{ .Values.argo.optimization.questionBank.questionsPerDay | quote }}
+          - "--timeout"
+          - {{ .Values.argo.optimization.questionBank.timeoutSeconds | quote }}
+        resources:
+          requests:
+            cpu: 100m
+            memory: "512Mi"
+          limits:
+            cpu: "1"
+            memory: "1Gi"
+        {{- if .Values.devMode.enabled }}
+        volumeMounts:
+        - name: src-libs
+          mountPath: /app/libs
+        {{- end }}
+      {{- if .Values.devMode.enabled }}
+      volumes:
+      - name: src-libs
+        hostPath:
+          path: {{ .Values.devMode.hostPath }}/libs
+          type: Directory
+      {{- end }}
+{{- end }}
 {{- if .Values.argo.optimization.scheduledDistillation.enabled }}
 ---
 # Scheduled distillation cron. Runs ``quality_monitor_cli

@@ -16,6 +16,8 @@ libs/agents/cogniverse_agents/optimizer/
 │                                    #   rollback_to_version, snapshot_active, save/load prompts+demos+blobs
 ├── dspy_agent_optimizer.py         # DSPyAgentPromptOptimizer + DSPyAgentOptimizerPipeline
 │                                    #   (BootstrapFewShot prompt compilation for 4 agent signatures)
+├── question_bank.py                # The tenant's question bank blob: canonicalize, load, and
+│                                    #   questions_for_day (the slice the daily run sends)
 ├── signature_variants.py           # SignatureVariantRegistry: per-tenant DSPy signature variants
 └── strategy_learner.py             # StrategyLearner: pattern + LLM distillation from traces into Mem0
 
@@ -1640,6 +1642,7 @@ enabled/scheduled via `values.yaml`'s `argo.optimization.*`):
 | `{fullname}-daily-gateway` | `0 4 * * *` (daily 4 AM UTC) | `gateway-thresholds` only — warm runtime pods pick up the recalibration via the dispatcher's gateway reload interval, no restart |
 | `{fullname}-daily-cleanup` | `0 4 * * *` (daily 4 AM UTC) | `cleanup` |
 | `{fullname}-synthetic-generation` | `0 1 * * 6` (Saturday 1 AM UTC) | `synthetic` |
+| `{fullname}-question-bank` | `30 6 * * *` (daily 6:30 AM UTC, off by default) | `question_bank_cli`: sends the day's slice of the tenant's question bank through the gateway |
 | `{fullname}-scheduled-distillation` | daily | `quality_monitor_cli --once` (forces a distillation pass even when quality is stable, so learning doesn't stall during long healthy periods) |
 | `{fullname}-monthly-reports` | `0 5 1 * *` (1st of month 5 AM UTC) | `monthly-reports`, then uploads output to MinIO via `mc` (`minio.mcImage`) |
 
@@ -2171,6 +2174,7 @@ After optimization, artifacts are persisted to the telemetry store via `Artifact
 - `("model", <key>)` blobs — compiled DSPy module state for `profile_selection`, `entity_extraction`, `simba_query_enhancement` (triggered mode publishes compiled instructions as versioned prompts instead of a module-state blob); each version ledger stores `consumed_example_ids`, `decision`, `scored`, `score`, `metric_id`, `base_score`, `candidate_score`, and `created_at`; rows written before a field existed omit it and read back as `None`. A version that records a score must name its metric.
 - `("config", "gateway_thresholds")` blob — calibrated gateway thresholds
 - `("config", "golden_set_ground_truth")` blob — tenant-uploaded retrieval golden set, validated as rows with `query`, normalized `expected_videos`, a `modality` from `GOLDEN_SET_MODALITIES` and a non-empty `set`; the quality-monitor Deployment seeds it once from its mounted JSON file, then reads it through `ArtifactManager` for golden evals
+- `("config", "question_bank")` blob — tenant-uploaded question bank, validated as rows with a non-empty `question` and `set` and no question twice (`optimizer/question_bank.py`); read by `question_bank_cli`
 - `("config", "profile_selection_ground_truth")` blob — tenant-uploaded profile-selection labels, validated as rows with `query` plus normalized `expected_videos`
 - `("config", "entity_extraction_ground_truth")` blob — tenant-uploaded entity-extraction labels, validated as rows with `query` plus normalized `entities[{text, type}]`
 

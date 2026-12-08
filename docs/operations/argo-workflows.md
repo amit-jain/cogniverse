@@ -35,6 +35,7 @@ flowchart LR
         BACKUP["<span style='color:#000'><b>{release}-backup-vespa/phoenix</b></span>"]
         CLEANUP["<span style='color:#000'><b>cogniverse-daily-cleanup</b></span>"]
         DISTILL["<span style='color:#000'><b>cogniverse-scheduled-distillation</b></span>"]
+        QBANK["<span style='color:#000'><b>cogniverse-question-bank</b></span>"]
         REPORTS["<span style='color:#000'><b>cogniverse-monthly-reports</b></span>"]
     end
 
@@ -51,6 +52,7 @@ flowchart LR
     BACKUP --> STORES
     CLEANUP --> STORES
     DISTILL --> STORES
+    QBANK --> STORES
     REPORTS --> STORES
 
     style triggers fill:#90caf9,stroke:#1565c0,color:#000
@@ -66,6 +68,7 @@ flowchart LR
     style BACKUP fill:#ffb74d,stroke:#ef6c00,color:#000
     style CLEANUP fill:#ffb74d,stroke:#ef6c00,color:#000
     style DISTILL fill:#ffb74d,stroke:#ef6c00,color:#000
+    style QBANK fill:#ffb74d,stroke:#ef6c00,color:#000
     style REPORTS fill:#ffb74d,stroke:#ef6c00,color:#000
     style STORES fill:#90caf9,stroke:#1565c0,color:#000
 ```
@@ -496,6 +499,10 @@ Chart `CronWorkflow` (`argo.optimization.syntheticGeneration`, schedule `0 1 * *
 kubectl get cronworkflow cogniverse-synthetic-generation -n cogniverse
 argo submit --from cronwf/cogniverse-synthetic-generation -n cogniverse
 ```
+
+### Question Bank (`{release}-question-bank`, default 6:30 AM UTC, off by default)
+
+Chart `CronWorkflow` (`argo.optimization.questionBank`: `enabled`, `schedule` `30 6 * * *`, `questionsPerDay` 40, `timeoutSeconds` 600) running `python -m cogniverse_runtime.question_bank_cli` for `runtime.qualityMonitor.tenantId` against the in-cluster runtime and Phoenix. Sends that day's slice of the tenant's question bank (`PUT /admin/tenants/{tenant_id}/question_bank`) through the gateway, so the quality monitor has answers to score on a tenant without user traffic. Fails when any question was not answered.
 
 ### Scheduled Distillation (`{release}-scheduled-distillation`, default 5 AM UTC)
 
