@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from cogniverse_runtime.quality_monitor import (
+    GOLDEN_SEARCHES_IN_FLIGHT,
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -908,8 +909,9 @@ class TestGoldenRowsAcrossModalities:
 
     @pytest.mark.asyncio
     async def test_rows_scored_concurrently_keep_their_own_set(self, monkeypatch):
-        """Twelve rows across four sets in flight at once: each answer is
-        scored in the set of the row that asked."""
+        """Twelve rows across four sets, GOLDEN_SEARCHES_IN_FLIGHT of them in
+        flight at once and never more: each answer is scored in the set of the
+        row that asked."""
         import asyncio
 
         rows = [
@@ -923,7 +925,11 @@ class TestGoldenRowsAcrossModalities:
             for i in range(3)
         ]
         monitor = _mixed_monitor(monkeypatch, {"image": "tenant_photos"}, rows)
-        barrier = asyncio.Barrier(len(rows))
+        # Each wave of searches releases only when the full allowance is in
+        # flight together; a run that searched one at a time would never
+        # release.
+        barrier = asyncio.Barrier(GOLDEN_SEARCHES_IN_FLIGHT)
+        in_flight = {"now": 0, "most": 0}
 
         class _Resp:
             status_code = 200
@@ -936,7 +942,10 @@ class TestGoldenRowsAcrossModalities:
 
         class _GatedClient:
             async def post(self, url, json=None):
+                in_flight["now"] += 1
+                in_flight["most"] = max(in_flight["most"], in_flight["now"])
                 await barrier.wait()
+                in_flight["now"] -= 1
                 name, index = json["query"].split(" q")
                 # Sets a and c find their row's item first; b and d second.
                 hit = f"{name}_{index}"
@@ -946,6 +955,7 @@ class TestGoldenRowsAcrossModalities:
 
         result = await asyncio.wait_for(monitor.evaluate_golden_set(), timeout=10)
 
+        assert in_flight["most"] == GOLDEN_SEARCHES_IN_FLIGHT == 4
         assert {s["query"]: s["set"] for s in result.per_query_scores} == {
             row["query"]: row["set"] for row in rows
         }

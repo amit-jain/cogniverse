@@ -1803,7 +1803,8 @@ monitor CLI sets `cited_answer_accept_floor` from the tenant's
 row without either. `search_profiles` maps each modality to the tenant's
 selected default profile (`golden_search_profiles(tenant_config)`, through
 `resolve_default_profile`), and each row is searched on its modality's
-profile. A golden set naming a modality with no profile raises
+profile, `GOLDEN_SEARCHES_IN_FLIGHT` (4) searches at a time so the ranking
+stays within its time budget. A golden set naming a modality with no profile raises
 `SearchProfileNotSelectedError` before any search, and the run is skipped
 (`reason: search_profile_missing`, the modalities named). Every set gets its
 own MRR, nDCG and P@5 (`GoldenEvalResult.per_set`), stored with the run under

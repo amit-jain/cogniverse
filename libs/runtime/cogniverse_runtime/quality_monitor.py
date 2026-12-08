@@ -41,6 +41,11 @@ from cogniverse_sdk.interfaces.config_store import ConfigStore
 
 logger = logging.getLogger(__name__)
 
+# Golden searches in flight at once. Each search ranks within the profile's
+# own time budget; with every row in flight the ranking queues past it and
+# the search answers 504, so the run fails its rows.
+GOLDEN_SEARCHES_IN_FLIGHT = 4
+
 
 def _normalize_expected(value: Any) -> List[str]:
     """Normalize a golden query's ``expected_videos`` to a list of ids.
@@ -661,6 +666,7 @@ class QualityMonitor:
                 f"golden-set modalities {unprofiled}"
             )
         client = self._get_http_client()
+        in_flight = asyncio.Semaphore(GOLDEN_SEARCHES_IN_FLIGHT)
 
         async def _score_query(query_data: Dict[str, Any]) -> Dict[str, Any]:
             query = query_data["query"]
@@ -671,15 +677,16 @@ class QualityMonitor:
             # matching ("video" in "video1,video2").
             expected_videos = _normalize_expected(query_data.get("expected_videos", []))
             try:
-                response = await client.post(
-                    f"{self.runtime_url}/search/",
-                    json={
-                        "query": query,
-                        "profile": profile,
-                        "top_k": 10,
-                        "tenant_id": self.tenant_id,
-                    },
-                )
+                async with in_flight:
+                    response = await client.post(
+                        f"{self.runtime_url}/search/",
+                        json={
+                            "query": query,
+                            "profile": profile,
+                            "top_k": 10,
+                            "tenant_id": self.tenant_id,
+                        },
+                    )
 
                 if response.status_code != 200:
                     logger.warning(
@@ -709,9 +716,9 @@ class QualityMonitor:
                 logger.warning(f"Error evaluating golden query '{query}': {e}")
                 return {"query": query, "failed": True}
 
-        # Queries are independent /search calls — run them concurrently so eval
-        # latency scales with the slowest query, not the sum. Classification
-        # below stays serial and in query order so output is order-stable.
+        # Queries are independent /search calls, run GOLDEN_SEARCHES_IN_FLIGHT
+        # at a time. Classification below stays serial and in query order so
+        # output is order-stable.
         entries = await asyncio.gather(*(_score_query(q) for q in queries))
 
         per_query_scores = []
