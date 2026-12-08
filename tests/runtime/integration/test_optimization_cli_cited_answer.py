@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -22,6 +23,7 @@ import dspy
 import pandas as pd
 import pytest
 
+from cogniverse_agents import cited_answer_agent
 from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
 from cogniverse_core.agents.base import COMPILED_MODULE_PROMPT_KEY
 from cogniverse_core.registries.agent_registry import AgentRegistry
@@ -416,7 +418,7 @@ async def test_examples_from_recorded_answers_are_promoted_and_served(
     assert trained == {
         "status": "success",
         "training_examples": 6,
-        "holdout_examples": 2,
+        "holdout_examples": 4,
         "negative_probes": 2,
         "examples": {
             "picked": {"answered": 2, "partial": 2, "unanswered": 2},
@@ -427,28 +429,26 @@ async def test_examples_from_recorded_answers_are_promoted_and_served(
             "version": 1,
             "active": True,
             "promoted": True,
-            "baseline_score": 0.5,
+            "baseline_score": 4 / 6,
             "candidate_score": 1.0,
         },
     }
     assert after == {"status": "unanswered", "missing": "who repaired r9"}
 
-    # One request before training; four probes on the served writer, four
-    # on the candidate; one request after.
-    asked = [_asked(request) for request in _chat_requests(stub)]
-    assert asked == [
-        "who repaired r9",
+    # One request before training; six probes on the served writer, six on
+    # the candidate: the accepted answers not picked as examples, then the
+    # later half of the rejected ones; one request after.
+    probes = [
+        "when was it repaired a1",
+        "when and who p3",
         "when was it repaired a4",
         "when was it repaired a5",
         "who repaired r3",
         "who repaired r4",
-        "when was it repaired a4",
-        "when was it repaired a5",
-        "who repaired r3",
-        "who repaired r4",
-        "who repaired r9",
     ]
-    assert training_requests == 9
+    asked = [_asked(request) for request in _chat_requests(stub)]
+    assert asked == ["who repaired r9", *probes, *probes, "who repaired r9"]
+    assert training_requests == 13
     # The teacher answered the two rejected requests left for examples, each
     # from the stock prompt.
     assert [
@@ -514,7 +514,7 @@ async def test_examples_from_recorded_answers_are_promoted_and_served(
             entry.train_examples,
         )
         for entry in await manager.load_experiments("cited_answer_agent")
-    ] == [(WORKED_EXAMPLES_OPTIMIZER, 0.5, 1.0, True, 6)]
+    ] == [(WORKED_EXAMPLES_OPTIMIZER, 4 / 6, 1.0, True, 6)]
 
 
 async def test_examples_that_do_not_help_are_not_promoted(
@@ -530,7 +530,7 @@ async def test_examples_that_do_not_help_are_not_promoted(
     assert trained == {
         "status": "success",
         "training_examples": 6,
-        "holdout_examples": 2,
+        "holdout_examples": 4,
         "negative_probes": 2,
         "examples": {
             "picked": {"answered": 2, "partial": 2, "unanswered": 2},
@@ -541,8 +541,8 @@ async def test_examples_that_do_not_help_are_not_promoted(
             "version": None,
             "active": False,
             "promoted": False,
-            "baseline_score": 0.5,
-            "candidate_score": 0.5,
+            "baseline_score": 4 / 6,
+            "candidate_score": 4 / 6,
         },
     }
     manager = _manager(real_telemetry, tenant_id)
@@ -550,13 +550,72 @@ async def test_examples_that_do_not_help_are_not_promoted(
     assert [
         (entry.optimizer, entry.baseline_score, entry.candidate_score, entry.promoted)
         for entry in await manager.load_experiments("cited_answer_agent")
-    ] == [(WORKED_EXAMPLES_OPTIMIZER, 0.5, 0.5, False)]
+    ] == [(WORKED_EXAMPLES_OPTIMIZER, 4 / 6, 4 / 6, False)]
     # The served writer still sends the stock prompt.
     assert len(_chat_requests(stub)[-1]["messages"]) == 2
     assert after == {
         "status": "unavailable",
         "reason": f"the answer was not cited: {REJECTED_CHECK}",
     }
+
+
+async def test_examples_that_slow_the_writer_past_its_budget_are_not_promoted(
+    real_telemetry, phoenix_container, writer_endpoint, monkeypatch
+):
+    """The candidate's replies would all be accepted, but each takes longer
+    than serving gives an answer, so each probe scores what serving would
+    deliver: nothing."""
+    helped = _writer_reply(examples_help=True)
+
+    def slow_with_examples(body: dict) -> str:
+        if len(body["messages"]) > 2:
+            time.sleep(2.0)
+        return helped(body)
+
+    stub = writer_endpoint(slow_with_examples)
+    monkeypatch.setattr(cited_answer_agent, "CITED_ANSWER_BUDGET_S", 1.0)
+    tenant_id = _tenant(real_telemetry, "slow")
+    dataset = _store_trigger(phoenix_container, _trigger_rows())
+
+    trained = await _train(tenant_id, dataset, phoenix_container)
+
+    assert trained == {
+        "status": "success",
+        "training_examples": 6,
+        "holdout_examples": 4,
+        "negative_probes": 2,
+        "examples": {
+            "picked": {"answered": 2, "partial": 2, "unanswered": 2},
+            "kept": 6,
+        },
+        "served": {
+            "served_agent": "cited_answer_agent",
+            "version": None,
+            "active": False,
+            "promoted": False,
+            "baseline_score": 4 / 6,
+            "candidate_score": 0.0,
+        },
+    }
+    # Each candidate probe was sent once and given up on at the budget.
+    assert [
+        _asked(request)
+        for request in _chat_requests(stub)
+        if len(request["messages"]) > 2
+    ] == [
+        "when was it repaired a1",
+        "when and who p3",
+        "when was it repaired a4",
+        "when was it repaired a5",
+        "who repaired r3",
+        "who repaired r4",
+    ]
+    manager = _manager(real_telemetry, tenant_id)
+    assert await manager.load_prompts("cited_answer_agent") is None
+    assert [
+        (entry.optimizer, entry.baseline_score, entry.candidate_score, entry.promoted)
+        for entry in await manager.load_experiments("cited_answer_agent")
+    ] == [(WORKED_EXAMPLES_OPTIMIZER, 4 / 6, 0.0, False)]
 
 
 async def test_a_writer_already_accepted_everywhere_is_left_alone(
@@ -575,10 +634,12 @@ async def test_a_writer_already_accepted_everywhere_is_left_alone(
         "served_score": 1.0,
         "skip_above_score": 0.95,
         "training_examples": 6,
-        "holdout_examples": 2,
+        "holdout_examples": 4,
         "negative_probes": 0,
     }
     assert [_asked(request) for request in _chat_requests(stub)] == [
+        "when was it repaired a1",
+        "when and who p3",
         "when was it repaired a4",
         "when was it repaired a5",
     ]
@@ -680,7 +741,7 @@ async def test_tenants_trained_at_once_each_serve_only_their_own_examples(
             "version": 1,
             "active": True,
             "promoted": True,
-            "baseline_score": 0.5,
+            "baseline_score": 4 / 6,
             "candidate_score": 1.0,
         }
         for suffix in tenants
@@ -709,18 +770,18 @@ async def test_a_writer_endpoint_that_goes_down_leaves_the_served_writer(
     manager = _manager(real_telemetry, tenant_id)
     served_before = await manager.load_prompts("cited_answer_agent")
 
-    # The served writer is scored on its four probes, then the endpoint
+    # The served writer is scored on its six probes, then the endpoint
     # stops answering.
     helped = _writer_reply(examples_help=False)
     calls = {"count": 0}
 
-    def answers_four_then_fails(body: dict) -> str:
+    def answers_six_then_fails(body: dict) -> str:
         calls["count"] += 1
-        if calls["count"] > 4:
+        if calls["count"] > 6:
             raise ConnectionError("the writer endpoint went away")
         return helped(body)
 
-    writer_endpoint(answers_four_then_fails)
+    writer_endpoint(answers_six_then_fails)
     second = await _train(tenant_id, dataset, phoenix_container)
 
     assert first["served"]["promoted"] is True
@@ -731,7 +792,7 @@ async def test_a_writer_endpoint_that_goes_down_leaves_the_served_writer(
             "InternalServerError: OpenAIException - Connection error."
         ),
     }
-    assert calls["count"] > 4
+    assert calls["count"] > 6
     assert await manager.load_prompts("cited_answer_agent") == served_before
     assert [
         entry.promoted for entry in await manager.load_experiments("cited_answer_agent")
@@ -758,8 +819,8 @@ async def test_a_teacher_that_is_down_fails_the_run_and_promotes_nothing(
             "inference.vllm_llm_teacher and wait for the pod to report ready."
         ),
     }
-    # The served writer was scored on its four probes; no candidate was.
-    assert len(_chat_requests(stub)) == 4
+    # The served writer was scored on its six probes; no candidate was.
+    assert len(_chat_requests(stub)) == 6
     manager = _manager(real_telemetry, tenant_id)
     assert await manager.load_prompts("cited_answer_agent") is None
     assert await manager.load_experiments("cited_answer_agent") == []
@@ -790,7 +851,7 @@ async def test_answers_short_of_the_teacher_train_the_writer_on_its_replies(
     assert trained == {
         "status": "success",
         "training_examples": 4,
-        "holdout_examples": 1,
+        "holdout_examples": 3,
         "negative_probes": 2,
         "examples": {
             "picked": {"answered": 2, "partial": 2, "unanswered": 0},
@@ -801,7 +862,7 @@ async def test_answers_short_of_the_teacher_train_the_writer_on_its_replies(
             "version": 1,
             "active": True,
             "promoted": True,
-            "baseline_score": pytest.approx(1 / 3),
+            "baseline_score": 3 / 5,
             "candidate_score": 1.0,
         },
     }
@@ -865,9 +926,12 @@ async def test_a_judge_that_is_down_fails_the_run_and_promotes_nothing(
             "inference.vllm_llm_teacher and wait for the pod to report ready."
         ),
     }
-    # The served writer answered the held-out accepted request and the first
-    # probe the teacher has to judge; nothing was written after that.
+    # The served writer answered the accepted requests not picked as
+    # examples and the first probe the teacher has to judge; nothing was
+    # written after that.
     assert [_asked(request) for request in _chat_requests(stub)] == [
+        "when was it repaired a1",
+        "when was it repaired a3",
         "when was it repaired a5",
         "when and by whom s3",
     ]
@@ -938,7 +1002,7 @@ async def test_answers_the_teacher_judges_incomplete_train_the_writer_that_serve
     assert trained == {
         "status": "success",
         "training_examples": 6,
-        "holdout_examples": 2,
+        "holdout_examples": 6,
         "negative_probes": 2,
         "examples": {
             "picked": {"answered": 2, "partial": 2, "unanswered": 0},
@@ -949,7 +1013,7 @@ async def test_answers_the_teacher_judges_incomplete_train_the_writer_that_serve
             "version": 1,
             "active": True,
             "promoted": True,
-            "baseline_score": 0.5,
+            "baseline_score": 6 / 8,
             "candidate_score": 1.0,
         },
     }
@@ -963,10 +1027,10 @@ async def test_answers_the_teacher_judges_incomplete_train_the_writer_that_serve
         "missing": "who repaired gate k9",
     }
     # The run wrote nothing with the teacher: its examples were stored with
-    # the rows. It judged the served and the candidate reply to four probes.
+    # the rows. It judged the served and the candidate reply to eight probes.
     trained_with = _teacher_asked(writer_endpoint.teacher)
     assert trained_with["written"] == checked["written"]
-    assert sorted(Counter(trained_with["judged"]).values()) == [1] * 8 + [3] * 4
+    assert sorted(Counter(trained_with["judged"]).values()) == [1] * 4 + [3] * 8
     demos = _served_demos(
         await _manager(real_telemetry, tenant_id).load_prompts("cited_answer_agent")
     )
@@ -1017,7 +1081,7 @@ async def test_answers_the_monitor_flags_train_the_writer_that_serves_them(
     assert trained == {
         "status": "success",
         "training_examples": 7,
-        "holdout_examples": 2,
+        "holdout_examples": 7,
         "negative_probes": 2,
         "examples": {
             "picked": {"answered": 2, "partial": 0, "unanswered": 1},
@@ -1028,7 +1092,7 @@ async def test_answers_the_monitor_flags_train_the_writer_that_serves_them(
             "version": 1,
             "active": True,
             "promoted": True,
-            "baseline_score": 0.5,
+            "baseline_score": 7 / 9,
             "candidate_score": 1.0,
         },
     }

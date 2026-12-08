@@ -33,6 +33,10 @@ from typing import (
     get_args,
 )
 
+from cogniverse_agents.cited_answer_agent import (
+    CITED_ANSWER_BUDGET_S,
+    past_budget_reason,
+)
 from cogniverse_agents.optimizer.artifact_manager import (
     ARTIFACT_LOAD_ERROR,
     ARTIFACT_LOAD_LOADED,
@@ -712,9 +716,6 @@ def interleave_hits(
 # Seconds the plan of a request's further searches may take.
 SEARCH_PLAN_BUDGET_S = 30.0
 
-# Seconds one written answer may take.
-CITED_ANSWER_BUDGET_S = 30.0
-
 # Reciprocal rank fusion constant for a first search and the searches planned
 # after it.
 PLANNED_FUSION_K = 60
@@ -755,7 +756,7 @@ def answer_failure_reason(exc: BaseException) -> str:
     if isinstance(exc, UncitedAnswerError):
         return f"the answer was not cited: {exc}"
     if isinstance(exc, TimeoutError):
-        return f"no answer within {CITED_ANSWER_BUDGET_S:g} s"
+        return past_budget_reason(CITED_ANSWER_BUDGET_S)
     return f"{type(exc).__name__}: {exc}"
 
 

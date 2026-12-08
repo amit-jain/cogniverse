@@ -2337,12 +2337,14 @@ async def _optimize_cited_answer(
 
     The high-scoring rows are answers the citation check accepted, the
     low-scoring rows answers it rejected or answers the teacher judged to
-    leave out a part the items hold or to state one they do not. The newest
-    quarter of the high rows and the later half of the low ones are held out
-    as probes; what is served is scored on them first and nothing more is
-    done when it is at the tenant's ceiling. Otherwise examples are picked
-    from the remaining high rows and the teacher's replies to the remaining
-    low ones (``_writer_with_examples``), cut to what fits the served window,
+    leave out a part the items hold or to state one they do not. Examples
+    are picked from the older three quarters of the high rows and the
+    teacher's replies to the earlier half of the low ones
+    (``_writer_with_examples``). Every high row whose request is not one of
+    those picked answers, and the later half of the low rows, are probes;
+    what is served is scored on them first and nothing more is done when it
+    is at the tenant's ceiling. Otherwise the examples are cut to what fits
+    the served window,
     and the writer carrying them is promoted only when the tenant's gate
     finds it enough above the served score on the same probes. Replies are
     written on the LM that serves the writer; the tenant's teacher endpoint
@@ -2360,7 +2362,15 @@ async def _optimize_cited_answer(
             "reason": "no_positive_examples",
             "negative_examples": len(rejected),
         }
-    train, holdout = _split_train_holdout(accepted)
+    from cogniverse_agents.optimizer.cited_answer_examples import pick_examples
+
+    train, _ = _split_train_holdout(accepted)
+    picked_requests = {
+        example["request"] for example in pick_examples(train).in_order()
+    }
+    holdout = [
+        recorded for recorded in accepted if recorded.request not in picked_requests
+    ]
     to_rewrite, rejected_probes = (
         rejected[: len(rejected) // 2],
         rejected[len(rejected) // 2 :],
@@ -3483,16 +3493,23 @@ def _probe_set_score(module, holdout, negatives, agent_name: str) -> float:
     Held-out positives contribute ``_probe_score`` against the labeled output;
     negatives contribute ``1 - F1`` against the recorded failing output, so a
     module is rewarded for not reproducing it. The answer writer's probes are
-    ``AnswerProbe`` recorded answers, each scored by ``_written_answer_score``.
+    ``AnswerProbe`` recorded answers, each scored by ``_written_answer_score``
+    on a reply written within the budget serving gives an answer.
     The baseline and the candidate are each scored by one call over the same
     probes.
     """
     if agent_name == CITED_ANSWER:
+        from cogniverse_agents.cited_answer_agent import CITED_ANSWER_BUDGET_S
         from cogniverse_agents.optimizer.cited_answer_examples import written_reply
 
         scores = [
             _written_answer_score(
-                written_reply(module, probe.recorded.request, probe.recorded.items),
+                written_reply(
+                    module,
+                    probe.recorded.request,
+                    probe.recorded.items,
+                    CITED_ANSWER_BUDGET_S,
+                ),
                 probe.recorded,
                 probe.judge,
             )

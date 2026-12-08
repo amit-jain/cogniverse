@@ -715,9 +715,11 @@ names the parts (`judgment`).
 router's answer entry, or the writer's endpoint when routing is off); only the teacher's replies
 come from the tenant's teacher endpoint:
 
-1. The newest quarter of the accepted answers and the later half of the rejected ones are held out
-   as probes. `_written_answer_score` scores a writer's reply to a probe: nothing when the citation
-   check rejects it; against an accepted answer recorded with the teacher's reply, 1.0 when the
+1. Examples are picked (step 2) from the older three quarters of the accepted answers; every
+   accepted answer not picked, and the later half of the rejected ones, are probes. A reply to a
+   probe is written within `CITED_ANSWER_BUDGET_S` (30 s), the time serving gives an answer
+   (`written_reply` with `budget_s`). `_written_answer_score` scores it: nothing when it was not
+   written in time or the citation check rejects it; against an accepted answer recorded with the teacher's reply, 1.0 when the
    teacher judges the reply to state every part the items hold and no other (one teacher call
    per probe, carried by `AnswerProbe`) and 0.0 otherwise; against an accepted answer recorded
    alone, 1.0 unless the reply has no sentence where the recorded answer had one;
@@ -725,10 +727,10 @@ come from the tenant's teacher endpoint:
    sentence of the reply and a sentence the recorded answer left uncited, so repeating the rejected
    sentence with a citation attached earns nothing. The served writer is scored first and nothing
    more is done at or above `optimization_skip_above_score`.
-2. `pick_examples` takes the remaining accepted answers as worked examples: at most
+2. `pick_examples` takes worked examples from those accepted answers: at most
    `EXAMPLES_PER_SHAPE` (2) of each answer shape (every part answered, part answered with the rest
    in `missing`, no sentence with all of it in `missing`), the smallest first, each within
-   `EXAMPLE_MAX_CHARS` (2000), no request twice. An example (`worked_example`) keeps the items its
+   `EXAMPLE_MAX_CHARS` (4000), no request twice. An example (`worked_example`) keeps the items its
    answer cites, whole, and the first two it does not cite cut to 200 characters, renumbered.
 3. While a shape is short of examples the teacher's reply to each remaining low-scoring request is
    offered: the one recorded with the row when the judged parts say it states every part the

@@ -5,13 +5,21 @@ from __future__ import annotations
 import dataclasses
 import json
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Callable, Iterator
 
 import dspy
+import litellm
 import pytest
 from dspy.utils.exceptions import AdapterParseError, LMTransportError
 
-from cogniverse_agents.cited_answer_agent import CitedAnswerModule, CitedSentence
+from cogniverse_agents.cited_answer_agent import (
+    CitedAnswerModule,
+    CitedSentence,
+    past_budget_reason,
+)
 from cogniverse_agents.optimizer import cited_answer_examples
 from cogniverse_agents.optimizer.cited_answer_examples import (
     CHECK_UNPARSED_REPLY,
@@ -42,7 +50,10 @@ from cogniverse_core.agents.base import (
     load_compiled_module_state,
     serialize_compiled_module,
 )
+from cogniverse_foundation.config.llm_factory import create_dspy_lm
+from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACCEPTED
+from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 from tests.utils.recorded_endpoints import recorded_completion_lm
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -935,6 +946,135 @@ class TestAWrittenReply:
         )
 
 
+GATE_REPLY = _reply([{"text": "The north gate was repaired on Tuesday.", "cites": [5]}])
+GATE_ANSWER = (_sentence("The north gate was repaired on Tuesday.", 5),)
+
+
+@contextmanager
+def _writer_taking(seconds_for: Callable[[str], float]) -> Iterator[Any]:
+    """A writer endpoint that waits ``seconds_for(request)`` before it answers
+    the gate repair, bound as the LM serving binds it. One reply is written
+    first, so a budget is spent on writing and not on the LM's first call."""
+
+    def reply(body: dict) -> str:
+        request = body["messages"][-1]["content"].split("\n")[1]
+        time.sleep(0.0 if request == "warm" else seconds_for(request))
+        return GATE_REPLY
+
+    stub = serve_llm_endpoint(model="stub-writer", reply=reply)
+    try:
+        lm = create_dspy_lm(
+            LLMEndpointConfig(
+                model="openai/stub-writer", api_base=stub.api_base, num_retries=0
+            )
+        )
+        with dspy.context(lm=lm):
+            written_reply(CitedAnswerModule(), "warm", ITEMS)
+        stub.received.clear()
+        yield stub, lm
+    finally:
+        stub.close()
+
+
+class TestAWrittenReplyWithinABudget:
+    def test_a_reply_not_written_within_the_budget_is_recorded_as_serving_reports_it(
+        self,
+    ):
+        with _writer_taking(lambda request: 3.0) as (stub, lm), dspy.context(lm=lm):
+            started = time.monotonic()
+            reply = written_reply(CitedAnswerModule(), "when", ITEMS, budget_s=0.5)
+            waited = time.monotonic() - started
+
+        assert reply == RecordedAnswer("when", ITEMS, (), "", "no answer within 0.5 s")
+        assert reply.check == past_budget_reason(0.5)
+        assert reply.accepted is False
+        # It stopped waiting at the budget and sent nothing after it.
+        assert waited < 2.0
+        assert len(stub.posted("/v1/chat/completions")) == 1
+
+    def test_a_reply_written_within_the_budget_is_checked_as_served(self):
+        with _writer_taking(lambda request: 0.2) as (stub, lm), dspy.context(lm=lm):
+            reply = written_reply(CitedAnswerModule(), "when", ITEMS, budget_s=5.0)
+
+        assert reply == RecordedAnswer(
+            "when", ITEMS, GATE_ANSWER, "", CITED_ANSWER_CHECK_ACCEPTED
+        )
+
+    def test_with_no_budget_a_slow_reply_is_waited_for(self):
+        with _writer_taking(lambda request: 1.5) as (stub, lm), dspy.context(lm=lm):
+            reply = written_reply(CitedAnswerModule(), "when", ITEMS)
+
+        assert reply == RecordedAnswer(
+            "when", ITEMS, GATE_ANSWER, "", CITED_ANSWER_CHECK_ACCEPTED
+        )
+
+    @pytest.mark.parametrize("budget_s", [5.0, None])
+    def test_an_endpoint_that_is_down_raises_and_is_not_recorded_as_slow(
+        self, budget_s
+    ):
+        lm = create_dspy_lm(
+            LLMEndpointConfig(
+                model="openai/unreachable",
+                api_base="http://127.0.0.1:9/v1",
+                num_retries=0,
+            )
+        )
+
+        with dspy.context(lm=lm), pytest.raises(litellm.InternalServerError) as raised:
+            written_reply(CitedAnswerModule(), "when", ITEMS, budget_s=budget_s)
+
+        assert str(raised.value) == (
+            "litellm.InternalServerError: InternalServerError: "
+            "OpenAIException - Connection error."
+        )
+
+    def test_replies_written_at_once_each_keep_their_own_budget(self):
+        """Slow requests get 1 s and take 3 s; steady ones get 5 s and take
+        1.5 s. A deadline shared between them would stop the steady ones or
+        let the slow ones run."""
+        budgets = {"slow": 1.0, "steady": 5.0}
+        requests = [f"{kind} {n}" for kind in budgets for n in range(3)]
+        barrier = threading.Barrier(len(requests))
+        replies: dict = {}
+
+        with _writer_taking(
+            lambda request: 3.0 if request.startswith("slow") else 1.5
+        ) as (stub, lm):
+
+            def write(request: str) -> None:
+                barrier.wait(timeout=10)
+                with dspy.context(lm=lm):
+                    replies[request] = written_reply(
+                        CitedAnswerModule(),
+                        request,
+                        ITEMS,
+                        budget_s=budgets[request.split()[0]],
+                    )
+
+            started = time.monotonic()
+            threads = [
+                threading.Thread(target=write, args=(request,)) for request in requests
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            waited = time.monotonic() - started
+
+        assert replies == {
+            request: (
+                RecordedAnswer(request, ITEMS, (), "", "no answer within 1 s")
+                if request.startswith("slow")
+                else RecordedAnswer(
+                    request, ITEMS, GATE_ANSWER, "", CITED_ANSWER_CHECK_ACCEPTED
+                )
+            )
+            for request in requests
+        }
+        # The slow replies were given up on at their budget, not waited for.
+        assert waited < 2.8
+
+
 EXAMPLE_TURN = [
     {
         "role": "user",
@@ -1053,4 +1193,4 @@ def test_the_example_limits_are_the_ones_the_module_declares():
         cited_answer_examples.EXAMPLE_UNCITED_ITEMS,
         cited_answer_examples.EXAMPLE_UNCITED_ITEM_CHARS,
         cited_answer_examples.ANSWER_SHAPES,
-    ) == (2, 2000, 2, 200, ("answered", "partial", "unanswered"))
+    ) == (2, 4000, 2, 200, ("answered", "partial", "unanswered"))

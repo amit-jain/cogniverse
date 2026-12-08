@@ -30,6 +30,12 @@ from cogniverse_agents.cited_answer_agent import (
     CitedSentence,
     UncitedAnswerError,
     checked_reply,
+    past_budget_reason,
+)
+from cogniverse_foundation.config.lm_deadline import (
+    LMCallDeadline,
+    LMCallDeadlineExceeded,
+    bound_lm_call_deadline,
 )
 from cogniverse_foundation.dspy import StructuredJSONAdapter
 from cogniverse_foundation.telemetry.span_contract import CITED_ANSWER_CHECK_ACCEPTED
@@ -43,7 +49,7 @@ ANSWER_SHAPES = (ANSWERED, PARTIAL, UNANSWERED)
 
 EXAMPLES_PER_SHAPE = 2
 # Characters one example may add to every prompt the writer sends.
-EXAMPLE_MAX_CHARS = 2000
+EXAMPLE_MAX_CHARS = 4000
 # Items an example keeps beside the ones its answer cites, and the characters
 # kept of each.
 EXAMPLE_UNCITED_ITEMS = 2
@@ -235,14 +241,29 @@ def recorded_answer(request: str, output: Dict[str, Any]) -> RecordedAnswer:
     )
 
 
-def written_reply(module: Any, request: str, items: Sequence[str]) -> RecordedAnswer:
+def written_reply(
+    module: Any,
+    request: str,
+    items: Sequence[str],
+    budget_s: Optional[float] = None,
+) -> RecordedAnswer:
     """What ``module`` writes for ``request`` from ``items``, checked the way
     a served answer is. A reply outside the writer's schema is recorded with
-    no sentence and ``CHECK_UNPARSED_REPLY``; any other failure raises."""
+    no sentence and ``CHECK_UNPARSED_REPLY``, and one not written within
+    ``budget_s`` with no sentence and the reason serving gives; any other
+    failure raises."""
+    deadline = None if budget_s is None else LMCallDeadline.after(budget_s)
     try:
-        prediction = module(request=request, items="\n".join(items))
+        with bound_lm_call_deadline(deadline):
+            prediction = module(request=request, items="\n".join(items))
     except AdapterParseError:
         return RecordedAnswer(request, tuple(items), (), "", CHECK_UNPARSED_REPLY)
+    except LMCallDeadlineExceeded:
+        if budget_s is None:
+            raise
+        return RecordedAnswer(
+            request, tuple(items), (), "", past_budget_reason(budget_s)
+        )
     written = tuple(prediction.sentences)
     missing = " ".join(str(prediction.missing or "").split())
     try:

@@ -38,6 +38,14 @@ CITED_ANSWER_AGENT = "cited_answer_agent"
 # of 300 encoder tokens fits whole.
 ANSWER_ITEM_TEXT_CHARS = 1500
 
+# Seconds one written answer may take.
+CITED_ANSWER_BUDGET_S = 30.0
+
+
+def past_budget_reason(budget_s: float) -> str:
+    """Why an answer was not written within ``budget_s``."""
+    return f"no answer within {budget_s:g} s"
+
 
 class CitedSentence(BaseModel):
     """One sentence of an answer and the numbers of the items it rests on."""
