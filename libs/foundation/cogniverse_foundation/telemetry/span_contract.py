@@ -19,6 +19,8 @@ import json
 import logging
 from typing import Any, Callable, Mapping, Optional
 
+from cogniverse_sdk.document import HIT_TEXT_FIELDS
+
 logger = logging.getLogger(__name__)
 
 # Operation type values — the discriminator written to the `operation` attribute
@@ -335,31 +337,42 @@ def record_span_io(
         span.set_attribute("modality", modality)
 
 
+# Where a result with none of the shipped schemas' text fields carries text.
+_RESULT_TEXT_KEYS = ("text_content", "description", "text", "title")
+
+
+def _result_text(fields: Mapping[str, Any]) -> str:
+    """A result's text: every shipped schema text field it carries, in
+    ``HIT_TEXT_FIELDS`` order, joined by newlines; else the first of
+    ``_RESULT_TEXT_KEYS`` it carries."""
+    text = "\n".join(str(fields[key]) for key in HIT_TEXT_FIELDS if fields.get(key))
+    if text:
+        return text
+    return next((str(fields[key]) for key in _RESULT_TEXT_KEYS if fields.get(key)), "")
+
+
 def search_result_row(result: Any) -> dict:
     """Canonical search-result row for ``output.value``.
 
     Accepts either a backend ``SearchResult`` object (``.document.id`` /
     ``.score`` / ``.document.metadata``) or an already-built result dict
-    (``{"id","score",**metadata}``) and returns the superset id shape every
-    search consumer reads — ``document_id`` / ``video_id`` / ``source_id`` / ``id``
-    all populated so a consumer's preferred key always resolves — plus the
+    (``{"id","score",**metadata}``, or with the schema fields under
+    ``metadata``) and returns the superset id shape every search consumer
+    reads — ``document_id`` / ``video_id`` / ``source_id`` / ``id`` all
+    populated so a consumer's preferred key always resolves — plus the
     source's stored ``source_title`` (``None`` when the hit carries none),
-    which golden evaluation matches on.
+    which golden evaluation matches on, and the result's text
+    (``_result_text``) as ``content``.
     """
     if isinstance(result, dict):
         d = result
+        nested = d.get("metadata")
+        fields = {**nested, **d} if isinstance(nested, dict) else d
         _id = d.get("id") or d.get("document_id") or d.get("documentid")
         doc_id = d.get("document_id") or d.get("documentid") or _id
-        source = d.get("source_id") or d.get("video_id")
-        source_title = d.get("source_title")
-        content = (
-            d.get("content")
-            or d.get("text_content")
-            or d.get("description")
-            or d.get("text")
-            or d.get("title")
-            or ""
-        )
+        source = fields.get("source_id") or fields.get("video_id")
+        source_title = fields.get("source_title")
+        content = _result_text(fields)
         score = d.get("score")
     else:
         doc = getattr(result, "document", None)
@@ -368,13 +381,7 @@ def search_result_row(result: Any) -> dict:
         doc_id = _id
         source = meta.get("source_id") or meta.get("video_id")
         source_title = meta.get("source_title")
-        content = (
-            meta.get("content")
-            or meta.get("text_content")
-            or meta.get("description")
-            or meta.get("title")
-            or ""
-        )
+        content = _result_text(meta)
         score = getattr(result, "score", None)
     video_id = source or _id
     # Coerce defensively: a non-numeric score must not raise, and NaN/inf must

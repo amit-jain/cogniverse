@@ -39,6 +39,9 @@ from cogniverse_foundation.telemetry.providers.base import (
     DatasetNotFoundError,
     DatasetStoreUnavailableError,
 )
+from cogniverse_foundation.telemetry.span_contract import (
+    record_search_io_on_current_span,
+)
 from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
@@ -53,9 +56,11 @@ from cogniverse_runtime.quality_trigger_hold import (
     hold_triggers,
     release_triggers,
 )
+from cogniverse_sdk.document import Document, SearchResult
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
+from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -1720,6 +1725,86 @@ class TestLiveTrafficRealPhoenix:
         assert dropped.empty, (
             "summary span should be dropped when search-result shape is required"
         )
+
+    @pytest.mark.asyncio
+    async def test_a_recorded_search_reaches_the_judge_with_its_titles_and_text(
+        self, real_telemetry
+    ):
+        """A search recorded the way the search agent records it lands in
+        Phoenix, the monitor reads it back, and the judge is shown each
+        result's title and text."""
+        tenant_id = f"qmrt{uuid.uuid4().hex[:8]}:search-text"
+        real_telemetry.register_project(
+            tenant_id=tenant_id,
+            project_name=None,
+            otlp_endpoint=real_telemetry.config.provider_config["grpc_endpoint"],
+            http_endpoint=real_telemetry.config.provider_config["http_endpoint"],
+            use_sync_export=True,
+        )
+        source = "178dd6860d6bdc47cf1bd29a1ce6b29b684d8674a31fd58c9bb18e8b7064558c"
+        frame = SearchResult(
+            Document(
+                id=f"{source}_seg_7",
+                metadata={
+                    "segment_description": (
+                        "This video frame captures a man performing a "
+                        "weightlifting exercise indoors."
+                    ),
+                    "audio_transcript": "That'd do. More power! Not bad.",
+                    "source_id": source,
+                    "source_title": "v_-HpCLXdtcas.mkv",
+                },
+            ),
+            7.83,
+        )
+        with real_telemetry.span(name="SearchAgent.process", tenant_id=tenant_id):
+            record_search_io_on_current_span(
+                "clean and jerk", [frame.to_dict()], "video"
+            )
+        real_telemetry.force_flush(timeout_millis=10000)
+
+        from cogniverse_evaluation.span_evaluator import SpanEvaluator
+
+        probe = SpanEvaluator(
+            tenant_id=tenant_id, project_name=f"cogniverse-{tenant_id}"
+        )
+        assert (await _wait_for_span(probe, "SearchAgent.process")).shape[0] == 1
+        judge = serve_llm_endpoint(model="stub-judge", reply="Score: 8/10")
+        monitor = QualityMonitor(
+            tenant_id=tenant_id,
+            search_profile=SEARCH_PROFILE,
+            runtime_url="http://localhost:99999",
+            phoenix_http_endpoint=real_telemetry.config.provider_config[
+                "http_endpoint"
+            ],
+            llm_base_url=judge.api_base.removesuffix("/v1"),
+            llm_model="stub-judge",
+            golden_dataset_path="",
+        )
+        try:
+            result = await asyncio.wait_for(
+                monitor.evaluate_live_traffic(), timeout=180
+            )
+        finally:
+            await monitor.close()
+            judge.close()
+
+        assert [
+            body["messages"][-1]["content"]
+            for body in judge.posted("/v1/chat/completions")
+        ] == [
+            "Query: clean and jerk\n\n"
+            "Search Results:\n"
+            "  1. v_-HpCLXdtcas.mkv\n"
+            "     This video frame captures a man performing a weightlifting "
+            "exercise indoors. That'd do. More power! Not bad.\n\n"
+            "Rate the relevance of these search results to the query. "
+            "Consider: Are the results topically relevant? Is the ranking order "
+            "sensible? Would a user find these results helpful?\n"
+            "Score: X/10"
+        ]
+        search = result.agent_results[AgentType.SEARCH]
+        assert (search.score, search.sample_count) == (0.8, 1)
 
     @pytest.mark.requires_lm
     @pytest.mark.local_only

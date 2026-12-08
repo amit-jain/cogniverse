@@ -120,6 +120,7 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 7. **Per-Agent Evaluator Registry** (`evaluators/agent_evaluators.py`)
    - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection, cited_answer
    - Each entry carries the agent's LLM-judge prompt builder, its judge-payload extraction (search-result list vs summary/report string vs domain dict), and named no-LLM structural evaluators (e.g. `routing_outcome`, `confidence_calibration`, `enhancement_effect`, `extraction_yield`, `profile_confidence_calibration`)
+   - The search judge is shown the query and the first `SEARCH_JUDGE_RESULTS` (5) results, each by its title (or its source's id) and the first `SEARCH_JUDGE_TEXT_CHARS` (1500) characters of its recorded text (`build_search_judge_prompt`)
    - An entry with a `recorded_score` has no judge: its live score is that structural evaluator's score, read from each recorded output (`score_recorded_output`). `cited_answer` is scored this way by `citation_check`: 1.0 for a written answer whose span records `check: accepted`, 0.0 for one the citation check rejected, with the recorded reason as the explanation
    - `QualityMonitor` and `OnlineEvaluator` both dispatch through the registry — adding an agent type to the optimization loop is one registry entry plus an `AgentType` member
    - Structural evaluators read the canonical `output.value` span JSON (`read_span_io`), with legacy attribute fallbacks

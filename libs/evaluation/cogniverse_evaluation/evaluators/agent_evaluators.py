@@ -61,12 +61,38 @@ class StructuralEvalResult:
 # pinned by tests; do not reword without re-baselining stored judge scores.
 
 
+# Results of a search the judge is shown, and the characters of each one's
+# text: a video frame's description runs to about 1300, and its transcript
+# follows.
+SEARCH_JUDGE_RESULTS = 5
+SEARCH_JUDGE_TEXT_CHARS = 1500
+
+
+def _judged_result(n: int, row: Dict[str, Any]) -> str:
+    """One recorded search row as the judge reads it: its title, or its
+    source's id when it has none, and the start of its text.
+
+    Raises:
+        ValueError: the row has neither a title nor an id.
+    """
+    name = next(
+        (
+            row[key]
+            for key in ("source_title", "source_id", "video_id", "id")
+            if row.get(key)
+        ),
+        None,
+    )
+    if name is None:
+        raise ValueError(f"search result {n} has no title or id: {row!r}")
+    text = " ".join(str(row.get("content") or "").split())
+    return f"  {n}. {name}\n     {text[:SEARCH_JUDGE_TEXT_CHARS] or '(no text)'}"
+
+
 def build_search_judge_prompt(query: str, results: List[Dict[str, Any]]) -> str:
-    top_results = results[:5]
     results_text = "\n".join(
-        f"  {i + 1}. {r.get('video_id', r.get('source_id', 'unknown'))} "
-        f"(score: {r.get('score', 'N/A')})"
-        for i, r in enumerate(top_results)
+        _judged_result(n, row)
+        for n, row in enumerate(results[:SEARCH_JUDGE_RESULTS], start=1)
     )
     return (
         f"Query: {query}\n\n"

@@ -36,6 +36,7 @@ from cogniverse_evaluation.evaluators.agent_evaluators import (
     build_summary_judge_prompt,
     get_agent_evaluator,
 )
+from cogniverse_foundation.telemetry.span_contract import search_result_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -145,24 +146,70 @@ class TestRegistryCoverage:
 
 
 class TestLegacyJudgePromptsUnchanged:
-    """The four pre-registry prompts are the contract — pin them exactly."""
+    """The judge prompts are the contract — pin them exactly."""
 
-    def test_search_prompt_exact(self):
-        results = [
-            {"video_id": "v1", "score": 0.9},
-            {"source_id": "s2", "score": 0.7},
+    def test_search_prompt_shows_each_result_by_title_and_text(self):
+        rows = [
+            search_result_row(
+                {
+                    "document_id": "178d_seg_7",
+                    "score": 7.83,
+                    "metadata": {
+                        "source_id": "178d",
+                        "source_title": "v_-HpCLXdtcas.mkv",
+                        "segment_description": (
+                            "This video frame captures a man performing a "
+                            "weightlifting exercise indoors."
+                        ),
+                        "audio_transcript": "That'd do. More power! Not bad.",
+                    },
+                }
+            ),
+            search_result_row({"id": "wiki_index_qp_mixed", "score": 3.83}),
         ]
         expected = (
-            "Query: cats\n\n"
+            "Query: clean and jerk\n\n"
             "Search Results:\n"
-            "  1. v1 (score: 0.9)\n"
-            "  2. s2 (score: 0.7)\n\n"
+            "  1. v_-HpCLXdtcas.mkv\n"
+            "     This video frame captures a man performing a weightlifting "
+            "exercise indoors. That'd do. More power! Not bad.\n"
+            "  2. wiki_index_qp_mixed\n"
+            "     (no text)\n\n"
             "Rate the relevance of these search results to the query. "
             "Consider: Are the results topically relevant? Is the ranking order "
             "sensible? Would a user find these results helpful?\n"
             "Score: X/10"
         )
-        assert build_search_judge_prompt("cats", results) == expected
+        assert build_search_judge_prompt("clean and jerk", rows) == expected
+
+    def test_search_prompt_refuses_a_result_with_no_title_or_id(self):
+        rows = [
+            {"id": "d1", "content": "a"},
+            {"score": 0.4, "content": "b"},
+        ]
+
+        with pytest.raises(ValueError) as raised:
+            build_search_judge_prompt("q", rows)
+
+        assert str(raised.value) == (
+            "search result 2 has no title or id: {'score': 0.4, 'content': 'b'}"
+        )
+
+    def test_search_prompt_shows_five_results_and_the_start_of_each_text(self):
+        words = " ".join(f"w{n:03d}" for n in range(400))
+        rows = [
+            search_result_row({"id": f"d{n}", "score": 1.0, "content": words})
+            for n in range(1, 8)
+        ]
+
+        shown = build_search_judge_prompt("q", rows).split("\n")[3:13]
+
+        assert shown == [
+            line
+            for n in range(1, 6)
+            for line in (f"  {n}. d{n}", f"     {words[:1500]}")
+        ]
+        assert (len(words), len(words[:1500])) == (1999, 1500)
 
     def test_summary_prompt_exact(self):
         expected = (
