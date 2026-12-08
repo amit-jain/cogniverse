@@ -999,6 +999,9 @@ def main():
         with open(args.golden_dataset_path, encoding="utf-8") as golden_file:
             golden_queries = json.load(golden_file)
 
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        canonicalize_golden_set_ground_truth_rows,
+    )
     from cogniverse_runtime.quality_monitor import QualityMonitor
 
     telemetry_provider = _build_phoenix_provider(
@@ -1037,8 +1040,10 @@ def main():
             timeout_seconds=args.startup_timeout,
             poll_interval_seconds=args.startup_poll_interval,
         )
+        if golden_queries:
+            golden_queries = canonicalize_golden_set_ground_truth_rows(golden_queries)
         unprofiled = sorted(
-            {row.get("modality") for row in golden_queries or []} - set(search_profiles)
+            {row["modality"] for row in golden_queries or []} - set(search_profiles)
         )
         if golden_queries and unprofiled:
             logger.warning(

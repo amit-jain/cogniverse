@@ -1385,6 +1385,33 @@ class TestGetAgentBaseline:
         assert await monitor._get_agent_baseline(AgentType.SEARCH) == 0.83
         assert await monitor._get_agent_baseline(AgentType.SUMMARY) == 0.65
 
+    @pytest.mark.asyncio
+    async def test_per_set_baselines_that_are_not_an_object_are_refused(self, monitor):
+        """A stored run whose sets are not an object is corrupt: refuse it
+        rather than read past it to an older run's sets."""
+        import pandas as pd
+
+        older = {"mrr": 0.9, "ndcg": 0.9, "precision@5": 0.5, "query_count": 4}
+        monitor._dataset_store._frames[f"quality-baseline-{monitor.tenant_id}"] = (
+            pd.DataFrame(
+                [
+                    {
+                        "payload": json.dumps(
+                            {"mean_mrr": 0.9, "sets": {"photos": older}}
+                        )
+                    },
+                    {"payload": json.dumps({"mean_mrr": 0.8, "sets": "photos"})},
+                ]
+            )
+        )
+
+        with pytest.raises(TypeError) as caught:
+            await monitor._read_baseline_sets()
+
+        assert str(caught.value) == (
+            "QualityMonitor baseline payload field 'sets' must be an object, got str"
+        )
+
 
 class TestHTTPClient:
     def test_lazy_init(self, monitor):

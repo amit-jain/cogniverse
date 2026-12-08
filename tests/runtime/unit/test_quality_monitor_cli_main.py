@@ -893,6 +893,38 @@ def test_golden_dataset_path_seeds_the_blob_and_probes_with_the_file_rows(
     assert [p["golden_queries"] for p in probes] == [rows]
 
 
+def test_a_seed_file_row_without_a_modality_stops_startup_naming_the_row(
+    patched, tmp_path
+):
+    """With a golden set already stored the seed file is not uploaded, yet
+    its rows still drive the readiness probe: an invalid row must stop
+    startup with its index named, before any probe or monitor."""
+    rows = [
+        {
+            "query": "harbour photo",
+            "expected_videos": ["p1"],
+            "modality": "image",
+            "set": "photos",
+        },
+        {"query": "no modality", "expected_videos": ["v1"], "set": "clips"},
+    ]
+    golden = tmp_path / "golden.json"
+    golden.write_text(json.dumps(rows))
+    patched.setattr(qm, "_seed_golden_set_blob", AsyncMock(return_value=False))
+    probes: list[dict] = []
+    patched.setattr(
+        qm, "_wait_for_runtime_search", lambda **kwargs: probes.append(kwargs)
+    )
+
+    with pytest.raises(ValueError) as caught:
+        _main_run(patched, [*_BASE, "--golden-dataset-path", str(golden), "--once"])
+
+    assert str(caught.value) == (
+        "golden_set_ground_truth row 2 needs a non-empty 'modality' string, got None"
+    )
+    assert (probes, _StubMonitor.instances) == ([], [])
+
+
 def test_without_a_seed_path_readiness_uses_the_tenant_blob_rows(patched):
     seed = AsyncMock(return_value=True)
     patched.setattr(qm, "_seed_golden_set_blob", seed)
