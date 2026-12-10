@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import re
 import socket
 import sys
 import threading
@@ -13,12 +14,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
 
 import cv2
 import httpx
 import numpy as np
 import pytest
 import uvicorn
+from cogniverse_cli.modal_inference import clap as clap_deploy
 from cogniverse_cli.modal_inference import face as face_deploy
 from cogniverse_cli.modal_inference.clap import app as clap_modal_app
 from cogniverse_cli.modal_inference.face import app as face_modal_app
@@ -32,6 +35,12 @@ from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from tests.utils.voice_detector import (
+    LOAD_EVENTS,
+    amplitude_detector,
+    detector_packages,
+    write_checkpoint,
+)
 
 API_KEY = "audio-face-test-key"
 VIDEO_A = Path("tests/system/resources/videos/v_-D1gdv_gQyw.mp4")
@@ -108,10 +117,12 @@ class _ImageSignatureFaceModel:
 def _reset_sidecar_models():
     clap_server._MODEL = None
     clap_server._PROCESSOR = None
+    clap_server._VOICE_MODELS = None
     face_server._MODEL = None
     yield
     clap_server._MODEL = None
     clap_server._PROCESSOR = None
+    clap_server._VOICE_MODELS = None
     face_server._MODEL = None
 
 
@@ -375,6 +386,239 @@ def test_face_image_runs_the_verified_installer_during_build(monkeypatch):
     )
 
 
+VOICE_EVENT_FILES = {
+    "model.pth.tar": b"event model weights",
+    "cmvn.ark": b"feature normalization",
+}
+
+
+def _sha256s(files: dict[str, bytes]) -> dict[str, str]:
+    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+
+
+@contextmanager
+def _file_server(files: dict[str, bytes]):
+    """Serve ``files`` under ``/AED/`` and record the paths asked for."""
+    from fastapi import FastAPI, HTTPException, Response
+
+    requested: list[str] = []
+    app = FastAPI()
+
+    @app.get("/AED/{filename}")
+    def serve(filename: str) -> Response:
+        requested.append(filename)
+        if filename not in files:
+            raise HTTPException(status_code=404)
+        return Response(files[filename], media_type="application/octet-stream")
+
+    with _live_server(app) as endpoint:
+        yield f"{endpoint}/AED", requested
+
+
+def test_voice_event_model_installer_installs_the_verified_files(tmp_path):
+    target = tmp_path / "voice-events"
+
+    with _file_server(VOICE_EVENT_FILES) as (url, requested):
+        clap_deploy._install_voice_event_model(
+            url=url, files=_sha256s(VOICE_EVENT_FILES), model_dir=str(target)
+        )
+
+    assert requested == ["model.pth.tar", "cmvn.ark"]
+    assert {
+        path.name: path.read_bytes() for path in target.iterdir()
+    } == VOICE_EVENT_FILES
+    assert [path.name for path in tmp_path.iterdir()] == ["voice-events"]
+
+
+def test_voice_event_model_installer_installs_nothing_on_a_digest_mismatch(tmp_path):
+    served = dict(VOICE_EVENT_FILES, **{"cmvn.ark": b"tampered"})
+    expected = _sha256s(VOICE_EVENT_FILES)
+
+    with _file_server(served) as (url, requested):
+        with pytest.raises(RuntimeError) as raised:
+            clap_deploy._install_voice_event_model(
+                url=url, files=expected, model_dir=str(tmp_path / "voice-events")
+            )
+
+    assert str(raised.value) == (
+        f"cmvn.ark SHA256 mismatch: expected {expected['cmvn.ark']}, "
+        f"got {hashlib.sha256(b'tampered').hexdigest()}"
+    )
+    assert requested == ["model.pth.tar", "cmvn.ark"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_voice_event_model_installer_installs_nothing_when_a_file_is_missing(
+    tmp_path,
+):
+    served = {"model.pth.tar": VOICE_EVENT_FILES["model.pth.tar"]}
+
+    with _file_server(served) as (url, requested):
+        with pytest.raises(HTTPError) as raised:
+            clap_deploy._install_voice_event_model(
+                url=url,
+                files=_sha256s(VOICE_EVENT_FILES),
+                model_dir=str(tmp_path / "voice-events"),
+            )
+
+    assert (raised.value.code, raised.value.url) == (404, f"{url}/cmvn.ark")
+    assert requested == ["model.pth.tar", "cmvn.ark"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_voice_event_model_installer_installs_nothing_when_the_host_is_down(
+    tmp_path,
+):
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        closed_port = reservation.getsockname()[1]
+
+    with pytest.raises(URLError) as raised:
+        clap_deploy._install_voice_event_model(
+            url=f"http://127.0.0.1:{closed_port}/AED",
+            files=_sha256s(VOICE_EVENT_FILES),
+            model_dir=str(tmp_path / "voice-events"),
+        )
+
+    assert type(raised.value.reason) is ConnectionRefusedError
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_voice_event_model_installer_keeps_an_installed_model(tmp_path):
+    target = tmp_path / "voice-events"
+    target.mkdir()
+    (target / "model.pth.tar").write_bytes(b"installed")
+
+    with _file_server(VOICE_EVENT_FILES) as (url, requested):
+        with pytest.raises(FileExistsError) as raised:
+            clap_deploy._install_voice_event_model(
+                url=url, files=_sha256s(VOICE_EVENT_FILES), model_dir=str(target)
+            )
+
+    assert str(raised.value) == f"voice event model already exists: {target}"
+    assert requested == []
+    assert {path.name: path.read_bytes() for path in target.iterdir()} == {
+        "model.pth.tar": b"installed"
+    }
+
+
+def test_clap_image_installs_the_voice_event_model_during_build(monkeypatch):
+    events = []
+
+    class Image:
+        def apt_install(self, *packages):
+            events.append(("apt_install", packages))
+            return self
+
+        def pip_install(self, *packages, extra_index_url):
+            events.append(("pip_install", packages, extra_index_url))
+            return self
+
+        def env(self, values):
+            events.append(("env", values))
+            return self
+
+        def run_function(self, function, **kwargs):
+            events.append(("run_function", function, kwargs))
+            return self
+
+        def add_local_python_source(self, *modules, copy):
+            events.append(("add_local_python_source", modules, copy))
+            return self
+
+    image = Image()
+    monkeypatch.setattr(
+        clap_deploy.modal.Image,
+        "debian_slim",
+        lambda *, python_version: image,
+    )
+
+    assert clap_deploy._build_image() is image
+    assert [event[0] for event in events] == [
+        "apt_install",
+        "pip_install",
+        "env",
+        "run_function",
+        "add_local_python_source",
+    ]
+    assert events[3] == (
+        "run_function",
+        clap_deploy._install_voice_event_model,
+        {
+            "kwargs": {
+                "url": (
+                    "https://huggingface.co/FireRedTeam/FireRedVAD/resolve/"
+                    "7990aaccc6b7aec1e527743bd30201f2c4a03b8c/AED"
+                ),
+                "files": {
+                    "model.pth.tar": (
+                        "ad08a4e05b58ca328154e158d24cff57a2fe796ceabb63bb701544c3f7d4f7ad"
+                    ),
+                    "cmvn.ark": (
+                        "c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473"
+                    ),
+                },
+                "model_dir": "/opt/voice-events",
+            }
+        },
+    )
+
+
+def test_container_and_modal_images_carry_the_same_voice_detector(monkeypatch):
+    """The container image and the Modal image take the detector's packages
+    and its event model from the same pins, and the server looks for the
+    model where both put it."""
+    dockerfile = Path("deploy/clap_embed/Dockerfile").read_text()
+    requirements = Path("deploy/clap_embed/requirements.txt").read_text().splitlines()
+    modal_packages: list[str] = []
+
+    class Image:
+        def __getattr__(self, name):
+            def step(*args, **kwargs):
+                if name == "pip_install":
+                    modal_packages.extend(args)
+                return self
+
+            return step
+
+    monkeypatch.setattr(
+        clap_deploy.modal.Image, "debian_slim", lambda *, python_version: Image()
+    )
+    clap_deploy._build_image()
+    detector_packages_pinned = [
+        "fireredvad==0.0.2",
+        "kaldi-native-fbank==1.23.3",
+        "kaldiio==2.18.1",
+        "silero-vad==6.3",
+        "textgrid==1.6.1",
+    ]
+
+    assert dict(re.findall(r"^ARG (VOICE_EVENT_\w+)=(\S+)$", dockerfile, re.M)) == {
+        "VOICE_EVENT_MODEL_URL": clap_deploy._VOICE_EVENT_MODEL_URL,
+        "VOICE_EVENT_MODEL_SHA256": clap_deploy._VOICE_EVENT_MODEL_FILES[
+            "model.pth.tar"
+        ],
+        "VOICE_EVENT_CMVN_SHA256": clap_deploy._VOICE_EVENT_MODEL_FILES["cmvn.ark"],
+    }
+    assert re.findall(
+        r"^ENV CLAP_EMBED_VOICE_EVENT_MODEL_DIR=(\S+)$", dockerfile, re.M
+    ) == [clap_deploy._VOICE_EVENT_MODEL_DIR]
+    assert (
+        clap_server.ClapEmbedConfig().voice_event_model_dir
+        == clap_deploy._VOICE_EVENT_MODEL_DIR
+    )
+    assert (
+        sorted(line for line in requirements if line in detector_packages_pinned)
+        == detector_packages_pinned
+    )
+    assert (
+        sorted(
+            package for package in modal_packages if package in detector_packages_pinned
+        )
+        == detector_packages_pinned
+    )
+
+
 def test_modal_apps_pin_gpu_cache_auth_and_scale_to_zero():
     expected = {
         "clap_embed": (
@@ -521,8 +765,12 @@ def test_face_extractor_preserves_fixed_image_embeddings(monkeypatch, tmp_path):
     assert float(np.dot(vectors[0], vectors[2])) < 0.00001
 
 
-def test_clap_concurrent_cold_health_requests_build_one_pinned_model(monkeypatch):
+def test_clap_concurrent_cold_health_requests_build_one_pinned_model(
+    monkeypatch, tmp_path
+):
     events: list[tuple] = []
+    detector_packages(monkeypatch, events)
+    write_checkpoint(tmp_path)
     loaded_model = SimpleNamespace(
         to=lambda device: events.append(("device", device)),
         eval=lambda: events.append(("eval",)),
@@ -546,7 +794,9 @@ def test_clap_concurrent_cold_health_requests_build_one_pinned_model(monkeypatch
         "transformers",
         SimpleNamespace(ClapModel=_Model, ClapProcessor=_Processor),
     )
-    config = clap_server.ClapEmbedConfig(device="cuda")
+    config = clap_server.ClapEmbedConfig(
+        device="cuda", voice_event_model_dir=str(tmp_path)
+    )
     app = clap_server.build_app(config)
 
     with _live_server(app) as endpoint:
@@ -564,6 +814,7 @@ def test_clap_concurrent_cold_health_requests_build_one_pinned_model(monkeypatch
         ("model", "laion/clap-htsat-unfused", expected_revision),
         ("device", "cuda"),
         ("eval",),
+        *LOAD_EVENTS,
     ]
     assert [response.status_code for response in responses] == [200] * 12
     assert [response.json() for response in responses] == [
@@ -651,6 +902,8 @@ def test_face_health_reports_exact_artifact_identity():
 
 def test_clap_health_load_failure_is_not_ready_and_next_request_retries(monkeypatch):
     attempts = 0
+    detector = amplitude_detector()
+    clap_server._VOICE_MODELS = (detector.vad, detector.features, detector.events)
 
     class _Processor:
         @staticmethod

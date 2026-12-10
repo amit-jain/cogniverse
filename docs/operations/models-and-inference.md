@@ -384,8 +384,9 @@ most nine requests per phrase checked).
 | Model | `laion/clap-htsat-unfused` (~1.7 GiB) |
 | Revision | `8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a` |
 | Image | `cogniverse/clap-embed` (CUSTOM, `deploy/clap_embed/Dockerfile`, module `cogniverse_cli.modal_inference.servers.clap`) |
-| Endpoints | `POST /embed/audio`, `POST /embed/text` (one joint space) |
-| Health | `GET /health` loads the pinned model, then returns `{"status": "ready", "model": "laion/clap-htsat-unfused", "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"}` |
+| Endpoints | `POST /embed/audio`, `POST /embed/text` (one joint space), `POST /detect/voice` |
+| Voice detection models | Silero VAD 6.3 (inside the `silero-vad` wheel) and FireRedVAD's audio event model (`FireRedTeam/FireRedVAD` at `7990aaccc6b7aec1e527743bd30201f2c4a03b8c`, `AED/`, baked into the image at `/opt/voice-events` with a SHA256 check) |
+| Health | `GET /health` loads the pinned model and the voice detection models, then returns `{"status": "ready", "model": "laion/clap-htsat-unfused", "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"}` |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8000; TCP liveness on port 8000 |
 | NodePort | 29008 |
 | Default state | disabled |
@@ -393,6 +394,22 @@ most nine requests per phrase checked).
 A clip longer than CLAP's 10 s input is embedded as consecutive windows of at
 most 10 s, and `/embed/audio` returns the normalized mean of the normalized
 window vectors, so one clip always maps to one vector.
+
+`POST /detect/voice` takes one transcription chunk as `{"audio_b64": ...}`
+(16 kHz mono WAV of at most 30 s; anything else is HTTP 400) and returns
+`{"heard", "voiced_s", "clear_s", "event_share"}`:
+
+| Field | Meaning |
+|---|---|
+| `voiced_s` | seconds of 32 ms windows Silero scores at 0.5 or more |
+| `clear_s` | seconds of windows Silero scores at 0.8 or more |
+| `event_share` | share of the chunk's 10 ms frames the event model hears as speech (0.4 or more) or singing (0.5 or more), each track averaged over 5 frames |
+| `heard` | `none` when `voiced_s` is at most 0.128 and `event_share` at most 0.5; otherwise `speech` when `clear_s` is above 2.0, else `voice` |
+
+The same audio always gets the same answer. A chunk with no samples is `none`.
+The event model's checkpoint is loaded as tensors only. A detector that cannot
+load answers HTTP 503, one that fails on a chunk HTTP 500, each with
+`clap_embed: voice detector <load|inference> failed (<ExceptionType>): <cause>`.
 
 When the sidecar is deployed, `AudioEmbeddingGenerator` routes acoustic
 embeddings to it via `inference_service_urls["clap_embed"]` (ingestion
@@ -409,7 +426,9 @@ The runtime pods also need `NUMBA_CACHE_DIR` writable (set by the
 chart) or librosa's numba JIT crashes with "no locator available".
 If the pinned CLAP model cannot load, `/health` returns HTTP 503 and its
 `detail` matches
-`clap_embed: model laion/clap-htsat-unfused load failed (<ExceptionType>): <cause>`.
+`clap_embed: model laion/clap-htsat-unfused load failed (<ExceptionType>): <cause>`;
+if the voice detection models cannot load, it matches
+`clap_embed: voice detector load failed (<ExceptionType>): <cause>`.
 Readiness therefore keeps the pod out of the
 Service while the TCP liveness probe leaves the running process available for
 diagnosis and recovery.

@@ -22,6 +22,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPooling
 from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
+from tests.utils.voice_detector import amplitude_detector
 
 pytestmark = pytest.mark.integration
 
@@ -87,6 +88,7 @@ def clap_sidecar():
     mod = clap_embed_server
     mod._MODEL = _FakeClapModel()
     mod._PROCESSOR = _FakeClapProcessor()
+    mod._VOICE_MODELS = amplitude_detector()
     mod._RECEIVED_AUTHORIZATIONS = []
     app = mod.build_app(mod.ClapEmbedConfig())
 
@@ -104,19 +106,24 @@ def clap_sidecar():
 
     base_url = f"http://127.0.0.1:{port}"
     deadline = time.time() + 30
+    last_answer = "no answer"
     while time.time() < deadline:
         try:
-            if requests.get(f"{base_url}/health", timeout=2).status_code == 200:
+            health = requests.get(f"{base_url}/health", timeout=2)
+            if health.status_code == 200:
                 break
-        except Exception:
-            pass
+            last_answer = f"HTTP {health.status_code}: {health.text}"
+        except requests.ConnectionError as exc:
+            last_answer = f"{type(exc).__name__}: {exc}"
         time.sleep(0.2)
     else:
-        pytest.fail("clap_embed sidecar did not come up within 30s")
+        mod._VOICE_MODELS = None
+        pytest.fail(f"clap_embed sidecar did not come up within 30s ({last_answer})")
 
     try:
         yield {"url": base_url, "module": mod}
     finally:
+        mod._VOICE_MODELS = None
         server.should_exit = True
         thread.join(timeout=5)
 

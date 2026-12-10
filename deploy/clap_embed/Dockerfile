@@ -1,6 +1,6 @@
 # Cogniverse clap-embed sidecar. Serves CLAP (laion/clap-htsat-unfused)
-# acoustic + text embeddings on CPU. The application module lives in the CLI
-# modal-inference package; build from the REPO ROOT:
+# acoustic + text embeddings and voice detection on CPU. The application
+# module lives in the CLI modal-inference package; build from the REPO ROOT:
 #   docker build -f deploy/clap_embed/Dockerfile -t cogniverse/clap-embed .
 FROM python:3.12-slim AS final
 
@@ -8,6 +8,11 @@ FROM python:3.12-slim AS final
 # pip's defaults (5 retries, 15s socket timeout) abort a multi-GB wheel fetch.
 ENV PIP_DEFAULT_TIMEOUT=300 \
     PIP_RETRIES=10
+
+# FireRedVAD's audio event model at a pinned revision.
+ARG VOICE_EVENT_MODEL_URL=https://huggingface.co/FireRedTeam/FireRedVAD/resolve/7990aaccc6b7aec1e527743bd30201f2c4a03b8c/AED
+ARG VOICE_EVENT_MODEL_SHA256=ad08a4e05b58ca328154e158d24cff57a2fe796ceabb63bb701544c3f7d4f7ad
+ARG VOICE_EVENT_CMVN_SHA256=c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -23,6 +28,17 @@ WORKDIR /app
 
 COPY deploy/clap_embed/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+ENV CLAP_EMBED_VOICE_EVENT_MODEL_DIR=/opt/voice-events
+
+# The voice detector's files live in the image: the server runs offline.
+RUN mkdir -p "${CLAP_EMBED_VOICE_EVENT_MODEL_DIR}" \
+    && curl -fsSL --retry 3 "${VOICE_EVENT_MODEL_URL}/model.pth.tar" \
+        -o "${CLAP_EMBED_VOICE_EVENT_MODEL_DIR}/model.pth.tar" \
+    && curl -fsSL --retry 3 "${VOICE_EVENT_MODEL_URL}/cmvn.ark" \
+        -o "${CLAP_EMBED_VOICE_EVENT_MODEL_DIR}/cmvn.ark" \
+    && echo "${VOICE_EVENT_MODEL_SHA256}  ${CLAP_EMBED_VOICE_EVENT_MODEL_DIR}/model.pth.tar" | sha256sum -c - \
+    && echo "${VOICE_EVENT_CMVN_SHA256}  ${CLAP_EMBED_VOICE_EVENT_MODEL_DIR}/cmvn.ark" | sha256sum -c -
 
 # The canonical server is import-free of Cogniverse packages, so the image
 # carries just this one file plus requirements.txt.

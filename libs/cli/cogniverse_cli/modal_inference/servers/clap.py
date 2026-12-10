@@ -1,4 +1,4 @@
-"""FastAPI sidecar serving CLAP acoustic embeddings.
+"""FastAPI sidecar serving CLAP acoustic embeddings and voice detection.
 
 Two embedding endpoints, one joint audio-text space (CLAP is trained
 contrastively, so text vectors are directly comparable to audio ones):
@@ -9,23 +9,30 @@ contrastively, so text vectors are directly comparable to audio ones):
 * ``POST /embed/text`` — body ``{"text": "..."}``. Returns the matching
   512-dim text vector from ``get_text_features`` — used by the
   audio-analysis agent to encode acoustic-mode queries.
-* ``GET /health`` — readiness probe that loads the pinned model.
+* ``POST /detect/voice`` — body ``{"audio_b64": "..."}`` (one transcription
+  chunk: 16 kHz mono WAV of at most 30 s). Returns ``{"heard": "none" |
+  "voice" | "speech", "voiced_s", "clear_s", "event_share"}`` from Silero VAD
+  and FireRedVAD's audio event model; see ``classify_voice``.
+* ``GET /health`` — readiness probe that loads every model.
 
 Preprocessing mirrors the in-process generator byte-for-byte: audio is
 loaded via ``librosa.load(sr=48000, mono=True)`` before ClapProcessor.
 
-One model, one process. Model dependencies remain lazy imports so Modal
-operators can load this module without importing model runtimes locally.
+One process. Model dependencies remain lazy imports so Modal operators can
+load this module without importing model runtimes locally.
 """
 
+import argparse
 import base64
+import io
 import logging
 import os
 import tempfile
 import threading
 from dataclasses import dataclass
 from importlib import import_module
-from typing import List
+from pathlib import Path
+from typing import List, Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -56,6 +63,28 @@ class EmbedResponse(BaseModel):
     )
 
 
+class VoiceDetectRequest(BaseModel):
+    audio_b64: str = Field(
+        ..., description="Base64-encoded 16 kHz mono WAV of at most 30 s."
+    )
+
+
+class VoiceDetectResponse(BaseModel):
+    heard: Literal["none", "voice", "speech"] = Field(
+        ...,
+        description=(
+            "none: no voice; voice: a voice with little clear speech; "
+            "speech: clear speech."
+        ),
+    )
+    voiced_s: float = Field(..., description="Seconds the VAD scored 0.5 or more.")
+    clear_s: float = Field(..., description="Seconds the VAD scored 0.8 or more.")
+    event_share: float = Field(
+        ...,
+        description="Share of the audio the event model hears speech or singing in.",
+    )
+
+
 @dataclass(frozen=True)
 class ClapEmbedConfig:
     model_name: str = "laion/clap-htsat-unfused"
@@ -64,11 +93,40 @@ class ClapEmbedConfig:
     device: str = "cpu"
     host: str = "0.0.0.0"
     port: int = 8080
+    # Holds FireRedVAD's audio event model: model.pth.tar and cmvn.ark.
+    voice_event_model_dir: str = "/opt/voice-events"
 
 
 _MODEL = None
 _PROCESSOR = None
 _MODEL_LOCK = threading.Lock()
+
+# (Silero VAD, FireRedVAD feature extractor, FireRedVAD event model).
+_VOICE_MODELS = None
+_VOICE_LOAD_LOCK = threading.Lock()
+# Silero carries its recurrent state on the model between windows.
+_VAD_LOCK = threading.Lock()
+
+VOICE_SAMPLE_RATE = 16000
+VOICE_MAX_SECONDS = 30
+# Silero scores one window of this length at a time.
+VAD_WINDOW_S = 0.032
+VOICED_PROBABILITY = 0.5
+CLEAR_PROBABILITY = 0.8
+# The event model scores a frame every 10 ms, each track averaged over this
+# many frames; a frame counts at the model's own speech and singing levels.
+EVENT_FRAME_S = 0.01
+EVENT_SMOOTHING_FRAMES = 5
+EVENT_SPEECH_PROBABILITY = 0.4
+EVENT_SINGING_PROBABILITY = 0.5
+# A chunk with no more voiced time and no larger event share than these
+# carries no voice; one with more clear time than SPEECH_MIN_CLEAR_S carries
+# clear speech. On 1,343 labelled chunks every real transcript was heard,
+# 148 of 162 invented ones were not, and no chunk whose transcription failed
+# was heard as clear speech.
+NONE_MAX_VOICED_S = 0.128
+NONE_MAX_EVENT_SHARE = 0.5
+SPEECH_MIN_CLEAR_S = 2.0
 
 
 def _load_model(cfg: ClapEmbedConfig):
@@ -107,6 +165,86 @@ def _load_model(cfg: ClapEmbedConfig):
         _MODEL = model
         logger.info("CLAP ready")
         return model, processor
+
+
+def _load_voice_models(cfg: ClapEmbedConfig):
+    """Load the voice detector's models lazily, once.
+
+    The event model's checkpoint is read as tensors plus its argument
+    namespace only, so a checkpoint carrying code is refused.
+    """
+    global _VOICE_MODELS
+    if _VOICE_MODELS is not None:
+        return _VOICE_MODELS
+    with _VOICE_LOAD_LOCK:
+        if _VOICE_MODELS is not None:
+            return _VOICE_MODELS
+        torch = import_module("torch")
+        model_dir = Path(cfg.voice_event_model_dir)
+        logger.info("Loading voice detector from %s (cold start)", model_dir)
+        with torch.serialization.safe_globals([argparse.Namespace]):
+            package = torch.load(
+                model_dir / "model.pth.tar", map_location="cpu", weights_only=True
+            )
+        events = import_module("fireredvad.core.detect_model").DetectModel(
+            package["args"]
+        )
+        events.load_state_dict(package["model_state_dict"], strict=True)
+        events.eval()
+        features = import_module("fireredvad.core.audio_feat").AudioFeat(
+            str(model_dir / "cmvn.ark")
+        )
+        vad = import_module("silero_vad").load_silero_vad()
+        _VOICE_MODELS = (vad, features, events)
+        logger.info("Voice detector ready")
+        return _VOICE_MODELS
+
+
+def classify_voice(
+    window_probabilities, event_probabilities, duration_s: float
+) -> VoiceDetectResponse:
+    """What a chunk of ``duration_s`` seconds carries.
+
+    ``window_probabilities`` are the VAD's speech probabilities, one per
+    ``VAD_WINDOW_S``; ``event_probabilities`` are the event model's
+    ``(frames, 3)`` speech, singing and music probabilities, one row per
+    ``EVENT_FRAME_S``.
+    """
+    np = import_module("numpy")
+
+    windows = np.asarray(window_probabilities).reshape(-1)
+    voiced_s = round(int((windows >= VOICED_PROBABILITY).sum()) * VAD_WINDOW_S, 3)
+    clear_s = round(int((windows >= CLEAR_PROBABILITY).sum()) * VAD_WINDOW_S, 3)
+
+    def smoothed(track):
+        if len(track) < EVENT_SMOOTHING_FRAMES:
+            return track
+        return np.convolve(
+            track,
+            np.ones(EVENT_SMOOTHING_FRAMES) / EVENT_SMOOTHING_FRAMES,
+            mode="same",
+        )
+
+    events = np.asarray(event_probabilities).reshape(-1, 3)
+    event_frames = int(
+        (
+            (smoothed(events[:, 0]) >= EVENT_SPEECH_PROBABILITY)
+            | (smoothed(events[:, 1]) >= EVENT_SINGING_PROBABILITY)
+        ).sum()
+    )
+    event_share = (
+        round(event_frames * EVENT_FRAME_S / duration_s, 4) if duration_s else 0.0
+    )
+
+    if voiced_s <= NONE_MAX_VOICED_S and event_share <= NONE_MAX_EVENT_SHARE:
+        heard = "none"
+    elif clear_s > SPEECH_MIN_CLEAR_S:
+        heard = "speech"
+    else:
+        heard = "voice"
+    return VoiceDetectResponse(
+        heard=heard, voiced_s=voiced_s, clear_s=clear_s, event_share=event_share
+    )
 
 
 def _coerce_512(vec) -> List[float]:
@@ -169,6 +307,43 @@ def _decode_audio(audio_b64: str, sample_rate: int):
     return audio_array
 
 
+def _decode_voice_chunk(audio_b64: str):
+    """Decode request bytes to the int16 samples of one 16 kHz mono chunk."""
+    try:
+        raw = base64.b64decode(audio_b64, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=400, detail=f"audio_b64 decode failed: {exc}"
+        ) from exc
+
+    soundfile = import_module("soundfile")
+
+    try:
+        samples, rate = soundfile.read(io.BytesIO(raw), dtype="int16", always_2d=True)
+    except soundfile.LibsndfileError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"audio decode failed: {exc.error_string}"
+        ) from exc
+    channels = samples.shape[1]
+    if rate != VOICE_SAMPLE_RATE or channels != 1:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"voice detection takes {VOICE_SAMPLE_RATE} Hz mono audio, got "
+                f"{rate} Hz with {channels} channel{'' if channels == 1 else 's'}"
+            ),
+        )
+    if len(samples) > VOICE_MAX_SECONDS * VOICE_SAMPLE_RATE:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"voice detection takes at most {VOICE_MAX_SECONDS} s of audio, "
+                f"got {len(samples) / VOICE_SAMPLE_RATE:.2f} s"
+            ),
+        )
+    return samples[:, 0]
+
+
 def _inputs_to_device(inputs, device: str):
     if hasattr(inputs, "to"):
         return inputs.to(device)
@@ -193,6 +368,16 @@ def _model_error(
     )
 
 
+def _voice_error(operation: str, status_code: int, exc: Exception) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail=(
+            f"clap_embed: voice detector {operation} failed "
+            f"({type(exc).__name__}): {exc}"
+        ),
+    )
+
+
 def build_app(cfg: ClapEmbedConfig) -> FastAPI:
     app = FastAPI(title="cogniverse clap-embed sidecar", version="1.0.0")
 
@@ -202,6 +387,10 @@ def build_app(cfg: ClapEmbedConfig) -> FastAPI:
             _load_model(cfg)
         except Exception as exc:
             raise _model_error(cfg, "load", 503, exc) from exc
+        try:
+            _load_voice_models(cfg)
+        except Exception as exc:
+            raise _voice_error("load", 503, exc) from exc
         return {
             "status": "ready",
             "model": cfg.model_name,
@@ -267,6 +456,40 @@ def build_app(cfg: ClapEmbedConfig) -> FastAPI:
         except Exception as exc:
             raise _model_error(cfg, "inference", 500, exc) from exc
 
+    @app.post("/detect/voice", response_model=VoiceDetectResponse)
+    def detect_voice(req: VoiceDetectRequest) -> VoiceDetectResponse:
+        samples = _decode_voice_chunk(req.audio_b64)
+        if not len(samples):
+            return classify_voice([], [], 0.0)
+        try:
+            vad, features, events = _load_voice_models(cfg)
+        except Exception as exc:
+            raise _voice_error("load", 503, exc) from exc
+
+        torch = import_module("torch")
+        np = import_module("numpy")
+
+        try:
+            with torch.no_grad():
+                with _VAD_LOCK:
+                    windows = vad.audio_forward(
+                        torch.from_numpy(samples.astype(np.float32) / 32768.0),
+                        sr=VOICE_SAMPLE_RATE,
+                    )
+                feat, _ = features.extract(samples)
+                if feat.shape[0]:
+                    frames, _ = events.forward(feat.unsqueeze(0))
+                    event_probabilities = frames.squeeze(0).numpy()
+                else:
+                    event_probabilities = []
+            return classify_voice(
+                windows.reshape(-1).numpy(),
+                event_probabilities,
+                len(samples) / VOICE_SAMPLE_RATE,
+            )
+        except Exception as exc:
+            raise _voice_error("inference", 500, exc) from exc
+
     return app
 
 
@@ -296,6 +519,9 @@ def main() -> None:
         device=os.environ.get("CLAP_EMBED_DEVICE", defaults.device),
         host=os.environ.get("HOST", defaults.host),
         port=int(os.environ.get("PORT", str(defaults.port))),
+        voice_event_model_dir=os.environ.get(
+            "CLAP_EMBED_VOICE_EVENT_MODEL_DIR", defaults.voice_event_model_dir
+        ),
     )
     uvicorn.run(build_app(cfg), host=cfg.host, port=cfg.port, log_level="info")
 

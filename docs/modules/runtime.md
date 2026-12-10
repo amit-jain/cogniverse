@@ -184,6 +184,10 @@ passes the same service definition into the container environment, production
 app, and authenticated `/v1/models` wrapper. A load failure returns HTTP 503
 whose `detail` matches
 `clap_embed: model laion/clap-htsat-unfused load failed (<ExceptionType>): <cause>`.
+The same sidecar answers `POST /detect/voice`
+(`docs/operations/models-and-inference.md`); `/health` loads its voice
+detection models too, the event model from the folder
+`CLAP_EMBED_VOICE_EVENT_MODEL_DIR` names (`/opt/voice-events` in the image).
 Run the sidecar locally with
 `uv run python -m cogniverse_cli.modal_inference.servers.clap`.
 

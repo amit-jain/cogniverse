@@ -19,6 +19,16 @@ revision, on CPU:
     docker run --rm -u "$(id -u)" -v "$PWD:/repo" -w /repo \
         cogniverse/face-embed:<tag> python scripts/record_model_references.py face_embed
 
+- ``voice_detection.json``: for stretches of the clips in
+  ``tests/fixtures/model_references/voice_detection/`` (16 kHz mono audio cut
+  from the tracked sample videos), how many Silero VAD windows are voiced and
+  clear and how many FireRedVAD audio event frames carry speech or singing.
+  Neither library is a project dependency; record it inside the clap-embed
+  image, which also holds the event model:
+
+    docker run --rm -u "$(id -u)" -v "$PWD:/repo" -w /repo \
+        cogniverse/clap-embed:<tag> python scripts/record_model_references.py voice_detection
+
 - ``gliclass.json`` and ``gliclass_adapter/``: label probabilities from
   ``ClassifierFinetuner.predict`` (the router trainer's scoring path) for
   ``knowledgator/gliclass-v4-edge`` (``gliclass``) over eight router queries,
@@ -385,12 +395,111 @@ def record_gliclass() -> None:
     )
 
 
+VOICE_CLIPS_DIR = OUTPUT_DIR / "voice_detection"
+# (clip, first sample, one past the last sample).
+VOICE_CASES = (
+    ("v_-D1gdv_gQyw_first_6s.flac", 0, 96000),
+    ("v_-D1gdv_gQyw_first_6s.flac", 0, 32000),
+    ("v_-6dz6tBH77I.flac", 0, 128917),
+    ("v_-6dz6tBH77I.flac", 48000, 80000),
+)
+
+
+def record_voice_detection() -> None:
+    import argparse
+    import hashlib
+
+    import numpy as np
+    import soundfile as sf
+    import torch
+    from fireredvad.core.audio_feat import AudioFeat
+    from fireredvad.core.detect_model import DetectModel
+    from silero_vad import load_silero_vad
+
+    model_dir = Path(
+        os.environ.get("CLAP_EMBED_VOICE_EVENT_MODEL_DIR", "/opt/voice-events")
+    )
+    with torch.serialization.safe_globals([argparse.Namespace]):
+        package = torch.load(
+            model_dir / "model.pth.tar", map_location="cpu", weights_only=True
+        )
+    events = DetectModel(package["args"])
+    events.load_state_dict(package["model_state_dict"], strict=True)
+    events.eval()
+    _require_cpu(events)
+    features = AudioFeat(str(model_dir / "cmvn.ark"))
+    vad = load_silero_vad()
+
+    def averaged(track):
+        return np.convolve(track, np.ones(5) / 5, mode="same")
+
+    cases = []
+    for clip, start, end in VOICE_CASES:
+        clip_bytes = (VOICE_CLIPS_DIR / clip).read_bytes()
+        samples, rate = sf.read(VOICE_CLIPS_DIR / clip, dtype="int16")
+        if rate != 16000 or samples.ndim != 1:
+            raise SystemExit(f"{clip}: expected 16 kHz mono, got {rate} Hz")
+        samples = samples[start:end]
+        if len(samples) != end - start:
+            raise SystemExit(f"{clip}: holds no samples {start}-{end}")
+        with torch.no_grad():
+            windows = (
+                vad.audio_forward(
+                    torch.from_numpy(samples.astype(np.float32) / 32768.0), sr=16000
+                )
+                .reshape(-1)
+                .numpy()
+            )
+            feat, _ = features.extract(samples)
+            frames = events.forward(feat.unsqueeze(0))[0].squeeze(0).numpy()
+        cases.append(
+            {
+                "clip": clip,
+                "clip_sha256": hashlib.sha256(clip_bytes).hexdigest(),
+                "start_sample": start,
+                "end_sample": end,
+                "vad_windows": int(len(windows)),
+                "voiced_windows": int((windows >= 0.5).sum()),
+                "clear_windows": int((windows >= 0.8).sum()),
+                "event_frames": int(len(frames)),
+                "speech_or_singing_frames": int(
+                    (
+                        (averaged(frames[:, 0]) >= 0.4)
+                        | (averaged(frames[:, 1]) >= 0.5)
+                    ).sum()
+                ),
+            }
+        )
+    _write(
+        "voice_detection.json",
+        {
+            "service": "clap_embed",
+            "event_model_sha256": {
+                name: hashlib.sha256((model_dir / name).read_bytes()).hexdigest()
+                for name in ("model.pth.tar", "cmvn.ark")
+            },
+            "library": {
+                "silero-vad": version("silero-vad"),
+                "fireredvad": version("fireredvad"),
+                "kaldi-native-fbank": version("kaldi-native-fbank"),
+                "kaldiio": version("kaldiio"),
+                "torch": torch.__version__,
+                "numpy": np.__version__,
+            },
+            "device": "cpu",
+            "recorded_by": "scripts/record_model_references.py",
+            "cases": cases,
+        },
+    )
+
+
 RECORDERS = {
     "lateon": record_lateon,
     "gliclass": record_gliclass,
     "denseon": record_denseon,
     "face_embed": record_face_embed,
     "embeddinggemma2": record_embeddinggemma2,
+    "voice_detection": record_voice_detection,
 }
 
 
