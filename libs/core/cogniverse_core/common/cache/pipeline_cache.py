@@ -162,13 +162,34 @@ class PipelineArtifactCache:
         # Store metadata
         return await self.cache.set(metadata_key, keyframes_metadata, self.ttl)
 
+    def _transcript_key(
+        self,
+        video_path: str,
+        model_size: str,
+        language: Optional[str],
+        voice_detector: Optional[str],
+    ) -> str:
+        """The key of a transcript: its audio, model, language and, for one
+        made with a voice detector, a digest of that detector's endpoint."""
+        params = {"model": model_size, "lang": language or "auto"}
+        if voice_detector:
+            params["voice"] = hashlib.sha256(
+                voice_detector.encode("utf-8")
+            ).hexdigest()[:12]
+        return self._generate_artifact_key(
+            self._generate_video_key(video_path), "transcript", **params
+        )
+
     async def get_transcript(
-        self, video_path: str, model_size: str = "base", language: Optional[str] = None
+        self,
+        video_path: str,
+        model_size: str = "base",
+        language: Optional[str] = None,
+        voice_detector: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Get cached audio transcript"""
-        video_key = self._generate_video_key(video_path)
-        artifact_key = self._generate_artifact_key(
-            video_key, "transcript", model=model_size, lang=language or "auto"
+        artifact_key = self._transcript_key(
+            video_path, model_size, language, voice_detector
         )
 
         transcript = await self.cache.get(artifact_key)
@@ -185,11 +206,11 @@ class PipelineArtifactCache:
         transcript_data: Dict[str, Any],
         model_size: str = "base",
         language: Optional[str] = None,
+        voice_detector: Optional[str] = None,
     ) -> bool:
         """Cache audio transcript"""
-        video_key = self._generate_video_key(video_path)
-        artifact_key = self._generate_artifact_key(
-            video_key, "transcript", model=model_size, lang=language or "auto"
+        artifact_key = self._transcript_key(
+            video_path, model_size, language, voice_detector
         )
 
         return await self.cache.set(artifact_key, transcript_data, self.ttl)

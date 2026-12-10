@@ -41,6 +41,7 @@ from cogniverse_runtime.ingestion.processing_strategy_set import (
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion.strategies import AudioTranscriptionStrategy
+from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = pytest.mark.integration
 
@@ -168,27 +169,42 @@ def stub_whisper():
         thread.join(timeout=2)
 
 
-def test_strategy_to_pod_roundtrip(stub_whisper, tmp_path):
-    """End-to-end: strategy declares vllm_asr, manager resolves URL, processor POSTs."""
+@pytest.fixture
+def detector():
+    """A voice detector hearing clear speech in every chunk."""
+    with ScriptedVoiceDetector() as running:
+        yield running
+
+
+def test_strategy_to_pod_roundtrip(stub_whisper, detector, tmp_path):
+    """End-to-end: the strategy declares both services, the manager resolves
+    their URLs, and the processor asks the detector, then the pod."""
     url, stub = stub_whisper
 
     audio_path = tmp_path / "clip.wav"
     audio_path.write_bytes(_valid_wav_bytes())
 
     strategy = AudioTranscriptionStrategy(
-        model="base", language="en", inference_service="vllm_asr"
+        model="base",
+        language="en",
+        inference_service="vllm_asr",
+        voice_detection_service="clap_embed",
     )
     strategy_set = ProcessingStrategySet(transcription=strategy)
     manager = ProcessorManager(logging.getLogger("test"))
-    manager.initialize_from_strategies(strategy_set, service_urls={"vllm_asr": url})
+    manager.initialize_from_strategies(
+        strategy_set, service_urls={"vllm_asr": url, "clap_embed": detector.url}
+    )
 
     processor = manager.get_processor("audio")
     assert isinstance(processor, AudioProcessor)
-    assert processor.endpoint == url, (
-        "ProcessorManager must rewrite inference_service → endpoint URL"
-    )
+    assert (processor.endpoint, processor.voice_endpoint) == (url, detector.url)
 
     transcript = processor.transcribe_audio(audio_path, output_dir=tmp_path)
+
+    heard = [{"chunk_index": 0, "start_s": 0.0, "end_s": 0.2, "heard": "speech"}]
+    assert [len(samples) for samples, _ in detector.requests] == [2 * 3200]
+    assert (transcript["voice_chunks"], transcript["dropped_chunks"]) == (heard, [])
 
     assert [
         {key: value for key, value in sent.items() if key != "file"}
@@ -227,9 +243,67 @@ def test_strategy_to_pod_roundtrip(stub_whisper, tmp_path):
     assert written.exists()
     on_disk = json.loads(written.read_text())
     assert on_disk["full_text"] == "hello world"
+    assert (on_disk["voice_chunks"], on_disk["dropped_chunks"]) == (heard, [])
 
 
-def test_language_auto_is_omitted_from_request(stub_whisper, tmp_path):
+def test_a_clip_with_no_voice_never_reaches_the_pod(stub_whisper, detector, tmp_path):
+    url, stub = stub_whisper
+    detector.heard = lambda samples: "none"
+    audio_path = tmp_path / "clip.wav"
+    audio_path.write_bytes(_valid_wav_bytes())
+    manager = ProcessorManager(logging.getLogger("test"))
+    manager.initialize_from_strategies(
+        ProcessingStrategySet(
+            transcription=AudioTranscriptionStrategy(
+                model="base",
+                language="en",
+                inference_service="vllm_asr",
+                voice_detection_service="clap_embed",
+            )
+        ),
+        service_urls={"vllm_asr": url, "clap_embed": detector.url},
+    )
+
+    transcript = manager.get_processor("audio").transcribe_audio(
+        audio_path, output_dir=tmp_path
+    )
+
+    assert stub.captured_requests == []
+    assert (
+        transcript["full_text"],
+        transcript["segments"],
+        transcript["voice_chunks"],
+        transcript["dropped_chunks"],
+    ) == (
+        "",
+        [],
+        [{"chunk_index": 0, "start_s": 0.0, "end_s": 0.2, "heard": "none"}],
+        [],
+    )
+
+
+def test_a_strategy_without_its_detector_url_is_refused_at_startup(stub_whisper):
+    url, _ = stub_whisper
+    manager = ProcessorManager(logging.getLogger("test"))
+    with pytest.raises(ValueError) as refused:
+        manager.initialize_from_strategies(
+            ProcessingStrategySet(
+                transcription=AudioTranscriptionStrategy(
+                    model="base",
+                    language="en",
+                    inference_service="vllm_asr",
+                    voice_detection_service="clap_embed",
+                )
+            ),
+            service_urls={"vllm_asr": url},
+        )
+    assert str(refused.value) == (
+        "Processor 'audio' requests voice_detection_service='clap_embed' but no "
+        "URL is configured. Deployed services: ['vllm_asr']."
+    )
+
+
+def test_language_auto_is_omitted_from_request(stub_whisper, detector, tmp_path):
     """When language='auto' the processor must NOT send the field; the pod
     treats absent ``language`` as detect. Sending the literal string
     'auto' would be interpreted as ISO-639-1 by the pod and silently
@@ -240,11 +314,16 @@ def test_language_auto_is_omitted_from_request(stub_whisper, tmp_path):
     audio_path.write_bytes(_valid_wav_bytes())
 
     strategy = AudioTranscriptionStrategy(
-        model="base", language="auto", inference_service="vllm_asr"
+        model="base",
+        language="auto",
+        inference_service="vllm_asr",
+        voice_detection_service="clap_embed",
     )
     strategy_set = ProcessingStrategySet(transcription=strategy)
     manager = ProcessorManager(logging.getLogger("test"))
-    manager.initialize_from_strategies(strategy_set, service_urls={"vllm_asr": url})
+    manager.initialize_from_strategies(
+        strategy_set, service_urls={"vllm_asr": url, "clap_embed": detector.url}
+    )
 
     processor = manager.get_processor("audio")
     processor.transcribe_audio(audio_path, output_dir=tmp_path)
@@ -255,7 +334,7 @@ def test_language_auto_is_omitted_from_request(stub_whisper, tmp_path):
     )
 
 
-def test_pod_500_raises_with_the_file_and_stage(stub_whisper, tmp_path):
+def test_pod_500_raises_with_the_file_and_stage(stub_whisper, detector, tmp_path):
     """A pod-side 5xx raises ``ContentProcessingError`` naming the file and
     the transcription stage, with the HTTP error chained; nothing is written,
     so no downstream stage reads an empty transcript as a real one."""
@@ -289,6 +368,7 @@ def test_pod_500_raises_with_the_file_and_stage(stub_whisper, tmp_path):
             logging.getLogger("test"),
             model="base",
             endpoint=f"http://127.0.0.1:{port}",
+            voice_endpoint=detector.url,
         )
         with pytest.raises(ContentProcessingError) as raised:
             processor.transcribe_audio(audio_path, output_dir=tmp_path)

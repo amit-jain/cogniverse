@@ -99,8 +99,8 @@ def test_chain_head_and_non_sequenced_services_start_immediately():
     ungated = {name for name, d in deployments.items() if _gate(d) is None}
 
     # vllm_colpali is the first sequenced entry with a pod here (the teacher
-    # is served from Modal); gliner is not in the sequence.
-    assert ungated == {"vllm_colpali", "gliner"}
+    # is served from Modal); gliner and clap_embed are not in the sequence.
+    assert ungated == {"vllm_colpali", "gliner", "clap_embed"}
 
 
 def test_gated_deployments_extend_the_rollout_progress_deadline():
@@ -113,6 +113,7 @@ def test_gated_deployments_extend_the_rollout_progress_deadline():
 
     assert deadlines == {
         "gliner": None,
+        "clap_embed": None,
         "vllm_colpali": None,
         "vllm_omni_embed": 2700,
         "vllm_asr": 3300,
@@ -163,6 +164,7 @@ def test_gating_leaves_the_readiness_contract_untouched():
         "denseon": (0, 90),
         "colbert_pylate": (0, 120),
         "code_colbert_pylate": (0, 60),
+        "clap_embed": (0, 30),
         "gliner": (0, 60),
     }
 

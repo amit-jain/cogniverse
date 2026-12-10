@@ -22,6 +22,7 @@ import requests
 
 from cogniverse_core.common.models import whisper_transcription
 from cogniverse_core.common.models.model_loaders import RemoteWhisperLoader
+from cogniverse_core.common.models.voice_detection import VoiceDetectionError
 from cogniverse_core.common.models.whisper_transcription import (
     FALLBACK_TEMPERATURES,
     GARBLED_COMPRESSION_RATIO,
@@ -33,6 +34,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     ChunkTranscript,
     EmptyTranscriptError,
     GarbledTranscriptError,
+    VoiceHeard,
     align_text,
     clamp_to_duration,
     compression_ratio,
@@ -53,6 +55,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     word_agreement,
 )
 from cogniverse_foundation.inference_specs import VLLM_IMAGE_TAG
+from tests.utils.voice_detection_http import MEASURES, ScriptedVoiceDetector
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -130,9 +133,49 @@ class _Server:
         )
 
 
-def _transcribe(audio: np.ndarray, server, language: str | None = "en") -> dict:
+class _Hears:
+    """A voice detector answering chunk ``i`` with ``levels[i]``, clear speech
+    for a chunk it does not name, and recording every chunk it is asked."""
+
+    def __init__(self, levels: dict[int, str] | None = None):
+        self.levels = dict(levels or {})
+        self.asked: list[int] = []
+
+    def __call__(self, chunk: AudioChunk) -> VoiceHeard:
+        self.asked.append(chunk.index)
+        level = self.levels.get(chunk.index, "speech")
+        return VoiceHeard(level, *MEASURES[level])
+
+
+def _heard(chunks: list[AudioChunk], levels: dict[int, str] | None = None) -> list:
+    """The ``voice_chunks`` records of a transcript of ``chunks`` heard as ``levels``."""
+    return [
+        {
+            "chunk_index": chunk.index,
+            "start_s": chunk.start_s,
+            "end_s": chunk.end_s,
+            "heard": (levels or {}).get(chunk.index, "speech"),
+        }
+        for chunk in chunks
+    ]
+
+
+def _transcribe(
+    audio: np.ndarray,
+    server,
+    language: str | None = "en",
+    *,
+    levels: dict[int, str] | None = None,
+    drop_garbled: bool = False,
+) -> dict:
     return transcribe_in_chunks(
-        audio, server, language=language, source="clip.wav", logger=LOGGER
+        audio,
+        server,
+        _Hears(levels),
+        language=language,
+        source="clip.wav",
+        logger=LOGGER,
+        drop_garbled=drop_garbled,
     )
 
 
@@ -307,6 +350,12 @@ def test_each_chunk_is_asked_timed_then_untimed_and_keeps_the_json_text():
             {"start": 29.5 + 0.5, "end": 29.5 + 1.5, "text": "two three"},
             {"start": 58.7 + 0.5, "end": 58.7 + 1.5, "text": "four"},
         ],
+        "voice_chunks": [
+            {"chunk_index": 0, "start_s": 0.0, "end_s": 29.5, "heard": "speech"},
+            {"chunk_index": 1, "start_s": 29.5, "end_s": 58.7, "heard": "speech"},
+            {"chunk_index": 2, "start_s": 58.7, "end_s": 75.0, "heard": "speech"},
+        ],
+        "dropped_chunks": [],
     }
 
 
@@ -1422,14 +1471,28 @@ class _LoaderWhisper:
         self.thread.join(timeout=5)
 
 
-def _remote_loader_wrapper(url: str):
+@pytest.fixture
+def loader_detector():
+    with ScriptedVoiceDetector() as running:
+        yield running
+
+
+def _remote_loader_wrapper(url: str, voice_url: str):
     loader = RemoteWhisperLoader(
         "openai/whisper-tiny",
-        {"remote_inference_url": url, "remote_inference_api_key": "loader-key"},
+        {
+            "remote_inference_url": url,
+            "remote_inference_api_key": "loader-key",
+            "voice_detection_url": voice_url,
+        },
         LOGGER,
     )
     wrapper, _ = loader.load_model()
     return wrapper
+
+
+def _one_chunk(seconds: float, heard: str = "speech") -> list[dict]:
+    return [{"chunk_index": 0, "start_s": 0.0, "end_s": seconds, "heard": heard}]
 
 
 def _loader_request(
@@ -1447,14 +1510,14 @@ def _loader_request(
 
 
 def test_the_remote_loader_times_the_json_text_and_retries_an_empty_timed_answer(
-    tmp_path,
+    tmp_path, loader_detector
 ):
     clip = tmp_path / "tone.wav"
     clip.write_bytes(wav_bytes(_noise(2.0)))
     whisper = _LoaderWhisper(timed=["", " hello"], untimed=[" hello there"])
 
     with whisper as url:
-        result = _remote_loader_wrapper(url).transcribe(str(clip))
+        result = _remote_loader_wrapper(url, loader_detector.url).transcribe(str(clip))
 
     assert result == {
         "text": "hello there",
@@ -1464,7 +1527,12 @@ def test_the_remote_loader_times_the_json_text_and_retries_an_empty_timed_answer
             {"start": 0.0, "end": 1.0, "text": "hello"},
             {"start": 1.0, "end": 2.0, "text": "there"},
         ],
+        "voice_chunks": _one_chunk(2.0),
+        "dropped_chunks": [],
     }
+    # The detector is asked once, with its own endpoint's headers: the
+    # transcription key stays with the transcription server.
+    assert loader_detector.requests == [(_noise(2.0).tobytes(), None)]
     assert whisper.requests == [
         _loader_request("verbose_json", "0.0", None),
         _loader_request("json", "0.0", "en"),
@@ -1472,7 +1540,9 @@ def test_the_remote_loader_times_the_json_text_and_retries_an_empty_timed_answer
     ]
 
 
-def test_the_remote_loader_raises_when_sound_keeps_coming_back_empty(tmp_path):
+def test_the_remote_loader_raises_when_sound_keeps_coming_back_empty(
+    tmp_path, loader_detector
+):
     clip = tmp_path / "tone.wav"
     clip.write_bytes(wav_bytes(_noise(1.0)))
     whisper = _LoaderWhisper(
@@ -1481,7 +1551,9 @@ def test_the_remote_loader_raises_when_sound_keeps_coming_back_empty(tmp_path):
 
     with whisper as url:
         with pytest.raises(EmptyTranscriptError) as caught:
-            _remote_loader_wrapper(url).transcribe(str(clip), language="en")
+            _remote_loader_wrapper(url, loader_detector.url).transcribe(
+                str(clip), language="en"
+            )
 
     assert (caught.value.source, caught.value.chunk_index, caught.value.attempts) == (
         str(clip),
@@ -1495,7 +1567,9 @@ def test_the_remote_loader_raises_when_sound_keeps_coming_back_empty(tmp_path):
     ]
 
 
-def test_concurrent_transcriptions_through_one_loader_keep_their_own_text(tmp_path):
+def test_concurrent_transcriptions_through_one_loader_keep_their_own_text(
+    tmp_path, loader_detector
+):
     names = [f"clip{index}.wav" for index in range(8)]
     for index, name in enumerate(names):
         (tmp_path / name).write_bytes(wav_bytes(_noise(2.0, seed=index)))
@@ -1503,7 +1577,7 @@ def test_concurrent_transcriptions_through_one_loader_keep_their_own_text(tmp_pa
     whisper = _LoaderWhisper(answer=lambda filename, fmt: f" {filename} {fmt}")
 
     with whisper as url:
-        wrapper = _remote_loader_wrapper(url)
+        wrapper = _remote_loader_wrapper(url, loader_detector.url)
 
         def run(name: str) -> dict:
             ready.wait(timeout=10)
@@ -1518,27 +1592,88 @@ def test_concurrent_transcriptions_through_one_loader_keep_their_own_text(tmp_pa
             "language": "en",
             "duration": 2.0,
             "segments": [{"start": 0.0, "end": 1.0, "text": f"{name} json"}],
+            "voice_chunks": _one_chunk(2.0),
+            "dropped_chunks": [],
         }
         for name in names
     }
+    assert sorted(audio for audio, _ in loader_detector.requests) == sorted(
+        _noise(2.0, seed=index).tobytes() for index in range(len(names))
+    )
     assert sorted(
         (request["filename"], request["format"]) for request in whisper.requests
     ) == sorted((name, fmt) for name in names for fmt in ("verbose_json", "json"))
 
 
-def test_a_failing_server_raises_from_the_loader_without_another_attempt(tmp_path):
+def test_a_failing_server_raises_from_the_loader_without_another_attempt(
+    tmp_path, loader_detector
+):
     clip = tmp_path / "tone.wav"
     clip.write_bytes(wav_bytes(_noise(1.0)))
     whisper = _LoaderWhisper(answer=lambda filename, fmt: " hello", status=503)
 
     with whisper as url:
         with pytest.raises(requests.HTTPError) as caught:
-            _remote_loader_wrapper(url).transcribe(str(clip), language="en")
+            _remote_loader_wrapper(url, loader_detector.url).transcribe(
+                str(clip), language="en"
+            )
 
     assert str(caught.value) == (
         f"503 Server Error: Service Unavailable for url: {url}/v1/audio/transcriptions"
     )
     assert whisper.requests == [_loader_request("verbose_json", "0.0", "en")]
+
+
+def test_the_remote_loader_sends_nothing_for_a_clip_with_no_voice(tmp_path):
+    clip = tmp_path / "tone.wav"
+    clip.write_bytes(wav_bytes(_noise(2.0)))
+    whisper = _LoaderWhisper(answer=lambda filename, fmt: " Thank you.")
+
+    with whisper as url, ScriptedVoiceDetector(lambda samples: "none") as detector:
+        result = _remote_loader_wrapper(url, detector.url).transcribe(str(clip))
+
+    assert result == {
+        "text": "",
+        "language": "unknown",
+        "duration": 2.0,
+        "segments": [],
+        "voice_chunks": _one_chunk(2.0, "none"),
+        "dropped_chunks": [],
+    }
+    assert whisper.requests == []
+    assert detector.requests == [(_noise(2.0).tobytes(), None)]
+
+
+def test_the_remote_loader_raises_when_the_detector_gives_no_answer(
+    tmp_path, loader_detector
+):
+    clip = tmp_path / "tone.wav"
+    clip.write_bytes(wav_bytes(_noise(2.0)))
+    whisper = _LoaderWhisper(answer=lambda filename, fmt: " hello")
+    loader_detector.fail_status = 503
+
+    with whisper as url:
+        with pytest.raises(VoiceDetectionError) as caught:
+            _remote_loader_wrapper(url, loader_detector.url).transcribe(str(clip))
+
+    assert caught.value.args == (
+        f"voice detection at {loader_detector.url}/detect/voice gave no answer "
+        'for chunk 0 (0.00-2.00s): HTTP 503: {"detail":"detector failing"}',
+    )
+    assert whisper.requests == []
+
+
+def test_the_remote_loader_needs_a_voice_detector():
+    with pytest.raises(ValueError) as refused:
+        RemoteWhisperLoader(
+            "openai/whisper-tiny",
+            {"remote_inference_url": "http://whisper.internal:8000"},
+            LOGGER,
+        )
+
+    assert refused.value.args == (
+        "voice_detection_url required for remote Whisper loader",
+    )
 
 
 def test_segment_times_past_the_chunk_are_clamped_to_it(caplog):
@@ -2217,14 +2352,7 @@ def test_a_looping_chunk_is_dropped_and_the_others_kept(caplog):
     chunks = split_for_whisper(audio)
 
     with caplog.at_level(logging.WARNING, logger=LOGGER.name):
-        transcript = transcribe_in_chunks(
-            audio,
-            server,
-            language="en",
-            source="clip.wav",
-            logger=LOGGER,
-            drop_garbled=True,
-        )
+        transcript = _transcribe(audio, server, drop_garbled=True)
 
     ratios = [compression_ratio(loop) for loop in LOOPS]
     assert transcript == {
@@ -2239,11 +2367,14 @@ def test_a_looping_chunk_is_dropped_and_the_others_kept(caplog):
                 "text": "chunk 2",
             },
         ],
+        "voice_chunks": _heard(chunks),
         "dropped_chunks": [
             {
                 "chunk_index": 1,
                 "start_s": chunks[1].start_s,
                 "end_s": chunks[1].end_s,
+                "heard": "speech",
+                "reason": "garbled",
                 "compression_ratios": ratios,
             }
         ],
@@ -2264,14 +2395,7 @@ def test_a_looping_chunk_is_dropped_and_the_others_kept(caplog):
 def test_a_transcript_with_no_looping_chunk_drops_none():
     audio, server = _three_chunks_with_loop_on(set())
 
-    transcript = transcribe_in_chunks(
-        audio,
-        server,
-        language="en",
-        source="clip.wav",
-        logger=LOGGER,
-        drop_garbled=True,
-    )
+    transcript = _transcribe(audio, server, drop_garbled=True)
 
     assert (transcript["full_text"], transcript["dropped_chunks"]) == (
         "chunk 0 chunk 1 chunk 2",
@@ -2284,14 +2408,7 @@ def test_every_chunk_looping_fails_the_transcription_even_when_dropping():
     chunks = split_for_whisper(audio)
 
     with pytest.raises(GarbledTranscriptError) as caught:
-        transcribe_in_chunks(
-            audio,
-            server,
-            language="en",
-            source="clip.wav",
-            logger=LOGGER,
-            drop_garbled=True,
-        )
+        _transcribe(audio, server, drop_garbled=True)
 
     assert (caught.value.chunk_index, caught.value.start_s, caught.value.end_s) == (
         2,
@@ -2308,6 +2425,293 @@ def test_a_looping_chunk_fails_the_transcription_unless_dropping():
 
     assert caught.value.chunk_index == 1
     assert [index for index, _, _, _ in server.requests] == [0, 0, 1] + [1] * 6
+
+
+def _empty_second_chunk() -> tuple[np.ndarray, _Server]:
+    """45 s in two chunks; every answer for the second comes back empty."""
+    return _noise(45.0), _Server(
+        timed={0: [[(0.5, 1.5, " first")]], 1: [[]] * 6},
+        text={0: [" first"], 1: [""] * 6},
+    )
+
+
+def test_a_chunk_with_no_voice_is_heard_but_never_sent_and_has_no_text():
+    audio, server = _three_chunks_with_loop_on(set())
+    chunks = split_for_whisper(audio)
+    events: list[tuple[str, int]] = []
+
+    def detect_voice(chunk: AudioChunk) -> VoiceHeard:
+        events.append(("heard", chunk.index))
+        level = "none" if chunk.index == 1 else "speech"
+        return VoiceHeard(level, *MEASURES[level])
+
+    def transcribe_chunk(chunk, language, timestamps, temperature):
+        events.append(("sent", chunk.index))
+        return server(chunk, language, timestamps, temperature)
+
+    transcript = transcribe_in_chunks(
+        audio,
+        transcribe_chunk,
+        detect_voice,
+        language="en",
+        source="clip.wav",
+        logger=LOGGER,
+    )
+
+    assert events == [
+        ("heard", 0),
+        ("sent", 0),
+        ("sent", 0),
+        ("heard", 1),
+        ("heard", 2),
+        ("sent", 2),
+        ("sent", 2),
+    ]
+    assert transcript == {
+        "full_text": "chunk 0 chunk 2",
+        "language": "en",
+        "duration": 75.0,
+        "segments": [
+            {"start": 0.0, "end": 4.0, "text": "chunk 0"},
+            {
+                "start": chunks[2].start_s,
+                "end": chunks[2].start_s + 4.0,
+                "text": "chunk 2",
+            },
+        ],
+        "voice_chunks": _heard(chunks, {1: "none"}),
+        "dropped_chunks": [],
+    }
+
+
+def test_audio_with_no_voice_anywhere_is_transcribed_empty_without_a_request():
+    audio, server = _three_chunks_with_loop_on(set())
+    nowhere = {0: "none", 1: "none", 2: "none"}
+
+    transcript = _transcribe(audio, server, language=None, levels=nowhere)
+
+    assert server.requests == []
+    assert transcript == {
+        "full_text": "",
+        "language": "unknown",
+        "duration": 75.0,
+        "segments": [],
+        "voice_chunks": _heard(split_for_whisper(audio), nowhere),
+        "dropped_chunks": [],
+    }
+
+
+def test_each_chunk_logs_what_the_detector_heard(caplog):
+    audio, server = _three_chunks_with_loop_on(set())
+    chunks = split_for_whisper(audio)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        _transcribe(audio, server, levels={0: "voice", 1: "none"})
+
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if " heard " in record.getMessage()
+    ] == [
+        f"clip.wav: chunk 0 (0.00-{chunks[0].end_s:.2f}s) heard voice (voiced "
+        "1.120 s, clear 1.088 s, speech or singing in 0.5850 of it)",
+        f"clip.wav: chunk 1 ({chunks[1].start_s:.2f}-{chunks[1].end_s:.2f}s) heard "
+        "none (voiced 0.000 s, clear 0.000 s, speech or singing in 0.2594 of it)",
+        f"clip.wav: chunk 2 ({chunks[2].start_s:.2f}-75.00s) heard speech (voiced "
+        "3.168 s, clear 2.944 s, speech or singing in 0.5033 of it)",
+    ]
+
+
+@pytest.mark.parametrize("drop_garbled", [False, True])
+def test_a_faint_voice_that_loops_is_dropped_whatever_the_caller_asked(
+    drop_garbled, caplog
+):
+    audio, server = _three_chunks_with_loop_on({1})
+    chunks = split_for_whisper(audio)
+    ratios = [compression_ratio(loop) for loop in LOOPS]
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+        transcript = _transcribe(
+            audio, server, levels={1: "voice"}, drop_garbled=drop_garbled
+        )
+
+    assert (transcript["full_text"], transcript["voice_chunks"]) == (
+        "chunk 0 chunk 2",
+        _heard(chunks, {1: "voice"}),
+    )
+    assert transcript["dropped_chunks"] == [
+        {
+            "chunk_index": 1,
+            "start_s": chunks[1].start_s,
+            "end_s": chunks[1].end_s,
+            "heard": "voice",
+            "reason": "garbled",
+            "compression_ratios": ratios,
+        }
+    ]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if "dropped from the transcript" in record.getMessage()
+    ] == [
+        f"clip.wav: chunk 1 ({chunks[1].start_s:.2f}-{chunks[1].end_s:.2f}s) came "
+        "back unusable on all 6 attempts: 6 repetition loops (compression ratio "
+        f"{', '.join(f'{ratio:.2f}' for ratio in ratios)}, above 2.4) and 0 "
+        "empty: dropped from the transcript"
+    ]
+    assert [index for index, _, _, _ in server.requests] == [0, 0] + [1] * 7 + [2, 2]
+
+
+def test_a_faint_voice_coming_back_empty_is_dropped(caplog):
+    audio, server = _empty_second_chunk()
+    chunk = split_for_whisper(audio)[1]
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+        transcript = _transcribe(audio, server, levels={1: "voice"})
+
+    assert transcript == {
+        "full_text": "first",
+        "language": "en",
+        "duration": 45.0,
+        "segments": [{"start": 0.5, "end": 1.5, "text": "first"}],
+        "voice_chunks": [
+            {
+                "chunk_index": 0,
+                "start_s": 0.0,
+                "end_s": chunk.start_s,
+                "heard": "speech",
+            },
+            {
+                "chunk_index": 1,
+                "start_s": chunk.start_s,
+                "end_s": 45.0,
+                "heard": "voice",
+            },
+        ],
+        "dropped_chunks": [
+            {
+                "chunk_index": 1,
+                "start_s": chunk.start_s,
+                "end_s": 45.0,
+                "heard": "voice",
+                "reason": "empty",
+                "compression_ratios": [],
+            }
+        ],
+    }
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if "dropped from the transcript" in record.getMessage()
+    ] == [
+        f"clip.wav: chunk 1 ({chunk.start_s:.2f}-45.00s, loudest frame "
+        f"{chunk.loudest_frame_dbfs:.1f} dBFS) carries sound but came back with "
+        "an empty transcript on all 6 attempts: dropped from the transcript"
+    ]
+    assert server.requests == [
+        (0, "en", "verbose_json", 0.0),
+        (0, "en", "json", 0.0),
+    ] + [
+        (1, "en", fmt, t)
+        for t in FALLBACK_TEMPERATURES
+        for fmt in ("verbose_json", "json")
+    ]
+
+
+def test_clear_speech_coming_back_empty_raises_even_when_dropping():
+    audio, server = _empty_second_chunk()
+
+    with pytest.raises(EmptyTranscriptError) as caught:
+        _transcribe(audio, server, drop_garbled=True)
+
+    assert (caught.value.chunk_index, caught.value.end_s) == (1, 45.0)
+
+
+def test_audio_whose_only_voice_is_faint_and_unusable_has_an_empty_transcript():
+    audio, server = _three_chunks_with_loop_on({0})
+    chunks = split_for_whisper(audio)
+    levels = {0: "voice", 1: "none", 2: "none"}
+
+    transcript = _transcribe(audio, server, language=None, levels=levels)
+
+    assert transcript == {
+        "full_text": "",
+        "language": "unknown",
+        "duration": 75.0,
+        "segments": [],
+        "voice_chunks": _heard(chunks, levels),
+        "dropped_chunks": [
+            {
+                "chunk_index": 0,
+                "start_s": 0.0,
+                "end_s": chunks[0].end_s,
+                "heard": "voice",
+                "reason": "garbled",
+                "compression_ratios": [compression_ratio(loop) for loop in LOOPS],
+            }
+        ],
+    }
+    assert [index for index, _, _, _ in server.requests] == [0] * 7
+
+
+@pytest.mark.parametrize(
+    ("looping", "levels", "raised_for"),
+    [
+        # Chunks with no voice were never sent, so they keep nothing.
+        ({0}, {1: "none", 2: "none"}, 0),
+        # The error is the clear speech chunk's, whichever was dropped last.
+        ({0, 1}, {1: "voice", 2: "none"}, 0),
+        ({0, 1, 2}, {0: "voice", 2: "voice"}, 1),
+    ],
+)
+def test_dropped_clear_speech_fails_the_transcription_when_nothing_sent_was_kept(
+    looping, levels, raised_for
+):
+    audio, server = _three_chunks_with_loop_on(looping)
+    chunks = split_for_whisper(audio)
+
+    with pytest.raises(GarbledTranscriptError) as caught:
+        _transcribe(audio, server, levels=levels, drop_garbled=True)
+
+    assert (caught.value.chunk_index, caught.value.start_s, caught.value.end_s) == (
+        raised_for,
+        chunks[raised_for].start_s,
+        chunks[raised_for].end_s,
+    )
+    assert [index for index, _, _, _ in server.requests] == [
+        index for index in sorted(looping) for _ in range(7)
+    ]
+
+
+def test_a_detector_that_fails_stops_the_transcription_before_its_chunk_is_sent():
+    audio, server = _three_chunks_with_loop_on(set())
+
+    def detect_voice(chunk: AudioChunk) -> VoiceHeard:
+        if chunk.index == 1:
+            raise ConnectionError("detector down")
+        return VoiceHeard("speech", *MEASURES["speech"])
+
+    with pytest.raises(ConnectionError, match="^detector down$"):
+        transcribe_in_chunks(
+            audio,
+            server,
+            detect_voice,
+            language="en",
+            source="clip.wav",
+            logger=LOGGER,
+            drop_garbled=True,
+        )
+
+    assert [index for index, _, _, _ in server.requests] == [0, 0]
+
+
+def test_a_level_that_is_not_one_of_the_three_is_refused():
+    with pytest.raises(ValueError) as caught:
+        VoiceHeard("maybe", 0.0, 0.0, 0.0)
+
+    assert str(caught.value) == (
+        "heard must be one of ['none', 'voice', 'speech'], got 'maybe'"
+    )
 
 
 class _WindowServer:

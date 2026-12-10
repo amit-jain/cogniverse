@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cogniverse_core.common.media import DEFAULT_VIDEO_EXTENSIONS
+from cogniverse_foundation.config.unified_config import transcription_services_error
 
 from .processor_base import BaseStrategy
 
@@ -202,10 +203,11 @@ class AudioTranscriptionStrategy(BaseStrategy):
     When ``inference_service`` is set (e.g. ``"vllm_asr"``), the
     AudioProcessor runs in remote mode: it POSTs the audio multipart
     to the vLLM Whisper pod's ``/v1/audio/transcriptions`` endpoint
-    instead of loading a local Whisper model. The processor stays
-    env-agnostic — ProcessorManager resolves the service name to a URL
-    and substitutes ``endpoint`` into the processor config before
-    construction.
+    instead of loading a local Whisper model, after asking the voice
+    detector of ``voice_detection_service`` (e.g. ``"clap_embed"``) what
+    each chunk carries. The processor stays env-agnostic — ProcessorManager
+    resolves each service name to a URL and substitutes ``endpoint`` and
+    ``voice_endpoint`` into the processor config before construction.
     """
 
     def __init__(
@@ -213,20 +215,28 @@ class AudioTranscriptionStrategy(BaseStrategy):
         model: str = "base",
         language: str = "auto",
         inference_service: str | None = None,
+        voice_detection_service: str | None = None,
     ):
         # Default to the "base" Whisper model (~150MB) to keep the ingestion
         # pod's memory footprint bounded. Profiles that genuinely need larger
         # accuracy should set "model": "large-v3" (3GB) or another tier
         # explicitly in the profile's strategy params.
+        mismatch = transcription_services_error(
+            inference_service, voice_detection_service
+        )
+        if mismatch:
+            raise ValueError(mismatch)
         self.model = model
         self.language = language
         self.inference_service = inference_service
+        self.voice_detection_service = voice_detection_service
 
     def get_required_processors(self) -> dict[str, dict[str, Any]]:
         """Audio transcription requires audio processor."""
         config: dict[str, Any] = {"model": self.model, "language": self.language}
         if self.inference_service:
             config["inference_service"] = self.inference_service
+            config["voice_detection_service"] = self.voice_detection_service
         return {"audio": config}
 
 

@@ -30,6 +30,7 @@ from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
 from cogniverse_core.common.models.audio_transcriber import AudioTranscriber
+from cogniverse_core.common.models.voice_detection import remote_voice_detector
 from cogniverse_core.common.models.whisper_transcription import (
     AudioChunk,
     ChunkTranscript,
@@ -121,6 +122,10 @@ class AudioAnalysisDeps(AgentDeps):
         default_factory=lambda: MappingProxyType({})
     )
     _acoustic_auth_resolved: bool = PrivateAttr(default=False)
+    _resolved_voice_headers: Mapping[str, str] = PrivateAttr(
+        default_factory=lambda: MappingProxyType({})
+    )
+    _voice_auth_resolved: bool = PrivateAttr(default=False)
 
     vespa_endpoint: str = PydanticField(
         "http://localhost:8080", description="Vespa endpoint"
@@ -141,6 +146,15 @@ class AudioAnalysisDeps(AgentDeps):
             "Whisper in-process — mirrors the AudioProcessor remote "
             "pattern from the ingestion pipeline. Read by the runtime "
             "from system_config.inference_service_urls['vllm_asr']."
+        ),
+    )
+    voice_endpoint: Optional[str] = PydanticField(
+        None,
+        description=(
+            "Root URL of the voice detector (the sound-embedding service, "
+            "e.g. http://clap-embed:8000) that transcription through "
+            "whisper_endpoint asks what every chunk carries. Required with "
+            "whisper_endpoint and refused without it."
         ),
     )
     whisper_headers: Dict[str, str] = PydanticField(
@@ -275,6 +289,16 @@ class AudioAnalysisDeps(AgentDeps):
                 dict(configured_headers or self.whisper_headers)
             )
             self._whisper_auth_resolved = True
+        if not self._voice_auth_resolved:
+            if self.whisper_endpoint and not self.voice_endpoint:
+                raise ValueError("whisper_endpoint requires voice_endpoint")
+            if self.voice_endpoint and not self.whisper_endpoint:
+                raise ValueError("voice_endpoint requires whisper_endpoint")
+            if self.voice_endpoint:
+                self._resolved_voice_headers = MappingProxyType(
+                    dict(inference_headers(self.voice_endpoint))
+                )
+            self._voice_auth_resolved = True
         if not self._acoustic_auth_resolved:
             if self.acoustic_headers and not self.acoustic_endpoint:
                 raise ValueError("acoustic_headers requires acoustic_endpoint")
@@ -475,6 +499,8 @@ class AudioAnalysisAgent(
         self._whisper_endpoint = deps.whisper_endpoint
         self._whisper_headers = deps._resolved_whisper_headers
         self._whisper_model = deps.whisper_model
+        self._voice_endpoint = deps.voice_endpoint
+        self._voice_headers = deps._resolved_voice_headers
         self._acoustic_headers = deps._resolved_acoustic_headers
         self._audio_profile = deps.audio_profile
         self._audio_schema = deps.audio_schema
@@ -680,14 +706,16 @@ class AudioAnalysisAgent(
     ) -> Dict[str, Any]:
         """POST audio multipart to vLLM ``/v1/audio/transcriptions``.
 
-        The audio is decoded to 16 kHz mono and each chunk of at most 30 s
-        is sent with timestamps, then, unless the timed segments reach its
-        end, without. A timestamped response must
+        The audio is decoded to 16 kHz mono and the voice detector at
+        ``voice_endpoint`` is asked about each chunk of at most 30 s. A chunk
+        it hears a voice in is sent with timestamps, then, unless the timed
+        segments reach its end, without. A timestamped response must
         include typed text, language, duration, and timestamped segments;
         empty ``segments`` remain valid for a silent chunk. An untimed
-        response must include typed text. A chunk whose untimed text keeps
-        coming back empty or as a repetition loop raises
-        ``EmptyTranscriptError`` or ``GarbledTranscriptError``.
+        response must include typed text. A clear-speech chunk whose untimed
+        text keeps coming back empty or as a repetition loop raises
+        ``EmptyTranscriptError`` or ``GarbledTranscriptError``; a detector
+        that gives no answer raises ``VoiceDetectionError``.
         """
         import requests
 
@@ -739,6 +767,7 @@ class AudioAnalysisAgent(
         return transcribe_in_chunks(
             samples,
             transcribe_chunk,
+            remote_voice_detector(self._voice_endpoint, self._voice_headers),
             language=None if language in (None, "", "auto") else language,
             source=str(audio_path),
             logger=logger,

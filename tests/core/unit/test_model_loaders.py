@@ -1236,12 +1236,19 @@ def test_specialized_modal_loaders_use_environment_credential(
         {
             "model_loader": loader_name,
             "remote_inference_url": f"https://{loader_name}.modal.run",
+            **(
+                {"voice_detection_url": "https://clap-embed.modal.run"}
+                if loader_name == "whisper"
+                else {}
+            ),
         },
     )
 
     model, _ = loader.load_model()
 
     assert model.session.headers["Authorization"] == f"Bearer {token}"
+    if loader_name == "whisper":
+        assert dict(loader._voice_headers) == {"Authorization": f"Bearer {token}"}
 
 
 def test_remote_model_cache_isolates_custom_credentials():

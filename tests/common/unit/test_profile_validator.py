@@ -26,6 +26,11 @@ from tests.utils.memory_store import InMemoryConfigStore
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SHIPPED_CONFIG_PATH = REPO_ROOT / "configs" / "config.json"
+SHIPPED_CONFIG_FILES = (
+    SHIPPED_CONFIG_PATH,
+    REPO_ROOT / "charts" / "cogniverse" / "files" / "config.json",
+    REPO_ROOT / "configs" / "examples" / "config.example.json",
+)
 
 
 def _shipped_profile_types() -> list[str]:
@@ -403,6 +408,86 @@ class TestModelLoaderValidation:
             "set them as fields instead"
         ]
         assert validator._validate_extra_config({"semantic_model": "m"}) == []
+
+    def test_transcription_and_voice_detection_services_are_declared_together(
+        self, validator: ProfileValidator, valid_profile: BackendProfileConfig
+    ):
+        check = validator._validate_transcription_services
+        assert check({}) == []
+        assert check({"inference_services": {"embedding": "vllm_colpali"}}) == []
+        assert (
+            check(
+                {
+                    "inference_services": {
+                        "transcription": "vllm_asr",
+                        "voice_detection": "clap_embed",
+                    }
+                }
+            )
+            == []
+        )
+        assert check({"inference_services": {"transcription": "vllm_asr"}}) == [
+            "inference_services.transcription='vllm_asr' needs a voice detector: "
+            "set inference_services.voice_detection"
+        ]
+        assert check({"inference_services": {"voice_detection": "clap_embed"}}) == [
+            "inference_services.voice_detection='clap_embed' is asked by remote "
+            "transcription only: set inference_services.transcription"
+        ]
+        assert check({"inference_services": ["vllm_asr"]}) == [
+            "inference_services must map a role to a service name, got list"
+        ]
+
+        valid_profile.extra_config = {
+            "inference_services": {"transcription": "vllm_asr"}
+        }
+        with patch.object(validator, "_strategy_class_exists", return_value=True):
+            errors = validator.validate_profile(valid_profile, tenant_id="t")
+        assert errors == [
+            "inference_services.transcription='vllm_asr' needs a voice detector: "
+            "set inference_services.voice_detection"
+        ]
+
+    def test_every_shipped_transcribing_profile_names_its_voice_detector(
+        self, validator: ProfileValidator
+    ):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            transcribing = sorted(
+                name
+                for name, profile in profiles.items()
+                if profile.get("strategies", {}).get("transcription", {}).get("class")
+                == "AudioTranscriptionStrategy"
+            )
+
+            assert transcribing == sorted(
+                name
+                for name, profile in profiles.items()
+                if (profile.get("inference_services") or {}).get("transcription")
+            ), config_file
+            assert {
+                name: (profiles[name].get("inference_services") or {}).get(
+                    "voice_detection"
+                )
+                for name in transcribing
+            } == dict.fromkeys(transcribing, "clap_embed"), config_file
+            assert [
+                validator._validate_transcription_services(
+                    {"inference_services": profile.get("inference_services")}
+                )
+                for profile in profiles.values()
+            ] == [[] for _ in profiles], config_file
+            for name in transcribing:
+                services = dict(profiles[name]["inference_services"])
+                del services["voice_detection"]
+                assert validator._validate_transcription_services(
+                    {"inference_services": services}
+                ) == [
+                    "inference_services.transcription='vllm_asr' needs a voice "
+                    "detector: set inference_services.voice_detection"
+                ], (config_file, name)
 
     def test_search_filters_hold_a_field_to_one_value(
         self, validator: ProfileValidator

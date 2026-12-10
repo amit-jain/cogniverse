@@ -163,6 +163,7 @@ class ProfileValidator:
         errors.extend(self._validate_model_loader(profile))
         errors.extend(self._validate_process_type(profile.process_type))
         errors.extend(self._validate_extra_config(profile.extra_config))
+        errors.extend(self._validate_transcription_services(profile.extra_config))
         errors.extend(self._validate_strategies(profile.strategies))
         errors.extend(self._validate_embedding_dimensions(profile))
         errors.extend(self._validate_rankings(profile))
@@ -401,6 +402,25 @@ class ProfileValidator:
                 "set them as fields instead"
             ]
         return self._validate_search_filters(extra_config.get("search_filters"))
+
+    @staticmethod
+    def _validate_transcription_services(extra_config: dict) -> List[str]:
+        """Remote transcription and the voice detector it asks are declared
+        together."""
+        from cogniverse_foundation.config.unified_config import (
+            transcription_services_error,
+        )
+
+        services = extra_config.get("inference_services") or {}
+        if not isinstance(services, dict):
+            return [
+                "inference_services must map a role to a service name, "
+                f"got {type(services).__name__}"
+            ]
+        mismatch = transcription_services_error(
+            services.get("transcription"), services.get("voice_detection")
+        )
+        return [mismatch] if mismatch else []
 
     @staticmethod
     def _validate_search_filters(search_filters: Any) -> List[str]:

@@ -178,16 +178,24 @@ curl -s http://localhost:8000/health
 ```
 
 Point the agent at it by setting `whisper_endpoint` on
-`AudioAnalysisDeps`. In a Helm-deployed stack the runtime reads it from
-`system_config.inference_service_urls["vllm_asr"]`, populated by the
-chart template `charts/cogniverse/templates/all-resources.yaml`.
+`AudioAnalysisDeps`, together with `voice_endpoint`, the sound-embedding
+service whose `POST /detect/voice` hears each chunk first. The runtime's
+dispatcher builds the served audio agent for search and sets neither; in a
+Helm-deployed stack transcription runs in the ingestion pipeline, which
+resolves both services from `system_config.inference_service_urls`,
+populated by the chart template
+`charts/cogniverse/templates/all-resources.yaml`.
 `inference.vllm_asr.enabled` defaults to `true` in
 `charts/cogniverse/values.yaml` because the default video-ingestion
 profiles hard-require transcription; disable it explicitly only if your
 deployment never ingests video.
 
 For the ingestion side, profiles pick the endpoint by setting
-`inference_services.transcription: "vllm_asr"` at profile level.
+`inference_services.transcription: "vllm_asr"` at profile level, together
+with `inference_services.voice_detection: "clap_embed"`; a profile naming one
+without the other fails validation, and the chart refuses a default video
+profile whose `clap_embed` is neither enabled nor given an `externalUrl`
+(`values.rocm.yaml` and `values.cuda.yaml` enable it).
 `StrategyFactory` injects the service name into
 `AudioTranscriptionStrategy`'s params; the same profile-level map drives
 embedding routing via `inference_services.embedding`. `AudioProcessor`

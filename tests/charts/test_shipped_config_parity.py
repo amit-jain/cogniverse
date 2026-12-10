@@ -157,6 +157,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "inference.vllm_colpali.externalUrl=https://colpali.example.com",
                 "inference.vllm_asr.enabled=false",
                 "inference.vllm_asr.externalUrl=https://asr.example.com",
+                "inference.clap_embed.externalUrl=https://voice.example.com",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
             _SELECTED,
@@ -670,6 +671,7 @@ def test_the_omni_video_profile_is_pinned_whole(path: Path):
         "inference_services": {
             "embedding": "vllm_omni_embed",
             "transcription": "vllm_asr",
+            "voice_detection": "clap_embed",
         },
         "model_specific": {"chunk_duration": 6.0},
         "schema_config": {

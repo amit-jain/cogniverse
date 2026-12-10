@@ -2484,7 +2484,7 @@ class TestDeviceOverlaySidecarTags:
 
         assert "code_colbert_pylate" not in defaults
         assert "colbert_pylate" in defaults
-        assert with_rocm == ["colbert_pylate", "code_colbert_pylate"]
+        assert with_rocm == ["clap_embed", "colbert_pylate", "code_colbert_pylate"]
 
     def test_overrides_cover_every_sidecar_the_overlay_enables(self) -> None:
         overrides = dev_image_set_values(
@@ -2501,6 +2501,7 @@ class TestDeviceOverlaySidecarTags:
             overrides["inference.code_colbert_pylate.image.tag"]
             == f"{DEV_TAGS['pylate']}-rocm"
         )
+        assert overrides["inference.clap_embed.image.tag"] == DEV_TAGS["clap_embed"]
 
     def test_omitting_the_overlay_leaves_its_sidecar_on_the_placeholder_tag(
         self,

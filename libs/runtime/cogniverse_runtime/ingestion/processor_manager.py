@@ -79,7 +79,8 @@ class ProcessorManager:
         inference services (from ``SystemConfig.inference_service_urls``).
         Any processor whose strategy declares ``inference_service`` has
         that key replaced with a concrete ``endpoint`` URL before the
-        processor is constructed; the processor never sees a service name.
+        processor is constructed, and ``voice_detection_service`` with
+        ``voice_endpoint``; the processor never sees a service name.
         Pass ``{}`` when no remote services are deployed — strategies that
         request one will then raise at init.
 
@@ -116,25 +117,32 @@ class ProcessorManager:
         requirements: dict[str, dict[str, Any]],
         service_urls: dict[str, str],
     ) -> None:
-        """Substitute ``inference_service`` keys with concrete ``endpoint`` URLs.
+        """Substitute each ``_SERVICE_ENDPOINT_KEYS`` service name with its URL.
 
         Processors stay env-agnostic and receive a literal URL. A profile
         that requests a service which is not deployed fails loud here so
         the mismatch surfaces at pipeline init, not at first ingest.
         """
         for processor_name, processor_config in requirements.items():
-            service_name = processor_config.pop("inference_service", None)
-            if not service_name:
-                continue
-            url = service_urls.get(service_name)
-            if not url:
-                available = sorted(service_urls)
-                raise ValueError(
-                    f"Processor {processor_name!r} requests "
-                    f"inference_service={service_name!r} but no URL is "
-                    f"configured. Deployed services: {available}."
-                )
-            processor_config["endpoint"] = url
+            for service_key, endpoint_key in self._SERVICE_ENDPOINT_KEYS.items():
+                service_name = processor_config.pop(service_key, None)
+                if not service_name:
+                    continue
+                url = service_urls.get(service_name)
+                if not url:
+                    available = sorted(service_urls)
+                    raise ValueError(
+                        f"Processor {processor_name!r} requests "
+                        f"{service_key}={service_name!r} but no URL is "
+                        f"configured. Deployed services: {available}."
+                    )
+                processor_config[endpoint_key] = url
+
+    # The processor config key each service name is replaced under.
+    _SERVICE_ENDPOINT_KEYS = {
+        "inference_service": "endpoint",
+        "voice_detection_service": "voice_endpoint",
+    }
 
     # Processor types handled directly by ProcessingStrategySet._process_segmentation()
     # — they do not require a processor plugin, so skip them gracefully.

@@ -30,8 +30,17 @@ from cogniverse_runtime.ingestion_worker import idempotency, queue, reaper
 from cogniverse_runtime.ingestion_worker.submit_api import enqueue_ingestion
 from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _process_job
 from cogniverse_runtime.task_events import INGESTION, TaskEventStore, stream_event
+from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def detector():
+    """A voice detector hearing clear speech in every chunk until a test sets
+    ``heard`` or ``fail_status``."""
+    with ScriptedVoiceDetector() as running:
+        yield running
 
 
 @pytest_asyncio.fixture
@@ -296,7 +305,7 @@ def make_video(path: Path, *, audio: bool, seconds: int = 1):
     )
 
 
-def transcription_pipeline(tmp_path, endpoint):
+def transcription_pipeline(tmp_path, endpoint, voice_endpoint=None):
     pipeline = VideoIngestionPipeline(
         tenant_id="prodfixingestion:transcription",
         schema_name="transcription",
@@ -319,7 +328,7 @@ def transcription_pipeline(tmp_path, endpoint):
     pipeline.profile_output_dir = tmp_path / "processing"
     pipeline.profile_output_dir.mkdir()
     pipeline.processor_manager._processors["audio"] = AudioProcessor(
-        logging.getLogger(__name__), endpoint=endpoint
+        logging.getLogger(__name__), endpoint=endpoint, voice_endpoint=voice_endpoint
     )
     return pipeline
 
@@ -356,7 +365,7 @@ async def run_job(redis, pipeline, video):
 
 @pytest.mark.asyncio
 async def test_an_asr_outage_leaves_the_job_pending_until_the_reaper_completes_it(
-    job_redis, recovering_asr, tmp_path
+    job_redis, recovering_asr, detector, tmp_path
 ):
     """A 5xx from ASR is an outage another attempt gets past: the job lands
     as ``retrying``, keeps its queue entry, tenant slot and in-flight marker
@@ -365,7 +374,7 @@ async def test_an_asr_outage_leaves_the_job_pending_until_the_reaper_completes_i
     endpoint, recovered = recovering_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
-    pipeline = transcription_pipeline(tmp_path, endpoint)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
 
     submitted, events = await run_job(job_redis, pipeline, video)
 
@@ -421,14 +430,18 @@ async def test_an_asr_outage_leaves_the_job_pending_until_the_reaper_completes_i
     )
 
 
-def test_transcription_failure_raises_and_writes_no_transcript(failing_asr, tmp_path):
+def test_transcription_failure_raises_and_writes_no_transcript(
+    failing_asr, detector, tmp_path
+):
     """A failing ASR call raises with the video and stage; no transcript file
     is written and no dict standing in for a transcript is returned."""
     endpoint, _, release = failing_asr
     release.set()
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
-    processor = AudioProcessor(logging.getLogger(__name__), endpoint=endpoint)
+    processor = AudioProcessor(
+        logging.getLogger(__name__), endpoint=endpoint, voice_endpoint=detector.url
+    )
 
     with pytest.raises(ContentProcessingError) as raised:
         processor.transcribe_audio(video, tmp_path / "out")
@@ -450,14 +463,14 @@ def test_transcription_failure_raises_and_writes_no_transcript(failing_asr, tmp_
 
 @pytest.mark.asyncio
 async def test_concurrent_silent_video_succeeds_while_asr_request_fails(
-    failing_asr, tmp_path
+    failing_asr, detector, tmp_path
 ):
     endpoint, entered, release = failing_asr
     spoken = tmp_path / "spoken.mp4"
     silent = tmp_path / "silent.mp4"
     make_video(spoken, audio=True)
     make_video(silent, audio=False)
-    pipeline = transcription_pipeline(tmp_path, endpoint)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
     task = asyncio.create_task(pipeline.process_video_async_with_strategies(spoken))
     try:
         assert await asyncio.to_thread(entered.wait, 10) is True
@@ -542,12 +555,12 @@ def unusable_failure(video: Path, loops: dict | None) -> str:
 
 @pytest.mark.asyncio
 async def test_an_unusable_answer_for_sound_fails_the_job_after_every_attempt(
-    job_redis, unusable_asr, tmp_path
+    job_redis, unusable_asr, detector, tmp_path
 ):
     endpoint, posts, text = unusable_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
-    pipeline = transcription_pipeline(tmp_path, endpoint)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
 
     failed = await pipeline.process_video_async_with_strategies(video)
 
@@ -584,7 +597,7 @@ def _error_events(task_id, read):
 
 @pytest.mark.asyncio
 async def test_an_unusable_answer_reaches_the_task_events_as_an_error_event(
-    job_redis, unusable_asr, tmp_path, monkeypatch
+    job_redis, unusable_asr, detector, tmp_path, monkeypatch
 ):
     """Both ingestion paths report the chunk that came back unusable on every
     attempt through the job's task events: a queue-driven job ends with an
@@ -595,7 +608,7 @@ async def test_an_unusable_answer_reaches_the_task_events_as_an_error_event(
     endpoint, _, text = unusable_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
-    pipeline = transcription_pipeline(tmp_path, endpoint)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
     store = TaskEventStore(job_redis)
     monkeypatch.setattr(worker, "_task_events", store)
 
@@ -632,7 +645,7 @@ async def test_an_unusable_answer_reaches_the_task_events_as_an_error_event(
 
 @pytest.mark.asyncio
 async def test_a_cancel_during_a_videos_retries_stops_before_the_next_video(
-    job_redis, unusable_asr, tmp_path
+    job_redis, unusable_asr, detector, tmp_path
 ):
     """A cancellation recorded while the first video's chunk is being asked
     again lets that video finish its attempts, and the run stops before the
@@ -641,7 +654,7 @@ async def test_a_cancel_during_a_videos_retries_stops_before_the_next_video(
     first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
     make_video(first, audio=True)
     make_video(second, audio=True)
-    pipeline = transcription_pipeline(tmp_path, endpoint)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
     store = TaskEventStore(job_redis, poll_interval_s=0.05)
     started = await store.open_task(INGESTION, "cancel-job", pipeline.tenant_id)
     pipeline.event_queue = started
@@ -694,12 +707,12 @@ async def test_a_cancel_during_a_videos_retries_stops_before_the_next_video(
 
 @pytest.mark.asyncio
 async def test_a_looping_chunk_is_left_out_and_the_job_reports_it(
-    job_redis, second_chunk_looping_asr, tmp_path
+    job_redis, second_chunk_looping_asr, detector, tmp_path
 ):
     endpoint, asked = second_chunk_looping_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True, seconds=45)
-    pipeline = transcription_pipeline(tmp_path, endpoint)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
     chunks = split_for_whisper(
         pcm16_wav_samples(AudioProcessor._extract_audio_wav(video))
     )
@@ -708,6 +721,8 @@ async def test_a_looping_chunk_is_left_out_and_the_job_reports_it(
             "chunk_index": 1,
             "start_s": chunks[1].start_s,
             "end_s": chunks[1].end_s,
+            "heard": "speech",
+            "reason": "garbled",
             "compression_ratios": [compression_ratio(loop) for loop in LOOPS.values()],
         }
     ]
@@ -731,3 +746,182 @@ async def test_a_looping_chunk_is_left_out_and_the_job_reports_it(
     assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) == (
         submitted.ingest_id
     )
+
+
+def _only_chunk(video: Path):
+    (chunk,) = split_for_whisper(
+        pcm16_wav_samples(AudioProcessor._extract_audio_wav(video))
+    )
+    return chunk
+
+
+@pytest.mark.asyncio
+async def test_a_voice_detector_outage_leaves_the_job_pending_until_the_reaper_completes_it(
+    job_redis, recovering_asr, detector, tmp_path
+):
+    """A detector answering 5xx is an outage another attempt gets past: the
+    job lands as ``retrying`` naming the voice detection stage, speech-to-text
+    is not asked, and the reaper's re-drive completes it once the detector
+    answers again."""
+    endpoint, recovered = recovering_asr
+    recovered.set()
+    detector.fail_status = 503
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    chunk = _only_chunk(video)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
+
+    submitted, events = await run_job(job_redis, pipeline, video)
+
+    assert [event["state"] for event in events] == ["queued", "running", "retrying"]
+    assert {k: events[-1][k] for k in ("error", "error_type")} == {
+        "error": (
+            "Required transcription failed: voice detection at "
+            f"{detector.url}/detect/voice gave no answer for chunk 0 "
+            f"(0.00-{chunk.end_s:.2f}s): HTTP 503: "
+            '{"detail":"detector failing"} (Context: content_path=spoken.mp4, '
+            "stage=voice_detection, profile=transcription)"
+        ),
+        "error_type": "TransientIngestFailure",
+    }
+    assert detector.requests == [(chunk.samples.tobytes(), None)]
+    assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) is None
+
+    detector.fail_status = None
+    config = WorkerConfig()
+    config.consumer_id = "reaper"
+
+    async def process(job):
+        return await pipeline.process_video_async_with_strategies(video)
+
+    assert (
+        await reaper.run_reaper_once(
+            job_redis, config, min_idle_ms=0, processor=process
+        )
+        == 1
+    )
+
+    states = [
+        json.loads(fields["data"])["state"]
+        for _, fields in await job_redis.xrange(f"ingest:status:{submitted.ingest_id}")
+    ]
+    assert states == ["queued", "running", "retrying", "running", "complete"]
+    assert (
+        await idempotency.get_done_ingest_id(job_redis, submitted.sha)
+        == submitted.ingest_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_voice_detector_answering_nonsense_fails_the_job(
+    job_redis, recovering_asr, detector, tmp_path
+):
+    """An answer that is no level is the same on every attempt: the job
+    fails at the voice detection stage and is not retried."""
+    endpoint, recovered = recovering_asr
+    recovered.set()
+    detector.raw_answer = b'{"heard":"loud"}'
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    chunk = _only_chunk(video)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
+
+    failed = await pipeline.process_video_async_with_strategies(video)
+    submitted, events = await run_job(job_redis, pipeline, video)
+
+    assert (failed["status"], failed["transient"]) == ("failed", False)
+    assert failed["error_context"]["stage"] == "voice_detection"
+    assert failed["error"] == (
+        "Required transcription failed: voice detection at "
+        f"{detector.url}/detect/voice gave no answer for chunk 0 "
+        f"(0.00-{chunk.end_s:.2f}s): heard is 'loud', not one of ['none', "
+        f"'voice', 'speech'] (Context: content_path={video}, "
+        "stage=voice_detection, profile=transcription)"
+    )
+    assert [event["state"] for event in events] == ["queued", "running", "failed"]
+    assert events[-1]["error_type"] == "IngestPipelineError"
+    assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) is None
+
+
+@pytest.mark.asyncio
+async def test_a_faint_voice_with_no_usable_answer_completes_the_job_and_reports_it(
+    job_redis, unusable_asr, detector, tmp_path
+):
+    """The answers that fail a clear-speech job leave a faint-voice chunk out
+    of the transcript: the job completes without text and its result lists
+    the chunk with the reason."""
+    endpoint, posts, loops = unusable_asr
+    detector.heard = lambda samples: "voice"
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    chunk = _only_chunk(video)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
+    dropped = [
+        {
+            "chunk_index": 0,
+            "start_s": 0.0,
+            "end_s": chunk.end_s,
+            "heard": "voice",
+            "reason": "garbled" if loops else "empty",
+            "compression_ratios": (
+                [compression_ratio(loop) for loop in loops.values()] if loops else []
+            ),
+        }
+    ]
+
+    result = await pipeline.process_video_async_with_strategies(video)
+    submitted, events = await run_job(job_redis, pipeline, video)
+
+    assert result["status"] == "completed"
+    transcript = result["results"]["transcript"]
+    assert (
+        transcript["full_text"],
+        transcript["segments"],
+        transcript["voice_chunks"],
+        transcript["dropped_chunks"],
+    ) == (
+        "",
+        [],
+        [{"chunk_index": 0, "start_s": 0.0, "end_s": chunk.end_s, "heard": "voice"}],
+        dropped,
+    )
+    assert [event["state"] for event in events] == ["queued", "running", "complete"]
+    assert events[-1]["result"]["transcript_dropped_chunks"] == dropped
+    assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) == (
+        submitted.ingest_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_video_with_no_voice_completes_without_asking_speech_to_text(
+    job_redis, unusable_asr, detector, tmp_path
+):
+    endpoint, posts, _ = unusable_asr
+    detector.heard = lambda samples: "none"
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    chunk = _only_chunk(video)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
+
+    result = await pipeline.process_video_async_with_strategies(video)
+    submitted, events = await run_job(job_redis, pipeline, video)
+
+    assert result["status"] == "completed"
+    transcript = result["results"]["transcript"]
+    assert (
+        transcript["full_text"],
+        transcript["language"],
+        transcript["segments"],
+        transcript["voice_chunks"],
+        transcript["dropped_chunks"],
+    ) == (
+        "",
+        "unknown",
+        [],
+        [{"chunk_index": 0, "start_s": 0.0, "end_s": chunk.end_s, "heard": "none"}],
+        [],
+    )
+    assert posts == []
+    assert detector.requests == 2 * [(chunk.samples.tobytes(), None)]
+    assert [event["state"] for event in events] == ["queued", "running", "complete"]
+    assert events[-1]["result"]["transcript_dropped_chunks"] == []

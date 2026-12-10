@@ -2886,7 +2886,8 @@ clip with CLAP and searches `acoustic_embedding`.
 `transcribe_audio(audio_url)` resolves the URL through `MediaLocator` to a
 local path, decodes it to 16 kHz mono and POSTs it multipart to
 `{whisper_endpoint}/v1/audio/transcriptions` (OpenAI-compatible vLLM
-Whisper), each chunk of at most 30 s with timestamps and, unless the timed
+Whisper), each chunk of at most 30 s that the voice detector at
+`voice_endpoint` hears a voice in, with timestamps and, unless the timed
 segments run to the end of the chunk, without, through
 `cogniverse_core.common.models.whisper_transcription`: the text comes from the
 untimed answer, timed by the timed answer's segments; an empty or looping
@@ -2905,10 +2906,12 @@ before checking segment bounds. A segment time past `duration` (Whisper times
 text into the padding after short audio) is clamped to it and logged at DEBUG
 with the original value.
 
-`whisper_endpoint` and `whisper_model` are fields on `AudioAnalysisDeps`.
-The runtime populates `whisper_endpoint` from
-`system_config.inference_service_urls['vllm_asr']`. How the pod is
-deployed and which model it serves are chart concerns — see
+`whisper_endpoint`, `voice_endpoint` and `whisper_model` are fields on
+`AudioAnalysisDeps`; the two endpoints are set together, and a detector that
+gives no answer raises `VoiceDetectionError`.
+The dispatcher builds the served audio agent for search and sets neither
+endpoint; a caller that transcribes through the agent sets both. How the
+pod is deployed and which model it serves are chart concerns — see
 [`docs/operations/setup-installation.md`](../operations/setup-installation.md)
 and the `inference.vllm_asr` block in `charts/cogniverse/values.yaml`.
 

@@ -946,7 +946,7 @@ a model's output uses the cluster service that serves it (``remote_inference``,
 
 Parity tests compare the served model against reference outputs recorded once,
 on CPU, from the model's own library at the pinned revision:
-``tests/fixtures/model_references/{lateon,denseon}.json`` carry the model,
+``tests/fixtures/model_references/{lateon,denseon,voice_detection}.json`` carry the model,
 revision, library versions, device and inputs beside the outputs. Tests never
 run the recorder; re-record after a pinned revision changes:
 

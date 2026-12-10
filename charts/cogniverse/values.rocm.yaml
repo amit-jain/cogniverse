@@ -263,7 +263,10 @@ inference:
       requests:
         memory: "6Gi"
 
+  # Hears each chunk before vllm_asr transcribes it; the default video
+  # profile binds ``inference_services.voice_detection`` here.
   clap_embed:
+    enabled: true
     resources:
       limits:
         memory: "2Gi"

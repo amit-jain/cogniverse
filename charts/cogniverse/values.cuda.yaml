@@ -89,6 +89,11 @@ inference:
         cpu: "1"
         memory: "4Gi"
 
+  # Hears each chunk before vllm_asr transcribes it; the default video
+  # profile binds ``inference_services.voice_detection`` here. CPU only.
+  clap_embed:
+    enabled: true
+
   # The chat model (DSPy, agents, judges) on the GPU.
   vllm_llm_student:
     device: cuda

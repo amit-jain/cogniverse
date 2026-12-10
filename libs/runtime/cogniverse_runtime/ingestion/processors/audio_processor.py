@@ -8,7 +8,8 @@ Transcribes audio from videos using Whisper. Two modes:
   audio multipart to the vLLM Whisper pod's OpenAI-compatible
   ``/v1/audio/transcriptions`` endpoint, one request per chunk of at most
   30 s (``cogniverse_core.common.models.whisper_transcription``). The pod
-  owns model selection via its ``--model`` arg.
+  owns model selection via its ``--model`` arg. The voice detector at
+  ``voice_endpoint`` hears every chunk first; one with no voice is not sent.
 - Local: loads ``openai-whisper`` in-process. Requires the
   ``cogniverse-runtime[whisper-local]`` extra; useful only for offline
   dev hosts without a cluster ASR sidecar.
@@ -22,6 +23,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from cogniverse_core.common.models.voice_detection import (
+    VoiceDetectionError,
+    remote_voice_detector,
+)
 from cogniverse_core.common.models.whisper_transcription import (
     AudioChunk,
     ChunkTranscript,
@@ -55,6 +60,7 @@ class AudioProcessor(BaseProcessor):
         model: str = "base",
         language: str = "auto",
         endpoint: str | None = None,
+        voice_endpoint: str | None = None,
     ):
         """
         Initialize audio processor.
@@ -67,11 +73,30 @@ class AudioProcessor(BaseProcessor):
             endpoint: When set, the processor runs in remote mode and POSTs
                 audio multipart to ``{endpoint}/v1/audio/transcriptions``
                 instead of loading Whisper locally.
+            voice_endpoint: The voice detector remote mode asks about every
+                chunk (``{voice_endpoint}/detect/voice``); required with
+                ``endpoint`` and refused without it.
+
+        Raises:
+            ValueError: one of ``endpoint`` and ``voice_endpoint`` is set
+                without the other.
         """
         super().__init__(logger)
+        if endpoint and not voice_endpoint:
+            raise ValueError(
+                f"Remote transcription at {endpoint} needs a voice detector: "
+                "set inference_services.voice_detection on the profile"
+            )
+        if voice_endpoint and not endpoint:
+            raise ValueError(
+                f"The voice detector at {voice_endpoint} is asked by remote "
+                "transcription only: set inference_services.transcription on "
+                "the profile"
+            )
         self.model = model
         self.language = language
         self.endpoint = endpoint
+        self.voice_endpoint = voice_endpoint
         self._whisper = None
 
     @classmethod
@@ -84,6 +109,7 @@ class AudioProcessor(BaseProcessor):
             model=config.get("model", "base"),
             language=config.get("language", "auto"),
             endpoint=config.get("endpoint"),
+            voice_endpoint=config.get("voice_endpoint"),
         )
 
     def auth_headers(self) -> Mapping[str, str]:
@@ -141,8 +167,10 @@ class AudioProcessor(BaseProcessor):
         ``asyncio.to_thread``).
 
         Raises:
-            ContentProcessingError: transcription failed; nothing is written
-                or cached.
+            ContentProcessingError: transcription failed (stage
+                ``transcription``) or the voice detector gave no answer for a
+                chunk (stage ``voice_detection``); nothing is written or
+                cached.
             CacheBackendError: the cache failed its read; ASR is not asked.
         """
         self.logger.info(f"🎤 Transcribing audio from: {video_path.name}")
@@ -151,6 +179,7 @@ class AudioProcessor(BaseProcessor):
         cache_key = {
             "model_size": self.model,
             "language": None if self.language in (None, "", "auto") else self.language,
+            "voice_detector": self.voice_endpoint,
         }
 
         if cache is not None:
@@ -196,6 +225,14 @@ class AudioProcessor(BaseProcessor):
             with open(transcript_file, "w", encoding="utf-8") as f:
                 json.dump(transcript_data, f, indent=2, ensure_ascii=False)
 
+        except VoiceDetectionError as e:
+            self.logger.error(f"   ❌ Voice detection failed: {e}")
+            raise ContentProcessingError(
+                str(e),
+                content_path=video_path,
+                stage="voice_detection",
+                original_type=type(e).__name__,
+            ) from e
         except Exception as e:
             self.logger.error(f"   ❌ Audio transcription failed: {e}")
             raise ContentProcessingError(
@@ -315,13 +352,15 @@ class AudioProcessor(BaseProcessor):
 
         vLLM's Whisper endpoint rejects raw video containers ("Invalid
         or unsupported audio file") and requires 16 kHz mono PCM. We
-        extract the audio stream via pyav and resample on the fly, then
-        send each chunk of at most 30 s with timestamps and, unless the timed
-        segments reach its end, without. A chunk whose untimed text keeps
+        extract the audio stream via pyav and resample on the fly, ask the
+        voice detector about each chunk of at most 30 s, and send each chunk
+        it hears a voice in with timestamps and, unless the timed segments
+        reach its end, without. A clear-speech chunk whose untimed text keeps
         coming back empty raises ``EmptyTranscriptError``. One that keeps
-        coming back as a repetition loop is left out of the transcript and
-        listed under ``dropped_chunks``; only when every chunk is,
-        ``GarbledTranscriptError`` is raised.
+        coming back as a repetition loop, and a faint-voice chunk with no
+        usable answer, is left out of the transcript and listed under
+        ``dropped_chunks``; when every chunk sent was left out and one of them
+        was clear speech, ``GarbledTranscriptError`` is raised.
         """
 
         import requests
@@ -367,6 +406,10 @@ class AudioProcessor(BaseProcessor):
         transcript = transcribe_in_chunks(
             samples,
             transcribe_chunk,
+            remote_voice_detector(
+                self.voice_endpoint,
+                inference_headers(endpoint_root(self.voice_endpoint)),
+            ),
             language=None if self.language in (None, "", "auto") else self.language,
             source=str(video_path),
             logger=self.logger,

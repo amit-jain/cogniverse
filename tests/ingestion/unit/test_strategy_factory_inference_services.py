@@ -6,9 +6,10 @@ strategy class — so JSON configs no longer need to repeat the service
 name inside each strategy's params block.
 
 These tests pin the contract: a ``transcription`` entry in the map flows
-into ``AudioTranscriptionStrategy.inference_service``; a value already
-present in strategy params wins (backwards compatible); strategies whose
-type isn't keyed in the map come through with no injection.
+into ``AudioTranscriptionStrategy.inference_service`` and the
+``voice_detection`` entry into its ``voice_detection_service``; a value
+already present in strategy params wins; strategies whose type isn't keyed in
+the map come through with no injection.
 """
 
 from __future__ import annotations
@@ -28,7 +29,10 @@ class TestInferenceServicesInjection:
     def test_transcription_service_lifted_from_profile_map(self):
         """``inference_services.transcription`` lands on the strategy."""
         profile_config = {
-            "inference_services": {"transcription": "vllm_asr"},
+            "inference_services": {
+                "transcription": "vllm_asr",
+                "voice_detection": "clap_embed",
+            },
             "strategies": {
                 "transcription": {
                     "class": "AudioTranscriptionStrategy",
@@ -40,11 +44,26 @@ class TestInferenceServicesInjection:
         strategy_set = StrategyFactory.create_from_profile_config(profile_config)
 
         strategy = strategy_set.transcription
-        assert isinstance(strategy, AudioTranscriptionStrategy)
-        assert strategy.inference_service == "vllm_asr", (
-            "factory must inject inference_service from profile-level map "
-            "into the strategy"
+        assert type(strategy) is AudioTranscriptionStrategy
+        assert (strategy.inference_service, strategy.voice_detection_service) == (
+            "vllm_asr",
+            "clap_embed",
         )
+        assert strategy.get_required_processors() == {
+            "audio": {
+                "model": "base",
+                "language": "auto",
+                "inference_service": "vllm_asr",
+                "voice_detection_service": "clap_embed",
+            }
+        }
+
+    def test_a_local_transcription_strategy_names_no_service(self):
+        strategy = AudioTranscriptionStrategy(model="base")
+
+        assert strategy.get_required_processors() == {
+            "audio": {"model": "base", "language": "auto"}
+        }
 
     def test_strategy_params_win_over_profile_map(self):
         """Backwards compat: an explicit param in ``params`` is not overwritten.
@@ -53,18 +72,30 @@ class TestInferenceServicesInjection:
         keep working unchanged after the refactor.
         """
         profile_config = {
-            "inference_services": {"transcription": "ignored_by_explicit_param"},
+            "inference_services": {
+                "transcription": "ignored_by_explicit_param",
+                "voice_detection": "ignored_by_explicit_param",
+            },
             "strategies": {
                 "transcription": {
                     "class": "AudioTranscriptionStrategy",
-                    "params": {"model": "base", "inference_service": "explicit"},
+                    "params": {
+                        "model": "base",
+                        "inference_service": "explicit",
+                        "voice_detection_service": "explicit_detector",
+                    },
                 }
             },
         }
 
-        strategy_set = StrategyFactory.create_from_profile_config(profile_config)
+        strategy = StrategyFactory.create_from_profile_config(
+            profile_config
+        ).transcription
 
-        assert strategy_set.transcription.inference_service == "explicit"
+        assert (strategy.inference_service, strategy.voice_detection_service) == (
+            "explicit",
+            "explicit_detector",
+        )
 
     def test_unmatched_strategy_type_gets_no_injection(self):
         """A strategy whose type is not keyed in ``inference_services``

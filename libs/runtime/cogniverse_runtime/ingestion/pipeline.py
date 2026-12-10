@@ -545,7 +545,11 @@ class VideoIngestionPipeline:
     def _transcript_cache_kwargs(self) -> dict[str, Any]:
         audio_processor = self.processor_manager.get_processor("audio")
         model_size = getattr(audio_processor, "model", None) or "base"
-        return {"model_size": model_size, "language": None}
+        return {
+            "model_size": model_size,
+            "language": None,
+            "voice_detector": getattr(audio_processor, "voice_endpoint", None),
+        }
 
     def _descriptions_cache_kwargs(self) -> dict[str, Any]:
         vlm_processor = self.processor_manager.get_processor("vlm")

@@ -597,7 +597,8 @@
         },
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         }
       },
       "image_colpali_mv": {
@@ -689,7 +690,8 @@
           "schema_name": "audio_content"
         },
         "inference_services": {
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         }
       },
       "document_text_semantic": {
@@ -787,7 +789,8 @@
         },
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         }
       },
       "code_lateon_mv": {

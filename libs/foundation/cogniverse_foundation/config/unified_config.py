@@ -746,6 +746,27 @@ def profile_embedding_service(profile: Dict[str, Any]) -> str:
     return service.strip() if isinstance(service, str) else ""
 
 
+def transcription_services_error(
+    transcription_service: Optional[str], voice_detection_service: Optional[str]
+) -> Optional[str]:
+    """Why a profile's ``inference_services.transcription`` and
+    ``inference_services.voice_detection`` do not go together, or ``None``
+    when they do: remote transcription asks a voice detector what every chunk
+    carries, and nothing else asks one."""
+    if transcription_service and not voice_detection_service:
+        return (
+            f"inference_services.transcription={transcription_service!r} needs a "
+            "voice detector: set inference_services.voice_detection"
+        )
+    if voice_detection_service and not transcription_service:
+        return (
+            f"inference_services.voice_detection={voice_detection_service!r} is "
+            "asked by remote transcription only: set "
+            "inference_services.transcription"
+        )
+    return None
+
+
 def profile_base_schema_name(profile_name: str, profile: Dict[str, Any]) -> str:
     """The base schema a profile reads, defaulting to the profile's own name."""
     schema_name = profile.get("schema_name")

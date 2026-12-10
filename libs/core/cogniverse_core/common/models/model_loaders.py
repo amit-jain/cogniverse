@@ -38,6 +38,7 @@ from typing import (
 import numpy as np
 import requests
 
+from cogniverse_core.common.models.voice_detection import remote_voice_detector
 from cogniverse_core.common.models.whisper_transcription import (
     decode_audio,
     lenient_chunk_answer,
@@ -1133,7 +1134,8 @@ class RemoteWhisperLoader(ModelLoader):
 
     The wrapper exposes ``.transcribe(audio_path, language=...)`` so it
     drops into AudioTranscriptionStrategy in place of an in-process
-    faster-whisper model.
+    faster-whisper model. ``config["voice_detection_url"]`` is the voice
+    detector it asks about every chunk.
     """
 
     def __init__(
@@ -1149,8 +1151,14 @@ class RemoteWhisperLoader(ModelLoader):
         self.api_key = config.get("remote_inference_api_key")
         if not self.remote_url:
             raise ValueError("remote_inference_url required for remote Whisper loader")
+        self.voice_detection_url = config.get("voice_detection_url")
+        if not self.voice_detection_url:
+            raise ValueError("voice_detection_url required for remote Whisper loader")
         self._resolved_headers = _resolved_headers or _resolved_inference_headers(
             self.remote_url, self.api_key
+        )
+        self._voice_headers = _resolved_inference_headers(
+            self.voice_detection_url, None
         )
 
     def load_model(self) -> Tuple[Any, Any]:
@@ -1161,10 +1169,11 @@ class RemoteWhisperLoader(ModelLoader):
         )
 
         class WhisperRemoteWrapper:
-            def __init__(self, endpoint_url, headers, model_name, logger):
+            def __init__(self, endpoint_url, headers, model_name, logger, detect_voice):
                 self.endpoint_url = endpoint_url.rstrip("/")
                 self.model_name = model_name
                 self.logger = logger
+                self.detect_voice = detect_voice
                 self.session = requests.Session()
                 self.session.headers.update(headers)
 
@@ -1178,9 +1187,11 @@ class RemoteWhisperLoader(ModelLoader):
 
                 Mirrors the OpenAI Whisper API contract: multipart upload
                 with ``file``, ``model``, optional ``language``, a
-                ``verbose_json`` request per chunk of at most 30 s and a
-                ``json`` one unless the timed segments reach its end. Returns ``text``, ``language``, ``duration`` and
-                ``segments``; a chunk whose text keeps coming back empty or as
+                ``verbose_json`` request per chunk of at most 30 s the voice
+                detector hears a voice in, and a ``json`` one unless the
+                timed segments reach its end. Returns ``text``, ``language``,
+                ``duration``, ``segments``, ``voice_chunks`` and ``dropped_chunks``;
+                a clear-speech chunk whose text keeps coming back empty or as
                 a repetition loop raises ``EmptyTranscriptError`` or
                 ``GarbledTranscriptError``.
                 """
@@ -1206,6 +1217,7 @@ class RemoteWhisperLoader(ModelLoader):
                 transcript = transcribe_in_chunks(
                     decode_audio(Path(audio_path)),
                     transcribe_chunk,
+                    self.detect_voice,
                     language=None if language in (None, "", "auto") else language,
                     source=str(audio_path),
                     logger=self.logger,
@@ -1215,10 +1227,16 @@ class RemoteWhisperLoader(ModelLoader):
                     "language": transcript["language"],
                     "duration": transcript["duration"],
                     "segments": transcript["segments"],
+                    "voice_chunks": transcript["voice_chunks"],
+                    "dropped_chunks": transcript["dropped_chunks"],
                 }
 
         wrapper = WhisperRemoteWrapper(
-            self.remote_url, self._resolved_headers, self.model_name, self.logger
+            self.remote_url,
+            self._resolved_headers,
+            self.model_name,
+            self.logger,
+            remote_voice_detector(self.voice_detection_url, self._voice_headers),
         )
         return wrapper, None
 

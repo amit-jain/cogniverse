@@ -25,6 +25,7 @@ from cogniverse_core.common.models.whisper_transcription import wav_bytes
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion.processors.served_model import ServedModelUnavailable
 from cogniverse_runtime.ingestion.processors.vlm_descriptor import VLMDescriptor
+from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = [pytest.mark.unit]
 
@@ -360,14 +361,16 @@ class TestColdAsrEndpointDiscovery:
         monkeypatch.setattr(
             AudioProcessor, "_extract_audio_wav", staticmethod(lambda p: _tone_wav(2.0))
         )
-        processor = AudioProcessor(
-            logging.getLogger("test"),
-            model="base",
-            language="en",
-            endpoint=server.base,
-        )
+        with ScriptedVoiceDetector() as detector:
+            processor = AudioProcessor(
+                logging.getLogger("test"),
+                model="base",
+                language="en",
+                endpoint=server.base,
+                voice_endpoint=detector.url,
+            )
 
-        transcript = processor._transcribe_remote(Path("clip.mp4"), "clip")
+            transcript = processor._transcribe_remote(Path("clip.mp4"), "clip")
 
         assert server.transcribe_models_seen == ["openai/whisper-large-v3-turbo"]
         assert transcript == {
@@ -378,5 +381,8 @@ class TestColdAsrEndpointDiscovery:
             "duration": 2.0,
             "full_text": "hello cold world",
             "segments": [{"start": 0.0, "end": 2.0, "text": "hello cold world"}],
+            "voice_chunks": [
+                {"chunk_index": 0, "start_s": 0.0, "end_s": 2.0, "heard": "speech"}
+            ],
             "dropped_chunks": [],
         }

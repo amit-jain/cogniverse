@@ -18,10 +18,11 @@ on:
       - 'pytest.ini'
       - 'pyproject.toml'
       - '.github/workflows/core-tests.yml'
-      # test_profile_validator.py reads the shipped config;
+      # test_profile_validator.py reads the shipped configs;
       # test_e2e_deploy_stack_wait.py and test_e2e_inference_health_gate.py the
       # chart; test_face_embed_server.py the face-embed Dockerfile.
       - 'configs/config.json'
+      - 'configs/examples/config.example.json'
       - 'charts/**'
       - 'charts/cogniverse/templates/all-resources.yaml'
       - 'charts/cogniverse/values.yaml'
@@ -41,10 +42,11 @@ on:
       - 'tests/**'
       - 'pytest.ini'
       - 'pyproject.toml'
-      # test_profile_validator.py reads the shipped config;
+      # test_profile_validator.py reads the shipped configs;
       # test_e2e_deploy_stack_wait.py and test_e2e_inference_health_gate.py the
       # chart; test_face_embed_server.py the face-embed Dockerfile.
       - 'configs/config.json'
+      - 'configs/examples/config.example.json'
       - 'charts/**'
       - 'charts/cogniverse/templates/all-resources.yaml'
       - 'charts/cogniverse/values.yaml'

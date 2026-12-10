@@ -3,6 +3,8 @@ CacheManager."""
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from cogniverse_core.common.cache.base import CacheConfig, CacheManager
@@ -115,6 +117,36 @@ async def test_invalidate_video_does_not_wipe_prefix_sibling_profiles(tmp_path):
     large_survivor = await large.get_transcript("/videos/clip.mp4")
     assert large_survivor is not None, "sibling _large profile was wrongly wiped"
     assert large_survivor["text"] == "large"
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_is_kept_under_the_voice_detector_that_heard_it(cache):
+    video = "/videos/clip.mp4"
+    detectors = {
+        None: {"text": "undetected", "segments": []},
+        "http://clap-a:8080": {"text": "heard by a", "segments": []},
+        "http://clap-b:8080": {"text": "heard by b", "segments": []},
+    }
+    for detector, transcript in detectors.items():
+        await cache.set_transcript(
+            video, transcript, model_size="base", language="en", voice_detector=detector
+        )
+
+    assert {
+        detector: await cache.get_transcript(
+            video, model_size="base", language="en", voice_detector=detector
+        )
+        for detector in detectors
+    } == detectors
+    video_key = cache._generate_video_key(video)
+    digest = hashlib.sha256(b"http://clap-a:8080").hexdigest()[:12]
+    assert cache._transcript_key(video, "base", "en", "http://clap-a:8080") == (
+        f"{video_key}:transcript:lang=en:model=base:voice={digest}"
+    )
+    assert cache._transcript_key(video, "base", "en", None) == (
+        f"{video_key}:transcript:lang=en:model=base"
+    )
+    assert await cache.invalidate_video(video) == 3
 
 
 @pytest.mark.asyncio

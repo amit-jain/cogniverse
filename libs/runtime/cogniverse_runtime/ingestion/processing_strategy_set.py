@@ -690,7 +690,7 @@ class ProcessingStrategySet:
                     raise ContentProcessingError(
                         f"Required transcription failed: {exc.args[0]}",
                         content_path=video_path,
-                        stage="transcription",
+                        stage=exc.context["stage"],
                         profile=pipeline_context.schema_name,
                     ) from exc
                 await pipeline_context.set_cached_transcript(video_path, result)

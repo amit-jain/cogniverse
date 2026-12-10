@@ -940,6 +940,7 @@ def test_shipped_video_chunk_profile_has_one_exact_colqwen3_contract():
         assert profile["inference_services"] == {
             "embedding": "vllm_colpali",
             "transcription": "vllm_asr",
+            "voice_detection": "clap_embed",
         }
         assert profile["schema_config"] == {
             "schema_name": profile_name,
@@ -1094,11 +1095,21 @@ def test_rocm_composition_with_the_external_student_serves_its_selected_profile(
     assert profile["inference_services"] == {
         "embedding": "vllm_colpali",
         "transcription": "vllm_asr",
+        "voice_detection": "clap_embed",
     }
-    assert {key: _service_urls(docs)[key] for key in ("vllm_colpali", "vllm_asr")} == {
+    assert {
+        key: _service_urls(docs)[key] for key in profile["inference_services"].values()
+    } == {
         "vllm_colpali": "http://cogniverse-vllm-colpali:8000",
         "vllm_asr": "http://cogniverse-vllm-asr:8000",
+        "clap_embed": "http://cogniverse-clap-embed:8000",
     }
+    # Every service the profile binds is served by a pod of this composition.
+    assert sorted(set(deployments) & set(profile["inference_services"].values())) == [
+        "clap_embed",
+        "vllm_asr",
+        "vllm_colpali",
+    ]
     assert _VISUAL_SERVICES & set(deployments) == {"vllm_colpali", "vllm_asr"}
     assert {
         key: _served_model_arg(deployments[key]) for key in ("vllm_colpali", "vllm_asr")
@@ -1206,18 +1217,23 @@ def test_fully_external_composition_renders_without_local_model_pods():
         "inference.vllm_colpali.externalUrl=https://colpali.example.com",
         "inference.vllm_asr.enabled=false",
         "inference.vllm_asr.externalUrl=https://asr.example.com",
+        "inference.clap_embed.externalUrl=https://voice.example.com",
         f"runtime.primaryLLM.apiBase={_STUDENT_API_BASE}",
         "inference.vllm_llm_student.enabled=false",
         values=_cli_values_stack(None, use_k3d=False),
     )
     config = _chart_config(docs)
+    bound = config["backend"]["profiles"][_SELECTED_VIDEO_PROFILE]["inference_services"]
 
     assert resolve_default_profile(config) == _SELECTED_VIDEO_PROFILE
-    assert {key: _service_urls(docs)[key] for key in ("vllm_colpali", "vllm_asr")} == {
+    assert {key: _service_urls(docs)[key] for key in bound.values()} == {
         "vllm_colpali": "https://colpali.example.com",
         "vllm_asr": "https://asr.example.com",
+        "clap_embed": "https://voice.example.com",
     }
-    assert _VISUAL_SERVICES & set(_inference_deployments(docs)) == set()
+    assert (_VISUAL_SERVICES | {"clap_embed"}) & set(
+        _inference_deployments(docs)
+    ) == set()
     assert _description_endpoint(config, _SELECTED_VIDEO_PROFILE) == _STUDENT_API_BASE
 
 
@@ -1233,8 +1249,13 @@ def test_fully_external_composition_renders_without_local_model_pods():
             "transcription",
             "vllm_asr",
         ),
+        (
+            ("inference.vllm_colpali.enabled=true",),
+            "voice_detection",
+            "clap_embed",
+        ),
     ],
-    ids=["colpali-disabled", "asr-disabled"],
+    ids=["colpali-disabled", "asr-disabled", "voice-detector-disabled"],
 )
 def test_a_selected_profile_bound_to_an_undeployed_service_is_refused(
     set_args: tuple[str, ...], role: str, key: str
@@ -2755,6 +2776,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "vllm_llm_teacher": "vllm-chat",
         },
         "modal-llm": {
+            "clap_embed": "clap-embed",
             "code_colbert_pylate": "pylate",
             "colbert_pylate": "pylate",
             "denseon": "vllm-embed",
@@ -2764,6 +2786,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "vllm_omni_embed": "vllm-embed",
         },
         "rocm": {
+            "clap_embed": "clap-embed",
             "code_colbert_pylate": "pylate",
             "colbert_pylate": "pylate",
             "denseon": "vllm-embed",

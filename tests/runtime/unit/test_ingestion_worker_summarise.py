@@ -64,6 +64,8 @@ class TestSummariseKeys:
                 "chunk_index": 1,
                 "start_s": 29.3,
                 "end_s": 58.3,
+                "heard": "voice",
+                "reason": "garbled",
                 "compression_ratios": [3.58, 36.47],
             }
         ]
@@ -74,6 +76,26 @@ class TestSummariseKeys:
             }
         )
         assert _summarise(env)["transcript_dropped_chunks"] == dropped
+
+    def test_what_the_voice_detector_heard_is_not_counted_as_content(self):
+        """A transcript's per-chunk voice records are no content chunks: a run
+        that fed nothing and extracted no keyframes counts none."""
+        heard = [
+            {"chunk_index": 0, "start_s": 0.0, "end_s": 29.3, "heard": "speech"},
+            {"chunk_index": 1, "start_s": 29.3, "end_s": 58.3, "heard": "none"},
+        ]
+        env = self._envelope(
+            results={
+                "transcript": {
+                    "full_text": "a",
+                    "voice_chunks": heard,
+                    "dropped_chunks": [],
+                },
+                "segments": {"chunks": [{"id": 1}, {"id": 2}, {"id": 3}]},
+            }
+        )
+        out = _summarise(env)
+        assert (out["chunks"], out["transcript_dropped_chunks"]) == (3, [])
 
     def test_a_transcript_recording_no_drops_carries_none(self):
         with_none = _summarise(

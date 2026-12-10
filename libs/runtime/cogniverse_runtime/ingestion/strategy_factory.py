@@ -14,6 +14,9 @@ from .processing_strategy_set import ProcessingStrategySet
 from .processor_base import BaseStrategy
 
 INFERENCE_SERVICE_PARAM = "inference_service"
+# Constructor parameters filled from a profile role other than the strategy's
+# own type.
+ROLE_SERVICE_PARAMS = {"voice_detection_service": "voice_detection"}
 logger = logging.getLogger(__name__)
 
 
@@ -31,7 +34,8 @@ class StrategyFactory:
         {
           "inference_services": {                # optional, profile-level
             "embedding": "vllm_colpali",
-            "transcription": "vllm_asr"
+            "transcription": "vllm_asr",
+            "voice_detection": "clap_embed"
           },
           "strategies": {
             "segmentation": {
@@ -49,7 +53,11 @@ class StrategyFactory:
         ``inference_service=`` kwarg on the matching strategy — but only
         when the strategy's constructor declares the parameter (or
         accepts ``**kwargs``). Strategies that don't take it (in-process
-        embedding strategies, segmentation, etc.) are not injected.
+        embedding strategies, segmentation, etc.) are not injected. A
+        strategy declaring a ``ROLE_SERVICE_PARAMS`` parameter gets the
+        service of that role the same way: ``inference_services
+        ["voice_detection"]`` becomes ``voice_detection_service=`` on the
+        transcription strategy.
 
         Other params from the profile are passed through unchanged: a
         typo like ``"models": "..."`` in the JSON raises ``TypeError`` at
@@ -78,6 +86,13 @@ class StrategyFactory:
                 and cls._strategy_accepts_inference_service(class_name)
             ):
                 params[INFERENCE_SERVICE_PARAM] = service_name
+            for param, role in ROLE_SERVICE_PARAMS.items():
+                if (
+                    inference_services.get(role)
+                    and param not in params
+                    and cls._strategy_declares(class_name, param)
+                ):
+                    params[param] = inference_services[role]
 
             strategy_instance = cls._create_strategy_instance(class_name, params)
             if strategy_instance:
@@ -113,6 +128,11 @@ class StrategyFactory:
         believed it was delivered. A strategy opts in by naming the
         parameter.
         """
+        return cls._strategy_declares(class_name, INFERENCE_SERVICE_PARAM)
+
+    @classmethod
+    def _strategy_declares(cls, class_name: str, param: str) -> bool:
+        """True when the strategy's ``__init__`` names ``param``."""
         strategy_class = cls._resolve_strategy_class(class_name)
         if strategy_class is None:
             return False
@@ -120,7 +140,7 @@ class StrategyFactory:
             sig = inspect.signature(strategy_class.__init__)
         except (TypeError, ValueError):
             return False
-        return INFERENCE_SERVICE_PARAM in sig.parameters
+        return param in sig.parameters
 
     @classmethod
     def _create_strategy_instance(

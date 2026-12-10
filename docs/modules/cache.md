@@ -836,7 +836,9 @@ listed, counted, migrated, or used as fallbacks.
 
 Because the full key is encoded in the leaf path, parameter variants never
 alias. For example, `lang=en:model=base` and `lang=fr:model=base` produce two
-different files and round-trip independently.
+different files and round-trip independently. A transcript made with a voice
+detector ends its key with `:voice=<first 12 hex of the SHA-256 of the
+detector's endpoint>`.
 
 **Expiry**
 
@@ -1252,7 +1254,7 @@ success = await pipeline_cache.set_keyframes(
 
 ---
 
-#### `async get_transcript(video_path: str, model_size: str = "base", language: Optional[str] = None) -> Optional[Dict[str, Any]]`
+#### `async get_transcript(video_path: str, model_size: str = "base", language: Optional[str] = None, voice_detector: Optional[str] = None) -> Optional[Dict[str, Any]]`
 Get cached audio transcript.
 
 **Parameters:**
@@ -1262,6 +1264,8 @@ Get cached audio transcript.
 - `model_size`: Whisper model size ("base", "small", "medium", "large")
 
 - `language`: Language code or "auto"
+
+- `voice_detector`: Endpoint of the voice detector the transcript was made with
 
 **Returns:** Transcript data or None
 
@@ -1281,7 +1285,7 @@ if transcript:
 
 ---
 
-#### `async set_transcript(video_path: str, transcript_data: Dict[str, Any], model_size: str = "base", language: Optional[str] = None) -> bool`
+#### `async set_transcript(video_path: str, transcript_data: Dict[str, Any], model_size: str = "base", language: Optional[str] = None, voice_detector: Optional[str] = None) -> bool`
 Cache audio transcript.
 
 **Parameters:**
@@ -1293,6 +1297,8 @@ Cache audio transcript.
 - `model_size`: Whisper model size
 
 - `language`: Language code
+
+- `voice_detector`: Endpoint of the voice detector the transcript was made with
 
 **Returns:** True if stored successfully
 

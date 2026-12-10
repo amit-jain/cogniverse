@@ -67,6 +67,7 @@ def test_audio_profile_declares_and_resolves_clap_embed(
     assert audio_profile["inference_services"] == {
         "embedding": "colbert_pylate",
         "transcription": "vllm_asr",
+        "voice_detection": "clap_embed",
         "acoustic_embedding": "clap_embed",
     }
 
@@ -89,6 +90,16 @@ def test_audio_profile_declares_and_resolves_clap_embed(
             for processor_name, processor_config in requirements.items()
             if "inference_service" in processor_config
         }
+        declared_detectors = {
+            processor_name: processor_config["voice_detection_service"]
+            for processor_name, processor_config in requirements.items()
+            if "voice_detection_service" in processor_config
+        }
+        assert declared_detectors == (
+            {"audio": "clap_embed"}
+            if (profile_config.get("inference_services") or {}).get("transcription")
+            else {}
+        )
 
         manager._resolve_service_urls(requirements, service_urls)
 
@@ -97,6 +108,12 @@ def test_audio_profile_declares_and_resolves_clap_embed(
                 requirements[processor_name]["endpoint"] == service_urls[service_name]
             )
             assert "inference_service" not in requirements[processor_name]
+        for processor_name, service_name in declared_detectors.items():
+            assert (
+                requirements[processor_name]["voice_endpoint"]
+                == service_urls[service_name]
+            )
+            assert "voice_detection_service" not in requirements[processor_name]
 
         if profile_name != "audio_clap_semantic":
             continue

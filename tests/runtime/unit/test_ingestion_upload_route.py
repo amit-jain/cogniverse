@@ -312,6 +312,8 @@ def test_wait_surfaces_the_chunks_dropped_from_the_transcript(upload_client):
             "chunk_index": 1,
             "start_s": 29.3,
             "end_s": 58.3,
+            "heard": "voice",
+            "reason": "garbled",
             "compression_ratios": [3.58, 36.47],
         }
     ]

@@ -703,7 +703,8 @@
         "model_loader": "colpali",
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         },
         "schema_config": {
           "schema_name": "video_colpali_smol500_mv_frame",
@@ -803,6 +804,7 @@
         "inference_services": {
           "embedding": "colbert_pylate",
           "transcription": "vllm_asr",
+          "voice_detection": "clap_embed",
           "acoustic_embedding": "clap_embed"
         },
         "semantic_model": "lightonai/LateOn",
@@ -851,6 +853,7 @@
         "inference_services": {
           "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
+          "voice_detection": "clap_embed",
           "acoustic_embedding": "vllm_omni_embed"
         },
         "schema_config": {
@@ -1040,7 +1043,8 @@
         "model_loader": "colqwen",
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         },
         "model_specific": {
           "segment_duration": 30.0,
@@ -1099,7 +1103,8 @@
         ],
         "inference_services": {
           "embedding": "vllm_omni_embed",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         },
         "model_specific": {
           "chunk_duration": 6.0

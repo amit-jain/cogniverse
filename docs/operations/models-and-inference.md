@@ -407,6 +407,9 @@ window vectors, so one clip always maps to one vector.
 | `heard` | `none` when `voiced_s` is at most 0.128 and `event_share` at most 0.5; otherwise `speech` when `clear_s` is above 2.0, else `voice` |
 
 The same audio always gets the same answer. A chunk with no samples is `none`.
+Remote transcription asks it before each chunk (profile
+`inference_services.voice_detection`): `none` is not transcribed, `voice` is
+transcribed and left out when no answer is usable, `speech` must transcribe.
 The event model's checkpoint is loaded as tensors only. A detector that cannot
 load answers HTTP 503, one that fails on a chunk HTTP 500, each with
 `clap_embed: voice detector <load|inference> failed (<ExceptionType>): <cause>`.

@@ -2423,8 +2423,9 @@ is_remote_only_model("TomoroAI/tomoro-colqwen3-embed-4b")  # True
 | `whisper` | — | `RemoteWhisperLoader` |
 
 Remote loaders are selected when `remote_inference_url` is set in config.
-`RemoteWhisperLoader`'s wrapper transcribes through the chunked client below and
-returns `text`, `language`, `duration` and `segments`.
+`RemoteWhisperLoader` also requires `voice_detection_url` in its config. Its
+wrapper transcribes through the chunked client below and returns `text`,
+`language`, `duration`, `segments`, `voice_chunks` and `dropped_chunks`.
 Remote loader cache keys
 include a one-way fingerprint of the exact credential snapshot used to
 construct the client. A custom endpoint key or rotated Modal environment key
@@ -2467,14 +2468,43 @@ vector. The runtime's `EmbeddingGeneratorImpl` uses it for audio segments and
 
 ### Chunked Whisper transcription (whisper_transcription.py)
 
-`transcribe_in_chunks(samples, transcribe_chunk, *, language, source, logger)`
-sends 16 kHz mono PCM16 audio to an OpenAI-compatible Whisper endpoint chunk by
-chunk and merges the answers into `full_text`, `language`, `duration` and
-`segments` (times from the start of the audio). Every remote Whisper client
-goes through it: `AudioProcessor`, `AudioAnalysisAgent` and
-`RemoteWhisperLoader`. `transcribe_chunk(chunk, language, timestamps,
-temperature)` sends one request with `response_format(timestamps)` and
-`sampling_fields(temperature)` (`temperature`, and `seed` = `SAMPLING_SEED`).
+`transcribe_in_chunks(samples, transcribe_chunk, detect_voice, *, language,
+source, logger, drop_garbled=False)` sends 16 kHz mono PCM16 audio to an
+OpenAI-compatible Whisper endpoint chunk by chunk and merges the answers into
+`full_text`, `language`, `duration` and `segments` (times from the start of the
+audio). Every remote Whisper client goes through it: `AudioProcessor`,
+`AudioAnalysisAgent` and `RemoteWhisperLoader`. `transcribe_chunk(chunk,
+language, timestamps, temperature)` sends one request with
+`response_format(timestamps)` and `sampling_fields(temperature)`
+(`temperature`, and `seed` = `SAMPLING_SEED`).
+
+`detect_voice(chunk)` returns a `VoiceHeard(heard, voiced_s, clear_s,
+event_share)` and decides what happens to the chunk:
+
+| `heard` | The chunk |
+|---|---|
+| `none` | is never sent to Whisper |
+| `voice` | is transcribed; with no usable answer it is left out and listed |
+| `speech` | is transcribed; an empty answer raises `EmptyTranscriptError`, a looping one `GarbledTranscriptError` |
+
+The result lists every chunk under `voice_chunks` (`chunk_index`, `start_s`,
+`end_s`, `heard`) and every chunk sent that has no text under `dropped_chunks`
+(the same fields with `reason`, `garbled` or `empty`, and the
+`compression_ratios` of its loops). `language` comes from the chunks kept; it
+is `unknown` when none is and no language was named.
+
+### Voice detection client (voice_detection.py)
+
+`remote_voice_detector(endpoint, headers, *, post=None, timeout_s=None)` returns
+the `detect_voice` callable for an endpoint serving `POST /detect/voice`
+([models-and-inference.md](../operations/models-and-inference.md)). It asks
+once per chunk and waits `VOICE_DETECTION_TIMEOUT_S` (60 s) unless `timeout_s`
+is given. A transport error, a status other than 200 or an answer that is not
+a level with its three measures raises `VoiceDetectionError`, naming the URL,
+the chunk and its time range; no answer is never read as `none`. The cause is
+the transport error or a `requests.HTTPError` holding the response, so
+`is_transient_failure` reads a 5xx, a refused connection and a timeout as an
+outage and a 4xx or a malformed answer as permanent.
 
 - `split_for_whisper(samples)` cuts where vLLM's Whisper server cuts a long
   file: audio of at most 30 s is one chunk; longer audio is cut every 30 s at
@@ -2565,10 +2595,9 @@ temperature)` sends one request with `response_format(timestamps)` and
   with it, fewer than all of them, is that loop cut short and counts as a
   loop.
 - `transcribe_in_chunks(..., drop_garbled=True)` (the ingest path) leaves a
-  chunk raising `GarbledTranscriptError` out of the transcript, logs it at
-  WARNING and lists it under `dropped_chunks` (`chunk_index`, `start_s`,
-  `end_s`, `compression_ratios`); the error is raised only when every chunk
-  raises it. Without it, the error propagates.
+  `speech` chunk raising `GarbledTranscriptError` out of the transcript, logs
+  it at WARNING and lists it under `dropped_chunks`; the error is raised only
+  when every chunk sent was dropped. Without it, the error propagates.
 - With no language named, the first chunk's timed answer names it and every
   later request is sent in it, as the server does for a whole file. Chunk texts
   join with a space, or with nothing for `ja` and `zh`.

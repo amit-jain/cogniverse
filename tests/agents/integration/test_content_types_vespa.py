@@ -356,6 +356,7 @@ class TestContentTypeVespaSchemas:
             model=asr.model_id,
             language="auto",
             endpoint=asr.base_url,
+            voice_endpoint=remote_inference.resolve("clap_embed").base_url,
         )
 
         print("\n🔊 Transcribing audio...")

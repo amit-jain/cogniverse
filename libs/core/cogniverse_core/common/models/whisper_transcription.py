@@ -33,9 +33,15 @@ carries other speech is transcribed from its ``json`` answers alone; an
 unlocated phrase ``phrase_heard`` confirms is kept; any other doubted chunk is
 not speech and gets an empty transcript. A ``json`` answer that opens a
 looping timed answer and stops short of it counts as that loop.
-``transcribe_in_chunks(drop_garbled=True)`` leaves out a chunk that raises
-``GarbledTranscriptError`` and records it under ``dropped_chunks``, raising
-only when every chunk does.
+
+Before any of that a voice detector says what each chunk carries
+(``VoiceHeard``). A chunk with no voice is not sent to the server and has no
+text. One with a voice but little clear speech is transcribed as above, and
+when no answer is usable it has no text and is listed under
+``dropped_chunks``. One with clear speech is transcribed as above and raises
+when no answer is usable; ``transcribe_in_chunks(drop_garbled=True)`` lists
+its ``GarbledTranscriptError`` under ``dropped_chunks`` instead, raising it
+only when every chunk sent to the server was dropped.
 """
 
 from __future__ import annotations
@@ -122,6 +128,15 @@ MUSIC_CAPTIONS = frozenset(
 TIMESTAMP_STEP_S = 0.02
 # Languages vLLM joins without a space between chunk texts.
 NO_SPACE_LANGUAGES = frozenset({"ja", "zh"})
+# What a voice detector hears in a chunk: no voice, a voice with little clear
+# speech (a crowd, a far announcement, singing), or clear speech.
+HEARD_NONE = "none"
+HEARD_VOICE = "voice"
+HEARD_SPEECH = "speech"
+HEARD_LEVELS = (HEARD_NONE, HEARD_VOICE, HEARD_SPEECH)
+# Why a chunk sent to the server has no text in the transcript.
+DROPPED_GARBLED = "garbled"
+DROPPED_EMPTY = "empty"
 
 
 class GarbledTranscriptError(RuntimeError):
@@ -203,6 +218,24 @@ class AudioChunk:
 
     def wav(self) -> bytes:
         return wav_bytes(self.samples)
+
+
+@dataclass(frozen=True)
+class VoiceHeard:
+    """A voice detector's answer for one chunk: one of ``HEARD_LEVELS``, the
+    seconds the detector scored as voiced and as clear speech, and the share
+    of the chunk its event model heard speech or singing in."""
+
+    heard: str
+    voiced_s: float
+    clear_s: float
+    event_share: float
+
+    def __post_init__(self) -> None:
+        if self.heard not in HEARD_LEVELS:
+            raise ValueError(
+                f"heard must be one of {list(HEARD_LEVELS)}, got {self.heard!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -532,11 +565,13 @@ def split_for_whisper(samples: np.ndarray) -> List[AudioChunk]:
 
 
 ChunkRequest = Callable[[AudioChunk, Optional[str], bool, float], ChunkTranscript]
+VoiceDetector = Callable[[AudioChunk], VoiceHeard]
 
 
 def transcribe_in_chunks(
     samples: np.ndarray,
     transcribe_chunk: ChunkRequest,
+    detect_voice: VoiceDetector,
     *,
     language: Optional[str],
     source: str,
@@ -545,45 +580,80 @@ def transcribe_in_chunks(
 ) -> Dict[str, Any]:
     """Transcribe ``samples`` chunk by chunk and merge the answers.
 
-    ``transcribe_chunk(chunk, language, timestamps, temperature)`` sends one
-    chunk and parses the answer; a ``None`` language asks the server to detect
-    it, ``timestamps`` selects ``response_format(timestamps)`` and
-    ``temperature`` goes out with ``sampling_fields(temperature)``. Each chunk
-    is asked with timestamps, then without, in the language the timed answer
-    names when the caller names none; as the server does for a whole file,
-    that language is sent with every later chunk.
+    ``detect_voice(chunk)`` is asked once for every chunk, and only a chunk it
+    hears a voice or speech in is sent on. ``transcribe_chunk(chunk, language,
+    timestamps, temperature)`` sends one chunk and parses the answer; a
+    ``None`` language asks the server to detect it, ``timestamps`` selects
+    ``response_format(timestamps)`` and ``temperature`` goes out with
+    ``sampling_fields(temperature)``. Each chunk is asked with timestamps,
+    then without, in the language the timed answer names when the caller
+    names none; as the server does for a whole file, that language is sent
+    with every later chunk.
 
-    Returns ``full_text``, ``language``, ``duration`` (seconds) and
-    ``segments`` with ``start``/``end`` relative to the whole audio. With
-    ``drop_garbled``, a chunk raising ``GarbledTranscriptError`` contributes
-    no text and is listed under ``dropped_chunks`` (``chunk_index``,
-    ``start_s``, ``end_s``, ``compression_ratios``); the error is raised only
-    when every chunk raises it.
+    Returns ``full_text``, ``language``, ``duration`` (seconds), ``segments``
+    with ``start``/``end`` relative to the whole audio, ``voice_chunks`` (every
+    chunk's ``chunk_index``, ``start_s``, ``end_s`` and what was ``heard``)
+    and ``dropped_chunks`` (the chunks sent on that have no text: the same
+    fields with ``reason``, ``DROPPED_GARBLED`` or ``DROPPED_EMPTY``, and the
+    ``compression_ratios`` of the loops).
+
+    A ``HEARD_VOICE`` chunk with no usable answer is dropped. A
+    ``HEARD_SPEECH`` chunk raises ``EmptyTranscriptError``, and raises
+    ``GarbledTranscriptError`` unless ``drop_garbled``, which drops it and
+    raises the last such error once every chunk sent on was dropped.
     """
     chunks = split_for_whisper(samples)
     texts: List[str] = []
     segments: List[Dict[str, Any]] = []
+    heard: List[Dict[str, Any]] = []
     dropped: List[Dict[str, Any]] = []
+    sent = 0
+    unusable_speech: Optional[GarbledTranscriptError] = None
     detected: Optional[str] = language
     for chunk in chunks:
+        voice = detect_voice(chunk)
+        record = {
+            "chunk_index": chunk.index,
+            "start_s": chunk.start_s,
+            "end_s": chunk.end_s,
+            "heard": voice.heard,
+        }
+        heard.append(record)
+        logger.info(
+            "%s: chunk %d (%.2f-%.2fs) heard %s (voiced %.3f s, clear %.3f s, "
+            "speech or singing in %.4f of it)",
+            source,
+            chunk.index,
+            chunk.start_s,
+            chunk.end_s,
+            voice.heard,
+            voice.voiced_s,
+            voice.clear_s,
+            voice.event_share,
+        )
+        if voice.heard == HEARD_NONE:
+            continue
+        sent += 1
         try:
             answer = _transcribe_checked(
                 chunk, transcribe_chunk, detected, source, logger
             )
-        except GarbledTranscriptError as garbled:
-            if not drop_garbled:
-                raise
+        except (GarbledTranscriptError, EmptyTranscriptError) as unusable:
+            garbled = isinstance(unusable, GarbledTranscriptError)
+            if voice.heard == HEARD_SPEECH:
+                if not (garbled and drop_garbled):
+                    raise
+                unusable_speech = unusable
             dropped.append(
                 {
-                    "chunk_index": garbled.chunk_index,
-                    "start_s": garbled.start_s,
-                    "end_s": garbled.end_s,
-                    "compression_ratios": list(garbled.compression_ratios),
+                    **record,
+                    "reason": DROPPED_GARBLED if garbled else DROPPED_EMPTY,
+                    "compression_ratios": list(unusable.compression_ratios)
+                    if garbled
+                    else [],
                 }
             )
-            if len(dropped) == len(chunks):
-                raise
-            logger.warning("%s: dropped from the transcript", garbled)
+            logger.warning("%s: dropped from the transcript", unusable)
             continue
         if detected is None:
             detected = answer.language
@@ -597,16 +667,17 @@ def transcribe_in_chunks(
             )
             for segment in answer.segments
         )
+    if unusable_speech is not None and len(dropped) == sent:
+        raise unusable_speech
     separator = "" if (detected or "").lower() in NO_SPACE_LANGUAGES else " "
-    transcript: Dict[str, Any] = {
+    return {
         "full_text": separator.join(texts),
         "language": detected or "unknown",
         "duration": len(samples) / WHISPER_SAMPLE_RATE,
         "segments": segments,
+        "voice_chunks": heard,
+        "dropped_chunks": dropped,
     }
-    if drop_garbled:
-        transcript["dropped_chunks"] = dropped
-    return transcript
 
 
 def word_agreement(first: str, second: str) -> float:

@@ -881,6 +881,7 @@ strategy_type at the profile level:
 inference_services:
   embedding: vllm_colpali
   transcription: vllm_asr
+  voice_detection: clap_embed
   acoustic_embedding: clap_embed
 strategies:
   transcription:
@@ -893,7 +894,12 @@ strategies:
 
 The factory looks up `inference_services[<strategy_type>]` and, if the
 strategy's `__init__` explicitly declares an `inference_service`
-parameter, passes it as `inference_service=<name>`. Audio profiles also
+parameter, passes it as `inference_service=<name>`.
+`inference_services.voice_detection` reaches `AudioTranscriptionStrategy` as
+`voice_detection_service`, and `ProcessorManager` resolves it into
+`AudioProcessor`'s `voice_endpoint`. `transcription` and `voice_detection` are
+declared together: the strategy constructor and `ProfileValidator` refuse a
+profile naming one without the other. Audio profiles also
 use `inference_services.acoustic_embedding` to resolve the acoustic
 service's URL into `acoustic_endpoint_url`. Strategies whose constructor does NOT
 declare the parameter are **not** injected — this is an opt-in
@@ -1544,9 +1550,17 @@ from the node's cores rather than the container's CPU limit.
 
 Transcribe audio with caching support.
 
+`AudioProcessor(logger, model="base", language="auto", endpoint=None,
+voice_endpoint=None)` takes `endpoint` and `voice_endpoint` together and
+refuses one without the other.
+
 With an `endpoint`, the audio is decoded to 16 kHz mono and cut where vLLM's
 Whisper server cuts a long file (at most 30 s, at the quietest 0.1 s window of
-the chunk's last second). Each chunk is sent with timestamps
+the chunk's last second). The voice detector at `voice_endpoint` hears each
+chunk first (`whisper_transcription` in [core.md](core.md)): a chunk with no
+voice is not sent, and the transcript lists what every chunk was heard as
+under `voice_chunks`. A detector that gives no answer raises
+`ContentProcessingError` with `stage="voice_detection"`. Each chunk sent goes with timestamps
 (`verbose_json`); unless its timed segments run to the end of the chunk, it is
 also sent without (`json`), and the text comes from the `json` answer, timed by
 the `verbose_json` segments (`whisper_transcription.align_text` in
@@ -1564,17 +1578,19 @@ comes back usable, raises `GarbledTranscriptError` or `EmptyTranscriptError`
 naming the chunk and its time range; a silent chunk may come back empty, as
 does a chunk whose timed answer is improbable (temperature 0 or 0.2, mean
 token log-probability below -1.0) or one segment spanning the chunk that no two
-nearby 10 s windows repeat, while its `json` answer carries no other speech. A chunk raising `GarbledTranscriptError` is left
-out of the transcript, which lists it under `dropped_chunks` (`chunk_index`,
-`start_s`, `end_s`, `compression_ratios`); the ingest's terminal result and
-the upload response carry that list as `transcript_dropped_chunks`. The
-transcription fails only when every chunk raises `GarbledTranscriptError`, or
-when one raises `EmptyTranscriptError`. A failed transcription raises
+nearby 10 s windows repeat, while its `json` answer carries no other speech. A
+chunk heard as a faint voice with no usable answer, and a clear-speech chunk
+raising `GarbledTranscriptError`, are left out of the transcript, which lists
+them under `dropped_chunks` (`chunk_index`, `start_s`, `end_s`, `heard`,
+`reason`, `compression_ratios`); the ingest's terminal result and the upload
+response carry that list as `transcript_dropped_chunks`. The transcription
+fails only when every clear-speech chunk sent was dropped as garbled, or when
+one raises `EmptyTranscriptError`. A failed transcription raises
 `ContentProcessingError` (`stage="transcription"`, the video as
 `content_path`, the cause chained) and writes no transcript file, which fails
 the pipeline's transcription stage. A container with no audio stream returns
 an empty transcript. `cache` is a `PipelineArtifactCache` keyed by the processor's
-model and language: a hit returns the stored transcript without asking ASR, a
+model, language and voice detector endpoint: a hit returns the stored transcript without asking ASR, a
 miss stores the new one, and a cache that fails its read raises
 `CacheBackendError` before ASR is asked. The cache's coroutines run to
 completion inside the call, so it is called from a thread with no running
@@ -1922,6 +1938,7 @@ video_embeddinggemma2_sv_chunk_6s:
   inference_services:
     embedding: "vllm_omni_embed"
     transcription: "vllm_asr"
+    voice_detection: "clap_embed"
   strategies:
     segmentation:
       class: "SingleVectorSegmentationStrategy"
