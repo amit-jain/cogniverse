@@ -404,7 +404,7 @@ window vectors, so one clip always maps to one vector.
 | `voiced_s` | seconds of 32 ms windows Silero scores at 0.5 or more |
 | `clear_s` | seconds of windows Silero scores at 0.8 or more |
 | `event_share` | share of the chunk's 10 ms frames the event model hears as speech (0.4 or more) or singing (0.5 or more), each track averaged over 5 frames |
-| `heard` | `none` when `voiced_s` is at most 0.128 and `event_share` at most 0.5; otherwise `speech` when `clear_s` is above 2.0, else `voice` |
+| `heard` | `none` when `voiced_s` is at most 0.128 and `event_share` at most 0.35; otherwise `speech` when `clear_s` is above 2.0, else `voice` |
 
 The same audio always gets the same answer. A chunk with no samples is `none`.
 Remote transcription asks it before each chunk (profile

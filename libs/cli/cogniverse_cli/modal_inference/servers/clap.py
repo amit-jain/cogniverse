@@ -122,10 +122,10 @@ EVENT_SINGING_PROBABILITY = 0.5
 # A chunk with no more voiced time and no larger event share than these
 # carries no voice; one with more clear time than SPEECH_MIN_CLEAR_S carries
 # clear speech. On 1,343 labelled chunks every real transcript was heard,
-# 148 of 162 invented ones were not, and no chunk whose transcription failed
+# 146 of 162 invented ones were not, and no chunk whose transcription failed
 # was heard as clear speech.
 NONE_MAX_VOICED_S = 0.128
-NONE_MAX_EVENT_SHARE = 0.5
+NONE_MAX_EVENT_SHARE = 0.35
 SPEECH_MIN_CLEAR_S = 2.0
 
 

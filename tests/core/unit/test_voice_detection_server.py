@@ -81,10 +81,15 @@ def _detect(client, audio_b64: str):
             [(6.0, 0.2), (4.0, 0.0)],
             {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.0},
         ),
-        # Exactly half the chunk in speech frames is still no voice.
+        # Speech frames in 35% of the chunk are still no voice.
         (
-            [(5.0, 0.3), (5.0, 0.0)],
-            {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.5},
+            [(3.5, 0.3), (6.5, 0.0)],
+            {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.35},
+        ),
+        # One more hundredth of the chunk is a voice.
+        (
+            [(3.6, 0.3), (6.4, 0.0)],
+            {"heard": "voice", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.36},
         ),
         (
             [(10.0, 0.0)],
@@ -127,9 +132,9 @@ def test_the_levels_turn_at_their_window_counts(
 @pytest.mark.parametrize(
     "speech_frames, singing_frames, expected",
     [
-        (1500, 0, ("none", 0.5)),
-        (1501, 0, ("voice", 0.5003)),
-        (0, 1501, ("voice", 0.5003)),
+        (1050, 0, ("none", 0.35)),
+        (1051, 0, ("voice", 0.3503)),
+        (0, 1051, ("voice", 0.3503)),
         # Overlapping speech and singing frames count once.
         (1000, 1000, ("none", 0.3333)),
     ],
@@ -252,7 +257,7 @@ def test_concurrent_chunks_each_get_their_own_answer_one_at_a_time_in_the_vad(
             (1.0, 0.6),
             (6.0, 0.3),
             (6.0, 0.1),
-            (5.0, 0.3),
+            (3.5, 0.3),
             (2.5, 0.9),
             (0.1, 0.6),
             (8.0, 0.3),
