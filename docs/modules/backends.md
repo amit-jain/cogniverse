@@ -725,9 +725,24 @@ time and it kept the hits ranked so far, with HTTP 200, no errors and coverage
 degraded by timeout alone. `vespa_timed_out`
 (`cogniverse_vespa.search_timeout`) recognises both, and the backend raises
 `SearchTimedOut` after one attempt, with `schema`, `ranking`, `timeout_s` (the
-strategy's budget) and `correlation_id`. It is neither retried nor counted. The
-media agents' `vespa_search_post` raises the same type for the same answers,
-with `timeout_s=None` when the query set no budget.
+strategy's budget) and `correlation_id`. It is neither retried nor counted.
+
+The document, image and audio agents and the wiki's page listing build their
+own queries and send them with `vespa_search_post(endpoint, params, *,
+timeout_s, correlation_id)` (`cogniverse_agents.search.vespa_query`). It sends
+`timeout_s` as the query's `timeout`, waits `HTTP_TIMEOUT_MARGIN_S` (5 s)
+longer for the HTTP answer, refuses `params` that carry their own `timeout`,
+and raises `SearchTimedOut` for the same answers with that budget as
+`timeout_s`. The agents take each query's budget from its rank profile:
+`ranking_timeout_s(schema_loader, schema_name, ranking)` reads the schema
+folder of the agent's `FilesystemSchemaLoader` through
+`rank_profile_timeout_s(schema_dir, schema_name, ranking)`
+(`cogniverse_vespa.ranking_strategy_extractor`), the `timeout` the base schema
+declares for that rank profile (2 s when it declares none), the same number the
+search backend sends for the strategy. An agent without that loader raises
+`AgentConfigurationError`, and a schema or rank profile the folder does not
+declare `RankProfileNotDeclaredError`; neither query reaches Vespa. The wiki's
+page listing names no rank profile and runs on 10 s.
 
 ### Query Encoder Faults
 

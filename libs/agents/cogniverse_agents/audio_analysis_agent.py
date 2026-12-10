@@ -20,6 +20,7 @@ from pydantic import PrivateAttr, field_validator, model_validator
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    ranking_timeout_s,
     vespa_error_detail,
     vespa_search_children,
 )
@@ -210,7 +211,10 @@ class AudioAnalysisDeps(AgentDeps):
     schema_loader: Any = PydanticField(
         None,
         repr=False,
-        description="SchemaLoader for search backend resolution",
+        description=(
+            "FilesystemSchemaLoader for search backend resolution; its folder "
+            "declares the time budget of the acoustic ranking"
+        ),
     )
 
     @field_validator("whisper_headers")
@@ -886,10 +890,11 @@ class AudioAnalysisAgent(
             "acoustic_embedding", "acoustic_query", limit
         )
 
+        ranking = SEARCH_MODE_STRATEGIES["acoustic"]
         params = {
             "yql": yql,
             "hits": limit,
-            "ranking.profile": SEARCH_MODE_STRATEGIES["acoustic"],
+            "ranking.profile": ranking,
             "input.query(acoustic_query)": query_embedding.tolist(),
             # Another audio schema may declare acoustic_query at another width.
             "model.restrict": self._schema_name,
@@ -898,12 +903,15 @@ class AudioAnalysisAgent(
         try:
             from cogniverse_agents.search.vespa_query import vespa_search_post
 
+            timeout_s = await asyncio.to_thread(
+                ranking_timeout_s, self.schema_loader, self._audio_schema, ranking
+            )
             correlation_id = f"audio_analysis_agent:{self._tenant_id}"
             response = await asyncio.to_thread(
                 vespa_search_post,
                 self._vespa_endpoint,
                 params,
-                10,
+                timeout_s=timeout_s,
                 correlation_id=correlation_id,
             )
 

@@ -5,6 +5,7 @@ Tests dual-strategy document search with ColPali and text embeddings.
 """
 
 import copy
+from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import numpy as np
@@ -15,8 +16,14 @@ from cogniverse_agents.document_agent import (
     DocumentAgentDeps,
     DocumentResult,
 )
+from cogniverse_agents.search.vespa_query import (
+    HTTP_TIMEOUT_MARGIN_S,
+    MAXSIM_RANKING_INPUTS,
+)
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.utils import RankingUnavailableError
 from tests.fixtures.shipped_config import shipped_profiles_config
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -82,6 +89,7 @@ class TestDocumentAgent:
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
                 encoder_config=shipped_profiles_config(),
+                schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
             ),
             port=8007,
         )
@@ -203,11 +211,32 @@ class TestDocumentAgent:
         )
         assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "str(" not in str(sent["input.query(qt)"])
+        # The shipped budget of document_visual's phased ranking, and the HTTP
+        # wait it bounds.
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            "5.0s",
+            10.0,
+        )
 
     def _default_ranking(self, profile: str, ranking: str) -> None:
         config = copy.deepcopy(shipped_profiles_config())
         config["backend"]["profiles"][profile]["default_ranking"] = ranking
         self.agent._encoder_config = config
+
+    def _distinct_budgets(self, tmp_path) -> dict:
+        """Give every ranking of both document schemas a budget no other
+        holds, and the agent the folder declaring them."""
+        budgets = {
+            schema: {
+                ranking: first + n / 4
+                for n, ranking in enumerate(MAXSIM_RANKING_INPUTS)
+            }
+            for schema, first in (("document_visual", 3.0), ("document_text", 6.0))
+        }
+        self.agent.schema_loader = FilesystemSchemaLoader(
+            schemas_with_budgets(tmp_path, budgets)
+        )
+        return budgets
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -221,9 +250,10 @@ class TestDocumentAgent:
     @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
     @patch("requests.post")
     async def test_search_visual_ranks_with_the_visual_profiles_default(
-        self, mock_post, mock_query_encoder, ranking, inputs
+        self, mock_post, mock_query_encoder, ranking, inputs, tmp_path
     ):
         self._default_ranking("document_visual_colpali", ranking)
+        budget_s = self._distinct_budgets(tmp_path)["document_visual"][ranking]
         mock_query_encoder.return_value = MagicMock(
             encode=MagicMock(return_value=np.ones((2, 320), dtype=np.float32))
         )
@@ -236,6 +266,10 @@ class TestDocumentAgent:
         sent = mock_post.call_args.kwargs["json"]
         assert sent["ranking.profile"] == ranking
         assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            f"{budget_s}s",
+            budget_s + HTTP_TIMEOUT_MARGIN_S,
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -249,9 +283,10 @@ class TestDocumentAgent:
     @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
     @patch("requests.post")
     async def test_search_text_ranks_with_the_text_profiles_default(
-        self, mock_post, mock_text_encoder, ranking, inputs
+        self, mock_post, mock_text_encoder, ranking, inputs, tmp_path
     ):
         self._default_ranking("document_text_semantic", ranking)
+        budget_s = self._distinct_budgets(tmp_path)["document_text"][ranking]
         mock_text_encoder.return_value = MagicMock(
             encode=MagicMock(return_value=np.ones((2, 128), dtype=np.float32))
         )
@@ -264,6 +299,10 @@ class TestDocumentAgent:
         sent = mock_post.call_args.kwargs["json"]
         assert sent["ranking.profile"] == ranking
         assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            f"{budget_s}s",
+            budget_s + HTTP_TIMEOUT_MARGIN_S,
+        )
 
     @pytest.mark.asyncio
     @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
@@ -431,6 +470,12 @@ class TestDocumentAgent:
         )
         assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "hybrid_bm25_semantic" not in str(mock_post.call_args)
+        # The shipped budget of document_text's hybrid_float_bm25 ranking, and
+        # the HTTP wait it bounds.
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            "2.0s",
+            7.0,
+        )
 
     @pytest.mark.asyncio
     @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
@@ -644,12 +689,18 @@ class TestModuleDemo:
             )
         ]
 
+        schema_folders = []
+
         async def _fake_search(self, query, strategy="auto", limit=20):
+            schema_folders.append(
+                (type(self.schema_loader), self.schema_loader.base_path)
+            )
             return hits
 
         with patch.object(mod.DocumentAgent, "search_documents", _fake_search):
             result = await mod._demo()
 
+        assert schema_folders == [(FilesystemSchemaLoader, Path("configs/schemas"))]
         assert result == hits
         assert result[0].title == "ML Paper"
         assert result[0].strategy_used == "text"

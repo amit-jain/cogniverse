@@ -1096,8 +1096,9 @@ class TestWikiPageEnumeration:
     def test_rebuild_index_lists_pages_without_embeddings(self, monkeypatch):
         calls = {}
 
-        def fake_post(endpoint, params, timeout, correlation_id):
+        def fake_post(endpoint, params, *, timeout_s, correlation_id):
             calls["params"] = params
+            calls["timeout_s"] = timeout_s
             calls["correlation_id"] = correlation_id
             return _PagesResponse([_TOPIC, _SESSION, _INDEX])
 
@@ -1109,6 +1110,7 @@ class TestWikiPageEnumeration:
         mgr._rebuild_index()
 
         assert calls["params"]["ranking"] == "unranked"
+        assert calls["timeout_s"] == 10.0
         assert calls["correlation_id"] == "wiki_manager:t:t"
         assert not any(k.startswith("input.query") for k in calls["params"])
         assert 'tenant_id contains "t:t"' in calls["params"]["yql"]
@@ -1124,7 +1126,9 @@ class TestWikiPageEnumeration:
     def test_lint_counts_pages_via_enumeration(self, monkeypatch):
         monkeypatch.setattr(
             "cogniverse_agents.search.vespa_query.vespa_search_post",
-            lambda *a, **k: _PagesResponse([_TOPIC, _SESSION, _INDEX]),
+            lambda endpoint, params, *, timeout_s, correlation_id: _PagesResponse(
+                [_TOPIC, _SESSION, _INDEX]
+            ),
         )
         report = _wired_manager().lint()
 

@@ -1076,3 +1076,217 @@ def test_a_failed_rename_keeps_the_previous_file(tmp_path, monkeypatch):
     assert caught.value.errno == 28
     assert path.read_text() == previous
     assert sorted(p.name for p in tmp_path.glob("*.tmp")) == []
+
+
+def _budget_schema(name: str, budgets: dict) -> dict:
+    """A schema with one rank profile per entry of ``budgets``, each declaring
+    that time budget."""
+    return {
+        "name": name,
+        "document": {"fields": [{"name": "embedding", "type": "tensor<float>(v[8])"}]},
+        "rank_profiles": [
+            {
+                "name": ranking,
+                "inputs": [{"name": "query(qt)", "type": "tensor<float>(v[8])"}],
+                "first_phase": "closeness(field, embedding)",
+                "timeout": budget_s,
+            }
+            for ranking, budget_s in budgets.items()
+        ],
+    }
+
+
+def _write_budget_schema(folder: Path, name: str, budgets: dict) -> Path:
+    path = folder / f"{name}_schema.json"
+    path.write_text(json.dumps(_budget_schema(name, budgets)))
+    return path
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("schema", "ranking", "budget_s"),
+    [
+        ("document_visual", "phased", 5.0),
+        ("document_text", "hybrid_float_bm25", 2.0),
+        ("image_colpali_mv", "phased", 5.0),
+        ("video_colpali_smol500_mv_frame", "default", 5.0),
+        ("audio_content", "acoustic_similarity", 2.0),
+        ("audio_embeddinggemma2", "acoustic_similarity", 2.0),
+    ],
+)
+def test_a_shipped_rank_profile_has_the_budget_its_schema_declares(
+    schema, ranking, budget_s
+):
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    budget = rank_profile_timeout_s(_REPO_ROOT / "configs" / "schemas", schema, ranking)
+
+    assert (type(budget), budget) == (float, budget_s)
+
+
+@pytest.mark.unit
+def test_each_rank_profile_reads_its_own_budget_in_seconds(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    _write_budget_schema(tmp_path, "pages", {"quick": 0.25, "deep": 7})
+    _write_budget_schema(tmp_path, "clips", {"quick": 1.5})
+
+    budgets = {
+        (schema, ranking): rank_profile_timeout_s(tmp_path, schema, ranking)
+        for schema, ranking in (
+            ("pages", "quick"),
+            ("pages", "deep"),
+            ("clips", "quick"),
+        )
+    }
+
+    assert budgets == {
+        ("pages", "quick"): 0.25,
+        ("pages", "deep"): 7.0,
+        ("clips", "quick"): 1.5,
+    }
+    assert [type(budget) for budget in budgets.values()] == [float, float, float]
+
+
+@pytest.mark.unit
+def test_an_edited_budget_is_the_one_read_next(tmp_path):
+    import os
+
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    path = _write_budget_schema(tmp_path, "pages", {"deep": 1.0})
+    first = rank_profile_timeout_s(tmp_path, "pages", "deep")
+
+    _write_budget_schema(tmp_path, "pages", {"deep": 4.0})
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert (first, rank_profile_timeout_s(tmp_path, "pages", "deep")) == (1.0, 4.0)
+
+
+@pytest.mark.unit
+def test_a_callers_changes_to_its_copy_of_the_strategies_reach_no_budget(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        extract_all_ranking_strategies,
+        rank_profile_timeout_s,
+    )
+
+    _write_budget_schema(tmp_path, "pages", {"quick": 0.25, "deep": 7.0})
+    _write_budget_schema(tmp_path, "clips", {"quick": 1.5})
+    before = rank_profile_timeout_s(tmp_path, "pages", "deep")
+
+    copy = extract_all_ranking_strategies(tmp_path)
+    copy["pages"]["deep"].timeout = 0.001
+    del copy["pages"]["quick"]
+    del copy["clips"]
+
+    assert (
+        before,
+        rank_profile_timeout_s(tmp_path, "pages", "deep"),
+        rank_profile_timeout_s(tmp_path, "pages", "quick"),
+        rank_profile_timeout_s(tmp_path, "clips", "quick"),
+    ) == (7.0, 7.0, 0.25, 1.5)
+    assert {
+        schema: {name: info.timeout for name, info in rankings.items()}
+        for schema, rankings in extract_all_ranking_strategies(tmp_path).items()
+    } == {"pages": {"quick": 0.25, "deep": 7.0}, "clips": {"quick": 1.5}}
+
+
+@pytest.mark.unit
+def test_a_budget_of_a_schema_the_folder_lacks_is_refused(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        RankProfileNotDeclaredError,
+        rank_profile_timeout_s,
+    )
+
+    _write_budget_schema(tmp_path, "pages", {"deep": 7.0})
+    _write_budget_schema(tmp_path, "clips", {"quick": 1.5})
+
+    with pytest.raises(RankProfileNotDeclaredError) as refused:
+        rank_profile_timeout_s(tmp_path, "songs", "deep")
+
+    assert str(refused.value) == (
+        f"Schema 'songs' is not declared in {tmp_path}, so ranking 'deep' has no "
+        "time budget. Declared schemas: ['clips', 'pages']"
+    )
+
+
+@pytest.mark.unit
+def test_a_budget_of_a_ranking_the_schema_lacks_is_refused(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        RankProfileNotDeclaredError,
+        rank_profile_timeout_s,
+    )
+
+    _write_budget_schema(tmp_path, "pages", {"quick": 0.25, "deep": 7.0})
+
+    with pytest.raises(RankProfileNotDeclaredError) as refused:
+        rank_profile_timeout_s(tmp_path, "pages", "phased")
+
+    assert str(refused.value) == (
+        "Schema 'pages' declares no rank profile 'phased', so it has no time "
+        "budget. Declared rank profiles: ['quick', 'deep']"
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fault", ["unreadable schema file", "absent folder"])
+def test_a_schema_that_cannot_be_read_has_no_budget(tmp_path, fault):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        RankProfileNotDeclaredError,
+        rank_profile_timeout_s,
+    )
+
+    if fault == "unreadable schema file":
+        folder, declared = tmp_path, ["clips"]
+        (folder / "pages_schema.json").write_text('{"name": "pages", "rank_prof')
+        _write_budget_schema(folder, "clips", {"quick": 1.5})
+    else:
+        folder, declared = tmp_path / "absent", []
+
+    with pytest.raises(RankProfileNotDeclaredError) as refused:
+        rank_profile_timeout_s(folder, "pages", "quick")
+
+    assert str(refused.value) == (
+        f"Schema 'pages' is not declared in {folder}, so ranking 'quick' has no "
+        f"time budget. Declared schemas: {declared}"
+    )
+
+
+@pytest.mark.unit
+def test_concurrent_reads_of_two_folders_each_get_their_own_budget(tmp_path):
+    """Sixteen first reads released together, eight per folder; both folders
+    declare the same schema and ranking with different budgets."""
+    import threading
+
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    declared = {}
+    for name, budget_s in (("one", 1.5), ("two", 6.0)):
+        folder = tmp_path / name
+        folder.mkdir()
+        _write_budget_schema(folder, "pages", {"deep": budget_s})
+        declared[folder] = budget_s
+    barrier = threading.Barrier(16)
+    read: list = []
+    lock = threading.Lock()
+
+    def read_budget(folder: Path) -> None:
+        barrier.wait(timeout=30)
+        budget = rank_profile_timeout_s(folder, "pages", "deep")
+        with lock:
+            read.append((folder, budget))
+
+    threads = [
+        threading.Thread(target=read_budget, args=(folder,))
+        for folder in declared
+        for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert sorted(read) == sorted(
+        (folder, budget_s) for folder, budget_s in declared.items() for _ in range(8)
+    )

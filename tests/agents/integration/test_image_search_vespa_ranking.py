@@ -142,6 +142,7 @@ def image_backend(shared_memory_vespa):
             tenant_id=tenant,
             deployed_image_schema=True,
             encoder_config=shipped_profiles_config(),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         )
     )
 

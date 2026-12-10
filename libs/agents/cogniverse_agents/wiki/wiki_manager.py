@@ -34,6 +34,9 @@ _WIKI_BASE_SCHEMA = "wiki_pages"
 
 _CONTENT_SEPARATOR = "\n\n---\n\n"
 _MAX_CAS_ATTEMPTS = 6
+# Seconds Vespa gets to enumerate a tenant's pages, a query with no rank
+# profile to declare a budget.
+_LIST_PAGES_TIMEOUT_S = 10.0
 
 # Serialize a topic's read-merge-write per (tenant, doc_id). Two concurrent
 # save_session calls for the same tenant+entity would otherwise both read the
@@ -603,7 +606,10 @@ class WikiManager:
             "model.restrict": self._schema_name,
         }
         resp = vespa_search_post(
-            endpoint, body, 15, correlation_id=f"wiki_manager:{self._tenant_id}"
+            endpoint,
+            body,
+            timeout_s=_LIST_PAGES_TIMEOUT_S,
+            correlation_id=f"wiki_manager:{self._tenant_id}",
         )
         if resp.status_code != 200:
             raise RuntimeError(

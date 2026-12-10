@@ -1742,6 +1742,8 @@ async def test_search_hybrid_offloads_blocking_backend_search(monkeypatch):
 @pytest.mark.asyncio
 async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     """Same contract for the pure-acoustic search mode."""
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
     release = threading.Event()
 
     def blocking_embed(query):
@@ -1752,14 +1754,14 @@ async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     schema_backend = MagicMock()
     schema_backend.schema_exists = MagicMock(return_value=True)
     config_manager = _in_memory_config_manager()
-    schema_loader = object()
+    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     agent._config_manager = config_manager
     agent.schema_loader = schema_loader
     resolve = MagicMock(return_value=schema_backend)
     monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda endpoint, params, timeout, correlation_id: _EmptyVespaResp(),
+        lambda endpoint, params, *, timeout_s, correlation_id: _EmptyVespaResp(),
     )
 
     async def releaser():

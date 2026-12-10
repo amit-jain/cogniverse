@@ -424,10 +424,11 @@ class RankingStrategyExtractor:
             return "Hybrid text and visual search"
 
 
-def extract_all_ranking_strategies(
+def _memoized_ranking_strategies(
     schema_dir: Path,
 ) -> Dict[str, Dict[str, RankingStrategyInfo]]:
-    """Extract ranking strategies from all schemas in a directory.
+    """Every schema's ranking strategies in ``schema_dir``, shared between
+    callers: read it, never change it.
 
     Memoized by directory content signature: repeated calls for an unchanged
     schema dir reuse the parsed result (a schema edit invalidates it).
@@ -450,7 +451,7 @@ def extract_all_ranking_strategies(
     with _ALL_STRATEGIES_LOCK:
         cached = _ALL_STRATEGIES_CACHE.get(cache_key)
     if cached is not None:
-        return deepcopy(cached)
+        return cached
 
     extractor = RankingStrategyExtractor()
     all_strategies = {}
@@ -474,7 +475,43 @@ def extract_all_ranking_strategies(
         for stale_key in [k for k in _ALL_STRATEGIES_CACHE if k[0] == dir_key]:
             del _ALL_STRATEGIES_CACHE[stale_key]
         _ALL_STRATEGIES_CACHE[cache_key] = all_strategies
-    return deepcopy(all_strategies)
+    return all_strategies
+
+
+def extract_all_ranking_strategies(
+    schema_dir: Path,
+) -> Dict[str, Dict[str, RankingStrategyInfo]]:
+    """The caller's own copy of every schema's ranking strategies in
+    ``schema_dir``."""
+    return deepcopy(_memoized_ranking_strategies(schema_dir))
+
+
+class RankProfileNotDeclaredError(LookupError):
+    """A schema folder declares no such schema, or the schema no such rank
+    profile."""
+
+
+def rank_profile_timeout_s(schema_dir: Path, schema_name: str, ranking: str) -> float:
+    """The time budget, in seconds, that ``schema_name`` in ``schema_dir``
+    declares for its rank profile ``ranking``.
+
+    Raises:
+        RankProfileNotDeclaredError: The folder declares no ``schema_name``,
+            or the schema no ``ranking``.
+    """
+    schemas = _memoized_ranking_strategies(schema_dir)
+    if schema_name not in schemas:
+        raise RankProfileNotDeclaredError(
+            f"Schema '{schema_name}' is not declared in {schema_dir}, so ranking "
+            f"'{ranking}' has no time budget. Declared schemas: {sorted(schemas)}"
+        )
+    rankings = schemas[schema_name]
+    if ranking not in rankings:
+        raise RankProfileNotDeclaredError(
+            f"Schema '{schema_name}' declares no rank profile '{ranking}', so it "
+            f"has no time budget. Declared rank profiles: {list(rankings)}"
+        )
+    return float(rankings[ranking].timeout)
 
 
 def ensure_ranking_strategies_file(schema_dir: Path) -> Path:

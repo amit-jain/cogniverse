@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import shutil
 import socket
 import threading
 import time
@@ -357,6 +358,24 @@ def schema_tensor_dim(base_schema_name: str, field_name: str) -> int:
             )
         return int(match.group(1))
     raise KeyError(f"{base_schema_name} has no field named {field_name!r}")
+
+
+def schemas_with_budgets(root: Path, budgets: Dict[str, Dict[str, float]]) -> Path:
+    """A copy of configs/schemas under ``root`` in which each rank profile
+    named by ``budgets`` (schema, then ranking, to seconds) declares that time
+    budget."""
+    schemas = root / "schemas"
+    shutil.copytree(
+        _SCHEMAS_DIR, schemas, ignore=shutil.ignore_patterns("ranking_strategies.json")
+    )
+    for schema_name, rankings in budgets.items():
+        path = schemas / f"{schema_name}_schema.json"
+        schema = json.loads(path.read_text())
+        for ranking, budget_s in rankings.items():
+            [profile] = [p for p in schema["rank_profiles"] if p["name"] == ranking]
+            profile["timeout"] = budget_s
+        path.write_text(json.dumps(schema))
+    return schemas
 
 
 @contextlib.contextmanager

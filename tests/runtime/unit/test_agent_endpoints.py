@@ -6,12 +6,15 @@ round-trip tests for the annotation queue endpoints.
 """
 
 import functools
+import json
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -27,11 +30,15 @@ from cogniverse_agents.routing.annotation_queue import (
     AnnotationQueue,
     TenantAnnotationQueue,
 )
+from cogniverse_agents.search.vespa_query import HTTP_TIMEOUT_MARGIN_S
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher, _GatewayAgentEntry
 from cogniverse_runtime.routers import agents as agents_router
+from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 
 @pytest.fixture
@@ -47,9 +54,8 @@ def mock_telemetry_manager():
     return manager
 
 
-@pytest.fixture
-def dispatcher():
-    """Create an AgentDispatcher with mock dependencies."""
+def _dispatcher_over(schema_loader) -> AgentDispatcher:
+    """An AgentDispatcher reading its schemas through ``schema_loader``."""
     registry = MagicMock()
     registry.refresh = AsyncMock()
     from cogniverse_foundation.config.unified_config import SystemConfig
@@ -67,12 +73,67 @@ def dispatcher():
             inference_service_urls={},
         )
     )
-    schema_loader = MagicMock()
     return AgentDispatcher(
         agent_registry=registry,
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
+
+
+@pytest.fixture
+def dispatcher():
+    """Create an AgentDispatcher with mock dependencies."""
+    return _dispatcher_over(MagicMock())
+
+
+def _distinct_budgets(schema_name: str) -> dict[str, float]:
+    """A time budget for each rank profile the shipped ``schema_name``
+    declares, no two alike."""
+    schema = json.loads(Path(f"configs/schemas/{schema_name}_schema.json").read_text())
+    return {
+        profile["name"]: 3.0 + n / 4
+        for n, profile in enumerate(schema["rank_profiles"])
+    }
+
+
+class _FixedTokens:
+    """Stands in for a query encoder, which no unit test is served: four
+    128-wide tokens for any query."""
+
+    def encode(self, query: str) -> np.ndarray:
+        return np.zeros((4, 128), np.float32)
+
+
+def _vespa_out_of_time(monkeypatch) -> list[tuple]:
+    """Answer every query as Vespa answers one that ran out of its time
+    budget; returns the list each query sent is recorded in."""
+    posted = []
+
+    class OutOfTime:
+        status_code = 504
+        text = ""
+
+        def json(self):
+            return {
+                "root": {
+                    "errors": [{"code": 12, "summary": "Timed out", "message": ""}]
+                }
+            }
+
+    def post(url, json=None, timeout=None):
+        posted.append(
+            (
+                url,
+                json["model.restrict"],
+                json["ranking.profile"],
+                json["timeout"],
+                timeout,
+            )
+        )
+        return OutOfTime()
+
+    monkeypatch.setattr("requests.post", post)
+    return posted
 
 
 def _make_gateway_output(
@@ -721,9 +782,111 @@ class TestModalitySearchDispatchSerialization:
         assert result["results"][0]["image_id"] == "img1"
         assert result["results"][0]["image_url"] == "http://x/1.jpg"
         assert captured["deps"].deployed_image_schema is True
+        assert captured["deps"].schema_loader is dispatcher._schema_loader
         assert backend.schema_exists.call_args_list == [
             call("image_colpali_mv", "acme:prod")
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.ci_fast
+    async def test_a_dispatched_image_search_runs_on_its_schema_folders_budget(
+        self, tmp_path, monkeypatch
+    ):
+        """The dispatcher's schema folder gives each rank profile of the image
+        schema a budget of its own; the dispatched agent's query carries the
+        one of the ranking it names."""
+        from cogniverse_agents import image_search_agent
+
+        budgets = _distinct_budgets("image_colpali_mv")
+        dispatcher = _dispatcher_over(
+            FilesystemSchemaLoader(
+                schemas_with_budgets(tmp_path, {"image_colpali_mv": budgets})
+            )
+        )
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(return_value=True)
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        real_agent = image_search_agent.ImageSearchAgent
+
+        def build_agent(*, deps, **kwargs):
+            agent = real_agent(deps=deps, **kwargs)
+            agent._query_encoder = _FixedTokens()
+            return agent
+
+        monkeypatch.setattr(image_search_agent, "ImageSearchAgent", build_agent)
+        posted = _vespa_out_of_time(monkeypatch)
+
+        with pytest.raises(SearchTimedOut) as raised:
+            await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
+
+        [(url, schema, ranking, sent, http_wait)] = posted
+        assert (url, schema) == ("http://vespa/search/", "image_colpali_mv_acme_prod")
+        assert (sent, http_wait) == (
+            f"{budgets[ranking]}s",
+            budgets[ranking] + HTTP_TIMEOUT_MARGIN_S,
+        )
+        assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+            "image_colpali_mv_acme_prod",
+            ranking,
+            budgets[ranking],
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.ci_fast
+    async def test_a_dispatched_document_search_runs_on_its_schema_folders_budget(
+        self, tmp_path, monkeypatch
+    ):
+        """The same for a tenant with text documents only: the one query sent
+        is on the text schema, on the budget its folder declares for the
+        ranking the query names."""
+        from cogniverse_agents import document_agent
+
+        budgets = _distinct_budgets("document_text")
+        dispatcher = _dispatcher_over(
+            FilesystemSchemaLoader(
+                schemas_with_budgets(tmp_path, {"document_text": budgets})
+            )
+        )
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        monkeypatch.setattr(dispatcher, "_init_agent_memory", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
+            RecordingTelemetryManager,
+        )
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(
+            side_effect=lambda schema, tenant_id: schema == "document_text"
+        )
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        real_agent = document_agent.DocumentAgent
+
+        def build_agent(*, deps, **kwargs):
+            agent = real_agent(deps=deps, **kwargs)
+            agent._text_query_encoder = _FixedTokens()
+            return agent
+
+        monkeypatch.setattr(document_agent, "DocumentAgent", build_agent)
+        posted = _vespa_out_of_time(monkeypatch)
+
+        with pytest.raises(SearchTimedOut) as raised:
+            await dispatcher._execute_document_search_task("report", "acme:prod", 5)
+
+        [(url, schema, ranking, sent, http_wait)] = posted
+        assert (url, schema) == ("http://vespa/search/", "document_text_acme_prod")
+        assert (sent, http_wait) == (
+            f"{budgets[ranking]}s",
+            budgets[ranking] + HTTP_TIMEOUT_MARGIN_S,
+        )
+        assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+            "document_text_acme_prod",
+            ranking,
+            budgets[ranking],
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -1024,6 +1187,7 @@ class TestModalitySearchDispatchSerialization:
             "document_text",
             "document_visual",
         )
+        assert deps.schema_loader is dispatcher._schema_loader
         assert search_documents.call_args_list == [
             call(query="report", strategy="auto", limit=5)
         ]

@@ -167,6 +167,7 @@ def _agent(vespa: dict, tenant: str) -> ImageSearchAgent:
             tenant_id=tenant,
             deployed_image_schema=True,
             encoder_config=shipped_profiles_config(),
+            schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
         )
     )
 

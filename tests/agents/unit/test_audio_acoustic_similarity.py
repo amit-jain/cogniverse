@@ -8,6 +8,7 @@ embedding and searches the acoustic_embedding space.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -16,6 +17,8 @@ import pytest
 
 from cogniverse_agents.audio_analysis_agent import AudioAnalysisAgent
 from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -26,7 +29,7 @@ def _agent():
     agent._vespa_endpoint = "http://vespa:8080"
     agent._deployed_audio_schema = None
     agent._config_manager = object()
-    agent.schema_loader = object()
+    agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     agent._audio_profile = "audio_clap_semantic"
     agent._audio_schema = "audio_content"
     agent._acoustic_service = "clap_embed"
@@ -73,6 +76,11 @@ async def test_acoustic_similarity_searches_and_returns_results(monkeypatch):
     # The reference audio was encoded and a real acoustic search ran.
     agent.embedding_generator.generate_acoustic_embedding.assert_called_once()
     post.assert_called_once()
+    # The shipped budget of audio_content's acoustic_similarity ranking.
+    assert post.call_args.kwargs == {
+        "timeout_s": 2.0,
+        "correlation_id": "audio_analysis_agent:acme:acme",
+    }
     assert [r.audio_id for r in results] == ["a1", "a2"]
     assert backend.schema_exists.call_args_list == [
         call("audio_content", tenant_id="acme:acme"),
@@ -85,16 +93,27 @@ async def test_acoustic_similarity_searches_and_returns_results(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch):
+async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch, tmp_path):
     agent = _agent()
+    # Each audio schema declares the acoustic ranking at a budget of its own.
+    agent.schema_loader = FilesystemSchemaLoader(
+        schemas_with_budgets(
+            tmp_path,
+            {
+                "audio_content": {"acoustic_similarity": 1.5},
+                "audio_embeddinggemma2": {"acoustic_similarity": 3.5},
+            },
+        )
+    )
     backend = MagicMock()
     backend.schema_exists = MagicMock(return_value=True)
     resolve = MagicMock(return_value=backend)
     monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     captured = {}
 
-    def fake_post(endpoint, params, timeout, correlation_id):
+    def fake_post(endpoint, params, *, timeout_s, correlation_id):
         captured.update(params)
+        captured["timeout_s"] = timeout_s
         captured["correlation_id"] = correlation_id
         return _vespa_response(["x"])
 
@@ -104,6 +123,7 @@ async def test_search_by_acoustic_embedding_binds_query_tensor(monkeypatch):
         await agent._search_by_acoustic_embedding(np.ones(512, dtype=np.float32), 3)
 
     assert captured["ranking.profile"] == "acoustic_similarity"
+    assert captured["timeout_s"] == 1.5
     assert captured["correlation_id"] == "audio_analysis_agent:acme:acme"
     assert "nearestNeighbor(acoustic_embedding, acoustic_query)" in captured["yql"]
     assert len(captured["input.query(acoustic_query)"]) == 512

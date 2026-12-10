@@ -21,9 +21,12 @@ from cogniverse_agents.image_search_agent import (
     ImageSearchAgent,
     ImageSearchDeps,
 )
+from cogniverse_agents.search.vespa_query import MAXSIM_RANKING_INPUTS
 from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from tests.fixtures.shipped_config import shipped_profiles_config
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -45,7 +48,7 @@ def _bind_metadata_backend(monkeypatch, agent, backend):
     Returns the (config_manager, schema_loader) pairs each resolution named.
     """
     config_manager = _memory_config_manager()
-    schema_loader = object()
+    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     agent._config_manager = config_manager
     agent.schema_loader = schema_loader
     resolved = []
@@ -85,7 +88,7 @@ class TestImageSearchAgent:
         QueryEncoderFactory._encoder_cache.clear()
         self._schema_backend = MagicMock()
         self._schema_backend.schema_exists = MagicMock(return_value=True)
-        self._schema_loader = object()
+        self._schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
         self._config_manager = _memory_config_manager()
         self._schema_backend_patch = patch.object(
             BackendRegistry,
@@ -211,6 +214,8 @@ class TestImageSearchAgent:
         qtb = params["input.query(qtb)"]
         assert len(qtb) == 1024
         assert len(qtb["0"]) == 40  # 320 sign bits packed into 40 bytes
+        # The shipped budget of image_colpali_mv's phased ranking.
+        assert params["timeout"] == "5.0s"
         assert self._schema_backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="test_tenant"),
             call("image_colpali_mv", tenant_id="test_tenant"),
@@ -244,6 +249,8 @@ class TestImageSearchAgent:
         assert params["ranking.profile"] == "hybrid_float_bm25"
         assert "input.query(qt)" in params
         assert params["query"] == "sports car"
+        # The shipped budget of image_colpali_mv's hybrid_float_bm25 ranking.
+        assert params["timeout"] == "2.0s"
 
     @pytest.mark.asyncio
     async def test_search_images_returns_empty_when_schema_missing(self):
@@ -337,6 +344,7 @@ class TestImageSearchAgent:
         ]
         assert len(params["input.query(qt)"]) == 12
         assert "query" not in params
+        assert params["timeout"] == "5.0s"
         assert self._schema_backend.schema_exists.call_args_list == [
             call("image_colpali_mv", tenant_id="test_tenant"),
             call("image_colpali_mv", tenant_id="test_tenant"),
@@ -606,9 +614,14 @@ async def test_find_similar_images_offloads_blocking_image_encode(monkeypatch):
 
 class TestImageSearchRanking:
     """A text search ranks with the named mode, else the image profile's
-    ``default_ranking``."""
+    ``default_ranking``, on the budget the image schema declares for that
+    ranking."""
 
-    def _agent(self, monkeypatch, default_ranking: str) -> tuple:
+    # A budget for every ranking of the image schema that no other ranking,
+    # and no other schema, declares.
+    BUDGETS = {ranking: 3.0 + n / 4 for n, ranking in enumerate(MAXSIM_RANKING_INPUTS)}
+
+    def _agent(self, monkeypatch, tmp_path, default_ranking: str) -> tuple:
         config = copy.deepcopy(shipped_profiles_config())
         config["backend"]["profiles"]["image_colpali_mv"]["default_ranking"] = (
             default_ranking
@@ -619,6 +632,9 @@ class TestImageSearchRanking:
         agent._deployed_image_schema = True
         agent._encoder_config = config
         agent._image_profile = "image_colpali_mv"
+        agent.schema_loader = FilesystemSchemaLoader(
+            schemas_with_budgets(tmp_path, {"image_colpali_mv": self.BUDGETS})
+        )
         agent._query_encoder = SimpleNamespace(
             encode=lambda query: np.ones((2, 320), dtype=np.float32)
         )
@@ -691,9 +707,9 @@ class TestImageSearchRanking:
         ],
     )
     async def test_the_search_ranks_with_the_mode_or_the_profile_default(
-        self, monkeypatch, default_ranking, search_mode, ranking, yql, inputs
+        self, monkeypatch, tmp_path, default_ranking, search_mode, ranking, yql, inputs
     ):
-        agent, sent = self._agent(monkeypatch, default_ranking)
+        agent, sent = self._agent(monkeypatch, tmp_path, default_ranking)
 
         await agent.search_images("red bicycle", search_mode=search_mode, limit=3)
 
@@ -702,10 +718,13 @@ class TestImageSearchRanking:
         assert search["yql"] == yql
         assert sorted(k for k in search if k.startswith("input.query")) == inputs
         assert search.get("query") == ("red bicycle" if "userQuery" in yql else None)
+        assert search["timeout"] == f"{self.BUDGETS[ranking]}s"
 
     @pytest.mark.asyncio
-    async def test_a_filtered_text_ranking_keeps_the_filter(self, monkeypatch):
-        agent, sent = self._agent(monkeypatch, "hybrid_float_bm25")
+    async def test_a_filtered_text_ranking_keeps_the_filter(
+        self, monkeypatch, tmp_path
+    ):
+        agent, sent = self._agent(monkeypatch, tmp_path, "hybrid_float_bm25")
 
         await agent.search_images(
             "red bicycle", limit=3, visual_filters={"detected_objects": "bicycle"}
@@ -727,9 +746,9 @@ class TestImageSearchRanking:
         ],
     )
     async def test_a_search_by_picture_ranks_with_the_profile_default(
-        self, monkeypatch, default_ranking, inputs
+        self, monkeypatch, tmp_path, default_ranking, inputs
     ):
-        agent, sent = self._agent(monkeypatch, default_ranking)
+        agent, sent = self._agent(monkeypatch, tmp_path, default_ranking)
         agent._query_encoder = SimpleNamespace(
             encode_image=lambda image: np.ones((5, 320), dtype=np.float32)
         )
@@ -741,12 +760,13 @@ class TestImageSearchRanking:
         assert search["yql"] == "select * from image_colpali_mv_acme_acme where true"
         assert sorted(k for k in search if k.startswith("input.query")) == inputs
         assert "query" not in search
+        assert search["timeout"] == f"{self.BUDGETS[default_ranking]}s"
 
     @pytest.mark.asyncio
     async def test_an_unknown_mode_is_refused_before_any_encode_or_search(
-        self, monkeypatch
+        self, monkeypatch, tmp_path
     ):
-        agent, sent = self._agent(monkeypatch, "phased")
+        agent, sent = self._agent(monkeypatch, tmp_path, "phased")
         encoded = []
         agent._query_encoder = SimpleNamespace(encode=encoded.append)
 

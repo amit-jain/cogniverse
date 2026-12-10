@@ -20,6 +20,7 @@ from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
     maxsim_profile_ranking,
     maxsim_query_inputs,
+    ranking_timeout_s,
     vespa_error_detail,
     vespa_search_children,
 )
@@ -102,6 +103,12 @@ class DocumentAgentDeps(AgentDeps):
         description="Base document schema names deployed for this tenant "
         "(document_text, document_visual). Strategy selection is restricted "
         "to these, so a search never queries a schema the tenant lacks.",
+    )
+    schema_loader: Any = Field(
+        None,
+        repr=False,
+        description="FilesystemSchemaLoader whose folder declares the time "
+        "budget of each ranking. Required for search.",
     )
     enable_memory: bool = Field(False, description="Enable memory (requires Mem0)")
     memory_backend_host: Optional[str] = Field(
@@ -230,6 +237,7 @@ class DocumentAgent(
         self._text_profile = deps.text_profile
         self._visual_profile = deps.visual_profile
         self._deployed_document_schemas = frozenset(deps.deployed_document_schemas)
+        self.schema_loader = deps.schema_loader
 
         # Encoders resolve lazily through QueryEncoderFactory
         self._query_encoder = None
@@ -446,14 +454,20 @@ class DocumentAgent(
             return "hybrid"
 
     async def _best_hit_per_document(
-        self, params: Dict[str, Any], limit: int
+        self, base_schema: str, params: Dict[str, Any], limit: int
     ) -> List[Dict[str, Any]]:
         """Run ``params`` grouped by document: the best window or page of each
         of the top ``limit`` documents, ordered by its score then document id.
+        The query runs on the time budget ``base_schema`` declares for its
+        rank profile.
 
         Raises:
+            AgentConfigurationError: The agent has no schema folder to read
+                the budget from.
+            RankProfileNotDeclaredError: The schema folder declares no such
+                schema or rank profile.
             VespaSearchError: Vespa answered with a non-200 status.
-            SearchTimedOut: The query ran out of Vespa's time budget.
+            SearchTimedOut: The query ran out of its time budget.
             VespaSearchDegraded: The query carried ``root.errors`` or a hit
                 came back without its document id.
             VespaError: The grouping is missing or inconsistent.
@@ -475,12 +489,18 @@ class DocumentAgent(
         grouped["hits"] = 0
         grouped["grouping.globalMaxGroups"] = source_grouping_rows(limit, 1)
 
+        timeout_s = await asyncio.to_thread(
+            ranking_timeout_s,
+            self.schema_loader,
+            base_schema,
+            params["ranking.profile"],
+        )
         correlation_id = f"document_agent:{self._tenant_id}"
         response = await asyncio.to_thread(
             vespa_search_post,
             self._vespa_endpoint,
             grouped,
-            10,
+            timeout_s=timeout_s,
             correlation_id=correlation_id,
         )
         if response.status_code != 200:
@@ -524,8 +544,9 @@ class DocumentAgent(
         )
         ranking = maxsim_profile_ranking(self._visual_profile, self._encoder_config)
 
+        base_schema = _STRATEGY_SCHEMAS["visual"]
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
-        schema = f"document_visual_{safe_tenant}"
+        schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where true"
 
         params = {
@@ -539,7 +560,7 @@ class DocumentAgent(
         }
 
         results = []
-        for hit in await self._best_hit_per_document(params, limit):
+        for hit in await self._best_hit_per_document(base_schema, params, limit):
             fields = hit["fields"]
             results.append(
                 DocumentResult(
@@ -578,8 +599,9 @@ class DocumentAgent(
         )
         ranking = maxsim_profile_ranking(self._text_profile, self._encoder_config)
 
+        base_schema = _STRATEGY_SCHEMAS["text"]
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
-        schema = f"document_text_{safe_tenant}"
+        schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where userQuery()"
 
         params = {
@@ -594,7 +616,7 @@ class DocumentAgent(
         }
 
         results = []
-        for hit in await self._best_hit_per_document(params, limit):
+        for hit in await self._best_hit_per_document(base_schema, params, limit):
             fields = hit["fields"]
             results.append(
                 DocumentResult(
@@ -777,9 +799,15 @@ async def _demo() -> List[DocumentResult]:
     Kept as a function (not inline under ``__main__``) so a smoke test can drive
     the demo body with the live Vespa search stubbed.
     """
-    from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
+    from pathlib import Path
 
-    deps = DocumentAgentDeps(tenant_id=TEST_TENANT_ID)
+    from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+    deps = DocumentAgentDeps(
+        tenant_id=TEST_TENANT_ID,
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    )
     agent = DocumentAgent(deps=deps)
     results = await agent.search_documents(
         "machine learning algorithms", strategy="auto"

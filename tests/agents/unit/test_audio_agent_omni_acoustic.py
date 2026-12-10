@@ -20,10 +20,12 @@ from cogniverse_agents.audio_analysis_agent import (
     AudioAnalysisDeps,
     AudioSearchInput,
 )
+from cogniverse_core.agents.base import AgentConfigurationError
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from tests.fixtures.shipped_config import load_shipped_config
 from tests.utils.memory_store import InMemoryConfigStore
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -109,7 +111,7 @@ def _agent(
     )
 
 
-def _acoustic_search(limit: int) -> dict:
+def _acoustic_search(limit: int, timeout: str) -> dict:
     expected = np.zeros(768)
     expected[7] = 1.0
     return {
@@ -122,17 +124,30 @@ def _acoustic_search(limit: int) -> dict:
         "ranking.profile": "acoustic_similarity",
         "input.query(acoustic_query)": expected.tolist(),
         "model.restrict": "audio_embeddinggemma2_acme_prod",
+        "timeout": timeout,
     }
 
 
-async def test_acoustic_search_embeds_with_the_profile_service_and_its_schema():
+async def test_acoustic_search_embeds_with_the_profile_service_and_its_schema(
+    tmp_path,
+):
+    # Each audio schema declares the acoustic ranking at a budget of its own.
+    schema_loader = FilesystemSchemaLoader(
+        schemas_with_budgets(
+            tmp_path,
+            {
+                "audio_content": {"acoustic_similarity": 1.5},
+                "audio_embeddinggemma2": {"acoustic_similarity": 3.5},
+            },
+        )
+    )
     with (
         _JsonServer(
             lambda body: {"data": [{"index": 0, "embedding": QUERY_VECTOR}]}
         ) as omni,
         _JsonServer(lambda body: {"root": {"children": [HIT]}}) as vespa,
     ):
-        results = await _agent(omni.url, vespa.url).search_audio(
+        results = await _agent(omni.url, vespa.url, schema_loader).search_audio(
             "rain on a tin roof", search_mode="acoustic", limit=3
         )
 
@@ -142,10 +157,30 @@ async def test_acoustic_search_embeds_with_the_profile_service_and_its_schema():
     ]
     [(path, search)] = vespa.posts
     assert path == "/search/"
-    assert search == _acoustic_search(3)
+    assert search == _acoustic_search(3, "3.5s")
     assert [(r.audio_id, r.audio_url) for r in results] == [
         ("rain", "s3://bucket/rain.wav")
     ]
+
+
+async def test_an_acoustic_search_without_a_schema_folder_is_refused_unsent():
+    with (
+        _JsonServer(
+            lambda body: {"data": [{"index": 0, "embedding": QUERY_VECTOR}]}
+        ) as omni,
+        _JsonServer(lambda body: {"root": {"children": [HIT]}}) as vespa,
+    ):
+        with pytest.raises(AgentConfigurationError) as refused:
+            await _agent(omni.url, vespa.url).search_audio(
+                "rain on a tin roof", search_mode="acoustic", limit=3
+            )
+
+    assert str(refused.value) == (
+        "The time budget of ranking 'acoustic_similarity' of schema "
+        "'audio_embeddinggemma2' is read from the schema folder of a "
+        "FilesystemSchemaLoader; the agent's schema_loader is a NoneType"
+    )
+    assert vespa.posts == []
 
 
 async def test_a_search_naming_no_mode_ranks_the_omni_profile_acoustically():
@@ -164,7 +199,8 @@ async def test_a_search_naming_no_mode_ranks_the_omni_profile_acoustically():
         )
 
     [(_, search)] = vespa.posts
-    assert search == _acoustic_search(3)
+    # The shipped budget of audio_embeddinggemma2's acoustic_similarity.
+    assert search == _acoustic_search(3, "2.0s")
     assert [r.audio_id for r in output.results] == ["rain"]
 
 

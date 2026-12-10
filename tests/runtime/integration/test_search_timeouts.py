@@ -9,10 +9,20 @@ with its timeout (HTTP 504, only error code 12), and leaves
 200 with the hits ranked before a heavy ranking ran out of time, needs a
 corpus far larger than a test feeds; the proxy replays the one recorded from
 the cluster (SOFT_TIMEOUT_ANSWER).
+
+The document agent builds its own queries of the slow tenant's two documents,
+stored as pages and as text. The same folder gives ``phased`` of the pages
+schema the 1 ms budget; the shipped folder declares 5 s. No model is served
+where this module runs, so the agent's query encoders are fixed-token
+stand-ins (_FixedToken); Vespa is real.
+
+The wiki lists the slow tenant's two pages with a query that names no rank
+profile, on the budget the wiki manager gives it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import logging
@@ -25,17 +35,33 @@ import uuid
 from pathlib import Path
 
 import httpr
+import numpy as np
 import pytest
 import requests
 from vespa.exceptions import VespaError
 
 import cogniverse_vespa.search_backend as search_backend_module
+from cogniverse_agents.document_agent import (
+    DocumentAgent,
+    DocumentAgentDeps,
+    DocumentSearchInput,
+)
 from cogniverse_agents.search.service import SearchService
-from cogniverse_agents.search.vespa_query import vespa_search_post
+from cogniverse_agents.search.vespa_query import (
+    MAXSIM_RANKING_INPUTS,
+    vespa_search_post,
+)
+from cogniverse_agents.wiki.wiki_manager import WikiManager
+from cogniverse_core.agents.base import AgentConfigurationError
 from cogniverse_core.common.utils.circuit_breaker import CircuitOpenError
+from cogniverse_core.query.encoders import QueryEncoder
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.unified_config import BackendProfileConfig
+from cogniverse_vespa.ranking_strategy_extractor import (
+    RankProfileNotDeclaredError,
+    rank_profile_timeout_s,
+)
 from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.utils.http_fault_proxy import InterceptFaultProxy
 from tests.utils.vespa_test_helpers import (
@@ -44,6 +70,8 @@ from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
     make_config_manager,
     schema_full_name,
+    schema_tensor_dim,
+    schemas_with_budgets,
     serve_search_route,
 )
 
@@ -85,6 +113,65 @@ TIMED_OUT_BODY = {
     "timeout_s": BUDGET_S,
 }
 BREAKER_RESET_S = 15.0
+PAGES_SCHEMA = "document_visual"
+PAGES_PROFILE = "document_visual_colpali"
+PAGES_TENANT_SCHEMA = schema_full_name(PAGES_SCHEMA, SLOW_TENANT)
+PAGES_RANKING = "phased"
+PAGE_QUERY = "quarterly revenue chart"
+PAGE_DIM = schema_tensor_dim(PAGES_SCHEMA, "colpali_embedding")
+PAGE_BYTES = schema_tensor_dim(PAGES_SCHEMA, "colpali_embedding_binary")
+TEXT_SCHEMA = "document_text"
+TEXT_PROFILE = "document_text_semantic"
+TEXT_TENANT_SCHEMA = schema_full_name(TEXT_SCHEMA, SLOW_TENANT)
+TEXT_RANKING = "hybrid_float_bm25"
+TEXT_DIM = schema_tensor_dim(TEXT_SCHEMA, "embedding")
+# "chart" sends a search to the pages alone; without it both stores are
+# searched.
+BOTH_QUERY = "quarterly revenue"
+# Each document is one page and one text window of one token. The chart's
+# token is the one every query encodes to, the cover's its opposite, so every
+# ranking that reads an embedding puts the chart first.
+PAGES = {
+    "revenue_chart": {
+        "document_title": "Quarterly Revenue Chart",
+        "colpali_embedding": {"blocks": {"0": [0.1] * PAGE_DIM}},
+        "colpali_embedding_binary": {"blocks": {"0": [-1] * PAGE_BYTES}},
+    },
+    "blank_cover": {
+        "document_title": "Empty Cover Page",
+        "colpali_embedding": {"blocks": {"0": [-0.1] * PAGE_DIM}},
+        "colpali_embedding_binary": {"blocks": {"0": [0] * PAGE_BYTES}},
+    },
+}
+TEXTS = {
+    "revenue_chart": {
+        "document_title": "Quarterly Revenue Chart",
+        "full_text": "quarterly revenue grew in every region",
+        "embedding": {"blocks": {"0": [0.1] * TEXT_DIM}},
+    },
+    "blank_cover": {
+        "document_title": "Empty Cover Page",
+        "full_text": "cover of the quarterly report",
+        "embedding": {"blocks": {"0": [-0.1] * TEXT_DIM}},
+    },
+}
+DOCUMENTS_RANKED = ["revenue_chart", "blank_cover"]
+WIKI_SCHEMA = "wiki_pages"
+WIKI_TENANT_SCHEMA = schema_full_name(WIKI_SCHEMA, SLOW_TENANT)
+WIKI_PAGES = {
+    "wiki_session_paddling": {
+        "page_type": "session",
+        "title": "Session — where to paddle",
+        "slug": "session_paddling",
+        "content": "Asked where to paddle; the river was suggested.",
+    },
+    "wiki_topic_kayaks": {
+        "page_type": "topic",
+        "title": "Kayaks",
+        "slug": "kayaks",
+        "content": "A kayak is a narrow boat moved with a double-bladed paddle.",
+    },
+}
 
 
 @pytest.fixture(autouse=True)
@@ -110,20 +197,15 @@ def _closed_port() -> int:
 
 
 def _schemas_with_short_budget(root: Path) -> Path:
-    """The shipped schema folder with ``bm25_only`` of the video schema
-    given a 1 ms budget."""
-    schemas = root / "schemas"
-    shutil.copytree(
-        "configs/schemas",
-        schemas,
-        ignore=shutil.ignore_patterns("ranking_strategies.json"),
+    """The shipped schema folder with ``bm25_only`` of the video schema and
+    ``phased`` of the pages schema given a 1 ms budget."""
+    return schemas_with_budgets(
+        root,
+        {
+            BASE_SCHEMA: {OUT_OF_TIME: BUDGET_S},
+            PAGES_SCHEMA: {PAGES_RANKING: BUDGET_S},
+        },
     )
-    path = schemas / f"{BASE_SCHEMA}_schema.json"
-    schema = json.loads(path.read_text())
-    [profile] = [p for p in schema["rank_profiles"] if p["name"] == OUT_OF_TIME]
-    profile["timeout"] = BUDGET_S
-    path.write_text(json.dumps(schema))
-    return schemas
 
 
 def _routed_config_manager(shared_vespa, port: int):
@@ -168,6 +250,33 @@ def stack(shared_vespa, tmp_path_factory):
                     timeout=30,
                 )
                 assert response.status_code == 200, response.text
+        for base_schema, documents in ((PAGES_SCHEMA, PAGES), (TEXT_SCHEMA, TEXTS)):
+            schema = deploy_tenant_schema(
+                shared_vespa,
+                tenant_id=SLOW_TENANT,
+                base_schema_name=base_schema,
+                config_manager=config_manager,
+            )
+            for document_id, fields in documents.items():
+                response = requests.post(
+                    f"{vespa_url}/document/v1/content/{schema}/docid/{document_id}",
+                    json={"fields": {"document_id": document_id, **fields}},
+                    timeout=30,
+                )
+                assert response.status_code == 200, response.text
+        schema = deploy_tenant_schema(
+            shared_vespa,
+            tenant_id=SLOW_TENANT,
+            base_schema_name=WIKI_SCHEMA,
+            config_manager=config_manager,
+        )
+        for doc_id, fields in WIKI_PAGES.items():
+            response = requests.post(
+                f"{vespa_url}/document/v1/content/{schema}/docid/{doc_id}",
+                json={"fields": {"doc_id": doc_id, "tenant_id": SLOW_TENANT, **fields}},
+                timeout=30,
+            )
+            assert response.status_code == 200, response.text
         loader = FilesystemSchemaLoader(schemas)
         with serve_search_route(
             config_manager, tenants=[SLOW_TENANT, OTHER_TENANT], schemas_dir=schemas
@@ -178,20 +287,37 @@ def stack(shared_vespa, tmp_path_factory):
                 "schemas": schemas,
                 "service": SearchService(CONFIG, config_manager, loader),
                 "shared_vespa": shared_vespa,
+                "config_manager": config_manager,
+                "loader": loader,
             }
     BackendRegistry.clear_instances()
     search_backend_module._RANKING_STRATEGIES_CACHE = None
 
 
+def _query_bodies(proxy: InterceptFaultProxy, schema: str) -> list[dict]:
+    """The body of each query on ``schema`` that reached the proxy, in order."""
+    with proxy._lock:
+        seen = list(proxy.requests)
+    bodies = [
+        json.loads(body or b"{}")
+        for method, path, body in seen
+        if method == "POST" and path.startswith("/search/")
+    ]
+    return [body for body in bodies if f" from {schema} " in body.get("yql", "")]
+
+
 def _queries_reaching(proxy: InterceptFaultProxy, schema: str) -> int:
+    return len(_query_bodies(proxy, schema))
+
+
+def _searches_reaching(proxy: InterceptFaultProxy) -> int:
+    """Every query that reached the proxy, whatever it searched."""
     with proxy._lock:
         seen = list(proxy.requests)
     return sum(
         1
-        for method, path, body in seen
-        if method == "POST"
-        and path.startswith("/search/")
-        and f" from {schema} " in json.loads(body or b"{}").get("yql", "")
+        for method, path, _ in seen
+        if method == "POST" and path.startswith("/search/")
     )
 
 
@@ -307,9 +433,8 @@ def test_the_agent_path_raises_a_timed_out_query_once(stack):
                 "hits": 3,
                 "model.restrict": SLOW_SCHEMA,
                 "ranking.profile": OUT_OF_TIME,
-                "timeout": "1ms",
             },
-            10,
+            timeout_s=BUDGET_S,
             correlation_id="image_search_agent:slow",
         )
 
@@ -321,6 +446,299 @@ def test_the_agent_path_raises_a_timed_out_query_once(stack):
         timed_out.correlation_id,
     ) == (SLOW_SCHEMA, OUT_OF_TIME, BUDGET_S, "image_search_agent:slow")
     assert _queries_reaching(proxy, SLOW_SCHEMA) - before == 1
+
+
+class _FixedToken(QueryEncoder):
+    """Encodes every query as the chart's one token, ``dim`` wide."""
+
+    def __init__(self, dim: int):
+        self._dim = dim
+
+    def encode(self, query: str) -> np.ndarray:
+        return np.full((1, self._dim), 0.1, dtype=np.float32)
+
+    def get_embedding_dim(self) -> int:
+        return self._dim
+
+
+def _document_agent(stack, schema_loader, rankings: dict[str, str]) -> DocumentAgent:
+    """A document agent given what the dispatcher gives it for a tenant with
+    the schemas of ``rankings`` deployed, searching the slow tenant through
+    the proxy. Each schema's profile defaults to the ranking named for it."""
+    profiles = {PAGES_SCHEMA: PAGES_PROFILE, TEXT_SCHEMA: TEXT_PROFILE}
+    agent = DocumentAgent(
+        deps=DocumentAgentDeps(
+            vespa_endpoint=stack["proxy"].url,
+            tenant_id=SLOW_TENANT,
+            encoder_config={
+                "backend": {
+                    "profiles": {
+                        profiles[schema]: {"default_ranking": ranking}
+                        for schema, ranking in rankings.items()
+                    }
+                }
+            },
+            deployed_document_schemas=tuple(rankings),
+            schema_loader=schema_loader,
+        )
+    )
+    agent._query_encoder = _FixedToken(PAGE_DIM)
+    agent._text_query_encoder = _FixedToken(TEXT_DIM)
+    return agent
+
+
+def _page_agent(stack, schema_loader, ranking: str = PAGES_RANKING) -> DocumentAgent:
+    """A document agent for a tenant with pages only, ranked by ``ranking``."""
+    return _document_agent(stack, schema_loader, {PAGES_SCHEMA: ranking})
+
+
+async def _found(agent: DocumentAgent, query: str) -> list[tuple[str, str]]:
+    """The documents ``agent`` finds for ``query`` and the strategy that found
+    each, asked as the dispatcher asks it."""
+    output = await agent.process(
+        DocumentSearchInput(query=query, limit=5, tenant_id=SLOW_TENANT)
+    )
+    return [(found.document_id, found.strategy_used) for found in output.results]
+
+
+async def _page_ids(agent: DocumentAgent) -> list[str]:
+    """The pages ``agent`` finds for the page query."""
+    return [document_id for document_id, _ in await _found(agent, PAGE_QUERY)]
+
+
+async def test_an_agent_query_out_of_time_raises_once_naming_its_ranking_and_budget(
+    stack,
+):
+    proxy = stack["proxy"]
+    agent = _page_agent(stack, FilesystemSchemaLoader(stack["schemas"]))
+    before = _queries_reaching(proxy, PAGES_TENANT_SCHEMA)
+
+    with pytest.raises(SearchTimedOut) as raised:
+        await _page_ids(agent)
+
+    timed_out = raised.value
+    assert (
+        timed_out.schema,
+        timed_out.ranking,
+        timed_out.timeout_s,
+        timed_out.correlation_id,
+    ) == (
+        PAGES_TENANT_SCHEMA,
+        PAGES_RANKING,
+        BUDGET_S,
+        f"document_agent:{SLOW_TENANT}",
+    )
+    assert _queries_reaching(proxy, PAGES_TENANT_SCHEMA) - before == 1
+
+
+async def test_an_agent_query_carries_the_budget_its_schema_declares(stack):
+    proxy = stack["proxy"]
+    agent = _page_agent(stack, FilesystemSchemaLoader(Path("configs/schemas")))
+    before = _queries_reaching(proxy, PAGES_TENANT_SCHEMA)
+
+    found = await _found(agent, PAGE_QUERY)
+
+    assert found == [("revenue_chart", "visual"), ("blank_cover", "visual")]
+    [body] = _query_bodies(proxy, PAGES_TENANT_SCHEMA)[before:]
+    assert (body["model.restrict"], body["ranking.profile"], body["timeout"]) == (
+        PAGES_TENANT_SCHEMA,
+        PAGES_RANKING,
+        "5.0s",
+    )
+    assert sorted(body) == [
+        "grouping.globalMaxGroups",
+        "hits",
+        "input.query(qt)",
+        "input.query(qtb)",
+        "model.restrict",
+        "ranking.profile",
+        "timeout",
+        "yql",
+    ]
+
+
+async def test_a_search_of_pages_and_text_gives_each_query_its_own_schemas_budget(
+    stack, tmp_path
+):
+    """Both schemas declare both rankings, each at a budget no other holds, so
+    a query on the other schema's budget or the other ranking's would show."""
+    proxy = stack["proxy"]
+    schemas = schemas_with_budgets(
+        tmp_path,
+        {
+            PAGES_SCHEMA: {PAGES_RANKING: 3.5, TEXT_RANKING: 4.5},
+            TEXT_SCHEMA: {PAGES_RANKING: 2.5, TEXT_RANKING: 1.5},
+        },
+    )
+    agent = _document_agent(
+        stack,
+        FilesystemSchemaLoader(schemas),
+        {PAGES_SCHEMA: PAGES_RANKING, TEXT_SCHEMA: TEXT_RANKING},
+    )
+    before = {
+        schema: _queries_reaching(proxy, schema)
+        for schema in (PAGES_TENANT_SCHEMA, TEXT_TENANT_SCHEMA)
+    }
+
+    found = await _found(agent, BOTH_QUERY)
+
+    assert found == [("revenue_chart", "hybrid"), ("blank_cover", "hybrid")]
+    assert {
+        schema: [
+            (body["ranking.profile"], body["timeout"])
+            for body in _query_bodies(proxy, schema)[sent:]
+        ]
+        for schema, sent in before.items()
+    } == {
+        PAGES_TENANT_SCHEMA: [(PAGES_RANKING, "3.5s")],
+        TEXT_TENANT_SCHEMA: [(TEXT_RANKING, "1.5s")],
+    }
+
+
+def test_concurrent_agent_searches_each_carry_their_own_rankings_budget(
+    stack, tmp_path
+):
+    """Eight searches released together, one per rank profile of the pages
+    schema, through the one schema loader a dispatcher shares between its
+    agents: each query reaches Vespa on its own ranking's budget."""
+    proxy = stack["proxy"]
+    budgets = {ranking: 3.0 + n / 4 for n, ranking in enumerate(MAXSIM_RANKING_INPUTS)}
+    loader = FilesystemSchemaLoader(
+        schemas_with_budgets(tmp_path, {PAGES_SCHEMA: budgets})
+    )
+    agents = {ranking: _page_agent(stack, loader, ranking) for ranking in budgets}
+    barrier = threading.Barrier(len(agents))
+    found: dict[str, list[str]] = {}
+    lock = threading.Lock()
+    before = _queries_reaching(proxy, PAGES_TENANT_SCHEMA)
+
+    def search(ranking: str) -> None:
+        barrier.wait(timeout=30)
+        page_ids = asyncio.run(_page_ids(agents[ranking]))
+        with lock:
+            found[ranking] = page_ids
+
+    threads = [threading.Thread(target=search, args=(ranking,)) for ranking in agents]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=120)
+
+    # bm25_only scores the title against a query this search does not send,
+    # so both pages tie and order by id.
+    assert found == {
+        ranking: sorted(PAGES) if ranking == "bm25_only" else DOCUMENTS_RANKED
+        for ranking in budgets
+    }
+    assert sorted(
+        (body["ranking.profile"], body["timeout"])
+        for body in _query_bodies(proxy, PAGES_TENANT_SCHEMA)[before:]
+    ) == sorted((ranking, f"{budget_s}s") for ranking, budget_s in budgets.items())
+
+
+async def _refused_unsent(stack, schema_loader) -> tuple[type, str]:
+    """The error a page search through ``schema_loader`` raises, after
+    checking that no query reached Vespa."""
+    proxy = stack["proxy"]
+    agent = _page_agent(stack, schema_loader)
+    before = _searches_reaching(proxy)
+
+    with pytest.raises(Exception) as refused:
+        await _page_ids(agent)
+
+    assert _searches_reaching(proxy) - before == 0
+    return type(refused.value), str(refused.value)
+
+
+async def test_a_schema_folder_without_the_schema_refuses_the_search_unsent(
+    stack, tmp_path
+):
+    for name in ("document_text", "image_colpali_mv"):
+        shutil.copy(f"configs/schemas/{name}_schema.json", tmp_path)
+
+    refused = await _refused_unsent(stack, FilesystemSchemaLoader(tmp_path))
+
+    assert refused == (
+        RankProfileNotDeclaredError,
+        f"Schema 'document_visual' is not declared in {tmp_path}, so ranking "
+        "'phased' has no time budget. Declared schemas: ['document_text', "
+        "'image_colpali_mv']",
+    )
+
+
+async def test_a_schema_without_the_ranking_refuses_the_search_unsent(stack, tmp_path):
+    schema = json.loads(Path(f"configs/schemas/{PAGES_SCHEMA}_schema.json").read_text())
+    schema["rank_profiles"] = [
+        profile
+        for profile in schema["rank_profiles"]
+        if profile["name"] != PAGES_RANKING
+    ]
+    (tmp_path / f"{PAGES_SCHEMA}_schema.json").write_text(json.dumps(schema))
+
+    refused = await _refused_unsent(stack, FilesystemSchemaLoader(tmp_path))
+
+    assert refused == (
+        RankProfileNotDeclaredError,
+        "Schema 'document_visual' declares no rank profile 'phased', so it has "
+        "no time budget. Declared rank profiles: ['default', 'bm25_only', "
+        "'float_float', 'binary_binary', 'float_binary', 'hybrid_float_bm25', "
+        "'hybrid_binary_bm25']",
+    )
+
+
+async def test_an_agent_without_a_schema_folder_refuses_the_search_unsent(stack):
+    refused = await _refused_unsent(stack, None)
+
+    assert refused == (
+        AgentConfigurationError,
+        "The time budget of ranking 'phased' of schema 'document_visual' is read "
+        "from the schema folder of a FilesystemSchemaLoader; the agent's "
+        "schema_loader is a NoneType",
+    )
+
+
+def test_the_wiki_lists_a_tenants_pages_on_its_own_budget(stack):
+    proxy = stack["proxy"]
+
+    def backend():
+        return BackendRegistry.get_instance().get_ingestion_backend(
+            name="vespa",
+            tenant_id=SLOW_TENANT,
+            config={
+                "backend": {
+                    "url": "http://127.0.0.1",
+                    "port": proxy.port,
+                    "config_port": stack["shared_vespa"]["config_port"],
+                }
+            },
+            config_manager=stack["config_manager"],
+            schema_loader=stack["loader"],
+        )
+
+    wiki = WikiManager(
+        backend_resolver=backend, tenant_id=SLOW_TENANT, schema_name=WIKI_TENANT_SCHEMA
+    )
+    sent = _queries_reaching(proxy, WIKI_TENANT_SCHEMA)
+
+    pages = wiki._list_pages()
+
+    assert sorted((p["doc_id"], p["page_type"], p["title"]) for p in pages) == [
+        ("wiki_session_paddling", "session", "Session — where to paddle"),
+        ("wiki_topic_kayaks", "topic", "Kayaks"),
+    ]
+    [body] = _query_bodies(proxy, WIKI_TENANT_SCHEMA)[sent:]
+    assert body == {
+        "yql": (
+            f"select * from {WIKI_TENANT_SCHEMA} "
+            f'where tenant_id contains "{SLOW_TENANT}"'
+        ),
+        "hits": 500,
+        "maxHits": 500,
+        "maxOffset": 500,
+        "ranking": "unranked",
+        "model.restrict": WIKI_TENANT_SCHEMA,
+        "timeout": "10.0s",
+    }
 
 
 @pytest.fixture
@@ -391,7 +809,7 @@ def test_the_agent_path_raises_a_partial_answer_out_of_time_once(
                 "model.restrict": SLOW_SCHEMA,
                 "ranking.profile": IN_TIME,
             },
-            10,
+            timeout_s=rank_profile_timeout_s(stack["schemas"], BASE_SCHEMA, IN_TIME),
             correlation_id="image_search_agent:slow",
         )
 
@@ -401,7 +819,7 @@ def test_the_agent_path_raises_a_partial_answer_out_of_time_once(
         timed_out.ranking,
         timed_out.timeout_s,
         timed_out.correlation_id,
-    ) == (SLOW_SCHEMA, IN_TIME, None, "image_search_agent:slow")
+    ) == (SLOW_SCHEMA, IN_TIME, 2.0, "image_search_agent:slow")
     assert _queries_reaching(proxy, SLOW_SCHEMA) - before == 1
 
 

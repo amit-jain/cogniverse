@@ -865,6 +865,7 @@ class TestImageSearchAgentStreaming:
         self,
         vespa_instance,
         config_manager,
+        schema_loader,
         dspy_lm,
         tomoro_search_url,
         content_schemas,
@@ -889,6 +890,7 @@ class TestImageSearchAgentStreaming:
                     profile_type="image", embedding_type="multi_vector"
                 ).profile_name,
                 deployed_image_schema=content_schemas["image_schema_exists"],
+                schema_loader=schema_loader,
             )
         )
 
@@ -980,6 +982,7 @@ class TestDocumentAgentStreaming:
         self,
         vespa_instance,
         config_manager,
+        schema_loader,
         dspy_lm,
         tomoro_search_url,
         content_schemas,
@@ -1002,6 +1005,7 @@ class TestDocumentAgentStreaming:
                 encoder_config=get_config(STREAM_TENANT, config_manager),
                 visual_profile="test_colpali",
                 deployed_document_schemas=("document_visual",),
+                schema_loader=schema_loader,
             )
         )
 

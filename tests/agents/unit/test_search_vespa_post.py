@@ -9,12 +9,19 @@ persistent 5xx / connection error so the outage is visible.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 import requests
 
-from cogniverse_agents.search.vespa_query import vespa_search_post
+from cogniverse_agents.search.vespa_query import (
+    HTTP_TIMEOUT_MARGIN_S,
+    ranking_timeout_s,
+    vespa_search_post,
+)
+from cogniverse_core.agents.base import AgentConfigurationError
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -27,7 +34,7 @@ def test_200_returns_response():
     with patch(
         "cogniverse_agents.search.vespa_query.requests.post", return_value=_resp(200)
     ) as post:
-        resp = vespa_search_post("http://vespa:8080", {"yql": "x"})
+        resp = vespa_search_post("http://vespa:8080", {"yql": "x"}, timeout_s=2.0)
     assert resp.status_code == 200
     assert post.call_count == 1
     # endpoint trailing slash is normalized to a single /search/
@@ -38,7 +45,7 @@ def test_4xx_returned_without_retry():
     with patch(
         "cogniverse_agents.search.vespa_query.requests.post", return_value=_resp(400)
     ) as post:
-        resp = vespa_search_post("http://vespa:8080", {"yql": "x"})
+        resp = vespa_search_post("http://vespa:8080", {"yql": "x"}, timeout_s=2.0)
     assert resp.status_code == 400
     assert post.call_count == 1  # client error is not retried
 
@@ -52,7 +59,7 @@ def test_5xx_retries_then_raises():
         ) as post,
     ):
         with pytest.raises(requests.HTTPError):
-            vespa_search_post("http://vespa:8080", {"yql": "x"})
+            vespa_search_post("http://vespa:8080", {"yql": "x"}, timeout_s=2.0)
     assert post.call_count == 3  # retried, not flattened to empty
 
 
@@ -65,7 +72,7 @@ def test_connection_error_retries_then_raises():
         ) as post,
     ):
         with pytest.raises(requests.ConnectionError):
-            vespa_search_post("http://vespa:8080", {"yql": "x"})
+            vespa_search_post("http://vespa:8080", {"yql": "x"}, timeout_s=2.0)
     assert post.call_count == 3
 
 
@@ -78,8 +85,162 @@ def test_recovers_after_transient_5xx():
             side_effect=responses,
         ),
     ):
-        resp = vespa_search_post("http://vespa:8080", {"yql": "x"})
+        resp = vespa_search_post("http://vespa:8080", {"yql": "x"}, timeout_s=2.0)
     assert resp.status_code == 200
+
+
+def test_the_budget_is_sent_to_vespa_and_bounds_the_http_wait():
+    params = {"yql": "x", "ranking.profile": "phased"}
+    with patch(
+        "cogniverse_agents.search.vespa_query.requests.post", return_value=_resp(200)
+    ) as post:
+        vespa_search_post("http://vespa:8080/", params, timeout_s=2.5)
+
+    assert post.call_args_list == [
+        call(
+            "http://vespa:8080/search/",
+            json={"yql": "x", "ranking.profile": "phased", "timeout": "2.5s"},
+            timeout=7.5,
+        )
+    ]
+    assert 2.5 + HTTP_TIMEOUT_MARGIN_S == 7.5
+    assert params == {"yql": "x", "ranking.profile": "phased"}
+
+
+def test_every_retry_carries_the_same_budget():
+    with (
+        patch("cogniverse_core.common.utils.retry.time.sleep", lambda *_: None),
+        patch(
+            "cogniverse_agents.search.vespa_query.requests.post",
+            return_value=_resp(503, "unavailable"),
+        ) as post,
+    ):
+        with pytest.raises(requests.HTTPError):
+            vespa_search_post("http://vespa:8080", {"yql": "x"}, timeout_s=5)
+
+    assert (
+        post.call_args_list
+        == [
+            call(
+                "http://vespa:8080/search/",
+                json={"yql": "x", "timeout": "5.0s"},
+                timeout=10.0,
+            )
+        ]
+        * 3
+    )
+
+
+def test_a_timed_out_query_names_the_budget_it_was_sent_with():
+    out_of_time = SimpleNamespace(
+        status_code=504,
+        text="",
+        json=lambda: {
+            "root": {"errors": [{"code": 12, "summary": "Timed out", "message": ""}]}
+        },
+    )
+    with patch(
+        "cogniverse_agents.search.vespa_query.requests.post", return_value=out_of_time
+    ) as post:
+        with pytest.raises(SearchTimedOut) as raised:
+            vespa_search_post(
+                "http://vespa:8080",
+                {"yql": "x", "model.restrict": "pages_acme", "ranking.profile": "deep"},
+                timeout_s=3,
+                correlation_id="document_agent:acme",
+            )
+
+    timed_out = raised.value
+    assert (
+        timed_out.schema,
+        timed_out.ranking,
+        timed_out.timeout_s,
+        timed_out.correlation_id,
+    ) == ("pages_acme", "deep", 3.0, "document_agent:acme")
+    assert type(timed_out.timeout_s) is float
+    assert post.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("positional", "message"),
+    [
+        (
+            (),
+            "vespa_search_post() missing 1 required keyword-only argument: 'timeout_s'",
+        ),
+        (
+            (10,),
+            "vespa_search_post() takes 2 positional arguments but 3 were given",
+        ),
+    ],
+)
+def test_a_query_without_a_named_budget_is_refused_unsent(positional, message):
+    with patch(
+        "cogniverse_agents.search.vespa_query.requests.post", return_value=_resp(200)
+    ) as post:
+        with pytest.raises(TypeError) as refused:
+            vespa_search_post("http://vespa:8080", {"yql": "x"}, *positional)
+
+    assert str(refused.value) == message
+    assert post.call_count == 0
+
+
+def test_a_query_carrying_its_own_timeout_is_refused_unsent():
+    with patch(
+        "cogniverse_agents.search.vespa_query.requests.post", return_value=_resp(200)
+    ) as post:
+        with pytest.raises(ValueError) as refused:
+            vespa_search_post(
+                "http://vespa:8080", {"yql": "x", "timeout": "1ms"}, timeout_s=2.0
+            )
+
+    assert str(refused.value) == (
+        "Query parameters carry timeout='1ms'; the query's time budget is the "
+        "timeout_s argument"
+    )
+    assert post.call_count == 0
+
+
+class TestRankingBudget:
+    """The budget an agent's query gets from its schema loader's folder."""
+
+    def test_the_budget_is_the_one_the_loaders_folder_declares(self, tmp_path):
+        import json
+
+        (tmp_path / "pages_schema.json").write_text(
+            json.dumps(
+                {
+                    "name": "pages",
+                    "document": {
+                        "fields": [{"name": "embedding", "type": "tensor<float>(v[8])"}]
+                    },
+                    "rank_profiles": [
+                        {"name": "quick", "first_phase": "bm25(title)", "timeout": 0.5},
+                        {"name": "deep", "first_phase": "bm25(title)", "timeout": 9},
+                    ],
+                }
+            )
+        )
+        loader = FilesystemSchemaLoader(tmp_path)
+
+        assert (
+            ranking_timeout_s(loader, "pages", "quick"),
+            ranking_timeout_s(loader, "pages", "deep"),
+        ) == (0.5, 9.0)
+
+    @pytest.mark.parametrize(
+        ("schema_loader", "named"),
+        [(None, "NoneType"), ({"base_path": "configs/schemas"}, "dict")],
+    )
+    def test_a_loader_without_a_schema_folder_is_refused(self, schema_loader, named):
+        with pytest.raises(AgentConfigurationError) as refused:
+            ranking_timeout_s(schema_loader, "document_visual", "phased")
+
+        assert str(refused.value) == (
+            "The time budget of ranking 'phased' of schema 'document_visual' is "
+            "read from the schema folder of a FilesystemSchemaLoader; the agent's "
+            f"schema_loader is a {named}"
+        )
 
 
 class TestMaxSimRanking:

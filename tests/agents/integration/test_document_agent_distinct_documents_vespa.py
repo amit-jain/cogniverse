@@ -349,6 +349,7 @@ def _agent(http_port: int, encoder_config, tenant: str = TENANT) -> DocumentAgen
             vespa_endpoint=f"http://localhost:{http_port}",
             encoder_config=encoder_config,
             deployed_document_schemas=("document_text", "document_visual"),
+            schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
         )
     )
 
@@ -546,9 +547,11 @@ async def test_concurrent_searches_each_get_their_own_documents(
     barrier = threading.Barrier(requests_in_flight, timeout=120)
     real_post = vespa_query_module.vespa_search_post
 
-    def _post_after_all_arrive(endpoint, params, timeout, correlation_id):
+    def _post_after_all_arrive(endpoint, params, *, timeout_s, correlation_id):
         barrier.wait()
-        return real_post(endpoint, params, timeout, correlation_id=correlation_id)
+        return real_post(
+            endpoint, params, timeout_s=timeout_s, correlation_id=correlation_id
+        )
 
     monkeypatch.setattr(vespa_query_module, "vespa_search_post", _post_after_all_arrive)
     agent = _agent(corpus["http_port"], encoder_config)
@@ -598,6 +601,7 @@ async def test_undeployed_tenant_schema_raises_the_vespa_error(corpus, encoder_c
             vespa_endpoint=f"http://localhost:{corpus['http_port']}",
             encoder_config=encoder_config,
             deployed_document_schemas=("document_text",),
+            schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
         )
     )
 

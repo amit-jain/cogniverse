@@ -5219,6 +5219,7 @@ class AgentDispatcher:
             tenant_id=tenant_id,
             encoder_config=await self._build_encoder_config(),
             deployed_image_schema=True,
+            schema_loader=self._schema_loader,
         )
         agent = ImageSearchAgent(deps=deps)
 
@@ -5337,6 +5338,7 @@ class AgentDispatcher:
             tenant_id=tenant_id,
             encoder_config=await self._build_encoder_config(),
             deployed_document_schemas=tuple(deployed_document_schemas),
+            schema_loader=self._schema_loader,
         )
         agent = DocumentAgent(deps=deps)
         # The search runs in the agent's process span, whose id the envelope

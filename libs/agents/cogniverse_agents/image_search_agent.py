@@ -19,6 +19,7 @@ from cogniverse_agents.search.vespa_query import (
     maxsim_profile_ranking,
     maxsim_query_inputs,
     ranking_scores_text,
+    ranking_timeout_s,
     vespa_error_detail,
     vespa_search_children,
 )
@@ -28,6 +29,8 @@ from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import get_backend_registry
 
 logger = logging.getLogger(__name__)
+
+_IMAGE_SCHEMA = "image_colpali_mv"
 
 # The rank profile each search mode ranks with; None is the image profile's
 # default_ranking.
@@ -110,8 +113,10 @@ class ImageSearchDeps(AgentDeps):
         None,
         repr=False,
         description=(
-            "SchemaLoader for the metadata backend that checks the image "
-            "schema when deployed_image_schema is unset"
+            "FilesystemSchemaLoader whose folder declares the time budget of "
+            "each ranking; required for search. Also given to the metadata "
+            "backend that checks the image schema when deployed_image_schema "
+            "is unset"
         ),
     )
 
@@ -188,7 +193,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         backend = get_backend_registry().get_metadata_backend(
             self.config_manager, self.schema_loader
         )
-        return backend.schema_exists("image_colpali_mv", tenant_id=self._tenant_id)
+        return backend.schema_exists(_IMAGE_SCHEMA, tenant_id=self._tenant_id)
 
     @property
     def query_encoder(self):
@@ -390,7 +395,7 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         from cogniverse_core.common.tenant_utils import canonical_tenant_id
 
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
-        schema = f"image_colpali_mv_{safe_tenant}"
+        schema = f"{_IMAGE_SCHEMA}_{safe_tenant}"
         scores_text = ranking_scores_text(ranking) and bool(query_text)
         if scores_text:
             yql = (
@@ -419,12 +424,15 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
         # returning empty results.
         from cogniverse_agents.search.vespa_query import vespa_search_post
 
+        timeout_s = await asyncio.to_thread(
+            ranking_timeout_s, self.schema_loader, _IMAGE_SCHEMA, ranking
+        )
         correlation_id = f"image_search_agent:{self._tenant_id}"
         response = await asyncio.to_thread(
             vespa_search_post,
             self._vespa_endpoint,
             params,
-            10,
+            timeout_s=timeout_s,
             correlation_id=correlation_id,
         )
 

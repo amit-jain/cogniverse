@@ -166,6 +166,7 @@ def searchable_images(shared_memory_vespa, real_encoder):
             tenant_id=tenant,
             deployed_image_schema=True,
             encoder_config=shipped_profiles_config(),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         )
     )
     agent._query_encoder = real_encoder

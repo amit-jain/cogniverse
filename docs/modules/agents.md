@@ -2589,10 +2589,21 @@ Unlike `SearchAgent`/`OrchestratorAgent`, `DocumentAgent` reads `deps.tenant_id`
 in `__init__` — `tenant_id` must be passed to `DocumentAgentDeps` at
 construction time, not per-request:
 
-```python
-from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps, DocumentSearchInput
+`deps.schema_loader` is the `FilesystemSchemaLoader` whose folder declares each
+rank profile's `timeout`: every query runs on the budget its schema declares
+for its rank profile, and a search without the loader raises
+`AgentConfigurationError`.
 
-deps = DocumentAgentDeps(tenant_id="acme")
+```python
+from pathlib import Path
+
+from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps, DocumentSearchInput
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+deps = DocumentAgentDeps(
+    tenant_id="acme",
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+)
 agent = DocumentAgent(deps=deps)
 result = await agent._process_impl(DocumentSearchInput(
     query="quarterly financial report",
@@ -2667,6 +2678,8 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 `_encode_image` delegates to `query_encoder.encode_image`, so the query image is embedded by the deployed encoder (the image profile's sidecar via `QueryEncoderFactory`) — the same model that embedded the stored images, which is what makes MaxSim between them meaningful. Query patches are not padded; MaxSim ranks over the real patch count, as on the text side.
 
 **Schema check:** with `ImageSearchDeps.deployed_image_schema` unset, the agent asks the metadata backend whether the tenant has deployed `image_colpali_mv`, resolving it with `BackendRegistry.get_metadata_backend(config_manager, schema_loader)` from the `config_manager` and `schema_loader` on its deps. An agent built without them raises (`AgentConfigurationError` / `ValueError`) instead of searching. `AudioAnalysisAgent` checks its audio schema the same way when `deployed_audio_schema` is unset. The dispatcher passes the verified state, so served requests skip the check.
+
+**Time budget:** each query runs on the `timeout` `image_colpali_mv` declares for its rank profile, read from the schema folder of `ImageSearchDeps.schema_loader` (a `FilesystemSchemaLoader`). A search without that loader raises `AgentConfigurationError`.
 
 A chat client that sends a photo reaches this through the runtime: the gateway base64-encodes the photo into the dispatch context as `media_content_b64`, and `AgentDispatcher._execute_image_search_task(query, tenant_id, top_k, image_b64=...)` decodes it and calls `search_by_image`. Caption text is not mixed into an image query — the image profile's ranking expresses one query tensor, so a caption would silently override the visual match.
 
@@ -2915,7 +2928,9 @@ has deployed, else `backend.default_profiles.audio` among several
 `audio_schema`, the `acoustic_service` that embeds its `acoustic_embedding`
 field (`clap_embed` or `vllm_omni_embed`) and that service's
 `acoustic_endpoint`. Acoustic mode and acoustic reference-clip similarity embed
-the query or clip with that service and search `<audio_schema>_<tenant>`; the
+the query or clip with that service and search `<audio_schema>_<tenant>` on the
+`timeout` `audio_schema` declares for the acoustic rank profile, read from the
+schema folder of `AudioAnalysisDeps.schema_loader`; the
 other modes name `audio_profile` on the backend search. Modal URLs obtain their
 bearer credential from `COGNIVERSE_INFERENCE_API_KEY` and reject
 `acoustic_headers`; non-Modal endpoints may accept one canonical

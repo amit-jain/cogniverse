@@ -17,16 +17,18 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from cogniverse_core.agents.base import AgentConfigurationError
 from cogniverse_core.common.utils.retry import RetryConfig, retry_with_backoff
-from cogniverse_vespa.search_timeout import (
-    SearchTimedOut,
-    query_timeout_s,
-    vespa_timed_out,
-)
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+from cogniverse_vespa.search_timeout import SearchTimedOut, vespa_timed_out
 
 logger = logging.getLogger(__name__)
 
 _SEARCH_RETRY = RetryConfig(max_attempts=3, exceptions=(requests.RequestException,))
+
+# Seconds the HTTP client waits past a query's time budget for Vespa's answer.
+HTTP_TIMEOUT_MARGIN_S = 5.0
 
 
 class VespaSearchDegraded(RuntimeError):
@@ -102,19 +104,51 @@ def vespa_hit_fields(hit: dict, required: tuple) -> dict:
     return fields
 
 
-@retry_with_backoff(config=_SEARCH_RETRY)
-def vespa_search_post(
-    endpoint: str, params: dict, timeout: float = 10.0, correlation_id: str = ""
-) -> requests.Response:
-    """POST ``params`` to ``{endpoint}/search/``, retrying transient failures.
+def ranking_timeout_s(schema_loader: Any, schema_name: str, ranking: str) -> float:
+    """The time budget, in seconds, that the schema folder of an agent's
+    ``schema_loader`` declares for rank profile ``ranking`` of ``schema_name``.
 
     Raises:
+        AgentConfigurationError: ``schema_loader`` is not a
+            ``FilesystemSchemaLoader``.
+        RankProfileNotDeclaredError: The folder declares no such schema, or
+            the schema no such rank profile.
+    """
+    if not isinstance(schema_loader, FilesystemSchemaLoader):
+        raise AgentConfigurationError(
+            f"The time budget of ranking '{ranking}' of schema '{schema_name}' is "
+            "read from the schema folder of a FilesystemSchemaLoader; the agent's "
+            f"schema_loader is a {type(schema_loader).__name__}"
+        )
+    return rank_profile_timeout_s(schema_loader.base_path, schema_name, ranking)
+
+
+@retry_with_backoff(config=_SEARCH_RETRY)
+def vespa_search_post(
+    endpoint: str, params: dict, *, timeout_s: float, correlation_id: str = ""
+) -> requests.Response:
+    """POST ``params`` to ``{endpoint}/search/`` on a time budget of
+    ``timeout_s`` seconds, retrying transient failures.
+
+    The budget is sent as Vespa's ``timeout``; the HTTP client waits
+    ``HTTP_TIMEOUT_MARGIN_S`` longer for the answer.
+
+    Raises:
+        ValueError: ``params`` carries its own ``timeout``.
         SearchTimedOut: Vespa answered that the query ran out of its time
             budget; not retried.
         requests.HTTPError: Vespa answered 5xx on every attempt.
     """
+    if "timeout" in params:
+        raise ValueError(
+            f"Query parameters carry timeout={params['timeout']!r}; the query's "
+            "time budget is the timeout_s argument"
+        )
+    budget_s = float(timeout_s)
     resp = requests.post(
-        f"{endpoint.rstrip('/')}/search/", json=params, timeout=timeout
+        f"{endpoint.rstrip('/')}/search/",
+        json={**params, "timeout": f"{budget_s}s"},
+        timeout=budget_s + HTTP_TIMEOUT_MARGIN_S,
     )
     if resp.status_code in (200, 504):
         try:
@@ -126,7 +160,7 @@ def vespa_search_post(
             raise SearchTimedOut(
                 schema=params["model.restrict"],
                 ranking=params.get("ranking.profile", params.get("ranking", "default")),
-                timeout_s=query_timeout_s(params.get("timeout")),
+                timeout_s=budget_s,
                 correlation_id=correlation_id,
             )
     if resp.status_code >= 500:
