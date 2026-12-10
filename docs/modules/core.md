@@ -2489,8 +2489,9 @@ event_share)` and decides what happens to the chunk:
 
 The result lists every chunk under `voice_chunks` (`chunk_index`, `start_s`,
 `end_s`, `heard`) and every chunk sent that has no text under `dropped_chunks`
-(the same fields with `reason`, `garbled` or `empty`, and the
-`compression_ratios` of its loops). `language` comes from the chunks kept; it
+(the same fields with `reason` and the `compression_ratios` of its loops).
+`reason` is `garbled` or `empty` for a chunk with no usable answer and
+`not_speech` for one whose answers were judged not speech. `language` comes from the chunks kept; it
 is `unknown` when none is and no language was named.
 
 ### Voice detection client (voice_detection.py)
@@ -2597,7 +2598,8 @@ outage and a 4xx or a malformed answer as permanent.
 - `transcribe_in_chunks(..., drop_garbled=True)` (the ingest path) leaves a
   `speech` chunk raising `GarbledTranscriptError` out of the transcript, logs
   it at WARNING and lists it under `dropped_chunks`; the error is raised only
-  when every chunk sent was dropped. Without it, the error propagates.
+  when every chunk sent came back unusable (a chunk judged not speech was
+  answered). Without it, the error propagates.
 - With no language named, the first chunk's timed answer names it and every
   later request is sent in it, as the server does for a whole file. Chunk texts
   join with a space, or with nothing for `ja` and `zh`.

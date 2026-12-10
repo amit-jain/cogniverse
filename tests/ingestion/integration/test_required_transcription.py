@@ -228,6 +228,57 @@ def unusable_asr(request):
 
 
 @pytest.fixture
+def improbable_asr():
+    """Answers every transcription with one phrase whose timed answer has a
+    mean log-probability of -1.4, as Whisper answers a chunk with no speech."""
+    posts: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"openai/whisper-tiny"}]}')
+
+        def do_POST(self):
+            sent = self.rfile.read(int(self.headers["Content-Length"]))
+            timed = b"verbose_json" in sent
+            posts.append("verbose_json" if timed else "json")
+            answer: dict = {"text": " Thank you."}
+            if timed:
+                answer.update(
+                    language="en",
+                    duration=1.0,
+                    segments=[
+                        {
+                            "start": 0.0,
+                            "end": 1.0,
+                            "text": " Thank you.",
+                            "avg_logprob": -1.4,
+                        }
+                    ],
+                )
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", posts
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+@pytest.fixture
 def second_chunk_looping_asr():
     """Answers every chunk "hello there", timed short of its end, except that
     the json answers for the chunk after the first 30 s loop at every
@@ -885,6 +936,54 @@ async def test_a_faint_voice_with_no_usable_answer_completes_the_job_and_reports
         [{"chunk_index": 0, "start_s": 0.0, "end_s": chunk.end_s, "heard": "voice"}],
         dropped,
     )
+    assert [event["state"] for event in events] == ["queued", "running", "complete"]
+    assert events[-1]["result"]["transcript_dropped_chunks"] == dropped
+    assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) == (
+        submitted.ingest_id
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", ["voice", "speech"])
+async def test_a_chunk_judged_not_speech_completes_the_job_and_reports_it(
+    level, job_redis, improbable_asr, detector, tmp_path
+):
+    endpoint, posts = improbable_asr
+    detector.heard = lambda samples: level
+    video = tmp_path / "spoken.mp4"
+    make_video(video, audio=True)
+    chunk = _only_chunk(video)
+    pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
+    dropped = [
+        {
+            "chunk_index": 0,
+            "start_s": 0.0,
+            "end_s": chunk.end_s,
+            "heard": level,
+            "reason": "not_speech",
+            "compression_ratios": [],
+        }
+    ]
+
+    result = await pipeline.process_video_async_with_strategies(video)
+    submitted, events = await run_job(job_redis, pipeline, video)
+
+    assert result["status"] == "completed"
+    transcript = result["results"]["transcript"]
+    assert (
+        transcript["full_text"],
+        transcript["language"],
+        transcript["segments"],
+        transcript["voice_chunks"],
+        transcript["dropped_chunks"],
+    ) == (
+        "",
+        "en",
+        [],
+        [{"chunk_index": 0, "start_s": 0.0, "end_s": chunk.end_s, "heard": level}],
+        dropped,
+    )
+    assert posts == 2 * ["verbose_json", "json"]
     assert [event["state"] for event in events] == ["queued", "running", "complete"]
     assert events[-1]["result"]["transcript_dropped_chunks"] == dropped
     assert await idempotency.get_done_ingest_id(job_redis, submitted.sha) == (

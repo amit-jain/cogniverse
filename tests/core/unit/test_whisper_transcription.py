@@ -2683,6 +2683,133 @@ def test_dropped_clear_speech_fails_the_transcription_when_nothing_sent_was_kept
     ]
 
 
+def _judged_not_speech(server: _Server, chunks: set[int]):
+    """``server`` answering every request for ``chunks`` with an improbable
+    phrase (mean log-probability -1.4), which is judged not speech."""
+
+    def answer(chunk, language, timestamps, temperature=0.0):
+        if chunk.index not in chunks:
+            return server(chunk, language, timestamps, temperature)
+        server.requests.append(
+            (chunk.index, language, response_format(timestamps), temperature)
+        )
+        return ChunkTranscript(
+            text=" Thank you.",
+            language="en",
+            segments=_segments((0.0, 2.0, " Thank you.")),
+            avg_logprob=-1.4,
+        )
+
+    return answer
+
+
+@pytest.mark.parametrize("level", ["voice", "speech"])
+def test_a_chunk_sent_and_judged_not_speech_is_listed_as_dropped(level):
+    audio, server = _three_chunks_with_loop_on(set())
+    chunks = split_for_whisper(audio)
+
+    transcript = _transcribe(audio, _judged_not_speech(server, {1}), levels={1: level})
+
+    assert transcript == {
+        "full_text": "chunk 0 chunk 2",
+        "language": "en",
+        "duration": 75.0,
+        "segments": [
+            {"start": 0.0, "end": 4.0, "text": "chunk 0"},
+            {
+                "start": chunks[2].start_s,
+                "end": chunks[2].start_s + 4.0,
+                "text": "chunk 2",
+            },
+        ],
+        "voice_chunks": _heard(chunks, {1: level}),
+        "dropped_chunks": [
+            {
+                "chunk_index": 1,
+                "start_s": chunks[1].start_s,
+                "end_s": chunks[1].end_s,
+                "heard": level,
+                "reason": "not_speech",
+                "compression_ratios": [],
+            }
+        ],
+    }
+    assert whisper_transcription.DROPPED_NOT_SPEECH == "not_speech"
+    assert server.requests == [
+        (index, "en", fmt, 0.0)
+        for index in (0, 1, 2)
+        for fmt in ("verbose_json", "json")
+    ]
+
+
+@pytest.mark.parametrize("level", ["voice", "speech"])
+def test_audio_whose_only_voice_is_judged_not_speech_has_an_empty_transcript(level):
+    audio, server = _three_chunks_with_loop_on(set())
+    chunks = split_for_whisper(audio)
+    levels = {0: level, 1: "none", 2: "none"}
+
+    transcript = _transcribe(
+        audio, _judged_not_speech(server, {0}), language=None, levels=levels
+    )
+
+    assert transcript == {
+        "full_text": "",
+        "language": "en",
+        "duration": 75.0,
+        "segments": [],
+        "voice_chunks": _heard(chunks, levels),
+        "dropped_chunks": [
+            {
+                "chunk_index": 0,
+                "start_s": 0.0,
+                "end_s": chunks[0].end_s,
+                "heard": level,
+                "reason": "not_speech",
+                "compression_ratios": [],
+            }
+        ],
+    }
+    assert server.requests == [(0, None, "verbose_json", 0.0), (0, "en", "json", 0.0)]
+
+
+def test_dropped_clear_speech_beside_a_chunk_judged_not_speech_does_not_fail():
+    """The transcription fails when every chunk sent came back unusable; a
+    chunk judged not speech was answered."""
+    audio, server = _three_chunks_with_loop_on({0})
+    chunks = split_for_whisper(audio)
+    levels = {1: "voice", 2: "none"}
+
+    transcript = _transcribe(
+        audio, _judged_not_speech(server, {1}), levels=levels, drop_garbled=True
+    )
+
+    assert transcript == {
+        "full_text": "",
+        "language": "en",
+        "duration": 75.0,
+        "segments": [],
+        "voice_chunks": _heard(chunks, levels),
+        "dropped_chunks": [
+            {
+                "chunk_index": 0,
+                "start_s": 0.0,
+                "end_s": chunks[0].end_s,
+                "heard": "speech",
+                "reason": "garbled",
+                "compression_ratios": [compression_ratio(loop) for loop in LOOPS],
+            },
+            {
+                "chunk_index": 1,
+                "start_s": chunks[1].start_s,
+                "end_s": chunks[1].end_s,
+                "heard": "voice",
+                "reason": "not_speech",
+                "compression_ratios": [],
+            },
+        ],
+    }
+
+
 def test_a_detector_that_fails_stops_the_transcription_before_its_chunk_is_sent():
     audio, server = _three_chunks_with_loop_on(set())
 

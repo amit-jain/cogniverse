@@ -359,8 +359,9 @@ class AudioProcessor(BaseProcessor):
         coming back empty raises ``EmptyTranscriptError``. One that keeps
         coming back as a repetition loop, and a faint-voice chunk with no
         usable answer, is left out of the transcript and listed under
-        ``dropped_chunks``; when every chunk sent was left out and one of them
-        was clear speech, ``GarbledTranscriptError`` is raised.
+        ``dropped_chunks``, as is a chunk judged not speech; when every chunk
+        sent came back unusable and one of them was clear speech,
+        ``GarbledTranscriptError`` is raised.
         """
 
         import requests

@@ -1581,11 +1581,12 @@ token log-probability below -1.0) or one segment spanning the chunk that no two
 nearby 10 s windows repeat, while its `json` answer carries no other speech. A
 chunk heard as a faint voice with no usable answer, and a clear-speech chunk
 raising `GarbledTranscriptError`, are left out of the transcript, which lists
-them under `dropped_chunks` (`chunk_index`, `start_s`, `end_s`, `heard`,
-`reason`, `compression_ratios`); the ingest's terminal result and the upload
-response carry that list as `transcript_dropped_chunks`. The transcription
-fails only when every clear-speech chunk sent was dropped as garbled, or when
-one raises `EmptyTranscriptError`. A failed transcription raises
+them and every chunk sent and judged not speech under `dropped_chunks`
+(`chunk_index`, `start_s`, `end_s`, `heard`, `reason`, `compression_ratios`);
+the ingest's terminal result and the upload response carry that list as
+`transcript_dropped_chunks`. The transcription fails only when every chunk
+sent came back unusable and one of them was clear speech dropped as garbled,
+or when a clear-speech chunk raises `EmptyTranscriptError`. A failed transcription raises
 `ContentProcessingError` (`stage="transcription"`, the video as
 `content_path`, the cause chained) and writes no transcript file, which fails
 the pipeline's transcription stage. A container with no audio stream returns
