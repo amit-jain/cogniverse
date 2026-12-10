@@ -454,6 +454,20 @@ backend.search(schema_name="video_typo_mv_frame")
     }
 
 
+def test_detector_reads_a_dict_keyed_by_a_schema_as_naming_none_in_its_values():
+    source = """\
+PAGES_SCHEMA = "document_visual"
+rankings = {PAGES_SCHEMA: "phased"}
+sent = {schema_name: [("phased", "3.5s")]}
+named = {"schema_name": "deliberately_missing", "restrict": "test_schema"}
+"""
+    assert schema_references(source) == {
+        (1, "document_visual"),
+        (4, "deliberately_missing"),
+        (4, "test_schema"),
+    }
+
+
 def test_schema_references_have_files():
     root = Path(__file__).resolve().parents[3]
     assert (
