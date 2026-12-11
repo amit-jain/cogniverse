@@ -22,7 +22,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPooling
 from cogniverse_core.common.models.audio_embedding_generator import (
     AudioEmbeddingGenerator,
 )
-from tests.utils.voice_detector import amplitude_detector
+from tests.utils.voice_detector import amplitude_detector, loaded_detector
 
 pytestmark = pytest.mark.integration
 
@@ -88,7 +88,7 @@ def clap_sidecar():
     mod = clap_embed_server
     mod._MODEL = _FakeClapModel()
     mod._PROCESSOR = _FakeClapProcessor()
-    mod._VOICE_MODELS = amplitude_detector()
+    mod._VOICE_MODELS = loaded_detector(amplitude_detector())
     mod._RECEIVED_AUTHORIZATIONS = []
     app = mod.build_app(mod.ClapEmbedConfig())
 

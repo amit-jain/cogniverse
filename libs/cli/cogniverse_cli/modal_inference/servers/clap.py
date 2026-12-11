@@ -11,8 +11,11 @@ contrastively, so text vectors are directly comparable to audio ones):
   audio-analysis agent to encode acoustic-mode queries.
 * ``POST /detect/voice`` — body ``{"audio_b64": "..."}`` (one transcription
   chunk: 16 kHz mono WAV of at most 30 s). Returns ``{"heard": "none" |
-  "voice" | "speech", "voiced_s", "clear_s", "event_share"}`` from Silero VAD
-  and FireRedVAD's audio event model; see ``classify_voice``.
+  "voice" | "speech", "voiced_s", "clear_s", "event_share", "rule"}`` from
+  Silero VAD and FireRedVAD's audio event model; see ``classify_voice``.
+* ``GET /detect/voice/rule`` — the rule the answers are made under: its
+  digest ``rule`` and the limits, library versions and event model files the
+  digest covers. Any change to one of them changes ``rule``.
 * ``GET /health`` — readiness probe that loads every model.
 
 Preprocessing mirrors the in-process generator byte-for-byte: audio is
@@ -24,7 +27,9 @@ load this module without importing model runtimes locally.
 
 import argparse
 import base64
+import hashlib
 import io
+import json
 import logging
 import os
 import tempfile
@@ -32,7 +37,7 @@ import threading
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import List, Literal
+from typing import Dict, List, Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -83,6 +88,22 @@ class VoiceDetectResponse(BaseModel):
         ...,
         description="Share of the audio the event model hears speech or singing in.",
     )
+    rule: str = Field(..., description="Digest of the rule the answer was made under.")
+
+
+class VoiceRuleResponse(BaseModel):
+    rule: str = Field(
+        ..., description="16 hex digits over the three fields below, keys sorted."
+    )
+    limits: Dict[str, float] = Field(
+        ..., description="Every limit an answer is counted and levelled with."
+    )
+    libraries: Dict[str, str] = Field(
+        ..., description="Installed version of each library an answer comes from."
+    )
+    event_model_sha256: Dict[str, str] = Field(
+        ..., description="SHA-256 of each event model file."
+    )
 
 
 @dataclass(frozen=True)
@@ -101,7 +122,8 @@ _MODEL = None
 _PROCESSOR = None
 _MODEL_LOCK = threading.Lock()
 
-# (Silero VAD, FireRedVAD feature extractor, FireRedVAD event model).
+# (Silero VAD, FireRedVAD feature extractor, FireRedVAD event model, the
+# VoiceRuleResponse they answer under).
 _VOICE_MODELS = None
 _VOICE_LOAD_LOCK = threading.Lock()
 # Silero carries its recurrent state on the model between windows.
@@ -127,6 +149,23 @@ EVENT_SINGING_PROBABILITY = 0.5
 NONE_MAX_VOICED_S = 0.128
 NONE_MAX_EVENT_SHARE = 0.35
 SPEECH_MIN_CLEAR_S = 2.0
+VOICE_RULE_LIMITS = (
+    "VOICE_SAMPLE_RATE",
+    "VOICE_MAX_SECONDS",
+    "VAD_WINDOW_S",
+    "VOICED_PROBABILITY",
+    "CLEAR_PROBABILITY",
+    "EVENT_FRAME_S",
+    "EVENT_SMOOTHING_FRAMES",
+    "EVENT_SPEECH_PROBABILITY",
+    "EVENT_SINGING_PROBABILITY",
+    "NONE_MAX_VOICED_S",
+    "NONE_MAX_EVENT_SHARE",
+    "SPEECH_MIN_CLEAR_S",
+)
+# The libraries holding the VAD, the event model's code and its features.
+VOICE_RULE_LIBRARIES = ("silero-vad", "fireredvad", "kaldi-native-fbank")
+VOICE_EVENT_MODEL_FILES = ("model.pth.tar", "cmvn.ark")
 
 
 def _load_model(cfg: ClapEmbedConfig):
@@ -167,8 +206,25 @@ def _load_model(cfg: ClapEmbedConfig):
         return model, processor
 
 
+def voice_rule(model_dir: Path) -> VoiceRuleResponse:
+    """The rule answers are made under with the event model in ``model_dir``."""
+    metadata = import_module("importlib.metadata")
+    identity = {
+        "limits": {name: float(globals()[name]) for name in VOICE_RULE_LIMITS},
+        "libraries": {name: metadata.version(name) for name in VOICE_RULE_LIBRARIES},
+        "event_model_sha256": {
+            name: hashlib.sha256((model_dir / name).read_bytes()).hexdigest()
+            for name in VOICE_EVENT_MODEL_FILES
+        },
+    }
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return VoiceRuleResponse(rule=digest, **identity)
+
+
 def _load_voice_models(cfg: ClapEmbedConfig):
-    """Load the voice detector's models lazily, once.
+    """Load the voice detector's models and its rule lazily, once.
 
     The event model's checkpoint is read as tensors plus its argument
     namespace only, so a checkpoint carrying code is refused.
@@ -195,15 +251,15 @@ def _load_voice_models(cfg: ClapEmbedConfig):
             str(model_dir / "cmvn.ark")
         )
         vad = import_module("silero_vad").load_silero_vad()
-        _VOICE_MODELS = (vad, features, events)
+        _VOICE_MODELS = (vad, features, events, voice_rule(model_dir))
         logger.info("Voice detector ready")
         return _VOICE_MODELS
 
 
 def classify_voice(
-    window_probabilities, event_probabilities, duration_s: float
+    window_probabilities, event_probabilities, duration_s: float, rule: str
 ) -> VoiceDetectResponse:
-    """What a chunk of ``duration_s`` seconds carries.
+    """What a chunk of ``duration_s`` seconds carries, answered under ``rule``.
 
     ``window_probabilities`` are the VAD's speech probabilities, one per
     ``VAD_WINDOW_S``; ``event_probabilities`` are the event model's
@@ -243,7 +299,11 @@ def classify_voice(
     else:
         heard = "voice"
     return VoiceDetectResponse(
-        heard=heard, voiced_s=voiced_s, clear_s=clear_s, event_share=event_share
+        heard=heard,
+        voiced_s=voiced_s,
+        clear_s=clear_s,
+        event_share=event_share,
+        rule=rule,
     )
 
 
@@ -459,12 +519,12 @@ def build_app(cfg: ClapEmbedConfig) -> FastAPI:
     @app.post("/detect/voice", response_model=VoiceDetectResponse)
     def detect_voice(req: VoiceDetectRequest) -> VoiceDetectResponse:
         samples = _decode_voice_chunk(req.audio_b64)
-        if not len(samples):
-            return classify_voice([], [], 0.0)
         try:
-            vad, features, events = _load_voice_models(cfg)
+            vad, features, events, rule = _load_voice_models(cfg)
         except Exception as exc:
             raise _voice_error("load", 503, exc) from exc
+        if not len(samples):
+            return classify_voice([], [], 0.0, rule.rule)
 
         torch = import_module("torch")
         np = import_module("numpy")
@@ -486,9 +546,17 @@ def build_app(cfg: ClapEmbedConfig) -> FastAPI:
                 windows.reshape(-1).numpy(),
                 event_probabilities,
                 len(samples) / VOICE_SAMPLE_RATE,
+                rule.rule,
             )
         except Exception as exc:
             raise _voice_error("inference", 500, exc) from exc
+
+    @app.get("/detect/voice/rule", response_model=VoiceRuleResponse)
+    def detect_voice_rule() -> VoiceRuleResponse:
+        try:
+            return _load_voice_models(cfg)[3]
+        except Exception as exc:
+            raise _voice_error("load", 503, exc) from exc
 
     return app
 

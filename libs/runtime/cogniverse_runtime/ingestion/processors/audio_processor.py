@@ -10,6 +10,8 @@ Transcribes audio from videos using Whisper. Two modes:
   30 s (``cogniverse_core.common.models.whisper_transcription``). The pod
   owns model selection via its ``--model`` arg. The voice detector at
   ``voice_endpoint`` hears every chunk first; one with no voice is not sent.
+  A transcript names the detector rule it was made under (``voice_rule``) and
+  is cached under it.
 - Local: loads ``openai-whisper`` in-process. Requires the
   ``cogniverse-runtime[whisper-local]`` extra; useful only for offline
   dev hosts without a cluster ASR sidecar.
@@ -25,7 +27,9 @@ from typing import Any
 
 from cogniverse_core.common.models.voice_detection import (
     VoiceDetectionError,
+    VoiceRuleError,
     remote_voice_detector,
+    voice_detection_rule,
 )
 from cogniverse_core.common.models.whisper_transcription import (
     AudioChunk,
@@ -120,6 +124,39 @@ class AudioProcessor(BaseProcessor):
         """
         return inference_headers(endpoint_root(self.endpoint))
 
+    def voice_rule(self, video_path: Path) -> str | None:
+        """The rule the voice detector answers under now; ``None`` in local
+        mode, which asks no detector.
+
+        Raises:
+            ContentProcessingError: the detector named no rule (stage
+                ``voice_detection``).
+        """
+        if not self.voice_endpoint:
+            return None
+        try:
+            return voice_detection_rule(
+                self.voice_endpoint,
+                inference_headers(endpoint_root(self.voice_endpoint)),
+            )
+        except VoiceRuleError as e:
+            self.logger.error(f"   ❌ Voice detection failed: {e}")
+            raise ContentProcessingError(
+                str(e),
+                content_path=video_path,
+                stage="voice_detection",
+                original_type=type(e).__name__,
+            ) from e
+
+    def transcript_cache_key(self, voice_rule: str | None) -> dict[str, Any]:
+        """What a transcript made under ``voice_rule`` is cached under, beside
+        its audio."""
+        return {
+            "model_size": self.model,
+            "language": None if self.language in (None, "", "auto") else self.language,
+            "voice_rule": voice_rule,
+        }
+
     def _load_whisper(self):
         """Lazy load Whisper model."""
         if self._whisper is None:
@@ -159,32 +196,34 @@ class AudioProcessor(BaseProcessor):
     ) -> dict[str, Any]:
         """Transcribe audio from video.
 
-        A container with no audio stream yields an empty transcript.
-        ``cache`` is a ``PipelineArtifactCache``: a hit returns the stored
-        transcript without asking ASR, a miss stores the new transcript. The
-        cache's coroutines run to completion here, so this is called from a
-        thread with no running event loop (the pipeline calls it through
+        A container with no audio stream yields an empty transcript. The
+        transcript's ``voice_rule`` is the detector rule asked before the
+        first chunk, or every rule involved joined by ``+`` when a chunk was
+        answered under another one; ``None`` in local mode.
+        ``cache`` is a ``PipelineArtifactCache``: a hit under the detector's
+        rule returns the stored transcript without asking ASR, a miss stores
+        the new transcript under its ``voice_rule``. The cache's coroutines
+        run to completion here, so this is called from a thread with no
+        running event loop (the pipeline calls it through
         ``asyncio.to_thread``).
 
         Raises:
             ContentProcessingError: transcription failed (stage
-                ``transcription``) or the voice detector gave no answer for a
-                chunk (stage ``voice_detection``); nothing is written or
-                cached.
+                ``transcription``) or the voice detector named no rule or gave
+                no answer for a chunk (stage ``voice_detection``); nothing is
+                written or cached.
             CacheBackendError: the cache failed its read; ASR is not asked.
         """
         self.logger.info(f"🎤 Transcribing audio from: {video_path.name}")
 
         video_id = video_path.stem
-        cache_key = {
-            "model_size": self.model,
-            "language": None if self.language in (None, "", "auto") else self.language,
-            "voice_detector": self.voice_endpoint,
-        }
+        voice_rule = self.voice_rule(video_path)
 
         if cache is not None:
             cached_transcript = asyncio.run(
-                cache.get_transcript(str(video_path), **cache_key)
+                cache.get_transcript(
+                    str(video_path), **self.transcript_cache_key(voice_rule)
+                )
             )
             if cached_transcript is not None:
                 self.logger.info(f"✅ Using cached transcript for {video_path.name}")
@@ -210,9 +249,13 @@ class AudioProcessor(BaseProcessor):
         try:
             if not self._has_audio_stream(video_path):
                 self.logger.info(f"   🔇 No audio stream in {video_path.name}")
-                transcript_data = self._silent_transcript(video_path, video_id)
+                transcript_data = self._silent_transcript(
+                    video_path, video_id, voice_rule
+                )
             elif self.endpoint:
-                transcript_data = self._transcribe_remote(video_path, video_id)
+                transcript_data = self._transcribe_remote(
+                    video_path, video_id, voice_rule
+                )
             else:
                 self._load_whisper()
                 transcript_data = self._transcribe_local(video_path, video_id)
@@ -244,7 +287,11 @@ class AudioProcessor(BaseProcessor):
 
         if cache is not None:
             asyncio.run(
-                cache.set_transcript(str(video_path), transcript_data, **cache_key)
+                cache.set_transcript(
+                    str(video_path),
+                    transcript_data,
+                    **self.transcript_cache_key(transcript_data["voice_rule"]),
+                )
             )
 
         self.logger.info(
@@ -268,13 +315,16 @@ class AudioProcessor(BaseProcessor):
             container.close()
 
     @staticmethod
-    def _silent_transcript(video_path: Path, video_id: str) -> dict[str, Any]:
+    def _silent_transcript(
+        video_path: Path, video_id: str, voice_rule: str | None
+    ) -> dict[str, Any]:
         """The transcript of a container with no audio stream."""
         return {
             "video_id": video_id,
             "video_path": str(video_path),
             "full_text": "",
             "segments": [],
+            "voice_rule": voice_rule,
         }
 
     def _transcribe_local(self, video_path: Path, video_id: str) -> dict[str, Any]:
@@ -302,6 +352,7 @@ class AudioProcessor(BaseProcessor):
             "duration": result.get("duration", 0.0),
             "full_text": result.get("text", "").strip(),
             "segments": segments,
+            "voice_rule": None,
         }
 
     @staticmethod
@@ -345,7 +396,9 @@ class AudioProcessor(BaseProcessor):
 
         return buf.getvalue()
 
-    def _transcribe_remote(self, video_path: Path, video_id: str) -> dict[str, Any]:
+    def _transcribe_remote(
+        self, video_path: Path, video_id: str, voice_rule: str
+    ) -> dict[str, Any]:
         """POST audio to the vLLM Whisper sidecar's
         ``/v1/audio/transcriptions`` endpoint and return the parsed
         transcript with per-segment timestamps.
@@ -361,7 +414,8 @@ class AudioProcessor(BaseProcessor):
         usable answer, is left out of the transcript and listed under
         ``dropped_chunks``, as is a chunk judged not speech; when every chunk
         sent came back unusable and one of them was clear speech,
-        ``GarbledTranscriptError`` is raised.
+        ``GarbledTranscriptError`` is raised. ``voice_rule`` is the rule the
+        detector named before the first chunk.
         """
 
         import requests
@@ -404,23 +458,32 @@ class AudioProcessor(BaseProcessor):
             resp.raise_for_status()
             return lenient_chunk_answer(resp.json(), chunk)
 
+        detect_voice = remote_voice_detector(
+            self.voice_endpoint,
+            inference_headers(endpoint_root(self.voice_endpoint)),
+        )
         transcript = transcribe_in_chunks(
             samples,
             transcribe_chunk,
-            remote_voice_detector(
-                self.voice_endpoint,
-                inference_headers(endpoint_root(self.voice_endpoint)),
-            ),
+            detect_voice,
             language=None if self.language in (None, "", "auto") else self.language,
             source=str(video_path),
             logger=self.logger,
             drop_garbled=True,
         )
+        rules = sorted(detect_voice.rules | {voice_rule})
+        if rules != [voice_rule]:
+            self.logger.warning(
+                f"{video_path}: the voice detector's rule changed during the "
+                f"transcript ({', '.join(rules)}); no later lookup reads it "
+                "from the cache"
+            )
         return {
             "video_id": video_id,
             "video_path": str(video_path),
             "model": served,
             **transcript,
+            "voice_rule": "+".join(rules),
         }
 
     def process(

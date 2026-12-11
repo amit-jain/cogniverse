@@ -675,11 +675,11 @@ class ProcessingStrategySet:
         if "audio" in requirements:
             processor = processor_manager.get_processor("audio")
             if processor:
-                cached = await pipeline_context.get_cached_transcript(video_path)
-                if cached is not None:
-                    pipeline_context.logger.info("  ♻️ Transcript cache hit")
-                    return {"transcript": cached}
                 try:
+                    cached = await pipeline_context.get_cached_transcript(video_path)
+                    if cached is not None:
+                        pipeline_context.logger.info("  ♻️ Transcript cache hit")
+                        return {"transcript": cached}
                     result = await asyncio.to_thread(
                         processor.transcribe_audio,
                         video_path,

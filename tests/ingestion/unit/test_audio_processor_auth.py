@@ -66,6 +66,9 @@ def test_modal_endpoint_without_a_bearer_fails_naming_the_variable(monkeypatch):
         _processor(MODAL).auth_headers()
 
 
+RULE = "0123456789abcdef"
+
+
 class _Response:
     status_code = 200
 
@@ -98,13 +101,21 @@ def test_every_remote_call_carries_its_own_endpoints_headers(
 
     def _get(url, headers=None, timeout=None):
         calls.append(("GET", url, dict(headers)))
+        if url == f"{voice}/detect/voice/rule":
+            return _Response({"rule": RULE})
         return _Response({"data": [{"id": "openai/whisper-large-v3"}]})
 
     def _post(url, data=None, files=None, json=None, headers=None, timeout=None):
         if json is not None:
             calls.append(("POST", url, dict(headers), sorted(json)))
             return _Response(
-                {"heard": "speech", "voiced_s": 1.4, "clear_s": 1.2, "event_share": 0.9}
+                {
+                    "heard": "speech",
+                    "voiced_s": 1.4,
+                    "clear_s": 1.2,
+                    "event_share": 0.9,
+                    "rule": RULE,
+                }
             )
         calls.append(("POST", url, dict(headers), data, sorted(files)))
         return _Response(
@@ -119,9 +130,12 @@ def test_every_remote_call_carries_its_own_endpoints_headers(
     monkeypatch.setattr(requests, "get", _get)
     monkeypatch.setattr(requests, "post", _post)
 
-    transcript = _processor(asr, voice)._transcribe_remote(Path("clip.mp4"), "clip")
+    processor = _processor(asr, voice)
+    rule = processor.voice_rule(Path("clip.mp4"))
+    transcript = processor._transcribe_remote(Path("clip.mp4"), "clip", rule)
 
     assert calls == [
+        ("GET", f"{voice}/detect/voice/rule", voice_headers),
         ("GET", f"{asr}/v1/models", asr_headers),
         ("POST", f"{voice}/detect/voice", voice_headers, ["audio_b64"]),
         (
@@ -150,6 +164,7 @@ def test_every_remote_call_carries_its_own_endpoints_headers(
             {"chunk_index": 0, "start_s": 0.0, "end_s": 1.5, "heard": "speech"}
         ],
         "dropped_chunks": [],
+        "voice_rule": RULE,
     }
 
 
@@ -169,12 +184,17 @@ def test_a_modal_voice_detector_without_a_bearer_fails_naming_the_variable(
     )
     posted: list[str] = []
     monkeypatch.setattr(requests, "post", lambda url, **kwargs: posted.append(url))
+    processor = _processor(IN_CLUSTER, MODAL_VOICE)
 
-    with pytest.raises(
-        RuntimeError,
-        match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
+    for call in (
+        lambda: processor.voice_rule(Path("clip.mp4")),
+        lambda: processor._transcribe_remote(Path("clip.mp4"), "clip", RULE),
     ):
-        _processor(IN_CLUSTER, MODAL_VOICE)._transcribe_remote(Path("clip.mp4"), "clip")
+        with pytest.raises(
+            RuntimeError,
+            match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
+        ):
+            call()
 
     assert posted == []
 

@@ -12,29 +12,60 @@ answer they give:
 - the first two seconds of it: ``voice``, too little clear speech;
 - an outdoor clip with no speech: ``none``;
 - two seconds of that clip where only the event model hears a voice: ``voice``.
+
+Every answer carries the rule the pod names at ``GET /detect/voice/rule``,
+which is the one this checkout's limits and the image's pins work out to.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 import soundfile
+from cogniverse_cli.modal_inference.servers import clap
 from cogniverse_cli.modal_inference.servers.clap import (
     EVENT_FRAME_S,
     VAD_WINDOW_S,
     VOICE_SAMPLE_RATE,
 )
 
+from cogniverse_core.common.models.voice_detection import voice_detection_rule
 from cogniverse_core.common.models.whisper_transcription import wav_bytes
-from tests.utils.model_references import REFERENCES_DIR, load_voice_reference
+from tests.utils.model_references import (
+    REFERENCES_DIR,
+    load_voice_reference,
+    voice_detector_pins,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_inference("clap_embed")]
 
 TALK = "v_-D1gdv_gQyw_first_6s.flac"
 OUTDOOR = "v_-6dz6tBH77I.flac"
+
+
+def _pinned_rule() -> dict:
+    """What ``GET /detect/voice/rule`` answers for this checkout's limits in
+    the image its Dockerfile and requirements pin."""
+    pins = voice_detector_pins()
+    covered = {
+        "limits": {name: float(getattr(clap, name)) for name in clap.VOICE_RULE_LIMITS},
+        "libraries": {
+            name: pins["library"][name] for name in clap.VOICE_RULE_LIBRARIES
+        },
+        "event_model_sha256": pins["event_model_sha256"],
+    }
+    digest = hashlib.sha256(
+        json.dumps(covered, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return {"rule": digest[:16], **covered}
+
+
+RULE = _pinned_rule()["rule"]
 # (clip, first sample, one past the last sample) -> the pod's whole answer.
 ANSWERS = {
     (TALK, 0, 96000): {
@@ -42,24 +73,28 @@ ANSWERS = {
         "voiced_s": 3.168,
         "clear_s": 2.944,
         "event_share": 0.5033,
+        "rule": RULE,
     },
     (TALK, 0, 32000): {
         "heard": "voice",
         "voiced_s": 1.12,
         "clear_s": 1.088,
         "event_share": 0.585,
+        "rule": RULE,
     },
     (OUTDOOR, 0, 128917): {
         "heard": "none",
         "voiced_s": 0.0,
         "clear_s": 0.0,
         "event_share": 0.2594,
+        "rule": RULE,
     },
     (OUTDOOR, 48000, 80000): {
         "heard": "voice",
         "voiced_s": 0.0,
         "clear_s": 0.0,
         "event_share": 0.695,
+        "rule": RULE,
     },
 }
 
@@ -106,6 +141,15 @@ def test_served_answers_match_the_recorded_reference(inference_endpoints):
                 case["speech_or_singing_frames"] * EVENT_FRAME_S / seconds, 4
             ),
         } == {field: served[field] for field in ("voiced_s", "clear_s", "event_share")}
+
+
+def test_the_pod_names_the_rule_this_checkout_and_its_image_pin(inference_endpoints):
+    base_url = inference_endpoints["clap_embed"].base_url
+
+    response = httpx.get(f"{base_url.rstrip('/')}/detect/voice/rule", timeout=120)
+
+    assert (response.status_code, response.json()) == (200, _pinned_rule())
+    assert voice_detection_rule(base_url, {}) == RULE
 
 
 def test_an_answer_does_not_depend_on_the_audio_heard_before_it(inference_endpoints):

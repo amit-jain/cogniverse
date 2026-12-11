@@ -189,9 +189,12 @@ UPLOAD_NAME = "gonna-do-it.mp4"
 def unusable_asr(request):
     """Answers every transcription the way the cluster's ROCm Whisper answers
     some: HTTP 200 with an empty transcript, or a repetition loop, and no
-    segments."""
+    segments. Each answer waits for ``answering``, set unless a test clears
+    it."""
     loops = request.param
     posts: list[int] = []
+    answering = threading.Event()
+    answering.set()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -205,6 +208,7 @@ def unusable_asr(request):
         def do_POST(self):
             sent = self.rfile.read(int(self.headers["Content-Length"]))
             posts.append(len(posts))
+            answering.wait(30)
             temperature = float(_TEMPERATURE.search(sent).group(1))
             text = loops[temperature] if loops else ""
             body = json.dumps(
@@ -220,8 +224,9 @@ def unusable_asr(request):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", posts, loops
+        yield f"http://127.0.0.1:{server.server_port}", posts, loops, answering
     finally:
+        answering.set()
         server.shutdown()
         server.server_close()
         thread.join(5)
@@ -608,7 +613,7 @@ def unusable_failure(video: Path, loops: dict | None) -> str:
 async def test_an_unusable_answer_for_sound_fails_the_job_after_every_attempt(
     job_redis, unusable_asr, detector, tmp_path
 ):
-    endpoint, posts, text = unusable_asr
+    endpoint, posts, text, _ = unusable_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
     pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
@@ -656,7 +661,7 @@ async def test_an_unusable_answer_reaches_the_task_events_as_an_error_event(
     reports the video's error event before its end."""
     from cogniverse_runtime.ingestion_worker import worker
 
-    endpoint, _, text = unusable_asr
+    endpoint, _, text, _ = unusable_asr
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
     pipeline = transcription_pipeline(tmp_path, endpoint, detector.url)
@@ -698,10 +703,11 @@ async def test_an_unusable_answer_reaches_the_task_events_as_an_error_event(
 async def test_a_cancel_during_a_videos_retries_stops_before_the_next_video(
     job_redis, unusable_asr, detector, tmp_path
 ):
-    """A cancellation recorded while the first video's chunk is being asked
-    again lets that video finish its attempts, and the run stops before the
-    second video asks the server anything."""
-    endpoint, posts, text = unusable_asr
+    """A cancellation recorded while the first video's first transcription
+    request is unanswered lets that video finish its attempts, and the run
+    stops before the second video asks the server anything."""
+    endpoint, posts, text, answering = unusable_asr
+    answering.clear()
     first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
     make_video(first, audio=True)
     make_video(second, audio=True)
@@ -714,7 +720,10 @@ async def test_a_cancel_during_a_videos_retries_stops_before_the_next_video(
     async def cancel_on_first_request():
         while not posts:
             await asyncio.sleep(0.01)
-        return len(posts), await store.cancel(INGESTION, "cancel-job", "operator")
+        try:
+            return len(posts), await store.cancel(INGESTION, "cancel-job", "operator")
+        finally:
+            answering.set()
 
     try:
         canceller = asyncio.create_task(cancel_on_first_request())
@@ -733,7 +742,7 @@ async def test_a_cancel_during_a_videos_retries_stops_before_the_next_video(
     )
 
     assert cancelled == "cancelled"
-    assert requests_before_cancel < 2 * TRANSCRIBE_ATTEMPTS
+    assert requests_before_cancel == 1
     # The first video made every attempt; the second asked nothing.
     assert len(posts) == 2 * TRANSCRIBE_ATTEMPTS
     assert [(r["video_path"], r["status"]) for r in batch["results"]] == [
@@ -901,7 +910,7 @@ async def test_a_faint_voice_with_no_usable_answer_completes_the_job_and_reports
     """The answers that fail a clear-speech job leave a faint-voice chunk out
     of the transcript: the job completes without text and its result lists
     the chunk with the reason."""
-    endpoint, posts, loops = unusable_asr
+    endpoint, posts, loops, _ = unusable_asr
     detector.heard = lambda samples: "voice"
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)
@@ -995,7 +1004,7 @@ async def test_a_chunk_judged_not_speech_completes_the_job_and_reports_it(
 async def test_a_video_with_no_voice_completes_without_asking_speech_to_text(
     job_redis, unusable_asr, detector, tmp_path
 ):
-    endpoint, posts, _ = unusable_asr
+    endpoint, posts, _, _ = unusable_asr
     detector.heard = lambda samples: "none"
     video = tmp_path / "spoken.mp4"
     make_video(video, audio=True)

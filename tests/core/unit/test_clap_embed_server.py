@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from tests.utils.tiny_clap import tiny_clap
-from tests.utils.voice_detector import amplitude_detector
+from tests.utils.voice_detector import amplitude_detector, loaded_detector
 
 
 class _FakeTensor:
@@ -80,7 +80,7 @@ def server_module():
     mod._MODEL = _FakeClapModel()
     mod._PROCESSOR = _FakeClapProcessor()
     detector = amplitude_detector()
-    mod._VOICE_MODELS = (detector.vad, detector.features, detector.events)
+    mod._VOICE_MODELS = loaded_detector(detector)
     yield mod
     mod._VOICE_MODELS = None
 

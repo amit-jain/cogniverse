@@ -167,15 +167,13 @@ class PipelineArtifactCache:
         video_path: str,
         model_size: str,
         language: Optional[str],
-        voice_detector: Optional[str],
+        voice_rule: Optional[str],
     ) -> str:
         """The key of a transcript: its audio, model, language and, for one
-        made with a voice detector, a digest of that detector's endpoint."""
+        made with a voice detector, the rule that detector answered under."""
         params = {"model": model_size, "lang": language or "auto"}
-        if voice_detector:
-            params["voice"] = hashlib.sha256(
-                voice_detector.encode("utf-8")
-            ).hexdigest()[:12]
+        if voice_rule:
+            params["voice"] = voice_rule
         return self._generate_artifact_key(
             self._generate_video_key(video_path), "transcript", **params
         )
@@ -185,11 +183,11 @@ class PipelineArtifactCache:
         video_path: str,
         model_size: str = "base",
         language: Optional[str] = None,
-        voice_detector: Optional[str] = None,
+        voice_rule: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Get cached audio transcript"""
         artifact_key = self._transcript_key(
-            video_path, model_size, language, voice_detector
+            video_path, model_size, language, voice_rule
         )
 
         transcript = await self.cache.get(artifact_key)
@@ -206,11 +204,11 @@ class PipelineArtifactCache:
         transcript_data: Dict[str, Any],
         model_size: str = "base",
         language: Optional[str] = None,
-        voice_detector: Optional[str] = None,
+        voice_rule: Optional[str] = None,
     ) -> bool:
         """Cache audio transcript"""
         artifact_key = self._transcript_key(
-            video_path, model_size, language, voice_detector
+            video_path, model_size, language, voice_rule
         )
 
         return await self.cache.set(artifact_key, transcript_data, self.ttl)

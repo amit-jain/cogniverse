@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.metadata
 import io
 import sys
 import threading
@@ -23,6 +24,8 @@ import soundfile as sf
 import torch
 
 RATE = 16000
+# The rule the doubles answer under once ``loaded_detector`` holds them.
+DOUBLES_RULE = "d0ab1e5d0ab1e5aa"
 
 
 class AmplitudeVad:
@@ -94,6 +97,30 @@ def amplitude_detector() -> SimpleNamespace:
     )
 
 
+def rule_libraries() -> dict:
+    """The versions the clap-embed image pins the rule's libraries at."""
+    from cogniverse_cli.modal_inference.servers import clap
+
+    from tests.utils.model_references import voice_detector_pins
+
+    pins = voice_detector_pins()["library"]
+    return {name: pins[name] for name in clap.VOICE_RULE_LIBRARIES}
+
+
+def loaded_detector(models: SimpleNamespace, rule: str = DOUBLES_RULE) -> tuple:
+    """What the server's loader holds once ``models`` answer under ``rule``."""
+    from cogniverse_cli.modal_inference.servers import clap
+
+    return (
+        models.vad,
+        models.features,
+        models.events,
+        clap.VoiceRuleResponse(
+            rule=rule, limits={}, libraries={}, event_model_sha256={}
+        ),
+    )
+
+
 def wav_bytes(*segments: tuple[float, float], rate: int = RATE, channels: int = 1):
     """PCM16 WAV of consecutive ``(seconds, amplitude)`` stretches."""
     pcm = np.concatenate(
@@ -137,8 +164,16 @@ LOAD_EVENTS = [
 
 def detector_packages(monkeypatch, events: list):
     """Install the three model packages as recorders of what the loader asks
-    of them; a load of ``write_checkpoint``'s files appends ``LOAD_EVENTS``.
-    Returns the event-model and feature classes."""
+    of them, at the versions of ``rule_libraries()``; a load of
+    ``write_checkpoint``'s files appends ``LOAD_EVENTS``. Returns the
+    event-model and feature classes."""
+    installed = importlib.metadata.version
+    pinned = rule_libraries()
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: pinned[name] if name in pinned else installed(name),
+    )
 
     class Events:
         def __init__(self, args):

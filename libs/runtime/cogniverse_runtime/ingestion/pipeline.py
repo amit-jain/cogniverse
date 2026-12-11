@@ -542,15 +542,6 @@ class VideoIngestionPipeline:
             "max_frames": self.config.max_frames_per_video,
         }
 
-    def _transcript_cache_kwargs(self) -> dict[str, Any]:
-        audio_processor = self.processor_manager.get_processor("audio")
-        model_size = getattr(audio_processor, "model", None) or "base"
-        return {
-            "model_size": model_size,
-            "language": None,
-            "voice_detector": getattr(audio_processor, "voice_endpoint", None),
-        }
-
     def _descriptions_cache_kwargs(self) -> dict[str, Any]:
         vlm_processor = self.processor_manager.get_processor("vlm")
         model_name = getattr(vlm_processor, "vlm_endpoint", None) or "vlm"
@@ -681,19 +672,32 @@ class VideoIngestionPipeline:
         )
 
     async def get_cached_transcript(self, video_path: Path) -> dict[str, Any] | None:
+        """The transcript cached for ``video_path`` under the rule the audio
+        processor's voice detector answers under now.
+
+        Raises:
+            ContentProcessingError: the detector named no rule (stage
+                ``voice_detection``).
+        """
         if not self.cache:
             return None
+        audio_processor = self.processor_manager.get_processor("audio")
+        voice_rule = await asyncio.to_thread(audio_processor.voice_rule, video_path)
         return await self.cache.get_transcript(
-            str(video_path), **self._transcript_cache_kwargs()
+            str(video_path), **audio_processor.transcript_cache_key(voice_rule)
         )
 
     async def set_cached_transcript(
         self, video_path: Path, transcript_data: dict[str, Any]
     ) -> None:
+        """Cache ``transcript_data`` under the ``voice_rule`` it names."""
         if not self.cache or not transcript_data:
             return
+        audio_processor = self.processor_manager.get_processor("audio")
         await self.cache.set_transcript(
-            str(video_path), transcript_data, **self._transcript_cache_kwargs()
+            str(video_path),
+            transcript_data,
+            **audio_processor.transcript_cache_key(transcript_data["voice_rule"]),
         )
 
     async def get_cached_descriptions(self, video_path: Path) -> dict[str, Any] | None:

@@ -10,6 +10,9 @@ recorded audio against the cluster's pod in
 """
 
 import base64
+import hashlib
+import importlib.metadata
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -20,9 +23,12 @@ from cogniverse_cli.modal_inference.servers import clap as server
 from fastapi.testclient import TestClient
 
 from tests.utils.voice_detector import (
+    DOUBLES_RULE,
     LOAD_EVENTS,
     amplitude_detector,
     detector_packages,
+    loaded_detector,
+    rule_libraries,
     wav_b64,
     write_checkpoint,
 )
@@ -33,7 +39,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 @pytest.fixture
 def detector():
     models = amplitude_detector()
-    server._VOICE_MODELS = (models.vad, models.features, models.events)
+    server._VOICE_MODELS = loaded_detector(models)
     yield models
     server._VOICE_MODELS = None
 
@@ -58,42 +64,85 @@ def _detect(client, audio_b64: str):
                 "voiced_s": 3.008,
                 "clear_s": 3.008,
                 "event_share": 0.0,
+                "rule": DOUBLES_RULE,
             },
         ),
         # 1 s the VAD hears as voiced, not clear: 31.25 windows, so 32.
         (
             [(1.0, 0.6), (9.0, 0.0)],
-            {"heard": "voice", "voiced_s": 1.024, "clear_s": 0.0, "event_share": 0.0},
+            {
+                "heard": "voice",
+                "voiced_s": 1.024,
+                "clear_s": 0.0,
+                "event_share": 0.0,
+                "rule": DOUBLES_RULE,
+            },
         ),
         # The VAD hears nothing; the event model hears speech in 600 of the
         # 10 s chunk's frames.
         (
             [(6.0, 0.3), (4.0, 0.0)],
-            {"heard": "voice", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.6},
+            {
+                "heard": "voice",
+                "voiced_s": 0.0,
+                "clear_s": 0.0,
+                "event_share": 0.6,
+                "rule": DOUBLES_RULE,
+            },
         ),
         # Singing counts as speech does.
         (
             [(6.0, 0.1), (4.0, 0.0)],
-            {"heard": "voice", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.6},
+            {
+                "heard": "voice",
+                "voiced_s": 0.0,
+                "clear_s": 0.0,
+                "event_share": 0.6,
+                "rule": DOUBLES_RULE,
+            },
         ),
         # Music does not count.
         (
             [(6.0, 0.2), (4.0, 0.0)],
-            {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.0},
+            {
+                "heard": "none",
+                "voiced_s": 0.0,
+                "clear_s": 0.0,
+                "event_share": 0.0,
+                "rule": DOUBLES_RULE,
+            },
         ),
         # Speech frames in 35% of the chunk are still no voice.
         (
             [(3.5, 0.3), (6.5, 0.0)],
-            {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.35},
+            {
+                "heard": "none",
+                "voiced_s": 0.0,
+                "clear_s": 0.0,
+                "event_share": 0.35,
+                "rule": DOUBLES_RULE,
+            },
         ),
         # One more hundredth of the chunk is a voice.
         (
             [(3.6, 0.3), (6.4, 0.0)],
-            {"heard": "voice", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.36},
+            {
+                "heard": "voice",
+                "voiced_s": 0.0,
+                "clear_s": 0.0,
+                "event_share": 0.36,
+                "rule": DOUBLES_RULE,
+            },
         ),
         (
             [(10.0, 0.0)],
-            {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.0},
+            {
+                "heard": "none",
+                "voiced_s": 0.0,
+                "clear_s": 0.0,
+                "event_share": 0.0,
+                "rule": DOUBLES_RULE,
+            },
         ),
     ],
 )
@@ -123,10 +172,10 @@ def test_the_levels_turn_at_their_window_counts(
     windows[:clear_windows] = 0.8
     events = np.zeros((2998, 3), dtype=np.float32)
 
-    heard = server.classify_voice(windows, events, 30.0)
+    heard = server.classify_voice(windows, events, 30.0, "0123456789abcdef")
 
     assert (heard.heard, heard.voiced_s, heard.clear_s) == expected
-    assert heard.event_share == 0.0
+    assert (heard.event_share, heard.rule) == (0.0, "0123456789abcdef")
 
 
 @pytest.mark.parametrize(
@@ -147,7 +196,9 @@ def test_event_share_counts_speech_or_singing_frames(
     events[:singing_frames, 1] = 0.9
     events[:, 2] = 0.9
 
-    heard = server.classify_voice(np.zeros(938, dtype=np.float32), events, 30.0)
+    heard = server.classify_voice(
+        np.zeros(938, dtype=np.float32), events, 30.0, DOUBLES_RULE
+    )
 
     assert (heard.heard, heard.event_share) == expected
 
@@ -162,7 +213,7 @@ def test_event_frames_are_smoothed_before_they_are_counted():
         events = np.zeros((1000, 3), dtype=np.float32)
         events[100 : 100 + frames, track] = probability
         return server.classify_voice(
-            np.zeros(313, dtype=np.float32), events, 10.0
+            np.zeros(313, dtype=np.float32), events, 10.0, DOUBLES_RULE
         ).event_share
 
     speech, singing = 0, 1
@@ -192,7 +243,13 @@ def test_audio_too_short_for_an_event_frame_is_judged_by_the_vad_alone(
 
     assert (resp.status_code, resp.json()) == (
         200,
-        {"heard": "none", "voiced_s": 0.032, "clear_s": 0.032, "event_share": 0.0},
+        {
+            "heard": "none",
+            "voiced_s": 0.032,
+            "clear_s": 0.032,
+            "event_share": 0.0,
+            "rule": DOUBLES_RULE,
+        },
     )
     assert detector.events.frames_seen == []
 
@@ -202,7 +259,13 @@ def test_audio_with_no_samples_is_no_voice_and_asks_no_model(client, detector):
 
     assert (resp.status_code, resp.json()) == (
         200,
-        {"heard": "none", "voiced_s": 0.0, "clear_s": 0.0, "event_share": 0.0},
+        {
+            "heard": "none",
+            "voiced_s": 0.0,
+            "clear_s": 0.0,
+            "event_share": 0.0,
+            "rule": DOUBLES_RULE,
+        },
     )
     assert (detector.vad.calls, detector.features.calls) == ([], [])
 
@@ -243,7 +306,13 @@ def test_thirty_seconds_is_taken(client):
 
     assert (resp.status_code, resp.json()) == (
         200,
-        {"heard": "voice", "voiced_s": 30.016, "clear_s": 0.0, "event_share": 0.0},
+        {
+            "heard": "voice",
+            "voiced_s": 30.016,
+            "clear_s": 0.0,
+            "event_share": 0.0,
+            "rule": DOUBLES_RULE,
+        },
     )
 
 
@@ -333,9 +402,10 @@ def test_concurrent_first_requests_load_the_detector_once(
 
     assert not together.broken
     assert events == LOAD_EVENTS
-    vad, features, event_model = loaded[0]
+    vad, features, event_model, rule = loaded[0]
     assert (vad, type(features), type(event_model)) == ("vad", Features, Events)
     assert features.cmvn_path == str(tmp_path / "cmvn.ark")
+    assert rule == server.voice_rule(tmp_path)
     assert all(models is loaded[0] for models in loaded)
 
 
@@ -433,4 +503,191 @@ def test_health_is_not_ready_until_the_voice_detector_loads(
     }
     assert (recovered.status_code, recovered.json()) == (200, ready)
     assert (again.status_code, again.json()) == (200, ready)
+    assert events == LOAD_EVENTS
+
+
+LIMITS = {
+    "VOICE_SAMPLE_RATE": 16000.0,
+    "VOICE_MAX_SECONDS": 30.0,
+    "VAD_WINDOW_S": 0.032,
+    "VOICED_PROBABILITY": 0.5,
+    "CLEAR_PROBABILITY": 0.8,
+    "EVENT_FRAME_S": 0.01,
+    "EVENT_SMOOTHING_FRAMES": 5.0,
+    "EVENT_SPEECH_PROBABILITY": 0.4,
+    "EVENT_SINGING_PROBABILITY": 0.5,
+    "NONE_MAX_VOICED_S": 0.128,
+    "NONE_MAX_EVENT_SHARE": 0.35,
+    "SPEECH_MIN_CLEAR_S": 2.0,
+}
+
+
+def _event_model(model_dir, model: bytes = b"event model", cmvn: bytes = b"cmvn"):
+    (model_dir / "model.pth.tar").write_bytes(model)
+    (model_dir / "cmvn.ark").write_bytes(cmvn)
+
+
+def test_the_rule_names_every_limit_library_and_event_model_file(monkeypatch, tmp_path):
+    detector_packages(monkeypatch, [])
+    _event_model(tmp_path)
+
+    rule = server.voice_rule(tmp_path)
+
+    covered = {
+        "limits": LIMITS,
+        "libraries": rule_libraries(),
+        "event_model_sha256": {
+            "model.pth.tar": hashlib.sha256(b"event model").hexdigest(),
+            "cmvn.ark": hashlib.sha256(b"cmvn").hexdigest(),
+        },
+    }
+    digest = hashlib.sha256(
+        json.dumps(covered, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert rule.model_dump() == {"rule": digest[:16], **covered}
+    assert sorted(rule_libraries()) == [
+        "fireredvad",
+        "kaldi-native-fbank",
+        "silero-vad",
+    ]
+    assert server.voice_rule(tmp_path) == rule
+
+
+def test_every_number_the_detector_answers_with_is_in_the_rule():
+    numbers = {
+        name
+        for name, value in vars(server).items()
+        if name.isupper()
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    }
+
+    # WINDOW_SECONDS is the embedding window, not the detector's.
+    assert numbers - {"WINDOW_SECONDS"} == set(LIMITS)
+    assert server.VOICE_RULE_LIMITS == tuple(LIMITS)
+
+
+@pytest.mark.parametrize("limit", list(LIMITS))
+def test_a_changed_limit_is_another_rule(monkeypatch, tmp_path, limit):
+    detector_packages(monkeypatch, [])
+    _event_model(tmp_path)
+    shipped = server.voice_rule(tmp_path)
+
+    monkeypatch.setattr(server, limit, getattr(server, limit) + 0.01)
+    changed = server.voice_rule(tmp_path)
+
+    assert changed.limits == {**LIMITS, limit: LIMITS[limit] + 0.01}
+    assert changed.rule != shipped.rule
+    assert (changed.libraries, changed.event_model_sha256) == (
+        shipped.libraries,
+        shipped.event_model_sha256,
+    )
+
+
+def test_a_changed_library_or_event_model_file_is_another_rule(monkeypatch, tmp_path):
+    detector_packages(monkeypatch, [])
+    _event_model(tmp_path)
+    rules = [server.voice_rule(tmp_path).rule]
+
+    for name in ("model.pth.tar", "cmvn.ark"):
+        _event_model(tmp_path, **{name.split(".")[0]: b"retrained"})
+        rules.append(server.voice_rule(tmp_path).rule)
+        _event_model(tmp_path)
+    for library in server.VOICE_RULE_LIBRARIES:
+        pinned = rule_libraries()
+        monkeypatch.setattr(
+            importlib.metadata,
+            "version",
+            lambda name, library=library: "99.0" if name == library else pinned[name],
+        )
+        rules.append(server.voice_rule(tmp_path).rule)
+
+    assert len(set(rules)) == 6
+
+
+def test_the_rule_route_names_the_rule_every_answer_carries(
+    monkeypatch, tmp_path, unloaded
+):
+    detector_packages(monkeypatch, [])
+    write_checkpoint(tmp_path)
+    client = TestClient(
+        server.build_app(server.ClapEmbedConfig(voice_event_model_dir=str(tmp_path)))
+    )
+
+    named = client.get("/detect/voice/rule")
+    # No sample reaches a model, so the recorder models answer this chunk.
+    answered = _detect(client, wav_b64((0.0, 0.0)))
+
+    assert (named.status_code, named.json()) == (
+        200,
+        server.voice_rule(tmp_path).model_dump(),
+    )
+    assert (answered.status_code, answered.json()) == (
+        200,
+        {
+            "heard": "none",
+            "voiced_s": 0.0,
+            "clear_s": 0.0,
+            "event_share": 0.0,
+            "rule": named.json()["rule"],
+        },
+    )
+
+
+def test_the_rule_route_answers_the_loaded_rule(client, detector):
+    resp = client.get("/detect/voice/rule")
+
+    assert (resp.status_code, resp.json()) == (
+        200,
+        {
+            "rule": DOUBLES_RULE,
+            "limits": {},
+            "libraries": {},
+            "event_model_sha256": {},
+        },
+    )
+
+
+def test_a_detector_that_cannot_load_names_no_rule(monkeypatch, tmp_path, unloaded):
+    detector_packages(monkeypatch, [])
+    client = TestClient(
+        server.build_app(server.ClapEmbedConfig(voice_event_model_dir=str(tmp_path)))
+    )
+
+    failed = client.get("/detect/voice/rule")
+    empty = _detect(client, wav_b64((0.0, 0.0)))
+
+    detail = {
+        "detail": (
+            "clap_embed: voice detector load failed (FileNotFoundError): "
+            f"[Errno 2] No such file or directory: '{tmp_path}/model.pth.tar'"
+        )
+    }
+    assert (failed.status_code, failed.json()) == (503, detail)
+    # A chunk with no samples is not answered without a rule either.
+    assert (empty.status_code, empty.json()) == (503, detail)
+
+
+def test_concurrent_rule_requests_and_chunks_share_one_load(
+    monkeypatch, tmp_path, unloaded
+):
+    events: list = []
+    detector_packages(monkeypatch, events)
+    write_checkpoint(tmp_path)
+    client = TestClient(
+        server.build_app(server.ClapEmbedConfig(voice_event_model_dir=str(tmp_path)))
+    )
+    together = Barrier(12)
+
+    def ask(i):
+        together.wait(timeout=10)
+        if i % 2:
+            return client.get("/detect/voice/rule").json()["rule"]
+        return _detect(client, wav_b64((0.0, 0.0))).json()["rule"]
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        rules = list(pool.map(ask, range(12)))
+
+    assert not together.broken
+    assert rules == [server.voice_rule(tmp_path).rule] * 12
     assert events == LOAD_EVENTS

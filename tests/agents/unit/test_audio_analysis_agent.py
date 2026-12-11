@@ -1837,6 +1837,7 @@ class TestAudioSearchEventLoop:
                 return _Resp(
                     {
                         "heard": "speech",
+                        "rule": "0123456789abcdef",
                         "voiced_s": 0.9,
                         "clear_s": 0.8,
                         "event_share": 0.9,

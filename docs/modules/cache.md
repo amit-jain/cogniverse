@@ -1254,7 +1254,7 @@ success = await pipeline_cache.set_keyframes(
 
 ---
 
-#### `async get_transcript(video_path: str, model_size: str = "base", language: Optional[str] = None, voice_detector: Optional[str] = None) -> Optional[Dict[str, Any]]`
+#### `async get_transcript(video_path: str, model_size: str = "base", language: Optional[str] = None, voice_rule: Optional[str] = None) -> Optional[Dict[str, Any]]`
 Get cached audio transcript.
 
 **Parameters:**
@@ -1265,7 +1265,7 @@ Get cached audio transcript.
 
 - `language`: Language code or "auto"
 
-- `voice_detector`: Endpoint of the voice detector the transcript was made with
+- `voice_rule`: Rule the voice detector answered under when the transcript was made (`None` for one made without a detector)
 
 **Returns:** Transcript data or None
 
@@ -1285,7 +1285,7 @@ if transcript:
 
 ---
 
-#### `async set_transcript(video_path: str, transcript_data: Dict[str, Any], model_size: str = "base", language: Optional[str] = None, voice_detector: Optional[str] = None) -> bool`
+#### `async set_transcript(video_path: str, transcript_data: Dict[str, Any], model_size: str = "base", language: Optional[str] = None, voice_rule: Optional[str] = None) -> bool`
 Cache audio transcript.
 
 **Parameters:**
@@ -1298,7 +1298,7 @@ Cache audio transcript.
 
 - `language`: Language code
 
-- `voice_detector`: Endpoint of the voice detector the transcript was made with
+- `voice_rule`: Rule the voice detector answered under when the transcript was made (`None` for one made without a detector)
 
 **Returns:** True if stored successfully
 

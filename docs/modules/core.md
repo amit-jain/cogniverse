@@ -2497,15 +2497,22 @@ is `unknown` when none is and no language was named.
 ### Voice detection client (voice_detection.py)
 
 `remote_voice_detector(endpoint, headers, *, post=None, timeout_s=None)` returns
-the `detect_voice` callable for an endpoint serving `POST /detect/voice`
+a `RemoteVoiceDetector`, the `detect_voice` callable for an endpoint serving
+`POST /detect/voice`
 ([models-and-inference.md](../operations/models-and-inference.md)). It asks
 once per chunk and waits `VOICE_DETECTION_TIMEOUT_S` (60 s) unless `timeout_s`
-is given. A transport error, a status other than 200 or an answer that is not
-a level with its three measures raises `VoiceDetectionError`, naming the URL,
-the chunk and its time range; no answer is never read as `none`. The cause is
-the transport error or a `requests.HTTPError` holding the response, so
-`is_transient_failure` reads a 5xx, a refused connection and a timeout as an
-outage and a 4xx or a malformed answer as permanent.
+is given; its `rules` holds the `rule` of every answer so far. A transport
+error, a status other than 200 or an answer that is not a level with its
+three measures and a 16-hex-digit `rule` raises `VoiceDetectionError`, naming
+the URL, the chunk and its time range; no answer is never read as `none`. The
+cause is the transport error or a `requests.HTTPError` holding the response,
+so `is_transient_failure` reads a 5xx, a refused connection and a timeout as
+an outage and a 4xx or a malformed answer as permanent.
+
+`voice_detection_rule(endpoint, headers, *, get=None, timeout_s=None)` returns
+the `rule` of `GET /detect/voice/rule`, waiting `VOICE_RULE_TIMEOUT_S` (60 s)
+unless `timeout_s` is given. A request that fails or is answered with anything
+else raises `VoiceRuleError` with the same causes.
 
 - `split_for_whisper(samples)` cuts where vLLM's Whisper server cuts a long
   file: audio of at most 30 s is one chunk; longer audio is cut every 30 s at

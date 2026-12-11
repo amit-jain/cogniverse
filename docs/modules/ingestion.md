@@ -1559,7 +1559,11 @@ Whisper server cuts a long file (at most 30 s, at the quietest 0.1 s window of
 the chunk's last second). The voice detector at `voice_endpoint` hears each
 chunk first (`whisper_transcription` in [core.md](core.md)): a chunk with no
 voice is not sent, and the transcript lists what every chunk was heard as
-under `voice_chunks`. A detector that gives no answer raises
+under `voice_chunks`. Before the first chunk the detector is asked for the
+rule it answers under (`voice_rule(video_path)`), and the transcript names it
+as `voice_rule`; when a chunk is answered under another rule, `voice_rule` is
+every rule involved, sorted and joined by `+`. A detector that names no rule
+or gives no answer raises
 `ContentProcessingError` with `stage="voice_detection"`. Each chunk sent goes with timestamps
 (`verbose_json`); unless its timed segments run to the end of the chunk, it is
 also sent without (`json`), and the text comes from the `json` answer, timed by
@@ -1590,10 +1594,15 @@ or when a clear-speech chunk raises `EmptyTranscriptError`. A failed transcripti
 `ContentProcessingError` (`stage="transcription"`, the video as
 `content_path`, the cause chained) and writes no transcript file, which fails
 the pipeline's transcription stage. A container with no audio stream returns
-an empty transcript. `cache` is a `PipelineArtifactCache` keyed by the processor's
-model, language and voice detector endpoint: a hit returns the stored transcript without asking ASR, a
-miss stores the new one, and a cache that fails its read raises
-`CacheBackendError` before ASR is asked. The cache's coroutines run to
+an empty transcript. `cache` is a `PipelineArtifactCache` keyed by
+`transcript_cache_key(voice_rule)`: the processor's model, its language and
+the detector rule. A hit under the rule the detector holds now returns the
+stored transcript without asking ASR, a miss stores the new one under the
+`voice_rule` it names, and a cache that fails its read raises
+`CacheBackendError` before ASR is asked. A transcript made under a rule the
+detector no longer holds, or under more than one, is not read again. The
+pipeline's own lookup (`get_cached_transcript`, `set_cached_transcript`) uses
+the same key. The cache's coroutines run to
 completion inside the call, so it is called from a thread with no running
 event loop, as the pipeline's `asyncio.to_thread` call is.
 

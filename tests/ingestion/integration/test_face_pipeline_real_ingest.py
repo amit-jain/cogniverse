@@ -13,6 +13,7 @@ graph lands in a local Vespa. The keyframes carry only ``frame_number``,
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -175,8 +176,13 @@ async def _seed_transcript(worker_env, clip: str, transcript: dict) -> None:
         schema_name=PROFILE,
     )
     video_path = VIDEOS / clip
-    await pipeline.set_cached_transcript(video_path, transcript)
-    assert await pipeline.get_cached_transcript(video_path) == transcript
+    audio = pipeline.processor_manager.get_processor("audio")
+    seeded = {
+        **transcript,
+        "voice_rule": await asyncio.to_thread(audio.voice_rule, video_path),
+    }
+    await pipeline.set_cached_transcript(video_path, seeded)
+    assert await pipeline.get_cached_transcript(video_path) == seeded
 
 
 async def _ingest(worker_env, clip: str, caplog) -> tuple[dict, list[str], list[dict]]:

@@ -32,6 +32,7 @@ from typing import Iterator
 import httpx
 import pytest
 
+from cogniverse_core.common.models.voice_detection import voice_detection_rule
 from cogniverse_core.common.models.whisper_transcription import (
     pcm16_wav_samples,
     split_for_whisper,
@@ -173,7 +174,9 @@ def test_audio_processor_remote_against_cluster_sidecar(
         "transcription_time",
         "voice_chunks",
         "dropped_chunks",
+        "voice_rule",
     }, transcript
+    assert transcript["voice_rule"] == voice_detection_rule(voice_detector_url, {})
     assert len(chunks) == 5
     assert transcript["voice_chunks"] == [
         {

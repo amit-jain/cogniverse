@@ -3,8 +3,6 @@ CacheManager."""
 
 from __future__ import annotations
 
-import hashlib
-
 import pytest
 
 from cogniverse_core.common.cache.base import CacheConfig, CacheManager
@@ -120,33 +118,37 @@ async def test_invalidate_video_does_not_wipe_prefix_sibling_profiles(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_transcript_is_kept_under_the_voice_detector_that_heard_it(cache):
+async def test_a_transcript_is_kept_under_the_voice_rule_it_was_made_under(cache):
     video = "/videos/clip.mp4"
-    detectors = {
+    rules = {
         None: {"text": "undetected", "segments": []},
-        "http://clap-a:8080": {"text": "heard by a", "segments": []},
-        "http://clap-b:8080": {"text": "heard by b", "segments": []},
+        "00000000000000aa": {"text": "heard under a", "segments": []},
+        "00000000000000bb": {"text": "heard under b", "segments": []},
+        "00000000000000aa+00000000000000bb": {"text": "under both", "segments": []},
     }
-    for detector, transcript in detectors.items():
+    for rule, transcript in rules.items():
         await cache.set_transcript(
-            video, transcript, model_size="base", language="en", voice_detector=detector
+            video, transcript, model_size="base", language="en", voice_rule=rule
         )
 
     assert {
-        detector: await cache.get_transcript(
-            video, model_size="base", language="en", voice_detector=detector
+        rule: await cache.get_transcript(
+            video, model_size="base", language="en", voice_rule=rule
         )
-        for detector in detectors
-    } == detectors
+        for rule in rules
+    } == rules
     video_key = cache._generate_video_key(video)
-    digest = hashlib.sha256(b"http://clap-a:8080").hexdigest()[:12]
-    assert cache._transcript_key(video, "base", "en", "http://clap-a:8080") == (
-        f"{video_key}:transcript:lang=en:model=base:voice={digest}"
-    )
+    assert [cache._transcript_key(video, "base", "en", rule) for rule in rules] == [
+        f"{video_key}:transcript:lang=en:model=base",
+        f"{video_key}:transcript:lang=en:model=base:voice=00000000000000aa",
+        f"{video_key}:transcript:lang=en:model=base:voice=00000000000000bb",
+        f"{video_key}:transcript:lang=en:model=base"
+        ":voice=00000000000000aa+00000000000000bb",
+    ]
     assert cache._transcript_key(video, "base", "en", None) == (
         f"{video_key}:transcript:lang=en:model=base"
     )
-    assert await cache.invalidate_video(video) == 3
+    assert await cache.invalidate_video(video) == 4
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ from tests.utils.voice_detector import (
     LOAD_EVENTS,
     amplitude_detector,
     detector_packages,
+    loaded_detector,
     write_checkpoint,
 )
 
@@ -903,7 +904,7 @@ def test_face_health_reports_exact_artifact_identity():
 def test_clap_health_load_failure_is_not_ready_and_next_request_retries(monkeypatch):
     attempts = 0
     detector = amplitude_detector()
-    clap_server._VOICE_MODELS = (detector.vad, detector.features, detector.events)
+    clap_server._VOICE_MODELS = loaded_detector(detector)
 
     class _Processor:
         @staticmethod

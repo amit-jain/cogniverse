@@ -3,9 +3,10 @@ transcription callers.
 
 ``served`` runs an ASGI app (the sound-embedding server's own) on a free local
 port. ``ScriptedVoiceDetector`` speaks that server's ``POST /detect/voice``
-for tests that need a chunk heard at a chosen level: it reads each request
-with the server's own decoder, so audio the server refuses is refused here
-with the same answer, and builds its answer with the server's response model.
+and ``GET /detect/voice/rule`` for tests that need a chunk heard at a chosen
+level under a chosen rule: it reads each request with the server's own
+decoder, so audio the server refuses is refused here with the same answer,
+and builds its answers with the server's response models.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ def served(app) -> Iterator[str]:
 
 
 FAILING_BODY = b'{"detail":"detector failing"}'
+SCRIPTED_RULE = "5c0de7ec7ed0a11e"
 
 
 class ScriptedVoiceDetector:
@@ -72,6 +74,13 @@ class ScriptedVoiceDetector:
     Authorization header)``. ``fail_status`` answers every chunk with that
     status instead, ``raw_answer`` with those bytes under a 200, and
     ``delay_s`` holds each answer back that long.
+
+    Every answer carries ``rule``, which ``GET /detect/voice/rule`` names
+    too; ``rule_requests`` lists the Authorization header of each such
+    request, ``rule_fail_status`` answers them with that status,
+    ``raw_rule_answer`` with those bytes under a 200 and ``rule_delay_s``
+    holds each back that long. ``rule_after`` maps a number of decoded chunks
+    to the rule held from then on.
     """
 
     def __init__(self, heard: Callable[[np.ndarray], str | int] | None = None) -> None:
@@ -80,6 +89,12 @@ class ScriptedVoiceDetector:
         self.fail_status: int | None = None
         self.raw_answer: bytes | None = None
         self.delay_s = 0.0
+        self.rule = SCRIPTED_RULE
+        self.rule_after: dict[int, str] = {}
+        self.rule_requests: list[str | None] = []
+        self.rule_fail_status: int | None = None
+        self.rule_delay_s = 0.0
+        self.raw_rule_answer: bytes | None = None
         self._lock = threading.Lock()
         detector = self
 
@@ -93,6 +108,25 @@ class ScriptedVoiceDetector:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path != "/detect/voice/rule":
+                    self._answer(404, b'{"detail":"Not Found"}')
+                    return
+                with detector._lock:
+                    detector.rule_requests.append(self.headers.get("Authorization"))
+                    rule = detector.rule
+                time.sleep(detector.rule_delay_s)
+                if detector.rule_fail_status is not None:
+                    self._answer(detector.rule_fail_status, FAILING_BODY)
+                    return
+                if detector.raw_rule_answer is not None:
+                    self._answer(200, detector.raw_rule_answer)
+                    return
+                answer = clap_server.VoiceRuleResponse(
+                    rule=rule, limits={}, libraries={}, event_model_sha256={}
+                )
+                self._answer(200, answer.model_dump_json().encode())
 
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -118,6 +152,10 @@ class ScriptedVoiceDetector:
                     detector.requests.append(
                         (samples.tobytes(), self.headers.get("Authorization"))
                     )
+                    detector.rule = detector.rule_after.get(
+                        len(detector.requests), detector.rule
+                    )
+                    rule = detector.rule
                 time.sleep(detector.delay_s)
                 if detector.fail_status is not None:
                     self._answer(detector.fail_status, FAILING_BODY)
@@ -135,6 +173,7 @@ class ScriptedVoiceDetector:
                         voiced_s=voiced_s,
                         clear_s=clear_s,
                         event_share=event_share,
+                        rule=rule,
                     )
                     self._answer(200, answer.model_dump_json().encode())
 

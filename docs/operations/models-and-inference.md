@@ -384,7 +384,7 @@ most nine requests per phrase checked).
 | Model | `laion/clap-htsat-unfused` (~1.7 GiB) |
 | Revision | `8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a` |
 | Image | `cogniverse/clap-embed` (CUSTOM, `deploy/clap_embed/Dockerfile`, module `cogniverse_cli.modal_inference.servers.clap`) |
-| Endpoints | `POST /embed/audio`, `POST /embed/text` (one joint space), `POST /detect/voice` |
+| Endpoints | `POST /embed/audio`, `POST /embed/text` (one joint space), `POST /detect/voice`, `GET /detect/voice/rule` |
 | Voice detection models | Silero VAD 6.3 (inside the `silero-vad` wheel) and FireRedVAD's audio event model (`FireRedTeam/FireRedVAD` at `7990aaccc6b7aec1e527743bd30201f2c4a03b8c`, `AED/`, baked into the image at `/opt/voice-events` with a SHA256 check) |
 | Health | `GET /health` loads the pinned model and the voice detection models, then returns `{"status": "ready", "model": "laion/clap-htsat-unfused", "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"}` |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8000; TCP liveness on port 8000 |
@@ -397,7 +397,7 @@ window vectors, so one clip always maps to one vector.
 
 `POST /detect/voice` takes one transcription chunk as `{"audio_b64": ...}`
 (16 kHz mono WAV of at most 30 s; anything else is HTTP 400) and returns
-`{"heard", "voiced_s", "clear_s", "event_share"}`:
+`{"heard", "voiced_s", "clear_s", "event_share", "rule"}`:
 
 | Field | Meaning |
 |---|---|
@@ -405,6 +405,16 @@ window vectors, so one clip always maps to one vector.
 | `clear_s` | seconds of windows Silero scores at 0.8 or more |
 | `event_share` | share of the chunk's 10 ms frames the event model hears as speech (0.4 or more) or singing (0.5 or more), each track averaged over 5 frames |
 | `heard` | `none` when `voiced_s` is at most 0.128 and `event_share` at most 0.35; otherwise `speech` when `clear_s` is above 2.0, else `voice` |
+| `rule` | 16 hex digits naming the rule the answer was made under |
+
+`GET /detect/voice/rule` returns `{"rule", "limits", "libraries",
+"event_model_sha256"}`: every limit above by its constant's name, the installed
+versions of `silero-vad`, `fireredvad` and `kaldi-native-fbank`, and the SHA-256
+of the event model's `model.pth.tar` and `cmvn.ark`. `rule` is the first 16 hex
+digits of the SHA-256 of those three fields as compact JSON with sorted keys,
+so a changed limit, library or model file is another rule. Ingestion caches a
+transcript under the rule it was made under; a detector answering under
+another rule is not served it.
 
 The same audio always gets the same answer. A chunk with no samples is `none`.
 Remote transcription asks it before each chunk (profile
