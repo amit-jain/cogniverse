@@ -9,11 +9,15 @@ references an unbound tensor and ranking collapses.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_vespa.search_backend import VespaSearchBackend
+
+SHIPPED_SCHEMAS = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture
@@ -120,6 +124,39 @@ def test_strategy_timeout_forwarded_to_query(backend: VespaSearchBackend) -> Non
         correlation_id="t",
     )
     assert params["timeout"] == "2.0s"
+
+
+def test_a_frame_search_carries_the_budget_its_shipped_ranking_declares(
+    backend: VespaSearchBackend,
+) -> None:
+    """The frame schema's two-phase rankings score every patch of every frame
+    in their first phase and get 10 s; its one-phase binary ranking gets 2 s."""
+    backend._schema_loader = FilesystemSchemaLoader(SHIPPED_SCHEMAS)
+    rankings = backend._load_ranking_strategies()["video_colpali_smol500_mv_frame"]
+    tokens = np.full((2, 320), 0.1, dtype=np.float32)
+
+    sent = {
+        ranking: backend._build_query(
+            query_text="two men play pool",
+            query_embeddings=tokens,
+            rank_config=rankings[ranking],
+            ranking_profile=ranking,
+            schema_name="video_colpali_smol500_mv_frame_acme",
+            limit=10,
+            filters={},
+            correlation_id="t",
+        )
+        for ranking in ("default", "phased", "binary_binary")
+    }
+
+    assert {
+        ranking: (params["ranking"], params["timeout"])
+        for ranking, params in sent.items()
+    } == {
+        "default": ("default", "10.0s"),
+        "phased": ("phased", "10.0s"),
+        "binary_binary": ("binary_binary", "2.0s"),
+    }
 
 
 def test_top_k_above_default_hit_cap_raises_native_limits(

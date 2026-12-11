@@ -182,7 +182,7 @@
         "expression": "max_sim",
         "rerank_count": 100
       },
-      "timeout": 5.0
+      "timeout": 10.0
     },
     {
       "name": "bm25_only",
@@ -272,7 +272,7 @@
         "expression": "max_sim",
         "rerank_count": 100
       },
-      "timeout": 5.0
+      "timeout": 10.0
     },
     {
       "name": "hybrid_float_bm25",
