@@ -161,6 +161,7 @@ FUSED_HYBRIDS = [
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25_no_description"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25_no_description"),
+    ("video_embeddinggemma2_sv_chunk_30s", "hybrid_binary_bm25"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_float_bm25"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_binary_bm25"),
 ]
@@ -173,6 +174,7 @@ TEXT_FIRST_HYBRIDS = [
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_binary_no_description"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float_no_description"),
+    ("video_embeddinggemma2_sv_chunk_30s", "hybrid_bm25_binary"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_binary"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_float"),
 ]

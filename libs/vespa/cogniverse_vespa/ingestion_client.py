@@ -400,40 +400,35 @@ class VespaPyClient:
             self.base_schema_name
         )
 
-        # Process embeddings using internal processor
-        # New Document class stores embeddings directly in embeddings dict
+        # A rank profile can take a float query against stored sign bits
+        # alone, so a format is stored when a profile takes it and the
+        # schema declares its field.
+        float_field = field_names.get("float_field", "embedding")
+        binary_field = field_names.get("binary_field", "embedding_binary")
+        store_float = (
+            required_embeddings["needs_float"] and float_field in self.schema_fields
+        )
+        store_binary = (
+            required_embeddings["needs_binary"] and binary_field in self.schema_fields
+        )
+
         raw_embeddings = None
         if "embedding" in doc.embeddings:
             raw_embeddings = doc.embeddings["embedding"]["data"]
 
         all_processed_embeddings = self._embedding_processor.process_embeddings(
             raw_embeddings,
-            needs_float=required_embeddings.get("needs_float", None),
-            needs_binary=required_embeddings.get("needs_binary", None),
+            needs_float=store_float,
+            needs_binary=store_binary,
         )
 
-        # Map processed embeddings to the correct field names based on ranking strategies
         processed_embeddings = {}
-
-        # Float embeddings
-        if (
-            required_embeddings.get("needs_float", False)
-            and "embedding" in all_processed_embeddings
-        ):
-            float_field = field_names.get("float_field", "embedding")
+        if store_float and "embedding" in all_processed_embeddings:
             processed_embeddings[float_field] = all_processed_embeddings["embedding"]
-            self.logger.debug(f"Adding float embeddings to field '{float_field}'")
-
-        # Binary embeddings
-        if (
-            required_embeddings.get("needs_binary", False)
-            and "embedding_binary" in all_processed_embeddings
-        ):
-            binary_field = field_names.get("binary_field", "embedding_binary")
+        if store_binary and "embedding_binary" in all_processed_embeddings:
             processed_embeddings[binary_field] = all_processed_embeddings[
                 "embedding_binary"
             ]
-            self.logger.debug(f"Adding binary embeddings to field '{binary_field}'")
 
         # Build base fields for all schemas (all use per-document structure now)
         fields = {**processed_embeddings}

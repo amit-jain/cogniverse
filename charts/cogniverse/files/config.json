@@ -1116,6 +1116,63 @@
           "binary_dim": 96
         }
       },
+      "video_embeddinggemma2_sv_chunk_30s": {
+        "type": "video",
+        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Served by the vllm_omni_embed service.",
+        "default_ranking": "default",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "result_granularity": "source",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": true,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "SingleVectorSegmentationStrategy",
+            "params": {
+              "strategy": "chunks",
+              "segment_duration": 30.0,
+              "segment_overlap": 1.0
+            }
+          },
+          "transcription": {
+            "class": "AudioTranscriptionStrategy",
+            "params": {
+              "model": "openai/whisper-large-v3-turbo"
+            }
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "SingleVectorEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "video"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed",
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
+        },
+        "model_specific": {
+          "chunk_duration": 30.0
+        },
+        "schema_config": {
+          "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
       "code_lateon_mv": {
         "type": "code",
         "description": "Source code semantic search with LateOn-Code-edge multi-vector embeddings (48-dim). Tree-sitter AST chunking by function/class/method.",

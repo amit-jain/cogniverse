@@ -211,6 +211,7 @@ curl -X POST http://localhost:9000/admin/tenants \
 | `video_colpali_smol500_mv_frame` | Tomoro ColQwen3 | 320d (multi-vector, 1024 patches) | Frame-based | per-frame |
 | `video_colqwen_omni_mv_chunk_30s` | Tomoro ColQwen3 | 320d (multi-vector, 1024 patches) | Chunk-based | 30s |
 | `video_embeddinggemma2_sv_chunk_6s` | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768d (single-vector) | Chunk-based, 1 fps frames plus audio | 6s |
+| `video_embeddinggemma2_sv_chunk_30s` | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768 sign bits (single-vector, 96 bytes) | Chunk-based, 1 fps frames | 30s |
 
 **Key distinctions:**
 - **Tomoro ColQwen3** — multi-vector patch embeddings (1024 patches per frame/chunk), matched via MaxSim

@@ -1899,14 +1899,23 @@ the schema's available rank profiles (there is no enum). Valid names:
 | `hybrid_float_bm25`, `hybrid_binary_bm25`, `hybrid_bm25_binary`, `hybrid_bm25_float` | Hybrid | Visual + text; embeddings required |
 | `hybrid_*_no_description` variants | Hybrid | Same as above, ignoring the description field |
 
-In the `video_colpali_smol500_mv_frame`, `video_colqwen_omni_mv_chunk_30s` and
-`video_embeddinggemma2_sv_chunk_6s` schemas, `default` inherits `phased`. On the two
+In the `video_colpali_smol500_mv_frame`, `video_colqwen_omni_mv_chunk_30s`,
+`video_embeddinggemma2_sv_chunk_6s` and `video_embeddinggemma2_sv_chunk_30s`
+schemas, `default` inherits `phased`. On the two
 ColQwen3 video schemas its first phase, `max_sim_hamming`, scores every segment
 by binary MaxSim: for each query token, `1 - 2h/320`, where `h` is the Hamming
 distance to the token's nearest patch, summed over the query tokens. The second
 phase reranks the top 100 segments by float MaxSim (`max_sim`). The ColQwen3
 `image_colpali_mv` and `document_visual` schemas rank `default` by
 `max_sim_hamming` alone.
+
+`video_embeddinggemma2_sv_chunk_30s` stores each chunk as the 768 sign bits of
+its vector (`embedding_binary`, 96 bytes) and no float vector. `phased`
+retrieves the nearest chunks by Hamming distance to the query's sign bits and
+reranks the best 100 by the dot product of the float query with each chunk's
+bits unpacked to ±1. The float query is computed per search and never stored.
+Ingestion stores an embedding format when a rank profile takes it and the
+schema declares its field.
 
 The visual-first hybrids (`hybrid_float_bm25`, `hybrid_binary_bm25`, their
 `_no_description` variants, and `hybrid_semantic_bm25` on `audio_content`)

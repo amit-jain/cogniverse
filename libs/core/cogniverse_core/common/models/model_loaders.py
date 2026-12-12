@@ -188,6 +188,25 @@ class ModelLoader(ABC):
 OMNI_VIDEO_FPS = 1
 OMNI_MAX_VIDEO_FRAMES = 32
 
+# The single-vector segmenter's chunk length, its overlap, and the shortest
+# remainder it keeps as a chunk of its own, in seconds.
+SEGMENT_SECONDS = 6.0
+SEGMENT_OVERLAP_SECONDS = 1.0
+MIN_SEGMENT_SECONDS = 2.0
+
+
+def longest_segment_seconds(
+    segment_duration: float,
+    segment_overlap: float,
+    min_segment_duration: float = MIN_SEGMENT_SECONDS,
+) -> float:
+    """The length no chunk of the single-vector segmenter reaches past: a
+    remainder shorter than ``min_segment_duration`` joins the chunk before it,
+    which then runs up to that much past its step."""
+    return max(
+        segment_duration, segment_duration - segment_overlap + min_segment_duration
+    )
+
 
 def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -> str:
     """``[start_time, end_time)`` of a video as a base64 MP4 holding one frame

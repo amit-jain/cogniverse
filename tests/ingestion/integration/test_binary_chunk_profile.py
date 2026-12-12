@@ -1,0 +1,632 @@
+"""The 30-second EmbeddingGemma 2 video profile, stored as sign bits alone.
+
+The production pipeline cuts synthetic videos into chunks, embeds each through
+a test-owned EmbeddingGemma 2 endpoint (OpenAI-compatible ``/v1/embeddings``)
+and feeds the session's Vespa; the search route ranks them. The endpoint
+decodes every clip it is sent, so it knows which chunk of which video it is
+and how many frames it holds: a video's frames carry the second they belong
+to in their luma and the video's number in their chroma.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import socket
+import subprocess
+import tempfile
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+import requests
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from cogniverse_core.common.models.model_loaders import OMNI_QUERY_PROMPT
+from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.inference_specs import get_inference_service_spec
+from cogniverse_runtime.http_errors import (
+    QUERY_ENCODER_RETRY_AFTER_S,
+    QUERY_ENCODER_UNAVAILABLE,
+)
+from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
+from cogniverse_runtime.ingestion.processors.embedding_generator import (
+    embedding_generator_impl,
+)
+from cogniverse_runtime.routers import search as search_router
+from tests.ingestion.integration.conftest import telemetry_without_export
+from tests.utils.vespa_test_helpers import (
+    deploy_tenant_schema,
+    make_config_manager,
+    schema_full_name,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
+
+PROFILE = "video_embeddinggemma2_sv_chunk_30s"
+REPO = Path(__file__).resolve().parents[3]
+SCHEMAS_DIR = REPO / "configs" / "schemas"
+DIM = get_inference_service_spec("vllm_omni_embed").output_dimension
+SIDE = 64
+FRAME_BYTES = SIDE * SIDE * 3 // 2
+
+# name -> (number, seconds); the chunks each is cut into.
+# island ends 1.5 s past its first chunk; a remainder under 2 s joins it.
+VIDEOS = {"harbour": (0, 95), "market": (1, 40), "tunnel": (2, 31), "island": (3, 30.5)}
+CHUNKS = {
+    "harbour": [(0.0, 30.0), (29.0, 59.0), (58.0, 88.0), (87.0, 95.0)],
+    "market": [(0.0, 30.0), (29.0, 40.0)],
+    "tunnel": [(0.0, 30.0), (29.0, 31.0)],
+    "island": [(0.0, 30.5)],
+}
+# The query is positive in every dimension, so a chunk's Hamming distance from
+# it is the number of dimensions the chunk negates, and the float query over
+# the stored bits costs it twice the query's weight in each of them.
+QUERY = "a ferry docking at the pier"
+QUERY_WEIGHTS = {0: 5.0, 4: 0.1, 5: 0.1, 6: 0.1}
+NEGATED = {
+    ("harbour", 0): [0],  # distance 1, costs 10
+    ("harbour", 29): [1],  # distance 1, costs 2
+    ("harbour", 58): list(range(10, 20)),
+    ("harbour", 87): list(range(20, 50)),
+    ("market", 0): [2, 3],  # distance 2, costs 4
+    ("market", 29): [0, 1],
+    ("tunnel", 0): [4, 5, 6],  # distance 3, costs 0.6
+    ("tunnel", 29): list(range(100, 200)),
+    ("island", 0): [],  # the query itself, in another tenant
+}
+NAME_OF = {number: name for name, (number, _) in VIDEOS.items()}
+
+
+def _query_vector() -> np.ndarray:
+    vector = np.ones(DIM, dtype=np.float64)
+    for dim, weight in QUERY_WEIGHTS.items():
+        vector[dim] = weight
+    return vector / np.linalg.norm(vector)
+
+
+def _chunk_vector(name: str, start: int) -> np.ndarray:
+    vector = np.ones(DIM, dtype=np.float64)
+    vector[NEGATED[(name, start)]] = -1.0
+    return vector / np.linalg.norm(vector)
+
+
+def _sign_bits(vector: np.ndarray) -> list[int]:
+    return np.packbits(vector > 0).astype(np.int8).tolist()
+
+
+def _make_video(folder: Path, name: str) -> Path:
+    number, seconds = VIDEOS[name]
+    path = folder / f"{name}.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=black:size={SIDE}x{SIDE}:rate=10:duration={seconds},"
+            f"geq=lum='16+2*mod(floor(N/10),100)':cb={100 + 20 * number}:cr=128",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={seconds}",
+            "-t",
+            str(seconds),
+            "-y",
+            str(path),
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return path
+
+
+def _decode_clip(b64: str) -> tuple[str, int, int]:
+    """The video a posted clip was cut from, the second it starts at and the
+    frames it holds."""
+    with tempfile.TemporaryDirectory() as folder:
+        clip = Path(folder) / "clip.mp4"
+        clip.write_bytes(base64.b64decode(b64))
+        raw = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(clip),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
+                "-",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(-1, FRAME_BYTES)
+    luma = float(frames[0, : SIDE * SIDE].mean())
+    chroma = float(frames[0, SIDE * SIDE : SIDE * SIDE * 5 // 4].mean())
+    return NAME_OF[round((chroma - 100) / 20)], round((luma - 16) / 2), len(frames)
+
+
+class _Omni:
+    """An EmbeddingGemma 2 endpoint answering each chunk and the query with
+    its own vector. ``fail`` names chunks answered 503; ``gate``, when set,
+    holds every chunk request until that many are waiting."""
+
+    def __init__(self) -> None:
+        self.clips: list[tuple[str, int, int, list[str]]] = []
+        self.fail: set[tuple[str, int]] = set()
+        self.gate: threading.Barrier | None = None
+        self._lock = threading.Lock()
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                content = body["messages"][0]["content"]
+                status, payload = owner._answer(content)
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def _answer(self, content: list[dict]) -> tuple[int, dict]:
+        types = [part["type"] for part in content]
+        if types == ["text"]:
+            text = content[0]["text"]
+            if text != f"{OMNI_QUERY_PROMPT}{QUERY}":
+                return 400, {"error": f"unexpected query text {text!r}"}
+            return 200, {"data": [{"embedding": _query_vector().tolist()}]}
+        name, start, frames = _decode_clip(
+            content[0]["video_url"]["url"].split(",", 1)[1]
+        )
+        with self._lock:
+            self.clips.append((name, start, frames, types))
+        if self.gate is not None:
+            self.gate.wait()
+        if (name, start) in self.fail:
+            return 503, {"error": "omni embed overloaded"}
+        return 200, {"data": [{"embedding": _chunk_vector(name, start).tolist()}]}
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
+@contextmanager
+def _omni():
+    endpoint = _Omni()
+    try:
+        yield endpoint
+    finally:
+        endpoint.close()
+
+
+def _config_manager(shared_vespa, endpoint: str):
+    return make_config_manager(
+        shared_vespa,
+        inference_service_urls={
+            "vllm_omni_embed": endpoint,
+            "vllm_asr": "http://127.0.0.1:9",
+            "clap_embed": "http://127.0.0.1:9",
+        },
+    )
+
+
+def _shipped_profile() -> dict:
+    shipped = json.loads((REPO / "configs" / "config.json").read_text())
+    return shipped["backend"]["profiles"][PROFILE]
+
+
+def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipeline:
+    """The production pipeline for the shipped profile, its embedding service
+    resolved to ``endpoint`` as the runtime resolves it."""
+    config_manager = _config_manager(shared_vespa, endpoint)
+    deploy_tenant_schema(
+        shared_vespa,
+        tenant_id=tenant,
+        base_schema_name=PROFILE,
+        config_manager=config_manager,
+    )
+    return VideoIngestionPipeline(
+        tenant_id=tenant,
+        schema_name=PROFILE,
+        config=PipelineConfig(
+            extract_keyframes=False,
+            transcribe_audio=False,
+            generate_descriptions=False,
+            generate_embeddings=True,
+        ),
+        app_config={
+            "backend": {
+                "url": "http://localhost",
+                "port": shared_vespa["http_port"],
+                "config_port": shared_vespa["config_port"],
+                "profiles": {PROFILE: _shipped_profile()},
+            }
+        },
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
+    )
+
+
+def _stored(shared_vespa, tenant: str, name: str) -> dict[str, dict]:
+    """Every document the tenant's schema holds for a video: id -> fields,
+    read back from the document itself."""
+    base = f"http://127.0.0.1:{shared_vespa['http_port']}"
+    schema = schema_full_name(PROFILE, tenant)
+    response = requests.post(
+        f"{base}/search/",
+        json={
+            "yql": f'select * from {schema} where video_id contains "{name}"',
+            "hits": 100,
+        },
+        timeout=30,
+    )
+    assert response.status_code == 200, response.text
+    root = response.json()["root"]
+    assert "errors" not in root, root
+    stored = {}
+    for hit in root.get("children", []):
+        _, namespace, doctype, _, docid = hit["id"].split(":", 4)
+        document = requests.get(
+            f"{base}/document/v1/{namespace}/{doctype}/docid/{docid}",
+            params={"format.tensors": "short-value"},
+            timeout=30,
+        )
+        assert document.status_code == 200, document.text
+        stored[docid] = document.json()["fields"]
+    return stored
+
+
+def _wait_for_count(shared_vespa, tenant: str, expected: int) -> None:
+    base = f"http://127.0.0.1:{shared_vespa['http_port']}"
+    schema = schema_full_name(PROFILE, tenant)
+    count = None
+    for _ in range(120):
+        root = requests.post(
+            f"{base}/search/",
+            json={"yql": f"select * from {schema} where true", "hits": 0},
+            timeout=30,
+        ).json()["root"]
+        count = root["fields"]["totalCount"]
+        if count == expected:
+            return
+        threading.Event().wait(0.5)
+    pytest.fail(f"{schema} holds {count} documents, expected {expected}")
+
+
+@pytest.fixture(scope="module")
+def videos(tmp_path_factory) -> dict[str, Path]:
+    folder = tmp_path_factory.mktemp("binary_chunk_videos")
+    return {name: _make_video(folder, name) for name in VIDEOS}
+
+
+@pytest.fixture(scope="module")
+def corpus(shared_vespa, videos):
+    """Three videos ingested for one tenant and a fourth for another."""
+    tenant = f"binchunk{uuid.uuid4().hex[:8]}:unit"
+    other = f"binother{uuid.uuid4().hex[:8]}:unit"
+    with _omni() as omni:
+        with telemetry_without_export():
+            pipeline = _pipeline(shared_vespa, tenant, omni.url)
+            for name in ("harbour", "market", "tunnel"):
+                asyncio.run(pipeline.process_video_async_with_strategies(videos[name]))
+            other_pipeline = _pipeline(shared_vespa, other, omni.url)
+            asyncio.run(
+                other_pipeline.process_video_async_with_strategies(videos["island"])
+            )
+        _wait_for_count(shared_vespa, tenant, 8)
+        _wait_for_count(shared_vespa, other, 1)
+        QueryEncoderFactory._encoder_cache.clear()
+        try:
+            yield {"tenant": tenant, "other": other, "omni": omni}
+        finally:
+            QueryEncoderFactory._encoder_cache.clear()
+
+
+def _client(config_manager):
+    app = FastAPI()
+    app.include_router(search_router.router, prefix="/search")
+    app.dependency_overrides[search_router.get_config_manager_dependency] = lambda: (
+        config_manager
+    )
+    app.dependency_overrides[search_router.get_schema_loader_dependency] = lambda: (
+        FilesystemSchemaLoader(SCHEMAS_DIR)
+    )
+    return TestClient(app)
+
+
+@pytest.fixture
+def client(shared_vespa, corpus):
+    async def tenant_is_registered(_tenant_id: str) -> None:
+        return None
+
+    with patch.object(search_router, "assert_tenant_exists", tenant_is_registered):
+        with _client(_config_manager(shared_vespa, corpus["omni"].url)) as test_client:
+            yield test_client
+
+
+def _search(client, tenant: str, **extra) -> list[tuple]:
+    """Each source the search returns with its best chunk's span."""
+    response = client.post(
+        "/search/",
+        json={"query": QUERY, "profile": PROFILE, "tenant_id": tenant, **extra},
+    )
+    assert response.status_code == 200, response.text
+    return [
+        (
+            row["source_id"],
+            row["matched_segments"][0]["start_time"],
+            row["matched_segments"][0]["end_time"],
+        )
+        for row in response.json()["results"]
+    ]
+
+
+def test_each_chunk_is_sent_as_its_frames_alone(corpus):
+    assert sorted(corpus["omni"].clips) == sorted(
+        (name, int(start), frames, ["video_url"])
+        for name, frames_per_chunk in {
+            "harbour": [30, 30, 30, 8],
+            "market": [30, 11],
+            "tunnel": [30, 2],
+            "island": [31],
+        }.items()
+        for (start, _), frames in zip(CHUNKS[name], frames_per_chunk, strict=True)
+    )
+
+
+def test_a_chunk_is_stored_as_its_sign_bits_alone(shared_vespa, corpus):
+    stored = _stored(shared_vespa, corpus["tenant"], "harbour")
+
+    assert sorted(stored) == [f"harbour_seg_{index}" for index in range(4)]
+    assert {
+        doc_id: (
+            fields["embedding_binary"],
+            fields["start_time"],
+            fields["end_time"],
+        )
+        for doc_id, fields in stored.items()
+    } == {
+        f"harbour_seg_{index}": (
+            _sign_bits(_chunk_vector("harbour", int(start))),
+            start,
+            end,
+        )
+        for index, (start, end) in enumerate(CHUNKS["harbour"])
+    }
+    assert [len(fields["embedding_binary"]) for fields in stored.values()] == ([96] * 4)
+    assert {name for fields in stored.values() for name in fields} == {
+        "creation_timestamp",
+        "embedding_binary",
+        "end_time",
+        "segment_id",
+        "source_url",
+        "start_time",
+        "video_id",
+        "video_title",
+    }
+
+
+def test_the_float_query_reranks_the_nearest_chunks(client, corpus):
+    # Float query over the stored bits: tunnel loses 0.6, harbour's second
+    # chunk 2, market 4. harbour's first chunk is as near in bits as its
+    # second and loses 10.
+    assert _search(client, corpus["tenant"]) == [
+        ("tunnel", 0.0, 30.0),
+        ("harbour", 29.0, 59.0),
+        ("market", 0.0, 30.0),
+    ]
+
+
+def test_binary_ranking_alone_orders_by_hamming_distance(client, corpus):
+    assert [
+        source
+        for source, _, _ in _search(client, corpus["tenant"], strategy="binary_binary")
+    ] == ["harbour", "market", "tunnel"]
+
+
+def test_another_tenants_chunks_are_never_returned(client, corpus):
+    # island's first chunk is the query vector itself.
+    assert _search(client, corpus["other"]) == [("island", 0.0, 30.5)]
+    assert [source for source, _, _ in _search(client, corpus["tenant"])] == [
+        "tunnel",
+        "harbour",
+        "market",
+    ]
+
+
+def test_searches_in_flight_together_return_what_they_return_alone(client, corpus):
+    requests_ = [
+        {"strategy": strategy, "top_k": top_k}
+        for strategy in ("default", "binary_binary", "float_binary", "phased")
+        for top_k in (1, 3)
+    ]
+    alone = [_search(client, corpus["tenant"], **request) for request in requests_]
+    barrier = threading.Barrier(len(requests_))
+
+    def run(request: dict):
+        barrier.wait()
+        return _search(client, corpus["tenant"], **request)
+
+    with ThreadPoolExecutor(len(requests_)) as pool:
+        together = list(pool.map(run, requests_))
+
+    assert together == alone
+    assert [len(result) for result in alone] == [1, 3] * 4
+
+
+def _dead_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_a_down_embedder_fails_the_search_naming_the_service(shared_vespa, corpus):
+    tenant = f"bindown{uuid.uuid4().hex[:8]}:unit"
+    down = _config_manager(shared_vespa, f"http://127.0.0.1:{_dead_port()}")
+    deploy_tenant_schema(
+        shared_vespa, tenant_id=tenant, base_schema_name=PROFILE, config_manager=down
+    )
+
+    async def tenant_is_registered(_tenant_id: str) -> None:
+        return None
+
+    try:
+        with patch.object(search_router, "assert_tenant_exists", tenant_is_registered):
+            with _client(down) as client:
+                response = client.post(
+                    "/search/",
+                    json={"query": QUERY, "profile": PROFILE, "tenant_id": tenant},
+                )
+    finally:
+        _config_manager(shared_vespa, corpus["omni"].url)
+
+    assert (response.status_code, response.headers["Retry-After"]) == (
+        503,
+        str(QUERY_ENCODER_RETRY_AFTER_S),
+    )
+    assert response.json() == {
+        "detail": {
+            "error": QUERY_ENCODER_UNAVAILABLE,
+            "dependency": "query_encoder",
+            "profile": PROFILE,
+            "strategy": None,
+            "service": "vllm_omni_embed",
+            "failure": "InferenceServiceUnavailableError",
+            "retry_after_s": QUERY_ENCODER_RETRY_AFTER_S,
+            "message": (
+                f"The query encoder for profile '{PROFILE}' is unavailable: "
+                "inference service 'vllm_omni_embed' did not serve the request "
+                "(InferenceServiceUnavailableError). "
+                f"Retry after {QUERY_ENCODER_RETRY_AFTER_S}s."
+            ),
+        }
+    }
+
+
+def _generator(shared_vespa, tenant: str, endpoint: str):
+    config_manager = _config_manager(shared_vespa, endpoint)
+    deploy_tenant_schema(
+        shared_vespa,
+        tenant_id=tenant,
+        base_schema_name=PROFILE,
+        config_manager=config_manager,
+    )
+    backend = BackendRegistry.get_instance().get_ingestion_backend(
+        name="vespa",
+        tenant_id=tenant,
+        config={
+            "backend": {
+                "url": "http://localhost",
+                "port": shared_vespa["http_port"],
+                "config_port": shared_vespa["config_port"],
+            }
+        },
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
+    )
+    return embedding_generator_impl.EmbeddingGeneratorImpl(
+        {**_shipped_profile(), "remote_inference_url": endpoint},
+        backend_client=backend,
+    )
+
+
+def _embed(generator, video: Path, name: str):
+    return generator.generate_embeddings(
+        {
+            "video_id": name,
+            "video_path": str(video),
+            "segments": [
+                {"start_time": start, "end_time": end} for start, end in CHUNKS[name]
+            ],
+        },
+        Path(tempfile.gettempdir()),
+    )
+
+
+def test_a_chunk_that_fails_is_named_and_a_second_run_completes_the_video(
+    shared_vespa, videos
+):
+    tenant = f"binfail{uuid.uuid4().hex[:8]}:unit"
+    with _omni() as omni:
+        generator = _generator(shared_vespa, tenant, omni.url)
+        omni.fail = {("harbour", 58)}
+        failed = _embed(generator, videos["harbour"], "harbour")
+        after_failure = sorted(_stored(shared_vespa, tenant, "harbour"))
+        omni.fail = set()
+        retried = _embed(generator, videos["harbour"], "harbour")
+
+    assert [(error["segment_id"], error["error_type"]) for error in failed.errors] == [
+        ("harbour_seg_2", "HTTPError")
+    ]
+    assert failed.errors[0]["error"].startswith(
+        f"Time segment embedding failed for {videos['harbour']}: "
+        f"InferenceServiceUnavailableError: vllm_omni_embed at {omni.url} "
+        'failed (503): {"error": "omni embed overloaded"}'
+    )
+    assert (failed.documents_fed, after_failure) == (
+        3,
+        ["harbour_seg_0", "harbour_seg_1", "harbour_seg_3"],
+    )
+    assert (retried.documents_fed, retried.errors) == (4, [])
+    stored = _stored(shared_vespa, tenant, "harbour")
+    assert {
+        doc_id: fields["embedding_binary"] for doc_id, fields in stored.items()
+    } == {
+        f"harbour_seg_{index}": _sign_bits(_chunk_vector("harbour", int(start)))
+        for index, (start, _) in enumerate(CHUNKS["harbour"])
+    }
+
+
+def test_one_video_embedded_four_times_at_once_is_stored_once(shared_vespa, videos):
+    tenant = f"binsame{uuid.uuid4().hex[:8]}:unit"
+    with _omni() as omni:
+        generator = _generator(shared_vespa, tenant, omni.url)
+        # Every run's first chunk waits until all four are in flight.
+        omni.gate = threading.Barrier(4, timeout=120)
+
+        def run(_):
+            result = _embed(generator, videos["market"], "market")
+            return result.documents_fed, result.errors
+
+        with ThreadPoolExecutor(4) as pool:
+            first = pool.submit(run, 0)
+            others = [pool.submit(run, slot) for slot in range(1, 4)]
+            outcomes = [first.result(), *(future.result() for future in others)]
+
+    assert outcomes == [(2, [])] * 4
+    assert sorted(omni.clips) == sorted(
+        [("market", 0, 30, ["video_url"]), ("market", 29, 11, ["video_url"])] * 4
+    )
+    _wait_for_count(shared_vespa, tenant, 2)
+    stored = _stored(shared_vespa, tenant, "market")
+    assert {
+        doc_id: fields["embedding_binary"] for doc_id, fields in stored.items()
+    } == {
+        f"market_seg_{index}": _sign_bits(_chunk_vector("market", int(start)))
+        for index, (start, _) in enumerate(CHUNKS["market"])
+    }

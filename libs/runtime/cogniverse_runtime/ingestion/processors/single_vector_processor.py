@@ -21,6 +21,11 @@ from typing import Any, Literal
 
 import cv2
 
+from cogniverse_core.common.models.model_loaders import (
+    MIN_SEGMENT_SECONDS,
+    SEGMENT_OVERLAP_SECONDS,
+    SEGMENT_SECONDS,
+)
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
 
 from ..processor_base import BaseProcessor
@@ -99,9 +104,9 @@ class SingleVectorVideoProcessor(BaseProcessor):
         self,
         logger: logging.Logger,
         strategy: Literal["chunks", "windows", "global"] = "chunks",
-        segment_duration: float = 6.0,
-        segment_overlap: float = 1.0,
-        min_segment_duration: float = 2.0,
+        segment_duration: float = SEGMENT_SECONDS,
+        segment_overlap: float = SEGMENT_OVERLAP_SECONDS,
+        min_segment_duration: float = MIN_SEGMENT_SECONDS,
         cache: Any | None = None,
         **kwargs,
     ):

@@ -165,6 +165,7 @@ class ProfileValidator:
         errors.extend(self._validate_extra_config(profile.extra_config))
         errors.extend(self._validate_transcription_services(profile.extra_config))
         errors.extend(self._validate_strategies(profile.strategies))
+        errors.extend(self._validate_video_chunk_frames(profile))
         errors.extend(self._validate_embedding_dimensions(profile))
         errors.extend(self._validate_rankings(profile))
 
@@ -500,6 +501,54 @@ class ProfileValidator:
                 )
 
         return errors
+
+    @staticmethod
+    def _validate_video_chunk_frames(profile: "BackendProfileConfig") -> List[str]:
+        """A video chunk sent to EmbeddingGemma 2 holds no more frames than
+        the server reads: it drops the rest without an error, so a longer
+        chunk would be embedded from its opening frames alone."""
+        from cogniverse_core.common.models.model_loaders import (
+            OMNI_MAX_VIDEO_FRAMES,
+            OMNI_VIDEO_FPS,
+            SEGMENT_OVERLAP_SECONDS,
+            SEGMENT_SECONDS,
+            longest_segment_seconds,
+        )
+
+        modalities = profile.extra_config.get("modalities") or []
+        if profile.model_loader != "embeddinggemma2" or "video" not in modalities:
+            return []
+        segmentation = (profile.strategies or {}).get("segmentation")
+        if not isinstance(segmentation, dict):
+            return []
+        params = segmentation.get("params") or {}
+        limit = OMNI_MAX_VIDEO_FRAMES / OMNI_VIDEO_FPS
+        reads = (
+            f"the embedder reads at most {OMNI_MAX_VIDEO_FRAMES} frames of a "
+            f"chunk at {OMNI_VIDEO_FPS} fps"
+        )
+        if params.get("strategy", "chunks") == "global":
+            return [
+                f"segmentation strategy 'global' embeds a whole video as one "
+                f"chunk, and {reads}; use chunks of at most {limit:g} s"
+            ]
+        try:
+            longest = longest_segment_seconds(
+                float(params.get("segment_duration", SEGMENT_SECONDS)),
+                float(params.get("segment_overlap", SEGMENT_OVERLAP_SECONDS)),
+            )
+        except (TypeError, ValueError):
+            return [
+                "segmentation segment_duration and segment_overlap must be "
+                f"numbers, got {params.get('segment_duration')!r} and "
+                f"{params.get('segment_overlap')!r}"
+            ]
+        if longest > limit:
+            return [
+                f"segmentation can cut a chunk of up to {longest:g} s, and "
+                f"{reads}; the longest chunk must not exceed {limit:g} s"
+            ]
+        return []
 
     def _strategy_class_exists(self, class_name: str) -> bool:
         """Whether ``class_name`` is a registered ingestion strategy (the

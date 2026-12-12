@@ -52,6 +52,7 @@ def shipped_profile(
     process_type: str | None = None,
     extract_keyframes: bool | None = None,
     model_loader: str | None = None,
+    modalities: tuple[str, ...] | None = None,
 ) -> BackendProfileConfig:
     """Select one shipped profile by capabilities and resolve its base schema."""
     profiles = {
@@ -71,6 +72,10 @@ def shipped_profile(
             or profile.pipeline_config.get("extract_keyframes") == extract_keyframes
         )
         and (model_loader is None or profile.model_loader == model_loader)
+        and (
+            modalities is None
+            or tuple(profile.extra_config.get("modalities") or ()) == modalities
+        )
     }
     if len(matches) != 1:
         criteria = {
@@ -79,6 +84,7 @@ def shipped_profile(
             "process_type": process_type,
             "extract_keyframes": extract_keyframes,
             "model_loader": model_loader,
+            "modalities": modalities,
         }
         raise ValueError(
             f"Expected exactly one shipped profile for {criteria}; "

@@ -188,6 +188,7 @@ def config_manager(vespa_instance):
         profile_type="video",
         embedding_type="single_vector",
         model_loader="embeddinggemma2",
+        modalities=("video", "audio"),
     )
     cm.add_backend_profile(
         dataclasses.replace(single_vector_video, profile_name="test_embeddinggemma2"),

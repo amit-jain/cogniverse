@@ -742,6 +742,7 @@ _TEXT_FIRST = {
         "hybrid_bm25_binary_no_description",
         "hybrid_bm25_float_no_description",
     ],
+    "video_embeddinggemma2_sv_chunk_30s": ["hybrid_bm25_binary"],
     "video_embeddinggemma2_sv_chunk_6s": ["hybrid_bm25_binary", "hybrid_bm25_float"],
 }
 

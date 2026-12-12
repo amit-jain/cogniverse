@@ -704,6 +704,7 @@ _MODALITY_FIXTURES = [
             profile_type="video",
             embedding_type="single_vector",
             model_loader="embeddinggemma2",
+            modalities=("video", "audio"),
         ).schema_name,
         "content_backrefs_video_chunk.json",
         id="video_chunk",

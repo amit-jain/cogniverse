@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cogniverse_core.common.media import DEFAULT_VIDEO_EXTENSIONS
+from cogniverse_core.common.models.model_loaders import (
+    SEGMENT_OVERLAP_SECONDS,
+    SEGMENT_SECONDS,
+)
 from cogniverse_foundation.config.unified_config import transcription_services_error
 
 from .processor_base import BaseStrategy
@@ -142,8 +146,8 @@ class SingleVectorSegmentationStrategy(BaseStrategy):
     def __init__(
         self,
         strategy: Literal["chunks", "windows", "global"] = "chunks",
-        segment_duration: float = 6.0,
-        segment_overlap: float = 1.0,
+        segment_duration: float = SEGMENT_SECONDS,
+        segment_overlap: float = SEGMENT_OVERLAP_SECONDS,
     ):
         self.strategy = strategy
         self.segment_duration = segment_duration

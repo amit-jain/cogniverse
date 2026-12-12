@@ -7,6 +7,7 @@ Sets up BACKEND_URL environment variable required by BootstrapConfig.
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -165,8 +166,8 @@ def pytest_collection_modifyitems(config, items):
             )
 
 
-@pytest.fixture(autouse=True)
-def _test_owned_telemetry():
+@contextmanager
+def telemetry_without_export():
     """Keep pipeline/worker span export off the default localhost:4317.
 
     The real ingestion paths call ``get_telemetry_manager()``; without a
@@ -188,12 +189,20 @@ def _test_owned_telemetry():
     if telemetry_manager_module._telemetry_manager is None:
         installed = TelemetryManager(TelemetryConfig(enabled=False))
         telemetry_manager_module._telemetry_manager = installed
-    yield
-    if (
-        installed is not None
-        and telemetry_manager_module._telemetry_manager is installed
-    ):
-        telemetry_manager_module._telemetry_manager = None
+    try:
+        yield
+    finally:
+        if (
+            installed is not None
+            and telemetry_manager_module._telemetry_manager is installed
+        ):
+            telemetry_manager_module._telemetry_manager = None
+
+
+@pytest.fixture(autouse=True)
+def _test_owned_telemetry():
+    with telemetry_without_export():
+        yield
 
 
 # Re-export the canonical session-scoped Vespa from the project root.

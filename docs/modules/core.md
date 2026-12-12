@@ -2838,6 +2838,12 @@ not name a profile field. `default_ranking` must name a rank profile of the
 profile's schema template and is required when the template has several, and
 `search_strategies` must list two or more
 distinct ones (the legs an ensemble search runs for the profile).
+An `embeddinggemma2` profile that embeds video is refused when its
+segmentation can cut a chunk longer than 32 s
+(`model_loaders.longest_segment_seconds`: `segment_duration`, or
+`segment_duration - segment_overlap + 2` when a short remainder joins the
+last chunk) or uses the `global` strategy, since the embedder reads at most
+32 frames of a chunk at 1 fps.
 
 ### FilesystemSchemaLoader (schemas/filesystem_loader.py)
 

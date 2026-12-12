@@ -688,6 +688,161 @@ class TestStrategyValidation:
         assert not errors  # Warning only, not an error
 
 
+def _omni_video_profile(
+    params: dict, modalities: tuple[str, ...] = ("video",)
+) -> BackendProfileConfig:
+    return BackendProfileConfig.from_dict(
+        "clips",
+        {
+            "type": "video",
+            "schema_name": "video_test",
+            "embedding_model": "google/embeddinggemma-2",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
+            "modalities": list(modalities),
+            "strategies": {
+                "segmentation": {
+                    "class": "SingleVectorSegmentationStrategy",
+                    "params": params,
+                }
+            },
+        },
+    )
+
+
+class TestVideoChunkFrames:
+    """EmbeddingGemma 2 reads at most 32 frames of a chunk, at 1 fps."""
+
+    @pytest.mark.parametrize(
+        "params",
+        (
+            {"segment_duration": 30.0, "segment_overlap": 1.0},
+            # A remainder under 2 s joins the chunk before it: just under 32 s.
+            {"segment_duration": 31.0, "segment_overlap": 1.0},
+            {"segment_duration": 32.0, "segment_overlap": 2.0},
+            {"strategy": "windows", "segment_duration": 6.0, "segment_overlap": 1.0},
+            {},
+        ),
+        ids=("30s", "31s", "32s-overlap-2", "6s-windows", "defaults"),
+    )
+    def test_chunks_within_the_frame_cap_pass(self, validator, params):
+        assert validator._validate_video_chunk_frames(_omni_video_profile(params)) == []
+
+    @pytest.mark.parametrize(
+        ("params", "longest"),
+        (
+            ({"segment_duration": 33.0, "segment_overlap": 1.0}, "34"),
+            ({"segment_duration": 32.0, "segment_overlap": 1.0}, "33"),
+            ({"segment_duration": 31.5, "segment_overlap": 1.0}, "32.5"),
+            ({"segment_duration": 40.0, "segment_overlap": 10.0}, "40"),
+        ),
+        ids=("33s", "32s", "31.5s", "40s"),
+    )
+    def test_a_chunk_past_the_frame_cap_is_refused(self, validator, params, longest):
+        assert validator._validate_video_chunk_frames(_omni_video_profile(params)) == [
+            f"segmentation can cut a chunk of up to {longest} s, and the embedder "
+            "reads at most 32 frames of a chunk at 1 fps; the longest chunk must "
+            "not exceed 32 s"
+        ]
+
+    def test_a_whole_video_as_one_chunk_is_refused(self, validator):
+        assert validator._validate_video_chunk_frames(
+            _omni_video_profile({"strategy": "global"})
+        ) == [
+            "segmentation strategy 'global' embeds a whole video as one chunk, "
+            "and the embedder reads at most 32 frames of a chunk at 1 fps; use "
+            "chunks of at most 32 s"
+        ]
+
+    def test_a_chunk_length_that_is_not_a_number_is_refused(self, validator):
+        assert validator._validate_video_chunk_frames(
+            _omni_video_profile({"segment_duration": "long", "segment_overlap": 1.0})
+        ) == [
+            "segmentation segment_duration and segment_overlap must be numbers, "
+            "got 'long' and 1.0"
+        ]
+
+    def test_only_video_sent_to_the_embedder_is_held_to_the_cap(self, validator):
+        long_chunks = {"segment_duration": 60.0, "segment_overlap": 1.0}
+        audio_only = _omni_video_profile(long_chunks, modalities=("audio",))
+        other_loader = _omni_video_profile(long_chunks)
+        other_loader.model_loader = "colqwen"
+
+        assert [
+            validator._validate_video_chunk_frames(profile)
+            for profile in (audio_only, other_loader)
+        ] == [[], []]
+
+    def test_full_validation_reports_the_chunk_length(self, validator, valid_profile):
+        profile = _omni_video_profile(
+            {"segment_duration": 33.0, "segment_overlap": 1.0}
+        )
+        profile.schema_name = valid_profile.schema_name
+
+        assert [
+            error
+            for error in validator.validate_profile(profile, "acme:prod")
+            if "frames" in error
+        ] == [
+            "segmentation can cut a chunk of up to 34 s, and the embedder reads "
+            "at most 32 frames of a chunk at 1 fps; the longest chunk must not "
+            "exceed 32 s"
+        ]
+
+    def test_every_shipped_profile_cuts_chunks_within_the_cap(self, validator):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        for config_file in SHIPPED_CONFIG_FILES[:2]:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            held = {
+                name: validator._validate_video_chunk_frames(
+                    BackendProfileConfig.from_dict(name, profile)
+                )
+                for name, profile in profiles.items()
+                if profile.get("model_loader") == "embeddinggemma2"
+                and "video" in (profile.get("modalities") or [])
+            }
+            assert held == {
+                "video_embeddinggemma2_sv_chunk_6s": [],
+                "video_embeddinggemma2_sv_chunk_30s": [],
+            }, config_file
+
+    def test_the_bound_is_the_longest_chunk_the_segmenter_cuts(self):
+        """Every duration from 1 s to 200 s in 0.1 s steps, for three shapes."""
+        import logging
+
+        from cogniverse_core.common.models.model_loaders import (
+            longest_segment_seconds,
+        )
+        from cogniverse_runtime.ingestion.processors.single_vector_processor import (
+            SingleVectorVideoProcessor,
+        )
+
+        observed = {}
+        for duration, overlap in ((30.0, 1.0), (6.0, 1.0), (32.0, 2.0)):
+            segmenter = SingleVectorVideoProcessor(
+                logging.getLogger("test"),
+                segment_duration=duration,
+                segment_overlap=overlap,
+            )
+            longest = max(
+                end - start
+                for tenth in range(10, 2001)
+                for start, end in segmenter._calculate_segment_boundaries(tenth / 10)
+            )
+            observed[(duration, overlap)] = (
+                round(longest, 1),
+                longest_segment_seconds(duration, overlap),
+            )
+
+        # A remainder of 1.9 s joins a chunk that has already stepped on.
+        assert observed == {
+            (30.0, 1.0): (30.9, 31.0),
+            (6.0, 1.0): (6.9, 7.0),
+            (32.0, 2.0): (32.0, 32.0),
+        }
+
+
 class TestUniquenessValidation:
     """Test profile uniqueness validation."""
 
@@ -1068,6 +1223,7 @@ class TestRankingValidation:
             "lateon_mv": ("default", None),
             "video_colqwen_omni_mv_chunk_30s": ("default", None),
             "video_embeddinggemma2_sv_chunk_6s": ("default", None),
+            "video_embeddinggemma2_sv_chunk_30s": ("default", None),
             "code_lateon_mv": ("float_float", None),
             "wiki_semantic": ("hybrid", None),
         }

@@ -166,6 +166,7 @@ def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipelin
         inference_service_urls={
             "vllm_omni_embed": endpoint,
             "vllm_asr": "http://127.0.0.1:9",
+            "clap_embed": "http://127.0.0.1:9",
         },
     )
     deploy_tenant_schema(

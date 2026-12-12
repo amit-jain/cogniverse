@@ -502,6 +502,7 @@ class TestSourceIdentityAttribute:
             "lateon_mv": "text_id",
             "video_colpali_smol500_mv_frame": "video_id",
             "video_colqwen_omni_mv_chunk_30s": "video_id",
+            "video_embeddinggemma2_sv_chunk_30s": "video_id",
             "video_embeddinggemma2_sv_chunk_6s": "video_id",
             "wiki_pages": "doc_id",
         }

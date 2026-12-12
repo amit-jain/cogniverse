@@ -25,7 +25,7 @@ from cogniverse_core.common.models.whisper_transcription import wav_bytes
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion.processors.served_model import ServedModelUnavailable
 from cogniverse_runtime.ingestion.processors.vlm_descriptor import VLMDescriptor
-from tests.utils.voice_detection_http import ScriptedVoiceDetector
+from tests.utils.voice_detection_http import SCRIPTED_RULE, ScriptedVoiceDetector
 
 pytestmark = [pytest.mark.unit]
 
@@ -370,7 +370,8 @@ class TestColdAsrEndpointDiscovery:
                 voice_endpoint=detector.url,
             )
 
-            transcript = processor._transcribe_remote(Path("clip.mp4"), "clip")
+            rule = processor.voice_rule(Path("clip.mp4"))
+            transcript = processor._transcribe_remote(Path("clip.mp4"), "clip", rule)
 
         assert server.transcribe_models_seen == ["openai/whisper-large-v3-turbo"]
         assert transcript == {
@@ -385,4 +386,5 @@ class TestColdAsrEndpointDiscovery:
                 {"chunk_index": 0, "start_s": 0.0, "end_s": 2.0, "heard": "speech"}
             ],
             "dropped_chunks": [],
+            "voice_rule": SCRIPTED_RULE,
         }

@@ -194,6 +194,7 @@ class TestSchemaNameAuthority:
             profile_type="video",
             embedding_type="single_vector",
             model_loader="embeddinggemma2",
+            modalities=("video", "audio"),
         )
         schema = load_raw_schema_json(profile.schema_name)
         fields = {

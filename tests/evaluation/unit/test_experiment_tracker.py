@@ -180,6 +180,16 @@ class TestExperimentTracker:
                 ],
             },
             {
+                "profile": "video_embeddinggemma2_sv_chunk_30s",
+                "strategies": [
+                    ("bm25_only", "Text Only"),
+                    ("binary_binary", "Binary"),
+                    ("float_binary", "Float-Binary"),
+                    ("phased", "Phased"),
+                    ("hybrid_binary_bm25", "Hybrid + Desc"),
+                ],
+            },
+            {
                 "profile": "code_lateon_mv",
                 "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
             },
@@ -266,6 +276,7 @@ class TestExperimentTracker:
             "lateon_mv",
             "video_colqwen_omni_mv_chunk_30s",
             "video_embeddinggemma2_sv_chunk_6s",
+            "video_embeddinggemma2_sv_chunk_30s",
             "code_lateon_mv",
             "tenant_lateon",
         ]

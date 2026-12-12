@@ -15,6 +15,7 @@ def test_selects_shipped_video_by_capabilities(tmp_path, monkeypatch, change_cwd
         profile_type="video",
         embedding_type="single_vector",
         model_loader="embeddinggemma2",
+        modalities=("video", "audio"),
     )
     source = json.loads(helpers._PROFILES_PATH.read_text())["backend"]["profiles"]
     expected = {
@@ -23,6 +24,7 @@ def test_selects_shipped_video_by_capabilities(tmp_path, monkeypatch, change_cwd
         if value["type"] == "video"
         and value["embedding_type"] == "single_vector"
         and value["model_loader"] == "embeddinggemma2"
+        and value["modalities"] == ["video", "audio"]
     }
     assert {profile.profile_name: profile.to_dict()} == expected
     assert (
@@ -172,7 +174,8 @@ def test_rejects_missing_or_ambiguous_capabilities(profile_catalog, names):
     assert str(error.value) == (
         "Expected exactly one shipped profile for "
         "{'profile_type': 'video', 'embedding_type': 'single_vector', "
-        "'process_type': None, 'extract_keyframes': None, 'model_loader': None}; "
+        "'process_type': None, 'extract_keyframes': None, 'model_loader': None, "
+        "'modalities': None}; "
         f"matched {sorted(names)!r}"
     )
 

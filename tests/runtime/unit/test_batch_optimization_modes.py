@@ -1533,6 +1533,7 @@ class TestProfileSelectionTrainingExamples:
                 profile_type="video",
                 embedding_type="single_vector",
                 model_loader="embeddinggemma2",
+                modalities=("video", "audio"),
             ).to_dict(),
         )
         config_manager = ConfigManager(store=InMemoryConfigStore())
@@ -5893,6 +5894,7 @@ class TestProfileSelectionOptimization:
             "lateon_mv": "title",
             "video_colqwen_omni_mv_chunk_30s": "video_title",
             "video_embeddinggemma2_sv_chunk_6s": "video_title",
+            "video_embeddinggemma2_sv_chunk_30s": "video_title",
             "code_lateon_mv": "chunk_name",
             "wiki_semantic": "title",
         }

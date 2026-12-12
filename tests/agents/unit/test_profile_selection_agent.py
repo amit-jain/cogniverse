@@ -468,6 +468,7 @@ class TestProfileSelectionAgent:
                 profile_type="video",
                 embedding_type="single_vector",
                 model_loader="embeddinggemma2",
+                modalities=("video", "audio"),
             ).to_dict(),
         )
         profile_agent.deps.available_profiles = [

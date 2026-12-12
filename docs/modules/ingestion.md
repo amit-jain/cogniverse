@@ -1178,7 +1178,9 @@ requirements = strategy.get_required_processors()
 
 A segment reaches the embedding service as its frames at one per second, the
 rate the omni server's `--media-io-kwargs` samples at; the server reads at
-most 32 frames of it. Storage follows the schema: a
+most 32 frames of it, and `ProfileValidator` refuses an EmbeddingGemma 2
+video profile whose longest chunk exceeds 32 s. A profile whose `modalities`
+is `["video"]` sends the frames without the chunk's audio. Storage follows the schema: a
 one-vector schema stores one document per chunk, and only a `global`
 segmentation stores one document per video.
 

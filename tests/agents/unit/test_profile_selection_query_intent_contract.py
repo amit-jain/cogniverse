@@ -61,6 +61,7 @@ def _profile_selection_example_profiles() -> dict[str, str]:
             profile_type="video",
             embedding_type="single_vector",
             model_loader="embeddinggemma2",
+            modalities=("video", "audio"),
         ).to_dict(),
     )
     config_manager = ConfigManager(store=InMemoryConfigStore())

@@ -116,7 +116,7 @@ Checkpoint + resume for long-running optimization / auto-eval workflows in `cogn
 Vector representation of content for similarity search. Different models produce different dimensions (128, 768, 1024).
 
 ### EmbeddingGemma 2
-Single-vector embedding model (`google/embeddinggemma-2`, 768-dim) that places text, video and audio in one space. Served by `vllm_omni_embed`; used by the `video_embeddinggemma2_sv_chunk_6s` and `audio_embeddinggemma2` profiles.
+Single-vector embedding model (`google/embeddinggemma-2`, 768-dim) that places text, video and audio in one space. Served by `vllm_omni_embed`; used by the `video_embeddinggemma2_sv_chunk_6s`, `video_embeddinggemma2_sv_chunk_30s` and `audio_embeddinggemma2` profiles.
 
 ### EmbeddingGenerator
 Embedding subsystem that generates embeddings and feeds them to backends, handling multi-vector and single-vector strategies. The concrete implementation is `EmbeddingGeneratorImpl`, constructed via `EmbeddingGeneratorFactory` / `create_embedding_generator`.

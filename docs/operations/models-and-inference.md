@@ -293,7 +293,8 @@ Video is sampled at one frame per second. Queries carry the prompt
 since the model takes task prefixes on text only. Without `add_special_tokens` vLLM's chat path drops BOS and EOS and the
 vectors drift from the model's own encoding. Used by the
 `video_embeddinggemma2_sv_chunk_6s` profile (each 6 s chunk's frames and audio
-in one input) and the `audio_embeddinggemma2` profile (one vector per audio
+in one input), the `video_embeddinggemma2_sv_chunk_30s` profile (each 30 s
+chunk's frames) and the `audio_embeddinggemma2` profile (one vector per audio
 window of at most 10 s).
 
 ---

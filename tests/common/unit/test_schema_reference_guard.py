@@ -84,7 +84,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/backends/unit/test_build_query_inputs.py": (
         "Injected query strategy, tenant identities and tenant schema names",
-        "agent_memories_acme_acme video_colpali video_embeddinggemma2_acme_acme video_frame video_frame_acme_acme",
+        "agent_memories_acme_acme video_colpali video_colpali_smol500_mv_frame_acme video_embeddinggemma2_acme_acme video_frame video_frame_acme_acme",
     ),
     "tests/backends/unit/test_delete_schema_suffix_guard.py": (
         "Synthetic registry rows and deletion failures",
