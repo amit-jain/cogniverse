@@ -763,6 +763,75 @@ def _omni_video_profile(
     )
 
 
+def _omni_image_profile(modalities: list[str] | None) -> BackendProfileConfig:
+    config = {
+        "type": "image",
+        "schema_name": "image_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+    }
+    if modalities is not None:
+        config["modalities"] = modalities
+    return BackendProfileConfig.from_dict("pictures", config)
+
+
+class TestImageModality:
+    """An EmbeddingGemma 2 image profile names the image modality."""
+
+    def test_an_image_profile_without_the_image_modality_is_refused(
+        self, validator, valid_profile
+    ):
+        check = validator._validate_image_modality
+
+        assert [
+            check(_omni_image_profile(modalities))
+            for modalities in (["image"], ["image", "video"], ["video"], None)
+        ] == [
+            [],
+            [],
+            [
+                "an image profile on embeddinggemma2 needs 'image' in modalities, "
+                "got ['video']"
+            ],
+            ["an image profile on embeddinggemma2 needs 'image' in modalities, got []"],
+        ]
+
+        other_loader = _omni_image_profile(None)
+        other_loader.model_loader = "colpali"
+        assert check(other_loader) == []
+        assert check(_omni_video_profile({}, modalities=("video",))) == []
+
+        refused = _omni_image_profile(["video"])
+        refused.schema_name = valid_profile.schema_name
+        assert [
+            error
+            for error in validator.validate_profile(refused, "acme:prod")
+            if "modalities" in error
+        ] == [
+            "an image profile on embeddinggemma2 needs 'image' in modalities, "
+            "got ['video']"
+        ]
+
+    def test_the_shipped_image_profile_names_the_image_modality(self):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        found = {}
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            found[config_file.name] = {
+                name: profile.get("modalities")
+                for name, profile in profiles.items()
+                if profile.get("type") == "image"
+                and profile.get("model_loader") == "embeddinggemma2"
+            }
+
+        assert found == {
+            "config.json": {"image_embeddinggemma2_sv": ["image"]},
+            "config.example.json": {},
+        }
+
+
 class TestVideoChunkFrames:
     """EmbeddingGemma 2 reads at most 32 frames of a chunk, at 1 fps."""
 
@@ -1269,6 +1338,7 @@ class TestRankingValidation:
         } == {
             "video_colpali_smol500_mv_frame": ("default", None),
             "image_colpali_mv": ("phased", None),
+            "image_embeddinggemma2_sv": ("default", None),
             "audio_clap_semantic": ("acoustic_similarity", None),
             "audio_embeddinggemma2": ("acoustic_similarity", None),
             "document_text_semantic": ("hybrid_float_bm25", None),

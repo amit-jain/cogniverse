@@ -69,6 +69,8 @@ class RankingStrategyInfo:
     nearestneighbor_tensor: Optional[str] = None
     first_phase_embedding_field: Optional[str] = None
     text_candidates_only: bool = False
+    # Documents the profile's second phase reranks; None without one.
+    rerank_count: Optional[int] = None
     embedding_field: Optional[str] = None
     query_tensor_name: Optional[str] = None
     timeout: float = 2.0
@@ -104,6 +106,19 @@ class RankingStrategyExtractor:
             strategies[strategy_info.name] = strategy_info
 
         return strategies
+
+    @staticmethod
+    def _rerank_count(profile: Dict[str, Any]) -> Optional[int]:
+        """Documents the profile's own second phase reranks (Vespa's default
+        is 100), or None when it declares no second phase."""
+        second_phase = profile.get("second_phase", profile.get("second-phase"))
+        if isinstance(second_phase, dict):
+            if not second_phase.get("expression"):
+                return None
+            return int(
+                second_phase.get("rerank_count", second_phase.get("rerank-count", 100))
+            )
+        return 100 if second_phase else None
 
     def _parse_ranking_profile(
         self,
@@ -243,6 +258,7 @@ class RankingStrategyExtractor:
             nearestneighbor_tensor=nearestneighbor_tensor,
             first_phase_embedding_field=first_phase_embedding_field,
             text_candidates_only=text_candidates_only,
+            rerank_count=self._rerank_count(profile),
             embedding_field=embedding_field,
             query_tensor_name=query_tensor_name,
             timeout=profile.get("timeout", 2.0),
@@ -548,6 +564,7 @@ def save_ranking_strategies(
                 "nearestneighbor_tensor": strategy_info.nearestneighbor_tensor,
                 "first_phase_embedding_field": strategy_info.first_phase_embedding_field,
                 "text_candidates_only": strategy_info.text_candidates_only,
+                "rerank_count": strategy_info.rerank_count,
                 "embedding_field": strategy_info.embedding_field,
                 "query_tensor_name": strategy_info.query_tensor_name,
                 "timeout": strategy_info.timeout,

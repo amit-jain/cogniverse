@@ -2430,8 +2430,8 @@ Remote loader cache keys
 include a one-way fingerprint of the exact credential snapshot used to
 construct the client. A custom endpoint key or rotated Modal environment key
 therefore cannot reuse a client authenticated with another key. A config's
-`modalities` are part of the key too, so the EmbeddingGemma 2 audio and video
-profiles on one service keep separate wrappers.
+`modalities` are part of the key too, so the EmbeddingGemma 2 audio, video and
+image profiles on one service keep separate wrappers.
 
 **ColQwen3/Tomoro is remote-only.** `TomoroAI/tomoro-colqwen3-embed-4b`
 (architecture `qwen3_vl`) is served by vLLM only and has no in-process
@@ -2711,7 +2711,9 @@ task prefixes on text only). The server reads at most 32 frames of a video
 (`OMNI_MAX_VIDEO_FRAMES`) and drops the rest without an error. `process_video_segment` and `embed_audio_window(path, start, end, retried=False)`, which embeds one audio span, make one attempt: the ingestion pipeline retries a failed segment itself.
 `embed_audio_clip(path)` embeds a whole clip as the normalized mean of its
 `audio_windows` (consecutive spans of at most 10 s), and `embed_text(query)` a
-query with the retrieval prompt.
+query with the retrieval prompt. `embed_image(path)` sends one image's bytes
+as stored, in one attempt, and raises `ValueError` for a profile whose
+`modalities` lack `image`.
 
 ### RemoteGlinerClient (model_loaders.py)
 

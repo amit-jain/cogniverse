@@ -764,6 +764,55 @@
           "binary_dim": 40
         }
       },
+      "image_embeddinggemma2_sv": {
+        "default_ranking": "default",
+        "type": "image",
+        "description": "EmbeddingGemma 2 single-vector image embeddings, stored as 768 sign bits. Each image is embedded into one space with text, so a text query retrieves images directly. Served by the vllm_omni_embed service.",
+        "schema_name": "image_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": true,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "ImageSegmentationStrategy",
+            "params": {
+              "max_images": 10000
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "VLMDescriptionStrategy",
+            "params": {
+              "vlm_endpoint": ""
+            }
+          },
+          "embedding": {
+            "class": "MultiVectorEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "image"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "image_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
       "audio_clap_semantic": {
         "type": "audio",
         "description": "Audio ingestion with CLAP acoustic embeddings (512-dim) and LateOn semantic embeddings (128-dim multi-vector) from transcripts.",

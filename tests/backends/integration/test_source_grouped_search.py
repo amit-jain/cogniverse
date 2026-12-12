@@ -499,6 +499,7 @@ class TestSourceIdentityAttribute:
             "document_text": "document_id",
             "document_visual": "document_id",
             "image_colpali_mv": "image_id",
+            "image_embeddinggemma2_sv": "image_id",
             "lateon_mv": "text_id",
             "video_colpali_smol500_mv_frame": "video_id",
             "video_colqwen_omni_mv_chunk_30s": "video_id",

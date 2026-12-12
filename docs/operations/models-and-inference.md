@@ -289,13 +289,14 @@ contract.
 | Default state | disabled in `values.yaml`; enabled by `values.rocm.yaml` and `values.cuda.yaml`. Served only by the cluster: `InferenceServiceSpec.modal_deployable` is false and the Modal lifecycle refuses it |
 
 Video is sampled at one frame per second. Queries carry the prompt
-`task: search result | query: `; video and audio documents carry no prompt,
+`task: search result | query: `; video, image and audio documents carry no prompt,
 since the model takes task prefixes on text only. Without `add_special_tokens` vLLM's chat path drops BOS and EOS and the
 vectors drift from the model's own encoding. Used by the
 `video_embeddinggemma2_sv_chunk_6s` profile (each 6 s chunk's frames and audio
 in one input), the `video_embeddinggemma2_sv_chunk_30s` profile (each 30 s
-chunk's frames) and the `audio_embeddinggemma2` profile (one vector per audio
-window of at most 10 s).
+chunk's frames), the `image_embeddinggemma2_sv` profile (one vector per
+image, from the file's bytes as stored) and the `audio_embeddinggemma2`
+profile (one vector per audio window of at most 10 s).
 
 Ingesting under `video_embeddinggemma2_sv_chunk_30s` also calls `vllm_llm_pro`
 once per chunk, with four frames, for the chunk's description; ingest fails at

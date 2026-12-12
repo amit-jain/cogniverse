@@ -149,6 +149,7 @@ FUSED_HYBRIDS = [
     ("document_visual", "hybrid_binary_bm25"),
     ("image_colpali_mv", "hybrid_float_bm25"),
     ("image_colpali_mv", "hybrid_binary_bm25"),
+    ("image_embeddinggemma2_sv", "hybrid_binary_bm25"),
     ("knowledge_graph", "hybrid_binary_bm25"),
     ("knowledge_graph", "hybrid_float_bm25"),
     ("lateon_mv", "hybrid_binary_bm25"),

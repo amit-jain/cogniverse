@@ -126,7 +126,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         """Loader that embeds a whole video segment in one remote call.
 
         EmbeddingGemma 2 returns ``{"embeddings_np": ...}`` from
-        ``process_video_segment``.
+        ``process_video_segment`` and one vector from ``embed_image``.
         """
         return self.segment_loader
 
@@ -1379,6 +1379,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
     def _generate_frame_embeddings(self, frame_path: Path) -> np.ndarray | None:
         """Generate embeddings for a single frame."""
+        if self._segment_embedder is not None:
+            try:
+                return self._segment_embedder.embed_image(frame_path)
+            except Exception as e:
+                self._raise_embedding_error("Frame", frame_path, str(e), cause=e)
+
         if not self.model:
             with self._model_load_lock:
                 if not self.model:

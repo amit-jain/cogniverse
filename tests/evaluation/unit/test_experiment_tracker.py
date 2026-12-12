@@ -156,6 +156,16 @@ class TestExperimentTracker:
         assert configs == [
             {"profile": "video_colpali_smol500_mv_frame", "strategies": VIDEO_COMMON},
             {"profile": "image_colpali_mv", "strategies": SIX_COMMON},
+            {
+                "profile": "image_embeddinggemma2_sv",
+                "strategies": [
+                    ("bm25_only", "Text Only"),
+                    ("binary_binary", "Binary"),
+                    ("float_binary", "Float-Binary"),
+                    ("phased", "Phased"),
+                    ("hybrid_binary_bm25", "Hybrid + Desc"),
+                ],
+            },
             {"profile": "document_text_semantic", "strategies": SIX_COMMON},
             {"profile": "document_visual_colpali", "strategies": SIX_COMMON},
             {
@@ -271,6 +281,7 @@ class TestExperimentTracker:
         assert [c["profile"] for c in configs] == [
             "video_colpali_smol500_mv_frame",
             "image_colpali_mv",
+            "image_embeddinggemma2_sv",
             "document_text_semantic",
             "document_visual_colpali",
             "lateon_mv",
@@ -280,7 +291,7 @@ class TestExperimentTracker:
             "code_lateon_mv",
             "tenant_lateon",
         ]
-        assert configs[-1]["strategies"] == configs[4]["strategies"]
+        assert configs[-1]["strategies"] == configs[5]["strategies"]
         assert tracker.configurations == configs
 
     @pytest.mark.unit

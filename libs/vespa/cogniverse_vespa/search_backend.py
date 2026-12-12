@@ -214,6 +214,13 @@ def source_grouping_rows(top_k: int, window: int) -> int:
     return rows
 
 
+def nearest_neighbor_candidates(limit: int, rank_config: Mapping[str, Any]) -> int:
+    """Nearest neighbours a query retrieves: ``limit``, or the rank profile's
+    second-phase rerank count when that is larger, so the rerank orders the
+    candidates it is declared over and not only as many as were asked for."""
+    return max(limit, rank_config.get("rerank_count") or 0)
+
+
 def _source_collapse_fetch_limit(top_k: int, oversample: int) -> int:
     """Derive the fetch window for source-level collapse."""
     # The ceiling bounds the OVERSAMPLING, never the request itself: collapsing
@@ -1827,7 +1834,7 @@ class VespaSearchBackend(SearchBackend):
 
             if result_granularity == "source":
                 # Vespa groups every match by source; nearestNeighbor still
-                # caps the matches at targetHits == fetch_limit.
+                # caps the matches at nearest_neighbor_candidates.
                 grouped_query_params = dict(query_params, hits=0)
                 grouped_query_params["yql"] = (
                     f"{query_params['yql']} | "
@@ -1853,7 +1860,8 @@ class VespaSearchBackend(SearchBackend):
                     source_search_incomplete=bool(
                         rank_config.get("use_nearestneighbor")
                         and len(segment_counts) < top_k
-                        and total_count >= fetch_limit
+                        and total_count
+                        >= nearest_neighbor_candidates(fetch_limit, rank_config)
                     ),
                     segment_counts=segment_counts,
                 )
@@ -2023,7 +2031,7 @@ class VespaSearchBackend(SearchBackend):
             nearest_neighbor = yql_nearest_neighbor(
                 nn_field,
                 nn_tensor,
-                limit,
+                nearest_neighbor_candidates(limit, rank_config),
                 approximate=nearest_neighbor_approximate,
             )
 
@@ -2757,6 +2765,7 @@ class VespaSearchBackend(SearchBackend):
                             strategy_info.first_phase_embedding_field
                         ),
                         "text_candidates_only": strategy_info.text_candidates_only,
+                        "rerank_count": strategy_info.rerank_count,
                         "embedding_field": strategy_info.embedding_field,
                         "query_tensor_name": strategy_info.query_tensor_name,
                         "timeout": strategy_info.timeout,

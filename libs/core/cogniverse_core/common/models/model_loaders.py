@@ -12,8 +12,10 @@ reducing memory usage and enabling better scaling.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
+import mimetypes
 import subprocess
 import threading
 import time
@@ -261,7 +263,7 @@ OMNI_EMBED_SERVICE = "vllm_omni_embed"
 # EmbeddingGemma 2's retrieval query prefix. Video and audio documents are
 # embedded bare: the model takes task prefixes on text only.
 OMNI_QUERY_PROMPT = "task: search result | query: "
-OMNI_MODALITIES = frozenset({"video", "audio"})
+OMNI_MODALITIES = frozenset({"video", "audio", "image"})
 OMNI_AUDIO_SAMPLE_RATE = 16000
 # Both acoustic embedders see audio in windows of at most this length: CLAP
 # crops anything longer at random, EmbeddingGemma 2 truncates past ~11.2 s.
@@ -833,7 +835,8 @@ class RemoteEmbeddingGemma2Loader(ModelLoader):
 
     One model embeds the query text and the indexed media into the same
     space. The profile's ``modalities`` choose what a video chunk sends: its
-    frames, its audio track, or both in one input.
+    frames, its audio track, or both in one input; ``image`` has each image
+    embedded as it is stored.
     """
 
     def __init__(
@@ -927,6 +930,27 @@ class _EmbeddingGemma2Remote:
         ]
         mean = np.mean(vectors, axis=0)
         return (mean / np.linalg.norm(mean)).astype(np.float32)
+
+    def embed_image(self, image_path: Path) -> np.ndarray:
+        """One image's vector, from the file's bytes as stored. A single
+        attempt: ingestion retries a failed image itself."""
+        if "image" not in self.modalities:
+            raise ValueError(
+                "embeddinggemma2 embeds an image only for a profile whose "
+                f"modalities include 'image', got {list(self.modalities)}"
+            )
+        mime = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
+        data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        return self.client.embed_messages(
+            [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{data}"},
+                }
+            ],
+            timeout=SEGMENT_EMBED_TIMEOUT_S,
+            retried=False,
+        )
 
     def embed_text(self, text: str) -> np.ndarray:
         return self.client.embed_messages(

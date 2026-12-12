@@ -1254,7 +1254,7 @@ strategy = VLMDescriptionStrategy(
 
 **Requires keyframe segmentation** (`FrameSegmentationStrategy`): it describes keyframe images, so pairing it with a chunk-based segmentation is rejected by `ProcessingStrategySet` at construction.
 
-The shipped image profile `image_colpali_mv` carries this strategy with `pipeline_config.generate_descriptions` false, so it describes nothing and builds no VLM processor. A tenant profile of the same name that sets `generate_descriptions` true stores a description per image in `image_description`; the endpoint is always the system's (`merge_tenant_profile`).
+The shipped image profiles `image_colpali_mv` and `image_embeddinggemma2_sv` carry this strategy with `pipeline_config.generate_descriptions` false, so it describes nothing and builds no VLM processor. A tenant profile of the same name that sets `generate_descriptions` true stores a description per image in `image_description`; the endpoint is always the system's (`merge_tenant_profile`).
 
 ### 5a. ChunkDescriptionStrategy
 

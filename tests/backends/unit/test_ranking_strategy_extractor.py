@@ -763,6 +763,62 @@ def test_only_the_text_first_hybrids_rank_text_matches_alone():
     }
 
 
+@pytest.mark.unit
+def test_rerank_count_is_the_second_phases_own_and_none_without_one():
+    schemas = _REPO_ROOT / "configs" / "schemas"
+    reranking = {}
+    for path in sorted(schemas.glob("*embeddinggemma2*_schema.json")):
+        strategies = RankingStrategyExtractor().extract_from_schema(path)
+        reranking[path.name.removesuffix("_schema.json")] = {
+            name: info.rerank_count for name, info in strategies.items()
+        }
+
+    assert reranking == {
+        "audio_embeddinggemma2": {
+            name: None
+            for name in RankingStrategyExtractor().extract_from_schema(
+                schemas / "audio_embeddinggemma2_schema.json"
+            )
+        },
+        "image_embeddinggemma2_sv": {
+            "default": 100,
+            "bm25_only": None,
+            "binary_binary": None,
+            "float_binary": None,
+            "phased": 100,
+            "hybrid_binary_bm25": None,
+        },
+        "video_embeddinggemma2_sv_chunk_30s": {
+            "default": 100,
+            "bm25_only": None,
+            "binary_binary": None,
+            "float_binary": None,
+            "phased": 100,
+            "hybrid_binary_bm25": None,
+            "hybrid_bm25_binary": None,
+        },
+        "video_embeddinggemma2_sv_chunk_6s": {
+            name: (100 if name in ("default", "phased") else None)
+            for name in RankingStrategyExtractor().extract_from_schema(
+                schemas / "video_embeddinggemma2_sv_chunk_6s_schema.json"
+            )
+        },
+    }
+
+    extractor = RankingStrategyExtractor()
+    assert [
+        extractor._rerank_count(profile)
+        for profile in (
+            {"second_phase": {"expression": "x", "rerank_count": 40}},
+            {"second-phase": {"expression": "x", "rerank-count": 25}},
+            {"second_phase": {"expression": "x"}},
+            {"second_phase": "sum(x)"},
+            {"second_phase": {}},
+            {"first_phase": "bm25(title)"},
+        )
+    ] == [40, 25, 100, 100, None, None]
+
+
 def _text_match_profile(**overrides):
     return {
         "name": "hybrid_bm25_float",

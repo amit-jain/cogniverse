@@ -1283,6 +1283,7 @@ class TestDeclaredSchemaMappings:
             "document_text_schema.json",
             "document_visual_schema.json",
             "image_colpali_mv_schema.json",
+            "image_embeddinggemma2_sv_schema.json",
             "lateon_mv_schema.json",
             "video_colpali_smol500_mv_frame_schema.json",
             "video_colqwen_omni_mv_chunk_30s_schema.json",

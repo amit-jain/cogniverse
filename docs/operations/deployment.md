@@ -547,6 +547,7 @@ The schema names inside the schema JSON files do not include the
 | `video_embeddinggemma2_sv_chunk_6s_schema.json` | `video_embeddinggemma2_sv_chunk_6s` | `video_embeddinggemma2_sv_chunk_6s` | google/embeddinggemma-2 | 768 | `_<tenant_id>` |
 | `video_embeddinggemma2_sv_chunk_30s_schema.json` | `video_embeddinggemma2_sv_chunk_30s` | `video_embeddinggemma2_sv_chunk_30s` | google/embeddinggemma-2 | 768 sign bits (96 bytes) | `_<tenant_id>` |
 | `image_colpali_mv_schema.json` | `image_colpali_mv` | `image_colpali_mv` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
+| `image_embeddinggemma2_sv_schema.json` | `image_embeddinggemma2_sv` | `image_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 sign bits (96 bytes) | `_<tenant_id>` |
 | `audio_content_schema.json` | `audio_content` | `audio_clap_semantic` | laion/clap-htsat-unfused | 128 per token + 512 dense | `_<tenant_id>` |
 | `audio_embeddinggemma2_schema.json` | `audio_embeddinggemma2` | `audio_embeddinggemma2` | google/embeddinggemma-2 | 768 dense | `_<tenant_id>` |
 | `document_text_schema.json` | `document_text` | `document_text_semantic` | lightonai/LateOn | 128 per token | `_<tenant_id>` |

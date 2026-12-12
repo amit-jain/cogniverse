@@ -1917,6 +1917,13 @@ bits unpacked to ±1. The float query is computed per search and never stored.
 Each chunk also stores the description written for it at ingest
 (`segment_description`) and what is spoken in it (`audio_transcript`);
 `bm25_only` and the text half of the two hybrids rank on both and the title.
+`image_embeddinggemma2_sv` stores each image as its 768 sign bits in the same
+way and ranks `phased` identically.
+
+A nearest-neighbour search retrieves at least as many candidates as the rank
+profile's second phase reranks (`rerank_count`, 100 on these profiles),
+however few results are asked for, so the rerank orders the same candidates
+for a top 1 as for a top 100.
 Ingestion stores an embedding format when a rank profile takes it and the
 schema declares its field.
 

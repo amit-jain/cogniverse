@@ -1,0 +1,263 @@
+{
+  "name": "image_embeddinggemma2_sv",
+  "document": {
+    "name": "image_embeddinggemma2_sv",
+    "fields": [
+      {
+        "name": "image_id",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "image_title",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "source_url",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "creation_timestamp",
+        "type": "long",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "image_description",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "image_path",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "image_width",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "image_height",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "embedding_binary",
+        "type": "tensor<int8>(v[96])",
+        "indexing": [
+          "attribute"
+        ],
+        "attribute": [
+          "distance-metric: hamming"
+        ]
+      },
+      {
+        "name": "entity_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "relation_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "claim_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      }
+    ]
+  },
+  "fieldsets": [
+    {
+      "name": "default",
+      "fields": [
+        "image_title",
+        "image_description"
+      ]
+    }
+  ],
+  "rank_profiles": [
+    {
+      "name": "default",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(v[96])"
+        },
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "first_phase": "closeness(field, embedding_binary)",
+      "timeout": 2.0,
+      "inherits": "phased",
+      "functions": [
+        {
+          "name": "unpack_binary_representation",
+          "expression": "2*unpack_bits(attribute(embedding_binary)) - 1"
+        }
+      ],
+      "second_phase": {
+        "expression": "sum(query(qt) * unpack_binary_representation, v)",
+        "rerank_count": 100
+      }
+    },
+    {
+      "name": "bm25_only",
+      "first_phase": "bm25(image_title) + bm25(image_description)",
+      "timeout": 2.0
+    },
+    {
+      "name": "binary_binary",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(v[96])"
+        }
+      ],
+      "first_phase": "closeness(field, embedding_binary)",
+      "match_features": [
+        "distance(field, embedding_binary)"
+      ],
+      "timeout": 2.0
+    },
+    {
+      "name": "float_binary",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(v[96])"
+        },
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "unpack_binary_representation",
+          "expression": "2*unpack_bits(attribute(embedding_binary)) - 1"
+        }
+      ],
+      "first_phase": "sum(query(qt) * unpack_binary_representation, v)",
+      "timeout": 2.0
+    },
+    {
+      "name": "phased",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(v[96])"
+        },
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(v[768])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "unpack_binary_representation",
+          "expression": "2*unpack_bits(attribute(embedding_binary)) - 1"
+        }
+      ],
+      "first_phase": "closeness(field, embedding_binary)",
+      "second_phase": {
+        "expression": "sum(query(qt) * unpack_binary_representation, v)",
+        "rerank_count": 100
+      },
+      "match_features": [
+        "distance(field, embedding_binary)"
+      ],
+      "timeout": 5.0
+    },
+    {
+      "name": "hybrid_binary_bm25",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(v[96])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "visual_sim",
+          "expression": "1 / (1 + 3.141592653589793 * sum(hamming(query(qtb), attribute(embedding_binary)), v) / 768)"
+        },
+        {
+          "name": "text_sim",
+          "expression": "nativeRank(image_title, image_description)"
+        }
+      ],
+      "first_phase": "visual_sim + text_sim",
+      "timeout": 2.0
+    }
+  ],
+  "document_mapping": {
+    "id": "image_id",
+    "title": "image_title",
+    "description": "image_description",
+    "content_path": "image_path",
+    "created_at": "creation_timestamp",
+    "created_at_format": "epoch",
+    "embeddings": {},
+    "metadata_fields": {
+      "video_id": "image_id",
+      "video_title": "image_title",
+      "description": "image_description"
+    }
+  }
+}

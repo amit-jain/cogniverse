@@ -167,6 +167,7 @@ class ProfileValidator:
         errors.extend(self._validate_strategies(profile.strategies))
         errors.extend(self._validate_description_service(profile))
         errors.extend(self._validate_video_chunk_frames(profile))
+        errors.extend(self._validate_image_modality(profile))
         errors.extend(self._validate_embedding_dimensions(profile))
         errors.extend(self._validate_rankings(profile))
 
@@ -569,6 +570,20 @@ class ProfileValidator:
                 f"{reads}; the longest chunk must not exceed {limit:g} s"
             ]
         return []
+
+    @staticmethod
+    def _validate_image_modality(profile: "BackendProfileConfig") -> List[str]:
+        """An image profile on EmbeddingGemma 2 names the image modality; the
+        embedder refuses an image for a profile that does not."""
+        if profile.model_loader != "embeddinggemma2" or profile.type != "image":
+            return []
+        modalities = list(profile.extra_config.get("modalities") or [])
+        if "image" in modalities:
+            return []
+        return [
+            "an image profile on embeddinggemma2 needs 'image' in modalities, "
+            f"got {modalities}"
+        ]
 
     def _strategy_class_exists(self, class_name: str) -> bool:
         """Whether ``class_name`` is a registered ingestion strategy (the
