@@ -31,6 +31,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from cogniverse_core.common.models.model_loaders import OMNI_QUERY_PROMPT
+from cogniverse_core.common.models.whisper_transcription import (
+    WHISPER_SAMPLE_RATE,
+    pcm16_wav_samples,
+)
 from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -50,6 +54,7 @@ from tests.utils.vespa_test_helpers import (
     make_config_manager,
     schema_full_name,
 )
+from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
 
@@ -62,13 +67,24 @@ FRAME_BYTES = SIDE * SIDE * 3 // 2
 
 # name -> (number, seconds); the chunks each is cut into.
 # island ends 1.5 s past its first chunk; a remainder under 2 s joins it.
-VIDEOS = {"harbour": (0, 95), "market": (1, 40), "tunnel": (2, 31), "island": (3, 30.5)}
+VIDEOS = {
+    "harbour": (0, 95),
+    "market": (1, 40),
+    "tunnel": (2, 31),
+    "island": (3, 30.5),
+    "lecture": (4, 40),
+}
 CHUNKS = {
     "harbour": [(0.0, 30.0), (29.0, 59.0), (58.0, 88.0), (87.0, 95.0)],
     "market": [(0.0, 30.0), (29.0, 40.0)],
     "tunnel": [(0.0, 30.0), (29.0, 31.0)],
     "island": [(0.0, 30.5)],
+    "lecture": [(0.0, 30.0), (29.0, 40.0)],
 }
+# lecture's sound: a tone per spoken word over the seconds it is spoken in,
+# silence between; no word is spoken across second 29-30, where speech-to-text
+# cuts the audio.
+SPOKEN = {"alpha": (400, 2, 12), "bravo": (800, 15, 27), "charlie": (1200, 32, 38)}
 # The query is positive in every dimension, so a chunk's Hamming distance from
 # it is the number of dimensions the chunk negates, and the float query over
 # the stored bits costs it twice the query's weight in each of them.
@@ -84,6 +100,8 @@ NEGATED = {
     ("tunnel", 0): [4, 5, 6],  # distance 3, costs 0.6
     ("tunnel", 29): list(range(100, 200)),
     ("island", 0): [],  # the query itself, in another tenant
+    ("lecture", 0): list(range(200, 300)),
+    ("lecture", 29): list(range(300, 400)),
 }
 NAME_OF = {number: name for name, (number, _) in VIDEOS.items()}
 
@@ -105,6 +123,16 @@ def _sign_bits(vector: np.ndarray) -> list[int]:
     return np.packbits(vector > 0).astype(np.int8).tolist()
 
 
+def _sound(name: str, seconds: float) -> str:
+    if name != "lecture":
+        return f"sine=frequency=440:duration={seconds}"
+    tones = "+".join(
+        f"0.5*sin(2*PI*{hertz}*t)*between(t,{start},{end})"
+        for hertz, start, end in SPOKEN.values()
+    )
+    return f"aevalsrc='{tones}':d={seconds}:s=16000"
+
+
 def _make_video(folder: Path, name: str) -> Path:
     number, seconds = VIDEOS[name]
     path = folder / f"{name}.mp4"
@@ -119,7 +147,7 @@ def _make_video(folder: Path, name: str) -> Path:
             "-f",
             "lavfi",
             "-i",
-            f"sine=frequency=440:duration={seconds}",
+            _sound(name, seconds),
             "-t",
             str(seconds),
             "-y",
@@ -224,13 +252,84 @@ def _omni():
         endpoint.close()
 
 
-def _config_manager(shared_vespa, endpoint: str):
+@contextmanager
+def _speech_to_text():
+    """A speech-to-text endpoint naming each of lecture's tones as the word
+    it stands for, timed within the audio it is sent."""
+    window = WHISPER_SAMPLE_RATE // 2
+
+    def heard(samples: np.ndarray) -> list[dict]:
+        runs: list[dict] = []
+        for index in range(len(samples) // window):
+            piece = samples[index * window : (index + 1) * window].astype(np.float64)
+            if np.sqrt(np.mean(piece**2)) < 1000:
+                continue
+            hertz = int(np.argmax(np.abs(np.fft.rfft(piece)))) * 2
+            word = min(SPOKEN, key=lambda name: abs(SPOKEN[name][0] - hertz))
+            if runs and runs[-1]["text"] == f" {word}" and runs[-1]["end"] == index / 2:
+                runs[-1]["end"] = (index + 1) / 2
+            else:
+                runs.append(
+                    {"start": index / 2, "end": (index + 1) / 2, "text": f" {word}"}
+                )
+        return runs
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = json.dumps(
+                {"data": [{"id": get_inference_service_spec("vllm_asr").model_id}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            sent = self.rfile.read(int(self.headers["Content-Length"]))
+            samples = pcm16_wav_samples(
+                sent[sent.index(b"RIFF") : sent.rindex(b"\r\n--")]
+            )
+            segments = heard(samples)
+            answer: dict = {"text": "".join(s["text"] for s in segments)}
+            if b'name="response_format"\r\n\r\nverbose_json\r\n' in sent:
+                answer.update(
+                    language="en",
+                    duration=str(len(samples) / WHISPER_SAMPLE_RATE),
+                    segments=segments,
+                )
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def _config_manager(
+    shared_vespa,
+    endpoint: str,
+    speech_to_text: str = "http://127.0.0.1:9",
+    voice_detector: str = "http://127.0.0.1:9",
+):
     return make_config_manager(
         shared_vespa,
         inference_service_urls={
             "vllm_omni_embed": endpoint,
-            "vllm_asr": "http://127.0.0.1:9",
-            "clap_embed": "http://127.0.0.1:9",
+            "vllm_asr": speech_to_text,
+            "clap_embed": voice_detector,
         },
     )
 
@@ -240,10 +339,14 @@ def _shipped_profile() -> dict:
     return shipped["backend"]["profiles"][PROFILE]
 
 
-def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipeline:
+def _pipeline(
+    shared_vespa, tenant: str, endpoint: str, config_manager=None
+) -> VideoIngestionPipeline:
     """The production pipeline for the shipped profile, its embedding service
-    resolved to ``endpoint`` as the runtime resolves it."""
-    config_manager = _config_manager(shared_vespa, endpoint)
+    resolved to ``endpoint`` as the runtime resolves it. It transcribes when
+    given a ``config_manager``, whose speech-to-text it then uses."""
+    transcribe = config_manager is not None
+    config_manager = config_manager or _config_manager(shared_vespa, endpoint)
     deploy_tenant_schema(
         shared_vespa,
         tenant_id=tenant,
@@ -255,7 +358,7 @@ def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipelin
         schema_name=PROFILE,
         config=PipelineConfig(
             extract_keyframes=False,
-            transcribe_audio=False,
+            transcribe_audio=transcribe,
             generate_descriptions=False,
             generate_embeddings=True,
         ),
@@ -477,6 +580,42 @@ def test_searches_in_flight_together_return_what_they_return_alone(client, corpu
 
     assert together == alone
     assert [len(result) for result in alone] == [1, 3] * 4
+
+
+def test_a_chunk_stores_what_is_spoken_within_it(shared_vespa, videos, corpus):
+    tenant = f"binspoken{uuid.uuid4().hex[:8]}:unit"
+
+    async def tenant_is_registered(_tenant_id: str) -> None:
+        return None
+
+    with _omni() as omni, _speech_to_text() as asr, ScriptedVoiceDetector() as voice:
+        config_manager = _config_manager(shared_vespa, omni.url, asr, voice.url)
+        with telemetry_without_export():
+            pipeline = _pipeline(shared_vespa, tenant, omni.url, config_manager)
+            asyncio.run(pipeline.process_video_async_with_strategies(videos["lecture"]))
+        _wait_for_count(shared_vespa, tenant, 2)
+
+        assert {
+            (fields["start_time"], fields["end_time"]): fields.get("audio_transcript")
+            for fields in _stored(shared_vespa, tenant, "lecture").values()
+        } == {(0.0, 30.0): "alpha bravo", (29.0, 40.0): "charlie"}
+
+        try:
+            with patch.object(
+                search_router, "assert_tenant_exists", tenant_is_registered
+            ):
+                with _client(config_manager) as client:
+                    found = {
+                        word: _search(client, tenant, query=word, strategy="bm25_only")
+                        for word in ("alpha", "charlie", "delta")
+                    }
+        finally:
+            _config_manager(shared_vespa, corpus["omni"].url)
+    assert found == {
+        "alpha": [("lecture", 0.0, 30.0)],
+        "charlie": [("lecture", 29.0, 40.0)],
+        "delta": [],
+    }
 
 
 def _dead_port() -> int:

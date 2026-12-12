@@ -25,6 +25,7 @@ from cogniverse_core.ingestion.exceptions import (
 )
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
+from ..single_vector_processor import spoken_between
 from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
 from .token_pooling import pool_document_tokens
 
@@ -327,6 +328,24 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         return descriptions
 
     @staticmethod
+    def _segment_transcript(
+        segment: dict[str, Any], transcript_data: Any, whole_text: str
+    ) -> str:
+        """What a segment's document stores as its transcript: for a segment
+        spanning a time range of a timed transcript, the text spoken in that
+        range; otherwise the whole transcript."""
+        if (
+            "start_time" in segment
+            and "end_time" in segment
+            and isinstance(transcript_data, dict)
+            and "segments" in transcript_data
+        ):
+            return spoken_between(
+                transcript_data["segments"], segment["start_time"], segment["end_time"]
+            )
+        return whole_text
+
+    @staticmethod
     def _segment_frame_ref(segment: dict[str, Any]) -> str | None:
         """The keyframe's stable frame reference (matches the VLM map keys)."""
         ref = segment.get("frame_id")
@@ -448,7 +467,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     segment_idx=idx,
                     total_segments=len(segments),
                     embeddings=embeddings,
-                    transcript=transcript_text,
+                    transcript=self._segment_transcript(
+                        segment, transcript_data, transcript_text
+                    ),
                     description=description,
                     source_url=video_data.get("source_url", ""),
                     title=video_title,

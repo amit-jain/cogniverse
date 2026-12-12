@@ -55,6 +55,24 @@ class VideoSegment:
         }
 
 
+def _overlaps(segment: dict[str, Any], start_time: float, end_time: float) -> bool:
+    start = segment.get("start", 0)
+    return segment.get("end", start) > start_time and start < end_time
+
+
+def spoken_between(
+    segments: list[dict[str, Any]], start_time: float, end_time: float
+) -> str:
+    """The text of the transcript segments that overlap a time range, in the
+    order spoken."""
+    return " ".join(
+        text
+        for segment in sorted(segments, key=lambda s: s.get("start", 0))
+        if _overlaps(segment, start_time, end_time)
+        and (text := segment.get("text", "").strip())
+    )
+
+
 def _transcript_fingerprint(transcript_data: dict[str, Any] | None) -> str:
     """Stable digest of the transcript a segmentation was aligned against —
     part of the cache key so a re-transcription invalidates cached results."""
@@ -317,10 +335,8 @@ class SingleVectorVideoProcessor(BaseProcessor):
             transcript_segments = self._align_transcript_segments(
                 transcript_data["segments"], start_time, end_time
             )
-            transcript_text = " ".join(
-                text
-                for seg in sorted(transcript_segments, key=lambda s: s.get("start", 0))
-                if (text := seg.get("text", "").strip())
+            transcript_text = spoken_between(
+                transcript_data["segments"], start_time, end_time
             )
 
         # Create segment
@@ -346,8 +362,7 @@ class SingleVectorVideoProcessor(BaseProcessor):
             seg_start = seg.get("start", 0)
             seg_end = seg.get("end", seg_start)
 
-            # Check overlap
-            if seg_end > start_time and seg_start < end_time:
+            if _overlaps(seg, start_time, end_time):
                 aligned_seg = seg.copy()
                 # Add relative timestamps
                 aligned_seg["relative_start"] = max(0, seg_start - start_time)

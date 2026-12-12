@@ -781,6 +781,8 @@ class VideoIngestionPipeline:
         video_data["segments"] = processing_data["segments"]
         video_data["processing_metadata"] = processing_data["metadata"]
         video_data["full_transcript"] = processing_data["full_transcript"]
+        if "transcript" in results["results"]:
+            video_data["transcript"] = results["results"]["transcript"]
         self.logger.info(
             f"Using single vector processing data with {len(video_data['segments'])} segments"
         )

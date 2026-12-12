@@ -140,6 +140,7 @@ def _persist_inference_services(backend_port: int, inference_endpoints) -> None:
 
 @pytest.mark.integration
 @pytest.mark.requires_vespa
+@pytest.mark.requires_inference("clap_embed")
 class TestVespaBackendIngestion:
     """Test ingestion with actual Vespa backend."""
 
@@ -644,6 +645,7 @@ class TestVespaIngestionViaMinio:
 @pytest.mark.integration
 @pytest.mark.local_only
 @skip_if_ci
+@pytest.mark.requires_inference("clap_embed")
 class TestComprehensiveIngestion:
     """Comprehensive ingestion tests (local development only)."""
 
