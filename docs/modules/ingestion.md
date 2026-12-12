@@ -1176,8 +1176,9 @@ requirements = strategy.get_required_processors()
 - `segment_duration`: Segment duration in seconds (default 6.0)
 - `segment_overlap`: Overlap between segments in seconds (default 1.0)
 
-The embedding service samples each segment's frames (the omni server's
-`--media-io-kwargs` sets 1 fps), and storage follows the schema: a
+A segment reaches the embedding service as its frames at one per second, the
+rate the omni server's `--media-io-kwargs` samples at; the server reads at
+most 32 frames of it. Storage follows the schema: a
 one-vector schema stores one document per chunk, and only a `global`
 segmentation stores one document per video.
 

@@ -26,6 +26,7 @@ from cogniverse_core.common.models.model_loaders import (
     ModelLoaderFactory,
     RemoteInferenceClient,
     _extract_audio_wav_b64,
+    _extract_segment_b64,
     audio_windows,
     get_or_load_model,
 )
@@ -137,6 +138,76 @@ def _silent_track_video(path: Path, seconds: float) -> Path:
     return path
 
 
+def _numbered_video(path: Path, seconds: float, *extra: str) -> Path:
+    """10 fps, with a tone; frame ``n`` is flat grey at luma ``16 + 2 * (n % 100)``."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=black:size=64x64:rate=10:duration={seconds},"
+            "geq=lum='16+2*mod(N,100)':cb=128:cr=128",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={seconds}",
+            "-shortest",
+            *extra,
+            "-y",
+            str(path),
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return path
+
+
+def _luma_frames(source: Path, width: int, height: int) -> np.ndarray:
+    raw = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-vf",
+            f"scale={width}:{height},format=yuv420p,extractplanes=y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return np.frombuffer(raw, dtype=np.uint8).reshape(-1, height, width)
+
+
+def _cut(source: Path, start: float, end: float, into: Path) -> Path:
+    into.write_bytes(base64.b64decode(_extract_segment_b64(source, start, end)))
+    return into
+
+
+def _stream_types(media: Path) -> list[str]:
+    return subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(media),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+
+
 def _wav_samples(b64: str) -> tuple[int, int, int]:
     with wave.open(io.BytesIO(base64.b64decode(b64))) as wav:
         return wav.getframerate(), wav.getnchannels(), wav.getnframes()
@@ -166,6 +237,79 @@ def test_document_request_is_the_exact_message(tmp_path):
     assert content[0]["video_url"]["url"].startswith("data:video/mp4;base64,")
     assert content[1]["input_audio"]["format"] == "wav"
     assert _wav_samples(content[1]["input_audio"]["data"]) == (16000, 1, 32000)
+
+
+@pytest.mark.parametrize(
+    ("name", "encoder"),
+    (
+        ("numbered.mp4", ()),
+        ("numbered.mkv", ("-c:v", "libvpx-vp9", "-c:a", "libopus")),
+    ),
+    ids=("mp4", "mkv"),
+)
+def test_segment_cut_is_one_frame_per_second_from_its_start(tmp_path, name, encoder):
+    source = _numbered_video(tmp_path / name, 12.0, *encoder)
+
+    cut = _cut(source, 2.0, 9.0, tmp_path / "cut.mp4")
+
+    # The embedder samples one frame per second, so the cut holds exactly
+    # those: source frames 20, 30, ... 80 of the 10 fps file, and no audio.
+    luma = _luma_frames(cut, 64, 64).reshape(-1, 64 * 64).mean(axis=1)
+    assert [round((float(value) - 16) / 2) for value in luma] == [
+        20,
+        30,
+        40,
+        50,
+        60,
+        70,
+        80,
+    ]
+    assert _stream_types(cut) == ["video"]
+
+
+def test_segment_cut_of_a_camera_video_keeps_the_frame_at_each_second(tmp_path):
+    cut = _cut(CORPUS_VIDEO, 1.0, 7.0, tmp_path / "cut.mp4")
+
+    source = _luma_frames(CORPUS_VIDEO, 160, 120).astype(np.int16)
+    sent = _luma_frames(cut, 160, 120).astype(np.int16)
+    nearest = [int(np.abs(source - frame).mean(axis=(1, 2)).argmin()) for frame in sent]
+    # 29.97 fps: the frame shown at 1 s, 2 s, ... 6 s.
+    assert nearest == [30, 60, 90, 120, 150, 180]
+    assert _stream_types(cut) == ["video"]
+
+
+def test_segment_cut_time_does_not_grow_with_its_offset(tmp_path):
+    source = tmp_path / "long.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=230:size=640x360:rate=30",
+            "-g",
+            "30",
+            "-preset",
+            "ultrafast",
+            "-y",
+            str(source),
+        ],
+        capture_output=True,
+        check=True,
+    )
+
+    def seconds(start: float) -> float:
+        timings = []
+        for _ in range(3):
+            began = time.monotonic()
+            _extract_segment_b64(source, start, start + 5.0)
+            timings.append(time.monotonic() - began)
+        return min(timings)
+
+    at_start, deep = seconds(0.0), seconds(200.0)
+
+    # Decoding the 200 s before the cut would cost several times the cut.
+    assert deep <= 1.5 * at_start, (at_start, deep)
 
 
 def test_audio_window_request_is_the_bare_audio(tmp_path):

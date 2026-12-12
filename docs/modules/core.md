@@ -2705,8 +2705,10 @@ breaker — after two more attempts when `retried`, at once with
 
 Selected by `model_loader: embeddinggemma2`. The profile's `modalities`
 (`video`, `audio`, or both) decide what `process_video_segment` sends for a
-chunk: the chunk cut to mp4 and/or its audio as 16 kHz mono WAV, with no
-prompt (the model takes task prefixes on text only). `process_video_segment` and `embed_audio_window(path, start, end, retried=False)`, which embeds one audio span, make one attempt: the ingestion pipeline retries a failed segment itself.
+chunk: its frames at one per second (`OMNI_VIDEO_FPS`) as an mp4 without
+audio, and/or its audio as 16 kHz mono WAV, with no prompt (the model takes
+task prefixes on text only). The server reads at most 32 frames of a video
+(`OMNI_MAX_VIDEO_FRAMES`) and drops the rest without an error. `process_video_segment` and `embed_audio_window(path, start, end, retried=False)`, which embeds one audio span, make one attempt: the ingestion pipeline retries a failed segment itself.
 `embed_audio_clip(path)` embeds a whole clip as the normalized mean of its
 `audio_windows` (consecutive spans of at most 10 s), and `embed_text(query)` a
 query with the retrieval prompt.

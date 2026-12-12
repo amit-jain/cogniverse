@@ -1117,7 +1117,8 @@ inference:
   # EmbeddingGemma 2: one 768-dim vector for text, images, video and audio,
   # or any interleaving of them, from vLLM's pooling runner over
   # /v1/embeddings. Served only by the cluster (no Modal app). Video is
-  # sampled at 1 fps; each frame costs 142 tokens of the 8192 context.
+  # sampled at 1 fps, at most 32 frames; each frame costs 122 tokens of the
+  # 8192 context.
   vllm_omni_embed:
     enabled: false
     externalUrl: ""

@@ -197,7 +197,20 @@ OMNI_MEDIA_SOURCE = "data/testset/evaluation/sample_videos/v_-IMXSEIabMM.mp4"
 # _extract_audio_wav_b64 and _extract_segment_b64 cut with.
 OMNI_MEDIA_CASES = (
     ("audio", 0.0, 10.0, ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]),
-    ("video", 0.0, 6.0, ["-c:v", "libx264", "-c:a", "aac"]),
+    (
+        "video",
+        0.0,
+        6.0,
+        [
+            "-an",
+            "-vf",
+            "select='isnan(prev_selected_t)"
+            "+gt(floor(t*1),floor(prev_selected_t*1))',"
+            "setpts=N/(1*TB),fps=1",
+            "-c:v",
+            "libx264",
+        ],
+    ),
 )
 
 
@@ -212,12 +225,12 @@ def _omni_media_case(model, tmp_dir: Path, media, start, end, ffmpeg_args) -> di
             "ffmpeg",
             "-v",
             "error",
-            "-i",
-            str(REPO_ROOT / OMNI_MEDIA_SOURCE),
             "-ss",
             str(start),
             "-t",
             str(end - start),
+            "-i",
+            str(REPO_ROOT / OMNI_MEDIA_SOURCE),
             *ffmpeg_args,
             "-y",
             str(cut),

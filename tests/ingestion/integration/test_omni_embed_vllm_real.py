@@ -2,20 +2,25 @@
 
 Resolves the cluster's service and pins what the production client relies on:
 
-- the server samples video at 1 fps: a 6 s chunk costs exactly twice a 3 s
-  one;
+- the server samples video at 1 fps: a full-rate 6 s clip costs exactly
+  twice a 3 s one, and the client's one-frame-per-second cut of each span
+  costs the same;
 - every content part the client sends is accepted and lands in one space with
   the query text: a chunk of a snow-shoveling news clip is nearer to a query
   about snow shoveling than to an unrelated one, for each modality;
 - production query vectors, and the bare audio window and video chunk
   documents ingestion sends, match the Sentence-Transformers reference
   recorded on CPU by ``scripts/record_model_references.py`` (cosine >= 0.99);
+- the server reads at most 32 frames of a video and drops the rest without
+  an error;
 - a request past the 8192-token context surfaces the server's 400.
 """
 
 from __future__ import annotations
 
+import base64
 import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +28,7 @@ import pytest
 import requests
 
 from cogniverse_core.common.models.model_loaders import (
+    OMNI_MAX_VIDEO_FRAMES,
     ModelLoaderFactory,
     RemoteInferenceClient,
     _extract_segment_b64,
@@ -85,10 +91,55 @@ def test_the_service_serves_the_pinned_model(omni_url):
     assert [model["id"] for model in response.json()["data"]] == [MODEL]
 
 
-def test_video_is_sampled_at_one_frame_per_second(omni_url):
+def _full_rate_b64(seconds: float, into: Path) -> str:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-t",
+            str(seconds),
+            "-i",
+            str(SNOW_CLIP),
+            "-an",
+            "-c:v",
+            "libx264",
+            "-y",
+            str(into),
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return base64.b64encode(into.read_bytes()).decode()
+
+
+def test_video_is_sampled_at_one_frame_per_second(omni_url, tmp_path):
     prompt = [{"type": "text", "text": "snow"}]
 
-    def video_tokens(seconds: float) -> int:
+    def video_tokens(b64: str) -> int:
+        video = {
+            "type": "video_url",
+            "video_url": {"url": "data:video/mp4;base64," + b64},
+        }
+        return _prompt_tokens(omni_url, [*prompt, video]) - _prompt_tokens(
+            omni_url, prompt
+        )
+
+    # A fixed frame count would cost the same for both spans; one frame per
+    # second makes the 6 s clip exactly twice the 3 s one. Each frame of
+    # this 320x240 clip is 120 soft tokens plus its begin and end tokens.
+    assert (
+        video_tokens(_full_rate_b64(3.0, tmp_path / "three.mp4")),
+        video_tokens(_full_rate_b64(6.0, tmp_path / "six.mp4")),
+        video_tokens(_extract_segment_b64(SNOW_CLIP, 0.0, 3.0)),
+        video_tokens(_extract_segment_b64(SNOW_CLIP, 0.0, 6.0)),
+    ) == (3 * 122, 6 * 122, 3 * 122, 6 * 122)
+
+
+def test_frames_past_the_cap_are_dropped_without_an_error(omni_url):
+    prompt = [{"type": "text", "text": "snow"}]
+
+    def frames(seconds: float) -> float:
         video = {
             "type": "video_url",
             "video_url": {
@@ -96,14 +147,18 @@ def test_video_is_sampled_at_one_frame_per_second(omni_url):
                 + _extract_segment_b64(SNOW_CLIP, 0.0, seconds)
             },
         }
-        return _prompt_tokens(omni_url, [*prompt, video]) - _prompt_tokens(
+        tokens = _prompt_tokens(omni_url, [*prompt, video]) - _prompt_tokens(
             omni_url, prompt
         )
+        return tokens / 122
 
-    # A fixed frame count would cost the same for both spans; one frame per
-    # second makes the 6 s chunk exactly twice the 3 s one. Each frame of
-    # this 320x240 clip is 120 soft tokens plus its begin and end tokens.
-    assert (video_tokens(3.0), video_tokens(6.0)) == (3 * 122, 6 * 122)
+    # The profile validator holds a chunk to this many seconds for this reason.
+    assert (frames(31.0), frames(32.0), frames(33.0), frames(45.0)) == (
+        31,
+        OMNI_MAX_VIDEO_FRAMES,
+        OMNI_MAX_VIDEO_FRAMES,
+        OMNI_MAX_VIDEO_FRAMES,
+    )
 
 
 @pytest.mark.parametrize(

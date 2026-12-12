@@ -183,8 +183,15 @@ class ModelLoader(ABC):
             return torch.float32
 
 
+# The embedder samples a video at this rate and reads at most this many
+# frames of it; it drops the rest without an error.
+OMNI_VIDEO_FPS = 1
+OMNI_MAX_VIDEO_FRAMES = 32
+
+
 def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -> str:
-    """Cut ``[start_time, end_time)`` from a video and return it base64-encoded.
+    """``[start_time, end_time)`` of a video as a base64 MP4 holding one frame
+    per second from its start and no audio: the frames the embedder samples.
 
     Re-encodes rather than stream-copying: a copy cuts on the nearest keyframe,
     which shifts the segment boundary and silently embeds the wrong span.
@@ -200,16 +207,22 @@ def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -
         subprocess.run(
             [
                 "ffmpeg",
-                "-i",
-                str(video_path),
                 "-ss",
                 str(start_time),
                 "-t",
                 str(end_time - start_time),
+                "-i",
+                str(video_path),
+                "-an",
+                "-vf",
+                # The first frame of each sampling period, restamped one
+                # period apart.
+                "select='isnan(prev_selected_t)"
+                f"+gt(floor(t*{OMNI_VIDEO_FPS}),"
+                f"floor(prev_selected_t*{OMNI_VIDEO_FPS}))',"
+                f"setpts=N/({OMNI_VIDEO_FPS}*TB),fps={OMNI_VIDEO_FPS}",
                 "-c:v",
                 "libx264",
-                "-c:a",
-                "aac",
                 "-y",
                 tmp_path,
             ],
