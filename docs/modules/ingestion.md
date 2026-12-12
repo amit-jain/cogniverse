@@ -42,6 +42,7 @@ libs/runtime/cogniverse_runtime/ingestion/
     ├── audio_processor.py         # Whisper transcription
     ├── vlm_processor.py           # VLM description generation
     ├── vlm_descriptor.py          # VLM description core logic
+    ├── chunk_description_processor.py # One description per video chunk
     ├── served_model.py            # Served model-id discovery for /v1 endpoints
     ├── single_vector_processor.py # Sliding window segment processing
     └── embedding_generator/
@@ -373,6 +374,7 @@ flowchart LR
 
     subgraph Description["<span style='color:#000'>Description Strategies</span>"]
         VLM["<span style='color:#000'>VLMDescriptionStrategy<br/>VLM frame descriptions</span>"]
+        ChunkDesc["<span style='color:#000'>ChunkDescriptionStrategy<br/>One description per video chunk</span>"]
         NoDesc["<span style='color:#000'>NoDescriptionStrategy<br/>Skip descriptions</span>"]
     end
 
@@ -1254,6 +1256,19 @@ strategy = VLMDescriptionStrategy(
 
 The shipped image profile `image_colpali_mv` carries this strategy with `pipeline_config.generate_descriptions` false, so it describes nothing and builds no VLM processor. A tenant profile of the same name that sets `generate_descriptions` true stores a description per image in `image_description`; the endpoint is always the system's (`merge_tenant_profile`).
 
+### 5a. ChunkDescriptionStrategy
+
+**Purpose**: Write a short description of each video chunk, so text search finds the chunk and an answer has text to cite.
+
+**Parameters**:
+
+- `inference_service`: the vision chat service that writes the descriptions; filled from the profile's `inference_services.description` (the shipped `video_embeddinggemma2_sv_chunk_30s` profile names `vllm_llm_pro`). `ProfileValidator` rejects a profile that uses this strategy without naming one.
+- `frames`: frames sent per chunk (default 4), taken at the middle of that many equal parts of the chunk
+- `in_flight`: chunks of one video described at a time (default 2)
+- `timeout`: seconds allowed per request (default 120)
+
+`ChunkDescriptionProcessor` (`processors/chunk_description_processor.py`) sends each chunk's frames in one `/v1/chat/completions` request with `CHUNK_DESCRIPTION_PROMPT` and stores the answer, whitespace collapsed, under the chunk's `segment_id`; the chunk document carries it as `segment_description`. A request is tried twice. A chunk that still has no description fails the video's description stage, naming the chunk and the error: an HTTP 5xx or a connection error marks the failure transient, an empty answer or an HTTP 4xx permanent. Descriptions are cached per video, endpoint and frame count.
+
 ### 6. MultiVectorEmbeddingStrategy
 
 **Purpose**: Generate multi-vector embeddings (frame-by-frame)
@@ -1301,7 +1316,7 @@ strategy = SingleVectorEmbeddingStrategy(inference_service="vllm_omni_embed")
 
 **Purpose**: No-op strategies for profiles that skip a stage entirely.
 
-- `NoDescriptionStrategy` — `get_required_processors()` returns `{}`; used when a profile has no `description` stage (e.g. non-VLM video profiles).
+- `NoDescriptionStrategy` — `get_required_processors()` returns `{}`; used when a profile has no `description` stage.
 - `NoTranscriptionStrategy` — `get_required_processors()` returns `{}`; used for non-video content (images, documents, code) that has no audio track.
 
 **Usage**:

@@ -1197,7 +1197,7 @@
       },
       "video_embeddinggemma2_sv_chunk_30s": {
         "type": "video",
-        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Served by the vllm_omni_embed service.",
+        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Each chunk also stores what is spoken in it and a short description written by the vllm_llm_pro vision chat service. Served by the vllm_omni_embed service.",
         "default_ranking": "default",
         "schema_name": "video_embeddinggemma2_sv_chunk_30s",
         "result_granularity": "source",
@@ -1205,7 +1205,7 @@
         "pipeline_config": {
           "extract_keyframes": false,
           "transcribe_audio": true,
-          "generate_descriptions": false,
+          "generate_descriptions": true,
           "generate_embeddings": true
         },
         "strategies": {
@@ -1224,7 +1224,7 @@
             }
           },
           "description": {
-            "class": "NoDescriptionStrategy",
+            "class": "ChunkDescriptionStrategy",
             "params": {}
           },
           "embedding": {
@@ -1240,6 +1240,7 @@
         "inference_services": {
           "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
+          "description": "vllm_llm_pro",
           "voice_detection": "clap_embed"
         },
         "model_specific": {

@@ -1720,8 +1720,10 @@ Integration tests name each production inference dependency with
 `@pytest.mark.requires_inference("<service>")`. Collection resolves the named
 services plus every service a shipped profile using that embedding service
 resolves at pipeline init, derived from `configs/config.json` through the
-production `StrategyFactory`: `vllm_colpali`, `vllm_omni_embed` and
-`colbert_pylate` each expand to include `vllm_asr`. The registered automatic
+production `StrategyFactory` and `ProcessorManager.required_services`:
+`vllm_colpali`, `vllm_omni_embed` and `colbert_pylate` each expand to include
+`vllm_asr` and `clap_embed`, and `vllm_omni_embed` also `vllm_llm_pro`. The
+registered automatic
 provider order is:
 
 1. the `cogniverse-e2e` k3d workload;

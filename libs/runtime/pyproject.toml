@@ -115,6 +115,7 @@ all = ["cogniverse-agents"]
 AudioEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:AudioEmbeddingStrategy"
 AudioFileSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:AudioFileSegmentationStrategy"
 AudioTranscriptionStrategy = "cogniverse_runtime.ingestion.strategies:AudioTranscriptionStrategy"
+ChunkDescriptionStrategy = "cogniverse_runtime.ingestion.strategies:ChunkDescriptionStrategy"
 ChunkSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:ChunkSegmentationStrategy"
 CodeSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:CodeSegmentationStrategy"
 CodeTextEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:CodeTextEmbeddingStrategy"

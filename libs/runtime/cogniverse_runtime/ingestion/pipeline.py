@@ -543,8 +543,12 @@ class VideoIngestionPipeline:
         }
 
     def _descriptions_cache_kwargs(self) -> dict[str, Any]:
-        vlm_processor = self.processor_manager.get_processor("vlm")
-        model_name = getattr(vlm_processor, "vlm_endpoint", None) or "vlm"
+        chunk_processor = self.processor_manager.get_processor("chunk_description")
+        if chunk_processor is not None:
+            model_name = chunk_processor.cache_identity
+        else:
+            vlm_processor = self.processor_manager.get_processor("vlm")
+            model_name = getattr(vlm_processor, "vlm_endpoint", None) or "vlm"
         return {"model_name": model_name, "batch_size": self.config.vlm_batch_size}
 
     @staticmethod
@@ -783,6 +787,8 @@ class VideoIngestionPipeline:
         video_data["full_transcript"] = processing_data["full_transcript"]
         if "transcript" in results["results"]:
             video_data["transcript"] = results["results"]["transcript"]
+        if "descriptions" in results["results"]:
+            video_data["descriptions"] = results["results"]["descriptions"]
         self.logger.info(
             f"Using single vector processing data with {len(video_data['segments'])} segments"
         )

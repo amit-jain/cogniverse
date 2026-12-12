@@ -10,11 +10,14 @@ image files to its own disk so downstream steps can open them.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
+import threading
 import time
 import types
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
@@ -30,6 +33,10 @@ from cogniverse_core.ingestion.exceptions import (
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
+from cogniverse_runtime.ingestion.processors.chunk_description_processor import (
+    ChunkDescriptionProcessor,
+)
+from cogniverse_runtime.ingestion.strategies import ChunkDescriptionStrategy
 from tests.system.minio_test_manager import MinIOTestManager
 from tests.utils.voice_detection_http import SCRIPTED_RULE, ScriptedVoiceDetector
 
@@ -327,6 +334,104 @@ async def test_descriptions_hit_skips_vlm_on_fresh_pod(tmp_path, video):
     r2 = await pss._process_description(strat, video, pm, pipe2, {"keyframes": {}})
     assert strat.calls == 1  # cache hit, VLM not re-run
     assert r2["descriptions"] == DESCRIPTIONS
+
+
+@pytest.fixture
+def chat_endpoint():
+    """A vision chat endpoint answering each request with how many images it
+    held and which request it was."""
+    posts: list[int] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, payload: dict) -> None:
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            self._send({"data": [{"id": "describer"}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            images = len(body["messages"][0]["content"]) - 1
+            posts.append(images)
+            written = f"{images} frames, request {len(posts)}"
+            self._send({"choices": [{"message": {"content": written}}]})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", posts
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+@pytest.mark.asyncio
+async def test_chunk_descriptions_are_served_from_the_cache_to_a_fresh_pod(
+    tmp_path, chat_endpoint
+):
+    url, posts = chat_endpoint
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-f", "lavfi", "-i", "color=blue:size=64x64:rate=5:duration=4"]
+        + ["-y", str(clip)],
+        capture_output=True,
+        check=True,
+    )
+    cache_dir = tmp_path / "cache"
+    results = {
+        "single_vector_processing": {
+            "segments": [{"segment_id": 0, "start_time": 0.0, "end_time": 4.0}]
+        }
+    }
+    pss = ProcessingStrategySet()
+    strategy = ChunkDescriptionStrategy(inference_service="vllm_llm_pro")
+
+    async def describe(pod: str, frames: int):
+        pipe = _make_pipeline(cache_dir, tmp_path / pod)
+        pipe.processor_manager = _FakeProcessorManager(
+            chunk_description=ChunkDescriptionProcessor(
+                logging.getLogger("test_pipeline_cache"),
+                endpoint=url,
+                service_name="vllm_llm_pro",
+                frames=frames,
+            )
+        )
+        described = await pss._process_description(
+            strategy, clip, pipe.processor_manager, pipe, results
+        )
+        return described["descriptions"]
+
+    first = await describe("pod1", 4)
+    fresh_pod = await describe("pod2", 4)
+    other_frame_count = await describe("pod3", 2)
+
+    assert first == {
+        "video_id": "clip",
+        "descriptions": {"0": "4 frames, request 1"},
+    }
+    assert fresh_pod == first
+    assert other_frame_count == {
+        "video_id": "clip",
+        "descriptions": {"0": "2 frames, request 2"},
+    }
+    assert posts == [4, 2]
+
+    # Frame descriptions from the same endpoint are another cache entry.
+    frames_pipe = _make_pipeline(cache_dir, tmp_path / "pod4")
+    frames_pipe.processor_manager = _FakeProcessorManager(
+        vlm=types.SimpleNamespace(vlm_endpoint=url)
+    )
+    assert await frames_pipe.get_cached_descriptions(clip) is None
 
 
 @pytest.mark.requires_docker

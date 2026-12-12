@@ -70,6 +70,15 @@
         ]
       },
       {
+        "name": "segment_description",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
         "name": "audio_transcript",
         "type": "string",
         "indexing": [
@@ -118,6 +127,7 @@
       "name": "default",
       "fields": [
         "video_title",
+        "segment_description",
         "audio_transcript"
       ]
     }
@@ -151,7 +161,7 @@
     },
     {
       "name": "bm25_only",
-      "first_phase": "bm25(video_title) + bm25(audio_transcript)",
+      "first_phase": "bm25(video_title) + bm25(segment_description) + bm25(audio_transcript)",
       "timeout": 2.0
     },
     {
@@ -232,7 +242,7 @@
         },
         {
           "name": "text_sim",
-          "expression": "nativeRank(video_title)"
+          "expression": "nativeRank(video_title, segment_description, audio_transcript)"
         }
       ],
       "first_phase": "visual_sim + text_sim",
@@ -253,7 +263,7 @@
         },
         {
           "name": "text_sim",
-          "expression": "nativeRank(video_title)"
+          "expression": "nativeRank(video_title, segment_description, audio_transcript)"
         }
       ],
       "first_phase": "visual_sim + text_sim",
@@ -268,8 +278,10 @@
     "created_at": "creation_timestamp",
     "created_at_format": "epoch",
     "embeddings": {},
+    "description": "segment_description",
     "metadata_fields": {
-      "segment_index": "segment_id"
+      "segment_index": "segment_id",
+      "description": "segment_description"
     }
   }
 }

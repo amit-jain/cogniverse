@@ -751,6 +751,34 @@ class ProcessingStrategySet:
                 return {"descriptions": result}
             return {}
 
+        if "chunk_description" in requirements:
+            segments = (accumulated_results.get("single_vector_processing") or {}).get(
+                "segments"
+            ) or []
+            if not segments:
+                return {}
+            cached = await pipeline_context.get_cached_descriptions(video_path)
+            if cached is not None:
+                pipeline_context.logger.info("  ♻️ Descriptions cache hit")
+                return {"descriptions": cached}
+            try:
+                result = await strategy.generate_descriptions(
+                    segments, video_path, pipeline_context, {}
+                )
+            except PipelineException:
+                raise
+            except Exception as exc:
+                raise ContentProcessingError(
+                    f"Description generation failed: {exc}",
+                    content_path=video_path,
+                    stage="description",
+                    profile=getattr(pipeline_context, "schema_name", None),
+                    original_error=str(exc),
+                    original_type=type(exc).__name__,
+                ) from exc
+            await pipeline_context.set_cached_descriptions(video_path, result)
+            return {"descriptions": result}
+
         return {}
 
     async def _process_embedding(

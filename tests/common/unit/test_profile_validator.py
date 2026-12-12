@@ -49,6 +49,7 @@ REGISTERED_STRATEGIES = [
     "AudioEmbeddingStrategy",
     "AudioFileSegmentationStrategy",
     "AudioTranscriptionStrategy",
+    "ChunkDescriptionStrategy",
     "ChunkSegmentationStrategy",
     "CodeSegmentationStrategy",
     "CodeTextEmbeddingStrategy",
@@ -488,6 +489,58 @@ class TestModelLoaderValidation:
                     "inference_services.transcription='vllm_asr' needs a voice "
                     "detector: set inference_services.voice_detection"
                 ], (config_file, name)
+
+    def test_a_profile_describing_chunks_names_the_service_that_writes_them(
+        self, validator: ProfileValidator, valid_profile: BackendProfileConfig
+    ):
+        missing = [
+            "description strategy 'ChunkDescriptionStrategy' needs the vision "
+            "chat service that writes the descriptions: set "
+            "inference_services.description"
+        ]
+        check = validator._validate_description_service
+
+        valid_profile.strategies = {
+            "description": {"class": "ChunkDescriptionStrategy", "params": {}}
+        }
+        valid_profile.extra_config = {
+            "inference_services": {"embedding": "vllm_omni_embed"}
+        }
+        assert check(valid_profile) == missing
+        with patch.object(validator, "_strategy_class_exists", return_value=True):
+            assert validator.validate_profile(valid_profile, tenant_id="t") == missing
+
+        valid_profile.extra_config = {
+            "inference_services": {"description": "vllm_llm_pro"}
+        }
+        assert check(valid_profile) == []
+        valid_profile.extra_config = {}
+        valid_profile.strategies["description"]["params"] = {
+            "inference_service": "vllm_llm_pro"
+        }
+        assert check(valid_profile) == []
+        valid_profile.strategies = {
+            "description": {"class": "NoDescriptionStrategy", "params": {}}
+        }
+        assert check(valid_profile) == []
+
+    def test_every_shipped_profile_describing_chunks_names_its_service(self):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        described = {}
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            described[config_file.name] = {
+                name: (profile.get("inference_services") or {}).get("description")
+                for name, profile in profiles.items()
+                if profile.get("strategies", {}).get("description", {}).get("class")
+                == "ChunkDescriptionStrategy"
+            }
+
+        assert described == {
+            "config.json": {"video_embeddinggemma2_sv_chunk_30s": "vllm_llm_pro"},
+            "config.example.json": {},
+        }
 
     def test_search_filters_hold_a_field_to_one_value(
         self, validator: ProfileValidator

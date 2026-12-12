@@ -297,6 +297,10 @@ in one input), the `video_embeddinggemma2_sv_chunk_30s` profile (each 30 s
 chunk's frames) and the `audio_embeddinggemma2` profile (one vector per audio
 window of at most 10 s).
 
+Ingesting under `video_embeddinggemma2_sv_chunk_30s` also calls `vllm_llm_pro`
+once per chunk, with four frames, for the chunk's description; ingest fails at
+pipeline start when that service is not deployed.
+
 ---
 
 ## Text embeddings

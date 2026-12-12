@@ -39,11 +39,16 @@ from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from cogniverse_runtime.agent_dispatcher import found_items
 from cogniverse_runtime.http_errors import (
     QUERY_ENCODER_RETRY_AFTER_S,
     QUERY_ENCODER_UNAVAILABLE,
 )
 from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
+from cogniverse_runtime.ingestion.processors.chunk_description_processor import (
+    CHUNK_DESCRIPTION_MAX_TOKENS,
+    CHUNK_DESCRIPTION_PROMPT,
+)
 from cogniverse_runtime.ingestion.processors.embedding_generator import (
     embedding_generator_impl,
 )
@@ -318,11 +323,150 @@ def _speech_to_text():
         thread.join(5)
 
 
+def _decode_frame(b64: str) -> tuple[str, int]:
+    """The video a posted JPEG frame was taken from and the second it shows."""
+    raw = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "mjpeg",
+            "-i",
+            "-",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-",
+        ],
+        input=base64.b64decode(b64),
+        capture_output=True,
+        check=True,
+    ).stdout
+    frame = np.frombuffer(raw, dtype=np.uint8)
+    assert len(frame) == FRAME_BYTES, len(frame)
+    luma = float(frame[: SIDE * SIDE].mean())
+    chroma = float(frame[SIDE * SIDE : SIDE * SIDE * 5 // 4].mean())
+    return NAME_OF[round((chroma - 100) / 20)], round((luma - 16) / 2)
+
+
+class _Describer:
+    """A vision chat endpoint that names the frames it is sent: the video
+    and the second each shows. ``fail`` names chunks, by video and first
+    frame's second, answered 503; ``empty`` names chunks answered with no
+    text; ``gate``, when set, holds every request until that many wait, and
+    ``hold`` keeps each one that many seconds longer."""
+
+    MODEL = get_inference_service_spec("vllm_llm_pro").model_id
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.fail: set[tuple[str, int]] = set()
+        self.empty: set[tuple[str, int]] = set()
+        self.gate: threading.Barrier | None = None
+        self.hold = 0.0
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self._lock = threading.Lock()
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status: int, payload: dict) -> None:
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                self._send(200, {"data": [{"id": owner.MODEL}]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self._send(*owner._answer(body))
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def _answer(self, body: dict) -> tuple[int, dict]:
+        content = body["messages"][0]["content"]
+        frames = [
+            _decode_frame(part["image_url"]["url"].split(",", 1)[1])
+            for part in content[1:]
+        ]
+        name, seconds = frames[0][0], [second for _, second in frames]
+        with self._lock:
+            self.requests.append(
+                {
+                    "model": body["model"],
+                    "max_tokens": body["max_tokens"],
+                    "parts": [part["type"] for part in content],
+                    "text": content[0]["text"],
+                    "videos": sorted({video for video, _ in frames}),
+                    "seconds": seconds,
+                }
+            )
+            self.in_flight += 1
+            self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            if self.gate is not None:
+                self.gate.wait()
+            threading.Event().wait(self.hold)
+            if (name, seconds[0]) in self.fail:
+                return 503, {"error": "describer overloaded"}
+            written = (
+                ""
+                if (name, seconds[0]) in self.empty
+                else f"  {name} frames\n" + " ".join(f"s{s}" for s in seconds) + " "
+            )
+            return 200, {"choices": [{"message": {"content": written}}]}
+        finally:
+            with self._lock:
+                self.in_flight -= 1
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
+@contextmanager
+def _describer():
+    endpoint = _Describer()
+    try:
+        yield endpoint
+    finally:
+        endpoint.close()
+
+
+def _described(name: str) -> dict[tuple[float, float], str]:
+    """What ``_Describer`` writes for each chunk of a video: the seconds at
+    the middle of the chunk's four quarters."""
+    return {
+        (start, end): f"{name} frames "
+        + " ".join(
+            f"s{int(start + (end - start) * (2 * quarter + 1) / 8)}"
+            for quarter in range(4)
+        )
+        for start, end in CHUNKS[name]
+    }
+
+
 def _config_manager(
     shared_vespa,
     endpoint: str,
     speech_to_text: str = "http://127.0.0.1:9",
     voice_detector: str = "http://127.0.0.1:9",
+    describer: str = "http://127.0.0.1:9",
 ):
     return make_config_manager(
         shared_vespa,
@@ -330,6 +474,7 @@ def _config_manager(
             "vllm_omni_embed": endpoint,
             "vllm_asr": speech_to_text,
             "clap_embed": voice_detector,
+            "vllm_llm_pro": describer,
         },
     )
 
@@ -340,12 +485,21 @@ def _shipped_profile() -> dict:
 
 
 def _pipeline(
-    shared_vespa, tenant: str, endpoint: str, config_manager=None
+    shared_vespa,
+    tenant: str,
+    endpoint: str,
+    config_manager=None,
+    *,
+    transcribe: bool | None = None,
+    describe: bool = False,
 ) -> VideoIngestionPipeline:
     """The production pipeline for the shipped profile, its embedding service
-    resolved to ``endpoint`` as the runtime resolves it. It transcribes when
-    given a ``config_manager``, whose speech-to-text it then uses."""
-    transcribe = config_manager is not None
+    resolved to ``endpoint`` as the runtime resolves it. Given a
+    ``config_manager`` it transcribes through that manager's speech-to-text,
+    unless ``transcribe`` says otherwise; ``describe`` has it describe each
+    chunk through the manager's vision chat service."""
+    if transcribe is None:
+        transcribe = config_manager is not None
     config_manager = config_manager or _config_manager(shared_vespa, endpoint)
     deploy_tenant_schema(
         shared_vespa,
@@ -359,7 +513,7 @@ def _pipeline(
         config=PipelineConfig(
             extract_keyframes=False,
             transcribe_audio=transcribe,
-            generate_descriptions=False,
+            generate_descriptions=describe,
             generate_embeddings=True,
         ),
         app_config={
@@ -616,6 +770,167 @@ def test_a_chunk_stores_what_is_spoken_within_it(shared_vespa, videos, corpus):
         "charlie": [("lecture", 29.0, 40.0)],
         "delta": [],
     }
+
+
+def _describing_pipeline(shared_vespa, tenant: str, omni, describer):
+    return _pipeline(
+        shared_vespa,
+        tenant,
+        omni.url,
+        _config_manager(shared_vespa, omni.url, describer=describer.url),
+        transcribe=False,
+        describe=True,
+    )
+
+
+def _descriptions(shared_vespa, tenant: str, name: str) -> dict:
+    return {
+        (fields["start_time"], fields["end_time"]): fields.get("segment_description")
+        for fields in _stored(shared_vespa, tenant, name).values()
+    }
+
+
+def test_a_chunk_stores_a_description_of_four_frames_spread_over_it(
+    shared_vespa, videos, corpus
+):
+    tenant = f"bindescribed{uuid.uuid4().hex[:8]}:unit"
+
+    async def tenant_is_registered(_tenant_id: str) -> None:
+        return None
+
+    with _omni() as omni, _describer() as describer:
+        with telemetry_without_export():
+            pipeline = _describing_pipeline(shared_vespa, tenant, omni, describer)
+            asyncio.run(pipeline.process_video_async_with_strategies(videos["market"]))
+        _wait_for_count(shared_vespa, tenant, 2)
+        stored = _descriptions(shared_vespa, tenant, "market")
+        try:
+            with patch.object(
+                search_router, "assert_tenant_exists", tenant_is_registered
+            ):
+                with _client(
+                    _config_manager(shared_vespa, omni.url, describer=describer.url)
+                ) as client:
+                    found = {
+                        word: _search(client, tenant, query=word, strategy="bm25_only")
+                        for word in ("s11", "s38", "s99")
+                    }
+                    hits = client.post(
+                        "/search/",
+                        json={
+                            "query": "s38",
+                            "profile": PROFILE,
+                            "tenant_id": tenant,
+                            "strategy": "bm25_only",
+                        },
+                    ).json()["results"]
+        finally:
+            _config_manager(shared_vespa, corpus["omni"].url)
+
+    # What the answer writer is given to cite for the hit.
+    assert [(item.title, item.text) for item in found_items(hits)] == [
+        ("market.mp4", "market frames s30 s33 s35 s38")
+    ]
+    assert stored == {
+        (0.0, 30.0): "market frames s3 s11 s18 s26",
+        (29.0, 40.0): "market frames s30 s33 s35 s38",
+    }
+    assert stored == _described("market")
+    assert sorted(describer.requests, key=lambda sent: sent["seconds"]) == [
+        {
+            "model": _Describer.MODEL,
+            "max_tokens": CHUNK_DESCRIPTION_MAX_TOKENS,
+            "parts": ["text"] + ["image_url"] * 4,
+            "text": CHUNK_DESCRIPTION_PROMPT.format(frames=4, seconds=seconds),
+            "videos": ["market"],
+            "seconds": shown,
+        }
+        for seconds, shown in ((30, [3, 11, 18, 26]), (11, [30, 33, 35, 38]))
+    ]
+    assert found == {
+        "s11": [("market", 0.0, 30.0)],
+        "s38": [("market", 29.0, 40.0)],
+        "s99": [],
+    }
+
+
+def test_a_chunk_that_is_not_described_fails_the_video_naming_it(shared_vespa, videos):
+    tenant = f"binundescribed{uuid.uuid4().hex[:8]}:unit"
+
+    def ingest(pipeline, name: str) -> tuple:
+        result = asyncio.run(pipeline.process_video_async_with_strategies(videos[name]))
+        return (
+            result["status"],
+            result["error_type"],
+            result["transient"],
+            result["error"].split(" (Context: ")[0],
+        )
+
+    with _omni() as omni, _describer() as describer:
+        with telemetry_without_export():
+            pipeline = _describing_pipeline(shared_vespa, tenant, omni, describer)
+
+            describer.fail = {("market", 30)}
+            overloaded = ingest(pipeline, "market")
+            attempts = sorted(sent["seconds"][0] for sent in describer.requests)
+            after_failure = _stored(shared_vespa, tenant, "market")
+
+            describer.fail, describer.empty = set(), {("market", 3)}
+            wordless = ingest(pipeline, "market")
+
+            describer.empty = set()
+            asyncio.run(pipeline.process_video_async_with_strategies(videos["market"]))
+            _wait_for_count(shared_vespa, tenant, 2)
+            described = _descriptions(shared_vespa, tenant, "market")
+
+            describer.close()
+            closed = ingest(pipeline, "tunnel")
+
+    assert overloaded == (
+        "failed",
+        "ContentProcessingError",
+        True,
+        "Description generation failed: 1 of 2 chunks of market.mp4 were not "
+        "described: segment 1 (29-40s): HTTPError: vllm_llm_pro at "
+        f'{describer.url} answered 503: {{"error": "describer overloaded"}}',
+    )
+    assert (attempts, after_failure) == ([3, 30, 30], {})
+    assert wordless == (
+        "failed",
+        "ContentProcessingError",
+        False,
+        "Description generation failed: 1 of 2 chunks of market.mp4 were not "
+        "described: segment 0 (0-30s): ChunkDescriptionError: vllm_llm_pro at "
+        f"{describer.url} wrote no description",
+    )
+    assert described == _described("market")
+    assert closed[:3] == ("failed", "ContentProcessingError", True)
+    assert closed[3].startswith(
+        "Description generation failed: 2 of 2 chunks of tunnel.mp4 were not "
+        "described: segment 0 (0-30s): ConnectionError: "
+    )
+    assert _stored(shared_vespa, tenant, "tunnel") == {}
+
+
+def test_a_videos_chunks_are_described_two_at_a_time(shared_vespa, videos):
+    tenant = f"binpaired{uuid.uuid4().hex[:8]}:unit"
+    with _omni() as omni, _describer() as describer:
+        # Each request waits for a second one to be in flight with it, then
+        # long enough for a third to arrive were one sent.
+        describer.gate = threading.Barrier(2, timeout=120)
+        describer.hold = 3.0
+        with telemetry_without_export():
+            pipeline = _describing_pipeline(shared_vespa, tenant, omni, describer)
+            asyncio.run(pipeline.process_video_async_with_strategies(videos["harbour"]))
+        _wait_for_count(shared_vespa, tenant, 4)
+
+        assert _descriptions(shared_vespa, tenant, "harbour") == {
+            (0.0, 30.0): "harbour frames s3 s11 s18 s26",
+            (29.0, 59.0): "harbour frames s32 s40 s47 s55",
+            (58.0, 88.0): "harbour frames s61 s69 s76 s84",
+            (87.0, 95.0): "harbour frames s88 s90 s92 s94",
+        }
+    assert (describer.most_in_flight, len(describer.requests)) == (2, 4)
 
 
 def _dead_port() -> int:

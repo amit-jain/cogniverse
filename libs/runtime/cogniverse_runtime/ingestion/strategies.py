@@ -291,6 +291,54 @@ class VLMDescriptionStrategy(BaseStrategy):
         return await asyncio.to_thread(processor.generate_descriptions, segments)
 
 
+class ChunkDescriptionStrategy(BaseStrategy):
+    """Describe each chunk of a video from frames spread over it, through the
+    vision chat service the profile names under
+    ``inference_services.description``."""
+
+    def __init__(
+        self,
+        inference_service: str | None = None,
+        frames: int = 4,
+        in_flight: int = 2,
+        timeout: float = 120.0,
+    ):
+        self.inference_service = inference_service
+        self.frames = frames
+        self.in_flight = in_flight
+        self.timeout = timeout
+
+    def get_required_processors(self) -> dict[str, dict[str, Any]]:
+        config: dict[str, Any] = {
+            "frames": self.frames,
+            "in_flight": self.in_flight,
+            "timeout": self.timeout,
+        }
+        if self.inference_service:
+            config["inference_service"] = self.inference_service
+            config["service_name"] = self.inference_service
+        return {"chunk_description": config}
+
+    async def generate_descriptions(
+        self,
+        segments: Any,
+        video_path: Path,
+        pipeline_context: Any,
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
+        processor = pipeline_context.processor_manager.get_processor(
+            "chunk_description"
+        )
+        if processor is None:
+            raise ValueError(
+                "ChunkDescriptionStrategy requires a 'chunk_description' "
+                "processor but none was initialised for profile "
+                f"{getattr(pipeline_context, 'schema_name', 'unknown')!r}: name "
+                "the service under the profile's inference_services.description."
+            )
+        return await asyncio.to_thread(processor.describe_chunks, video_path, segments)
+
+
 class NoDescriptionStrategy(BaseStrategy):
     """No descriptions needed."""
 
@@ -850,6 +898,8 @@ class SingleVectorEmbeddingStrategy(BaseStrategy):
             ]
         if "transcript" in results:
             wrapped_results["results"]["transcript"] = results["transcript"]
+        if "descriptions" in results:
+            wrapped_results["results"]["descriptions"] = results["descriptions"]
 
         return await pipeline_context.generate_embeddings(wrapped_results)
 

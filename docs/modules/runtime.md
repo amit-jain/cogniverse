@@ -125,6 +125,7 @@ cogniverse_runtime/
 │       ├── audio_processor.py
 │       ├── vlm_processor.py
 │       ├── vlm_descriptor.py
+│       ├── chunk_description_processor.py
 │       ├── single_vector_processor.py
 │       └── embedding_generator/     # Embedding subsystem
 │           ├── embedding_generator.py
@@ -705,6 +706,9 @@ manager = ProcessorManager(logger)
 # map of deployed inference services (from SystemConfig.inference_service_urls);
 # pass {} when no remote services are deployed.
 manager.initialize_from_strategies(strategy_set, service_urls={})
+
+# The service names that call resolves for a strategy set
+ProcessorManager.required_services(strategy_set)
 
 # Get processor by name
 keyframe_processor = manager.get_processor("keyframe")

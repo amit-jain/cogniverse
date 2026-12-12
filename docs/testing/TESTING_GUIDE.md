@@ -334,8 +334,9 @@ rejects any unregistered marker) plus a per-package override in
   service.
   Collection also requests every service a shipped profile using the named
   embedding service resolves at pipeline init, derived from
-  `configs/config.json` (`vllm_asr` for `vllm_colpali`, `vllm_omni_embed` and
-  `colbert_pylate`). Cluster
+  `configs/config.json` (`vllm_asr` and `clap_embed` for `vllm_colpali`,
+  `vllm_omni_embed` and `colbert_pylate`; `vllm_llm_pro` too for
+  `vllm_omni_embed`). Cluster
   discovery reads `--revision` from rendered workload args: a pinned workload
   is tagged `identity_evidence=DEPLOYMENT`, and an unpinned one stays
   `ENDPOINT` and must report the exact revision from `/v1/models`.

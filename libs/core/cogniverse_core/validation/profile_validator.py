@@ -165,6 +165,7 @@ class ProfileValidator:
         errors.extend(self._validate_extra_config(profile.extra_config))
         errors.extend(self._validate_transcription_services(profile.extra_config))
         errors.extend(self._validate_strategies(profile.strategies))
+        errors.extend(self._validate_description_service(profile))
         errors.extend(self._validate_video_chunk_frames(profile))
         errors.extend(self._validate_embedding_dimensions(profile))
         errors.extend(self._validate_rankings(profile))
@@ -422,6 +423,25 @@ class ProfileValidator:
             services.get("transcription"), services.get("voice_detection")
         )
         return [mismatch] if mismatch else []
+
+    @staticmethod
+    def _validate_description_service(profile: "BackendProfileConfig") -> List[str]:
+        """A profile that describes chunks names the vision chat service that
+        writes the descriptions."""
+        description = (profile.strategies or {}).get("description")
+        if not isinstance(description, dict):
+            return []
+        if description.get("class") != "ChunkDescriptionStrategy":
+            return []
+        services = profile.extra_config.get("inference_services")
+        named = services.get("description") if isinstance(services, dict) else None
+        if named or (description.get("params") or {}).get("inference_service"):
+            return []
+        return [
+            "description strategy 'ChunkDescriptionStrategy' needs the vision "
+            "chat service that writes the descriptions: set "
+            "inference_services.description"
+        ]
 
     @staticmethod
     def _validate_search_filters(search_filters: Any) -> List[str]:

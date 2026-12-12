@@ -347,11 +347,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
     @staticmethod
     def _segment_frame_ref(segment: dict[str, Any]) -> str | None:
-        """The keyframe's stable frame reference (matches the VLM map keys)."""
-        ref = segment.get("frame_id")
-        if ref is None:
-            ref = segment.get("frame_number")
-        return str(ref) if ref is not None else None
+        """The key a segment's description is stored under: a keyframe's frame
+        reference, a chunk's segment id."""
+        for key in ("frame_id", "frame_number", "segment_id"):
+            if segment.get(key) is not None:
+                return str(segment[key])
+        return None
 
     @staticmethod
     def _resolve_title(original_filename: str | None, fallback: str) -> str:

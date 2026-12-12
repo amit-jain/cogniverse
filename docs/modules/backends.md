@@ -1914,6 +1914,9 @@ its vector (`embedding_binary`, 96 bytes) and no float vector. `phased`
 retrieves the nearest chunks by Hamming distance to the query's sign bits and
 reranks the best 100 by the dot product of the float query with each chunk's
 bits unpacked to ±1. The float query is computed per search and never stored.
+Each chunk also stores the description written for it at ingest
+(`segment_description`) and what is spoken in it (`audio_transcript`);
+`bm25_only` and the text half of the two hybrids rank on both and the title.
 Ingestion stores an embedding format when a rank profile takes it and the
 schema declares its field.
 

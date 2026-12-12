@@ -88,29 +88,42 @@ class ProcessorManager:
         constructed — the description strategy is skipped at execution time,
         so it needs neither the processor nor a ``vlm_endpoint``.
         """
-        all_requirements = {}
-
-        # Get all strategies from the strategy set
-        strategies = strategy_set.get_all_strategies()
-
-        # Collect requirements from all strategies
-        for strategy in strategies:
-            if isinstance(strategy, BaseStrategy):
-                requirements = strategy.get_required_processors()
-                all_requirements.update(requirements)
-
-                strategy_name = type(strategy).__name__
-                self.logger.info(
-                    f"🔧 {strategy_name} requires: {list(requirements.keys())}"
-                )
-
-        # Descriptions disabled → the VLM strategy is skipped at execution, so
-        # don't build its processor (nor require a vlm_endpoint it won't use).
-        if not generate_descriptions:
-            all_requirements.pop("vlm", None)
-
+        all_requirements = self._strategy_requirements(
+            strategy_set, generate_descriptions
+        )
+        self.logger.info(f"🔧 Strategies require: {sorted(all_requirements)}")
         self._resolve_service_urls(all_requirements, service_urls)
         self._init_from_requirements(all_requirements)
+
+    @staticmethod
+    def _strategy_requirements(
+        strategy_set, generate_descriptions: bool
+    ) -> dict[str, dict[str, Any]]:
+        """Processor configs the strategies ask for, without the description
+        processors when descriptions are off."""
+        requirements: dict[str, dict[str, Any]] = {}
+        for strategy in strategy_set.get_all_strategies():
+            if isinstance(strategy, BaseStrategy):
+                requirements.update(strategy.get_required_processors())
+        if not generate_descriptions:
+            requirements.pop("vlm", None)
+            requirements.pop("chunk_description", None)
+        return requirements
+
+    @classmethod
+    def required_services(
+        cls, strategy_set, generate_descriptions: bool = True
+    ) -> frozenset[str]:
+        """The inference services ``initialize_from_strategies`` resolves for
+        a strategy set."""
+        return frozenset(
+            service
+            for config in cls._strategy_requirements(
+                strategy_set, generate_descriptions
+            ).values()
+            for service_key in cls._SERVICE_ENDPOINT_KEYS
+            if (service := config.get(service_key))
+        )
 
     def _resolve_service_urls(
         self,
