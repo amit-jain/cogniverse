@@ -485,8 +485,9 @@ def test_discovered_provider_accepts_pinned_revision_against_vllm_models_server(
 
 
 @pytest.mark.unit
-def test_the_answer_model_is_identified_by_its_model_list():
-    pro = get_inference_service_spec("vllm_llm_pro")
+@pytest.mark.parametrize("service", ["vllm_llm_pro", "pplx_embed"])
+def test_a_vllm_service_is_identified_by_its_model_list(service):
+    pro = get_inference_service_spec(service)
     with _vllm_model_server(
         model=pro.model_id,
         revision=None,
@@ -500,7 +501,7 @@ def test_the_answer_model_is_identified_by_its_model_list():
         endpoint = provider.resolve(pro)
 
     assert endpoint == _resolved(
-        "vllm_llm_pro",
+        service,
         "e2e",
         base_url,
         TEST_INFERENCE_API_KEY,

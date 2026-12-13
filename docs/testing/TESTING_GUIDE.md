@@ -331,7 +331,7 @@ rejects any unregistered marker) plus a per-package override in
   infrastructure/model dependencies
 - `requires_inference("vllm_colpali")` — exact ColPali/ColQwen HTTP embedding
   service; `requires_inference("vllm_omni_embed")` — exact EmbeddingGemma 2
-  service.
+  service; `requires_inference("pplx_embed")` — exact pplx-embed service.
   Collection also requests every service a shipped profile using the named
   embedding service resolves at pipeline init, derived from
   `configs/config.json` (`vllm_asr` and `clap_embed` for `vllm_colpali`,
@@ -947,7 +947,7 @@ a model's output uses the cluster service that serves it (``remote_inference``,
 
 Parity tests compare the served model against reference outputs recorded once,
 on CPU, from the model's own library at the pinned revision:
-``tests/fixtures/model_references/{lateon,denseon,voice_detection}.json`` carry the model,
+``tests/fixtures/model_references/{lateon,denseon,pplx_embed,voice_detection}.json`` carry the model,
 revision, library versions, device and inputs beside the outputs. Tests never
 run the recorder; re-record after a pinned revision changes:
 

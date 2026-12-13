@@ -118,13 +118,14 @@ leave the Redis job failed and eligible for resubmission. A video without an
 audio stream produces an empty transcript successfully.
 
 Text, source code and audio transcripts are embedded in model-sized windows:
-the served ColBERT model reports the character spans it encodes whole, and each
-span becomes its own document carrying `chunk_index`, `chunk_count`,
-`chunk_start` and `chunk_end` alongside its slice of the text. All windows of
-one source share that source's identity field, and the `document_text_semantic`,
-`lateon_mv`, `code_lateon_mv` and `audio_clap_semantic` profiles resolve results
-at source granularity, so a search returns one hit per source with its matched
-windows. Each span is re-tokenized on its own and shortened until the encoder
+the served ColBERT model reports the character spans it encodes whole (for
+pplx-embed, `document_text_pplx`, the client cuts windows of at most 6,000
+characters), and each span becomes its own document carrying `chunk_index`,
+`chunk_count`, `chunk_start` and `chunk_end` alongside its slice of the text.
+All windows of one source share that source's identity field, and the
+`document_text_semantic`, `document_text_pplx`, `lateon_mv`, `code_lateon_mv`
+and `audio_clap_semantic` profiles resolve results at source granularity, so a
+search returns one hit per source with its matched windows. Each span is re-tokenized on its own and shortened until the encoder
 takes it whole, and a reply whose spans leave a gap, overlap or stop short of
 the text fails the document.
 
@@ -382,7 +383,7 @@ flowchart LR
         MultiVec["<span style='color:#000'>MultiVectorEmbeddingStrategy<br/>ColPali, ColQwen</span>"]
         SingleVec["<span style='color:#000'>SingleVectorEmbeddingStrategy<br/>EmbeddingGemma 2</span>"]
         AudioEmb["<span style='color:#000'>AudioEmbeddingStrategy<br/>CLAP + ColBERT dual</span>"]
-        DocText["<span style='color:#000'>DocumentTextEmbeddingStrategy<br/>ColBERT for text</span>"]
+        DocText["<span style='color:#000'>DocumentTextEmbeddingStrategy<br/>ColBERT or pplx-embed for text</span>"]
         DocVisEmb["<span style='color:#000'>DocumentVisualEmbeddingStrategy<br/>ColPali for PDF pages</span>"]
         CodeText["<span style='color:#000'>CodeTextEmbeddingStrategy<br/>ColBERT for source code</span>"]
     end
@@ -1430,7 +1431,7 @@ strategy = CodeSegmentationStrategy(languages=["python", "go"], max_files=10000)
 
 ### 15. DocumentTextEmbeddingStrategy
 
-**Purpose**: Generate ColBERT multi-vector embeddings (128-dim per token) for document text extracted by `DocumentSegmentationStrategy`.
+**Purpose**: Embed the document text `DocumentSegmentationStrategy` extracts with the profile's text model: ColBERT token vectors (128-dim each) for `model_loader: colbert`, or one pplx-embed 8-bit vector (1024 values) per window for `model_loader: pplx_embed` (`document_text_pplx`).
 
 **Parameters**:
 

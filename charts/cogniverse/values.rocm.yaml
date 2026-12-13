@@ -21,6 +21,7 @@ inferenceStartup:
     - colbert_pylate
     - code_colbert_pylate
     - vllm_llm_pro
+    - pplx_embed
 
 inference:
   vllm_colpali:
@@ -295,6 +296,27 @@ inference:
       requests:
         cpu: "1"
         memory: "4Gi"
+
+  # Off: the overlay's enabled pods already fill this host. Its GPU settings
+  # apply wherever inference.pplx_embed.enabled is set. Helm replaces lists,
+  # so this repeats every base extraArg.
+  pplx_embed:
+    enabled: false
+    device: rocm
+    gpuCount: 1
+    imagesByDevice: *vllmRocmImage
+    extraArgs:
+      - "--runner"
+      - "pooling"
+      - "--trust-remote-code"
+      - "--hf-overrides"
+      - '{"architectures": ["Qwen3ForCausalLM"], "is_causal": false}'
+      - "--pooler-config"
+      - '{"seq_pooling_type": "MEAN", "use_activation": false}'
+      - "--max-model-len"
+      - "8192"
+      - "--gpu-memory-utilization"
+      - "0.05"
 
   # Helm replaces lists, so this repeats every base extraArg.
   vllm_omni_embed:

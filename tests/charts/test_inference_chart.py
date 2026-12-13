@@ -617,10 +617,10 @@ def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
     )
 
     assert images == {
-        "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 5,
+        "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 6,
         "values.cpu.yaml": [],
         "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 2,
-        "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 6,
+        "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 7,
     }
     assert audio_bases == [
         ("CPU_BASE", f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}"),
@@ -2627,6 +2627,7 @@ def test_every_engine_the_shipped_values_select_is_one_the_chart_implements():
         "face_embed": "fastapi",
         "gliclass": "fastapi",
         "gliner": "gliner",
+        "pplx_embed": "vllm_embed",
         "vllm_asr": "vllm_transcription",
         "vllm_colpali": "vllm_token_embed",
         "vllm_llm_pro": "vllm_chat",

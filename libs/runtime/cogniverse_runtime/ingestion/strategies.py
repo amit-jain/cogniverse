@@ -747,10 +747,11 @@ class CodeSegmentationStrategy(BaseStrategy):
 
 
 class DocumentTextEmbeddingStrategy(BaseStrategy):
-    """Generate ColBERT multi-vector embeddings (128-dim per token) for document text.
+    """Embed document text with the profile's text model: ColBERT token
+    vectors (``model_loader: colbert``) or pplx-embed 8-bit vectors
+    (``model_loader: pplx_embed``).
 
-    The ColBERT model is loaded through the model loader infrastructure
-    (ModelLoaderFactory → ColBERTModelLoader) in EmbeddingGeneratorImpl.
+    The model is loaded through ModelLoaderFactory in EmbeddingGeneratorImpl.
     This strategy only wraps the results and delegates embedding generation
     to the pipeline's embedding generator.
     """

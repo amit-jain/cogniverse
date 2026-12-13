@@ -109,6 +109,9 @@ inference:
   denseon:
     service:
       type: NodePort
+  pplx_embed:
+    service:
+      type: NodePort
   # Dev override for the EmbeddingGemma 2 omni-embedding pod, which runs the
   # locally built vLLM audio image.
   vllm_omni_embed:

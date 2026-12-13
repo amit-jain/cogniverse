@@ -551,6 +551,7 @@ The schema names inside the schema JSON files do not include the
 | `audio_content_schema.json` | `audio_content` | `audio_clap_semantic` | laion/clap-htsat-unfused | 128 per token + 512 dense | `_<tenant_id>` |
 | `audio_embeddinggemma2_schema.json` | `audio_embeddinggemma2` | `audio_embeddinggemma2` | google/embeddinggemma-2 | 768 dense | `_<tenant_id>` |
 | `document_text_schema.json` | `document_text` | `document_text_semantic` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
+| `document_text_pplx_schema.json` | `document_text_pplx` | `document_text_pplx` | perplexity-ai/pplx-embed-v1-0.6b | 1024 8-bit values | `_<tenant_id>` |
 | `document_visual_schema.json` | `document_visual` | `document_visual_colpali` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
 | `lateon_mv_schema.json` | `lateon_mv` | `lateon_mv` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
 | `code_lateon_mv_schema.json` | `code_lateon_mv` | `code_lateon_mv` | lightonai/LateOn-Code-edge | 48 per token | `_<tenant_id>` |

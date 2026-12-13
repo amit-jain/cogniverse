@@ -2419,6 +2419,7 @@ is_remote_only_model("TomoroAI/tomoro-colqwen3-embed-4b")  # True
 | `colpali` | `ColPaliModelLoader` | `RemoteColPaliLoader` |
 | `colqwen` | `ColQwenModelLoader` | `RemoteColPaliLoader` |
 | `embeddinggemma2` | — (remote only) | `RemoteEmbeddingGemma2Loader` |
+| `pplx_embed` | — (remote only) | `RemotePplxEmbedLoader` |
 | `colbert` | `ColBERTModelLoader` | `RemoteColBERTLoader` |
 | `whisper` | — | `RemoteWhisperLoader` |
 
@@ -2701,6 +2702,25 @@ posts one chat message to `vllm_omni_embed`'s `/v1/embeddings` (with
 breaker — after two more attempts when `retried`, at once with
 `retried=False`.
 
+`RemoteInferenceClient.embed_texts(texts, service=..., timeout=...)` posts
+`{"model", "input": texts}` to the service's `/v1/embeddings` and returns one
+float32 row per text in input order, as served (not normalized). Rows are
+matched by `index`, and a reply with a missing row, the wrong width or a
+non-finite value raises `ValueError`. Failures follow `embed_messages` with
+`retried=True`.
+
+### RemotePplxEmbedLoader (model_loaders.py)
+
+Selected by `model_loader: pplx_embed`; remote only, on the `pplx_embed`
+service. `encode(texts, is_query=False)` returns one int8 row per text, the
+model's 8-bit form `pplx_int8(x) = round(tanh(x) * 127)`, sending
+`PPLX_BATCH` (16) texts per request with no prompt; queries use the query
+timeout, document batches `DOCUMENT_ENCODE_TIMEOUT_S`.
+`text_windows(texts)` returns `char_windows(text, PPLX_WINDOW_CHARS)` for each:
+spans of at most 6,000 characters that tile the text, each ending after the
+last whitespace in its final fifth when there is one. `INT8_VECTOR_LOADERS`
+names the loaders whose encoders return 8-bit values.
+
 ### RemoteEmbeddingGemma2Loader (model_loaders.py)
 
 Selected by `model_loader: embeddinggemma2`. The profile's `modalities`
@@ -2832,7 +2852,7 @@ Registered: [<sorted names>]`.
 embedding types. Profile types are the types of the shipped profiles in
 `configs/config.json` `backend.profiles`. `model_loader` must be one of
 `model_loaders.EMBEDDING_MODEL_LOADERS` (`colbert`, `colpali`, `colqwen`,
-`embeddinggemma2`), and is required for every type whose shipped profiles all name one,
+`embeddinggemma2`, `pplx_embed`), and is required for every type whose shipped profiles all name one,
 so a profile ingestion cannot embed with is refused at creation.
 `process_type`, when set, must be one of `unified_config.PROCESS_TYPES`
 (`direct_video`, `frame_based`, `video_chunks`), and `extra_config` keys may

@@ -18,7 +18,8 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
   default), and one Deployment per
   entry under `inference.*` — `vllm_colpali` (ColQwen3 token-embed),
   `colbert_pylate`, `code_colbert_pylate`, `denseon` (dense
-  single-vector embeddings), `gliner` (zero-shot NER), `clap_embed`
+  single-vector embeddings), `pplx_embed` (8-bit document text
+  embeddings), `gliner` (zero-shot NER), `clap_embed`
   (audio embeddings), `face_embed`, `vllm_asr` (transcription),
   `vllm_omni_embed` (EmbeddingGemma 2 text/video/audio embeddings),
   `vllm_llm_student`, and `vllm_llm_teacher`

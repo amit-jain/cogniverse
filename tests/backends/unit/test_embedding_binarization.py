@@ -260,3 +260,77 @@ def test_float_dict_rows_match_scalar_reference(processor):
         expected = _scalar_bfloat16_hex(embeddings[idx])
         assert result[str(idx)] == expected
         assert len(result[str(idx)]) == 16 * 4
+
+
+class TestModelEightBitVectors:
+    """A model's own 8-bit vector (an int8 array) is stored as it is, in the
+    schema's int8 field as wide as the vector, never re-binarized."""
+
+    @staticmethod
+    def _client(schema_name: str):
+        from pathlib import Path
+
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from cogniverse_vespa.ingestion_client import VespaPyClient
+
+        return VespaPyClient(
+            {
+                "schema_name": schema_name,
+                "url": "http://localhost",
+                "port": 8080,
+                "schema_loader": FilesystemSchemaLoader(Path("configs/schemas")),
+            }
+        )
+
+    @staticmethod
+    def _document(vector: np.ndarray):
+        from cogniverse_sdk.document import ContentType, Document
+
+        doc = Document(id="pages_w0000", content_type=ContentType.DOCUMENT)
+        doc.add_embedding("embedding", vector, {"type": vector.dtype.name})
+        doc.add_metadata("document_id", "pages")
+        return doc
+
+    def test_an_8bit_vector_lands_as_its_bytes_in_the_matching_field(self):
+        vector = np.zeros(1024, dtype=np.int8)
+        vector[:4] = [59, -59, 127, -1]
+
+        fields = self._client("document_text_pplx").process(self._document(vector))[
+            "fields"
+        ]
+
+        assert fields["embedding"] == "3bc57fff" + "00" * 1020
+        assert sorted(fields) == ["creation_timestamp", "document_id", "embedding"]
+
+    def test_an_8bit_vector_with_no_field_of_its_width_is_refused(self):
+        client = self._client("document_text_pplx")
+
+        with pytest.raises(ValueError) as caught:
+            client.process(self._document(np.zeros(512, dtype=np.int8)))
+
+        assert str(caught.value) == (
+            "Schema 'document_text_pplx' has 0 int8 fields 512 wide for an 8-bit "
+            "vector; its int8 fields are {'embedding': 1024}"
+        )
+
+    def test_a_sign_bit_field_never_takes_an_8bit_vector(self):
+        # The 30-second video schema's only int8 field holds 768 sign bits.
+        client = self._client("video_embeddinggemma2_sv_chunk_30s")
+
+        with pytest.raises(ValueError) as caught:
+            client.process(self._document(np.zeros(768, dtype=np.int8)))
+
+        assert str(caught.value) == (
+            "Schema 'video_embeddinggemma2_sv_chunk_30s' has 0 int8 fields 768 "
+            "wide for an 8-bit vector; its int8 fields are {'embedding_binary': 96}"
+        )
+
+    def test_a_float_vector_still_becomes_sign_bits(self):
+        vector = np.full(768, -0.5, dtype=np.float32)
+        vector[:8] = 0.5
+
+        fields = self._client("video_embeddinggemma2_sv_chunk_30s").process(
+            self._document(vector)
+        )["fields"]
+
+        assert fields["embedding_binary"] == "ff" + "00" * 95

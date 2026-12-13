@@ -1114,6 +1114,70 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 5
 
+  # pplx-embed 0.6B: one 1024-dim vector per text from vLLM's pooling
+  # runner over /v1/embeddings, stored as the model's own 8-bit values
+  # (round(tanh(x) * 127)). The model's custom code is a bidirectional Qwen3,
+  # which vLLM serves as Qwen3 with causal masking off and mean pooling.
+  # Served only by the cluster (no Modal app). Profiles route here via
+  # ``inference_services.embedding: "pplx_embed"``.
+  pplx_embed:
+    enabled: false
+    externalUrl: ""
+    engine: vllm_embed
+    model: perplexity-ai/pplx-embed-v1-0.6b
+    # Must match INFERENCE_SERVICE_SPECS["pplx_embed"].model_revision.
+    revision: 2c4d510dd4a732063c31a0f70193e35067b51fd8
+    type: single_vector
+    device: cpu
+    gpuCount: 1
+    nodeSelector: {}
+    tolerations: []
+    replicaCount: 1
+    service:
+      type: ClusterIP
+      port: 8000
+      nodePort: 29014
+    image:
+      repository: vllm/vllm-openai-cpu
+      tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+      pullPolicy: IfNotPresent
+    imagesByDevice: {}
+    dtype: float32
+    extraArgs:
+      - "--runner"
+      - "pooling"
+      - "--trust-remote-code"
+      - "--hf-overrides"
+      - '{"architectures": ["Qwen3ForCausalLM"], "is_causal": false}'
+      - "--pooler-config"
+      - '{"seq_pooling_type": "MEAN", "use_activation": false}'
+      - "--max-model-len"
+      - "8192"
+    # Measured on this model: 2.3 GiB steady, 3.0 GiB peak.
+    resources:
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+      requests:
+        cpu: "500m"
+        memory: "4Gi"
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 120
+      periodSeconds: 30
+      timeoutSeconds: 5
+      failureThreshold: 10
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 0
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 5
+
   # EmbeddingGemma 2: one 768-dim vector for text, images, video and audio,
   # or any interleaving of them, from vLLM's pooling runner over
   # /v1/embeddings. Served only by the cluster (no Modal app). Video is

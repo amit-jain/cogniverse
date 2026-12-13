@@ -335,7 +335,13 @@ class TestModelLoaderValidation:
         shipped = {
             p["model_loader"] for p in profiles.values() if p.get("model_loader")
         }
-        assert shipped == {"colbert", "colpali", "colqwen", "embeddinggemma2"}
+        assert shipped == {
+            "colbert",
+            "colpali",
+            "colqwen",
+            "embeddinggemma2",
+            "pplx_embed",
+        }
         assert shipped == EMBEDDING_MODEL_LOADERS
         assert EMBEDDING_MODEL_LOADERS <= set(ModelLoaderFactory.REMOTE_LOADERS)
 
@@ -370,7 +376,7 @@ class TestModelLoaderValidation:
         valid_profile.model_loader = ""
         assert validator._validate_model_loader(valid_profile) == [
             "Profile type 'video' requires a model_loader, one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2']"
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']"
         ]
 
     def test_missing_loader_on_a_loaderless_type_passes(
@@ -386,7 +392,7 @@ class TestModelLoaderValidation:
         valid_profile.model_loader = "whisper"
         assert validator._validate_model_loader(valid_profile) == [
             "Invalid model_loader 'whisper'. Must be one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2']"
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']"
         ]
 
     @pytest.mark.parametrize("process_type", [None, "direct_video", "video_chunks"])
@@ -584,7 +590,7 @@ class TestModelLoaderValidation:
             errors = validator.validate_profile(valid_profile, tenant_id="t")
         assert errors == [
             "Invalid model_loader 'nope'. Must be one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2']",
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']",
             "Invalid process_type 'nope'. Must be one of: "
             "['direct_video', 'frame_based', 'video_chunks']",
             "extra_config keys ['strategies'] are profile fields; "
@@ -1343,6 +1349,7 @@ class TestRankingValidation:
             "audio_embeddinggemma2": ("acoustic_similarity", None),
             "document_text_semantic": ("hybrid_float_bm25", None),
             "document_visual_colpali": ("phased", None),
+            "document_text_pplx": ("int8_int8", None),
             "lateon_mv": ("default", None),
             "video_colqwen_omni_mv_chunk_30s": ("default", None),
             "video_embeddinggemma2_sv_chunk_6s": ("default", None),

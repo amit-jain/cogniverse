@@ -536,5 +536,5 @@ def test_unknown_modalities_are_refused_at_load():
 
     assert str(caught.value) == (
         "embeddinggemma2 modalities must be a non-empty subset of "
-        "['audio', 'video'], got ['video', 'smell']"
+        "['audio', 'image', 'video'], got ['video', 'smell']"
     )

@@ -21,12 +21,18 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
+
 from cogniverse_core.common.utils.retry import RetryConfig, retry_with_backoff
 from cogniverse_sdk.document import Document, DocumentFieldMapping
 from cogniverse_vespa._vespa_factory import make_vespa_app
 
 from .embedding_processor import VespaEmbeddingProcessor, schema_is_single_vector
 from .strategy_aware_processor import StrategyAwareProcessor
+
+# A dense 1-d int8 tensor field: sign bits (one eighth of the vector's width)
+# or a model's own 8-bit values (the vector's full width).
+_INT8_VECTOR_TYPE = re.compile(r"tensor<int8>\(\w+\[(\d+)\]\)")
 
 _NAMESPACE_BY_BASE_SCHEMA = {
     "agent_memories": "memory_content",
@@ -313,8 +319,14 @@ class VespaPyClient:
 
             # Extract field names from schema
             self.schema_fields = set()
+            self._int8_vector_fields: Dict[str, int] = {}
             for field in schema_def.get("document", {}).get("fields", []):
                 self.schema_fields.add(field["name"])
+                int8_vector = _INT8_VECTOR_TYPE.fullmatch(
+                    str(field.get("type", "")).replace(" ", "")
+                )
+                if int8_vector:
+                    self._int8_vector_fields[field["name"]] = int(int8_vector.group(1))
 
             if not self.schema_fields:
                 raise ValueError(f"No fields found in schema {self.base_schema_name}")
@@ -416,19 +428,25 @@ class VespaPyClient:
         if "embedding" in doc.embeddings:
             raw_embeddings = doc.embeddings["embedding"]["data"]
 
-        all_processed_embeddings = self._embedding_processor.process_embeddings(
-            raw_embeddings,
-            needs_float=store_float,
-            needs_binary=store_binary,
-        )
-
         processed_embeddings = {}
-        if store_float and "embedding" in all_processed_embeddings:
-            processed_embeddings[float_field] = all_processed_embeddings["embedding"]
-        if store_binary and "embedding_binary" in all_processed_embeddings:
-            processed_embeddings[binary_field] = all_processed_embeddings[
-                "embedding_binary"
-            ]
+        if isinstance(raw_embeddings, np.ndarray) and raw_embeddings.dtype == np.int8:
+            processed_embeddings[self._int8_vector_field(raw_embeddings)] = (
+                raw_embeddings.tobytes().hex()
+            )
+        else:
+            all_processed_embeddings = self._embedding_processor.process_embeddings(
+                raw_embeddings,
+                needs_float=store_float,
+                needs_binary=store_binary,
+            )
+            if store_float and "embedding" in all_processed_embeddings:
+                processed_embeddings[float_field] = all_processed_embeddings[
+                    "embedding"
+                ]
+            if store_binary and "embedding_binary" in all_processed_embeddings:
+                processed_embeddings[binary_field] = all_processed_embeddings[
+                    "embedding_binary"
+                ]
 
         # Build base fields for all schemas (all use per-document structure now)
         fields = {**processed_embeddings}
@@ -524,6 +542,27 @@ class VespaPyClient:
                     self.logger.info(f"   Embedding type: {type(fields['embedding'])}")
 
         return {"put": doc_id_string, "fields": fields}
+
+    def _int8_vector_field(self, vector: np.ndarray) -> str:
+        """The schema's int8 field as wide as ``vector``, which holds a model's
+        own 8-bit values. A sign-bit field is one eighth as wide."""
+        if vector.ndim != 1:
+            raise ValueError(
+                f"An 8-bit vector for schema {self.base_schema_name!r} must be "
+                f"one row, got shape {vector.shape}"
+            )
+        fields = [
+            name
+            for name, width in self._int8_vector_fields.items()
+            if width == vector.size
+        ]
+        if len(fields) != 1:
+            raise ValueError(
+                f"Schema {self.base_schema_name!r} has {len(fields)} int8 fields "
+                f"{vector.size} wide for an 8-bit vector; its int8 fields are "
+                f"{self._int8_vector_fields}"
+            )
+        return fields[0]
 
     def _convert_embeddings_for_vespa(self, fields: Dict[str, Any]) -> Dict[str, Any]:
         """Embeddings are already converted by VespaEmbeddingProcessor in

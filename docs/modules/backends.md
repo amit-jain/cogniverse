@@ -1747,7 +1747,10 @@ against a field that the profile embeds with a service of its own, named under
 the field's name in `inference_services`, takes that service's text encoder:
 `acoustic_query`, scored against `acoustic_embedding`, takes the `clap_embed`
 CLAP text vector on `audio_clap_semantic`. Every other input takes the
-profile's query encoder, the `int8` inputs packing its float output. Each
+profile's query encoder, the `int8` inputs packing its float output — except
+on a profile whose encoder returns the model's own 8-bit values
+(`QueryInputEncoding.cell == "int8"`, `document_text_pplx`), where an int8
+input as wide as the vector takes those values whole. Each
 encoder encodes the query once. A caller's `query_embeddings` array binds to
 every input.
 
@@ -3171,6 +3174,15 @@ result = processor.process_embeddings(raw)
 binarized = np.packbits(np.where(embeddings > 0, 1, 0), axis=1).astype(np.int8)
 # Then hex-encoded for storage
 ```
+
+### A model's own 8-bit vectors
+
+`VespaPyClient.process` stores an int8 embedding array as it is: hex of its
+bytes in the schema's dense int8 field as wide as the vector
+(`tensor<int8>(x[1024])` on `document_text_pplx`). A sign-bit field is one
+eighth as wide, so it never takes such a vector; an int8 vector with no field
+of its width, or with more than one row, raises `ValueError` naming the
+schema's int8 fields. Float arrays keep the conversions above.
 
 ---
 

@@ -50,6 +50,18 @@ revision, on CPU:
         --index-strategy unsafe-best-match \
         python scripts/record_model_references.py embeddinggemma2
 
+- ``pplx_embed.json``: mean-pooled float vectors from the model's own
+  ``transformers`` code for ``perplexity-ai/pplx-embed-v1-0.6b``
+  (``pplx_embed``), with their 8-bit form ``round(tanh(x) * 127)``, for four
+  document texts and two queries, no prompt on either. The model's code needs
+  a newer ``transformers`` than the workspace pins; record it inside the vLLM
+  image, which carries one, with the model in the host's cache:
+
+    docker run --rm -u "$(id -u)" --network none -v "$PWD:/repo" -w /repo \
+        -v "$HOME/.cache/huggingface:/hf:ro" -e HF_HOME=/hf -e HF_HUB_OFFLINE=1 \
+        -e HF_MODULES_CACHE=/tmp/hf_modules --entrypoint python3 \
+        vllm/vllm-openai-rocm:<tag> scripts/record_model_references.py pplx_embed
+
 Each file records the model, revision, library versions, device and inputs
 beside the outputs. Regenerate after a pinned revision changes:
 
@@ -90,6 +102,23 @@ GLICLASS_QUERIES = (
 GLICLASS_ADAPTER_SEED = 13
 DENSEON_TEXTS = ("Vespa is a vector database for low-latency retrieval.",)
 DENSEON_PROMPT = "document: "
+PPLX_CASES = (
+    ("Who operates the nodes in the Tor network?", True),
+    ("glacier survey findings", True),
+    ("The ferry docks at the pier every morning at seven.", False),
+    (
+        "Quarterly revenue rose 12% as cloud subscriptions grew faster than "
+        "hardware sales, while operating margin narrowed to 18%.",
+        False,
+    ),
+    ("Die Fähre legt jeden Morgen um sieben Uhr am Pier an.", False),
+    (
+        "Section 4.2 describes how the turbine blades are inspected for cracks "
+        "after every 500 operating hours, using dye penetrant testing on the "
+        "leading edge and an ultrasonic scan of the root.",
+        False,
+    ),
+)
 
 
 def _spec(service: str):
@@ -506,12 +535,61 @@ def record_voice_detection() -> None:
     )
 
 
+def record_pplx_embed() -> None:
+    import numpy as np
+    import torch
+    from transformers import AutoModel, AutoTokenizer
+
+    spec = _spec("pplx_embed")
+    tokenizer = AutoTokenizer.from_pretrained(
+        spec.model_id, revision=spec.model_revision, trust_remote_code=True
+    )
+    model = AutoModel.from_pretrained(
+        spec.model_id, revision=spec.model_revision, trust_remote_code=True
+    ).eval()
+    device = _require_cpu(model)
+    cases = []
+    with torch.no_grad():
+        for text, is_query in PPLX_CASES:
+            batch = tokenizer([text], return_tensors="pt")
+            hidden = model(**batch).last_hidden_state
+            mask = batch["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+            vector = ((hidden * mask).sum(1) / mask.sum(1))[0].numpy()
+            vector = vector.astype(np.float32)
+            cases.append(
+                {
+                    "text": text,
+                    "is_query": is_query,
+                    "embedding": vector.tolist(),
+                    "int8": np.round(np.tanh(vector) * 127).astype(int).tolist(),
+                }
+            )
+    _write(
+        "pplx_embed.json",
+        {
+            "service": spec.name,
+            "model": spec.model_id,
+            "revision": spec.model_revision,
+            "library": {
+                "transformers": version("transformers"),
+                "torch": version("torch"),
+            },
+            "device": device,
+            "prompt": "",
+            "pooling": "mean",
+            "recorded_by": "scripts/record_model_references.py",
+            "cases": cases,
+        },
+    )
+
+
 RECORDERS = {
     "lateon": record_lateon,
     "gliclass": record_gliclass,
     "denseon": record_denseon,
     "face_embed": record_face_embed,
     "embeddinggemma2": record_embeddinggemma2,
+    "pplx_embed": record_pplx_embed,
     "voice_detection": record_voice_detection,
 }
 

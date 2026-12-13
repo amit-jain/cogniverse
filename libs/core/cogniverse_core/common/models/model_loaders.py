@@ -259,6 +259,49 @@ def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -
             pass
 
 
+PPLX_EMBED_SERVICE = "pplx_embed"
+PPLX_EMBED_LOADER = "pplx_embed"
+# Characters per pplx-embed document window. Text runs below one token per
+# character, so a window stays inside the served 8,192-token context; a text
+# that does not is refused by the server and fails its document.
+PPLX_WINDOW_CHARS = 6000
+# Texts per pplx-embed request.
+PPLX_BATCH = 16
+# The model_loader values whose encoders return the model's 8-bit values,
+# one per dimension, instead of floats.
+INT8_VECTOR_LOADERS = frozenset({PPLX_EMBED_LOADER})
+
+
+def pplx_int8(vectors: np.ndarray) -> np.ndarray:
+    """pplx-embed's own 8-bit form of its float vectors: round(tanh(x) * 127),
+    compared by cosine."""
+    return np.round(np.tanh(np.asarray(vectors, dtype=np.float32)) * 127).astype(
+        np.int8
+    )
+
+
+def char_windows(text: str, size: int) -> List[Tuple[int, int]]:
+    """Character spans that tile ``text`` in windows of at most ``size``.
+
+    A window ends after the last whitespace in its final fifth when there is
+    one, so words stay whole; otherwise it is cut at ``size``.
+    """
+    if size <= 0:
+        raise ValueError(f"window size must be positive, got {size}")
+    spans: List[Tuple[int, int]] = []
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            floor = start + size - size // 5
+            cut = max(text.rfind(ch, floor, end) for ch in (" ", "\n", "\t"))
+            if cut >= floor:
+                end = cut + 1
+        spans.append((start, end))
+        start = end
+    return spans
+
+
 OMNI_EMBED_SERVICE = "vllm_omni_embed"
 # EmbeddingGemma 2's retrieval query prefix. Video and audio documents are
 # embedded bare: the model takes task prefixes on text only.
@@ -718,7 +761,9 @@ class RemoteInferenceClient:
         }
         post = self._post_embeddings_retried if retried else self._post_embeddings
         try:
-            data = self._breaker.call(post, payload, timeout=timeout)
+            data = self._breaker.call(
+                post, payload, timeout=timeout, service=OMNI_EMBED_SERVICE
+            )
         except requests.HTTPError as exc:
             raise InferenceServiceUnavailableError(
                 OMNI_EMBED_SERVICE,
@@ -752,13 +797,81 @@ class RemoteInferenceClient:
             )
         return vector / norm
 
-    def _post_embeddings(self, payload: Dict[str, Any], *, timeout: float) -> Any:
+    def embed_texts(
+        self, texts: List[str], *, service: str, timeout: float
+    ) -> np.ndarray:
+        """``service``'s vectors for ``texts``, one float32 row per text in
+        input order, as the server returns them (not normalized).
+
+        A 4xx is the request's fault and raises ValueError at once; an
+        unreachable, hung or failing server raises
+        InferenceServiceUnavailableError after two more attempts.
+        """
+        from cogniverse_foundation.inference_specs import (
+            get_inference_service_spec,
+        )
+
+        spec = get_inference_service_spec(service)
+        payload = {"model": spec.model_id, "input": list(texts)}
+        try:
+            data = self._breaker.call(
+                self._post_embeddings_retried,
+                payload,
+                timeout=timeout,
+                service=service,
+            )
+        except requests.HTTPError as exc:
+            raise InferenceServiceUnavailableError(
+                service,
+                f"{service} at {self.endpoint_url} failed "
+                f"({exc.response.status_code}): {exc.response.text}",
+            ) from exc
+        except (requests.RequestException, ConnectionError, TimeoutError) as exc:
+            raise InferenceServiceUnavailableError(
+                service,
+                f"{service} at {self.endpoint_url} did not answer: "
+                f"{type(exc).__name__}: {exc}",
+            ) from exc
+
+        where = f"{service} at {self.endpoint_url}"
+        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(texts):
+            got = len(rows) if isinstance(rows, list) else "no"
+            raise ValueError(f"{where} returned {got} vectors for {len(texts)} texts")
+        by_index = {}
+        for row in rows:
+            index = row.get("index") if isinstance(row, dict) else None
+            if not isinstance(index, int) or isinstance(index, bool):
+                raise ValueError(f"{where} returned a row without an integer index")
+            by_index[index] = row.get("embedding")
+        if sorted(by_index) != list(range(len(texts))):
+            raise ValueError(
+                f"{where} returned indices {sorted(by_index)} for {len(texts)} texts"
+            )
+        try:
+            vectors = np.asarray(
+                [by_index[i] for i in range(len(texts))], dtype=np.float32
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{where} returned non-numeric vectors") from exc
+        if vectors.shape != (len(texts), spec.output_dimension):
+            raise ValueError(
+                f"{where} returned vectors of shape {vectors.shape}; the service "
+                f"contract is {spec.output_dimension} dimensions"
+            )
+        if not np.isfinite(vectors).all():
+            raise ValueError(f"{where} returned non-finite values")
+        return vectors
+
+    def _post_embeddings(
+        self, payload: Dict[str, Any], *, timeout: float, service: str
+    ) -> Any:
         response = self.session.post(
             f"{self.endpoint_url}/v1/embeddings", json=payload, timeout=timeout
         )
         if 400 <= response.status_code < 500:
             raise ValueError(
-                f"{OMNI_EMBED_SERVICE} at {self.endpoint_url} rejected the request "
+                f"{service} at {self.endpoint_url} rejected the request "
                 f"({response.status_code}): {response.text}"
             )
         response.raise_for_status()
@@ -967,6 +1080,77 @@ class _EmbeddingGemma2Remote:
                 "format": "wav",
             },
         }
+
+    def _close(self) -> None:
+        self.client._close()
+
+
+class RemotePplxEmbedLoader(ModelLoader):
+    """Remote loader for pplx-embed on the ``pplx_embed`` service."""
+
+    def __init__(
+        self,
+        model_name: str,
+        config: Dict[str, Any],
+        logger: Optional[logging.Logger] = None,
+        *,
+        _resolved_headers: Optional[Mapping[str, str]] = None,
+    ):
+        super().__init__(model_name, config, logger)
+        self.remote_url = config.get("remote_inference_url")
+        if not self.remote_url:
+            raise ValueError(
+                "remote_inference_url required for remote pplx-embed loader"
+            )
+        resolved_headers = _resolved_headers or _resolved_inference_headers(
+            self.remote_url, config.get("remote_inference_api_key")
+        )
+        self.client = RemoteInferenceClient(
+            self.remote_url,
+            logger=self.logger,
+            _resolved_headers=resolved_headers,
+        )
+
+    def load_model(self) -> Tuple[Any, Any]:
+        """Return the remote pplx-embed wrapper."""
+        self.logger.info(
+            f"Initialized remote pplx-embed inference at {self.remote_url}"
+        )
+        return _PplxEmbedRemote(self.client), None
+
+
+class _PplxEmbedRemote:
+    """pplx-embed's 8-bit vectors (``pplx_int8``) for queries and document
+    text alike; the model takes no prompt on either."""
+
+    def __init__(self, client: RemoteInferenceClient):
+        self.client = client
+        self.endpoint_url = client.endpoint_url
+
+    def encode(self, texts: Sequence[str], is_query: bool = False) -> np.ndarray:
+        """One int8 row per text, sent ``PPLX_BATCH`` texts per request."""
+        texts = list(texts)
+        if not texts:
+            raise ValueError("pplx-embed encode needs at least one text")
+        timeout = (
+            self.client.query_encode_timeout_s
+            if is_query
+            else DOCUMENT_ENCODE_TIMEOUT_S
+        )
+        vectors = [
+            self.client.embed_texts(
+                texts[start : start + PPLX_BATCH],
+                service=PPLX_EMBED_SERVICE,
+                timeout=timeout,
+            )
+            for start in range(0, len(texts), PPLX_BATCH)
+        ]
+        return pplx_int8(np.concatenate(vectors))
+
+    @staticmethod
+    def text_windows(texts: Sequence[str]) -> List[List[Tuple[int, int]]]:
+        """Character spans tiling each text into ``PPLX_WINDOW_CHARS`` windows."""
+        return [char_windows(text, PPLX_WINDOW_CHARS) for text in texts]
 
     def _close(self) -> None:
         self.client._close()
@@ -1630,6 +1814,7 @@ class ModelLoaderFactory:
         "colpali": RemoteColPaliLoader,
         "colqwen": RemoteColPaliLoader,
         "embeddinggemma2": RemoteEmbeddingGemma2Loader,
+        PPLX_EMBED_LOADER: RemotePplxEmbedLoader,
         "colbert": RemoteColBERTLoader,
         "whisper": RemoteWhisperLoader,
     }
@@ -1690,7 +1875,7 @@ class ModelLoaderFactory:
 # The model_loader values ingestion embeds with: the loaders
 # EmbeddingGeneratorImpl dispatches to, each with a remote loader.
 EMBEDDING_MODEL_LOADERS = frozenset(
-    {"colbert", "colpali", "colqwen", "embeddinggemma2"}
+    {"colbert", "colpali", "colqwen", "embeddinggemma2", PPLX_EMBED_LOADER}
 )
 
 

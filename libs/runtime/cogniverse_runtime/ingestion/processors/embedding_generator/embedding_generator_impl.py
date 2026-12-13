@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from cogniverse_core.common.models.model_loaders import PPLX_EMBED_LOADER
 from cogniverse_core.ingestion.exceptions import (
     EmbeddingGenerationError,
     failure_record,
@@ -108,6 +109,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         self.processor = None
         self.segment_loader = None
         self.colbert_model = None
+        self.text_embedder = None
 
         # Per-thread cv2 capture cache: concurrent video threads share this
         # instance, so a global capture attribute was released mid-read by a
@@ -199,6 +201,10 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 )
             elif model_loader == "embeddinggemma2":
                 self.segment_loader, _ = get_or_load_model(
+                    self.model_name, self.profile_config, self.logger
+                )
+            elif model_loader == PPLX_EMBED_LOADER:
+                self.text_embedder, _ = get_or_load_model(
                     self.model_name, self.profile_config, self.logger
                 )
             elif model_loader in ("colpali", "colqwen"):
@@ -583,39 +589,49 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             metadata={"num_segments": len(segments)},
         )
 
+    def _text_encoder(self):
+        """The model that embeds document and code text: pplx-embed for a
+        ``pplx_embed`` profile (8-bit vectors), else ColBERT (token vectors)."""
+        if self.profile_config.get("model_loader") == PPLX_EMBED_LOADER:
+            if self.text_embedder is None:
+                self._load_model()
+            return self.text_embedder
+        if not self.colbert_model:
+            self._load_model()
+        if not self.colbert_model:
+            raise RuntimeError(
+                f"ColBERT model not loaded for text embedding. "
+                f"Expected embedding_model containing 'colbert', got: {self.model_name!r}"
+            )
+        return self.colbert_model
+
     def _text_windows(self, text: str) -> list[tuple[int, int]]:
         """Character spans of ``text`` the encoder represents in full.
 
-        A ColBERT model embeds at most its document window — 300 tokens for
+        A text model embeds at most its document window — 300 tokens for
         LateOn, 2048 for LateOn-Code — and drops the rest without saying so,
         so a single encode of a whole file indexes only its opening. The
-        tokenizer and the window belong to the served model, which returns
-        the spans that tile the text; each span is indexed as its own
-        document and the documents are aggregated per source at query time.
+        served model returns the spans that tile the text; each span is
+        indexed as its own document and the documents are aggregated per
+        source at query time.
         """
-        windows = getattr(self.colbert_model, "text_windows", None)
+        windows = getattr(self._text_encoder(), "text_windows", None)
         if windows is None:
             raise RuntimeError(
-                f"ColBERT model {self.model_name!r} cannot report its document "
+                f"Text model {self.model_name!r} cannot report its document "
                 "window, so long text would be silently truncated. Set "
                 "inference_services.embedding on the profile so the model is "
-                "served by the PyLate service."
+                "served remotely."
             )
         return windows([text])[0]
 
     def _process_document_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
-        """Process document files: encode text with ColBERT, create Documents, feed to backend."""
+        """Process document files: encode each text window with the profile's
+        text model, create Documents, feed to backend."""
         content_id = video_data.get("video_id", "unknown")
-
-        if not self.colbert_model:
-            self._load_model()
-        if not self.colbert_model:
-            raise RuntimeError(
-                f"ColBERT model not loaded for document embedding. "
-                f"Expected embedding_model containing 'colbert', got: {self.model_name!r}"
-            )
+        encoder = self._text_encoder()
 
         documents_processed = 0
         errors = []
@@ -634,17 +650,19 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 spans = self._text_windows(text)
                 total_documents += len(spans)
                 windows = [text[start:end] for start, end in spans]
-                encoded = self.colbert_model.encode(windows, is_query=False)
+                encoded = encoder.encode(windows, is_query=False)
 
                 self.logger.info(
                     f"  📄 Document {doc_info.get('filename', idx)}: "
                     f"{len(windows)} window(s) over {len(text)} characters"
                 )
 
-                for window_index, ((start, end), token_embeddings) in enumerate(
+                for window_index, ((start, end), window_embedding) in enumerate(
                     zip(spans, encoded)
                 ):
-                    embeddings_np = np.array(token_embeddings, dtype=np.float32)
+                    embeddings_np = np.asarray(window_embedding)
+                    if embeddings_np.dtype != np.int8:
+                        embeddings_np = embeddings_np.astype(np.float32)
                     doc = Document(
                         id=(
                             f"{content_id}_{doc_info.get('document_id', idx)}"
@@ -655,7 +673,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         status=ProcessingStatus.COMPLETED,
                     )
                     doc.add_embedding(
-                        "embedding", embeddings_np, {"type": "float", "raw": True}
+                        "embedding",
+                        embeddings_np,
+                        {"type": embeddings_np.dtype.name, "raw": True},
                     )
                     doc.add_metadata("document_id", doc_info.get("document_id", ""))
                     doc.add_metadata(

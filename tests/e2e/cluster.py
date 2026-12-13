@@ -41,6 +41,7 @@ E2E_HOST_PORTS = {
     33911: 29011,
     33912: 29012,
     33913: 29013,
+    33914: 29014,
 }
 
 # The Phoenix UI a browser on the host opens; the chart's phoenix.uiUrl.

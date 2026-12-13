@@ -28,6 +28,11 @@ pytestmark = pytest.mark.unit
         ("lateon", "colbert_pylate", [(True, 2, 128), (False, 2, 128)]),
         ("denseon", "denseon", [(False, 1, 768)]),
         ("embeddinggemma2", "vllm_omni_embed", [(True, 1, 768)] * 6),
+        (
+            "pplx_embed",
+            "pplx_embed",
+            [(True, 1, 1024)] * 2 + [(False, 1, 1024)] * 4,
+        ),
     ],
 )
 def test_each_recording_matches_its_pinned_service(name, service, shapes):
@@ -195,3 +200,14 @@ def test_a_voice_recording_of_another_clip_is_refused(monkeypatch, tmp_path):
         f"{hashlib.sha256(changed.read_bytes()).hexdigest()}; re-record with "
         "scripts/record_model_references.py"
     )
+
+
+def test_the_pplx_recording_holds_the_8bit_form_production_stores():
+    from cogniverse_core.common.models.model_loaders import pplx_int8
+
+    reference = load_reference("pplx_embed")
+
+    assert (reference["prompt"], reference["pooling"]) == ("", "mean")
+    assert [case["int8"] for case in reference["cases"]] == [
+        pplx_int8(np.asarray(case["embedding"])).tolist() for case in reference["cases"]
+    ]

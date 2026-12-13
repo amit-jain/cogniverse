@@ -165,10 +165,42 @@ class TestEveryQueryInputFitsItsEncoder:
             ),
             (QueryInputEncoding(None, True, 320), "tensor<float>(v[320])", False),
             (QueryInputEncoding(None, True, None), "tensor<float>(v[320])", False),
+            (
+                QueryInputEncoding(None, False, 1024, "int8"),
+                "tensor<int8>(x[1024])",
+                True,
+            ),
+            (
+                QueryInputEncoding(None, False, 1024, "int8"),
+                "tensor<int8>(x[128])",
+                False,
+            ),
+            (
+                QueryInputEncoding(None, False, 1024, "int8"),
+                "tensor<float>(x[1024])",
+                False,
+            ),
+            (
+                QueryInputEncoding(None, True, 1024, "int8"),
+                "tensor<int8>(querytoken{}, x[1024])",
+                True,
+            ),
         ],
     )
     def test_fit_rule(self, encoding, input_type, fits):
         assert encoding_fits(encoding, input_type) is fits
+
+    def test_an_8bit_encoder_fills_the_8bit_query_input_whole(self):
+        profile = SHIPPED_PROFILES["document_text_pplx"]
+        encodings = {
+            strategy: query_input_encodings(profile, _rank_config(info))
+            for strategy, info in _schemas_with_inputs()["document_text_pplx"].items()
+        }
+
+        assert encodings == {
+            "int8_int8": {"q": QueryInputEncoding(None, False, 1024, "int8")},
+            "hybrid_int8_bm25": {"q": QueryInputEncoding(None, False, 1024, "int8")},
+        }
 
 
 class _Sidecars(BaseHTTPRequestHandler):

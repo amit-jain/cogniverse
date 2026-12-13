@@ -122,6 +122,7 @@ class ExperimentTracker:
         strategy_descriptions = {
             "binary_binary": "Binary",
             "float_float": "Float",
+            "int8_int8": "8-bit",
             "float_binary": "Float-Binary",
             "phased": "Phased",
             "hybrid_binary_bm25": "Hybrid + Desc",
@@ -135,6 +136,7 @@ class ExperimentTracker:
         common_strategies = [
             "binary_binary",
             "float_float",
+            "int8_int8",
             "float_binary",
             "phased",
             "hybrid_binary_bm25",

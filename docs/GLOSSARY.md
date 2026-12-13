@@ -118,6 +118,9 @@ Vector representation of content for similarity search. Different models produce
 ### EmbeddingGemma 2
 Single-vector embedding model (`google/embeddinggemma-2`, 768-dim) that places text, video, images and audio in one space. Served by `vllm_omni_embed`; used by the `video_embeddinggemma2_sv_chunk_6s`, `video_embeddinggemma2_sv_chunk_30s`, `image_embeddinggemma2_sv` and `audio_embeddinggemma2` profiles.
 
+### pplx-embed
+Single-vector text embedding model (`perplexity-ai/pplx-embed-v1-0.6b`, 1024-dim) whose vectors are stored as its own 8-bit values, `round(tanh(x) * 127)`, compared by cosine. Served by `pplx_embed`; used by the `document_text_pplx` profile.
+
 ### EmbeddingGenerator
 Embedding subsystem that generates embeddings and feeds them to backends, handling multi-vector and single-vector strategies. The concrete implementation is `EmbeddingGeneratorImpl`, constructed via `EmbeddingGeneratorFactory` / `create_embedding_generator`.
 

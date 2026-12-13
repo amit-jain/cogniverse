@@ -89,6 +89,7 @@ _MODEL_LIST_SERVICES = frozenset(
         "vllm_llm_pro",
         "vllm_asr",
         "vllm_omni_embed",
+        "pplx_embed",
     }
 )
 

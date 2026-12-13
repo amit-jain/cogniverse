@@ -354,6 +354,28 @@ DenseOn uses the same vLLM pooling runner as the ColBERT path, but
 `vllm_embed` pools to a single dense vector per input (no per-token
 reshape), matching DenseOn's dense-retrieval semantics.
 
+### pplx-embed (single-vector text, stored as 8-bit values)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.pplx_embed` |
+| Model | `perplexity-ai/pplx-embed-v1-0.6b` (0.6B, 1024-dim, mean pooling), pinned revision `2c4d510d…` passed to `vllm serve --revision` |
+| Image | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` (official) |
+| Engine | `vllm_embed`, plus `--runner pooling --trust-remote-code --hf-overrides '{"architectures": ["Qwen3ForCausalLM"], "is_causal": false}' --pooler-config '{"seq_pooling_type": "MEAN", "use_activation": false}' --max-model-len 8192` |
+| Endpoint | `POST /v1/embeddings` with `{"model", "input": [texts]}`, at most 16 texts per request; no prompt on queries or documents |
+| NodePort | 29014 |
+| Memory | 4 GiB (measured 2.3 GiB steady, 3.0 GiB peak); `--gpu-memory-utilization 0.05` on ROCm |
+| Default state | disabled in `values.yaml` and in `values.rocm.yaml`, which carries its ROCm image and GPU share; set `inference.pplx_embed.enabled=true` to serve it. Served only by the cluster |
+
+The model's own code is a bidirectional Qwen3, which vLLM serves as Qwen3
+with causal masking off. The client turns each float vector into the model's
+8-bit form, `round(tanh(x) * 127)`, compared by cosine
+(`model_loaders.pplx_int8`); documents and queries are stored and sent in that
+form. Document text is cut into windows of at most 6,000 characters
+(`PPLX_WINDOW_CHARS`), each ending after whitespace where there is one; a text
+the server refuses as too long fails its document. Used by the
+`document_text_pplx` profile.
+
 ---
 
 ## Audio (ASR + acoustic embeddings)
@@ -591,6 +613,7 @@ keyframes`.
 | `colbert_pylate` | `cogniverse/pylate` | **Yes** (`deploy/pylate/Dockerfile`) |
 | `code_colbert_pylate` | `cogniverse/pylate` (shared image, built once) | **Yes** (`deploy/pylate/Dockerfile`) |
 | `denseon` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
+| `pplx_embed` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
 | `clap_embed` | `cogniverse/clap-embed` | **Yes** (`deploy/clap_embed/`) |
 | `gliner` | `cogniverse/gliner` | **Yes** (`deploy/gliner/Dockerfile`) |
 | `gliclass` | `cogniverse/gliclass` | **Yes** (`deploy/gliclass/`) |

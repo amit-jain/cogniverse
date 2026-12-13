@@ -1280,6 +1280,7 @@ class TestDeclaredSchemaMappings:
             "audio_content_schema.json",
             "audio_embeddinggemma2_schema.json",
             "code_lateon_mv_schema.json",
+            "document_text_pplx_schema.json",
             "document_text_schema.json",
             "document_visual_schema.json",
             "image_colpali_mv_schema.json",

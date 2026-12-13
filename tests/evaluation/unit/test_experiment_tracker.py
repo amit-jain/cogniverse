@@ -177,6 +177,10 @@ class TestExperimentTracker:
                     ("hybrid_binary_bm25", "Hybrid + Desc"),
                 ],
             },
+            {
+                "profile": "document_text_pplx",
+                "strategies": [("int8_int8", "8-bit"), ("bm25_only", "Text Only")],
+            },
             {"profile": "video_colqwen_omni_mv_chunk_30s", "strategies": VIDEO_COMMON},
             {
                 "profile": "video_embeddinggemma2_sv_chunk_6s",
@@ -285,6 +289,7 @@ class TestExperimentTracker:
             "document_text_semantic",
             "document_visual_colpali",
             "lateon_mv",
+            "document_text_pplx",
             "video_colqwen_omni_mv_chunk_30s",
             "video_embeddinggemma2_sv_chunk_6s",
             "video_embeddinggemma2_sv_chunk_30s",
