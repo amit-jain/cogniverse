@@ -28,6 +28,7 @@ from cogniverse_foundation.config.unified_config import (
     PROFILE_SCHEMA_NOT_DEPLOYED,
     PROFILE_SERVABLE,
     BackendProfileConfig,
+    RoutingConfigUnified,
     SystemConfig,
 )
 from cogniverse_runtime.agent_dispatcher import (
@@ -155,6 +156,10 @@ def _config_manager(info, pylate_url: str) -> ConfigManager:
                 BackendProfileConfig.from_dict(name, _SHIPPED_PROFILE_DATA[name]),
                 tenant_id=tenant_id,
             )
+    config_manager.set_routing_config(
+        RoutingConfigUnified(tenant_id=TENANT_REWRITE, search_query_rewrite=True),
+        tenant_id=TENANT_REWRITE,
+    )
     return config_manager
 
 

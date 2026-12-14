@@ -74,12 +74,21 @@ _SEARCH_ENVELOPE_KEYS = {
 _GATEWAY_ENVELOPE_KEYS = _SEARCH_ENVELOPE_KEYS | {"downstream_result", "gateway"}
 
 
-def _config_manager():
+def _config_manager(*, rewrite: bool = True):
+    """A config manager whose tenant rewrites its searches' queries unless
+    ``rewrite`` is False, when it stores no routing config at all."""
     from cogniverse_foundation.config.manager import ConfigManager
+    from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 
     store = InMemoryConfigStore()
     store.initialize()
-    return ConfigManager(store=store)
+    config_manager = ConfigManager(store=store)
+    if rewrite:
+        config_manager.set_routing_config(
+            RoutingConfigUnified(tenant_id=_TENANT, search_query_rewrite=True),
+            tenant_id=_TENANT,
+        )
+    return config_manager
 
 
 def _search_agent(config_manager, hits):
@@ -104,8 +113,8 @@ def _search_agent(config_manager, hits):
     return agent
 
 
-def _dispatcher(hits):
-    config_manager = _config_manager()
+def _dispatcher(hits, *, rewrite: bool = True):
+    config_manager = _config_manager(rewrite=rewrite)
     agent = _search_agent(config_manager, hits)
     dispatcher = AgentDispatcher(
         agent_registry=MagicMock(),
@@ -149,6 +158,57 @@ class TestTheSearchEnvelopeReportsTheRewriteUnderItsOwnKey:
         assert response["search_mode"] == "single_profile"
         assert response["modality"] == "video"
         assert response["span_id"] == _SEARCH_SPAN_ID
+
+    async def test_a_tenant_that_did_not_turn_the_rewrite_on_searches_as_asked(
+        self,
+    ):
+        """No routing config stored: the query is searched as asked, the bound
+        LM is never called and no rewrite is reported."""
+        dispatcher, agent = _dispatcher([_HIT], rewrite=False)
+        searched: list[str] = []
+        agent._search_by_text = lambda query, **kwargs: (
+            searched.append(query) or [dict(_HIT)]
+        )
+        lm = DummyLM([dict(_REWRITE_FIELDS)])
+
+        with dspy.context(lm=lm):
+            response = await dispatcher._execute_search_task(
+                _ORIGINAL_QUERY, _TENANT, top_k=3
+            )
+
+        assert (searched, lm.history) == ([_ORIGINAL_QUERY], [])
+        assert response["query_rewrite"] == {"enhanced_query": None, "degraded": None}
+        assert response["results"] == [_HIT]
+
+    async def test_an_unreadable_rewrite_switch_fails_the_search_before_it_runs(
+        self,
+    ):
+        """The switch is read, never guessed: a config store that refuses the
+        tenant's routing read fails the search before anything is searched."""
+        from cogniverse_sdk.interfaces.config_store import (
+            ConfigScope,
+            ConfigStoreUnavailableError,
+        )
+
+        dispatcher, agent = _dispatcher([_HIT], rewrite=False)
+        searched: list[str] = []
+        agent._search_by_text = lambda query, **kwargs: (
+            searched.append(query) or [dict(_HIT)]
+        )
+        store = dispatcher._config_manager.store
+        read = store.get_config
+
+        def refuse_routing(tenant_id, scope, service, config_key, version=None):
+            if scope == ConfigScope.ROUTING:
+                raise ConfigStoreUnavailableError("routing read refused")
+            return read(tenant_id, scope, service, config_key, version)
+
+        store.get_config = refuse_routing
+
+        with pytest.raises(ConfigStoreUnavailableError) as caught:
+            await dispatcher._execute_search_task(_ORIGINAL_QUERY, _TENANT, top_k=3)
+
+        assert (str(caught.value), searched) == ("routing read refused", [])
 
     async def test_a_rewrite_with_no_lm_to_call_names_itself_in_the_same_block(self):
         """The rewrite degrades in place: the search still runs and reports."""

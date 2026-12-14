@@ -145,6 +145,30 @@ def writer(vespa_instance):
     store.close()
 
 
+def test_the_search_rewrite_switch_round_trips_and_is_off_unless_stored(
+    vespa_instance, writer
+):
+    stored = _tenant("rewriteon")
+    unstored = _tenant("rewriteoff")
+    reader = ConfigManager(
+        store=VespaConfigStore(
+            backend_url="http://localhost", backend_port=vespa_instance["http_port"]
+        )
+    )
+    try:
+        writer.set_routing_config(
+            RoutingConfigUnified(tenant_id=stored, search_query_rewrite=True)
+        )
+
+        assert [
+            reader.get_routing_config(tenant).search_query_rewrite
+            for tenant in (stored, unstored)
+        ] == [True, False]
+    finally:
+        _delete_routing(writer.store, stored)
+        reader.store.close()
+
+
 def test_another_managers_write_is_served_after_one_off_thread_refresh(
     vespa_instance, writer
 ):

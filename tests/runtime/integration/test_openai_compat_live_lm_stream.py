@@ -111,9 +111,9 @@ GROUNDING_FAILURE_TYPE = AnswerGroundingUnavailable.__name__
 GROUNDING_FAILURE_MESSAGE = (
     f"{AGENT} failed with {GROUNDING_FAILURE_TYPE}. See server logs for detail."
 )
-# The grounding search's query rewrite reaches the LM before the encoder
-# fails; the answer's streamed request never does.
-GROUNDING_FAILURE_LM_STREAM_FLAGS = [None]
+# The grounding search does not rewrite the query (the tenant's switch is
+# off) and the answer's streamed request never runs: the LM is not called.
+GROUNDING_FAILURE_LM_STREAM_FLAGS = []
 RUN = uuid.uuid4().hex[:12]
 
 # Budgets are measured (see the commit body): refusal plus one retry backoff

@@ -3463,11 +3463,15 @@ class AgentDispatcher:
         # this, the overlay sits in context unread.
         self._apply_artefact_overlay(search_agent, context)
 
+        routing_cfg = await asyncio.to_thread(
+            self._config_manager.get_routing_config, tenant_id
+        )
         input_data = SearchInput(
             query=resolved_query,
             tenant_id=tenant_id,
             modality=modality,
             top_k=top_k,
+            rewrite_query=routing_cfg.search_query_rewrite,
             enhanced_query=enrichment.get("enhanced_query"),
             entities=enrichment.get("entities") or [],
             relationships=enrichment.get("relationships") or [],

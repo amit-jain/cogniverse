@@ -231,6 +231,9 @@ class RoutingConfigUnified:
     # artifact reload. False, no gliclass service or no calibrated adapter:
     # GLiNER decides among the tenant's sources.
     router_enabled: bool = True
+    # Rewrite each dispatched search's query with the search agent's
+    # optimizer before searching it; False searches it as asked.
+    search_query_rewrite: bool = False
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True

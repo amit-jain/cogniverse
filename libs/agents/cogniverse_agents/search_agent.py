@@ -221,6 +221,13 @@ class SearchInput(AgentInput):
         ),
     )
     rrf_k: int = Field(60, description="RRF constant for fusion")
+    rewrite_query: bool = Field(
+        True,
+        description=(
+            "Rewrite the query with the search optimizer before searching; "
+            "False searches the query as given"
+        ),
+    )
     query_rewrite_timeout_s: Optional[float] = Field(
         None,
         description=(
@@ -1311,11 +1318,15 @@ class SearchAgent(
         context injection as well as the LM round trip — searches the original
         query and names the degradation instead of raising. While the bound
         LM's endpoint is known to answer 404 the step is skipped outright,
-        context injection included (``QUERY_REWRITE_LM_NOT_SERVING``).
+        context injection included (``QUERY_REWRITE_LM_NOT_SERVING``). With
+        ``input.rewrite_query`` off the query is searched as given, with no
+        rewrite to report.
         """
         if input.enhanced_query:
             _stamp_rewrite_path(QUERY_ENHANCEMENT_PATH_LM)
             return input.enhanced_query, input.enhanced_query, None
+        if not input.rewrite_query:
+            return query, None, None
         refused = _bound_lm_refusal()
         if refused is not None:
             return _rewrite_skipped(query, refused)

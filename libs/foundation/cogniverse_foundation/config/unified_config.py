@@ -564,6 +564,11 @@ class RoutingConfigUnified:
     # service) when the deployment runs it; False leaves the source decision
     # to GLiNER over the tenant's sources.
     router_enabled: bool = True
+    # Rewrite each search's query with the search agent's optimizer before
+    # searching it. Off: the search agent searches the query as asked; a
+    # rewrite an earlier step made (the planner, query enhancement) is used
+    # either way.
+    search_query_rewrite: bool = False
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -624,6 +629,7 @@ class RoutingConfigUnified:
             "gliner_threshold": self.gliner_threshold,
             "gliner_device": self.gliner_device,
             "router_enabled": self.router_enabled,
+            "search_query_rewrite": self.search_query_rewrite,
             "enable_auto_optimization": self.enable_auto_optimization,
             "optimization_interval_seconds": self.optimization_interval_seconds,
             "min_samples_for_optimization": self.min_samples_for_optimization,
@@ -662,6 +668,7 @@ class RoutingConfigUnified:
             gliner_threshold=data.get("gliner_threshold", 0.3),
             gliner_device=data.get("gliner_device", "cpu"),
             router_enabled=data.get("router_enabled", True),
+            search_query_rewrite=data.get("search_query_rewrite", False),
             enable_auto_optimization=data.get("enable_auto_optimization", True),
             optimization_interval_seconds=data.get(
                 "optimization_interval_seconds", 3600

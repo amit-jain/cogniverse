@@ -39,6 +39,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
+    RoutingConfigUnified,
     SystemConfig,
 )
 from cogniverse_runtime.agent_dispatcher import (
@@ -767,7 +768,15 @@ def _retrieval_config_manager(info, pylate_url: str) -> ConfigManager:
     ):
         for name in names:
             config_manager.add_backend_profile(_profile(name), tenant_id=tenant_id)
+        _set_search_rewrite(config_manager, tenant_id, True)
     return config_manager
+
+
+def _set_search_rewrite(config_manager: ConfigManager, tenant_id: str, on: bool):
+    config_manager.set_routing_config(
+        RoutingConfigUnified(tenant_id=tenant_id, search_query_rewrite=on),
+        tenant_id=tenant_id,
+    )
 
 
 CORPUS_SCHEMAS = ("document_text", "lateon_mv")
@@ -1560,6 +1569,51 @@ class TestBothSearchPathsRewriteTheQueryOnce:
         assert max(timings.values()) < SHIPPED_GROUNDING_BUDGET_S, (
             f"every path fits the shipped budget: {timings}"
         )
+
+
+@pytest.mark.asyncio
+class TestTheRewriteIsEachTenantsOwnSwitch:
+    async def test_concurrent_searches_rewrite_only_for_the_tenant_that_turned_it_on(
+        self, retrieval_config_manager, retrieval_dispatcher, ensure_served_llms
+    ):
+        """Two tenants search the same query at once; only the one whose
+        routing config turns the rewrite on asks the LM, and the other
+        searches the query as asked."""
+        lm = _counting_test_lm()
+        barrier = asyncio.Barrier(2)
+
+        async def search(tenant_id):
+            await barrier.wait()
+            return await retrieval_dispatcher._execute_search_task(
+                REWRITE_QUERY,
+                tenant_id,
+                top_k=10,
+                enrichment={"profiles": list(RETRIEVAL_PROFILES)},
+            )
+
+        _set_search_rewrite(retrieval_config_manager, TENANT_FANOUT, False)
+        try:
+            with dspy.context(lm=lm):
+                rewritten, as_asked = await asyncio.gather(
+                    search(TENANT_RETRIEVAL), search(TENANT_FANOUT)
+                )
+        finally:
+            _set_search_rewrite(retrieval_config_manager, TENANT_FANOUT, True)
+
+        assert lm.calls == 1
+        assert as_asked["query_rewrite"] == {"enhanced_query": None, "degraded": None}
+        assert (
+            rewritten["query_rewrite"]["degraded"],
+            rewritten["query_rewrite"]["enhanced_query"] not in (None, REWRITE_QUERY),
+        ) == (None, True)
+        assert [hit["id"] for hit in as_asked["results"]] == [
+            HARBOUR_ID,
+            BEEKEEPING_ID,
+        ]
+        assert [hit["id"] for hit in rewritten["results"]] == [
+            HARBOUR_ID,
+            BEEKEEPING_ID,
+        ]
 
 
 @pytest.mark.asyncio

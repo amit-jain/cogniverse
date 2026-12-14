@@ -355,6 +355,7 @@ class RoutingConfigUnified:
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
     router_enabled: bool = True  # route with the router when the gliclass service runs
+    search_query_rewrite: bool = False  # rewrite each dispatched search's query first
 
     # Optimization
     enable_auto_optimization: bool = True
