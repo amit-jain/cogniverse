@@ -165,7 +165,7 @@ measured to, the teacher's shipped 4096 does not.
 | Thinking | `--reasoning-parser gemma4` |
 | Image | same as the student |
 | NodePort | 29013 |
-| Default state | **`enabled: false`** |
+| Default state | **`enabled: false`**; `values.cuda.yaml` enables it |
 | `--max-model-len` | 16384 |
 | ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, 20Gi; last in `inferenceStartup.sequence` |
 
@@ -713,7 +713,9 @@ out the cold start.
 `backend.default_profiles.video` (profile only; search takes the ranking from
 the profile's schema) and `active_video_profile`, and the one profile the
 schema-deployment job deploys. The base values select none; `values.rocm.yaml`
-and `values.cuda.yaml` select `video_colpali_smol500_mv_frame`. The render
+selects `video_colpali_smol500_mv_frame` and `values.cuda.yaml` selects
+`video_embeddinggemma2_sv_chunk_30s`, whose chunk descriptions bind
+`vllm_llm_pro`, which that overlay enables. The render
 fails, naming the profile and key, unless every service in the selected
 profile's `inference_services` has `enabled: true` or an `externalUrl`, and
 unless a description `vlm_endpoint` on the in-cluster `vllm_llm_student`

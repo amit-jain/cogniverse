@@ -482,8 +482,8 @@ tenant's semantic-router tier.
 
 | Route | Effect |
 |---|---|
-| `POST /admin/tenants` | Create a tenant, auto-creating its organization and deploying its base schemas: the `base_schemas` named, else `TENANT_BASE_SCHEMAS` |
-| `GET /admin/base-schemas` | `{schemas, default}`: the shipped schemas a tenant can be given (every shipped schema but the deployment-wide metadata ones) and `TENANT_BASE_SCHEMAS`; 503 `base_schemas_unavailable` when the backend does not answer |
+| `POST /admin/tenants` | Create a tenant, auto-creating its organization and deploying its base schemas: the `base_schemas` named, else `tenant_base_schemas()` (the schema of the system's default video profile when one is configured, then `agent_memories` and `provenance`), read before anything is written; 503 `config_store_unavailable` when the config store does not answer that read |
+| `GET /admin/base-schemas` | `{schemas, default}`: the shipped schemas a tenant can be given (every shipped schema but the deployment-wide metadata ones) and `tenant_base_schemas()`; 503 `base_schemas_unavailable` when the backend or the config store does not answer |
 | `GET /admin/tenants/{tenant_id}` | Tenant registry row |
 | `DELETE /admin/tenants/{tenant_id}` | Delete the tenant, its schemas and its data |
 | `GET /admin/tenants/{tenant_id}/tier` | The tenant's semantic-router tier |

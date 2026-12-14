@@ -65,7 +65,7 @@ from cogniverse_core.registries.schema_deploy_lease import (
     SchemaDeployLease,
 )
 from cogniverse_core.registries.schema_registry import delete_tenant_refusals
-from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.config.utils import get_config, resolve_default_profile
 from cogniverse_runtime.admin.models import (
     CreateOrganizationRequest,
     CreateTenantRequest,
@@ -375,20 +375,44 @@ def validate_tenant_name(tenant_name: str) -> None:
         )
 
 
-TENANT_BASE_SCHEMAS: tuple[str, ...] = (
-    "video_colpali_smol500_mv_frame",
-    MEMORY_BASE_SCHEMA,
-    PROVENANCE_BASE_SCHEMA,
-)
-"""Schemas every tenant gets at registration.
+class UnknownDefaultVideoProfileError(RuntimeError):
+    """The system's default video profile is not a configured profile."""
 
-The memory-aware agents ensure ``agent_memories`` and ``provenance`` on the
-first request that touches a tenant. Deploying them here means that ensure
-finds them and answers from the tenant's own row, instead of the request
-building and activating a Vespa application package and reading every
-tenant's registry rows and the whole deployment journal to do it — work that
-holds the GIL and stops the replica answering anything while it runs.
-"""
+
+def tenant_base_schemas(config_manager) -> List[str]:
+    """Schemas every tenant gets at registration: the schema of the system's
+    default video profile (``resolve_default_profile``), when one is
+    configured, then ``agent_memories`` and ``provenance``. Blocking: reads
+    the system config.
+
+    A new tenant searches its default video profile before its first upload,
+    so that profile's schema is deployed with the tenant. The memory-aware
+    agents ensure ``agent_memories`` and ``provenance`` on the first request
+    that touches a tenant. Deploying them here means that ensure finds them
+    and answers from the tenant's own row, instead of the request building
+    and activating a Vespa application package and reading every tenant's
+    registry rows and the whole deployment journal to do it — work that holds
+    the GIL and stops the replica answering anything while it runs.
+
+    Raises:
+        UnknownDefaultVideoProfileError: The default video profile is not a
+            configured profile.
+        ConfigStoreUnavailableError: The config store did not answer.
+    """
+    config = get_config(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager)
+    profile = resolve_default_profile(config, "video")
+    if profile is None:
+        return [MEMORY_BASE_SCHEMA, PROVENANCE_BASE_SCHEMA]
+    profiles = config.get("backend", {}).get("profiles", {})
+    if profile not in profiles:
+        raise UnknownDefaultVideoProfileError(
+            f"The default video profile '{profile}' is not a configured profile"
+        )
+    return [
+        profiles[profile]["schema_name"],
+        MEMORY_BASE_SCHEMA,
+        PROVENANCE_BASE_SCHEMA,
+    ]
 
 
 _TENANT_SCHEMA_DEPLOY_MAX_ATTEMPTS = 5
@@ -841,6 +865,22 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                         tenant_id=tenant_full_id,
                     ) from exc
 
+                # The schemas the tenant gets, read before anything is written.
+                try:
+                    base_schemas = request.base_schemas or await asyncio.to_thread(
+                        tenant_base_schemas, config_manager
+                    )
+                except ConfigStoreUnavailableError as exc:
+                    raise failure_response(
+                        503,
+                        "config_store_unavailable",
+                        f"Tenant {tenant_full_id} was not created: the config "
+                        "store did not answer while reading the default video "
+                        "profile; retry.",
+                        exc,
+                        tenant_id=tenant_full_id,
+                    ) from exc
+
                 # Auto-create org if doesn't exist
                 org_created = False
                 org = await get_organization_internal(org_id)
@@ -877,8 +917,6 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                     org_created = True
 
                 # Deploy schemas for tenant via Backend.
-                base_schemas = request.base_schemas or list(TENANT_BASE_SCHEMAS)
-
                 deployed_schemas: list[str] = []
                 try:
                     await _deploy_tenant_schemas_with_retry(
@@ -1235,14 +1273,16 @@ async def list_base_schemas() -> Dict:
             naming the deployment-wide schemas did not answer
     """
 
-    def _tenant_schemas() -> List[str]:
+    def _tenant_schemas() -> tuple[List[str], List[str]]:
         shipped = set(_known_base_schemas())
         with metadata_backend() as backend:
             deployment_wide = backend.schema_manager._PROTECTED_SCHEMAS
-        return sorted(shipped - deployment_wide)
+        return sorted(shipped - deployment_wide), tenant_base_schemas(
+            _config_manager or _default_config_manager()
+        )
 
     try:
-        schemas = await asyncio.to_thread(_tenant_schemas)
+        schemas, default = await asyncio.to_thread(_tenant_schemas)
     except HTTPException:
         raise
     except Exception as exc:
@@ -1252,7 +1292,7 @@ async def list_base_schemas() -> Dict:
             "The backend did not answer while listing the base schemas; retry.",
             exc,
         ) from exc
-    return {"schemas": schemas, "default": list(TENANT_BASE_SCHEMAS)}
+    return {"schemas": schemas, "default": default}
 
 
 @router.get("/tenants/{tenant_full_id}/tier", response_model=TenantTier)

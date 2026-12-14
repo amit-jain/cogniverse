@@ -1511,7 +1511,8 @@ path = get_tenant_storage_path("data/optimization", "acme:production")
    `libs/runtime/cogniverse_runtime/admin/tenant_manager.py`, mounted at
    `/admin` by the unified runtime). This is the real onboarding entry
    point: it auto-creates the organization if it doesn't exist, deploys the
-   requested `base_schemas` (default: `["video_colpali_smol500_mv_frame"]`)
+   requested `base_schemas` (default: the schema of the system's default
+   video profile, then `agent_memories` and `provenance`)
    via `schema_registry.deploy_schema()`, and writes the `tenant_metadata`
    row — schema deployment happens automatically as part of this call, it is
    not a separate manual step:

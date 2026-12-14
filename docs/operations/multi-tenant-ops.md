@@ -71,8 +71,8 @@ curl -sfX POST "$RUNTIME_URL/admin/organizations" \
   -H 'Content-Type: application/json' \
   -d '{"org_id": "acme", "org_name": "Acme Corp", "created_by": "admin"}'
 
-# Create the tenant — deploys base_schemas (defaults to
-# ["video_colpali_smol500_mv_frame"] when the field is omitted)
+# Create the tenant — deploys base_schemas (when the field is omitted: the
+# schema of the default video profile, then agent_memories and provenance)
 curl -sfX POST "$RUNTIME_URL/admin/tenants" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production", "created_by": "admin",

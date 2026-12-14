@@ -293,10 +293,10 @@ AUDIO_QUERY = "summarize the audio recordings about robotics"
 def _registered_tenant(config_manager: ConfigManager, label: str) -> str:
     """A tenant as registration leaves it: no stored profile, the built-in
     video schema and the memory and provenance schemas deployed."""
-    from cogniverse_runtime.admin.tenant_manager import TENANT_BASE_SCHEMAS
+    from cogniverse_runtime.admin.tenant_manager import tenant_base_schemas
 
     tenant_id = f"grounding_{label}_{uuid.uuid4().hex[:8]}"
-    for base_schema_name in TENANT_BASE_SCHEMAS:
+    for base_schema_name in tenant_base_schemas(config_manager):
         register_deployed_schema(config_manager, tenant_id, base_schema_name)
     return tenant_id
 

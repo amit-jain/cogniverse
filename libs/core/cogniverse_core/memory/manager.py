@@ -59,7 +59,7 @@ PROVENANCE_WAIT_SECONDS = 75.0
 # client's 600 s per attempt with two retries.
 MEM0_LLM_CALL_TIMEOUT_S = 30.0
 """The schemas a memory-aware agent needs for a tenant. Tenant registration
-deploys them (``TENANT_BASE_SCHEMAS``) so no serving request ever has to."""
+deploys them (``tenant_base_schemas``) so no serving request ever has to."""
 
 
 class MemoryProfileMissingError(RuntimeError):

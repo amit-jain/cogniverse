@@ -619,7 +619,7 @@ def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
     assert images == {
         "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 6,
         "values.cpu.yaml": [],
-        "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 2,
+        "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 3,
         "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 7,
     }
     assert audio_bases == [
@@ -998,6 +998,8 @@ def test_rocm_overlay_selects_the_shipped_default_video_profile():
 
 
 _SELECTED_VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
+# values.cuda.yaml selects the 30-second chunk profile.
+_CUDA_VIDEO_PROFILE = "video_embeddinggemma2_sv_chunk_30s"
 _STUDENT_API_BASE = "https://student.example.com/v1"
 _PROD_SECRETS = (
     "minio.rootPassword=test-minio",
@@ -1193,18 +1195,25 @@ def test_cuda_composition_with_an_explicit_student_endpoint_renders(
     )
     config = _chart_config(docs)
     deployments = _inference_deployments(docs)
+    chunk_services = ("vllm_omni_embed", "vllm_asr", "vllm_llm_pro")
 
-    assert resolve_default_profile(config) == _SELECTED_VIDEO_PROFILE
-    assert {key: _service_urls(docs)[key] for key in ("vllm_colpali", "vllm_asr")} == {
-        "vllm_colpali": "http://cogniverse-vllm-colpali:8000",
-        "vllm_asr": "http://cogniverse-vllm-asr:8000",
+    assert resolve_default_profile(config) == _CUDA_VIDEO_PROFILE
+    assert config["backend"]["profiles"][_CUDA_VIDEO_PROFILE]["inference_services"] == {
+        "embedding": "vllm_omni_embed",
+        "transcription": "vllm_asr",
+        "description": "vllm_llm_pro",
+        "voice_detection": "clap_embed",
     }
-    assert _VISUAL_SERVICES & set(deployments) == {"vllm_colpali", "vllm_asr"}
+    assert {key: _service_urls(docs)[key] for key in chunk_services} == {
+        "vllm_omni_embed": "http://cogniverse-vllm-omni-embed:8000",
+        "vllm_asr": "http://cogniverse-vllm-asr:8000",
+        "vllm_llm_pro": "http://cogniverse-vllm-llm-pro:8000",
+    }
+    assert "vllm_llm_student" not in deployments
     assert [
         deployments[key]["spec"]["template"]["spec"]["nodeSelector"]
-        for key in ("vllm_colpali", "vllm_asr")
-    ] == [{"nvidia.com/gpu.present": "true"}] * 2
-    assert _description_endpoint(config, _SELECTED_VIDEO_PROFILE) == _STUDENT_API_BASE
+        for key in chunk_services
+    ] == [{"nvidia.com/gpu.present": "true"}] * 3
 
 
 def test_fully_external_composition_renders_without_local_model_pods():

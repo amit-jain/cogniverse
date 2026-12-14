@@ -144,7 +144,10 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "redis.auth.password=test-redis",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            _SELECTED,
+            {
+                "video": {"profile": "video_embeddinggemma2_sv_chunk_30s"},
+                **_SELECTED_SOURCES,
+            },
         ),
         (
             ("values.prod.yaml",),
