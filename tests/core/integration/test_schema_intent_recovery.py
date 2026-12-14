@@ -1368,7 +1368,7 @@ def test_single_schema_tenant_preserves_definition_bytes(recovery_backend, monke
     assert len(packages) == 1
     digest = hashlib.sha256(packages[0]).hexdigest()
     print(f"TENANTBATCH single_schema_sha256={digest}", flush=True)
-    assert digest == "4d1dc576778cecf8f72ba83f196820dc28a059f477a92287244fd065f8231e65"
+    assert digest == "70e22c48268190122d0e03ea2aa3d8c2eff5643cf86c3595152505dadcedac61"
     [info] = backend.schema_registry.get_tenant_schemas("tenantbatch:single")
     definition = backend.schema_registry._schema_loader.load_schema("wiki_pages")
     definition["name"] = name

@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_runtime.cluster_events import ClusterEvents
@@ -429,6 +430,12 @@ async def test_tenant_delete_revokes_before_metadata_removal(
             ingestion_stream_prefix=f"{prefix}:ingest:",
         ),
     )
+    monkeypatch.setattr(
+        tm,
+        "_annotation_queue",
+        AnnotationQueue(shared_state_redis, key_prefix=f"{prefix}:annotations"),
+    )
+    monkeypatch.setattr(tm, "_ingestion_redis", shared_state_redis)
     app = FastAPI()
     app.include_router(tm.router, prefix="/admin")
     tenant = "delete" + uuid.uuid4().hex[:8]

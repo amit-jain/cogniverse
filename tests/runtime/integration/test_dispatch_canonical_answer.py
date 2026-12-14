@@ -5,7 +5,9 @@ Built on the real dispatcher (real ConfigManager, real AgentRegistry) the way
 agent execution seam is driven with envelopes built from the shipped output
 types, and the wiki round-trip runs the real ``WikiManager`` body against a
 recording document backend. The LM and the embedding sidecar are the only
-boundaries stood in for, and neither is provisioned by this lane.
+boundaries stood in for, and neither is provisioned by this lane; the router
+service that checks a written answer against its sources is a real HTTP
+server answering in the sidecar's shape, read through the real client.
 """
 
 from __future__ import annotations
@@ -20,11 +22,18 @@ from urllib.parse import urlparse
 
 import pytest
 
+from cogniverse_agents.wiki.wiki_schema import WIKI_ORIGIN_FILED
 from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.utils import create_default_config_manager, get_config
 from cogniverse_runtime.agent_dispatcher import _SCHEME_PORTS, AgentDispatcher
 from cogniverse_runtime.sandbox_http import DEFAULT_LLM_ADDRESS
+from tests.core.unit.test_model_loaders import (
+    GLICLASS_MODEL,
+    _gliclass_answer,
+    _serve_sidecar,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,8 +44,8 @@ pytestmark = [
 TENANT = "acme:acme"
 ANSWER = "The clip shows a cyclist crossing a bridge at dusk."
 
-# Six prior turns put the dispatch at turn 4, which is WikiManager's
-# auto-file threshold for an agent that is not on its always-file list.
+# Prior turns the dispatch carries; whether a reply is filed does not depend
+# on how many there are.
 AUTO_FILE_HISTORY = [
     {"role": "user", "content": "find the red bike"},
     {"role": "assistant", "content": "Clip v_001."},
@@ -45,6 +54,72 @@ AUTO_FILE_HISTORY = [
     {"role": "user", "content": "at dusk"},
     {"role": "assistant", "content": "Clip v_003."},
 ]
+
+
+# The items a written answer cites, as the gateway's hits carry them.
+CITED_HITS = [
+    {
+        "source": "document",
+        "document_id": "doc-day",
+        "metadata": {
+            "title": "bridge_day.md",
+            "description": "A cyclist crosses the bridge in daylight.",
+        },
+    },
+    {
+        "source": "document",
+        "document_id": "doc-dusk",
+        "metadata": {
+            "title": "bridge_dusk.md",
+            "description": "The second clip films the same bridge at dusk.",
+        },
+    },
+]
+WRITTEN_SENTENCES = [
+    {"text": "Both clips show the same bridge.", "cites": [1, 2]},
+    {"text": "The second is filmed at dusk.", "cites": [2]},
+]
+WRITTEN_TEXT = " ".join(sentence["text"] for sentence in WRITTEN_SENTENCES)
+
+
+def _written(missing: str = "") -> Dict[str, Any]:
+    """A written answer citing both of ``CITED_HITS``."""
+    return {
+        "status": "written",
+        "text": WRITTEN_TEXT,
+        "sentences": WRITTEN_SENTENCES,
+        "sources": [
+            {"n": 1, "source": "document", "id": "doc-day", "title": "bridge_day.md"},
+            {"n": 2, "source": "document", "id": "doc-dusk", "title": "bridge_dusk.md"},
+        ],
+        "missing": missing,
+    }
+
+
+@pytest.fixture
+def support_service():
+    """The router service, calling every sentence supported by its sources;
+    ``seen`` records each request's payload."""
+    state: Dict[str, Any] = {"seen": []}
+
+    def handler(path, body, authorization):
+        payload = json.loads(body)
+        state["seen"].append(payload)
+        return 200, _gliclass_answer(
+            predictions=[
+                {"supported": 0.9, "unsupported": 0.1} for _ in payload["queries"]
+            ]
+        )
+
+    server, url = _serve_sidecar(handler)
+    state["client"] = RemoteGliclassClient(url, GLICLASS_MODEL)
+    yield state
+    server.shutdown()
+
+
+def _checked_by(dispatcher: AgentDispatcher, support: Dict[str, Any]) -> None:
+    """Point the dispatcher's answer check at the test's router service."""
+    dispatcher._support_client = lambda: support["client"]
 
 
 class _StubSandboxManager:
@@ -209,7 +284,9 @@ class TestCanonicalAnswerOnTheEnvelope:
 
 
 class TestWikiAutoFileReadsTheAnswer:
-    async def test_filed_page_body_is_the_answer_text(self, monkeypatch):
+    async def test_filed_page_body_is_the_written_answer(
+        self, monkeypatch, support_service
+    ):
         from cogniverse_agents.wiki.wiki_manager import WikiManager
         from cogniverse_runtime.routers import wiki as wiki_router
         from cogniverse_sdk.document import DocumentFieldMapping
@@ -226,10 +303,15 @@ class TestWikiAutoFileReadsTheAnswer:
         monkeypatch.setattr(wiki_router, "_wiki_manager_factory", lambda tid: manager)
 
         dispatcher = _dispatcher()
+        _checked_by(dispatcher, support_service)
         _register(dispatcher, "summarizer_agent", ["summarization"])
 
         async def execute(query, tenant_id, context=None):
-            return _summarizer_envelope()
+            return {
+                **_summarizer_envelope(),
+                "results": CITED_HITS,
+                "written": _written(),
+            }
 
         dispatcher._execute_summarization_task = execute
 
@@ -255,9 +337,13 @@ class TestWikiAutoFileReadsTheAnswer:
         ]
         assert len(session_pages) == 1
         page = session_pages[0]
-        assert page["content"] == ANSWER
+        assert page["content"] == WRITTEN_TEXT
         assert page["title"] == "Session — summarize the clip"
         assert page["agent_used"] == "summarizer_agent"
+        assert (page["origin"], json.loads(page["sources"])) == (
+            WIKI_ORIGIN_FILED,
+            ["doc-day", "doc-dusk"],
+        )
 
     async def test_error_envelope_files_nothing(self, monkeypatch):
         from cogniverse_agents.wiki.wiki_manager import WikiManager
@@ -306,11 +392,14 @@ RUN_ENTITIES = [
 ]
 
 
-def _run_envelope(status: str) -> Dict[str, Any]:
+def _run_envelope(status: str, missing: str = "") -> Dict[str, Any]:
     """The envelope ``_execute_orchestration_task`` returns for a run whose
-    entity extraction and report steps answered."""
+    entity extraction and report steps answered, carrying a written answer
+    that leaves ``missing`` unanswered."""
     return {
         "status": status,
+        "results": CITED_HITS,
+        "written": _written(missing),
         "agent": "orchestrator_agent",
         "message": f"Orchestrated '{RUN_QUERY[:50]}' via A2A pipeline",
         "orchestration_result": {
@@ -369,8 +458,9 @@ def _fed_pages(backend: _RecordingBackend) -> List[Dict[str, Any]]:
 
 class TestAnOrchestratedRunIsFiledOnce:
     """A run is one interaction. Its steps file nothing while it runs, so no
-    later step can retrieve a page the run itself wrote; the run is filed by
-    the dispatch that started it, and only when it succeeded."""
+    later step can retrieve a page the run itself wrote; the run's written
+    answer is filed by the dispatch that started it, and only when it leaves
+    nothing unanswered."""
 
     async def _post_step(self, dispatcher: AgentDispatcher, context: Dict[str, Any]):
         import httpx
@@ -395,10 +485,11 @@ class TestAnOrchestratedRunIsFiledOnce:
         await _drain_background(dispatcher)
         return response.json()
 
-    def _report_dispatcher(self, monkeypatch) -> AgentDispatcher:
+    def _report_dispatcher(self, monkeypatch, support) -> AgentDispatcher:
         from cogniverse_runtime.routers import agents as agents_router
 
         dispatcher = _dispatcher()
+        _checked_by(dispatcher, support)
         _register(dispatcher, "detailed_report_agent", ["detailed_report"])
 
         async def execute(query, tenant_id, context=None):
@@ -406,15 +497,19 @@ class TestAnOrchestratedRunIsFiledOnce:
                 "status": "success",
                 "agent": "detailed_report_agent",
                 "answer": RUN_ANSWER,
+                "results": CITED_HITS,
+                "written": _written(),
             }
 
         dispatcher._execute_detailed_report_task = execute
         monkeypatch.setattr(agents_router, "_ensure_dispatcher", lambda: dispatcher)
         return dispatcher
 
-    async def test_a_report_dispatched_on_its_own_is_filed(self, monkeypatch):
+    async def test_a_report_dispatched_on_its_own_is_filed(
+        self, monkeypatch, support_service
+    ):
         backend, resolved = _wiki_on(monkeypatch)
-        dispatcher = self._report_dispatcher(monkeypatch)
+        dispatcher = self._report_dispatcher(monkeypatch, support_service)
 
         result = await self._post_step(dispatcher, {"tenant_id": TENANT})
 
@@ -424,28 +519,31 @@ class TestAnOrchestratedRunIsFiledOnce:
             (page["agent_used"], page["content"])
             for page in _fed_pages(backend)
             if page["page_type"] == "session"
-        ] == [("detailed_report_agent", RUN_ANSWER)]
+        ] == [("detailed_report_agent", WRITTEN_TEXT)]
 
-    async def test_the_same_report_as_a_step_of_a_run_files_nothing(self, monkeypatch):
+    async def test_the_same_report_as_a_step_of_a_run_files_nothing(
+        self, monkeypatch, support_service
+    ):
         """The context is the one the orchestrator sends with every step, over
         the route its steps are posted to."""
         from cogniverse_agents.orchestrator_agent import step_context
 
         backend, resolved = _wiki_on(monkeypatch)
-        dispatcher = self._report_dispatcher(monkeypatch)
+        dispatcher = self._report_dispatcher(monkeypatch, support_service)
 
         result = await self._post_step(dispatcher, step_context(TENANT, "sess-1"))
 
         assert result["answer"] == RUN_ANSWER
-        assert (resolved, backend.fed) == ([], [])
+        assert (resolved, backend.fed, support_service["seen"]) == ([], [], [])
 
-    async def _dispatch_run(self, monkeypatch, status: str):
+    async def _dispatch_run(self, monkeypatch, support, status: str, missing=""):
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = _dispatcher()
+        _checked_by(dispatcher, support)
         _register(dispatcher, "orchestrator_agent", ["orchestration"])
 
         async def execute(query, context, tenant_id):
-            return _run_envelope(status)
+            return _run_envelope(status, missing)
 
         dispatcher._execute_orchestration_task = execute
         result = await dispatcher.dispatch(
@@ -454,10 +552,12 @@ class TestAnOrchestratedRunIsFiledOnce:
         await _drain_background(dispatcher)
         return result, backend, resolved
 
-    async def test_a_successful_run_is_filed_once_with_its_steps_entities(
-        self, monkeypatch
+    async def test_a_successful_run_is_filed_once_as_its_written_answer(
+        self, monkeypatch, support_service
     ):
-        result, backend, resolved = await self._dispatch_run(monkeypatch, "success")
+        result, backend, resolved = await self._dispatch_run(
+            monkeypatch, support_service, "success"
+        )
 
         assert result["answer"] == RUN_ANSWER
         assert resolved == [TENANT]
@@ -465,45 +565,47 @@ class TestAnOrchestratedRunIsFiledOnce:
         assert sorted((page["page_type"], page["title"]) for page in pages) == [
             ("index", f"Wiki Index — {TENANT}"),
             ("session", f"Session — {RUN_QUERY}"),
-            ("topic", "Cyclist"),
-            ("topic", "River Thames"),
-            ("topic", "Tower Bridge"),
         ]
         [session] = [page for page in pages if page["page_type"] == "session"]
         assert (session["agent_used"], session["content"]) == (
             "orchestrator_agent",
-            RUN_ANSWER,
+            WRITTEN_TEXT,
         )
-        assert json.loads(session["entities"]) == [
-            "Tower Bridge",
-            "River Thames",
-            "Cyclist",
-        ]
+        assert json.loads(session["entities"]) == []
+        assert json.loads(session["sources"]) == ["doc-day", "doc-dusk"]
 
-    async def test_a_partial_run_is_not_filed(self, monkeypatch, caplog):
+    async def test_a_partial_run_is_not_filed(
+        self, monkeypatch, support_service, caplog
+    ):
         with caplog.at_level(
             logging.INFO, logger="cogniverse_runtime.agent_dispatcher"
         ):
-            result, backend, resolved = await self._dispatch_run(monkeypatch, "partial")
+            result, backend, resolved = await self._dispatch_run(
+                monkeypatch, support_service, "partial", missing="the second bridge"
+            )
 
         assert result["answer"] == RUN_ANSWER
-        assert (resolved, backend.fed) == ([], [])
+        assert (resolved, backend.fed, support_service["seen"]) == ([], [], [])
         assert [
             record.getMessage()
             for record in caplog.records
-            if "auto-filing" in record.getMessage()
+            if "Wiki filing" in record.getMessage()
         ] == [
-            f"Wiki auto-filing skipped for the orchestrated run (tenant={TENANT}): "
-            "its status is 'partial'"
+            f"Wiki filing skipped for orchestrator_agent (tenant={TENANT}): "
+            "the answer leaves 'the second bridge' unanswered"
         ]
 
-    async def test_concurrent_steps_and_their_run_file_one_session(self, monkeypatch):
-        """Eight step dispatches and the run that owns them finish together:
-        the wiki holds the run's session and no step's."""
+    async def test_concurrent_steps_and_their_run_file_one_session(
+        self, monkeypatch, support_service
+    ):
+        """Eight step dispatches and the run that owns them finish together,
+        each carrying the same written answer: the wiki holds the run's
+        session and no step's, and only the run's answer is checked."""
         from cogniverse_agents.orchestrator_agent import step_context
 
         backend, resolved = _wiki_on(monkeypatch)
         dispatcher = _dispatcher()
+        _checked_by(dispatcher, support_service)
         _register(dispatcher, "orchestrator_agent", ["orchestration"])
         _register(dispatcher, "detailed_report_agent", ["detailed_report"])
         steps = 8
@@ -515,6 +617,8 @@ class TestAnOrchestratedRunIsFiledOnce:
                 "status": "success",
                 "agent": "detailed_report_agent",
                 "answer": RUN_ANSWER,
+                "results": CITED_HITS,
+                "written": _written(),
             }
 
         async def run(query, context, tenant_id):
@@ -544,9 +648,10 @@ class TestAnOrchestratedRunIsFiledOnce:
             for page in _fed_pages(backend)
             if page["page_type"] == "session"
         ] == ["orchestrator_agent"]
+        assert len(support_service["seen"]) == 1
 
     async def test_a_wiki_that_cannot_be_written_leaves_the_run_answered(
-        self, monkeypatch, caplog
+        self, monkeypatch, support_service, caplog
     ):
         from cogniverse_runtime.routers import wiki as wiki_router
 
@@ -555,6 +660,7 @@ class TestAnOrchestratedRunIsFiledOnce:
 
         monkeypatch.setattr(wiki_router, "_wiki_manager_factory", unreachable)
         dispatcher = _dispatcher()
+        _checked_by(dispatcher, support_service)
         _register(dispatcher, "orchestrator_agent", ["orchestration"])
 
         async def execute(query, context, tenant_id):
@@ -571,10 +677,8 @@ class TestAnOrchestratedRunIsFiledOnce:
 
         assert (result["status"], result["answer"]) == ("success", RUN_ANSWER)
         assert [record.getMessage() for record in caplog.records] == [
-            f"Wiki auto-filing failed for orchestrator_agent (tenant={TENANT}): "
-            "ConnectionError: wiki backend refused the connection; "
-            "entities=3 items, item types={'dict'}, "
-            "dict keys={'context', 'text', 'type'}"
+            f"Wiki filing failed for orchestrator_agent (tenant={TENANT}): "
+            "ConnectionError: wiki backend refused the connection"
         ]
 
 
