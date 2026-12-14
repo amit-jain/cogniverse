@@ -485,6 +485,11 @@ def _validate_threshold(value: Any) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 
+async def _no_router_decisions() -> Tuple[None, None, None]:
+    """The router's decisions for a gateway built without a router."""
+    return None, None, None
+
+
 class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
     """Classify and route queries without an LLM call.
 
@@ -1042,15 +1047,17 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         # GLiNER.predict_entities is sync, CPU-heavy (~200-500ms per call),
         # and would otherwise run on the event loop thread — starving every
         # other request including /health/live (readiness failure, pod
-        # marked NotReady under concurrent orchestration load).
-        entities, entity_extraction_failed = await asyncio.to_thread(
-            self._extract_entities, input.query, thresholds.gliner
-        )
+        # marked NotReady under concurrent orchestration load). The router
+        # call does not read the entities, so both are asked at once.
         router = self._router
-        routed, steps, wants = (
-            await asyncio.to_thread(self._ask_router, router, input.query)
+        (
+            (entities, entity_extraction_failed),
+            (routed, steps, wants),
+        ) = await asyncio.gather(
+            asyncio.to_thread(self._extract_entities, input.query, thresholds.gliner),
+            asyncio.to_thread(self._ask_router, router, input.query)
             if router is not None
-            else (None, None, None)
+            else _no_router_decisions(),
         )
         several_steps = steps is not None and steps.decision == "several"
         if routed is not None and routed.modality is not None:

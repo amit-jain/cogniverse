@@ -97,11 +97,25 @@ _REGISTERED: list[tuple[str, str]] = []
 
 @pytest.fixture(scope="module")
 def services():
+    """The recorded router and GLiNER services; a test that puts a callable in
+    ``hooks`` has it called with the service's name as each request arrives."""
+    hooks: list = []
     with (
-        recorded_gliclass_router(ANSWERS) as (router, sent),
-        recorded_gliner_client([], model_name="urchade/gliner_large-v2.1") as gliner,
+        recorded_gliclass_router(
+            ANSWERS, on_request=lambda: [hook("router") for hook in hooks]
+        ) as (router, sent),
+        recorded_gliner_client(
+            [],
+            model_name="urchade/gliner_large-v2.1",
+            on_request=lambda: [hook("gliner") for hook in hooks],
+        ) as gliner,
     ):
-        yield {"router_url": router._url, "gliner_url": gliner._url, "sent": sent}
+        yield {
+            "router_url": router._url,
+            "gliner_url": gliner._url,
+            "sent": sent,
+            "hooks": hooks,
+        }
 
 
 @pytest.fixture(scope="module")
@@ -310,6 +324,36 @@ async def test_the_gateway_routes_with_the_tenants_sources_and_calibrated_adapte
     ]
     assert _routed(out) == ("bound", "video", "simple", "search_agent")
     assert (out.steps_decision, out.steps_several_probability) == ("one", 0.0)
+
+
+async def test_entity_detection_and_the_router_question_are_asked_at_once(
+    config_manager, registry, services
+):
+    """Each service holds its request until the other's has arrived too: a
+    gateway asking one after the other leaves the first waiting out the
+    barrier, which breaks it."""
+    tenant_id = _tenant(config_manager, router=True)
+    _adapter(registry, tenant_id)
+    agent = await _dispatcher(
+        config_manager, tenant_id, registry
+    )._get_or_build_gateway_agent(tenant_id)
+    barrier = threading.Barrier(2, timeout=5.0)
+    arrived: list[str] = []
+
+    def meet(service: str) -> None:
+        arrived.append(service)
+        barrier.wait()
+
+    services["hooks"].append(meet)
+    try:
+        out = await agent._process_impl(
+            GatewayInput(query="man lifting", tenant_id=tenant_id)
+        )
+    finally:
+        services["hooks"].clear()
+
+    assert (sorted(arrived), barrier.broken) == (["gliner", "router"], False)
+    assert _routed(out) == ("bound", "video", "simple", "search_agent")
 
 
 async def test_the_router_is_on_for_a_tenant_with_no_routing_config(

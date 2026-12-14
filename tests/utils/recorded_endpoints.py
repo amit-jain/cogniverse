@@ -104,11 +104,15 @@ def recorded_completion_lm(content, requests: list | None = None):
         thread.join(timeout=10)
 
 
-def _gliner_handler(entities: list[dict], answers: dict[str, list[dict]]):
+def _gliner_handler(
+    entities: list[dict], answers: dict[str, list[dict]], on_request=None
+):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 (http.server API)
+            if on_request is not None:
+                on_request()
             request = json.loads(
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             )
@@ -163,7 +167,9 @@ GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
 GLICLASS_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
 
 
-def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several, wants):
+def _gliclass_handler(
+    answers_by_text, requests, unavailable_adapters, several, wants, on_request=None
+):
     from cogniverse_core.common.router_vocabulary import (
         STEPS_CRITERIA,
         WANTS_CRITERIA,
@@ -173,6 +179,8 @@ def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several, 
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 (http.server API)
+            if on_request is not None:
+                on_request()
             request = json.loads(
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             )
@@ -244,7 +252,7 @@ def _gliclass_handler(answers_by_text, requests, unavailable_adapters, several, 
 
 @contextmanager
 def recorded_gliclass_router(
-    answers, *, unavailable_adapters=None, several=None, wants=None
+    answers, *, unavailable_adapters=None, several=None, wants=None, on_request=None
 ):
     """Yield ``(client, requests)``: the production ``RemoteGliclassClient``
     over a router service answering every question of a request, and the
@@ -256,7 +264,8 @@ def recorded_gliclass_router(
     question with ``wants[text]`` as the probability of a question to answer,
     0.0 for a text it does not name. A request naming an
     adapter id in ``unavailable_adapters`` is answered with the service's
-    424."""
+    424. ``on_request`` is called as each request arrives, before it is
+    read."""
     from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
 
     requests: list = []
@@ -264,7 +273,12 @@ def recorded_gliclass_router(
     server = ThreadingHTTPServer(
         ("127.0.0.1", port),
         _gliclass_handler(
-            answers, requests, unavailable_adapters or {}, several or {}, wants or {}
+            answers,
+            requests,
+            unavailable_adapters or {},
+            several or {},
+            wants or {},
+            on_request,
         ),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -283,15 +297,17 @@ def recorded_gliner_client(
     *,
     model_name: str,
     answers: dict[str, list[dict]] | None = None,
+    on_request=None,
 ):
     """Yield the production ``RemoteGlinerClient`` over a GLiNER service that
     answers a prediction for a text in ``answers`` with that text's entities
-    and every other prediction with ``entities``."""
+    and every other prediction with ``entities``. ``on_request`` is called as
+    each request arrives, before it is read."""
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
     port = _free_port()
     server = ThreadingHTTPServer(
-        ("127.0.0.1", port), _gliner_handler(entities, answers or {})
+        ("127.0.0.1", port), _gliner_handler(entities, answers or {}, on_request)
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
