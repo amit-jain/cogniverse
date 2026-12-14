@@ -20,7 +20,7 @@ import subprocess
 import sys
 import types
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -1062,9 +1062,16 @@ def _docker(*args: str) -> str:
 
 
 def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    return _free_ports(1)[0]
+
+
+def _free_ports(count: int) -> list[int]:
+    """``count`` distinct free ports, all held open while they are picked."""
+    with ExitStack() as stack:
+        socks = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in socks:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in socks]
 
 
 def _sleeping_container(*name: str) -> str:
@@ -1239,13 +1246,14 @@ class TestStartPhoenixShell:
 
     @staticmethod
     def _env(tmp_path, name: str, **extra: str) -> dict[str, str]:
+        port, otlp_port = _free_ports(2)
         return {
             **os.environ,
             "PHOENIX_DATA_DIR": str(tmp_path),
             "PHOENIX_CONTAINER_NAME": name,
             "PHOENIX_IMAGE": _TINY_IMAGE,
-            "PHOENIX_PORT": str(_free_port()),
-            "PHOENIX_OTLP_PORT": str(_free_port()),
+            "PHOENIX_PORT": str(port),
+            "PHOENIX_OTLP_PORT": str(otlp_port),
             "PHOENIX_LABELS": f"{_OWNER_PID_LABEL}={os.getpid()}",
             **extra,
         }
@@ -1319,7 +1327,7 @@ class TestStartPhoenixShell:
             f"{_YELLOW}No Phoenix container recorded in {cid_file}{_NC}\n"
             f"{_GREEN}Phoenix started on http://localhost:{env['PHOENIX_PORT']}{_NC}\n"
             f"{_GREEN}Data directory: {tmp_path}{_NC}\n",
-        )
+        ), started.stderr
         assert launched == f"{recorded} {name} {os.getpid()}"
         assert (stopped.returncode, stopped.stdout) == (
             0,
