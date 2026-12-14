@@ -76,13 +76,15 @@ from cogniverse_foundation.config.utils import create_default_config_manager
 config_manager = create_default_config_manager()
 pipeline_config = PipelineConfig.from_config(
     tenant_id="customer_a",
-    config_manager=config_manager
+    config_manager=config_manager,
+    profile_name="video_colpali_smol500_mv_frame",
 )
 
 pipeline = VideoIngestionPipeline(
     tenant_id="customer_a",
     config=pipeline_config,
-    config_manager=config_manager
+    config_manager=config_manager,
+    schema_name="video_colpali_smol500_mv_frame",
 )
 
 # 2. Process videos using the unified pipeline

@@ -667,3 +667,103 @@ class TestLocalKeyframeCleanup:
         assert result["status"] == "failed"
         assert [kf_dir.exists() for kf_dir in seeded] == [False]
         assert list(tmp_path.rglob("*")) == []
+
+
+_SHIPPED = __import__("json").loads(
+    (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
+)
+
+
+def _flags(config: PipelineConfig) -> tuple[bool, bool, bool, bool]:
+    return (
+        config.extract_keyframes,
+        config.transcribe_audio,
+        config.generate_descriptions,
+        config.generate_embeddings,
+    )
+
+
+@pytest.mark.unit
+class TestPipelineSettingsOfAProfile:
+    """A profile's own ``pipeline_config`` decides its steps over the config's
+    top-level one, which turns every step on."""
+
+    def test_the_shipped_top_level_settings_turn_every_step_on(self):
+        assert _flags(PipelineConfig.from_app_config(_SHIPPED)) == (
+            True,
+            True,
+            True,
+            True,
+        )
+
+    def test_a_photo_profile_writes_no_description_and_transcribes_nothing(self):
+        config = PipelineConfig.from_app_config(_SHIPPED, "image_embeddinggemma2_sv")
+
+        assert _flags(config) == (True, False, False, True)
+
+    def test_a_chunk_profile_extracts_no_keyframes_and_keeps_the_other_steps(self):
+        config = PipelineConfig.from_app_config(
+            _SHIPPED, "video_embeddinggemma2_sv_chunk_30s"
+        )
+
+        assert _flags(config) == (False, True, True, True)
+
+    def test_a_setting_the_profile_leaves_out_keeps_the_top_level_value(self):
+        config = PipelineConfig.from_app_config(
+            {
+                "pipeline_config": {
+                    "max_frames_per_video": 120,
+                    "generate_descriptions": True,
+                    "vlm_batch_size": 7,
+                },
+                "backend": {
+                    "profiles": {
+                        "p": {
+                            "pipeline_config": {
+                                "generate_descriptions": False,
+                                "vlm_batch_size": 9,
+                            }
+                        }
+                    }
+                },
+            },
+            "p",
+        )
+
+        assert (
+            config.max_frames_per_video,
+            config.generate_descriptions,
+            config.vlm_batch_size,
+        ) == (120, False, 9)
+
+    def test_a_profile_the_config_does_not_define_is_refused(self):
+        with pytest.raises(ValueError) as raised:
+            PipelineConfig.from_app_config(_SHIPPED, "image_no_such_profile")
+
+        assert (
+            str(raised.value) == "Profile 'image_no_such_profile' not found in config"
+        )
+
+    def test_the_builder_hands_the_pipeline_the_profile_settings_under_its_overrides(
+        self, monkeypatch
+    ):
+        from cogniverse_runtime.ingestion import pipeline_builder
+
+        handed: dict = {}
+        monkeypatch.setattr(
+            pipeline_builder,
+            "VideoIngestionPipeline",
+            lambda **kwargs: handed.update(kwargs),
+        )
+
+        pipeline_builder.create_pipeline().with_tenant_id(
+            "acme:dev"
+        ).with_config_manager(object()).with_app_config(_SHIPPED).with_schema(
+            "image_colpali_mv"
+        ).with_max_frames(12).build()
+
+        assert (
+            _flags(handed["config"]),
+            handed["config"].max_frames_per_video,
+            handed["schema_name"],
+        ) == ((True, False, False, True), 12, "image_colpali_mv")

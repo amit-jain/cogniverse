@@ -6,6 +6,7 @@ Provides a fluent interface for configuring the VideoIngestionPipeline
 without complex constructor parameters.
 """
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -125,28 +126,32 @@ class VideoIngestionPipelineBuilder:
                 "config_manager must be set using with_config_manager() before building pipeline"
             )
 
-        # Build config if not provided
+        # Without a config of its own, the pipeline runs on the profile's
+        # settings, with the builder's overrides on top.
         if not self._config:
-            config_dict = {}
+            overrides = {}
 
             if self._video_dir:
-                config_dict["video_dir"] = self._video_dir
+                overrides["video_dir"] = self._video_dir
             if self._media_root_uri:
-                config_dict["media_root_uri"] = self._media_root_uri
+                overrides["media_root_uri"] = self._media_root_uri
             if self._output_dir:
-                config_dict["output_dir"] = self._output_dir
+                overrides["output_dir"] = self._output_dir
             if self._backend:
-                config_dict["search_backend"] = self._backend
+                overrides["search_backend"] = self._backend
             if self._max_frames:
-                config_dict["max_frames_per_video"] = self._max_frames
+                overrides["max_frames_per_video"] = self._max_frames
 
-            self._config = (
-                PipelineConfig(**config_dict)
-                if config_dict
+            settings = (
+                PipelineConfig.from_app_config(self._app_config, self._schema_name)
+                if self._app_config is not None
                 else PipelineConfig.from_config(
-                    tenant_id=self._tenant_id, config_manager=self._config_manager
+                    tenant_id=self._tenant_id,
+                    config_manager=self._config_manager,
+                    profile_name=self._schema_name,
                 )
             )
+            self._config = dataclasses.replace(settings, **overrides)
 
         # config_manager creates app_config when app_config is not provided
         pipeline = VideoIngestionPipeline(

@@ -613,6 +613,14 @@ class PipelineConfig:
     search_backend: str = "byaldi"  # "byaldi" or "vespa"
 ```
 
+A pipeline built without a `config` (as the ingestion worker builds it) takes
+`PipelineConfig.from_app_config(app_config, schema_name)`: the config's
+top-level `pipeline_config`, with the profile's own `pipeline_config` taking
+precedence key by key, so a profile that turns descriptions off builds no
+description processor. `PipelineConfig.from_config(tenant_id, config_manager,
+profile_name)` reads the tenant's config and does the same; a `profile_name`
+the config does not define raises `ValueError`.
+
 ### Processing Strategies
 
 Strategies define how videos are processed. Each strategy specifies required processors:

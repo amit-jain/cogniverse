@@ -93,12 +93,34 @@ class PipelineConfig:
     search_backend: str = "byaldi"  # "byaldi" or "vespa"
 
     @classmethod
-    def from_config(cls, tenant_id: str, config_manager) -> "PipelineConfig":
-        """Load pipeline config from main config file"""
-        config = get_config(tenant_id=tenant_id, config_manager=config_manager)
-        pipeline_config = config.get("pipeline_config", {})
+    def from_config(
+        cls, tenant_id: str, config_manager, profile_name: Optional[str] = None
+    ) -> "PipelineConfig":
+        """The pipeline settings of ``tenant_id``'s config for
+        ``profile_name`` (``from_app_config``)."""
+        return cls.from_app_config(
+            get_config(tenant_id=tenant_id, config_manager=config_manager),
+            profile_name,
+        )
 
-        # Get output directory from OutputManager
+    @classmethod
+    def from_app_config(
+        cls, config: Any, profile_name: Optional[str] = None
+    ) -> "PipelineConfig":
+        """The pipeline settings of a loaded config: its top-level
+        ``pipeline_config``, with ``profile_name``'s own ``pipeline_config``
+        taking precedence key by key.
+
+        Raises:
+            ValueError: ``profile_name`` names no profile in ``config``.
+        """
+        pipeline_config = dict(config.get("pipeline_config", {}))
+        if profile_name is not None:
+            profiles = config.get("backend", {}).get("profiles", {})
+            if profile_name not in profiles:
+                raise ValueError(f"Profile '{profile_name}' not found in config")
+            pipeline_config.update(profiles[profile_name].get("pipeline_config", {}))
+
         from cogniverse_core.common.utils.output_manager import get_output_manager
 
         output_manager = get_output_manager()
@@ -223,7 +245,9 @@ class VideoIngestionPipeline:
 
         Args:
             tenant_id: Tenant identifier (REQUIRED - no default)
-            config: Pipeline configuration
+            config: Pipeline configuration; None: the pipeline settings
+                of the application config for ``schema_name``
+                (``PipelineConfig.from_app_config``)
             app_config: Application configuration
             config_manager: ConfigManager instance (required if app_config not provided)
             schema_loader: SchemaLoader instance (optional, for backend operations)
@@ -250,17 +274,6 @@ class VideoIngestionPipeline:
         self._retained_scratch: list[Path] = []
         self.job_id: Optional[str] = None  # Set when processing starts
 
-        if config is None:
-            if config_manager is None:
-                raise ValueError(
-                    "config_manager is required when config is not provided"
-                )
-            self.config = PipelineConfig.from_config(
-                tenant_id=tenant_id, config_manager=config_manager
-            )
-        else:
-            self.config = config
-
         if app_config is None:
             if config_manager is None:
                 raise ValueError(
@@ -271,6 +284,12 @@ class VideoIngestionPipeline:
             )
         else:
             self.app_config = app_config
+
+        self.config = (
+            PipelineConfig.from_app_config(self.app_config, schema_name)
+            if config is None
+            else config
+        )
         self.schema_name = schema_name
         self.debug_mode = debug_mode
         self.original_filename: str = ""

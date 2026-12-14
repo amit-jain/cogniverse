@@ -41,7 +41,7 @@ from cogniverse_runtime.http_errors import (
     QUERY_ENCODER_RETRY_AFTER_S,
     QUERY_ENCODER_UNAVAILABLE,
 )
-from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestionPipeline
+from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processors.embedding_generator import (
     embedding_generator_impl,
 )
@@ -195,14 +195,20 @@ def _config_manager(shared_vespa, endpoint: str):
     )
 
 
+def _shipped() -> dict:
+    return json.loads((REPO / "configs" / "config.json").read_text())
+
+
 def _shipped_profile() -> dict:
-    shipped = json.loads((REPO / "configs" / "config.json").read_text())
-    return shipped["backend"]["profiles"][PROFILE]
+    return _shipped()["backend"]["profiles"][PROFILE]
 
 
 def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipeline:
-    """The production pipeline for the shipped profile, its embedding service
-    resolved to ``endpoint`` as the runtime resolves it."""
+    """The production pipeline for the shipped profile, built as the
+    ingestion worker builds it: no pipeline settings of its own, so they come
+    from the shipped config, whose top-level settings write descriptions while
+    the profile's own do not. Its embedding service resolves to ``endpoint``
+    as the runtime resolves it."""
     config_manager = _config_manager(shared_vespa, endpoint)
     deploy_tenant_schema(
         shared_vespa,
@@ -213,19 +219,14 @@ def _pipeline(shared_vespa, tenant: str, endpoint: str) -> VideoIngestionPipelin
     return VideoIngestionPipeline(
         tenant_id=tenant,
         schema_name=PROFILE,
-        config=PipelineConfig(
-            extract_keyframes=True,
-            transcribe_audio=False,
-            generate_descriptions=False,
-            generate_embeddings=True,
-        ),
         app_config={
+            "pipeline_config": _shipped()["pipeline_config"],
             "backend": {
                 "url": "http://localhost",
                 "port": shared_vespa["http_port"],
                 "config_port": shared_vespa["config_port"],
                 "profiles": {PROFILE: _shipped_profile()},
-            }
+            },
         },
         config_manager=config_manager,
         schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
