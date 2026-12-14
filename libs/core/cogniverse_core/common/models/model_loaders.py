@@ -798,14 +798,20 @@ class RemoteInferenceClient:
         return vector / norm
 
     def embed_texts(
-        self, texts: List[str], *, service: str, timeout: float
+        self,
+        texts: List[str],
+        *,
+        service: str,
+        timeout: float,
+        retried: bool = True,
     ) -> np.ndarray:
         """``service``'s vectors for ``texts``, one float32 row per text in
         input order, as the server returns them (not normalized).
 
         A 4xx is the request's fault and raises ValueError at once; an
         unreachable, hung or failing server raises
-        InferenceServiceUnavailableError after two more attempts.
+        InferenceServiceUnavailableError, after two more attempts when
+        ``retried`` and at once otherwise.
         """
         from cogniverse_foundation.inference_specs import (
             get_inference_service_spec,
@@ -813,13 +819,9 @@ class RemoteInferenceClient:
 
         spec = get_inference_service_spec(service)
         payload = {"model": spec.model_id, "input": list(texts)}
+        post = self._post_embeddings_retried if retried else self._post_embeddings
         try:
-            data = self._breaker.call(
-                self._post_embeddings_retried,
-                payload,
-                timeout=timeout,
-                service=service,
-            )
+            data = self._breaker.call(post, payload, timeout=timeout, service=service)
         except requests.HTTPError as exc:
             raise InferenceServiceUnavailableError(
                 service,
@@ -1066,9 +1068,12 @@ class _EmbeddingGemma2Remote:
         )
 
     def embed_text(self, text: str) -> np.ndarray:
+        """A query's vector. A single attempt: the search degrades the leg
+        rather than wait out retries on the query path."""
         return self.client.embed_messages(
             [{"type": "text", "text": f"{OMNI_QUERY_PROMPT}{text}"}],
             timeout=self.client.query_encode_timeout_s,
+            retried=False,
         )
 
     @staticmethod
@@ -1128,7 +1133,8 @@ class _PplxEmbedRemote:
         self.endpoint_url = client.endpoint_url
 
     def encode(self, texts: Sequence[str], is_query: bool = False) -> np.ndarray:
-        """One int8 row per text, sent ``PPLX_BATCH`` texts per request."""
+        """One int8 row per text, sent ``PPLX_BATCH`` texts per request. A
+        query is one attempt; document text is retried."""
         texts = list(texts)
         if not texts:
             raise ValueError("pplx-embed encode needs at least one text")
@@ -1142,6 +1148,7 @@ class _PplxEmbedRemote:
                 texts[start : start + PPLX_BATCH],
                 service=PPLX_EMBED_SERVICE,
                 timeout=timeout,
+                retried=not is_query,
             )
             for start in range(0, len(texts), PPLX_BATCH)
         ]

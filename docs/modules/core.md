@@ -2702,20 +2702,20 @@ posts one chat message to `vllm_omni_embed`'s `/v1/embeddings` (with
 breaker — after two more attempts when `retried`, at once with
 `retried=False`.
 
-`RemoteInferenceClient.embed_texts(texts, service=..., timeout=...)` posts
-`{"model", "input": texts}` to the service's `/v1/embeddings` and returns one
-float32 row per text in input order, as served (not normalized). Rows are
+`RemoteInferenceClient.embed_texts(texts, service=..., timeout=..., retried=True)`
+posts `{"model", "input": texts}` to the service's `/v1/embeddings` and returns
+one float32 row per text in input order, as served (not normalized). Rows are
 matched by `index`, and a reply with a missing row, the wrong width or a
-non-finite value raises `ValueError`. Failures follow `embed_messages` with
-`retried=True`.
+non-finite value raises `ValueError`. Failures follow `embed_messages`.
 
 ### RemotePplxEmbedLoader (model_loaders.py)
 
 Selected by `model_loader: pplx_embed`; remote only, on the `pplx_embed`
 service. `encode(texts, is_query=False)` returns one int8 row per text, the
 model's 8-bit form `pplx_int8(x) = round(tanh(x) * 127)`, sending
-`PPLX_BATCH` (16) texts per request with no prompt; queries use the query
-timeout, document batches `DOCUMENT_ENCODE_TIMEOUT_S`.
+`PPLX_BATCH` (16) texts per request with no prompt; a query is one attempt
+with the query timeout, a document batch is retried with
+`DOCUMENT_ENCODE_TIMEOUT_S`.
 `text_windows(texts)` returns `char_windows(text, PPLX_WINDOW_CHARS)` for each:
 spans of at most 6,000 characters that tile the text, each ending after the
 last whitespace in its final fifth when there is one. `INT8_VECTOR_LOADERS`
@@ -2731,7 +2731,7 @@ task prefixes on text only). The server reads at most 32 frames of a video
 (`OMNI_MAX_VIDEO_FRAMES`) and drops the rest without an error. `process_video_segment` and `embed_audio_window(path, start, end, retried=False)`, which embeds one audio span, make one attempt: the ingestion pipeline retries a failed segment itself.
 `embed_audio_clip(path)` embeds a whole clip as the normalized mean of its
 `audio_windows` (consecutive spans of at most 10 s), and `embed_text(query)` a
-query with the retrieval prompt. `embed_image(path)` sends one image's bytes
+query with the retrieval prompt, in one attempt. `embed_image(path)` sends one image's bytes
 as stored, in one attempt, and raises `ValueError` for a profile whose
 `modalities` lack `image`.
 

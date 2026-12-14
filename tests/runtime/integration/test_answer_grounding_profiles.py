@@ -670,13 +670,24 @@ RETRIEVAL_PROFILES = [
     if _SHIPPED_PROFILE_DATA[name]["schema_name"] in ("document_text", "lateon_mv")
 ]
 FANOUT_PROFILES = DOCUMENT_PROFILES
-UNSERVED_ENCODER_PROFILE = next(
+FANOUT_SCHEMAS = tuple(
+    dict.fromkeys(
+        _SHIPPED_PROFILE_DATA[name]["schema_name"] for name in FANOUT_PROFILES
+    )
+)
+# The fan-out legs whose encoders this module does not serve, in fan-out order.
+UNSERVED_ENCODER_PROFILES = [
     name
-    for name in DOCUMENT_PROFILES
+    for name in FANOUT_PROFILES
     if (_SHIPPED_PROFILE_DATA[name].get("inference_services") or {}).get("embedding")
     != "colbert_pylate"
+]
+# The unserved leg the stall tests point at a test-owned endpoint.
+COLPALI_PROFILE = next(
+    name
+    for name in UNSERVED_ENCODER_PROFILES
+    if _SHIPPED_PROFILE_DATA[name]["inference_services"]["embedding"] == "vllm_colpali"
 )
-UNSERVED_ENCODER_SCHEMA = _SHIPPED_PROFILE_DATA[UNSERVED_ENCODER_PROFILE]["schema_name"]
 COLBERT_MODEL = _SHIPPED_PROFILE_DATA[RETRIEVAL_PROFILES[0]]["embedding_model"]
 
 # Two documents with no vocabulary in common, so every profile's ranking of
@@ -813,7 +824,7 @@ def seeded_corpus(retrieval_config_manager, pylate_server):
     """
     for tenant_id, schemas in (
         (TENANT_RETRIEVAL, CORPUS_SCHEMAS),
-        (TENANT_FANOUT, CORPUS_SCHEMAS + (UNSERVED_ENCODER_SCHEMA,)),
+        (TENANT_FANOUT, FANOUT_SCHEMAS),
     ):
         backend = _tenant_backend(retrieval_config_manager, tenant_id)
         backend.schema_registry.deploy_schemas(tenant_id, list(schemas))
@@ -1023,9 +1034,7 @@ def _dispatcher_with_colpali_at(retrieval_vespa, pylate_url: str, colpali_url: s
     system_config = config_manager.get_system_config()
     service_urls = dict(system_config.inference_service_urls)
     service_urls[
-        (_SHIPPED_PROFILE_DATA[UNSERVED_ENCODER_PROFILE]["inference_services"])[
-            "embedding"
-        ]
+        _SHIPPED_PROFILE_DATA[COLPALI_PROFILE]["inference_services"]["embedding"]
     ] = colpali_url
     config_manager.set_system_config(
         dataclasses.replace(system_config, inference_service_urls=service_urls)
@@ -1036,10 +1045,10 @@ def _dispatcher_with_colpali_at(retrieval_vespa, pylate_url: str, colpali_url: s
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("answering_lm")
-class TestOneProfilesEncoderDownDegradesTheGrounding:
-    """A fan-out leg whose encoder is unreachable is named, not erased."""
+class TestUnreachableEncodersDegradeTheGrounding:
+    """Fan-out legs whose encoders are unreachable are named, not erased."""
 
-    async def test_healthy_profiles_still_rank_and_the_failed_one_is_named(
+    async def test_healthy_profiles_still_rank_and_the_failed_ones_are_named(
         self, retrieval_config_manager, seeded_corpus
     ):
         dispatcher = _dispatcher(retrieval_config_manager)
@@ -1050,8 +1059,8 @@ class TestOneProfilesEncoderDownDegradesTheGrounding:
 
         assert grounding.state == GROUNDING_SEARCHED_DEGRADED
         assert list(grounding.profiles) == RETRIEVAL_PROFILES
-        assert grounding.degraded_profiles == (
-            (UNSERVED_ENCODER_PROFILE, "encode_failed"),
+        assert grounding.degraded_profiles == tuple(
+            (name, "encode_failed") for name in UNSERVED_ENCODER_PROFILES
         )
         assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
         assert grounding.envelope() == {
@@ -1059,7 +1068,8 @@ class TestOneProfilesEncoderDownDegradesTheGrounding:
             "modalities": [],
             "profiles": RETRIEVAL_PROFILES,
             "degraded_profiles": [
-                {"profile": UNSERVED_ENCODER_PROFILE, "reason": "encode_failed"}
+                {"profile": name, "reason": "encode_failed"}
+                for name in UNSERVED_ENCODER_PROFILES
             ],
             "degraded_query_rewrite": None,
             "undeployed_profiles": [],
@@ -1081,7 +1091,10 @@ class TestGroundingSearchIsBounded:
     def _assert_grounded_without_the_hung_leg(grounding):
         assert grounding.state == GROUNDING_SEARCHED_DEGRADED
         assert list(grounding.profiles) == RETRIEVAL_PROFILES
-        assert grounding.degraded_profiles == ((UNSERVED_ENCODER_PROFILE, "timeout"),)
+        assert grounding.degraded_profiles == tuple(
+            (name, "timeout" if name == COLPALI_PROFILE else "encode_failed")
+            for name in UNSERVED_ENCODER_PROFILES
+        )
         assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
 
     async def test_a_hung_leg_is_named_and_the_rest_ground_the_reply(
@@ -1194,7 +1207,8 @@ class TestGroundingSearchIsBounded:
 
         assert [hit["id"] for hit in search["results"]] == [HARBOUR_ID, BEEKEEPING_ID]
         assert search["degraded_profiles"] == [
-            {"profile": UNSERVED_ENCODER_PROFILE, "reason": "encode_failed"}
+            {"profile": name, "reason": "encode_failed"}
+            for name in UNSERVED_ENCODER_PROFILES
         ]
         assert stall_s <= elapsed < 1.5 * stall_s, (
             f"two encoders stalled {stall_s}s each, the search took {elapsed:.2f}s"
@@ -1251,7 +1265,7 @@ class TestEnsembleFanOutCost:
     """What the fan-out costs, and that it is paid in parallel."""
 
     RUNS = 5
-    THIRD_LEG_DELAY_S = 4.0
+    STALLED_LEG_DELAY_S = 4.0
 
     async def _time_search(self, dispatcher, profiles, runs):
         durations = []
@@ -1298,7 +1312,7 @@ class TestEnsembleFanOutCost:
         one_leg = await self._time_search(dispatcher, RETRIEVAL_PROFILES[:1], self.RUNS)
         two_legs = await self._time_search(dispatcher, RETRIEVAL_PROFILES, self.RUNS)
 
-        with _stub_encoder_service(delay_s=self.THIRD_LEG_DELAY_S) as stub:
+        with _stub_encoder_service(delay_s=self.STALLED_LEG_DELAY_S) as stub:
             delayed = _dispatcher_with_colpali_at(retrieval_vespa, pylate_server, stub)
             # The legs it is compared against are timed warm, so this one is
             # too: the first call builds this dispatcher's search agents and
@@ -1318,7 +1332,7 @@ class TestEnsembleFanOutCost:
                 top_k=10,
                 enrichment={"profiles": list(FANOUT_PROFILES)},
             )
-            three_legs = time.perf_counter() - started
+            stalled_fan_out = time.perf_counter() - started
         _reset_query_encoder_cache()
         assert [hit["id"] for hit in stalled["results"]] == [
             HARBOUR_ID,
@@ -1335,26 +1349,27 @@ class TestEnsembleFanOutCost:
             f"  2 profiles warm (ensemble) n={self.RUNS} "
             f"min={min(two_legs):.3f} max={max(two_legs):.3f}\n"
             f"  2 profiles cold (ensemble) {cold_two_legs[0]:.3f}\n"
-            f"  3 profiles, third leg stalled {self.THIRD_LEG_DELAY_S}s: "
-            f"{three_legs:.3f}\n"
+            f"  {len(FANOUT_PROFILES)} profiles, ColPali leg stalled "
+            f"{self.STALLED_LEG_DELAY_S}s: "
+            f"{stalled_fan_out:.3f}\n"
             f"  profiles: {', '.join(FANOUT_PROFILES)}\n"
             f"  shipped budget: {SHIPPED_GROUNDING_BUDGET_S}s"
         )
 
-        # A leg stalled for THIRD_LEG_DELAY_S delays the ensemble by that
+        # A leg stalled for STALLED_LEG_DELAY_S delays the ensemble by that
         # stall and not by the stall plus the healthy legs' work: the fan-out
         # is paid in parallel. The lower bound proves the stalled leg was
         # awaited rather than skipped.
         assert (
-            self.THIRD_LEG_DELAY_S
-            <= three_legs
-            < self.THIRD_LEG_DELAY_S + 2 * max(two_legs)
+            self.STALLED_LEG_DELAY_S
+            <= stalled_fan_out
+            < self.STALLED_LEG_DELAY_S + 2 * max(two_legs)
         ), (
-            f"three legs {three_legs:.3f}s with a "
-            f"{self.THIRD_LEG_DELAY_S}s stall and two legs at {max(two_legs):.3f}s"
+            f"fan-out {stalled_fan_out:.3f}s with a "
+            f"{self.STALLED_LEG_DELAY_S}s stall and two legs at {max(two_legs):.3f}s"
         )
-        assert grounding.degraded_profiles == (
-            (UNSERVED_ENCODER_PROFILE, "encode_failed"),
+        assert grounding.degraded_profiles == tuple(
+            (name, "encode_failed") for name in UNSERVED_ENCODER_PROFILES
         )
         assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
         # Every measured path, cold included, fits the shipped budget.

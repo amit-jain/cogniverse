@@ -530,6 +530,36 @@ def test_a_hung_service_times_out_within_the_retry_budget():
     assert len(server.bodies) == 3
 
 
+def test_a_query_on_a_failing_service_is_attempted_once():
+    with _OmniServer(lambda body: (500, {"error": "engine dead"})) as server:
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            _loader(server.url, ["video", "audio"]).embed_text("a dog barks")
+
+    assert str(caught.value) == (
+        f'vllm_omni_embed at {server.url} failed (500): {{"error": "engine dead"}}'
+    )
+    assert len(server.bodies) == 1
+
+
+def test_a_query_on_a_hung_service_times_out_after_one_attempt():
+    def answer(body):
+        time.sleep(3.0)
+        return _ok(_vector(1.0))
+
+    with _OmniServer(answer) as server:
+        loader = _loader(server.url, ["video", "audio"])
+        loader.client.query_encode_timeout_s = 0.5
+        started = time.monotonic()
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            loader.embed_text("a dog barks")
+        elapsed = time.monotonic() - started
+
+    assert caught.value.service == "vllm_omni_embed"
+    # One 0.5 s attempt; a retry would add at least another 0.5 s of backoff.
+    assert elapsed < 1.0
+    assert len(server.bodies) == 1
+
+
 def test_unknown_modalities_are_refused_at_load():
     with pytest.raises(ValueError) as caught:
         _loader("http://127.0.0.1:1", ["video", "smell"])

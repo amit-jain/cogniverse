@@ -259,7 +259,18 @@ def test_an_overlong_text_is_refused_once_with_the_server_body():
     assert len(server.bodies) == 1
 
 
-def test_a_hung_service_times_out_within_the_retry_budget():
+def test_a_query_on_a_failing_service_is_attempted_once():
+    with _PplxServer(lambda body: (503, {"error": "engine busy"})) as server:
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            _model(server.url).encode(["x"], is_query=True)
+
+    assert str(caught.value) == (
+        f'pplx_embed at {server.url} failed (503): {{"error": "engine busy"}}'
+    )
+    assert len(server.bodies) == 1
+
+
+def test_a_query_on_a_hung_service_times_out_after_one_attempt():
     def answer(body):
         time.sleep(3.0)
         return _rows([_vector([1.0])])
@@ -273,9 +284,9 @@ def test_a_hung_service_times_out_within_the_retry_budget():
         elapsed = time.monotonic() - started
 
     assert caught.value.service == "pplx_embed"
-    # Three 0.5 s attempts plus at most 0.5 s and 1.0 s of backoff (+ jitter).
-    assert elapsed < 4.5
-    assert len(server.bodies) == 3
+    # One 0.5 s attempt; a retry would add at least another 0.5 s of backoff.
+    assert elapsed < 1.0
+    assert len(server.bodies) == 1
 
 
 def test_the_loader_needs_a_remote_endpoint():
