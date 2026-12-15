@@ -34,6 +34,7 @@ _ALL_SERVICES_ON = (
     "inference.code_colbert_pylate.enabled=true",
     "inference.vllm_llm_student.enabled=true",
     "inference.vllm_llm_teacher.enabled=true",
+    "inference.vllm_llm_pro.enabled=true",
     "inference.vllm_colpali.enabled=true",
     "inference.vllm_omni_embed.enabled=true",
 )
@@ -99,6 +100,7 @@ def test_every_inference_pod_starts_without_network(scenario: str) -> None:
         "gliner",
         "vllm_asr",
         "vllm_colpali",
+        "vllm_llm_pro",
         "vllm_llm_student",
         "vllm_llm_teacher",
         "vllm_omni_embed",

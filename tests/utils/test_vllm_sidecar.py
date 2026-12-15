@@ -1427,7 +1427,10 @@ def test_ingestion_collection_uses_exact_marker_without_mutating_other_markers(
     ingestion_conftest.pytest_collection_modifyitems(config, [item])
     inference_plugin.pytest_collection_modifyitems(config, [item])
 
+    # Every shipped ColPali video profile asks the voice detector before
+    # transcribing, so clap_embed comes with vllm_colpali.
     assert config._cogniverse_required_inference_services == {
+        "clap_embed",
         "vllm_asr",
         "vllm_colpali",
     }
@@ -1474,9 +1477,13 @@ def test_isolated_multi_profile_collection_requests_every_profile_service(
     ingestion_conftest.pytest_collection_modifyitems(config, [item])
     inference_plugin.pytest_collection_modifyitems(config, [item])
 
+    # The 30-second vllm_omni_embed profile also has vllm_llm_pro describe
+    # each chunk.
     assert config._cogniverse_required_inference_services == {
+        "clap_embed",
         "vllm_asr",
         "vllm_colpali",
+        "vllm_llm_pro",
         "vllm_omni_embed",
     }
 
