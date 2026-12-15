@@ -99,7 +99,8 @@ class _UploadProfileConfigurationError(RuntimeError):
 
 
 class _NoDefaultUploadProfile(ValueError):
-    """No profile was named and the tenant selected no default video profile."""
+    """No profile was named and the tenant selected no default profile for
+    the upload's content type."""
 
 
 class _UnreadableUpload(ValueError):
@@ -177,13 +178,23 @@ def _resolve_upload_profile(
     if explicit:
         profile_name = requested_profile
     else:
+        from cogniverse_runtime.ingestion.strategies import upload_content_type
+
+        content_type = upload_content_type(filename)
+        if content_type is None:
+            suffix = Path(filename or "").suffix.lower()
+            what = f"is a {suffix} file" if suffix else "has no file extension"
+            raise _UnreadableUpload(
+                f"{filename or 'The upload'} {what}, which no content type "
+                "reads; name a profile that ingests it."
+            )
         # The one resolver search and the dispatcher also call, so a tenant
         # that named no profile ingests into the corpus it queries.
-        profile_name = resolve_default_profile(config)
+        profile_name = resolve_default_profile(config, content_type)
         if profile_name is None:
             raise _NoDefaultUploadProfile(
                 f"No profile specified on the request and tenant {tenant_id!r} "
-                "has no configured default video profile."
+                f"has no configured default {content_type} profile."
             )
 
     profile_config = profiles.get(profile_name)
@@ -201,12 +212,10 @@ def _resolve_upload_profile(
             raise _InvalidUploadProfile(
                 "profile must name a configured profile with usable strategies"
             )
-    elif not (usable and profile_config.get("type") == "video"):
-        # resolve_default_profile returns the tenant's default *video* profile,
-        # so requiring video content here is what the selection means.
+    elif not (usable and profile_config.get("type") == content_type):
         raise _UploadProfileConfigurationError(
-            f"tenant {tenant_id!r} default video profile {profile_name!r} "
-            "is missing or has no usable strategies"
+            f"tenant {tenant_id!r} default {content_type} profile "
+            f"{profile_name!r} is missing or has no usable strategies"
         )
 
     try:
@@ -332,8 +341,10 @@ def _upload_profile_unavailable(exc: Exception, tenant_id: str):
 
 def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
     """The tenant's profiles that ingest an uploaded file, each with the
-    kind of file it reads and the suffixes it accepts, and the profile an
-    upload naming none goes to."""
+    kind of file it reads and the suffixes it accepts, and per content type
+    the profile an upload naming none goes to."""
+    from cogniverse_runtime.ingestion.strategies import UPLOAD_TYPE_EXTENSIONS
+
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
     backend = config.get("backend", {})
     profiles = backend.get("profiles", {}) if isinstance(backend, dict) else {}
@@ -362,13 +373,13 @@ def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
                 "extensions": sorted(suffixes),
             }
         )
-    default = resolve_default_profile(config)
-    return {
-        "profiles": listed,
-        "default_profile": default
-        if any(entry["name"] == default for entry in listed)
-        else None,
-    }
+    listed_types = {entry["name"]: entry["type"] for entry in listed}
+    defaults = {}
+    for content_type in UPLOAD_TYPE_EXTENSIONS:
+        default = resolve_default_profile(config, content_type)
+        if listed_types.get(default) == content_type:
+            defaults[content_type] = default
+    return {"profiles": listed, "default_profiles": defaults}
 
 
 @router.get("/profiles")
@@ -378,8 +389,9 @@ async def list_upload_profiles(
 ) -> Dict[str, Any]:
     """What ``/ingestion/upload`` accepts for ``tenant_id``: the backend it
     ingests to, the profiles that ingest an uploaded file (name, type, the
-    kind of file and its suffixes) and the default profile, which an upload
-    naming no profile goes to (null when the tenant has none usable)."""
+    kind of file and its suffixes) and, per content type, the default profile
+    an upload naming none goes to (a type whose default cannot take uploads
+    is left out)."""
     try:
         resolved = require_tenant_id(tenant_id, source="/ingestion/profiles")
     except ValueError as exc:

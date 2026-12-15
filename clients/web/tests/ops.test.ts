@@ -14,7 +14,7 @@ import {
   selfConsistencyLines,
   type ReviewedItem,
 } from '../src/client/ops/ApprovalsView';
-import { batchSummary, ingestOutcome, TERMINAL } from '../src/client/ops/IngestionView';
+import { batchSummary, defaultProfileFor, ingestOutcome, TERMINAL } from '../src/client/ops/IngestionView';
 import { jsonText, parseJsonObject, sameJson } from '../src/client/ops/forms';
 import { splitList, withSavedReviews } from '../src/client/ops/WorkflowReviewsView';
 import { matchingPoints } from '../src/client/ops/EmbeddingAtlasView';
@@ -338,6 +338,36 @@ describe('batchSummary', () => {
 
   it('counts a partial ingest as finished', () => {
     expect(batchSummary(batch, { i1: { failed: false, partial: true } })).toBe('clip.mp4: 1 of 3 profiles finished.');
+  });
+});
+
+describe('defaultProfileFor', () => {
+  const targets = {
+    backend: 'vespa',
+    default_profiles: { video: 'chunks', image: 'photos', document: 'pages' },
+    profiles: [
+      { name: 'chunks', type: 'video', kind: 'video', extensions: ['.mp4', '.webm'] },
+      { name: 'frames', type: 'video', kind: 'video', extensions: ['.mp4', '.webm'] },
+      { name: 'photos', type: 'image', kind: 'image', extensions: ['.jpg', '.png'] },
+      { name: 'pages', type: 'document', kind: 'PDF', extensions: ['.pdf'] },
+      { name: 'songs', type: 'audio', kind: 'audio', extensions: ['.mp3'] },
+    ],
+  };
+
+  it("picks the default of the file's type", () => {
+    expect(['DUSK.MP4', 'dusk.png', 'paper.pdf'].map((name) => defaultProfileFor(name, targets))).toEqual([
+      'chunks',
+      'photos',
+      'pages',
+    ]);
+  });
+
+  it('picks none for a type without a default or a file no default reads', () => {
+    expect(['song.mp3', 'notes.txt', 'README'].map((name) => defaultProfileFor(name, targets))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 });
 

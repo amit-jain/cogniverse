@@ -347,16 +347,25 @@ class TestIngestion:
     def test_a_file_the_profile_cannot_read_is_refused_with_the_reason(
         self, page, web_url, tenant, config_manager, minio, tmp_path
     ):
-        """A text file sent to the tenant's default video profile is refused
-        when it is uploaded, with the reason, and nothing is stored or
-        queued."""
+        """A text file no default of the tenant reads ticks no profile; sent
+        to the default video profile it is refused when it is uploaded, with
+        the reason, and nothing is stored or queued."""
         stored_before = _stored_keys(minio, tenant)
         text = tmp_path / "zephyr_kangaroo.txt"
         text.write_text("A red kangaroo named Zephyr plays chess.\n")
         profile = resolve_default_profile(get_config(tenant, config_manager))
         _ingestion_view(page, web_url, tenant)
+        form = page.get_by_role("form", name="Upload content")
+        form.get_by_label("File", exact=True).set_input_files(str(text))
 
-        form = _upload(page, text)
+        assert _checked(page) == []
+        expect(
+            form.get_by_text("Choose at least one profile.", exact=True)
+        ).to_be_visible()
+        expect(form.get_by_role("button", name="Upload and ingest")).to_be_disabled()
+
+        _profile_box(page, profile).check()
+        form.get_by_role("button", name="Upload and ingest").click()
 
         expect(form.get_by_role("alert")).to_have_text(
             f"zephyr_kangaroo.txt is a .txt file; profile '{profile}' ingests "
@@ -448,21 +457,39 @@ def _second_video_profile(targets: dict) -> str:
     others = [
         profile["name"]
         for profile in targets["profiles"]
-        if profile["kind"] == "video" and profile["name"] != targets["default_profile"]
+        if profile["kind"] == "video"
+        and profile["name"] != targets["default_profiles"]["video"]
     ]
     assert others, targets
     return others[0]
 
 
+def _checked(page: Page) -> list:
+    boxes = (
+        page.get_by_role("form", name="Upload content")
+        .get_by_role("group", name="Profiles")
+        .get_by_role("checkbox")
+    )
+    return [box.get_attribute("aria-label") for box in boxes.all() if box.is_checked()]
+
+
 class TestUploadChoices:
     def test_the_form_offers_the_tenants_profiles_and_the_files_they_read(
-        self, page, web_url, runtime_url, tenant, config_manager
+        self, page, web_url, runtime_url, tenant, config_manager, tmp_path
     ):
+        """Nothing is checked until a file is picked; a photo checks the photo
+        default and a clip the video default, as an upload naming no profile
+        is routed."""
         targets = _upload_targets(runtime_url, tenant)
-        default = resolve_default_profile(get_config(tenant, config_manager))
+        config = get_config(tenant, config_manager)
+        default = resolve_default_profile(config, "video")
+        photo_default = resolve_default_profile(config, "image")
         assert targets["tenant_id"] == tenant
         assert targets["backend"] == "vespa"
-        assert targets["default_profile"] == default
+        assert targets["default_profiles"] == {
+            content_type: resolve_default_profile(config, content_type)
+            for content_type in ("video", "image", "audio", "code")
+        }
         by_name = {profile["name"]: profile for profile in targets["profiles"]}
         assert by_name[default]["kind"] == "video"
         assert by_name[default]["extensions"] == [
@@ -472,6 +499,7 @@ class TestUploadChoices:
             ".mp4",
             ".webm",
         ]
+        assert by_name[photo_default]["kind"] == "image"
         _ingestion_view(page, web_url, tenant)
         form = page.get_by_role("form", name="Upload content")
 
@@ -480,11 +508,26 @@ class TestUploadChoices:
         assert [box.get_attribute("aria-label") for box in boxes.all()] == sorted(
             by_name
         )
-        assert [
-            box.get_attribute("aria-label") for box in boxes.all() if box.is_checked()
-        ] == [default]
+        assert _checked(page) == []
         expect(form.get_by_text("Backend: vespa", exact=True)).to_be_visible()
         file_input = form.get_by_label("File", exact=True)
+        expect(file_input).not_to_have_attribute("accept", re.compile(".*"))
+        expect(form.get_by_role("button", name="Upload and ingest")).to_be_disabled()
+
+        photo = tmp_path / "dusk.png"
+        photo.write_bytes(b"photo")
+        file_input.set_input_files(str(photo))
+        expect(_profile_box(page, photo_default)).to_be_checked()
+        assert _checked(page) == [photo_default]
+        expect(file_input).to_have_attribute(
+            "accept", ",".join(by_name[photo_default]["extensions"])
+        )
+
+        clip = tmp_path / "dusk.mp4"
+        clip.write_bytes(b"clip")
+        file_input.set_input_files(str(clip))
+        expect(_profile_box(page, default)).to_be_checked()
+        assert _checked(page) == [default]
         expect(file_input).to_have_attribute("accept", ".avi,.mkv,.mov,.mp4,.webm")
 
         second = _second_video_profile(targets)
@@ -514,6 +557,10 @@ class TestUploadChoices:
         half = tmp_path / f"half-{uuid.uuid4().hex[:6]}.mp4"
         half.write_text(f"fail:{second}\nframe {uuid.uuid4().hex}\n")
         _ingestion_view(page, web_url, tenant)
+        form = page.get_by_role("form", name="Upload content")
+        # The clip checks the video default; the second profile joins it and
+        # the choice holds for the next file.
+        form.get_by_label("File", exact=True).set_input_files(str(good))
         _profile_box(page, second).check()
 
         rows = {}

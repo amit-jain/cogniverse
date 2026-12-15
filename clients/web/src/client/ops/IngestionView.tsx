@@ -61,9 +61,10 @@ export interface UploadProfile {
   extensions: string[];
 }
 
-interface UploadTargets {
+export interface UploadTargets {
   backend: string;
-  default_profile: string | null;
+  /** Per content type, the profile an upload naming none goes to. */
+  default_profiles: Record<string, string>;
   profiles: UploadProfile[];
 }
 
@@ -203,12 +204,24 @@ export function deadlineOutcome(lastState: string | undefined): Outcome {
 
 /** Why ``filename`` cannot go to ``profile``, in the words the runtime
  * refuses it with; nothing when the profile reads it. */
-export function unreadableReason(filename: string, profile: UploadProfile): string | undefined {
+function suffixOf(filename: string): string {
   const dot = filename.lastIndexOf('.');
-  const suffix = dot > 0 ? filename.slice(dot).toLowerCase() : '';
+  return dot > 0 ? filename.slice(dot).toLowerCase() : '';
+}
+
+export function unreadableReason(filename: string, profile: UploadProfile): string | undefined {
+  const suffix = suffixOf(filename);
   if (profile.extensions.includes(suffix)) return undefined;
   const what = suffix ? `is a ${suffix} file` : 'has no file extension';
   return `${filename} ${what}; profile '${profile.name}' ingests ${profile.kind} files (${profile.extensions.join(', ')}).`;
+}
+
+/** The type default that reads ``filename``, the profile the runtime gives an
+ * upload of it that names none. */
+export function defaultProfileFor(filename: string, targets: UploadTargets): string | undefined {
+  const suffix = suffixOf(filename);
+  const defaults = new Set(Object.values(targets.default_profiles));
+  return targets.profiles.find((profile) => defaults.has(profile.name) && profile.extensions.includes(suffix))?.name;
 }
 
 /** A batch's line once every profile of it has ended, or how far it got. */
@@ -430,7 +443,8 @@ function UploadContent({
   const [refused, setRefused] = useState<string[]>([]);
   const action = useAction();
   const profiles = targets.data?.profiles ?? [];
-  const selected = chosen ?? (targets.data?.default_profile ? [targets.data.default_profile] : []);
+  const fileDefault = file && targets.data ? defaultProfileFor(file.name, targets.data) : undefined;
+  const selected = chosen ?? (fileDefault ? [fileDefault] : []);
   const selectedProfiles = profiles.filter((profile) => selected.includes(profile.name));
   const accept = [...new Set(selectedProfiles.flatMap((profile) => profile.extensions))].join(',');
   const unreadable = file
@@ -536,7 +550,7 @@ function UploadContent({
         <button type="submit" disabled={action.pending || !ready}>
           {action.pending ? 'Uploading…' : 'Upload and ingest'}
         </button>
-        {targets.data && selected.length === 0 && <p className="muted">Choose at least one profile.</p>}
+        {targets.data && file && selected.length === 0 && <p className="muted">Choose at least one profile.</p>}
         {unreadable.map((reason) => (
           <Alert key={reason}>{reason}</Alert>
         ))}

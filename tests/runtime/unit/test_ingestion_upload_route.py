@@ -105,6 +105,7 @@ def upload_client(monkeypatch):
         "profile_barrier": None,
         "profile_threads": [],
         "tenant_defaults": {"acme:acme": _TENANT_DEFAULT_PROFILE},
+        "image_default": _IMAGE_FILE_PROFILE,
         "uploads": [],
         "task_events": task_events,
     }
@@ -169,7 +170,9 @@ def upload_client(monkeypatch):
                             "profile": state["tenant_defaults"].get(
                                 self.tenant_id, _TENANT_DEFAULT_PROFILE
                             )
-                        }
+                        },
+                        "image": {"profile": state["image_default"]},
+                        "document": {"profile": _PDF_DOCUMENT_PROFILE},
                     },
                 }
             if key == "active_video_profile":
@@ -245,9 +248,8 @@ def test_explicit_valid_profile_overrides_tenant_default(upload_client, profile)
     """An explicitly named profile wins over the tenant default — in any
     modality. The caller picked the profile deliberately, so document, audio
     and image profiles are as valid a choice as video; only the *default*
-    branch is video-specific, because resolve_default_profile returns the
-    tenant's default video profile. A video-only assertion here is what let a
-    cross-modality 422 regression reach the e2e gate."""
+    branch picks by the file's type. A video-only assertion here is what let
+    a cross-modality 422 regression reach the e2e gate."""
     client, captured, _ = upload_client
 
     resp = _post(client, data={"profile": profile})
@@ -576,8 +578,26 @@ _VIDEO_SUFFIXES = ".avi, .mkv, .mov, .mp4, .webm"
         (
             "zephyr_kangaroo.txt",
             None,
-            "zephyr_kangaroo.txt is a .txt file; profile 'tenant_video_chunked' "
-            f"ingests video files ({_VIDEO_SUFFIXES}).",
+            "zephyr_kangaroo.txt is a .txt file; profile 'document_pdf_pages' "
+            "ingests PDF files (.pdf).",
+        ),
+        (
+            "zephyr_kangaroo.xyz",
+            None,
+            "zephyr_kangaroo.xyz is a .xyz file, which no content type reads; "
+            "name a profile that ingests it.",
+        ),
+        (
+            "zephyr_kangaroo",
+            None,
+            "zephyr_kangaroo has no file extension, which no content type reads; "
+            "name a profile that ingests it.",
+        ),
+        (
+            "frame.png",
+            _EXPLICIT_PROFILE,
+            "frame.png is a .png file; profile 'explicit_video_frames' ingests "
+            f"video files ({_VIDEO_SUFFIXES}).",
         ),
         (
             "clip.mp4",
@@ -663,6 +683,114 @@ def test_a_file_the_profile_ingests_is_queued_under_its_name(
     assert (resp.json()["filename"], captured["filename"]) == (filename, filename)
     assert captured["profile"] == (profile or _TENANT_DEFAULT_PROFILE)
     assert [kwargs["filename"] for _, kwargs in state["uploads"]] == [filename]
+
+
+@pytest.mark.parametrize(
+    ("filename", "profile"),
+    [
+        ("CLIP.MP4", _TENANT_DEFAULT_PROFILE),
+        ("frame.PNG", _IMAGE_FILE_PROFILE),
+        ("photo.jpeg", _IMAGE_FILE_PROFILE),
+        ("paper.pdf", _PDF_DOCUMENT_PROFILE),
+    ],
+)
+def test_an_upload_naming_no_profile_goes_to_its_types_default(
+    upload_client, filename, profile
+):
+    """The file's suffix picks its content type, and the tenant's default
+    profile for that type takes it."""
+    client, captured, state = upload_client
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": (filename, b"content", "application/octet-stream")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (captured["filename"], captured["profile"]) == (filename, profile)
+    assert [entry["profile"] for entry in state["enqueued"]] == [profile]
+
+
+def test_a_type_without_a_default_profile_is_refused_before_side_effects(
+    upload_client,
+):
+    client, captured, state = upload_client
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": ("song.mp3", b"content", "audio/mpeg")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert (resp.status_code, resp.json()) == (
+        400,
+        {
+            "detail": (
+                "No profile specified on the request and tenant 'acme:acme' has "
+                "no configured default audio profile."
+            )
+        },
+    )
+    assert state["uploads"] == []
+    assert state["enqueued"] == []
+    assert captured == {}
+
+
+def test_a_default_of_another_type_is_a_configuration_error(upload_client):
+    """A photo default that names a video profile is a broken tenant config:
+    503 naming the type and the profile, before bytes or jobs are written."""
+    client, captured, state = upload_client
+    state["image_default"] = _EXPLICIT_PROFILE
+
+    resp = client.post(
+        "/ingestion/upload",
+        files={"file": ("frame.png", b"content", "image/png")},
+        data={"tenant_id": "acme:acme"},
+    )
+
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"]["error"] == "upload_profile_unusable"
+    assert resp.json()["detail"]["message"] == (
+        "tenant 'acme:acme' default image profile 'explicit_video_frames' is "
+        "missing or has no usable strategies"
+    )
+    assert state["uploads"] == []
+    assert state["enqueued"] == []
+    assert captured == {}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_uploads_of_two_types_each_take_their_types_default(
+    upload_client,
+):
+    """A photo and a video of one tenant resolve at once (both config reads
+    held at a two-party barrier) and each lands in its own type's default."""
+    _client, _captured, state = upload_client
+    state["profile_barrier"] = threading.Barrier(2)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=state["application"]),
+        base_url="http://test",
+    ) as client:
+        responses = await asyncio.gather(
+            client.post(
+                "/ingestion/upload",
+                files={"file": ("dusk.jpg", b"photo-bytes", "image/jpeg")},
+                data={"tenant_id": "acme:acme"},
+            ),
+            client.post(
+                "/ingestion/upload",
+                files={"file": ("dusk.mp4", b"video-bytes", "video/mp4")},
+                data={"tenant_id": "acme:acme"},
+            ),
+        )
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert sorted(
+        (entry["filename"], entry["profile"]) for entry in state["enqueued"]
+    ) == [("dusk.jpg", _IMAGE_FILE_PROFILE), ("dusk.mp4", _TENANT_DEFAULT_PROFILE)]
+    assert len(set(state["profile_threads"])) == 2
 
 
 def test_a_profile_without_segmentation_is_refused_before_side_effects(
@@ -822,7 +950,7 @@ def test_org_id_ignored_when_tenant_already_qualified(upload_client):
 def test_profiles_lists_what_an_upload_can_go_to(upload_client):
     """Every profile whose segmentation reads one uploaded file, with that
     kind of file and its suffixes; profiles without usable segmentation are
-    left out, and the default is the profile an upload naming none uses."""
+    left out, and per type the default an upload naming none goes to."""
     from cogniverse_core.common.media import DEFAULT_VIDEO_EXTENSIONS
     from cogniverse_runtime.ingestion.strategies import (
         AUDIO_EXTENSIONS,
@@ -848,7 +976,11 @@ def test_profiles_lists_what_an_upload_can_go_to(upload_client):
     assert resp.json() == {
         "tenant_id": "acme:acme",
         "backend": "vespa",
-        "default_profile": _TENANT_DEFAULT_PROFILE,
+        "default_profiles": {
+            "video": _TENANT_DEFAULT_PROFILE,
+            "image": _IMAGE_FILE_PROFILE,
+            "document": _PDF_DOCUMENT_PROFILE,
+        },
         "profiles": [
             entry(_AUDIO_FILE_PROFILE, "audio", "audio", AUDIO_EXTENSIONS),
             entry(_PDF_DOCUMENT_PROFILE, "document", "PDF", {".pdf"}),
@@ -864,16 +996,17 @@ def test_profiles_lists_what_an_upload_can_go_to(upload_client):
     }
 
 
-def test_profiles_has_no_default_when_the_tenants_default_cannot_take_uploads(
-    upload_client,
-):
+def test_profiles_leaves_out_a_default_that_cannot_take_uploads(upload_client):
+    """A video default without segmentation and a photo default naming a
+    video profile are both left out; the document default stays."""
     client, _, state = upload_client
     state["tenant_defaults"]["acme:acme"] = _UNSEGMENTED_PROFILE
+    state["image_default"] = _EXPLICIT_PROFILE
 
     resp = client.get("/ingestion/profiles", params={"tenant_id": "acme:acme"})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["default_profile"] is None
+    assert resp.json()["default_profiles"] == {"document": _PDF_DOCUMENT_PROFILE}
     assert _UNSEGMENTED_PROFILE not in [
         profile["name"] for profile in resp.json()["profiles"]
     ]
@@ -939,11 +1072,27 @@ async def test_concurrent_profile_listings_each_name_their_tenants_default(
         (
             response.status_code,
             response.json()["tenant_id"],
-            response.json()["default_profile"],
+            response.json()["default_profiles"],
         )
         for response in responses
     ] == [
-        (200, "alpha:alpha", _TENANT_DEFAULT_PROFILE),
-        (200, "beta:beta", _EXPLICIT_PROFILE),
+        (
+            200,
+            "alpha:alpha",
+            {
+                "video": _TENANT_DEFAULT_PROFILE,
+                "image": _IMAGE_FILE_PROFILE,
+                "document": _PDF_DOCUMENT_PROFILE,
+            },
+        ),
+        (
+            200,
+            "beta:beta",
+            {
+                "video": _EXPLICIT_PROFILE,
+                "image": _IMAGE_FILE_PROFILE,
+                "document": _PDF_DOCUMENT_PROFILE,
+            },
+        ),
     ]
     assert len(set(state["profile_threads"])) == 2

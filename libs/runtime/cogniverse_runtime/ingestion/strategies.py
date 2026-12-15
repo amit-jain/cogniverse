@@ -29,6 +29,24 @@ CODE_EXTENSIONS = {
     "typescript": {".ts", ".tsx"},
     "go": {".go"},
 }
+# The content type of an uploaded file, by suffix: an upload that names no
+# profile goes to the default profile of this type.
+UPLOAD_TYPE_EXTENSIONS = {
+    "video": frozenset(DEFAULT_VIDEO_EXTENSIONS),
+    "image": frozenset(IMAGE_EXTENSIONS),
+    "audio": frozenset(AUDIO_EXTENSIONS),
+    "document": frozenset(DOCUMENT_EXTENSIONS),
+    "code": frozenset().union(*CODE_EXTENSIONS.values()),
+}
+
+
+def upload_content_type(filename: str | None) -> str | None:
+    """The content type whose files carry ``filename``'s suffix, or None."""
+    suffix = Path(filename or "").suffix.lower()
+    for content_type, suffixes in UPLOAD_TYPE_EXTENSIONS.items():
+        if suffix in suffixes:
+            return content_type
+    return None
 
 
 def ingested_files(segmentation: BaseStrategy) -> tuple[str, frozenset[str]]:
