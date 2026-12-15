@@ -81,15 +81,16 @@ def test_rocm_chain_gates_each_model_on_its_predecessor():
         if _gate(deployment) is not None
     }
 
-    # Both chat models are served from Modal, so the sequence re-forms over
-    # the pods that run: vllm_omni_embed waits on vllm_colpali, the nearest
-    # earlier entry with a pod, and each position keeps its own budget.
+    # Both chat models are served from Modal and vllm_colpali is off, so the
+    # sequence re-forms over the pods that run: vllm_omni_embed waits on
+    # vllm_llm_pro, the nearest earlier entry with a pod, and each position
+    # keeps its own budget.
     assert chain == {
-        "vllm_omni_embed": ("http://cogniverse-vllm-colpali:8000/health", "1800"),
-        "vllm_asr": ("http://cogniverse-vllm-omni-embed:8000/health", "2400"),
-        "denseon": ("http://cogniverse-vllm-asr:8000/health", "3000"),
-        "colbert_pylate": ("http://cogniverse-denseon:8000/health", "3600"),
-        "code_colbert_pylate": ("http://cogniverse-colbert-pylate:8000/health", "4200"),
+        "vllm_omni_embed": ("http://cogniverse-vllm-llm-pro:8000/health", "2400"),
+        "vllm_asr": ("http://cogniverse-vllm-omni-embed:8000/health", "3000"),
+        "denseon": ("http://cogniverse-vllm-asr:8000/health", "3600"),
+        "colbert_pylate": ("http://cogniverse-denseon:8000/health", "4200"),
+        "code_colbert_pylate": ("http://cogniverse-colbert-pylate:8000/health", "4800"),
     }
 
 
@@ -98,9 +99,10 @@ def test_chain_head_and_non_sequenced_services_start_immediately():
 
     ungated = {name for name, d in deployments.items() if _gate(d) is None}
 
-    # vllm_colpali is the first sequenced entry with a pod here (the teacher
-    # is served from Modal); gliner and clap_embed are not in the sequence.
-    assert ungated == {"vllm_colpali", "gliner", "clap_embed"}
+    # vllm_llm_pro is the first sequenced entry with a pod here (the teacher
+    # is served from Modal, vllm_colpali is off); gliner and clap_embed are
+    # not in the sequence.
+    assert ungated == {"vllm_llm_pro", "gliner", "clap_embed"}
 
 
 def test_gated_deployments_extend_the_rollout_progress_deadline():
@@ -114,12 +116,12 @@ def test_gated_deployments_extend_the_rollout_progress_deadline():
     assert deadlines == {
         "gliner": None,
         "clap_embed": None,
-        "vllm_colpali": None,
-        "vllm_omni_embed": 2700,
-        "vllm_asr": 3300,
-        "denseon": 3900,
-        "colbert_pylate": 4500,
-        "code_colbert_pylate": 5100,
+        "vllm_llm_pro": None,
+        "vllm_omni_embed": 3300,
+        "vllm_asr": 3900,
+        "denseon": 4500,
+        "colbert_pylate": 5100,
+        "code_colbert_pylate": 5700,
     }
 
 
@@ -133,7 +135,7 @@ def test_weight_download_runs_before_the_gate_so_only_gpu_load_serializes():
     )
 
     gated = deployments["denseon"]["spec"]["template"]["spec"]
-    chain_head = deployments["vllm_colpali"]["spec"]["template"]["spec"]
+    chain_head = deployments["vllm_llm_pro"]["spec"]["template"]["spec"]
 
     assert [c["name"] for c in gated["initContainers"]] == [
         "model-warm",
@@ -158,7 +160,7 @@ def test_gating_leaves_the_readiness_contract_untouched():
     }
 
     assert probes == {
-        "vllm_colpali": (0, 600),
+        "vllm_llm_pro": (0, 900),
         "vllm_omni_embed": (0, 120),
         "vllm_asr": (0, 600),
         "denseon": (0, 90),
@@ -179,8 +181,6 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
         "inference.vllm_llm_teacher.replicaCount=1",
         "--set",
         "inference.vllm_colpali.enabled=false",
-        "--set",
-        "config.defaultProfiles.video=",
     )
 
     gated = {
@@ -191,7 +191,8 @@ def test_disabled_entry_mid_sequence_is_skipped_not_ungating_its_successor():
 
     assert "vllm_colpali" not in deployments
     assert gated == {
-        "vllm_llm_student": "http://cogniverse-vllm-llm-teacher:8000/health",
+        "vllm_llm_pro": "http://cogniverse-vllm-llm-teacher:8000/health",
+        "vllm_llm_student": "http://cogniverse-vllm-llm-pro:8000/health",
         "vllm_omni_embed": "http://cogniverse-vllm-llm-student:8000/health",
         "vllm_asr": "http://cogniverse-vllm-omni-embed:8000/health",
         "denseon": "http://cogniverse-vllm-asr:8000/health",
@@ -215,18 +216,18 @@ def test_a_resident_teacher_holds_the_chain_head_and_an_on_demand_one_is_skipped
                 if _gate(deployments[name]) is not None
                 else None,
             )
-            for name in ("vllm_llm_teacher", "vllm_colpali", "vllm_llm_student")
+            for name in ("vllm_llm_teacher", "vllm_llm_pro", "vllm_llm_student")
         }
 
     assert head_gates("--set", "inference.vllm_llm_teacher.replicaCount=1") == {
         "vllm_llm_teacher": (1, None),
-        "vllm_colpali": (1, "http://cogniverse-vllm-llm-teacher:8000/health"),
-        "vllm_llm_student": (1, "http://cogniverse-vllm-colpali:8000/health"),
+        "vllm_llm_pro": (1, "http://cogniverse-vllm-llm-teacher:8000/health"),
+        "vllm_llm_student": (1, "http://cogniverse-vllm-llm-pro:8000/health"),
     }
     assert head_gates() == {
         "vllm_llm_teacher": (0, None),
-        "vllm_colpali": (1, None),
-        "vllm_llm_student": (1, "http://cogniverse-vllm-colpali:8000/health"),
+        "vllm_llm_pro": (1, None),
+        "vllm_llm_student": (1, "http://cogniverse-vllm-llm-pro:8000/health"),
     }
 
 
@@ -248,7 +249,7 @@ def test_consecutive_disabled_entries_are_all_skipped():
     }
 
     assert gated == {
-        "vllm_omni_embed": "http://cogniverse-vllm-colpali:8000/health",
+        "vllm_omni_embed": "http://cogniverse-vllm-llm-pro:8000/health",
         "colbert_pylate": "http://cogniverse-vllm-omni-embed:8000/health",
         "code_colbert_pylate": "http://cogniverse-colbert-pylate:8000/health",
     }

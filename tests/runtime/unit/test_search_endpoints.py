@@ -1041,8 +1041,8 @@ class TestSearchStreaming:
         # status event + error event, built from typed fields only
         assert events[0]["type"] == "status"
         message = (
-            "Search with profile 'video_colpali_smol500_mv_frame' failed; the "
-            "runtime log names the cause."
+            "Search with profile 'video_embeddinggemma2_sv_chunk_30s' failed; "
+            "the runtime log names the cause."
         )
         assert events[1:] == [
             {
@@ -1053,7 +1053,7 @@ class TestSearchStreaming:
                     "error": "search_failed",
                     "message": message,
                     "failure": "RuntimeError",
-                    "profile": "video_colpali_smol500_mv_frame",
+                    "profile": "video_embeddinggemma2_sv_chunk_30s",
                     "strategy": None,
                 },
             }

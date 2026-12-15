@@ -165,15 +165,15 @@ measured to, the teacher's shipped 4096 does not.
 | Thinking | `--reasoning-parser gemma4` |
 | Image | same as the student |
 | NodePort | 29013 |
-| Default state | **`enabled: false`**; `values.cuda.yaml` enables it |
+| Default state | **`enabled: false`**; `values.rocm.yaml` and `values.cuda.yaml` enable it |
 | `--max-model-len` | 16384 |
-| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, 20Gi; last in `inferenceStartup.sequence` |
+| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, 20Gi; after `vllm_colpali` in `inferenceStartup.sequence` |
 
 Enabled, it serves `pro-reasoning` in place of the teacher, so a training-only
 teacher and a larger answer model run side by side. The chart writes its
 endpoint to `llm_config.pro`, and the runtime budgets answer prompts against
-it. On the ROCm host it does not fit beside every other model: take another
-pool reservation out before enabling it.
+it. On the ROCm host it holds the pool reservation `vllm_colpali` would: the
+overlay runs it with ColPali off.
 
 Where thinking is allowed the model decides how much to think. Every decision
 caches responses on the exact request, partitioned by tenant. Extend
@@ -266,7 +266,7 @@ chart key.
 | Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed` |
 | Image (CUDA) | `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `replicaCount: 3` |
 | NodePort | 29001 |
-| Default state | Disabled in base and k3d-only composition; the ROCm and CUDA overlays enable it |
+| Default state | Disabled in base, k3d-only and ROCm compositions; the CUDA overlay enables it. On ROCm, enabling it means disabling `vllm_llm_pro` |
 | Batching (ROCm) | `--max-num-seqs 16`: up to sixteen concurrent queries share one forward pass. `--max-num-batched-tokens 1536` and `--max-model-len 1536` keep the vision encoder at one 1024-patch image per step |
 
 The k3s overlay changes neither this service's image nor its enabled state, so
@@ -693,11 +693,11 @@ endpoint can be `cogniverse teacher-bridge serve` (see
 [CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
 that key and `model` set to the id the bridge serves.
 
-### Selected video profile (`config.defaultProfiles.video`)
+### Selected default profiles (`config.defaultProfiles`)
 
 The reference deployment is `values.k3s.yaml` + `values.rocm.yaml` +
-`values.modal-llm.yaml` on an AMD Strix Halo host: ColPali and ASR in-cluster,
-the student and teacher LMs on external endpoints.
+`values.modal-llm.yaml` on an AMD Strix Halo host: EmbeddingGemma 2, ASR and
+the pro model in-cluster, the student and teacher LMs on external endpoints.
 
 With the Modal LLM apps undeployed the runtime stays ready and search keeps
 serving. Each worker's first LM call gets Modal's 404; after it, calls to that
@@ -712,14 +712,25 @@ out the cold start.
 `config.defaultProfiles.video` names the profile the chart writes to
 `backend.default_profiles.video` (profile only; search takes the ranking from
 the profile's schema) and `active_video_profile`, and the one profile the
-schema-deployment job deploys. The base values select none; `values.rocm.yaml`
-selects `video_colpali_smol500_mv_frame` and `values.cuda.yaml` selects
-`video_embeddinggemma2_sv_chunk_30s`, whose chunk descriptions bind
-`vllm_llm_pro`, which that overlay enables. The render
-fails, naming the profile and key, unless every service in the selected
-profile's `inference_services` has `enabled: true` or an `externalUrl`, and
-unless a description `vlm_endpoint` on the in-cluster `vllm_llm_student`
-Service has that service enabled.
+schema-deployment job deploys. `config.defaultProfiles.image` names the
+profile `backend.default_profiles.image` selects for a photo search or upload
+that names none. The base values select neither.
+
+| Overlay | `video` | `image` |
+|---|---|---|
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` |
+| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` |
+
+The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
+overlays enable. On the ROCm host the pro model takes ColPali's share of the
+unified pool, so photos there default to the EmbeddingGemma 2 profile;
+`image_colpali_mv` needs `vllm_colpali`, which only the CUDA overlay runs.
+
+For each of `video` and `image`, the render fails, naming the key, the
+profile and the service, unless the selected profile is of that type, every
+service in its `inference_services` has `enabled: true` or an `externalUrl`,
+and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
+has that service enabled.
 
 `config.defaultProfiles.audio` (`audio_clap_semantic` in the base values)
 names the profile `backend.default_profiles.audio` selects when an audio search

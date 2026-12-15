@@ -692,35 +692,42 @@ true
 {{- end -}}
 
 {{/*
-Fails the render when config.defaultProfiles.video selects a profile this
-composition cannot serve. Reads the profile from the rendered config.json:
-every inference_services key it binds needs an enabled service or an
-externalUrl, and a description vlm_endpoint naming the in-cluster student
-Service, in any spelling (cogniverse.clusterEndpointKey), needs
-inference.vllm_llm_student enabled.
+Fails the render when config.defaultProfiles.video or .image selects a
+profile this composition cannot serve. Reads each profile from the rendered
+config.json: it must be a profile of that type, every inference_services key
+it binds needs an enabled service or an externalUrl, and a description
+vlm_endpoint naming the in-cluster student Service, in any spelling
+(cogniverse.clusterEndpointKey), needs inference.vllm_llm_student enabled.
 */}}
-{{- define "cogniverse.validateDefaultVideoProfile" -}}
-{{- $name := .Values.config.defaultProfiles.video -}}
-{{- if $name -}}
-{{- $config := tpl (.Files.Get "files/config.json") . | fromJson -}}
+{{- define "cogniverse.validateDefaultProfiles" -}}
+{{- $config := dict -}}
+{{- $studentKey := include "cogniverse.clusterEndpointKey" (dict "url" (include "cogniverse.llmStudentServiceUrl" .) "root" .) -}}
+{{- range $modality := list "video" "image" -}}
+{{- with $name := index $.Values.config.defaultProfiles $modality -}}
+{{- if not $config -}}
+{{- $config = tpl ($.Files.Get "files/config.json") $ | fromJson -}}
+{{- end -}}
 {{- $profile := index $config.backend.profiles $name -}}
 {{- if not $profile -}}
-{{- fail (printf "config.defaultProfiles.video=%s is not a profile in backend.profiles" $name) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s is not a profile in backend.profiles" $modality $name) -}}
+{{- end -}}
+{{- if ne $profile.type $modality -}}
+{{- fail (printf "config.defaultProfiles.%s=%s is a profile of type %s" $modality $name $profile.type) -}}
 {{- end -}}
 {{- range $role, $key := $profile.inference_services -}}
 {{- if not (hasKey $.Values.inference $key) -}}
-{{- fail (printf "config.defaultProfiles.video=%s binds inference_services.%s to %s, which is not a service under inference" $name $role $key) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s, which is not a service under inference" $modality $name $role $key) -}}
 {{- end -}}
 {{- $svc := index $.Values.inference $key -}}
 {{- if not (or $svc.enabled $svc.externalUrl) -}}
-{{- fail (printf "config.defaultProfiles.video=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $name $role $key $key $key) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $modality $name $role $key $key $key) -}}
 {{- end -}}
 {{- end -}}
 {{- $vlmEndpoint := dig "strategies" "description" "params" "vlm_endpoint" "" $profile -}}
-{{- $vlmKey := include "cogniverse.clusterEndpointKey" (dict "url" $vlmEndpoint "root" .) -}}
-{{- $studentKey := include "cogniverse.clusterEndpointKey" (dict "url" (include "cogniverse.llmStudentServiceUrl" .) "root" .) -}}
-{{- if and $vlmEndpoint (eq $vlmKey $studentKey) (not .Values.inference.vllm_llm_student.enabled) -}}
-{{- fail (printf "config.defaultProfiles.video=%s describes frames with VLMDescriptionStrategy at %s, the in-cluster vllm_llm_student Service: set inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase at a served endpoint" $name $vlmEndpoint) -}}
+{{- $vlmKey := include "cogniverse.clusterEndpointKey" (dict "url" $vlmEndpoint "root" $) -}}
+{{- if and $vlmEndpoint (eq $vlmKey $studentKey) (not $.Values.inference.vllm_llm_student.enabled) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s describes frames with VLMDescriptionStrategy at %s, the in-cluster vllm_llm_student Service: set inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase at a served endpoint" $modality $name $vlmEndpoint) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

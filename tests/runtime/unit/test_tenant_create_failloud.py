@@ -20,7 +20,7 @@ _MISSING = object()
 # What a tenant created with no base_schemas gets under the shipped config:
 # the schema of its default video profile, then memories and provenance.
 _SHIPPED_BASE_SCHEMAS = [
-    "video_colpali_smol500_mv_frame",
+    "video_embeddinggemma2_sv_chunk_30s",
     MEMORY_BASE_SCHEMA,
     PROVENANCE_BASE_SCHEMA,
 ]

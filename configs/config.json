@@ -15,7 +15,7 @@
       "cogniverse/coding": "coding_agent"
     }
   },
-  "active_video_profile": "video_colpali_smol500_mv_frame",
+  "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
   "answer_grounding_search_timeout_seconds": 12.0,
   "agents": {
     "search_agent": {
@@ -1411,7 +1411,10 @@
     },
     "default_profiles": {
       "video": {
-        "profile": "video_colpali_smol500_mv_frame"
+        "profile": "video_embeddinggemma2_sv_chunk_30s"
+      },
+      "image": {
+        "profile": "image_embeddinggemma2_sv"
       },
       "audio": {
         "profile": "audio_clap_semantic"

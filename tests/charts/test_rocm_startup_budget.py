@@ -18,7 +18,20 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _rocm_inference_containers() -> dict[str, dict]:
+# The ROCm overlay runs vllm_llm_pro in vllm_colpali's pool share. ColPali
+# serves in its place with the pro model off and a video default that needs
+# no pro model to describe chunks.
+COLPALI_IN_PLACE_OF_PRO = (
+    "--set",
+    "inference.vllm_colpali.enabled=true",
+    "--set",
+    "inference.vllm_llm_pro.enabled=false",
+    "--set",
+    "config.defaultProfiles.video=video_colpali_smol500_mv_frame",
+)
+
+
+def _rocm_inference_containers(*extra: str) -> dict[str, dict]:
     result = subprocess.run(
         [
             "helm",
@@ -29,6 +42,7 @@ def _rocm_inference_containers() -> dict[str, dict]:
             str(CHART_PATH / "values.rocm.yaml"),
             "--set",
             "runtime.qualityMonitor.tenantId=test-tenant",
+            *extra,
         ],
         capture_output=True,
         text=True,
@@ -53,7 +67,7 @@ def _rocm_inference_containers() -> dict[str, dict]:
 
 
 def test_tomoro_rocm_serve_args():
-    container = _rocm_inference_containers()["vllm_colpali"]
+    container = _rocm_inference_containers(*COLPALI_IN_PLACE_OF_PRO)["vllm_colpali"]
 
     assert container["args"] == [
         "serve",
@@ -165,7 +179,7 @@ def test_tomoro_step_batches_queries_but_encodes_one_image():
     two maximum-size images, so concurrent ingestion still encodes one image
     per step while sixteen queries share a step.
     """
-    args = _rocm_inference_containers()["vllm_colpali"]["args"]
+    args = _rocm_inference_containers(*COLPALI_IN_PLACE_OF_PRO)["vllm_colpali"]["args"]
 
     max_pixels = json.loads(_flag(args, "--mm-processor-kwargs"))["max_pixels"]
     image_tokens = max_pixels // (MERGED_PATCH_EDGE_PX * MERGED_PATCH_EDGE_PX)
@@ -201,7 +215,7 @@ def test_tomoro_query_steps_run_at_a_fixed_set_of_gemm_sizes():
     the next captured size. A full step of sixteen queries fits under that
     ceiling, so query traffic only ever runs the captured sizes.
     """
-    args = _rocm_inference_containers()["vllm_colpali"]["args"]
+    args = _rocm_inference_containers(*COLPALI_IN_PLACE_OF_PRO)["vllm_colpali"]["args"]
     max_capture = int(_flag(args, "--max-cudagraph-capture-size"))
     max_num_seqs = int(_flag(args, "--max-num-seqs"))
     sizes = _cudagraph_capture_sizes(max_capture)

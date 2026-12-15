@@ -61,9 +61,10 @@ from tests.utils.vespa_test_helpers import feed_text_documents
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SHIPPED_PROFILE_DATA = json.loads(
-    (_REPO_ROOT / "configs" / "config.json").read_text()
-)["backend"]["profiles"]
+_SHIPPED_BACKEND = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())[
+    "backend"
+]
+_SHIPPED_PROFILE_DATA = _SHIPPED_BACKEND["profiles"]
 
 DOCUMENT_QUERY = "summarize the documents about robotics"
 VIDEO_QUERY = "summarize the videos about robotics"
@@ -287,7 +288,8 @@ class TestGroundingProfilesComeFromTheTenant:
         assert plan.undeployed_profiles == ()
 
 
-BUILT_IN_VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
+# The shipped default video profile, whose schema registration deploys.
+BUILT_IN_VIDEO_PROFILE = _SHIPPED_BACKEND["default_profiles"]["video"]["profile"]
 AUDIO_QUERY = "summarize the audio recordings about robotics"
 
 

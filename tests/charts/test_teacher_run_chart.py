@@ -34,7 +34,7 @@ TEACHER_MODES = [
 RUNNER = "cogniverse-optimization-runner"
 TEACHER = "cogniverse-vllm-llm-teacher"
 PAUSED = [
-    ("cogniverse-vllm-colpali", "1"),
+    ("cogniverse-vllm-llm-pro", "1"),
     ("cogniverse-vllm-omni-embed", "1"),
     ("cogniverse-vllm-asr", "1"),
     ("cogniverse-code-colbert-pylate", "1"),
@@ -84,7 +84,7 @@ GOLDEN_STEP = {
 SELECTORS = [
     f"app.kubernetes.io/instance=cogniverse,app.kubernetes.io/component={component}"
     for component in (
-        "inference-vllm_colpali",
+        "inference-vllm_llm_pro",
         "inference-vllm_omni_embed",
         "inference-vllm_asr",
         "inference-code_colbert_pylate",
@@ -403,7 +403,7 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
             "--run",
             "{{workflow.name}}",
             "--services",
-            "vllm_colpali,vllm_omni_embed,vllm_asr,code_colbert_pylate",
+            "vllm_llm_pro,vllm_omni_embed,vllm_asr,code_colbert_pylate",
         ],
     )
     assert templates["scale-deployment"]["container"] == {
@@ -454,10 +454,16 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
 
 
 def test_the_restore_counts_follow_the_chart_replica_counts():
-    docs = _render("ingestor.replicaCount=3", "inference.vllm_omni_embed.enabled=false")
+    # Both visual defaults encode on vllm_omni_embed, so they go with it.
+    docs = _render(
+        "ingestor.replicaCount=3",
+        "inference.vllm_omni_embed.enabled=false",
+        "config.defaultProfiles.video=",
+        "config.defaultProfiles.image=",
+    )
     templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
     assert templates["restore-serving"]["steps"][2] == [
-        _scale("start-cogniverse-vllm-colpali", "cogniverse-vllm-colpali", "1"),
+        _scale("start-cogniverse-vllm-llm-pro", "cogniverse-vllm-llm-pro", "1"),
         _scale("start-cogniverse-vllm-asr", "cogniverse-vllm-asr", "1"),
         _scale(
             "start-cogniverse-code-colbert-pylate",
@@ -466,7 +472,7 @@ def test_the_restore_counts_follow_the_chart_replica_counts():
         ),
     ]
     assert [s["name"] for s in templates["restore-serving"]["steps"][3]] == [
-        "wait-cogniverse-vllm-colpali",
+        "wait-cogniverse-vllm-llm-pro",
         "wait-cogniverse-vllm-asr",
         "wait-cogniverse-code-colbert-pylate",
     ]
@@ -599,8 +605,8 @@ def test_nothing_routes_to_an_on_demand_teacher():
 
 def test_the_startup_sequence_skips_the_on_demand_teacher():
     docs = _render()
-    colpali = _one(docs, "Deployment", "cogniverse-vllm-colpali")
-    init = colpali["spec"]["template"]["spec"].get("initContainers") or []
+    head = _one(docs, "Deployment", "cogniverse-vllm-llm-pro")
+    init = head["spec"]["template"]["spec"].get("initContainers") or []
     assert [c["name"] for c in init] == ["model-warm"]
 
 

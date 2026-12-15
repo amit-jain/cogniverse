@@ -134,3 +134,4 @@ runtime: {}
 config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
+    image: image_colpali_mv

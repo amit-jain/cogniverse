@@ -14,18 +14,22 @@ inferenceStartup:
   sequence:
     - vllm_llm_teacher
     - vllm_colpali
+    - vllm_llm_pro
     - vllm_llm_student
     - vllm_omni_embed
     - vllm_asr
     - denseon
     - colbert_pylate
     - code_colbert_pylate
-    - vllm_llm_pro
     - pplx_embed
 
 inference:
+  # Off: the default video and photo profiles encode with EmbeddingGemma 2,
+  # and ColPali's pool reservation is the one the answer pod holds. Turning
+  # it on means turning vllm_llm_pro off, and with it the 30-second video
+  # default, whose chunk descriptions the pro model writes.
   vllm_colpali:
-    enabled: true
+    enabled: false
     model: TomoroAI/tomoro-colqwen3-embed-4b
     device: rocm
     gpuCount: 1
@@ -201,10 +205,11 @@ inference:
         cpu: "4"
         memory: "20Gi"
 
-  # Gemma 4 12B at AWQ-INT4. Resident only where it is enabled, and it does
-  # not fit this host beside every other model: enabling it means taking
-  # another pool reservation out (docs/operations/models-and-inference.md).
+  # Gemma 4 12B at AWQ-INT4: writes answers and describes each 30-second
+  # chunk of the default video profile. It holds the pool reservation
+  # vllm_colpali would (docs/operations/models-and-inference.md).
   vllm_llm_pro:
+    enabled: true
     device: rocm
     gpuCount: 1
     imagesByDevice: *vllmRocmImage
@@ -376,7 +381,8 @@ vespa:
 
 config:
   defaultProfiles:
-    video: video_colpali_smol500_mv_frame
+    video: video_embeddinggemma2_sv_chunk_30s
+    image: image_embeddinggemma2_sv
 
 # The GPU trains the router adapters (argo.optimization.gpuRun).
 argo:

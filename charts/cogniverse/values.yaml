@@ -61,7 +61,7 @@ argo:
       modes: [entity-extraction, profile, routing, simba, triggered, unified]
       # On a unified-memory host the teacher's GPU share must come out of
       # these; see test_gpu_memory_budget.
-      pauses: [vllm_colpali, vllm_omni_embed, vllm_asr, code_colbert_pylate, ingestor]
+      pauses: [vllm_colpali, vllm_llm_pro, vllm_omni_embed, vllm_asr, code_colbert_pylate, ingestor]
       # How long a run waits for the teacher, and after it for each paused
       # service, to report ready before the step fails.
       readyTimeout: 30m
@@ -1859,12 +1859,13 @@ config:
   # environment values file, e.g. values.k3s.yaml for the local stack).
   tenants: []
 
-  # Profiles that backend.default_profiles selects per type when a search
-  # names none; video also sets active_video_profile. Empty selects no video
-  # profile. The CPU defaults enable no visual embedder, so the device
-  # overlays that do make the video selection.
+  # Profiles that backend.default_profiles selects per type when a search or
+  # an upload names none; video also sets active_video_profile. Empty selects
+  # no profile. The CPU defaults enable no visual embedder, so the device
+  # overlays that do make the video and image selections.
   defaultProfiles:
     video: ""
+    image: ""
     audio: audio_clap_semantic
     code: code_lateon_mv
     wiki: wiki_semantic

@@ -422,9 +422,9 @@ K3S_SYSTEM_CORES = 0.2
 # The e2e node's allocatable CPU.
 NODE_CORES = 32.0
 # What a teacher run stops for room (argo.optimization.teacherRun.pauses at
-# their rocm requests: vllm_colpali 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
-# code_colbert_pylate 2Gi, two 2Gi ingestors) and what it starts (the
-# teacher, 20Gi).
+# their rocm requests: vllm_llm_pro 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
+# code_colbert_pylate 2Gi, two 2Gi ingestors; vllm_colpali is off) and what
+# it starts (the teacher, 20Gi).
 TEACHER_RUN_FREES_GIB = 40.0
 TEACHER_GIB = 20.0
 

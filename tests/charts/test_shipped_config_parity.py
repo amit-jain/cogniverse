@@ -65,7 +65,10 @@ def test_shipped_config_passes_system_tenant_startup_parse(path: Path):
     assert parsed.backend_config.profiles
 
 
-_SELECTED_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
+_SELECTED_VIDEO = {"video": {"profile": "video_embeddinggemma2_sv_chunk_30s"}}
+# Photos on the encoder the 30-second video profile already holds resident.
+_SELECTED_IMAGE = {"image": {"profile": "image_embeddinggemma2_sv"}}
+_FRAME_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
 _SELECTED_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
 # The profiles the code and wiki search agents search.
@@ -75,7 +78,7 @@ _SELECTED_SOURCES = {
     **_SELECTED_CODE,
     "wiki": {"profile": "wiki_semantic"},
 }
-_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_SOURCES}
+_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_IMAGE, **_SELECTED_SOURCES}
 
 
 @pytest.mark.unit
@@ -85,7 +88,7 @@ _SELECTED = {**_SELECTED_VIDEO, **_SELECTED_SOURCES}
         (SHIPPED, _SELECTED),
         (
             REPO_ROOT / "configs" / "examples" / "config.example.json",
-            {**_SELECTED_VIDEO, **_SELECTED_CODE},
+            {**_FRAME_VIDEO, **_SELECTED_CODE},
         ),
     ],
     ids=["config.json", "config.example.json"],
@@ -145,7 +148,8 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
             {
-                "video": {"profile": "video_embeddinggemma2_sv_chunk_30s"},
+                **_SELECTED_VIDEO,
+                "image": {"profile": "image_colpali_mv"},
                 **_SELECTED_SOURCES,
             },
         ),
@@ -163,7 +167,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "inference.clap_embed.externalUrl=https://voice.example.com",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            _SELECTED,
+            {**_FRAME_VIDEO, **_SELECTED_SOURCES},
         ),
     ],
     ids=["base", "k3s-rocm-modal", "prod-cuda-student", "prod-external"],

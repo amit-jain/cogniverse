@@ -246,7 +246,7 @@ def test_the_rendered_hook_registers_and_deploys_every_listed_tenant(
         "created_by": "helm:cogniverse",
         "status": "active",
         "schemas_deployed": [
-            "video_colpali_smol500_mv_frame",
+            "video_embeddinggemma2_sv_chunk_30s",
             "agent_memories",
             "provenance",
         ],

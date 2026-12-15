@@ -1332,7 +1332,7 @@
     },
     "default_profiles": {
 {{- $selected := list }}
-{{- range $modality := list "video" "audio" "code" "wiki" }}
+{{- range $modality := list "video" "image" "audio" "code" "wiki" }}
 {{- with index $.Values.config.defaultProfiles $modality }}
 {{- $selected = append $selected (dict "modality" $modality "profile" .) }}
 {{- end }}
