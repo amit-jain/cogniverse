@@ -433,10 +433,20 @@ post to ``/v1/chat/completions`` directly: vLLM matches the served model name
 {{/*
 Runtime primary LLM api_base: ``runtime.primaryLLM.apiBase`` when the chat
 model is served off-cluster, else the in-cluster vllm-llm-student Service.
+An apiBase naming that Service, in any spelling
+(cogniverse.clusterEndpointKey), needs inference.vllm_llm_student enabled.
 */}}
 {{- define "cogniverse.primaryLLMEndpoint" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.apiBase -}}
-{{- .Values.runtime.primaryLLM.apiBase -}}
+{{- $apiBase := .Values.runtime.primaryLLM.apiBase -}}
+{{- if not .Values.inference.vllm_llm_student.enabled -}}
+{{- $apiBaseKey := include "cogniverse.clusterEndpointKey" (dict "url" $apiBase "root" .) -}}
+{{- $studentKey := include "cogniverse.clusterEndpointKey" (dict "url" (include "cogniverse.llmStudentServiceUrl" .) "root" .) -}}
+{{- if eq $apiBaseKey $studentKey -}}
+{{- fail (printf "runtime.primaryLLM.apiBase=%s is the in-cluster vllm_llm_student Service: set inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase at a served endpoint" $apiBase) -}}
+{{- end -}}
+{{- end -}}
+{{- $apiBase -}}
 {{- else if .Values.inference.vllm_llm_student.enabled -}}
 {{- include "cogniverse.llmStudentServiceUrl" . -}}
 {{- else -}}
@@ -694,14 +704,11 @@ true
 {{/*
 Fails the render when config.defaultProfiles.video or .image selects a
 profile this composition cannot serve. Reads each profile from the rendered
-config.json: it must be a profile of that type, every inference_services key
-it binds needs an enabled service or an externalUrl, and a description
-vlm_endpoint naming the in-cluster student Service, in any spelling
-(cogniverse.clusterEndpointKey), needs inference.vllm_llm_student enabled.
+config.json: it must be a profile of that type, and every inference_services
+key it binds needs an enabled service or an externalUrl.
 */}}
 {{- define "cogniverse.validateDefaultProfiles" -}}
 {{- $config := dict -}}
-{{- $studentKey := include "cogniverse.clusterEndpointKey" (dict "url" (include "cogniverse.llmStudentServiceUrl" .) "root" .) -}}
 {{- range $modality := list "video" "image" -}}
 {{- with $name := index $.Values.config.defaultProfiles $modality -}}
 {{- if not $config -}}
@@ -722,11 +729,6 @@ vlm_endpoint naming the in-cluster student Service, in any spelling
 {{- if not (or $svc.enabled $svc.externalUrl) -}}
 {{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $modality $name $role $key $key $key) -}}
 {{- end -}}
-{{- end -}}
-{{- $vlmEndpoint := dig "strategies" "description" "params" "vlm_endpoint" "" $profile -}}
-{{- $vlmKey := include "cogniverse.clusterEndpointKey" (dict "url" $vlmEndpoint "root" $) -}}
-{{- if and $vlmEndpoint (eq $vlmKey $studentKey) (not $.Values.inference.vllm_llm_student.enabled) -}}
-{{- fail (printf "config.defaultProfiles.%s=%s describes frames with VLMDescriptionStrategy at %s, the in-cluster vllm_llm_student Service: set inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase at a served endpoint" $modality $name $vlmEndpoint) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

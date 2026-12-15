@@ -1438,27 +1438,6 @@ def test_an_image_default_naming_a_video_profile_is_refused():
     ), stderr
 
 
-def test_an_image_default_describing_at_the_undeployed_student_is_refused():
-    """The student endpoint check covers the image default: the 30-second
-    video default describes nothing at the student, so the ColPali image
-    profile is the selection the refusal names."""
-    api_base = "http://cogniverse-vllm-llm-student:8000/v1"
-    stderr = _composition_failure(
-        ("values.rocm.yaml",),
-        "inference.vllm_colpali.enabled=true",
-        "config.defaultProfiles.image=image_colpali_mv",
-        "inference.vllm_llm_student.enabled=false",
-        f"runtime.primaryLLM.apiBase={api_base}",
-    )
-
-    assert stderr == (
-        "config.defaultProfiles.image=image_colpali_mv describes frames with "
-        f"VLMDescriptionStrategy at {api_base}, the in-cluster vllm_llm_student "
-        "Service: set inference.vllm_llm_student.enabled=true or point "
-        "runtime.primaryLLM.apiBase at a served endpoint"
-    ), stderr
-
-
 def test_disabling_the_student_without_a_primary_llm_api_base_is_refused():
     result = subprocess.run(
         [
@@ -1489,6 +1468,35 @@ def test_disabling_the_student_without_a_primary_llm_api_base_is_refused():
     ), result.stderr
 
 
+def _render_refusal(*set_args: str) -> str:
+    """The message a ROCm render refuses with, from whichever template first
+    reaches the failing helper."""
+    cmd = ["helm", "template", "cogniverse", str(CHART_PATH)]
+    cmd.extend(["-f", str(CHART_PATH / "values.rocm.yaml")])
+    cmd.extend(["--set", "runtime.qualityMonitor.tenantId=test-tenant"])
+    for arg in set_args:
+        cmd.extend(["--set", arg])
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert result.returncode != 0, (
+        "chart rendered instead of refusing:\n" + result.stdout[:2000]
+    )
+    first_line = result.stderr.strip().splitlines()[0]
+    match = re.fullmatch(
+        r"Error: execution error at \(cogniverse/templates/[^)]+\): (.*)",
+        first_line,
+    )
+    assert match, result.stderr
+    return match.group(1)
+
+
+def _student_address_refusal(api_base: str) -> str:
+    return (
+        f"runtime.primaryLLM.apiBase={api_base} is the in-cluster "
+        "vllm_llm_student Service: set inference.vllm_llm_student.enabled=true "
+        "or point runtime.primaryLLM.apiBase at a served endpoint"
+    )
+
+
 @pytest.mark.parametrize(
     "api_base",
     [
@@ -1502,27 +1510,44 @@ def test_disabling_the_student_without_a_primary_llm_api_base_is_refused():
     ],
     ids=["short", "trailing-slash", "ns", "svc", "fqdn", "fqdn-root-dot", "case"],
 )
-def test_the_frame_profile_describing_at_the_undeployed_student_is_refused(
-    api_base: str,
-):
+def test_an_api_base_naming_the_undeployed_student_is_refused(api_base: str):
     """An apiBase is not an endpoint by being set: one naming the in-cluster
     student Service, in any spelling the cluster resolves, backs nothing
-    while that service is disabled, so the selected frame profile cannot
-    describe its frames there."""
-    stderr = _composition_failure(
-        ("values.rocm.yaml",),
-        *_FRAME_PROFILE_ON_ROCM,
+    while that service is disabled. The shipped ROCm defaults describe
+    nothing at the student, so the refusal cannot rest on a profile."""
+    stderr = _render_refusal(
         "inference.vllm_llm_student.enabled=false",
         f"runtime.primaryLLM.apiBase={api_base}",
     )
 
-    assert stderr == (
-        f"config.defaultProfiles.video={_FRAME_VIDEO_PROFILE} describes frames "
-        f"with VLMDescriptionStrategy at {api_base}, "
-        "the in-cluster vllm_llm_student Service: set "
-        "inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase "
-        "at a served endpoint"
-    ), stderr
+    assert stderr == _student_address_refusal(api_base), stderr
+
+
+@pytest.mark.parametrize(
+    "composition",
+    [
+        (),
+        _FRAME_PROFILE_ON_ROCM,
+        (
+            "inference.vllm_colpali.enabled=true",
+            "config.defaultProfiles.image=image_colpali_mv",
+        ),
+    ],
+    ids=["shipped-defaults", "frame-video-default", "colpali-image-default"],
+)
+def test_the_student_address_is_refused_whatever_the_defaults_describe_with(
+    composition: tuple[str, ...],
+):
+    """Defaults whose profiles describe at the chat model's address and
+    defaults that describe nothing are refused alike."""
+    api_base = "http://cogniverse-vllm-llm-student:8000/v1"
+    stderr = _render_refusal(
+        *composition,
+        "inference.vllm_llm_student.enabled=false",
+        f"runtime.primaryLLM.apiBase={api_base}",
+    )
+
+    assert stderr == _student_address_refusal(api_base), stderr
 
 
 @pytest.mark.parametrize(

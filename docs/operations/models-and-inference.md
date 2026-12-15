@@ -103,7 +103,8 @@ Set `runtime.primaryLLM.apiBase` to an OpenAI-compatible `/v1` URL (and
 `runtime.primaryLLM.model` when it serves another model id) with
 `inference.vllm_llm_student.enabled=false` to route every chat call there
 and deploy no student; `values.modal-llm.yaml` does this for Modal. The chart
-refuses to render with the student disabled and `apiBase` unset.
+refuses to render with the student disabled and `apiBase` unset, or with
+`apiBase` naming the student's own Service.
 
 ### Route through the vLLM Semantic Router
 
