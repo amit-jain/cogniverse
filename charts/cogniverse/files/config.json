@@ -790,7 +790,7 @@
           "description": {
             "class": "VLMDescriptionStrategy",
             "params": {
-              "vlm_endpoint": ""
+              "vlm_endpoint": "{{ include "cogniverse.primaryLLMEndpoint" . }}"
             }
           },
           "embedding": {

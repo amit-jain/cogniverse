@@ -1572,6 +1572,32 @@ def test_an_api_base_naming_another_endpoint_renders_without_the_student(
 
     assert _description_endpoint(config, _FRAME_VIDEO_PROFILE) == api_base
     assert _description_endpoint(config, "image_colpali_mv") == api_base
+    assert _description_endpoint(config, "image_embeddinggemma2_sv") == api_base
+
+
+def _described_profiles(config: dict) -> set[str]:
+    return {
+        name
+        for name, profile in config["backend"]["profiles"].items()
+        if (profile.get("strategies", {}).get("description") or {}).get("class")
+        == "VLMDescriptionStrategy"
+    }
+
+
+@pytest.mark.parametrize("values", ["values.rocm.yaml", "values.cuda.yaml"])
+def test_every_description_step_renders_the_in_cluster_chat_model(values: str):
+    config = _chart_config(_render(values=values))
+    student = "http://cogniverse-vllm-llm-student:8000/v1"
+
+    assert _described_profiles(config) == {
+        _FRAME_VIDEO_PROFILE,
+        "image_colpali_mv",
+        "image_embeddinggemma2_sv",
+    }
+    assert {
+        name: _description_endpoint(config, name)
+        for name in _described_profiles(config)
+    } == dict.fromkeys(_described_profiles(config), student)
 
 
 def _schema_deployment_calls(docs: list[dict]) -> list[tuple[str, str]]:
