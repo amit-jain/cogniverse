@@ -33,6 +33,18 @@ MINIO_SERVICE = "svc/cogniverse-minio"
 MINIO_SECRET = "cogniverse-minio"
 CHART_VALUES = Path(__file__).parents[2] / "charts" / "cogniverse" / "values.yaml"
 UPLOAD_TERMINAL_STATES = ("complete", "failed")
+# Profile keys POST /admin/profiles takes as named fields; every other key of
+# a shipped profile goes in its extra_config.
+PROFILE_FIELDS = (
+    "type",
+    "description",
+    "schema_name",
+    "embedding_model",
+    "strategies",
+    "embedding_type",
+    "model_loader",
+    "schema_config",
+)
 # Claim extraction spends 60-90 s of LM time per segment and runs after the
 # item is fed, so the largest note stays "running" for most of an hour.
 SEED_TIMEOUT_S = 6 * 3600.0
@@ -174,24 +186,18 @@ def ensure_image_descriptions(
             timeout=300.0,
         )
     elif held.status_code == 404:
+        named = {key: shipped[key] for key in PROFILE_FIELDS}
         response = client.post(
             "/admin/profiles",
             json={
                 "profile_name": name,
                 "tenant_id": tenant_id,
-                "type": shipped["type"],
-                "description": shipped["description"],
-                "schema_name": shipped["schema_name"],
-                "embedding_model": shipped["embedding_model"],
+                **named,
                 "pipeline_config": described,
-                "strategies": shipped["strategies"],
-                "embedding_type": shipped["embedding_type"],
-                "model_loader": shipped["model_loader"],
-                "schema_config": shipped["schema_config"],
                 "extra_config": {
-                    "inference_services": shipped["inference_services"],
-                    "model_config": shipped["model_config"],
-                    "default_ranking": shipped["default_ranking"],
+                    key: value
+                    for key, value in shipped.items()
+                    if key not in named and key != "pipeline_config"
                 },
                 "deploy_schema": False,
             },

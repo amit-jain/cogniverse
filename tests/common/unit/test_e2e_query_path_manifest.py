@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from cogniverse_runtime.admin.profile_models import ProfileCreateRequest
 from cogniverse_runtime.ingestion_worker.queue import TERMINAL_STATUS_STATES
 from tests.e2e import query_path_corpus as corpus
 from tests.e2e import query_path_media as media
@@ -826,6 +827,60 @@ class TestTenantItems:
         assert sorted(i.upload_name for i in mixed if i.source == "code") == _names(
             "code"
         )
+
+
+class TestImageDescriptions:
+    NAMED = (
+        "type",
+        "description",
+        "schema_name",
+        "embedding_model",
+        "strategies",
+        "embedding_type",
+        "model_loader",
+        "schema_config",
+    )
+
+    @pytest.mark.parametrize(
+        "name",
+        sorted(
+            n for n, p in CONFIG["backend"]["profiles"].items() if p["type"] == "image"
+        ),
+    )
+    def test_the_tenant_copy_carries_every_key_of_the_shipped_profile(self, name):
+        config = copy.deepcopy(CONFIG)
+        config["backend"]["default_profiles"]["image"] = {"profile": name}
+        shipped = config["backend"]["profiles"][name]
+        posted = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(404, json={"detail": "not found"})
+            posted.append(json.loads(request.content))
+            return httpx.Response(201, json={})
+
+        client = httpx.Client(
+            base_url="http://runtime", transport=httpx.MockTransport(answer)
+        )
+        assert corpus.ensure_image_descriptions(client, "qp:mixed", config) is None
+        named = set(self.NAMED) | {"pipeline_config"}
+        assert posted == [
+            {
+                "profile_name": name,
+                "tenant_id": "qp:mixed",
+                **{key: shipped[key] for key in self.NAMED},
+                "pipeline_config": {
+                    **shipped["pipeline_config"],
+                    "generate_descriptions": True,
+                },
+                "extra_config": {
+                    key: value for key, value in shipped.items() if key not in named
+                },
+                "deploy_schema": False,
+            }
+        ]
+        accepted = ProfileCreateRequest(**posted[0])
+        assert accepted.model_dump(mode="json", exclude_unset=True) == posted[0]
 
 
 class TestWaitingForUploads:
