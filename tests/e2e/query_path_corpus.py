@@ -90,7 +90,7 @@ def source_profiles(config: dict[str, Any]) -> dict[str, str]:
     return {
         "video": defaults.get("video", {}).get("profile") or first("video"),
         "audio": defaults.get("audio", {}).get("profile") or first("audio"),
-        "image": first("image"),
+        "image": defaults.get("image", {}).get("profile") or first("image"),
         "document": first("document", "document_text"),
         "code": first("code"),
     }

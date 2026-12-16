@@ -798,6 +798,7 @@ class TestTenantItems:
         defaults = CONFIG["backend"]["default_profiles"]
         assert chosen["video"] == defaults["video"]["profile"]
         assert chosen["audio"] == defaults["audio"]["profile"]
+        assert chosen["image"] == defaults["image"]["profile"]
         assert profiles[chosen["document"]]["schema_name"] == "document_text"
 
     def test_the_notes_tenant_holds_the_notes_and_nothing_else(self):
