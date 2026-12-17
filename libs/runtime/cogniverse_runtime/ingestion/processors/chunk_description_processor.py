@@ -1,6 +1,7 @@
 """A short description of each video chunk, written by a vision chat model.
 
-The model sees frames spread evenly over the chunk in one request to an
+The model sees frames spread evenly over the chunk, up to the video's last
+frame, in one request to an
 OpenAI-compatible ``/v1/chat/completions`` endpoint and answers with what the
 chunk shows. A chunk whose description fails fails the video: a chunk stored
 without one would read as a chunk that shows nothing. The failure keeps its
@@ -45,6 +46,39 @@ def frame_times(start_time: float, end_time: float, frames: int) -> list[float]:
     """The middle of each of ``frames`` equal parts of a time range."""
     step = (end_time - start_time) / frames
     return [start_time + step * (index + 0.5) for index in range(frames)]
+
+
+def picture_end(video_path: Path) -> float:
+    """The second the video's last frame ends at; a file's sound can run on
+    after it."""
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,duration_time",
+            "-of",
+            "csv=p=0",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    ends = []
+    for line in result.stdout.splitlines():
+        pts, _, length = line.partition(",")
+        if pts not in ("", "N/A"):
+            ends.append(float(pts) + (0.0 if length in ("", "N/A") else float(length)))
+    if result.returncode != 0 or not ends:
+        raise ChunkDescriptionError(
+            f"no video frames in {video_path}: "
+            f"{result.stderr.strip() or 'ffprobe listed none'}"
+        )
+    return max(ends)
 
 
 def frame_jpeg(video_path: Path, at: float) -> bytes:
@@ -150,8 +184,20 @@ class ChunkDescriptionProcessor(BaseProcessor):
                 )
             return self._model
 
-    def _describe(self, video_path: Path, segment: dict[str, Any], model: str) -> str:
-        start, end = float(segment["start_time"]), float(segment["end_time"])
+    def _describe(
+        self,
+        video_path: Path,
+        segment: dict[str, Any],
+        model: str,
+        last_frame_ends: float,
+    ) -> str:
+        start, chunk_end = float(segment["start_time"]), float(segment["end_time"])
+        end = min(chunk_end, last_frame_ends)
+        if end <= start:
+            raise ChunkDescriptionError(
+                f"no picture in {start:g}-{chunk_end:g}s of {video_path.name}: "
+                f"its last frame ends at {last_frame_ends:.1f}s"
+            )
         content: list[dict[str, Any]] = [
             {
                 "type": "text",
@@ -195,12 +241,16 @@ class ChunkDescriptionProcessor(BaseProcessor):
         return text
 
     def _describe_with_retry(
-        self, video_path: Path, segment: dict[str, Any], model: str
+        self,
+        video_path: Path,
+        segment: dict[str, Any],
+        model: str,
+        last_frame_ends: float,
     ) -> str | Exception:
         failure: Exception = ChunkDescriptionError("not attempted")
         for _ in range(_ATTEMPTS):
             try:
-                return self._describe(video_path, segment, model)
+                return self._describe(video_path, segment, model, last_frame_ends)
             except Exception as exc:  # reported by describe_chunks with its chunk
                 failure = exc
         return failure
@@ -210,16 +260,18 @@ class ChunkDescriptionProcessor(BaseProcessor):
     ) -> dict[str, Any]:
         """``{"video_id", "descriptions": {<segment_id>: text}}`` for every
         chunk. Raises ``ChunkDescriptionError`` naming each chunk that could
-        not be described after ``_ATTEMPTS`` tries."""
+        not be described after ``_ATTEMPTS`` tries, and before any request
+        when the file has no video frames."""
         video_path = Path(video_path)
         if not segments:
             return {}
+        last_frame_ends = picture_end(video_path)
         model = self._served_model()
         with ThreadPoolExecutor(min(self.in_flight, len(segments))) as pool:
             outcomes = list(
                 pool.map(
                     lambda segment: self._describe_with_retry(
-                        video_path, segment, model
+                        video_path, segment, model, last_frame_ends
                     ),
                     segments,
                 )

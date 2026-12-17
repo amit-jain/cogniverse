@@ -1264,11 +1264,11 @@ The shipped image profiles `image_colpali_mv` and `image_embeddinggemma2_sv` car
 **Parameters**:
 
 - `inference_service`: the vision chat service that writes the descriptions; filled from the profile's `inference_services.description` (the shipped `video_embeddinggemma2_sv_chunk_30s` profile names `vllm_llm_pro`). `ProfileValidator` rejects a profile that uses this strategy without naming one.
-- `frames`: frames sent per chunk (default 4), taken at the middle of that many equal parts of the chunk
+- `frames`: frames sent per chunk (default 4), taken at the middle of that many equal parts of the chunk; a chunk whose sound runs on after the video's last frame is divided up to that frame
 - `in_flight`: chunks of one video described at a time (default 2)
 - `timeout`: seconds allowed per request (default 120)
 
-`ChunkDescriptionProcessor` (`processors/chunk_description_processor.py`) sends each chunk's frames in one `/v1/chat/completions` request with `CHUNK_DESCRIPTION_PROMPT` and stores the answer, whitespace collapsed, under the chunk's `segment_id`; the chunk document carries it as `segment_description`. A request is tried twice. A chunk that still has no description fails the video's description stage, naming the chunk and the error: an HTTP 5xx or a connection error marks the failure transient, an empty answer or an HTTP 4xx permanent. Descriptions are cached per video, endpoint and frame count.
+`ChunkDescriptionProcessor` (`processors/chunk_description_processor.py`) sends each chunk's frames in one `/v1/chat/completions` request with `CHUNK_DESCRIPTION_PROMPT` and stores the answer, whitespace collapsed, under the chunk's `segment_id`; the chunk document carries it as `segment_description`. A request is tried twice. A file with no video frames, or a chunk that starts after the last frame, fails the stage before any request for it. A chunk that still has no description fails the video's description stage, naming the chunk and the error: an HTTP 5xx or a connection error marks the failure transient, an empty answer or an HTTP 4xx permanent. Descriptions are cached per video, endpoint and frame count.
 
 ### 6. MultiVectorEmbeddingStrategy
 

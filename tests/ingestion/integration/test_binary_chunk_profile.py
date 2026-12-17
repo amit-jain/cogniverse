@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import socket
 import subprocess
 import tempfile
@@ -48,6 +49,8 @@ from cogniverse_runtime.ingestion.pipeline import PipelineConfig, VideoIngestion
 from cogniverse_runtime.ingestion.processors.chunk_description_processor import (
     CHUNK_DESCRIPTION_MAX_TOKENS,
     CHUNK_DESCRIPTION_PROMPT,
+    ChunkDescriptionError,
+    ChunkDescriptionProcessor,
 )
 from cogniverse_runtime.ingestion.processors.embedding_generator import (
     embedding_generator_impl,
@@ -78,13 +81,19 @@ VIDEOS = {
     "tunnel": (2, 31),
     "island": (3, 30.5),
     "lecture": (4, 40),
+    "pier": (5, 40),
 }
+# pier is a Matroska file whose sound runs on after its last frame, which
+# ends at second 36; OpenCV counts its frames over the sound's 40 seconds.
+PICTURE_ENDS = {"pier": 36}
+CONTAINERS = {"pier": ".mkv"}
 CHUNKS = {
     "harbour": [(0.0, 30.0), (29.0, 59.0), (58.0, 88.0), (87.0, 95.0)],
     "market": [(0.0, 30.0), (29.0, 40.0)],
     "tunnel": [(0.0, 30.0), (29.0, 31.0)],
     "island": [(0.0, 30.5)],
     "lecture": [(0.0, 30.0), (29.0, 40.0)],
+    "pier": [(0.0, 30.0), (29.0, 40.0)],
 }
 # lecture's sound: a tone per spoken word over the seconds it is spoken in,
 # silence between; no word is spoken across second 29-30, where speech-to-text
@@ -107,6 +116,8 @@ NEGATED = {
     ("island", 0): [],  # the query itself, in another tenant
     ("lecture", 0): list(range(200, 300)),
     ("lecture", 29): list(range(300, 400)),
+    ("pier", 0): list(range(400, 450)),
+    ("pier", 29): list(range(450, 500)),
 }
 NAME_OF = {number: name for name, (number, _) in VIDEOS.items()}
 
@@ -140,14 +151,15 @@ def _sound(name: str, seconds: float) -> str:
 
 def _make_video(folder: Path, name: str) -> Path:
     number, seconds = VIDEOS[name]
-    path = folder / f"{name}.mp4"
+    path = folder / f"{name}{CONTAINERS.get(name, '.mp4')}"
     subprocess.run(
         [
             "ffmpeg",
             "-f",
             "lavfi",
             "-i",
-            f"color=black:size={SIDE}x{SIDE}:rate=10:duration={seconds},"
+            f"color=black:size={SIDE}x{SIDE}:rate=10:"
+            f"duration={PICTURE_ENDS.get(name, seconds)},"
             f"geq=lum='16+2*mod(floor(N/10),100)':cb={100 + 20 * number}:cr=128",
             "-f",
             "lavfi",
@@ -852,6 +864,86 @@ def test_a_chunk_stores_a_description_of_four_frames_spread_over_it(
         "s38": [("market", 29.0, 40.0)],
         "s99": [],
     }
+
+
+def test_a_chunk_whose_sound_outlasts_its_picture_is_described_from_its_frames(
+    shared_vespa, videos
+):
+    tenant = f"binsilentend{uuid.uuid4().hex[:8]}:unit"
+    with _omni() as omni, _describer() as describer:
+        with telemetry_without_export():
+            pipeline = _describing_pipeline(shared_vespa, tenant, omni, describer)
+            result = asyncio.run(
+                pipeline.process_video_async_with_strategies(videos["pier"])
+            )
+        assert (result["status"], result.get("error")) == ("completed", None)
+        _wait_for_count(shared_vespa, tenant, 2)
+        stored = _descriptions(shared_vespa, tenant, "pier")
+
+    # The second chunk's frames sit in the middle of the quarters of 29-36 s,
+    # the part of the chunk that has a picture.
+    assert stored == {
+        (0.0, 30.0): "pier frames s3 s11 s18 s26",
+        (29.0, 40.0): "pier frames s29 s31 s33 s35",
+    }
+    assert sorted((sent["text"], sent["seconds"]) for sent in describer.requests) == [
+        (CHUNK_DESCRIPTION_PROMPT.format(frames=4, seconds=30), [3, 11, 18, 26]),
+        (CHUNK_DESCRIPTION_PROMPT.format(frames=4, seconds=7), [29, 31, 33, 35]),
+    ]
+
+
+def _chunk_describer(describer) -> ChunkDescriptionProcessor:
+    return ChunkDescriptionProcessor(
+        logging.getLogger("test_binary_chunk_profile"),
+        endpoint=f"{describer.url}/v1",
+        service_name="vllm_llm_pro",
+    )
+
+
+def test_a_chunk_after_the_last_frame_fails_naming_it(videos):
+    with _describer() as describer:
+        with pytest.raises(ChunkDescriptionError) as failure:
+            _chunk_describer(describer).describe_chunks(
+                videos["pier"],
+                [
+                    {"segment_id": 0, "start_time": 0.0, "end_time": 30.0},
+                    {"segment_id": 1, "start_time": 37.0, "end_time": 40.0},
+                ],
+            )
+        sent = [request["seconds"] for request in describer.requests]
+
+    assert str(failure.value) == (
+        "1 of 2 chunks of pier.mkv were not described: segment 1 (37-40s): "
+        "ChunkDescriptionError: no picture in 37-40s of pier.mkv: its last "
+        "frame ends at 36.0s"
+    )
+    assert sent == [[3, 11, 18, 26]]
+
+
+def test_a_file_without_video_frames_fails_before_any_chunk_is_sent(tmp_path):
+    sound = tmp_path / "sound.m4a"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=5",
+            str(sound),
+        ],
+        check=True,
+    )
+    with _describer() as describer:
+        with pytest.raises(ChunkDescriptionError) as failure:
+            _chunk_describer(describer).describe_chunks(
+                sound, [{"segment_id": 0, "start_time": 0.0, "end_time": 5.0}]
+            )
+        sent = list(describer.requests)
+
+    assert str(failure.value) == f"no video frames in {sound}: ffprobe listed none"
+    assert sent == []
 
 
 def test_a_chunk_that_is_not_described_fails_the_video_naming_it(shared_vespa, videos):
