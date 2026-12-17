@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,7 @@ from opentelemetry.trace import StatusCode
 
 from cogniverse_agents.search_agent import SearchContext, SearchInput
 from cogniverse_evaluation.recorded_searches import SEARCH_SPAN_NAME
+from cogniverse_foundation.config.utils import resolve_default_profile
 from cogniverse_foundation.telemetry.span_contract import search_result_row
 from tests.utils.stub_search import StubBackend, build_stub_search_agent
 
@@ -49,7 +51,12 @@ HITS = [
         {"source_title": "Relay Heats", "video_id": "relay", "source_id": "relay"},
     ),
 ]
-PROFILE = "video_colpali_smol500_mv_frame"
+# The profile a search that names none runs on: the shipped video default.
+PROFILE = resolve_default_profile(
+    json.loads(
+        (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
+    )
+)
 OTHER_PROFILE = "video_colqwen_omni_mv_chunk_30s"
 
 
