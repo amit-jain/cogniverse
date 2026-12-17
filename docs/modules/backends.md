@@ -3299,6 +3299,7 @@ print(strategy.query_tensors_needed)    # ["qt"]
 - **needs_binary_embeddings**: Input types contain "int8"
 - **use_nearestneighbor**: Global schemas + visual strategies
 - **first_phase_embedding_field**: The tensor field a visual or hybrid strategy's first phase scores, resolved through profile functions; a text-seeking strategy that has one matches every document and ranks by the query terms
+- **embedding_field**: A tensor field the profile's functions and phases read through `attribute(...)` or `closeness(field, ...)`, a binary one for a `qtb` input and a non-binary one for `q`/`qt`; an attribute of any other type (a string `origin` a profile ranks by) is never one
 
 ---
 

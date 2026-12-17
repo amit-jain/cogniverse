@@ -145,13 +145,19 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
 
     # Semantic recall: the hybrid profile emits nearestNeighbor, so a page is
     # retrievable on embedding closeness alone (the fixed embedder makes every
-    # page maximally close). With the dead-closeness ranking this query had
-    # zero lexical overlap -> zero hits and 0.0 scores.
+    # page maximally close, and this query matches no text; the index page,
+    # fed without an embedding, is not found). Each page scores 1000000 per
+    # tier of its origin, saved above filed, plus 0.6 times its closeness of 1.
     semantic_hits = mgr.search("zzz gibberish nonlexical", top_k=5)
-    assert semantic_hits, "nearestNeighbor did not fire — no semantic recall"
-    assert semantic_hits[0]["score"] >= 0.5, (
-        f"closeness term is dead; hybrid score {semantic_hits[0]['score']}"
-    )
+    assert [(r["origin"], round(r["score"], 3)) for r in semantic_hits] == [
+        ("saved", 2000000.6),
+        ("saved", 2000000.6),
+        ("filed", 1000000.6),
+    ]
+    assert sorted(r["title"] for r in semantic_hits[:2]) == [
+        "Session — what is whisper",
+        "Whisper",
+    ]
 
     # Index + lint enumerate the fed pages. The rebuild inside save_session
     # ran before Vespa made the feeds searchable, so rebuild again now that

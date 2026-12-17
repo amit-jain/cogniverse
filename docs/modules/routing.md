@@ -391,7 +391,8 @@ router's next-ranked source when the router did not bind the routed one, then th
     "results_count"}` in the search's own hit shape, or the degraded form. The wiki search beside the
     routed one, like a wiki search a plan adds, finds only the pages an answer may cite
     (`CITABLE_WIKI_FILTERS`: `origin` `saved`), so the index page and filed replies never take a
-    slot; a query routed to the wiki searches every page.
+    slot; a query routed to the wiki searches every page, ranked as every wiki search ranks them:
+    the pages saved on purpose first, then filed replies, then the index page.
 
   The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
   `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;

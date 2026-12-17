@@ -30,6 +30,17 @@ def _dense_cell_type(field_type: str) -> Optional[str]:
     return m.group("cell") if m else None
 
 
+def _tensor_fields(fields: Dict[str, Dict], expression: str) -> List[str]:
+    """The tensor fields ``expression`` reads through ``closeness(field, f)``
+    or ``attribute(f)``, in the order it reads them."""
+    named = re.findall(r"closeness\(field,\s*(\w+)\)|attribute\((\w+)\)", expression)
+    return [
+        name
+        for name in (closeness or attribute for closeness, attribute in named)
+        if fields.get(name, {}).get("type", "").startswith("tensor")
+    ]
+
+
 # Memoize the per-directory extraction: the schema JSONs are static config, so
 # re-globbing and re-parsing ~21 files on every /search/strategies call (and
 # every backend strategy resolution) is pure waste. Keyed by (resolved dir, the
@@ -197,7 +208,7 @@ class RankingStrategyExtractor:
             SearchStrategyType.PURE_VISUAL,
             SearchStrategyType.HYBRID,
         ]:
-            ann_field = self._first_phase_embedding_field(profile)
+            ann_field = self._first_phase_embedding_field(profile, fields)
             if fields.get(ann_field, {}).get("type", "").startswith("tensor"):
                 first_phase_embedding_field = ann_field
             cell = (
@@ -227,7 +238,9 @@ class RankingStrategyExtractor:
                 query_tensor_name = inp_name
                 break
 
-        embedding_field = self._extract_embedding_field(profile, query_tensor_name)
+        embedding_field = self._extract_embedding_field(
+            profile, fields, query_tensor_name
+        )
 
         # If expression parsing yields nothing, fall back to convention-based names
         if not embedding_field:
@@ -327,37 +340,37 @@ class RankingStrategyExtractor:
             expr = expanded
         return expr
 
-    def _first_phase_embedding_field(self, profile: Dict[str, Any]) -> Optional[str]:
+    def _first_phase_embedding_field(
+        self, profile: Dict[str, Any], fields: Dict[str, Dict]
+    ) -> Optional[str]:
         """Embedding attribute the FIRST phase scores against, or None.
 
         Resolves profile-function indirection (``first_phase: visual_sim``
         with ``visual_sim = closeness(field, embedding)``) by substituting
-        function bodies, then extracts the closeness/attribute reference.
-        Only the first phase matters — it drives retrieval; a second-phase
-        vector rerank on top of a bm25 first phase must not switch retrieval
-        to ANN.
+        function bodies, then takes the first tensor field it reads, a
+        closeness reference before an attribute one. Only the first phase
+        matters — it drives retrieval; a second-phase vector rerank on top of
+        a bm25 first phase must not switch retrieval to ANN.
         """
         expr = self._expanded_first_phase(profile)
-
-        m = re.search(r"closeness\(field,\s*(\w+)\)", expr)
-        if m:
-            return m.group(1)
-        m = re.search(r"attribute\((\w+)\)", expr)
-        if m:
-            return m.group(1)
-        return None
+        closeness = _tensor_fields(
+            fields, " ".join(re.findall(r"closeness\(field,\s*\w+\)", expr))
+        )
+        return next(iter(closeness or _tensor_fields(fields, expr)), None)
 
     def _extract_embedding_field(
-        self, profile: Dict[str, Any], query_tensor_name: str | None
+        self,
+        profile: Dict[str, Any],
+        fields: Dict[str, Dict],
+        query_tensor_name: str | None,
     ) -> str | None:
         """Extract the actual embedding field name from rank profile expressions.
 
-        Parses attribute(field_name) and closeness(field, field_name) references
-        from function expressions, first-phase, and second-phase to find the
-        real schema field being queried — rather than assuming hardcoded names.
+        Parses the tensor fields read through attribute(field_name) and
+        closeness(field, field_name) in function expressions, first-phase, and
+        second-phase to find the real schema field being queried — rather than
+        assuming hardcoded names.
         """
-        import re
-
         all_expressions = []
         for func in profile.get("functions", []):
             all_expressions.append(func.get("expression", ""))
@@ -372,11 +385,12 @@ class RankingStrategyExtractor:
         if isinstance(second_phase, dict):
             all_expressions.append(second_phase.get("expression", ""))
 
-        # Extract attribute(field_name) and closeness(field, field_name) references
         attr_fields = []
         for expr in all_expressions:
-            attr_fields.extend(re.findall(r"attribute\((\w+)\)", expr))
-            attr_fields.extend(re.findall(r"closeness\(field,\s*(\w+)\)", expr))
+            for reference in (r"attribute\(\w+\)", r"closeness\(field,\s*\w+\)"):
+                attr_fields.extend(
+                    _tensor_fields(fields, " ".join(re.findall(reference, expr)))
+                )
 
         if not attr_fields:
             return None

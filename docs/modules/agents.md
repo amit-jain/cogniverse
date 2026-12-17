@@ -213,7 +213,10 @@ the cited items' ids as its sources and no topic page). `answer_support.py`
 decides whether an answer is filed: `unsupported_sentences` asks the router
 service whether each sentence is stated by an item it cites. A tenant whose stored
 `wiki_semantic` profile carries `search_filters: {"origin": "saved"}` searches
-saved pages only; the index and lint still read every page.
+saved pages only; the index and lint still read every page. Every rank profile
+of `wiki_pages_schema.json` adds `1000000 * page_tier` to a page's match score
+(`page_tier`: 2 for `saved`, 1 for `filed`, 0 for the index page), so a search
+returns the saved pages it finds before the filed ones, and the index page last.
 
 **Total Files**: 108 Python files (39 at top level + 69 in subdirectories)
 

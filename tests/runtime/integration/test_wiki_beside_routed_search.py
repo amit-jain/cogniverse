@@ -690,13 +690,17 @@ async def test_a_wiki_search_held_to_citable_pages_leaves_filed_ones_out_at_any_
     decision, hives, dredging = stack.pages[ALPHA]
     found = _wiki_ids(beside["results"])
     assert (found[0], sorted(found[1:])) == (decision, sorted([hives, dredging]))
-    # The same search without the hold ranks the filed answer first and finds
-    # the index page.
+    # The same search without the hold finds the filed answer and the index
+    # page too, ranked below every saved page although the filed answer
+    # matches the query best: each origin's tier adds 1000000 to the match.
     everything = _wiki_ids(unheld["results"])
-    assert (everything[0], sorted(everything)) == (
-        filed,
-        sorted([decision, hives, dredging, filed, "wiki_index_wikibeside_alpha"]),
+    assert (everything[0], sorted(everything[1:3]), everything[3:]) == (
+        decision,
+        sorted([hives, dredging]),
+        [filed, "wiki_index_wikibeside_alpha"],
     )
+    match = {hit["id"]: hit["score"] % 1_000_000 for hit in unheld["results"]}
+    assert max(match, key=match.get) == filed
 
 
 async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
@@ -712,14 +716,14 @@ async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
     assert reply["gateway"]["routed_to"] == "wiki_search_agent"
     assert dispatcher.searches == [(ALPHA, "wiki", "wiki_search_agent", 10)]
     assert reply["results"] == wiki["results"]
-    # A query routed to the wiki finds every page, the filed ones and the
-    # index page included.
+    # A query routed to the wiki finds every page: the pages saved on purpose
+    # first, then the filed answer, then the index page.
+    decision, hives, dredging = stack.pages[ALPHA]
     found = _wiki_ids(reply["results"])
-    assert (found[0], sorted(found)) == (
-        stack.pages[ALPHA][1],
-        sorted(
-            [*stack.pages[ALPHA], *stack.filed[ALPHA], "wiki_index_wikibeside_alpha"]
-        ),
+    assert (found[0], sorted(found[1:3]), found[3:]) == (
+        hives,
+        sorted([decision, dredging]),
+        [*stack.filed[ALPHA], "wiki_index_wikibeside_alpha"],
     )
 
 

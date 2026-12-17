@@ -1024,6 +1024,109 @@ def test_numeric_first_phase_attribute_is_not_an_embedding_field(tmp_path):
     )
 
 
+_TIERED_FIELDS = {
+    "fields": [
+        {"name": "title", "type": "string"},
+        {"name": "origin", "type": "string"},
+        {"name": "embedding", "type": "tensor<float>(d0[8])"},
+    ]
+}
+_ORIGIN_TIER = {
+    "name": "origin_tier",
+    "expression": 'if (attribute(origin) == "saved", 1, 0)',
+}
+
+
+@pytest.mark.unit
+def test_a_string_attribute_a_profile_ranks_by_is_no_embedding_field(tmp_path):
+    """A profile that ranks by a string attribute read before its embedding
+    — through a function, or in the first phase itself — still searches and
+    scores the embedding; a text profile reading it has no embedding field."""
+    query = [{"name": "query(q)", "type": "tensor<float>(d0[8])"}]
+    path = _write_schema(
+        tmp_path,
+        {
+            "name": "tiered",
+            "document": _TIERED_FIELDS,
+            "rank_profiles": [
+                {
+                    "name": "hybrid",
+                    "inputs": query,
+                    "functions": [_ORIGIN_TIER],
+                    "first_phase": (
+                        "origin_tier + closeness(field, embedding) + bm25(title)"
+                    ),
+                },
+                {
+                    "name": "dot",
+                    "inputs": query,
+                    "first_phase": (
+                        'if (attribute(origin) == "saved", 1, 0) '
+                        "+ sum(query(q) * attribute(embedding))"
+                    ),
+                },
+                {
+                    "name": "bm25",
+                    "functions": [_ORIGIN_TIER],
+                    "first_phase": "origin_tier + bm25(title)",
+                },
+            ],
+        },
+    )
+
+    strategies = RankingStrategyExtractor().extract_from_schema(path)
+
+    assert {
+        name: (
+            s.embedding_field,
+            s.first_phase_embedding_field,
+            s.nearestneighbor_field,
+            s.input_fields,
+        )
+        for name, s in strategies.items()
+    } == {
+        "hybrid": ("embedding", "embedding", "embedding", {"q": "embedding"}),
+        "dot": ("embedding", "embedding", "embedding", {"q": "embedding"}),
+        "bm25": (None, None, None, {}),
+    }
+
+
+@pytest.mark.unit
+def test_the_shipped_wiki_profiles_search_the_page_embedding():
+    """Every shipped wiki profile ranks by the page's origin; the ones with a
+    query tensor search and score the page embedding all the same."""
+    strategies = RankingStrategyExtractor().extract_from_schema(
+        _REPO_ROOT / "configs" / "schemas" / "wiki_pages_schema.json"
+    )
+
+    assert {
+        name: (
+            s.strategy_type,
+            s.embedding_field,
+            s.first_phase_embedding_field,
+            s.nearestneighbor_field,
+            s.input_fields,
+        )
+        for name, s in strategies.items()
+    } == {
+        "semantic_search": (
+            SearchStrategyType.PURE_VISUAL,
+            "embedding",
+            "embedding",
+            "embedding",
+            {"q": "embedding"},
+        ),
+        "bm25": (SearchStrategyType.PURE_TEXT, None, None, None, {}),
+        "hybrid": (
+            SearchStrategyType.HYBRID,
+            "embedding",
+            "embedding",
+            "embedding",
+            {"q": "embedding"},
+        ),
+    }
+
+
 def _float_schema(name: str) -> dict:
     return {
         "name": name,
