@@ -783,8 +783,13 @@ class TestModalitySearchDispatchSerialization:
         assert result["results"][0]["image_url"] == "http://x/1.jpg"
         assert captured["deps"].deployed_image_schema is True
         assert captured["deps"].schema_loader is dispatcher._schema_loader
+        assert (captured["deps"].image_profile, captured["deps"].image_schema) == (
+            "image_embeddinggemma2_sv",
+            "image_embeddinggemma2_sv",
+        )
         assert backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", "acme:prod")
+            call("image_colpali_mv", "acme:prod"),
+            call("image_embeddinggemma2_sv", "acme:prod"),
         ]
 
     @pytest.mark.asyncio
@@ -793,8 +798,8 @@ class TestModalitySearchDispatchSerialization:
         self, tmp_path, monkeypatch
     ):
         """The dispatcher's schema folder gives each rank profile of the image
-        schema a budget of its own; the dispatched agent's query carries the
-        one of the ranking it names."""
+        schema a budget of its own; the dispatched agent's query, for a tenant
+        whose photos are on ColPali, carries the one of the ranking it names."""
         from cogniverse_agents import image_search_agent
 
         budgets = _distinct_budgets("image_colpali_mv")
@@ -805,7 +810,9 @@ class TestModalitySearchDispatchSerialization:
         )
         monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
         backend = MagicMock()
-        backend.schema_exists = MagicMock(return_value=True)
+        backend.schema_exists = MagicMock(
+            side_effect=lambda schema, tenant_id: schema == "image_colpali_mv"
+        )
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
         )
@@ -911,7 +918,8 @@ class TestModalitySearchDispatchSerialization:
         result = await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
 
         assert backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", "acme:prod")
+            call("image_colpali_mv", "acme:prod"),
+            call("image_embeddinggemma2_sv", "acme:prod"),
         ]
         assert result == {
             "status": "success",
@@ -1574,6 +1582,11 @@ class TestStreamingAgentConstruction:
             lambda self: None,
             raising=False,
         )
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(return_value=True)
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
         entry = MagicMock()
         entry.capabilities = [capability]
         dispatcher._registry.get_agent.return_value = entry
@@ -1584,6 +1597,13 @@ class TestStreamingAgentConstruction:
 
         assert type(agent).__name__ == agent_type
         assert type(typed_input).__name__ == input_type
+        if capability == "image_search":
+            # Streamed like the dispatched search: on the tenant's photo
+            # profile, here the shipped default among the two deployed.
+            assert (agent._image_profile, agent._image_schema) == (
+                "image_embeddinggemma2_sv",
+                "image_embeddinggemma2_sv",
+            )
         if capability == "query_enhancement":
             # Interactive callers carry no sampled source; the input is built
             # with an empty source_text and grounding applies only when a
@@ -1598,6 +1618,35 @@ class TestStreamingAgentConstruction:
             assert sourced_input.source_text == (
                 "Robots assemble cars on a factory floor."
             )
+
+    @pytest.mark.asyncio
+    async def test_a_photo_stream_for_a_tenant_without_photos_ends_on_the_no_content_reply(
+        self, dispatcher, monkeypatch
+    ):
+        from cogniverse_runtime.agent_dispatcher import NothingToSearch
+
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(return_value=False)
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        entry = MagicMock()
+        entry.capabilities = ["image_search"]
+        dispatcher._registry.get_agent.return_value = entry
+
+        with pytest.raises(NothingToSearch) as ended:
+            await dispatcher.create_streaming_agent(
+                "image_search_agent", "find robots", "acme:prod"
+            )
+
+        assert ended.value.reply == {
+            "status": "success",
+            "agent": "image_search_agent",
+            "message": "No image content indexed for tenant 'acme:prod'",
+            "results_count": 0,
+            "results": [],
+        }
 
 
 # ── Annotation Queue HTTP endpoints ──────────────────────────────────────

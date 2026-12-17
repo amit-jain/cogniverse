@@ -68,7 +68,7 @@ The Agents package (`cogniverse-agents`) provides concrete agent implementations
 6. **SearchAgent** - Enhanced with ensemble mode and RRF fusion for multi-profile queries
 7. **DetailedReportAgent** - Comprehensive report generation with VLM visual analysis
 8. **DocumentAgent** - Dual-strategy document search (visual ColPali + text semantic)
-9. **ImageSearchAgent** - Image similarity search using ColPali embeddings
+9. **ImageSearchAgent** - Image search on the tenant's photo profile
 10. **SummarizerAgent** - Intelligent summarization with thinking phase
 11. **AudioAnalysisAgent** - Audio search with Whisper transcription
 12. **TextAnalysisAgent** - Runtime-configurable text analysis with DSPy
@@ -2623,21 +2623,20 @@ for doc in result.results:
 
 **Location:** `libs/agents/cogniverse_agents/image_search_agent.py`
 
-Image similarity search using ColPali multi-vector embeddings. Uses the same approach as video frame search.
+Image search on the tenant's photo profile. `ImageSearchDeps.image_profile` and `image_schema` name it; the dispatcher fills them from `image_search_target` (`libs/runtime/cogniverse_runtime/agent_dispatcher.py`): the tenant's only deployed image profile, else `backend.default_profiles.image` among several, and the no-content reply when it has none.
 
 ```mermaid
 flowchart LR
-    Query["<span style='color:#000'>Text Query</span>"] --> Encode["<span style='color:#000'>ColPali Encoder</span>"]
-    Encode --> Search["<span style='color:#000'>Vespa Image Search</span>"]
-    Search --> Objects["<span style='color:#000'>Object Detection</span>"]
-    Objects --> Filter["<span style='color:#000'>Visual Filters</span>"]
-    Filter --> Results["<span style='color:#000'>Image Results</span>"]
+    Query["<span style='color:#000'>Text or photo query</span>"] --> Target["<span style='color:#000'>image_search_target</span>"]
+    Target --> Multi["<span style='color:#000'>Multi-vector profile<br/>ColPali encoder + MaxSim query</span>"]
+    Target --> Single["<span style='color:#000'>Single-vector profile<br/>shared search backend</span>"]
+    Multi --> Results["<span style='color:#000'>Image Results</span>"]
+    Single --> Results
 
     style Query fill:#90caf9,stroke:#1565c0,color:#000
-    style Encode fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style Search fill:#90caf9,stroke:#1565c0,color:#000
-    style Objects fill:#ffcc80,stroke:#ef6c00,color:#000
-    style Filter fill:#ffcc80,stroke:#ef6c00,color:#000
+    style Target fill:#ffcc80,stroke:#ef6c00,color:#000
+    style Multi fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Single fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Results fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
@@ -2647,21 +2646,16 @@ flowchart LR
 class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearchDeps])
 ```
 
-**Capabilities:**
-
-- Image similarity search using ColPali embeddings
-- Hybrid search (BM25 text + ColPali semantic)
-- Object and scene detection in results
-- Visual filtering support
+**Search paths:** a profile whose `embedding_type` is `multi_vector` (`image_colpali_mv`) is encoded by the agent's `query_encoder` and ranked by MaxSim in a query the agent builds. A `single_vector` profile (`image_embeddinggemma2_sv`) is searched through the shared search backend (`ImageSearchDeps.backend_type` / `backend_config`), which encodes the query with the profile's embedding service and builds its nearest-neighbour query.
 
 **Input Fields:**
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `query` | str | Search query |
-| `search_mode` | Optional[str] | `hybrid` (`hybrid_float_bm25`); `semantic` or unset ranks with the image profile's `default_ranking` |
+| `search_mode` | Optional[str] | `hybrid`: `hybrid_float_bm25` on a multi-vector profile, the schema's one `hybrid_*` ranking on a single-vector profile; `semantic` or unset ranks with the profile's `default_ranking` |
 | `limit` | int | Number of results (default: 20) |
-| `visual_filters` | Dict | Optional visual filters |
+| `visual_filters` | Dict | `detected_objects` / `detected_scenes` filters; multi-vector profiles only, a single-vector profile raises `ValueError` |
 
 **Output Fields:**
 
@@ -2674,17 +2668,17 @@ class ImageSearchAgent(A2AAgent[ImageSearchInput, ImageSearchOutput, ImageSearch
 
 | Method | Description |
 |-------|-------------|
-| `search_images(query, search_mode=None, limit=20, visual_filters=None)` | Text query encoded via `query_encoder.encode` |
+| `search_images(query, search_mode=None, limit=20, visual_filters=None)` | Text query |
 | `search_by_image(image_bytes, limit=20)` | Decodes raw bytes to a PIL image and runs image-to-image search; raises `ValueError` on empty or undecodable bytes rather than returning an empty result |
-| `find_similar_images(reference_image, limit=20)` | Same path from an already-decoded PIL image; both rank with the image profile's `default_ranking` |
+| `find_similar_images(reference_image, limit=20)` | Same path from an already-decoded PIL image; both rank with the profile's `default_ranking` |
 
-`_encode_image` delegates to `query_encoder.encode_image`, so the query image is embedded by the deployed encoder (the image profile's sidecar via `QueryEncoderFactory`) — the same model that embedded the stored images, which is what makes MaxSim between them meaningful. Query patches are not padded; MaxSim ranks over the real patch count, as on the text side.
+`_encode_image` delegates to `query_encoder.encode_image`, the model that embedded the stored images: ColPali patches for a multi-vector profile (not padded, so MaxSim ranks over the real patch count), and for `image_embeddinggemma2_sv` one vector from `EmbeddingGemma2QueryEncoder.encode_image`, which sends the photo as PNG to `vllm_omni_embed`.
 
-**Schema check:** with `ImageSearchDeps.deployed_image_schema` unset, the agent asks the metadata backend whether the tenant has deployed `image_colpali_mv`, resolving it with `BackendRegistry.get_metadata_backend(config_manager, schema_loader)` from the `config_manager` and `schema_loader` on its deps. An agent built without them raises (`AgentConfigurationError` / `ValueError`) instead of searching. `AudioAnalysisAgent` checks its audio schema the same way when `deployed_audio_schema` is unset. The dispatcher passes the verified state, so served requests skip the check.
+**Schema check:** with `ImageSearchDeps.deployed_image_schema` unset, the agent asks the metadata backend whether the tenant has deployed `image_schema`, resolving it with `BackendRegistry.get_metadata_backend(config_manager, schema_loader)` from the `config_manager` and `schema_loader` on its deps. An agent built without them raises (`AgentConfigurationError` / `ValueError`) instead of searching. `AudioAnalysisAgent` checks its audio schema the same way when `deployed_audio_schema` is unset. The dispatcher passes the verified state, so served requests skip the check.
 
-**Time budget:** each query runs on the `timeout` `image_colpali_mv` declares for its rank profile, read from the schema folder of `ImageSearchDeps.schema_loader` (a `FilesystemSchemaLoader`). A search without that loader raises `AgentConfigurationError`.
+**Time budget:** each multi-vector query runs on the `timeout` its schema declares for its rank profile, read from the schema folder of `ImageSearchDeps.schema_loader` (a `FilesystemSchemaLoader`). A search without that loader raises `AgentConfigurationError`.
 
-A chat client that sends a photo reaches this through the runtime: the gateway base64-encodes the photo into the dispatch context as `media_content_b64`, and `AgentDispatcher._execute_image_search_task(query, tenant_id, top_k, image_b64=...)` decodes it and calls `search_by_image`. Caption text is not mixed into an image query — the image profile's ranking expresses one query tensor, so a caption would silently override the visual match.
+A chat client that sends a photo reaches this through the runtime: the gateway base64-encodes the photo into the dispatch context as `media_content_b64`, and `AgentDispatcher._execute_image_search_task(query, tenant_id, top_k, image_b64=...)` decodes it and calls `search_by_image`. Caption text is not mixed into an image query — the image profile's ranking expresses one query, so a caption would silently override the visual match. A streamed image search (`create_streaming_agent`) builds the same agent; for a tenant without photos it raises `NothingToSearch` with the no-content reply.
 
 ---
 

@@ -125,6 +125,8 @@ def _image_agent(tenant_id, config_manager, schema_loader):
     return ImageSearchAgent(
         deps=ImageSearchDeps(
             tenant_id=tenant_id,
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
             config_manager=config_manager,
             schema_loader=schema_loader,
         )
@@ -191,7 +193,12 @@ def test_image_agent_without_a_config_manager_refuses_the_schema_check(
     registry, schema_loader
 ):
     agent = ImageSearchAgent(
-        deps=ImageSearchDeps(tenant_id="acme:images", schema_loader=schema_loader)
+        deps=ImageSearchDeps(
+            tenant_id="acme:images",
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
+            schema_loader=schema_loader,
+        )
     )
 
     with pytest.raises(
@@ -206,7 +213,12 @@ def test_image_agent_without_a_schema_loader_refuses_the_schema_check(
     registry, config_manager
 ):
     agent = ImageSearchAgent(
-        deps=ImageSearchDeps(tenant_id="acme:images", config_manager=config_manager)
+        deps=ImageSearchDeps(
+            tenant_id="acme:images",
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
+            config_manager=config_manager,
+        )
     )
 
     with pytest.raises(

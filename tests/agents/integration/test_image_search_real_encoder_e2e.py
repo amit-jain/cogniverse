@@ -164,6 +164,8 @@ def searchable_images(shared_memory_vespa, real_encoder):
         deps=ImageSearchDeps(
             vespa_endpoint=f"http://localhost:{http_port}",
             tenant_id=tenant,
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
             deployed_image_schema=True,
             encoder_config=shipped_profiles_config(),
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

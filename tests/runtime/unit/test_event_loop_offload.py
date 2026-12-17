@@ -886,7 +886,13 @@ async def test_image_search_backend_resolution_offloaded(monkeypatch):
     from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 
     backend = _media_backend(monkeypatch)
+    shipped_backend = json.loads(Path("configs/config.json").read_text())["backend"]
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.get_config",
+        lambda **kwargs: {"backend": shipped_backend},
+    )
     d = object.__new__(AgentDispatcher)
+    d._config_manager = MagicMock()
     result = {}
 
     async def _run():
@@ -894,7 +900,10 @@ async def test_image_search_backend_resolution_offloaded(monkeypatch):
 
     ticks = await _ticks_during(_run)
     assert ticks >= 10, f"only {ticks} ticks — get_backend ran on the event loop"
-    assert backend.schema_exists.call_args.args == ("image_colpali_mv", "acme:acme")
+    assert [c.args for c in backend.schema_exists.call_args_list] == [
+        ("image_colpali_mv", "acme:acme"),
+        ("image_embeddinggemma2_sv", "acme:acme"),
+    ]
     assert result == {
         "status": "success",
         "agent": "image_search_agent",

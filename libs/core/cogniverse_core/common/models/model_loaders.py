@@ -1049,18 +1049,24 @@ class _EmbeddingGemma2Remote:
     def embed_image(self, image_path: Path) -> np.ndarray:
         """One image's vector, from the file's bytes as stored. A single
         attempt: ingestion retries a failed image itself."""
+        return self.embed_image_bytes(
+            image_path.read_bytes(),
+            mimetypes.guess_type(image_path.name)[0] or "image/jpeg",
+        )
+
+    def embed_image_bytes(self, data: bytes, mime: str) -> np.ndarray:
+        """One image's vector from its encoded bytes. A single attempt."""
         if "image" not in self.modalities:
             raise ValueError(
                 "embeddinggemma2 embeds an image only for a profile whose "
                 f"modalities include 'image', got {list(self.modalities)}"
             )
-        mime = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
-        data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        encoded = base64.b64encode(data).decode("ascii")
         return self.client.embed_messages(
             [
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:{mime};base64,{data}"},
+                    "image_url": {"url": f"data:{mime};base64,{encoded}"},
                 }
             ],
             timeout=SEGMENT_EMBED_TIMEOUT_S,

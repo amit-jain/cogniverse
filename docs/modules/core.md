@@ -1130,7 +1130,7 @@ QueryEncoderFactory.get_supported_profiles(config=system_config)
 | `ColPaliFamilyQueryEncoder` | ColPali, ColQwen, ColSmol | 320-d patch multi-vector; local or remote (`inference_service_url`) |
 | `ColPaliQueryEncoder(...)` / `ColQwenQueryEncoder(...)` | — | Thin factory functions over `ColPaliFamilyQueryEncoder` with `model_loader="colpali"`/`"colqwen"` |
 | `ClapTextQueryEncoder` | CLAP | Single-vector 512-d; remote via the `clap_embed` sidecar's `/embed/text`; text in the space of the stored acoustic embeddings |
-| `EmbeddingGemma2QueryEncoder` | EmbeddingGemma 2 | Single-vector 768-d; remote via `vllm_omni_embed` with the `task: search result | query: ` prompt; built for `model_loader: embeddinggemma2` profiles and as the service text encoder for fields `vllm_omni_embed` embeds |
+| `EmbeddingGemma2QueryEncoder` | EmbeddingGemma 2 | Single-vector 768-d; remote via `vllm_omni_embed` with the `task: search result | query: ` prompt; built for `model_loader: embeddinggemma2` profiles and as the service text encoder for fields `vllm_omni_embed` embeds; `encode_image(image)` embeds a query photo (sent as PNG) for photo-to-photo search |
 
 `QueryEncoderFactory.create_for_profile(profile, profile_config, config)` is
 the one place a profile becomes a query encoder; `create_encoder` looks the
@@ -2732,8 +2732,9 @@ task prefixes on text only). The server reads at most 32 frames of a video
 `embed_audio_clip(path)` embeds a whole clip as the normalized mean of its
 `audio_windows` (consecutive spans of at most 10 s), and `embed_text(query)` a
 query with the retrieval prompt, in one attempt. `embed_image(path)` sends one image's bytes
-as stored, in one attempt, and raises `ValueError` for a profile whose
-`modalities` lack `image`.
+as stored, and `embed_image_bytes(data, mime)` encoded bytes it is given, each in
+one attempt; both raise `ValueError` for a profile whose `modalities` lack
+`image`.
 
 ### RemoteGlinerClient (model_loaders.py)
 

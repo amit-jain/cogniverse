@@ -87,6 +87,8 @@ def _image_agent(encoder_config):
         deps=ImageSearchDeps(
             vespa_endpoint="http://localhost:8080",
             tenant_id="acme:acme",
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
             encoder_config=encoder_config,
         )
     )

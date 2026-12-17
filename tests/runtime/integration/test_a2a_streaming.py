@@ -881,14 +881,14 @@ class TestImageSearchAgentStreaming:
             "image_colpali_mv", STREAM_TENANT
         )
 
+        colpali = shipped_profile(profile_type="image", embedding_type="multi_vector")
         agent = ImageSearchAgent(
             deps=ImageSearchDeps(
                 vespa_endpoint=f"http://localhost:{vespa_instance['http_port']}",
                 tenant_id=STREAM_TENANT,
                 encoder_config=get_config(STREAM_TENANT, config_manager),
-                image_profile=shipped_profile(
-                    profile_type="image", embedding_type="multi_vector"
-                ).profile_name,
+                image_profile=colpali.profile_name,
+                image_schema=colpali.schema_name,
                 deployed_image_schema=content_schemas["image_schema_exists"],
                 schema_loader=schema_loader,
             )

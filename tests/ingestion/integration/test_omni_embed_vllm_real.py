@@ -53,6 +53,7 @@ pytestmark = [
 
 MODEL = "google/embeddinggemma-2"
 SNOW_CLIP = Path("data/testset/evaluation/sample_videos/v_-IMXSEIabMM.mp4")
+BUNNY_CLIP = Path("data/testset/evaluation/sample_videos/big_buck_bunny_clip.mp4")
 NEAR = "people shoveling snow after a snowstorm"
 FAR = "a dog catching a frisbee on a sunny beach"
 
@@ -175,6 +176,34 @@ def test_each_modality_lands_in_the_query_space(omni_url, modalities):
     assert chunk.shape == (768,)
     assert float(np.linalg.norm(chunk)) == pytest.approx(1.0, abs=1e-5)
     assert float(chunk @ near) > float(chunk @ far)
+
+
+def _frame(video: Path, at: float, out: Path) -> Path:
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", f"{at}", "-i", str(video)]
+        + ["-frames:v", "1", "-q:v", "3", "-y", str(out)],
+        check=True,
+    )
+    return out
+
+
+def test_a_query_photo_lands_on_its_stored_photo(omni_url, tmp_path):
+    from PIL import Image
+
+    snow = _frame(SNOW_CLIP, 2.0, tmp_path / "snow.jpg")
+    bunny = _frame(BUNNY_CLIP, 30.0, tmp_path / "bunny.jpg")
+    stored = _wrapper(omni_url, ["image"])
+    stored_snow, stored_bunny = stored.embed_image(snow), stored.embed_image(bunny)
+
+    query = EmbeddingGemma2QueryEncoder(omni_url).encode_image(Image.open(snow))
+
+    assert query.shape == (768,)
+    # The query photo is re-sent as PNG, so it matches its stored JPEG to
+    # within the re-encoding.
+    assert round(float(query @ stored_snow), 4) >= 0.99
+    assert float(query @ stored_snow) > float(query @ stored_bunny)
+    near = EmbeddingGemma2QueryEncoder(omni_url).encode(NEAR)
+    assert float(near @ stored_snow) > float(near @ stored_bunny)
 
 
 def test_query_vectors_match_the_sentence_transformers_reference(omni_url):

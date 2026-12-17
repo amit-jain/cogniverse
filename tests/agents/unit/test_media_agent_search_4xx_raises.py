@@ -16,7 +16,7 @@ import pytest
 
 from cogniverse_agents.audio_analysis_agent import AudioAnalysisAgent
 from cogniverse_agents.document_agent import DocumentAgent
-from cogniverse_agents.image_search_agent import ImageSearchAgent
+from cogniverse_agents.image_search_agent import ImageSearchAgent, ImageSearchDeps
 from cogniverse_agents.search.vespa_query import VespaSearchError
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from tests.fixtures.shipped_config import shipped_profiles_config
@@ -66,11 +66,16 @@ class _Enc:
 
 @pytest.mark.asyncio
 async def test_image_search_raises_on_4xx(patch_vespa_400):
-    agent = ImageSearchAgent.__new__(ImageSearchAgent)
-    agent._tenant_id = "acme:acme"
-    agent._deployed_image_schema = True
-    agent._vespa_endpoint = "http://vespa:8080"
-    agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+    agent = ImageSearchAgent(
+        deps=ImageSearchDeps(
+            tenant_id="acme:acme",
+            vespa_endpoint="http://vespa:8080",
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
+            deployed_image_schema=True,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+    )
     with pytest.raises(VespaSearchError, match="400"):
         await agent._search_vespa(
             query_embedding=np.zeros((2, 3), dtype=np.float32),

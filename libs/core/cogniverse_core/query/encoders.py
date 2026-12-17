@@ -242,7 +242,7 @@ class EmbeddingGemma2QueryEncoder(QueryEncoder):
                 "model_name": model_name,
                 "embedding_type": "single_vector",
                 "model_loader": "embeddinggemma2",
-                "modalities": ["video", "audio"],
+                "modalities": ["video", "audio", "image"],
                 "remote_inference_url": inference_service_url,
             },
             logger,
@@ -250,6 +250,15 @@ class EmbeddingGemma2QueryEncoder(QueryEncoder):
 
     def encode(self, query: str) -> np.ndarray:
         return self._loader.embed_text(query)
+
+    def encode_image(self, image) -> np.ndarray:
+        """A query photo's vector, embedded as the stored photos are. ``image``
+        is a PIL image, sent as PNG."""
+        import io
+
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return self._loader.embed_image_bytes(buffer.getvalue(), "image/png")
 
     def get_embedding_dim(self) -> int:
         return self.embedding_dim

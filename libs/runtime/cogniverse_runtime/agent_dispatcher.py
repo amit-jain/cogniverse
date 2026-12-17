@@ -952,6 +952,34 @@ def audio_search_target(
     }
 
 
+def image_search_target(
+    backend_config: Dict[str, Any], is_deployed: Callable[[str], bool]
+) -> Optional[Dict[str, str]]:
+    """The photo profile a photo search runs on, with its schema.
+
+    The tenant's only deployed image profile, else
+    ``backend.default_profiles.image`` among several (``select_type_profile``);
+    None when the tenant has deployed no image profile.
+    """
+    from cogniverse_foundation.config.utils import select_type_profile
+
+    deployed = {
+        name: config
+        for name, config in (backend_config.get("profiles") or {}).items()
+        if config.get("type") == "image"
+        and is_deployed(config.get("schema_name", name))
+    }
+    if not deployed:
+        return None
+    profile = select_type_profile(
+        deployed, backend_config.get("default_profiles") or {}, "image"
+    )
+    return {
+        "image_profile": profile,
+        "image_schema": deployed[profile].get("schema_name", profile),
+    }
+
+
 class AgentDispatcher:
     """Routes agent tasks to the correct in-process agent implementation.
 
@@ -3296,8 +3324,20 @@ class AgentDispatcher:
                 ),
             )
 
+        if capabilities & {"image_search", "visual_analysis"}:
+            from cogniverse_agents.image_search_agent import ImageSearchInput
+            from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+            agent = await self._photo_search_agent(tenant_id)
+            if agent is None:
+                raise NothingToSearch(self._no_photos_reply(tenant_id))
+            agent.telemetry_manager = get_telemetry_manager()
+            return agent, typed_input_from_context(
+                ImageSearchInput, query=query, tenant_id=tenant_id, context=context
+            )
+
         # Generic fallback: any registered agent that follows the
-        # Agent/Deps/Input convention (image/audio/document search, entity
+        # Agent/Deps/Input convention (audio/document search, entity
         # extraction, query enhancement, profile selection, …) streams via the
         # base framework. Construct it exactly as the non-streaming generic
         # path does so streaming and non-streaming stay in lockstep.
@@ -3344,7 +3384,7 @@ class AgentDispatcher:
         gliner_url = self._resolve_gliner_url()
         if gliner_url and "gliner_inference_url" in deps_cls.model_fields:
             deps_kwargs["gliner_inference_url"] = gliner_url
-        # Search-backed agents (image/audio/document) read deps.vespa_endpoint
+        # Search-backed agents (audio/document) read deps.vespa_endpoint
         # and deps.tenant_id — the latter is carried as an extra field on Deps
         # configured with ``extra="allow"``, so pass it whenever the Deps either
         # declares it or accepts extras.
@@ -5178,6 +5218,68 @@ class AgentDispatcher:
             get_config, SYSTEM_TENANT_ID, self._config_manager
         )
 
+    @staticmethod
+    def _no_photos_reply(tenant_id: str) -> Dict[str, Any]:
+        return {
+            "status": "success",
+            "agent": "image_search_agent",
+            "message": f"No image content indexed for tenant '{tenant_id}'",
+            "results_count": 0,
+            "results": [],
+        }
+
+    async def _photo_search_agent(self, tenant_id: str):
+        """The ImageSearchAgent on the tenant's photo profile
+        (``image_search_target``), or None when the tenant has deployed none.
+
+        Tenant schemas deploy on first ingest, so a tenant that never ingested
+        images has no image schema. That is a no-content answer; a registry
+        lookup failure raises and is not read as one.
+        """
+        from cogniverse_agents.image_search_agent import (
+            ImageSearchAgent,
+            ImageSearchDeps,
+        )
+        from cogniverse_foundation.config.utils import get_config
+        from cogniverse_runtime.admin.tenant_manager import get_backend
+        from cogniverse_vespa.config_utils import calculate_config_port
+
+        backend_config = (
+            await asyncio.to_thread(
+                get_config, tenant_id=tenant_id, config_manager=self._config_manager
+            )
+        ).get("backend", {})
+        sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
+        backend = await asyncio.to_thread(get_backend)
+        target = await asyncio.to_thread(
+            image_search_target,
+            backend_config,
+            lambda schema: backend.schema_exists(schema, tenant_id),
+        )
+        if target is None:
+            return None
+
+        vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
+        return ImageSearchAgent(
+            deps=ImageSearchDeps(
+                vespa_endpoint=vespa_endpoint,
+                tenant_id=tenant_id,
+                encoder_config=await self._build_encoder_config(),
+                deployed_image_schema=True,
+                schema_loader=self._schema_loader,
+                config_manager=self._config_manager,
+                backend_type=sys_cfg.search_backend,
+                backend_config={
+                    "url": sys_cfg.backend_url,
+                    "port": sys_cfg.backend_port,
+                    "config_port": calculate_config_port(sys_cfg.backend_port),
+                    "schema_name": target["image_schema"],
+                    "backend": backend_config,
+                },
+                **target,
+            )
+        )
+
     async def _execute_image_search_task(
         self,
         query: str,
@@ -5185,47 +5287,21 @@ class AgentDispatcher:
         top_k: int,
         image_b64: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Search images by text, or by the CONTENT of a supplied query image.
+        """Search images by text, or by the CONTENT of a supplied query image,
+        on the tenant's photo profile.
 
         When ``image_b64`` is present (a chat client sent a photo) the image
-        itself is the query: it is embedded with the same ColPali model that
-        embedded the stored images and matched by MaxSim. Any caption text is
-        not mixed in — the image profile's ranking expresses one query tensor,
-        so a caption would silently override the visual match.
+        itself is the query: it is embedded with the model that embedded the
+        stored images. Any caption text is not mixed in — the image profile's
+        ranking expresses one query, so a caption would silently override the
+        visual match.
         """
         import base64
         import binascii
 
-        from cogniverse_agents.image_search_agent import (
-            ImageSearchAgent,
-            ImageSearchDeps,
-        )
-        from cogniverse_runtime.admin.tenant_manager import get_backend
-
-        # Tenant schemas deploy on first ingest, so a tenant that never
-        # ingested images has no image_colpali_mv schema. That is a no-content
-        # answer; a registry lookup failure raises and is not read as one.
-        backend = await asyncio.to_thread(get_backend)
-        if not await asyncio.to_thread(
-            backend.schema_exists, "image_colpali_mv", tenant_id
-        ):
-            return {
-                "status": "success",
-                "agent": "image_search_agent",
-                "message": f"No image content indexed for tenant '{tenant_id}'",
-                "results_count": 0,
-                "results": [],
-            }
-
-        vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
-        deps = ImageSearchDeps(
-            vespa_endpoint=vespa_endpoint,
-            tenant_id=tenant_id,
-            encoder_config=await self._build_encoder_config(),
-            deployed_image_schema=True,
-            schema_loader=self._schema_loader,
-        )
-        agent = ImageSearchAgent(deps=deps)
+        agent = await self._photo_search_agent(tenant_id)
+        if agent is None:
+            return self._no_photos_reply(tenant_id)
 
         if image_b64:
             try:
