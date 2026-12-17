@@ -275,6 +275,10 @@ class SearchInput(AgentInput):
     image_filename: Optional[str] = Field(None, description="Image filename")
     start_date: Optional[str] = Field(None, description="Start date filter")
     end_date: Optional[str] = Field(None, description="End date filter")
+    filters: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Field values every result holds: a field name to its value",
+    )
 
     # RLM configuration for A/B testing
     rlm: Optional[RLMOptions] = Field(
@@ -1509,10 +1513,11 @@ class SearchAgent(
                     "type": modality,
                     "query_encoder": query_encoder,
                     "top_k": top_k * 2,  # Fetch 2x results for better fusion
-                    "filters": self._build_date_filter(
-                        kwargs.get("start_date"), kwargs.get("end_date")
-                    )
-                    or None,
+                    "filters": self._search_filters(
+                        kwargs.get("start_date"),
+                        kwargs.get("end_date"),
+                        kwargs.get("filters"),
+                    ),
                     "strategy": leg.strategy,
                     "profile": profile_name,
                     "tenant_id": tenant_id,
@@ -1673,6 +1678,21 @@ class SearchAgent(
             rng["lte"] = _epoch_ms(end_date)
         return {"creation_timestamp": rng} if rng else {}
 
+    @classmethod
+    def _search_filters(
+        cls,
+        start_date: Optional[str],
+        end_date: Optional[str],
+        fields: Optional[Dict[str, str]],
+    ) -> Optional[Dict[str, Any]]:
+        """The backend filters of one search: the ``creation_timestamp``
+        range of ``start_date`` and ``end_date``, and each of ``fields`` held
+        to its value. None when there are none."""
+        return {
+            **cls._build_date_filter(start_date, end_date),
+            **(fields or {}),
+        } or None
+
     def _search_by_text(
         self,
         query: str,
@@ -1713,10 +1733,11 @@ class SearchAgent(
                 "type": modality,
                 "query_encoder": self._shared_query_encoder(),
                 "top_k": top_k,
-                "filters": self._build_date_filter(
-                    kwargs.get("start_date"), kwargs.get("end_date")
-                )
-                or None,
+                "filters": self._search_filters(
+                    kwargs.get("start_date"),
+                    kwargs.get("end_date"),
+                    kwargs.get("filters"),
+                ),
                 "strategy": kwargs.get("ranking"),
                 "profile": self.active_profile,
                 "tenant_id": tenant_id,
@@ -1841,10 +1862,11 @@ class SearchAgent(
                 "type": modality,
                 "query_embeddings": query_embeddings,
                 "top_k": top_k,
-                "filters": self._build_date_filter(
-                    kwargs.get("start_date"), kwargs.get("end_date")
-                )
-                or None,
+                "filters": self._search_filters(
+                    kwargs.get("start_date"),
+                    kwargs.get("end_date"),
+                    kwargs.get("filters"),
+                ),
                 "strategy": kwargs.get("ranking"),
                 "profile": self.active_profile,
                 "tenant_id": tenant_id,
@@ -1945,10 +1967,11 @@ class SearchAgent(
                 "type": modality,
                 "query_embeddings": query_embeddings,
                 "top_k": top_k,
-                "filters": self._build_date_filter(
-                    kwargs.get("start_date"), kwargs.get("end_date")
-                )
-                or None,
+                "filters": self._search_filters(
+                    kwargs.get("start_date"),
+                    kwargs.get("end_date"),
+                    kwargs.get("filters"),
+                ),
                 "strategy": kwargs.get("ranking"),
                 "profile": self.active_profile,
                 "tenant_id": tenant_id,
@@ -2142,6 +2165,9 @@ class SearchAgent(
                     rrf_k=rrf_k,
                     ranking_strategy=search_params.ranking_strategy
                     or kwargs.get("ranking"),
+                    filters=self._search_filters(
+                        search_params.start_date, search_params.end_date, None
+                    ),
                 )
                 variant_names = [v["name"] for v in context.query_variants]
                 logger.info(
@@ -2224,6 +2250,7 @@ class SearchAgent(
         top_k: int,
         rrf_k: int,
         ranking_strategy: str,
+        filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search each query variant in parallel and fuse results with RRF.
@@ -2236,6 +2263,7 @@ class SearchAgent(
             top_k: Number of final results to return
             rrf_k: RRF constant for fusion
             ranking_strategy: Backend ranking strategy
+            filters: Backend filters every variant's search runs under
 
         Returns:
             Fused results ranked by RRF score
@@ -2255,6 +2283,7 @@ class SearchAgent(
                 top_k=top_k,
                 rrf_k=rrf_k,
                 ranking_strategy=ranking_strategy,
+                filters=filters,
             )
             _record_search_results(span, self.active_profile, tenant_id, fused)
             return fused
@@ -2268,9 +2297,11 @@ class SearchAgent(
         top_k: int,
         rrf_k: int,
         ranking_strategy: str,
+        filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        """Search each query variant in parallel and fuse the results on the
-        field the active profile's hits fuse on (``result_fusion_field``)."""
+        """Search each query variant in parallel under ``filters`` and fuse
+        the results on the field the active profile's hits fuse on
+        (``result_fusion_field``)."""
         import concurrent.futures
 
         profile_config = (
@@ -2300,7 +2331,7 @@ class SearchAgent(
                     "type": modality,
                     "query_encoder": query_encoder,
                     "top_k": top_k * 2,
-                    "filters": None,
+                    "filters": filters,
                     "strategy": ranking_strategy,
                     "profile": self.active_profile,
                     "tenant_id": tenant_id,
@@ -2613,6 +2644,9 @@ class SearchAgent(
                     top_k=top_k,
                     rrf_k=input.rrf_k,
                     ranking_strategy=None,
+                    filters=self._search_filters(
+                        input.start_date, input.end_date, input.filters
+                    ),
                 )
             except EncoderUnavailableError as exc:
                 raise await self._serving_paused_or(exc) from exc
@@ -2643,6 +2677,7 @@ class SearchAgent(
                     rrf_k=input.rrf_k,
                     start_date=input.start_date,
                     end_date=input.end_date,
+                    filters=input.filters,
                     leg_deadline=(
                         None
                         if input.deadline_s is None
@@ -2667,6 +2702,7 @@ class SearchAgent(
                 tenant_id=tenant_id,
                 modality=modality,
                 top_k=top_k,
+                filters=input.filters,
             )
         elif input.image_data:
             # Image-based search
@@ -2677,6 +2713,7 @@ class SearchAgent(
                 tenant_id=tenant_id,
                 modality=modality,
                 top_k=top_k,
+                filters=input.filters,
             )
         else:
             # Text-based search. The rewrite is the same one the ensemble runs,
@@ -2702,6 +2739,7 @@ class SearchAgent(
                         top_k=top_k,
                         start_date=input.start_date,
                         end_date=input.end_date,
+                        filters=input.filters,
                     )
                 except EncoderUnavailableError as exc:
                     raise await self._serving_paused_or(exc) from exc

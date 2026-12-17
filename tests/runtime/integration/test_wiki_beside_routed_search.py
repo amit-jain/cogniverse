@@ -47,6 +47,7 @@ from cogniverse_foundation.config.unified_config import (
 from cogniverse_foundation.config.utils import get_config
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
+    CITABLE_WIKI_FILTERS,
     GROUNDING_SEARCH_TIMEOUT_KEY,
     AgentDispatcher,
 )
@@ -133,8 +134,8 @@ ALPHA_DOCUMENTS = (
         ),
     },
 )
-# (query, response) of each session the tenant's wiki filed; the first is the
-# page that records the decision DOC_QUERY asks about.
+# (query, response) of each session saved on purpose in the tenant's wiki;
+# the first is the page that records the decision DOC_QUERY asks about.
 ALPHA_PAGES = (
     (
         "which snow footage did we pick for the safety reel",
@@ -179,6 +180,22 @@ BETA_PAGES = (
     (
         "when is the tide table printed",
         "The tide table is printed every March for the harbour office.",
+    ),
+)
+# (query, answer) of a reply the dispatcher filed in the tenant's wiki: an
+# earlier answer to DOC_QUERY, worded to match it better than any saved page.
+ALPHA_FILED = (
+    (
+        DOC_QUERY,
+        "We picked the drone pass over the blizzard convoy for the safety reel "
+        "snow footage.",
+    ),
+)
+BETA_FILED = (
+    (
+        DOC_QUERY,
+        "No snow footage was picked for a safety reel; the poster uses a "
+        "lighthouse photograph.",
     ),
 )
 NO_WIKI_DOCUMENTS = tuple(
@@ -233,6 +250,7 @@ class Stack:
     adapters: object
     denseon: object
     pages: dict
+    filed: dict
     wiki_managers: object
 
 
@@ -334,11 +352,13 @@ def beside_vespa():
 
 
 def _seed_tenant(
-    stack_parts: dict, tenant_id: str, documents: tuple, pages: tuple
-) -> list:
+    stack_parts: dict, tenant_id: str, documents: tuple, pages: tuple, filed: tuple
+) -> tuple:
     """The tenant's profiles, its deployed schemas, its documents fed through
-    its ingestion backend and its wiki sessions filed by the production
-    WikiManager. Returns the filed pages' ids, in filing order."""
+    its ingestion backend, and its wiki sessions written by the production
+    WikiManager: ``pages`` saved on purpose, ``filed`` filed as replies.
+    Returns the saved pages' ids and the filed pages' ids, each in writing
+    order."""
     from cogniverse_runtime.ingestion.processors.embedding_generator.backend_factory import (  # noqa: E501
         BackendFactory,
     )
@@ -373,24 +393,35 @@ def _seed_tenant(
         len(documents),
         [],
     )
-    page_ids = []
+    page_ids, filed_ids = [], []
     if pages:
         wiki = stack_parts["wiki_managers"](tenant_id)
         page_ids = [
-            wiki.file_answer(
+            wiki.save_session(
                 query=query,
-                answer=response,
-                sources=[],
+                response=response,
+                entities=[],
                 agent_name="summarizer_agent",
             ).doc_id
             for query, response in pages
         ]
+        filed_ids = [
+            wiki.file_answer(
+                query=query,
+                answer=answer,
+                sources=[],
+                agent_name="summarizer_agent",
+            ).doc_id
+            for query, answer in filed
+        ]
     http_port = stack_parts["http_port"]
     _wait_for_documents(http_port, f"{DOCUMENT_SCHEMA}_{safe}", len(documents))
     if pages:
-        # The sessions and the index page the last filing rebuilt.
-        _wait_for_documents(http_port, f"{WIKI_SCHEMA}_{safe}", len(pages) + 1)
-    return page_ids
+        # The sessions and the index page the last write rebuilt.
+        _wait_for_documents(
+            http_port, f"{WIKI_SCHEMA}_{safe}", len(pages) + len(filed) + 1
+        )
+    return page_ids, filed_ids
 
 
 @pytest.fixture(scope="module")
@@ -445,12 +476,14 @@ def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
         ),
     }
     try:
-        pages = {
-            tenant_id: _seed_tenant(stack_parts, tenant_id, documents, tenant_pages)
-            for tenant_id, documents, tenant_pages in (
-                (ALPHA, ALPHA_DOCUMENTS, ALPHA_PAGES),
-                (BETA, BETA_DOCUMENTS, BETA_PAGES),
-                (NO_WIKI, NO_WIKI_DOCUMENTS, ()),
+        seeded = {
+            tenant_id: _seed_tenant(
+                stack_parts, tenant_id, documents, tenant_pages, tenant_filed
+            )
+            for tenant_id, documents, tenant_pages, tenant_filed in (
+                (ALPHA, ALPHA_DOCUMENTS, ALPHA_PAGES, ALPHA_FILED),
+                (BETA, BETA_DOCUMENTS, BETA_PAGES, BETA_FILED),
+                (NO_WIKI, NO_WIKI_DOCUMENTS, (), ()),
             )
         }
         for tenant_id in (ALPHA, BETA):
@@ -461,7 +494,8 @@ def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
             schema_loader=schema_loader,
             adapters=adapters,
             denseon=served_semantic_embedder,
-            pages=pages,
+            pages={tenant_id: saved for tenant_id, (saved, _) in seeded.items()},
+            filed={tenant_id: filed for tenant_id, (_, filed) in seeded.items()},
             wiki_managers=stack_parts["wiki_managers"],
         )
     finally:
@@ -607,7 +641,12 @@ async def test_a_query_routed_to_documents_also_reads_the_wiki(stack):
     dispatcher = _dispatcher(stack, _RecordingDispatcher)
     documents = await dispatcher._execute_document_search_task(DOC_QUERY, ALPHA, 10)
     wiki = await dispatcher._execute_search_task(
-        DOC_QUERY, ALPHA, 3, modality="wiki", agent_name="wiki_search_agent"
+        DOC_QUERY,
+        ALPHA,
+        3,
+        modality="wiki",
+        agent_name="wiki_search_agent",
+        filters=CITABLE_WIKI_FILTERS,
     )
     dispatcher.searches.clear()
 
@@ -627,11 +666,37 @@ async def test_a_query_routed_to_documents_also_reads_the_wiki(stack):
         "results": wiki["results"],
         "results_count": 3,
     }
-    assert _wiki_ids(reply["wiki"]["results"])[0] == decision
+    # The three slots hold the pages saved on purpose: the filed earlier answer
+    # to this query, which matches it best, and the index page are left out.
+    found = _wiki_ids(reply["wiki"]["results"])
+    assert (found[0], sorted(found[1:])) == (decision, sorted([hives, dredging]))
     assert sorted(dispatcher.searches) == [
         (ALPHA, "document", "document_agent", 10),
         (ALPHA, "wiki", "wiki_search_agent", 3),
     ]
+
+
+async def test_a_wiki_search_held_to_citable_pages_leaves_filed_ones_out_at_any_depth(
+    stack,
+):
+    dispatcher = _dispatcher(stack)
+    (filed,) = stack.filed[ALPHA]
+
+    beside = await dispatcher._search_beside("wiki", DOC_QUERY, ALPHA, 10, None, {})
+    unheld = await dispatcher._execute_search_task(
+        DOC_QUERY, ALPHA, 10, modality="wiki", agent_name="wiki_search_agent"
+    )
+
+    decision, hives, dredging = stack.pages[ALPHA]
+    found = _wiki_ids(beside["results"])
+    assert (found[0], sorted(found[1:])) == (decision, sorted([hives, dredging]))
+    # The same search without the hold ranks the filed answer first and finds
+    # the index page.
+    everything = _wiki_ids(unheld["results"])
+    assert (everything[0], sorted(everything)) == (
+        filed,
+        sorted([decision, hives, dredging, filed, "wiki_index_wikibeside_alpha"]),
+    )
 
 
 async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
@@ -647,7 +712,15 @@ async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
     assert reply["gateway"]["routed_to"] == "wiki_search_agent"
     assert dispatcher.searches == [(ALPHA, "wiki", "wiki_search_agent", 10)]
     assert reply["results"] == wiki["results"]
-    assert _wiki_ids(reply["results"])[0] == stack.pages[ALPHA][1]
+    # A query routed to the wiki finds every page, the filed ones and the
+    # index page included.
+    found = _wiki_ids(reply["results"])
+    assert (found[0], sorted(found)) == (
+        stack.pages[ALPHA][1],
+        sorted(
+            [*stack.pages[ALPHA], *stack.filed[ALPHA], "wiki_index_wikibeside_alpha"]
+        ),
+    )
 
 
 async def test_a_tenant_without_a_wiki_gets_the_routed_reply_alone(stack):
@@ -837,7 +910,12 @@ async def test_concurrent_gateway_calls_each_read_their_own_tenants_wiki(stack):
             DOC_QUERY, tenant_id, 10
         )
         wiki = await dispatcher._execute_search_task(
-            DOC_QUERY, tenant_id, 3, modality="wiki", agent_name="wiki_search_agent"
+            DOC_QUERY,
+            tenant_id,
+            3,
+            modality="wiki",
+            agent_name="wiki_search_agent",
+            filters=CITABLE_WIKI_FILTERS,
         )
         alone[tenant_id] = (_doc_ids(documents["results"]), _wiki_ids(wiki["results"]))
     dispatcher.armed = True
@@ -861,9 +939,7 @@ async def test_concurrent_gateway_calls_each_read_their_own_tenants_wiki(stack):
         alpha_decision,
     )
     assert sorted(alone[BETA][0]) == ["beta_poster_brief", "beta_tide_table"]
-    assert sorted(alone[BETA][1]) == sorted(
-        [beta_poster, beta_tides, "wiki_index_wikibeside_beta"]
-    )
+    assert sorted(alone[BETA][1]) == sorted([beta_poster, beta_tides])
 
 
 async def test_a_summary_for_a_wiki_tenant_grounds_on_the_routed_source_and_the_wiki(
@@ -902,7 +978,7 @@ async def test_a_summary_for_a_wiki_tenant_grounds_on_the_routed_source_and_the_
         [],
         [],
         # Every document window, and every wiki session with the index page.
-        len(ALPHA_DOCUMENTS) + len(ALPHA_PAGES) + 1,
+        len(ALPHA_DOCUMENTS) + len(ALPHA_PAGES) + len(ALPHA_FILED) + 1,
     )
 
 

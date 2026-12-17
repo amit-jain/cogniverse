@@ -683,6 +683,10 @@ def dispatched_query_rewrite_budget_s(search_budget_s: float) -> float:
 # Wiki hits a gateway reply routed to another source carries under "wiki".
 WIKI_BESIDE_TOP_K = 3
 
+# What a wiki search beside the routed one, or planned for an answer, is held
+# to: the pages saved on purpose, the only wiki pages an answer may cite.
+CITABLE_WIKI_FILTERS = {"origin": WIKI_ORIGIN_SAVED}
+
 # How much of an LM response the dispatcher logs when the adapter could not
 # turn it into the signature's outputs.
 GENERATION_FAILURE_LOGGED_CHARS = 500
@@ -3443,10 +3447,12 @@ class AgentDispatcher:
         modality: str = "video",
         search_deadline: Optional[float] = None,
         agent_name: str = "search_agent",
+        filters: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Search ``query`` on the tenant's default profile for ``modality``
         (the source the gateway routed it to), answering as ``agent_name``,
-        the search agent the request was dispatched to.
+        the search agent the request was dispatched to. Every hit holds each
+        field of ``filters`` at its value.
 
         ``search_deadline`` is the ``time.monotonic()`` instant the caller's
         budget ends; an ensemble returns the legs finished by then and names
@@ -3524,6 +3530,7 @@ class AgentDispatcher:
                 else max(search_deadline - time.monotonic(), 0.0)
             ),
             rlm=(context or {}).get("rlm"),
+            filters=dict(filters or {}),
         )
 
         # Bind the tenant-routed LM so the SearchAgent's DSPy query enhancement
@@ -4726,9 +4733,9 @@ class AgentDispatcher:
     ) -> Dict[str, Any]:
         """``source``'s search reply beside the routed search, searched within
         the tenant's grounding search budget, or ``{"degraded": reason}`` when
-        that search failed or overran. ``enrichment`` reaches the search
-        agent's search; a query it carries as already rewritten is searched as
-        it stands."""
+        that search failed or overran. A wiki search finds only the pages an
+        answer may cite. ``enrichment`` reaches the search agent's search; a
+        query it carries as already rewritten is searched as it stands."""
         from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
 
         timeout = None
@@ -4758,6 +4765,7 @@ class AgentDispatcher:
                     modality=source,
                     search_deadline=time.monotonic() + budget_s,
                     agent_name=RETRIEVAL_AGENT_OF_SOURCE[source],
+                    filters=CITABLE_WIKI_FILTERS if source == "wiki" else None,
                 )
         except Exception as exc:
             if timeout is not None and timeout.expired():

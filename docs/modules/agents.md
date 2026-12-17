@@ -2083,6 +2083,11 @@ does not state, and is never empty. A rewrite the orchestrator already made
 `SearchInput.rewrite_query` False the query is searched as asked and no rewrite
 is reported; a dispatched search sets it from the tenant's
 `RoutingConfigUnified.search_query_rewrite` (default `False`).
+
+Every backend search of a request runs under its `start_date`/`end_date`
+range on `creation_timestamp` and under `SearchInput.filters`, each field held
+to its value (`_search_filters`): the single-profile search, every ensemble
+leg and every query variant of a multi-query fusion.
 `SearchInput.query_rewrite_timeout_s` bounds the whole rewrite step and is the
 deadline its LM call carries, so no request reaches the router after the search
 has moved on; a rewrite that fails or overruns it searches the original query

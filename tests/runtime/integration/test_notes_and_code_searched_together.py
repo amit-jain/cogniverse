@@ -41,6 +41,7 @@ from cogniverse_foundation.config.unified_config import (
 from cogniverse_foundation.config.utils import get_config
 from cogniverse_runtime.admin import tenant_manager
 from cogniverse_runtime.agent_dispatcher import (
+    CITABLE_WIKI_FILTERS,
     CODE_SEARCH_PROFILE,
     AgentDispatcher,
     _flatten_search_hit,
@@ -679,7 +680,12 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
     notes = await _notes_alone(dispatcher, ALL_NOTES_QUERY, ALL)
     code = await _code_alone(dispatcher, ALL_NOTES_QUERY, ALL)
     wiki = await dispatcher._execute_search_task(
-        ALL_NOTES_QUERY, ALL, 3, modality="wiki", agent_name="wiki_search_agent"
+        ALL_NOTES_QUERY,
+        ALL,
+        3,
+        modality="wiki",
+        agent_name="wiki_search_agent",
+        filters=CITABLE_WIKI_FILTERS,
     )
     dispatcher.searches.clear()
 
@@ -702,7 +708,7 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
             "agent": "wiki_search_agent",
             "profile": WIKI_PROFILE,
             "results": wiki["results"],
-            "results_count": 3,
+            "results_count": 0,
         },
     }
     assert _tagged_ids(reply["results"]) == [
@@ -710,10 +716,10 @@ async def test_the_longer_list_continues_once_the_other_runs_out_beside_the_wiki
         ("code", TIDE_GAUGE),
         ("code", CRANE_SCHEDULE),
     ]
-    gauge_page, crane_page = stack.pages[ALL]
-    assert sorted(hit["id"] for hit in reply["wiki"]["results"]) == sorted(
-        [gauge_page, crane_page, "wiki_index_notescode_all"]
-    )
+    # The tenant's wiki holds filed replies and its index page, none of them a
+    # page an answer may cite, so the wiki search beside the routed one finds
+    # none.
+    assert reply["wiki"]["results"] == []
     assert sorted(dispatcher.searches) == [
         (ALL, "code", "code_search_agent", 10),
         (ALL, "document", "document_agent", 10),
@@ -1583,16 +1589,11 @@ async def test_the_planner_reads_the_wiki_beside_and_the_wiki_stays_its_own_bloc
     assert _planned(reply) == ("complex", "bound", "several", "search_plan_agent")
     assert (reply["wiki"]["agent"], reply["wiki"]["results_count"]) == (
         "wiki_search_agent",
-        3,
+        0,
     )
     [plan] = plans
     found = plan.split("[[ ## found ## ]]\n")[1].split("\n\n[[ ## collections")[0]
-    assert [line.split(": ")[0] for line in found.split("\n")] == [
-        "[1] document",
-        "[2] wiki",
-        "[3] wiki",
-        "[4] wiki",
-    ]
+    assert [line.split(": ")[0] for line in found.split("\n")] == ["[1] document"]
     assert found.split("\n")[0] == (
         "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
         "gauge service polls the harbour sensor every ninety seconds and keeps "
@@ -2124,13 +2125,9 @@ async def test_the_writer_and_the_second_plan_read_no_filed_or_index_page(stack)
         for hit in reply["results"]
         for flat in (_flatten_search_hit(hit),)
     ] == [("document", None, None)]
-    # The wiki pages found beside the routed search and by the planned one
-    # are none an answer may cite, so none is among the hits kept for it.
-    assert [
-        (flat.get("page_type"), flat.get("origin"))
-        for hit in reply["wiki"]["results"]
-        for flat in (_flatten_search_hit(hit),)
-    ] == [("session", "filed"), ("session", "filed"), ("index", None)]
+    # The wiki holds no page an answer may cite, so neither the wiki search
+    # beside the routed one nor the planned one finds any.
+    assert reply["wiki"]["results"] == []
     assert _section(prompts[1][1], "items") == [
         "[1] document: Harbour Office Notes - Harbour Office Notes. The tide "
         "gauge service polls the harbour sensor every ninety seconds and keeps "
@@ -2207,7 +2204,7 @@ async def test_a_saved_page_beside_the_routed_search_reaches_the_writer(stack):
         (flat.get("page_type"), flat.get("origin"))
         for hit in reply["wiki"]["results"]
         for flat in (_flatten_search_hit(hit),)
-    ] == [("session", "filed"), ("session", "saved"), ("session", "filed")]
+    ] == [("session", "saved")]
     assert reply["written"] == {
         "status": "written",
         "text": f"{serviced} [2]",
@@ -2503,7 +2500,7 @@ async def test_a_question_reads_the_saved_page_beside_its_search(stack):
         (flat.get("page_type"), flat.get("origin"))
         for hit in reply["wiki"]["results"]
         for flat in (_flatten_search_hit(hit),)
-    ] == [("session", "saved"), ("session", "filed"), ("index", None)]
+    ] == [("session", "saved")]
     assert reply["written"] == {
         "status": "written",
         "text": f"{serviced} [2]",

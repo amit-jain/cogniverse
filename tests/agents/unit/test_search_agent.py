@@ -1906,6 +1906,99 @@ class TestMultiQueryFusion:
             f"got rrf_k={captured_k[0]}"
         )
 
+    @staticmethod
+    def _filter_recording_backend(agent) -> list:
+        """Each search the agent runs, as (query, filters) of its query dict."""
+        searched: list = []
+
+        def search(query_dict):
+            searched.append((query_dict["query"], query_dict["filters"]))
+            return []
+
+        backend = Mock()
+        backend.search = search
+        agent._get_backend = lambda: backend
+        return searched
+
+    @pytest.mark.ci_fast
+    @pytest.mark.parametrize(
+        "variants",
+        [
+            [],
+            [
+                {"name": "original", "query": "robots playing soccer"},
+                {"name": "boolean_optimization", "query": "robots AND soccer"},
+            ],
+        ],
+        ids=["one_query", "query_variants"],
+    )
+    def test_every_search_of_a_request_runs_under_its_dates_and_field_filters(
+        self, agent_with_mock_backend, variants
+    ):
+        import asyncio
+
+        from cogniverse_agents.search_agent import SearchInput
+
+        agent = agent_with_mock_backend
+        searched = self._filter_recording_backend(agent)
+
+        asyncio.run(
+            agent._process_impl(
+                SearchInput(
+                    query="robots playing soccer",
+                    tenant_id="test_tenant",
+                    top_k=10,
+                    rewrite_query=False,
+                    enhanced_query="robots playing soccer",
+                    query_variants=variants,
+                    start_date="2024-01-01",
+                    filters={"origin": "saved"},
+                )
+            )
+        )
+
+        held = {"creation_timestamp": {"gte": 1704067200000}, "origin": "saved"}
+        assert sorted(searched, key=lambda search: search[0]) == [
+            (query, held)
+            for query in sorted(
+                [variant["query"] for variant in variants] or ["robots playing soccer"]
+            )
+        ]
+
+    @pytest.mark.ci_fast
+    def test_relationship_variants_search_under_the_requested_dates(
+        self, agent_with_mock_backend
+    ):
+        from cogniverse_agents.search_agent import SearchContext
+
+        agent = agent_with_mock_backend
+        searched = self._filter_recording_backend(agent)
+
+        agent.search_with_relationship_context(
+            SearchContext(
+                original_query="robots soccer",
+                enhanced_query="robots soccer (enhanced)",
+                entities=[],
+                relationships=[],
+                routing_metadata={"rrf_k": 60},
+                confidence=0.8,
+                query_variants=[
+                    {"name": "original", "query": "robots soccer"},
+                    {"name": "expansion", "query": "robots soccer (expanded)"},
+                ],
+            ),
+            tenant_id="test_tenant",
+            top_k=10,
+            start_date="2024-01-01",
+            end_date="2024-01-31",
+        )
+
+        held = {"creation_timestamp": {"gte": 1704067200000, "lte": 1706659200000}}
+        assert sorted(searched, key=lambda search: search[0]) == [
+            ("robots soccer", held),
+            ("robots soccer (expanded)", held),
+        ]
+
 
 @pytest.mark.unit
 class TestEnsembleVsFusionPaths:
@@ -3465,3 +3558,49 @@ class TestLazyQueryEncoder:
         assert builds == [("p_active", None)]
         assert all(encoder is seen[0] for encoder in seen)
         assert agent.content_processor.query_encoder is seen[0]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+class TestEnsembleLegsSearchUnderTheRequestFilters:
+    @patch("cogniverse_core.query.encoders.QueryEncoderFactory")
+    @patch("cogniverse_agents.search_agent.get_backend_registry")
+    @patch("cogniverse_foundation.config.utils.get_config")
+    async def test_every_leg_searches_under_the_dates_and_field_filters(
+        self,
+        mock_get_config,
+        mock_registry,
+        mock_encoder_factory,
+        monkeypatch,
+    ):
+        from types import SimpleNamespace
+
+        mock_get_config.return_value = _ensemble_search_config()
+        mock_registry.return_value.get_search_backend.return_value = Mock()
+        mock_encoder_factory.create_encoder.return_value = Mock()
+        agent = _capturing_agent(monkeypatch, {})
+        held_by_leg: dict = {}
+
+        def search(query_dict):
+            held_by_leg[query_dict["profile"]] = query_dict["filters"]
+            return []
+
+        agent._get_backend = lambda: SimpleNamespace(search=search)
+
+        output = await agent._process_impl(
+            SearchInput(
+                query=_ORIGINAL_QUERY,
+                tenant_id="acme:acme",
+                profiles=list(_ENSEMBLE_PROFILES),
+                top_k=10,
+                rewrite_query=False,
+                start_date="2024-01-01",
+                filters={"origin": "saved"},
+            )
+        )
+
+        assert output.search_mode == "ensemble"
+        assert held_by_leg == {
+            name: {"creation_timestamp": {"gte": 1704067200000}, "origin": "saved"}
+            for name in _ENSEMBLE_PROFILES
+        }

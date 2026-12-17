@@ -388,7 +388,10 @@ router's next-ranked source when the router did not bind the routed one, then th
     `No results found for '<query>'`) count the merged list. A degraded paired search leaves the routed reply as it is, with `searched_with`
     `{"source": "<source>", "degraded": ...}`.
   - The wiki's top three hits are under `wiki`: `{"agent": "wiki_search_agent", "profile", "results",
-    "results_count"}` in the search's own hit shape, or the degraded form.
+    "results_count"}` in the search's own hit shape, or the degraded form. The wiki search beside the
+    routed one, like a wiki search a plan adds, finds only the pages an answer may cite
+    (`CITABLE_WIKI_FILTERS`: `origin` `saved`), so the index page and filed replies never take a
+    slot; a query routed to the wiki searches every page.
 
   The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
   `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;
