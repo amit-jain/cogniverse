@@ -496,6 +496,7 @@ class TestSourceIdentityAttribute:
             "audio_content": "audio_id",
             "audio_embeddinggemma2": "audio_id",
             "code_lateon_mv": "code_id",
+            "document_embeddinggemma2_sv": "document_id",
             "document_text": "document_id",
             "document_text_pplx": "document_id",
             "document_visual": "document_id",
@@ -1263,6 +1264,7 @@ class TestSelectedDefaultVideoProfileFromTheConfigStore:
             "video": {"profile": MV_PROFILE},
         }
         config_manager.set_backend_config(deployment, tenant_id=SYSTEM_TENANT_ID)
+        stored = config_manager.get_backend_config(SYSTEM_TENANT_ID).default_profiles
         query = _mv_query(10, "bigcorpus")
         del query["profile"]
         before = len(proxy.requests)
@@ -1273,6 +1275,7 @@ class TestSelectedDefaultVideoProfileFromTheConfigStore:
             deployment.default_profiles = read_defaults
             config_manager.set_backend_config(deployment, tenant_id=SYSTEM_TENANT_ID)
 
+        assert stored["video"] == {"profile": MV_PROFILE}
         assert self._restricted_schemas(proxy, before) == [mv_corpus]
         assert [hit.document.metadata["source_id"] for hit in results] == [
             "bigdom",

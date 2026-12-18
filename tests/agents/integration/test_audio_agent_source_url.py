@@ -259,6 +259,7 @@ def _build_agent(audio_schema, config_manager) -> AudioAnalysisAgent:
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
             audio_profile="audio_clap_semantic",
+            audio_schema=BASE_SCHEMA,
             acoustic_service="clap_embed",
             tenant_id=TENANT,
             vespa_endpoint=f"http://localhost:{audio_schema['http_port']}",

@@ -578,6 +578,7 @@ def test_a_paused_encoder_degrades_its_legs_as_paused_until_the_resume(
     assert read_back == ServingPause(run=run, services=("vllm_asr", PAUSED_SERVICE))
     assert PAUSED_PROFILES == [
         "audio_embeddinggemma2",
+        "document_embeddinggemma2_sv",
         "image_embeddinggemma2_sv",
         "video_embeddinggemma2_sv_chunk_30s",
         "video_embeddinggemma2_sv_chunk_6s",
