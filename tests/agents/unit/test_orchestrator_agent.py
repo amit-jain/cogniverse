@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 import re
+import socket
 import threading
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
@@ -38,6 +39,7 @@ from cogniverse_core.events import (
     current_event_queue,
 )
 from cogniverse_foundation.config.unified_config import (
+    LLMConfig,
     LLMEndpointConfig,
     RoutingConfigUnified,
     SemanticRouterConfig,
@@ -2777,13 +2779,30 @@ class TestOrchestratorSemanticRouting:
             patcher.stop()
 
 
+def _dead_vespa_data_port() -> int:
+    """A data port with nothing listening on it or on its config port."""
+    from cogniverse_vespa.config_utils import calculate_config_port
+
+    while True:
+        with socket.socket() as data:
+            data.bind(("127.0.0.1", 0))
+            port = data.getsockname()[1]
+        if calculate_config_port(port) > 65535:
+            continue
+        with socket.socket() as config:
+            try:
+                config.bind(("127.0.0.1", calculate_config_port(port)))
+            except OSError:
+                continue
+        return port
+
+
 class TestEnsureMemoryForTenant:
     """Pin the orchestrator -> initialize_memory call contract.
 
-    The lazy per-tenant init swallows every exception ("continue without
-    memory"), so a kwarg that initialize_memory does not accept fails
-    silently for every tenant. autospec binds the real signature, making
-    a signature mismatch fail this test instead of only warning in logs.
+    autospec binds the real signature, so a kwarg initialize_memory does not
+    accept fails this test. A build that cannot complete raises, and the
+    tenant stays uninitialized so its next request builds again.
     """
 
     def _system_config(self) -> SystemConfig:
@@ -2823,8 +2842,8 @@ class TestEnsureMemoryForTenant:
         assert kwargs["tenant_id"] == "acme:prod"
         assert kwargs["agent_name"] == "orchestrator_agent"
 
-    def test_an_endpoint_without_api_base_skips_init_naming_the_key(
-        self, orchestrator_agent, caplog
+    def test_an_endpoint_without_api_base_refuses_init_naming_the_key(
+        self, orchestrator_agent
     ):
         orchestrator_agent._config_manager.get_system_config = Mock(
             return_value=self._system_config()
@@ -2843,25 +2862,93 @@ class TestEnsureMemoryForTenant:
                 return_value=bootstrap,
             ),
             patch.object(OrchestratorAgent, "initialize_memory", autospec=True) as init,
-            caplog.at_level(
-                logging.WARNING, logger="cogniverse_agents.orchestrator_agent"
-            ),
         ):
-            orchestrator_agent._ensure_memory_for_tenant("acme:prod")
+            with pytest.raises(ValueError) as refused:
+                orchestrator_agent._ensure_memory_for_tenant("acme:prod")
 
-        assert init.call_args_list == []
-        assert orchestrator_agent._memory_initialized_tenants == initialized_before
-        assert [
-            r.getMessage()
-            for r in caplog.records
-            if r.name == "cogniverse_agents.orchestrator_agent"
-        ] == [
-            "Memory initialization failed for tenant 'acme:prod': "
+        assert str(refused.value) == (
             "orchestrator_agent memory needs the LLM endpoint: set "
             "llm_config.primary.api_base or "
-            "llm_config.overrides.orchestrator_agent.api_base. "
-            "Continuing without memory support."
-        ]
+            "llm_config.overrides.orchestrator_agent.api_base"
+        )
+        assert init.call_args_list == []
+        assert orchestrator_agent._memory_initialized_tenants == initialized_before
+
+    def test_a_memory_build_against_a_dead_backend_raises_and_builds_again(
+        self, orchestrator_agent, caplog
+    ):
+        """The real Mem0 build against a Vespa that is not there: each call
+        raises naming the tenant, the tenant stays uninitialized, and the next
+        call builds again."""
+        from cogniverse_core.memory.manager import (
+            Mem0MemoryManager,
+            affirm_memory_profile,
+        )
+        from cogniverse_foundation.config.manager import ConfigManager
+        from cogniverse_vespa.config_utils import calculate_config_port
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        tenant = "deadbuild:probe"
+        port = _dead_vespa_data_port()
+        store = InMemoryConfigStore()
+        store.initialize()
+        config_manager = ConfigManager(store=store)
+        affirm_memory_profile(config_manager)
+        config_manager.set_system_config(
+            SystemConfig(inference_service_urls={"denseon": f"http://127.0.0.1:{port}"})
+        )
+        orchestrator_agent._config_manager = config_manager
+        llm = LLMConfig(
+            primary=LLMEndpointConfig(
+                model="openai/google/gemma-4-e4b-it",
+                api_base=f"http://127.0.0.1:{port}/v1",
+            )
+        )
+        bootstrap = MagicMock(backend_url="http://127.0.0.1", backend_port=port)
+        Mem0MemoryManager._instances.clear()
+        try:
+            with (
+                patch(
+                    "cogniverse_foundation.config.utils.ConfigUtils.get_llm_config",
+                    return_value=llm,
+                ),
+                patch(
+                    "cogniverse_foundation.config.bootstrap.BootstrapConfig"
+                    ".from_environment",
+                    return_value=bootstrap,
+                ),
+                caplog.at_level(
+                    logging.ERROR, logger="cogniverse_agents.memory_aware_mixin"
+                ),
+            ):
+                raised = []
+                for _ in range(2):
+                    with pytest.raises(RuntimeError) as failure:
+                        orchestrator_agent._ensure_memory_for_tenant(tenant)
+                    raised.append(str(failure.value))
+        finally:
+            Mem0MemoryManager._instances.clear()
+
+        assert (
+            raised
+            == [
+                f"orchestrator_agent memory for tenant '{tenant}' did not "
+                "initialize: Mem0 could not be built"
+            ]
+            * 2
+        )
+        assert tenant not in orchestrator_agent._memory_initialized_tenants
+        assert [
+            r.getMessage().split(": Max retries exceeded")[0]
+            for r in caplog.records
+            if r.name == "cogniverse_agents.memory_aware_mixin"
+        ] == [
+            "Failed to initialize memory for orchestrator_agent: Backend "
+            "deployment failed for schema 'agent_memories_deadbuild_probe': "
+            "Cannot enumerate Vespa-deployed schemas before deploy: "
+            "HTTPConnectionPool(host='127.0.0.1', "
+            f"port={calculate_config_port(port)})"
+        ] * 2
 
     def test_second_call_for_same_tenant_is_a_noop(self, orchestrator_agent):
         orchestrator_agent._memory_initialized_tenants.add("acme:prod")

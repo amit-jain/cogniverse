@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from contextlib import nullcontext
 
@@ -51,6 +52,14 @@ REMEMBERED_PLAN = (
 )
 
 
+def _build_outage(tenant: str) -> RuntimeError:
+    """What ``_init_memory_for_tenant_locked`` raises when Mem0 cannot be built."""
+    return RuntimeError(
+        f"orchestrator_agent memory for tenant '{tenant}' did not initialize: "
+        "Mem0 could not be built"
+    )
+
+
 class _Runtime:
     def __init__(self):
         self.calls: list[tuple[str, str, str]] = []
@@ -66,7 +75,10 @@ class _Runtime:
         self.dispatcher: AgentDispatcher | None = None
         self.agent: OrchestratorAgent | None = None
         self.plan_outcomes: list[str] = []
+        self.planned: list[tuple[str, str]] = []
         self.recall_error: Exception | None = None
+        self.memory_build_errors: dict[str, Exception] = {}
+        self.recalls_together: threading.Barrier | None = None
         self.planning_started = threading.Event()
         self.recall_waits_for_planning = False
 
@@ -117,6 +129,7 @@ async def runtime(monkeypatch):
             **planning,
         ):
             state.plan_outcomes.append(planning["past_outcomes"])
+            state.planned.append((query, planning["past_outcomes"]))
             return OrchestrationPlan(
                 query=query,
                 reasoning="two required sources",
@@ -140,7 +153,10 @@ async def runtime(monkeypatch):
             return AccumulatedEvidence(iterations_executed=1, exit_reason="sufficient")
 
         def _ensure_memory_for_tenant(self, tenant_id):
-            return None
+            if state.recalls_together is not None:
+                state.recalls_together.wait(10)
+            if tenant_id in state.memory_build_errors:
+                raise state.memory_build_errors[tenant_id]
 
         async def _tenant_planning(self, tenant_id):
             state.planning_started.set()
@@ -434,9 +450,13 @@ async def test_a_partial_orchestration_carries_its_answer_to_a2a(runtime):
 
 @pytest.mark.asyncio
 async def test_a_remembered_plan_reaches_the_next_plan_for_the_tenant(runtime):
-    await _process(runtime, "fine")
-    await _process(runtime, "fine")
+    first = await _process(runtime, "fine")
+    second = await _process(runtime, "fine")
 
+    assert [
+        response["orchestration_result"]["metadata"]["memory_recall_error"]
+        for response in (first, second)
+    ] == [None, None]
     assert runtime.plan_outcomes == ["", f"1. {REMEMBERED_PLAN}"]
 
 
@@ -461,15 +481,71 @@ async def test_recall_runs_while_the_tenants_agents_are_read(runtime):
     assert runtime.plan_outcomes == [""]
 
 
+@pytest.mark.parametrize("outage", ["search", "build"])
 @pytest.mark.asyncio
-async def test_an_unreachable_memory_fails_the_request_before_planning(runtime):
-    from cogniverse_agents.orchestrator_agent import OrchestratorInput
+async def test_an_unreachable_memory_plans_without_past_outcomes_and_says_so(
+    runtime, outage, caplog
+):
+    """Past outcomes only steer the planner: a memory outage, at the search or
+    at the tenant's first-touch build, plans without them and records why in
+    the response, so it never reads as a tenant with nothing remembered."""
+    if outage == "search":
+        runtime.recall_error = ConnectionError("mem0 vector store refused")
+        recorded = "ConnectionError: mem0 vector store refused"
+    else:
+        runtime.memory_build_errors[TENANT] = _build_outage(TENANT)
+        recorded = f"RuntimeError: {_build_outage(TENANT)}"
 
-    runtime.recall_error = ConnectionError("mem0 vector store refused")
+    with caplog.at_level(
+        logging.WARNING, logger="cogniverse_agents.orchestrator_agent"
+    ):
+        result = await _process(runtime, "fine")
 
-    with pytest.raises(ConnectionError) as failure:
-        await runtime.agent.process(OrchestratorInput(query="fine", tenant_id=TENANT))
+    assert result["status"] == "success"
+    assert result["answer"] == "first:fine\n\nsecond:fine"
+    assert result["orchestration_result"]["metadata"]["memory_recall_error"] == (
+        recorded
+    )
+    assert runtime.plan_outcomes == [""]
+    assert sorted(runtime.calls) == [
+        ("first", "fine", TENANT),
+        ("second", "fine", TENANT),
+    ]
+    assert runtime.memory_writes == [("fine", REMEMBERED_PLAN)]
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("Planning for tenant")
+    ] == [
+        f"Planning for tenant {TENANT} without past outcomes; memory recall "
+        f"failed: {recorded}"
+    ]
 
-    assert str(failure.value) == "mem0 vector store refused"
-    assert runtime.plan_outcomes == []
-    assert runtime.calls == []
+
+@pytest.mark.asyncio
+async def test_one_tenants_memory_outage_is_recorded_only_on_its_own_request(
+    runtime,
+):
+    """Two tenants recall at once, one with its memory down: only that
+    tenant's request records the outage, and the other plans from its memory."""
+    other = "prodfixagents:held"
+    await _process(runtime, "fine")
+    runtime.planned.clear()
+    runtime.memory_build_errors[other] = _build_outage(other)
+    runtime.recalls_together = threading.Barrier(2)
+
+    healthy, down = await asyncio.wait_for(
+        asyncio.gather(_post(runtime, "fine"), _post(runtime, "fine-down", other)),
+        20,
+    )
+    assert await drain_background_memory_writes(10.0) is True
+
+    assert (healthy["status"], down["status"]) == ("success", "success")
+    assert [
+        response["orchestration_result"]["metadata"]["memory_recall_error"]
+        for response in (healthy, down)
+    ] == [None, f"RuntimeError: {_build_outage(other)}"]
+    assert sorted(runtime.planned) == [
+        ("fine", f"1. {REMEMBERED_PLAN}"),
+        ("fine-down", ""),
+    ]
