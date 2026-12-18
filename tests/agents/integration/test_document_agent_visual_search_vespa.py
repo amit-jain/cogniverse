@@ -11,12 +11,14 @@ nonexistent ``colpali`` profile, always 404'ing to [].
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 import requests
 
-from cogniverse_agents.document_agent import DocumentAgent
+from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import (
     deploy_tenant_schema,
@@ -100,12 +102,16 @@ def docvisual_schema(shared_vespa):
 def agent(docvisual_schema):
     from types import SimpleNamespace
 
-    a = DocumentAgent.__new__(DocumentAgent)
-    a._vespa_endpoint = f"http://localhost:{docvisual_schema['http_port']}"
-    a._tenant_id = TENANT
-    a._encoder_config = shipped_profiles_config()
-    a._text_profile = "document_text_semantic"
-    a._visual_profile = "document_visual_colpali"
+    a = DocumentAgent(
+        deps=DocumentAgentDeps(
+            tenant_id=TENANT,
+            vespa_endpoint=f"http://localhost:{docvisual_schema['http_port']}",
+            encoder_config=shipped_profiles_config(),
+            visual_profile="document_visual_colpali",
+            deployed_document_schemas=("document_visual",),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+    )
     # Controlled ColPali page query embedding aligned with the chart page.
     a._query_encoder = SimpleNamespace(
         encode=lambda q: np.array([_MATCH], dtype=np.float32)
