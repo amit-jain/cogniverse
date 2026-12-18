@@ -1137,6 +1137,10 @@ class TestA2ACustomTelemetrySpansRealPhoenix:
                     "accumulated_evidence": [],
                 },
                 "modality_coverage": [],
+                "memory_recall_error": (
+                    "RuntimeError: orchestrator_agent memory init requires the "
+                    "denseon inference service. Available: []"
+                ),
             },
         }
 

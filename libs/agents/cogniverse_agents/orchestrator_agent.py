@@ -450,13 +450,15 @@ class OrchestratorOutput(AgentOutput):
     metadata: Dict[str, Any] = Field(
         default_factory=dict,
         description=(
-            "Side-channel structured metadata. Currently carries an "
-            "``iterative_loop`` mirror of ``final_output['iterative_loop']`` "
-            "so downstream consumers (eval harnesses, the BRIGHT probe "
-            "harness, evaluation dashboards) can read the loop trajectory "
-            "without depending on the fusion-shaped ``final_output`` "
-            "envelope. Set by ``_process_impl_locked`` after the iterative "
-            "retrieval loop returns."
+            "Side-channel structured metadata: an ``iterative_loop`` mirror "
+            "of ``final_output['iterative_loop']`` so downstream consumers "
+            "(eval harnesses, the BRIGHT probe harness, evaluation "
+            "dashboards) can read the loop trajectory without depending on "
+            "the fusion-shaped ``final_output`` envelope, the "
+            "``modality_coverage`` legs, and ``memory_recall_error``: why "
+            "the past-outcomes recall failed, or None when memory was read. "
+            "Set by ``_process_impl_locked`` after the iterative retrieval "
+            "loop returns."
         ),
     )
 
@@ -996,74 +998,74 @@ class OrchestratorAgent(
             self._init_memory_for_tenant_locked(tenant_id)
 
     def _init_memory_for_tenant_locked(self, tenant_id: str) -> None:
-        try:
-            from cogniverse_foundation.config.utils import get_config
+        """Build the tenant's Mem0 stack. Raises when it cannot be built, and
+        the tenant stays uninitialized so its next request tries again."""
+        from cogniverse_foundation.config.utils import get_config
 
-            config = get_config(
-                tenant_id=SYSTEM_TENANT_ID, config_manager=self._config_manager
+        config = get_config(
+            tenant_id=SYSTEM_TENANT_ID, config_manager=self._config_manager
+        )
+
+        llm_config = config.get_llm_config()
+        resolved = llm_config.resolve("orchestrator_agent")
+
+        # Read backend URL/port from BootstrapConfig (reads env vars set
+        # at the startup boundary — authoritative source of truth).
+        from cogniverse_foundation.config.bootstrap import BootstrapConfig
+
+        bootstrap = BootstrapConfig.from_environment()
+        backend_url = bootstrap.backend_url
+        backend_port = bootstrap.backend_port
+
+        # Strip the provider prefix: Mem0's openai provider wants the
+        # bare model name; the OAI-compatible endpoint does its own
+        # routing (same as agent_dispatcher._init_agent_memory).
+        llm_model = resolved.model
+        if "/" in llm_model:
+            llm_model = llm_model.split("/", 1)[1]
+        llm_base_url = resolved.api_base
+        if not llm_base_url:
+            raise ValueError(
+                "orchestrator_agent memory needs the LLM endpoint: set "
+                "llm_config.primary.api_base or "
+                "llm_config.overrides.orchestrator_agent.api_base"
             )
 
-            llm_config = config.get_llm_config()
-            resolved = llm_config.resolve("orchestrator_agent")
-
-            # Read backend URL/port from BootstrapConfig (reads env vars set
-            # at the startup boundary — authoritative source of truth).
-            from cogniverse_foundation.config.bootstrap import BootstrapConfig
-
-            bootstrap = BootstrapConfig.from_environment()
-            backend_url = bootstrap.backend_url
-            backend_port = bootstrap.backend_port
-
-            # Strip the provider prefix: Mem0's openai provider wants the
-            # bare model name; the OAI-compatible endpoint does its own
-            # routing (same as agent_dispatcher._init_agent_memory).
-            llm_model = resolved.model
-            if "/" in llm_model:
-                llm_model = llm_model.split("/", 1)[1]
-            llm_base_url = resolved.api_base
-            if not llm_base_url:
-                raise ValueError(
-                    "orchestrator_agent memory needs the LLM endpoint: set "
-                    "llm_config.primary.api_base or "
-                    "llm_config.overrides.orchestrator_agent.api_base"
-                )
-
-            sys_cfg = self._config_manager.get_system_config()
-            denseon_url = sys_cfg.inference_service_urls.get("denseon")
-            if not denseon_url:
-                raise RuntimeError(
-                    "orchestrator_agent memory init requires the denseon "
-                    "inference service. Available: "
-                    f"{sorted(sys_cfg.inference_service_urls)}"
-                )
-
-            from pathlib import Path
-
-            from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-
-            schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-
-            from cogniverse_vespa.config_utils import calculate_config_port
-
-            self.initialize_memory(
-                agent_name="orchestrator_agent",
-                tenant_id=tenant_id,
-                backend_host=backend_url,
-                backend_port=backend_port,
-                backend_config_port=calculate_config_port(backend_port),
-                llm_model=llm_model,
-                embedding_model="lightonai/DenseOn",
-                llm_base_url=llm_base_url,
-                embedder_base_url=denseon_url,
-                config_manager=self._config_manager,
-                schema_loader=schema_loader,
+        sys_cfg = self._config_manager.get_system_config()
+        denseon_url = sys_cfg.inference_service_urls.get("denseon")
+        if not denseon_url:
+            raise RuntimeError(
+                "orchestrator_agent memory init requires the denseon "
+                "inference service. Available: "
+                f"{sorted(sys_cfg.inference_service_urls)}"
             )
-            self._memory_initialized_tenants.add(tenant_id)
-        except Exception as e:
-            logger.warning(
-                f"Memory initialization failed for tenant '{tenant_id}': {e}. "
-                "Continuing without memory support."
+
+        from pathlib import Path
+
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+        schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+
+        from cogniverse_vespa.config_utils import calculate_config_port
+
+        if not self.initialize_memory(
+            agent_name="orchestrator_agent",
+            tenant_id=tenant_id,
+            backend_host=backend_url,
+            backend_port=backend_port,
+            backend_config_port=calculate_config_port(backend_port),
+            llm_model=llm_model,
+            embedding_model="lightonai/DenseOn",
+            llm_base_url=llm_base_url,
+            embedder_base_url=denseon_url,
+            config_manager=self._config_manager,
+            schema_loader=schema_loader,
+        ):
+            raise RuntimeError(
+                f"orchestrator_agent memory for tenant '{tenant_id}' did not "
+                "initialize: Mem0 could not be built"
             )
+        self._memory_initialized_tenants.add(tenant_id)
 
     def _build_deep_synthesis_workflow(self, tenant_id: str):
         """Construct a :class:`DeepSynthesisWorkflow` for opt-in deep mode.
@@ -1398,20 +1400,21 @@ class OrchestratorAgent(
                 )
                 inbound_queue = None
 
-        # Recall the tenant's past successful plans while the agents it may
-        # plan with are read: the two run at once, and either failing fails
-        # the request with its own error.
+        # Recall the tenant's past outcomes while the agents it may plan with
+        # are read: the two run at once. A memory outage plans without past
+        # outcomes; a failure to read the agents fails the request.
         self.set_tenant_for_context(tenant_id)
         await self.report_phase("memory_context", "Retrieving memory context...")
-        recalled, planning = await asyncio.gather(
+        recall, planning = await asyncio.gather(
             self._recall_past_plans(tenant_id, query),
             self._tenant_planning(tenant_id),
             return_exceptions=True,
         )
-        for outcome in (recalled, planning):
+        for outcome in (recall, planning):
             if isinstance(outcome, BaseException):
                 raise outcome
         planning_agents, withheld_agents = planning
+        recalled, memory_recall_error = recall
 
         # Format conversation history for DSPy planner
         conversation_context = self._format_conversation_context(
@@ -1652,6 +1655,7 @@ class OrchestratorAgent(
                 metadata={
                     "iterative_loop": iterative_loop,
                     "modality_coverage": list(coverage.legs),
+                    "memory_recall_error": memory_recall_error,
                 },
             )
         finally:
@@ -3999,14 +4003,30 @@ class OrchestratorAgent(
                 summary = "Orchestration did not complete every planned agent"
         return summary[:512]
 
-    async def _recall_past_plans(self, tenant_id: str, query: str) -> Optional[str]:
-        """The tenant's remembered successful plans for queries like ``query``.
+    async def _recall_past_plans(
+        self, tenant_id: str, query: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """The tenant's remembered outcomes for queries like ``query``, and the
+        recall's error when memory could not be read.
 
-        The first touch builds the tenant's Mem0 stack; both it and the search
-        are blocking, so they run off the loop.
+        Past outcomes only steer the planner, so a memory outage plans without
+        them; the error is returned so the response records the outage instead
+        of reading as "no past outcomes". The first touch builds the tenant's
+        Mem0 stack; both it and the search are blocking, so they run off the
+        loop.
         """
-        await asyncio.to_thread(self._ensure_memory_for_tenant, tenant_id)
-        return await asyncio.to_thread(self.get_relevant_context, query)
+        try:
+            await asyncio.to_thread(self._ensure_memory_for_tenant, tenant_id)
+            return await asyncio.to_thread(self.get_relevant_context, query), None
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "Planning for tenant %s without past outcomes; memory recall "
+                "failed: %s",
+                tenant_id,
+                error,
+            )
+            return None, error
 
     def _generate_summary(
         self,

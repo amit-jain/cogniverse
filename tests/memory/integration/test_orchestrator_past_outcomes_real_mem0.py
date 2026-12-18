@@ -20,7 +20,6 @@ from pathlib import Path
 import dspy
 import httpx
 import pytest
-import requests
 from fastapi import FastAPI
 
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
@@ -148,6 +147,7 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
             self._memory_initialized_tenants.add(tenant_id)
 
         async def _create_plan(self, query, *args, **kwargs):
+            self.planned_with.append(kwargs["past_outcomes"])
             if query in self.prepared:
                 return self.prepared[query]
             await super()._create_plan(query, *args, **kwargs)
@@ -173,6 +173,7 @@ def _orchestrator(shared_memory_vespa, denseon_url: str, agent_name: str):
     agent.telemetry_manager = TelemetryManager(TelemetryConfig(enabled=False))
     agent.workflow_intelligence = None
     agent.prepared = {}
+    agent.planned_with = []
     return agent
 
 
@@ -321,20 +322,45 @@ async def test_concurrent_plans_for_two_tenants_each_see_only_their_own_outcome(
 
 
 @pytest.mark.asyncio
-async def test_a_failing_memory_search_fails_the_run_naming_the_embedder(
+async def test_a_failing_memory_search_plans_without_past_outcomes_naming_the_embedder(
     shared_memory_vespa, planner_lm
 ):
+    """Mem0's embedder is down: the run plans with no past outcomes, runs its
+    plan, and records the failed recall naming the embedder it could not
+    reach."""
     Mem0MemoryManager._instances.clear()
     dead = _dead_port_url()
     agent = _orchestrator(
         shared_memory_vespa, dead, f"orch_outcomes_{uuid.uuid4().hex[:8]}"
     )
+    query = f"a snow shovel {uuid.uuid4().hex[:8]}"
+    agent.prepared[query] = OrchestrationPlan(
+        query=query,
+        reasoning="the shovel is a visual object",
+        steps=[AgentStep(agent_name="image_search_agent", reasoning="find it")],
+    )
     try:
-        with dspy.context(lm=planner_lm, adapter=LenientJSONAdapter()):
-            with pytest.raises(requests.ConnectionError) as raised:
-                await agent._process_impl(
-                    OrchestratorInput(query="a snow shovel", tenant_id=MEMORY_TENANT_ID)
+        async with _children() as children:
+            agent._http_client_override = children
+            with dspy.context(lm=planner_lm, adapter=LenientJSONAdapter()):
+                output = await agent._process_impl(
+                    OrchestratorInput(query=query, tenant_id=MEMORY_TENANT_ID)
                 )
+            assert await drain_background_memory_writes(60.0) is True
     finally:
         Mem0MemoryManager._instances.clear()
-    assert f"request to {dead}/v1/embeddings failed" in str(raised.value)
+
+    port = dead.rsplit(":", 1)[1]
+    assert agent.planned_with == [""]
+    assert output.agent_results == {
+        "image_search_agent": {
+            "agent": "image_search_agent",
+            "results": [],
+            "status": "success",
+        }
+    }
+    assert output.metadata["memory_recall_error"].split(" (Caused by ")[0] == (
+        f"ConnectionError: lightonai/DenseOn request to {dead}/v1/embeddings "
+        f"failed: HTTPConnectionPool(host='127.0.0.1', port={port}): Max "
+        "retries exceeded with url: /v1/embeddings"
+    )

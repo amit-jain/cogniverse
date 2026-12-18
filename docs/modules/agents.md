@@ -1648,15 +1648,17 @@ with the withheld agents and the modalities each retrieves (none for
 **`_create_plan(query, conversation_context, gateway_context, *, past_outcomes="", available_agents, agent_notes=None, withheld_agents=None, requested_modalities=()) -> OrchestrationPlan`**
 
 Planning Phase: the DSPy planner proposes an agent sequence from
-`available_agents` (the `_planning_agents` list). Its `gateway_context` hints
-include `past_successful_plans`: the tenant's remembered successful runs for
-similar queries, each naming its agents and reasoning, recalled from Mem0 while
-`_tenant_planning` reads the tenant's agents. A memory outage fails the request. Its instructions name only
+`available_agents` (the `_planning_agents` list). Its instructions name only
 the preprocessing agents; every other agent reaches it through
 `available_agents`. `past_outcomes` is the orchestrator's memory context for
-the query: the outcomes it stored for similar queries, each naming the agents
+the query, recalled from Mem0 while `_tenant_planning` reads the tenant's
+agents: the outcomes it stored for similar queries, each naming the agents
 the plan ran (`Agents: a, b.` in the execution summary) and whether it
-answered.
+answered. A memory outage, at the tenant's first-touch Mem0 build or at the
+search, plans with an empty `past_outcomes` and records the error as the
+output's `metadata["memory_recall_error"]` (`None` when memory was read). A
+build that fails leaves the tenant uninitialized, so its next request builds
+again.
 
 The planner sees one agent per line: `_agent_notes(tenant_id, agents)` gives
 each its `agents.<name>.description` from the tenant's config and, for a

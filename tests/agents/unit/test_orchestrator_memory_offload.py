@@ -25,8 +25,9 @@ from cogniverse_agents.orchestrator_agent import (
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 
-class _StopHere(Exception):
-    pass
+class _StopHere(BaseException):
+    """Halts the run right after the offloaded call. Not an ``Exception``, so
+    the recall's memory-outage handling does not take it for one."""
 
 
 @pytest.mark.asyncio
@@ -143,6 +144,7 @@ def test_ensure_memory_for_tenant_inits_once_under_concurrency(monkeypatch):
     def _init(**kwargs):
         calls.append(kwargs["tenant_id"])
         time.sleep(0.05)  # widen the race window
+        return True
 
     orch.initialize_memory = _init
 
