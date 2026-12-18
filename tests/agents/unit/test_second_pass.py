@@ -202,3 +202,20 @@ def test_malformed_settings_are_refused_naming_the_key(second_pass, message):
         )
 
     assert str(refused.value) == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("texts", [[], [None, None], ["alpha", None], ["alpha"]])
+async def test_hits_with_nothing_to_compare_resolve_no_encoder(texts):
+    """A page-only tenant's hits carry no text: the configured profile's
+    encoder is not resolved, so its service being absent fails nothing."""
+    from cogniverse_agents.search.second_pass import second_pass_order
+
+    config = {
+        "reranking": {"enabled": True, "second_pass": SETTINGS},
+        "backend": {"profiles": {}},
+    }
+
+    assert await second_pass_order(config, "document", QUERY, texts) == list(
+        range(len(texts))
+    )

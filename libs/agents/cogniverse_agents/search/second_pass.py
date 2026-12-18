@@ -33,8 +33,11 @@ async def second_pass_order(
     from cogniverse_core.query.encoders import QueryEncoderFactory
 
     settings = second_pass_settings(config)
-    if settings is None or source not in settings["sources"] or len(texts) < 2:
-        return list(range(len(texts)))
+    unchanged = list(range(len(texts)))
+    if settings is None or source not in settings["sources"]:
+        return unchanged
+    if len(_scored(texts, settings["top_n"])) < 2:
+        return unchanged
     encoder = await asyncio.to_thread(
         QueryEncoderFactory.create_encoder, settings["profile"], config=config
     )
@@ -43,6 +46,11 @@ async def second_pass_order(
         query,
         list(texts),
     )
+
+
+def _scored(texts: Sequence[Optional[str]], top_n: int) -> List[int]:
+    """Positions among the first ``top_n`` hits that have text to score."""
+    return [i for i in range(min(top_n, len(texts))) if texts[i] and texts[i].strip()]
 
 
 def second_pass_settings(config: Any) -> Optional[dict]:
@@ -104,7 +112,7 @@ class LateInteractionSecondPass:
     def order(self, query: str, texts: Sequence[Optional[str]]) -> List[int]:
         """The positions of ``texts`` in their order after the second pass."""
         head = min(self._top_n, len(texts))
-        scored = [i for i in range(head) if texts[i] and texts[i].strip()]
+        scored = _scored(texts, self._top_n)
         if len(scored) < 2:
             return list(range(len(texts)))
         query_tokens = np.asarray(

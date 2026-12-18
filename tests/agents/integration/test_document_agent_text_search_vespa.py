@@ -88,6 +88,7 @@ def agent(doctext_schema):
             tenant_id=TENANT,
             vespa_endpoint=f"http://localhost:{doctext_schema['http_port']}",
             encoder_config=shipped_profiles_config(),
+            text_profile="document_text_semantic",
             deployed_document_schemas=("document_text",),
             schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         )

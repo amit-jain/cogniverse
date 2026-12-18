@@ -891,6 +891,7 @@ def test_pdf_pieces_store_their_page_and_headings_and_the_agent_cites_the_page(
             tenant_id=tenant,
             vespa_endpoint=f"http://localhost:{http_port}",
             encoder_config=get_config(tenant_id=tenant, config_manager=config_manager),
+            text_profile="document_text_semantic",
             deployed_document_schemas=("document_text",),
             schema_loader=schemas,
         )
