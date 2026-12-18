@@ -143,7 +143,8 @@ def test_orders_computed_together_match_the_orders_computed_alone():
 SETTINGS = {
     "sources": ["document", "wiki"],
     "profile": "document_text_semantic",
-    "top_n": 10,
+    "overfetch": 10,
+    "max_candidates": 100,
 }
 
 
@@ -161,7 +162,8 @@ def test_settings_are_read_only_when_reranking_is_enabled():
         {
             "sources": ("document", "wiki"),
             "profile": "document_text_semantic",
-            "top_n": 10,
+            "overfetch": 10,
+            "max_candidates": 100,
         },
     ]
 
@@ -186,12 +188,17 @@ def test_settings_are_read_only_when_reranking_is_enabled():
             "encoder scores, got ''",
         ),
         (
-            {**SETTINGS, "top_n": 1},
-            "reranking.second_pass.top_n must be an integer of 2 or more, got 1",
+            {**SETTINGS, "overfetch": 1},
+            "reranking.second_pass.overfetch must be an integer of 2 or more, got 1",
         ),
         (
-            {**SETTINGS, "top_n": True},
-            "reranking.second_pass.top_n must be an integer of 2 or more, got True",
+            {**SETTINGS, "overfetch": True},
+            "reranking.second_pass.overfetch must be an integer of 2 or more, got True",
+        ),
+        (
+            {key: value for key, value in SETTINGS.items() if key != "max_candidates"},
+            "reranking.second_pass.max_candidates must be an integer of 2 or "
+            "more, got None",
         ),
     ],
 )
@@ -221,9 +228,10 @@ async def test_hits_with_nothing_to_compare_resolve_no_encoder(texts):
     )
 
 
-def test_a_search_retrieves_as_deep_as_the_second_pass_reorders():
-    """The pass can only promote a hit it was given: a search for fewer hits
-    than ``top_n`` retrieves ``top_n`` and is cut back after the pass."""
+def test_a_search_retrieves_ten_times_what_it_returns_up_to_the_ceiling():
+    """The pass can only promote a hit it was given: a search retrieves
+    ``overfetch`` times the requested count, no more than ``max_candidates``
+    and never fewer than requested, and is cut back after the pass."""
     from cogniverse_agents.search.second_pass import second_pass_depth
 
     on = {"reranking": {"enabled": True, "second_pass": SETTINGS}}
@@ -233,13 +241,15 @@ def test_a_search_retrieves_as_deep_as_the_second_pass_reorders():
         second_pass_depth(config, source, requested)
         for config, source, requested in (
             (on, "wiki", 3),
+            (on, "document", 1),
             (on, "document", 10),
             (on, "document", 25),
+            (on, "document", 150),
             (on, "video", 3),
             (off, "wiki", 3),
             (None, "wiki", 3),
         )
-    ] == [10, 10, 25, 3, 3, 3]
+    ] == [30, 10, 100, 100, 150, 3, 3, 3]
 
 
 def test_a_hit_retrieved_below_the_requested_count_is_promoted_into_it():

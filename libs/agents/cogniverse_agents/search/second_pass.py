@@ -36,26 +36,30 @@ async def second_pass_order(
     unchanged = list(range(len(texts)))
     if settings is None or source not in settings["sources"]:
         return unchanged
-    if len(_scored(texts, settings["top_n"])) < 2:
+    if len(_scored(texts, settings["max_candidates"])) < 2:
         return unchanged
     encoder = await asyncio.to_thread(
         QueryEncoderFactory.create_encoder, settings["profile"], config=config
     )
     return await asyncio.to_thread(
-        LateInteractionSecondPass(encoder.model, settings["top_n"]).order,
+        LateInteractionSecondPass(encoder.model, settings["max_candidates"]).order,
         query,
         list(texts),
     )
 
 
 def second_pass_depth(config: Any, source: str, requested: int) -> int:
-    """How many hits a search of ``source`` retrieves to return ``requested``:
-    as many as the second pass re-orders when it is on for the source, since
-    it can only promote a hit it was given."""
+    """How many hits a search of ``source`` retrieves to return ``requested``.
+
+    With the second pass on for the source, ``overfetch`` times the requested
+    count, up to ``max_candidates``: the pass can only promote a hit it was
+    given. Never fewer than requested."""
     settings = second_pass_settings(config)
     if settings is None or source not in settings["sources"]:
         return requested
-    return max(requested, settings["top_n"])
+    return max(
+        requested, min(requested * settings["overfetch"], settings["max_candidates"])
+    )
 
 
 def _scored(texts: Sequence[Optional[str]], top_n: int) -> List[int]:
@@ -68,7 +72,8 @@ def second_pass_settings(config: Any) -> Optional[dict]:
 
     Reads ``reranking``: ``enabled`` turns it on, and ``second_pass`` names
     the ``sources`` it applies to, the ``profile`` whose ColBERT encoder
-    scores, and how many first hits (``top_n``) it re-orders.
+    scores, how many times the requested count a search retrieves
+    (``overfetch``) and the most hits the pass scores (``max_candidates``).
 
     Raises:
         ValueError: ``reranking.enabled`` is true and ``second_pass`` is
@@ -98,12 +103,16 @@ def second_pass_settings(config: Any) -> Optional[dict]:
             "reranking.second_pass.profile must name the profile whose ColBERT "
             f"encoder scores, got {profile!r}"
         )
-    top_n = settings.get("top_n")
-    if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n < 2:
-        raise ValueError(
-            f"reranking.second_pass.top_n must be an integer of 2 or more, got {top_n!r}"
-        )
-    return {"sources": tuple(sources), "profile": profile, "top_n": top_n}
+    counts = {}
+    for key in ("overfetch", "max_candidates"):
+        value = settings.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 2:
+            raise ValueError(
+                f"reranking.second_pass.{key} must be an integer of 2 or more, "
+                f"got {value!r}"
+            )
+        counts[key] = value
+    return {"sources": tuple(sources), "profile": profile, **counts}
 
 
 class LateInteractionSecondPass:

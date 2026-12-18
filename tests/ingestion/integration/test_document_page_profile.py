@@ -543,8 +543,8 @@ def test_a_dispatched_document_search_reads_the_tenants_page_profile(
 def test_a_dispatched_search_for_one_document_returns_the_best_one_alone(
     shared_vespa, corpus
 ):
-    """The shipped second pass retrieves ten candidates for any smaller
-    request; the reply is cut back to the one asked for."""
+    """The shipped second pass retrieves ten times the one document asked
+    for; the reply is cut back to it."""
     with _dispatcher(shared_vespa, corpus["omni"].url) as dispatcher:
         answer = asyncio.run(
             dispatcher._execute_document_search_task(QUERY, corpus["tenant"], 1)

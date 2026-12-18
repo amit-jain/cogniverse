@@ -84,7 +84,8 @@ async def test_the_shipped_second_pass_reorders_documents_and_wiki_only(lateon_u
     assert second_pass_settings(config) == {
         "sources": ("document", "wiki"),
         "profile": "document_text_semantic",
-        "top_n": 10,
+        "overfetch": 10,
+        "max_candidates": 100,
     }
     assert [
         await second_pass_order(config, source, QUERY, TEXTS)

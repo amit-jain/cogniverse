@@ -696,16 +696,17 @@ async def apply_reranking_to_traces(
 ## Second Pass
 
 `reranking.enabled` turns on `reranking.second_pass` for the sources it lists
-(`document`, `wiki`). `DocumentAgent` and `SearchAgent` then re-order a
-search's first `top_n` hits: the hits that have text are scored against the
-query by MaxSim with the ColBERT encoder of the named `profile`
-(`document_text_semantic`, LateOn), and that order is fused with the retrieval
-order by reciprocal rank (k = 60), ties keeping retrieval order. A hit without
-text, such as a page image, keeps its place in both orders, and hits past
-`top_n` follow unchanged. A search of such a source retrieves
-`max(requested, top_n)` hits and returns the requested count after the pass,
-so a hit retrieved below the requested count can be promoted into it. The encoder is resolved only when two or more hits
-have text; an encoder that does not answer fails the search.
+(`document`, `wiki`). A search of such a source retrieves `overfetch` (10)
+times the requested count, up to `max_candidates` (100) and never fewer than
+requested, so a request for 3 hits retrieves 30. `DocumentAgent` and
+`SearchAgent` score the retrieved hits that have text against the query by
+MaxSim with the ColBERT encoder of the named `profile`
+(`document_text_semantic`, LateOn), fuse that order with the retrieval order
+by reciprocal rank (k = 60, ties keeping retrieval order), and return the
+requested count. A hit without text, such as a page image, keeps its place in
+both orders, and hits past `max_candidates` follow unchanged. The encoder is
+resolved only when two or more hits have text; an encoder that does not
+answer fails the search.
 
 ## Reranking Strategies
 

@@ -470,7 +470,8 @@
         "wiki"
       ],
       "profile": "document_text_semantic",
-      "top_n": 10
+      "overfetch": 10,
+      "max_candidates": 100
     },
     "model": "heuristic",
     "hybrid_strategy": "weighted_ensemble",
