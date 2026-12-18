@@ -73,7 +73,7 @@ on:
 
 jobs:
   chart-validation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
 
     steps:
@@ -116,6 +116,11 @@ jobs:
       # workspace: tests/conftest.py loads tests/fixtures/llm.py, and
       # test_optimization_workflows_chart.py and test_annotation_cronworkflows.py
       # read production constants from cogniverse_synthetic and cogniverse_agents.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.12'
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:

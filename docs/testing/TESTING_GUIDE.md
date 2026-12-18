@@ -1188,7 +1188,7 @@ Workflows run integration tests with the `ci_fast` marker on every push to provi
 
 ```yaml
 integration-tests:
-  runs-on: ubuntu-latest
+  runs-on: ubuntu-24.04
   timeout-minutes: 60
   needs: unit-tests
 

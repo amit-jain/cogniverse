@@ -58,7 +58,7 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
 
     steps:
@@ -174,7 +174,7 @@ jobs:
         if-no-files-found: warn
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -200,7 +200,7 @@ jobs:
       continue-on-error: true
 
   test-imports:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
 
     steps:
@@ -228,7 +228,7 @@ jobs:
         echo "All core imports successful"
 
   integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     needs: unit-tests
 

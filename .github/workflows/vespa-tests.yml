@@ -51,7 +51,7 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
 
     steps:
@@ -107,7 +107,7 @@ jobs:
         if-no-files-found: warn
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -132,7 +132,7 @@ jobs:
         uv run ruff format --check libs/vespa/cogniverse_vespa tests/backends
 
   test-imports:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
 
     steps:
@@ -159,7 +159,7 @@ jobs:
         echo "All vespa imports successful"
 
   integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     needs: unit-tests
 

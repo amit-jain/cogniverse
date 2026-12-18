@@ -56,7 +56,7 @@ on:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
 
     steps:
@@ -101,7 +101,7 @@ jobs:
           -v --tb=short
 
   release-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 125
 
     steps:
@@ -144,7 +144,7 @@ jobs:
       run: df -h
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -169,7 +169,7 @@ jobs:
         uv run ruff format --check libs/cli/cogniverse_cli
 
   console-script:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
 
     steps:

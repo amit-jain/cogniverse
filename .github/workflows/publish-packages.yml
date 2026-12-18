@@ -35,7 +35,7 @@ jobs:
   # Build and validate packages
   build:
     name: Build Packages
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -86,7 +86,7 @@ jobs:
   test:
     name: Test Packages
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
 
     services:
@@ -162,7 +162,7 @@ jobs:
   publish-testpypi:
     name: Publish to TestPyPI
     needs: [build, test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
       name: testpypi
@@ -209,7 +209,7 @@ jobs:
   publish-pypi:
     name: Publish to PyPI
     needs: [build, test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
       name: pypi
@@ -255,7 +255,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     needs: [build, test, publish-pypi]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     # Only run for release tags
@@ -335,7 +335,7 @@ jobs:
   notify-failure:
     name: Notify Failure
     needs: [build, test, publish-testpypi, publish-pypi]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: failure()
 
     steps:

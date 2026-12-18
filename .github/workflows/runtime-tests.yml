@@ -81,7 +81,7 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
 
     steps:
@@ -142,7 +142,7 @@ jobs:
         if-no-files-found: warn
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -166,7 +166,7 @@ jobs:
         uv run ruff check libs/runtime/cogniverse_runtime
 
   test-imports:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
 
     steps:
@@ -196,7 +196,7 @@ jobs:
   # The runtime's routers and workers on real Vespa and Redis, in shards that
   # run in parallel. A suite no other shard names runs in integration-tests-a.
   integration-tests-a:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -285,7 +285,7 @@ jobs:
           -v --tb=short
 
   integration-tests-b:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -331,7 +331,7 @@ jobs:
           -v --tb=short
 
   integration-tests-c:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -382,7 +382,7 @@ jobs:
           -v --tb=short
 
   integration-tests-d:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -428,7 +428,7 @@ jobs:
 
   # The admin API and the events and foundation suites.
   admin-platform-integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 55
     needs: unit-tests
 
@@ -485,7 +485,7 @@ jobs:
   # the runtime's routers on real Vespa and Redis, in shards that run in
   # parallel.
   web-ops-integration-tests-a:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -545,7 +545,7 @@ jobs:
           -v --tb=short
 
   web-ops-integration-tests-b:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -603,7 +603,7 @@ jobs:
           -v --tb=short
 
   web-ops-integration-tests-c:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -662,7 +662,7 @@ jobs:
           -v --tb=short
 
   web-ops-integration-tests-d:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -720,7 +720,7 @@ jobs:
           -v --tb=short
 
   web-ops-integration-tests-e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: unit-tests
 
@@ -781,7 +781,7 @@ jobs:
   # The Optimization framework view in Chromium, against the runtime's routers
   # on real Phoenix, Redis and an Argo API server.
   web-ops-optimization-framework-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: unit-tests
 
