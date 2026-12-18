@@ -2532,7 +2532,7 @@ moves where the request is refused.
 
 Document analysis and search with dual strategy support (visual + text). Uses ColPali for visual document understanding and traditional text extraction for semantic search.
 
-A text hit carries the start of its matched window as `content_preview` and the whole window as `metadata.full_text`.
+A text hit carries the start of its matched window as `content_preview`, the whole window as `metadata.full_text`, the window's page as `page_number` and its heading chain as `metadata.section_headings`.
 
 ```mermaid
 flowchart LR

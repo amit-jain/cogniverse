@@ -127,6 +127,12 @@ def _pooled(text: str) -> np.ndarray:
     return np.mean([token_vector(token) for token in text.split()], axis=0)
 
 
+def _document(title: str) -> np.ndarray:
+    """The stand-in's vector for a document: its text embedded behind its
+    context line, the file's name."""
+    return _pooled(f"{title}\n{TEXTS[title]}")
+
+
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
 
@@ -247,14 +253,14 @@ class TestUmapAtlas:
 
         by_title = {p["title"]: p for p in body["points"]}
         expected = sorted(
-            TEXTS, key=lambda t: (-_cosine(_pooled(query), _pooled(TEXTS[t])), t)
+            TEXTS, key=lambda t: (-_cosine(_pooled(query), _document(t)), t)
         )[:3]
         assert [d["title"] for d in rivers["similar"]] == expected
         assert {d["title"] for d in rivers["similar"]} <= set(RIVERS)
         for document in rivers["similar"]:
             assert document["id"] == by_title[document["title"]]["id"]
             assert document["similarity"] == pytest.approx(
-                _cosine(_pooled(query), _pooled(TEXTS[document["title"]])), abs=0.02
+                _cosine(_pooled(query), _document(document["title"])), abs=0.02
             )
         assert {d["title"] for d in volcanoes["similar"]} <= set(VOLCANOES)
 

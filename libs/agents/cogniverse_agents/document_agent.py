@@ -732,12 +732,16 @@ class DocumentAgent(
                     document_id=fields[DOCUMENT_ID_FIELD],
                     document_url=fields.get("document_path", ""),
                     title=fields.get("document_title", ""),
+                    page_number=fields.get("page_number"),
                     page_count=fields.get("page_count"),
                     document_type=fields.get("document_type", "pdf"),
                     content_preview=fields.get("full_text", "")[:200],
                     relevance_score=hit["relevance"],
                     strategy_used="text",
-                    metadata={"full_text": fields.get("full_text", "")},
+                    metadata={
+                        "full_text": fields.get("full_text", ""),
+                        "section_headings": fields.get("section_headings", ""),
+                    },
                 )
             )
 

@@ -3,7 +3,8 @@
 The production pipeline reads text files, embeds each text window through a
 test-owned pplx-embed endpoint (OpenAI-compatible ``/v1/embeddings``) and
 feeds the session's Vespa; the search route ranks them. The endpoint answers
-each text by its first word, so it knows which window it was sent.
+each text by the first word of its window, so it knows which window it was
+sent.
 """
 
 from __future__ import annotations
@@ -61,9 +62,11 @@ TEXTS = {
     "delta": "delta glacier survey findings from the northern ice field",
     "echo": "echo tide tables for the outer islands",
 }
-# 1,300 ten-character words: three windows of 6,000, 6,000 and 999 characters.
+# 1,300 ten-character words: three windows of 5,980, 5,980 and 1,039
+# characters, each at most 6,000 with the 11-character context line
+# ("ledger.txt" and a newline) it is embedded behind.
 LEDGER = "".join(f"lorem{n:04d} " for n in range(1300)).strip()
-LEDGER_SPANS = [(0, 6000), (6000, 12000), (12000, 12999)]
+LEDGER_SPANS = [(0, 5980), (5980, 11960), (11960, 12999)]
 # Every value is 0.5 (8-bit 59) except the first NEGATED dimensions, at -0.5
 # (8-bit -59). The query negates none, so a text's cosine to it falls with
 # the dimensions it negates.
@@ -75,9 +78,15 @@ NEGATED = {
     "bravo": 4,
     "echo": 0,  # the query itself, in another tenant
     "lorem0000": 7,
-    "lorem0600": 6,
-    "lorem1200": 8,
+    "lorem0598": 6,
+    "lorem1196": 8,
 }
+
+
+def _first_word(text: str) -> str:
+    """The first word of a window: a document window follows its context
+    line, a query has none."""
+    return text.split("\n", 1)[-1].split()[0]
 
 
 def _float_vector(first_word: str) -> list[float]:
@@ -92,7 +101,7 @@ def _stored_vector(first_word: str) -> list[int]:
 
 
 class _Pplx:
-    """A pplx-embed endpoint answering each text by its first word. ``fail``
+    """A pplx-embed endpoint answering each text by its window's first word. ``fail``
     names first words answered 503; a text starting ``overlong`` is refused
     with vLLM's 400; ``gate``, when set, holds every request until that many
     are waiting."""
@@ -129,7 +138,7 @@ class _Pplx:
             self.requests.append((body["model"], texts))
         if self.gate is not None:
             self.gate.wait()
-        first_words = [text.split()[0] for text in texts]
+        first_words = [_first_word(text) for text in texts]
         if "overlong" in first_words:
             return 400, {
                 "error": {
@@ -322,12 +331,13 @@ def _search(client, tenant: str, **extra) -> list[tuple[str, str]]:
 
 
 def test_each_window_is_sent_once_with_no_prompt(corpus):
-    ledger_windows = [LEDGER[start:end] for start, end in LEDGER_SPANS]
+    ledger_windows = ["ledger.txt\n" + LEDGER[start:end] for start, end in LEDGER_SPANS]
 
     assert sorted(corpus["ingest_requests"]) == sorted(
-        [(SPEC.model_id, [text]) for text in TEXTS.values()]
+        [(SPEC.model_id, [f"{name}.txt\n{text}"]) for name, text in TEXTS.items()]
         + [(SPEC.model_id, ledger_windows)]
     )
+    assert [len(window) for window in ledger_windows] == [5991, 5991, 1050]
 
 
 def test_each_window_is_stored_as_the_models_8bit_values(shared_vespa, corpus):
@@ -357,10 +367,12 @@ def test_each_window_is_stored_as_the_models_8bit_values(shared_vespa, corpus):
             fields["chunk_end"],
             fields["document_title"],
             fields["document_type"],
+            fields["page_number"],
+            fields["page_count"],
         )
         for doc_id, fields in stored.items()
     } == {
-        doc_id: (*window, f"{window[0]}.txt", "txt")
+        doc_id: (*window, f"{window[0]}.txt", "txt", 1, 1)
         for doc_id, window in windows.items()
     }
     assert {doc_id: fields["embedding"] for doc_id, fields in stored.items()} == {
@@ -380,6 +392,7 @@ def test_each_window_is_stored_as_the_models_8bit_values(shared_vespa, corpus):
         "embedding",
         "full_text",
         "page_count",
+        "page_number",
     }
 
 
@@ -547,7 +560,7 @@ def test_a_document_that_fails_is_named_and_a_second_run_stores_it(shared_vespa)
         pplx.fail = {"bravo"}
         kept = _embed(generator, "alpha", TEXTS["alpha"])
         failed = _embed(generator, "bravo", TEXTS["bravo"])
-        attempts = [texts[0].split()[0] for _, texts in pplx.requests]
+        attempts = [_first_word(texts[0]) for _, texts in pplx.requests]
         after_failure = sorted(_stored(shared_vespa, tenant))
         pplx.fail = set()
         retried = _embed(generator, "bravo", TEXTS["bravo"])

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from cogniverse_runtime.ingestion.document_text import extract_document_text
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from cogniverse_runtime.ingestion.strategies import (
     DocumentSegmentationStrategy,
@@ -160,6 +161,7 @@ class TestDocumentSchemaFile:
         assert "document_type" in field_names
         assert "document_path" in field_names
         assert "page_count" in field_names
+        assert "page_number" in field_names
         assert "full_text" in field_names
         assert "section_headings" in field_names
         assert "embedding" in field_names
@@ -387,6 +389,7 @@ BOOK_PAGES = 60
 _RENDER_AND_REPORT_GROWTH = """
 import asyncio, resource, sys
 from pathlib import Path
+from cogniverse_runtime.ingestion.document_text import extract_document_text
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from cogniverse_runtime.ingestion.strategies import (
     DocumentVisualEmbeddingStrategy, DocumentVisualSegmentationStrategy,
@@ -665,25 +668,40 @@ class TestDocumentSegmentationDispatch:
 
 
 class TestDocumentTextExtraction:
-    """Test the _extract_document_text static method directly."""
+    """Text extraction per document type."""
 
     def test_extract_txt(self, document_dir):
-        text = ProcessingStrategySet._extract_document_text(document_dir / "readme.txt")
-        assert text == "This is a plain text document."
+        assert extract_document_text(document_dir / "readme.txt") == {
+            "extracted_text": "This is a plain text document.",
+            "page_count": 1,
+            "page_starts": None,
+            "sections": [],
+        }
 
     def test_extract_md(self, document_dir):
-        text = ProcessingStrategySet._extract_document_text(document_dir / "notes.md")
-        assert "# Notes" in text
-        assert "markdown content" in text
+        assert extract_document_text(document_dir / "notes.md") == {
+            "extracted_text": "# Notes\n\nSome markdown content.",
+            "page_count": 1,
+            "page_starts": None,
+            "sections": [{"start": 0, "headings": ["Notes"]}],
+        }
+
+    def test_extract_pdf(self, pdf_document):
+        assert extract_document_text(pdf_document) == {
+            "extracted_text": "test PDF content for ingestion",
+            "page_count": 1,
+            "page_starts": [0],
+            "sections": [],
+        }
 
     def test_unsupported_format_raises(self, tmp_path):
         bad = tmp_path / "file.xyz"
         bad.write_bytes(b"data")
         with pytest.raises(ValueError, match="Unsupported document type"):
-            ProcessingStrategySet._extract_document_text(bad)
+            extract_document_text(bad)
 
     def test_docx_not_installed_raises(self, tmp_path):
         docx_file = tmp_path / "file.docx"
         docx_file.write_bytes(b"data")
         with pytest.raises(ValueError, match="python-docx"):
-            ProcessingStrategySet._extract_document_text(docx_file)
+            extract_document_text(docx_file)

@@ -75,8 +75,11 @@ def _atlas(client, tenant: str, **params):
     )
 
 
-def _pooled(text: str) -> np.ndarray:
-    return np.mean([token_vector(token) for token in text.split()], axis=0)
+def _pooled(title: str) -> np.ndarray:
+    """The stand-in's vector for a document: its text embedded behind its
+    context line, the file's name."""
+    embedded = f"{title}\n{TEXTS[title]}"
+    return np.mean([token_vector(token) for token in embedded.split()], axis=0)
 
 
 @pytest.fixture(scope="module")
@@ -110,19 +113,22 @@ class TestAtlas:
         assert sorted(points) == sorted(TEXTS)
         assert {title: p["text"] for title, p in points.items()} == TEXTS
 
-        # The same text lands on the same spot.
-        rivers, copy = points["rivers.txt"], points["rivers_copy.txt"]
-        assert (rivers["x"], rivers["y"]) == (copy["x"], copy["y"])
-
         # The map matches an independent PCA of the stand-in's vectors, up to
         # each axis's sign and the bfloat16 the schema stores.
         titles = [p["title"] for p in body["points"]]
-        expected = PCA(n_components=2).fit(
-            np.vstack([_pooled(TEXTS[t]) for t in titles])
-        )
-        reference = expected.transform(np.vstack([_pooled(TEXTS[t]) for t in titles]))
+        expected = PCA(n_components=2).fit(np.vstack([_pooled(t) for t in titles]))
+        reference = expected.transform(np.vstack([_pooled(t) for t in titles]))
         mapped = np.array([[p["x"], p["y"]] for p in body["points"]])
         assert np.allclose(np.abs(mapped), np.abs(reference), atol=0.02)
+
+        # The same text under another file name is embedded behind another
+        # context line, so the two documents sit apart by what their names add.
+        rivers, copy = (titles.index(t) for t in ("rivers.txt", "rivers_copy.txt"))
+        apart = np.abs(mapped[rivers] - mapped[copy])
+        assert np.allclose(
+            apart, np.abs(reference[rivers] - reference[copy]), atol=0.04
+        )
+        assert apart.tolist() == pytest.approx([0.0071, 0.1505], abs=0.02)
         assert body["explained_variance"] == pytest.approx(
             expected.explained_variance_ratio_.tolist(), abs=0.01
         )
