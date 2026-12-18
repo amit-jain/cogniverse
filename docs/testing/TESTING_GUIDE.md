@@ -892,6 +892,16 @@ the cluster does not serve:
   when the hold ends. Sessions on one host share the lease: the last live
   holder restores. A failure to make room restores serving and fails only
   the teacher tests, each with the lease's error.
+  The lease's own cluster tests (``tests/utils/test_teacher_lease_cluster.py``)
+  drive a stand-in (``tests/utils/teacher_lease_stand_in.py``): the chart's
+  on-demand ``make-room-for-teacher`` and ``restore-serving`` steps, rendered
+  for the cluster's namespace, scaling stub deployments under the module's own
+  template, teacher mutex and service account (bound to the rendered runner
+  role with the stubs' names). The stub teacher is ready at once and reports
+  the teacher's model after a 30 s boot, so the tests run whatever the
+  cluster's teacher mode and touch no serving pod. Everything they create
+  carries ``cogniverse.io/teacher-lease-stand-in`` and is deleted when the
+  module ends.
   ``tests/e2e/test_batch_optimization_e2e.py`` takes no lease: it runs each
   teacher mode as the app does, through ``POST /admin/tenant/{id}/optimize``
   (triggered runs through the quality monitor's own

@@ -1,8 +1,11 @@
 """The teacher lease against the cogniverse-e2e cluster.
 
-Each test drives the deployed WorkflowTemplate's teacher run itself, so the
-module owns the lease (``owns_lease``): the session does not lease the teacher
-for it, and it runs before any test that would.
+Each test drives a teacher run itself, so the module owns the lease
+(``owns_lease``): the session does not lease the teacher for it, and it runs
+before any test that would. The run is the module's own stand-in of the
+chart's on-demand teacher run (``tests/utils/teacher_lease_stand_in.py``):
+stub deployments under the module's own template and teacher mutex, so the
+tests hold whatever the cluster's teacher mode and touch no serving pod.
 """
 
 from __future__ import annotations
@@ -34,12 +37,14 @@ from tests.utils.teacher_lease import (
     TeacherLeaseError,
     TeacherLeaseRefused,
     TeacherRunPlan,
+    declares_teacher_run,
     end_workflow,
     mutex_claims,
     runs_claiming_mutex,
     teacher_completion,
     teacher_run_plan,
 )
+from tests.utils.teacher_lease_stand_in import StandIn, teacher_stand_in
 
 pytestmark = [pytest.mark.requires_teacher_model(owns_lease=True)]
 
@@ -57,16 +62,67 @@ def kubectl() -> Kubectl:
 
 
 @pytest.fixture(scope="module")
-def plan(kubectl) -> TeacherRunPlan:
-    return teacher_run_plan(kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE))
+def stand_in(kubectl) -> StandIn:
+    with teacher_stand_in(kubectl, teacher_model=TEACHER.model_id) as created:
+        yield created
+
+
+@pytest.fixture(scope="module")
+def plan(stand_in) -> TeacherRunPlan:
+    return stand_in.plan
+
+
+def _lease(stand_in: StandIn, kubectl: Kubectl, **kwargs) -> TeacherLease:
+    return TeacherLease(
+        kubectl=kubectl,
+        template_name=stand_in.template_name,
+        teacher_url=stand_in.teacher_url,
+        **kwargs,
+    )
+
+
+@pytest.fixture(scope="module")
+def serving_pause(kubectl, plan):
+    """Read the recorded serving pause from the cluster's config store."""
+    from cogniverse_core.query.serving_pause import current_serving_pause
+    from cogniverse_foundation.config.utils import create_default_config_manager
+
+    env = dict(plan.make_room[0][0].env)
+    port = TeacherLease(kubectl=kubectl).host_port(
+        env["BACKEND_URL"].split("://", 1)[1], int(env["BACKEND_PORT"])
+    )
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("BACKEND_URL", "http://127.0.0.1")
+        patched.setenv("BACKEND_PORT", str(port))
+        patched.chdir(Path(__file__).resolve().parents[2])
+        yield lambda: current_serving_pause(create_default_config_manager().store)
+
+
+def _real_runs_in_flight(kubectl: Kubectl, serving_pause) -> list[str]:
+    """Runs of the cluster's own runner that claim its teacher mutex, and the
+    run a recorded serving pause names: the pause record is the cluster's
+    one, so the stand-in waits for any real run that holds it."""
+    runs = []
+    deployed = kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
+    if declares_teacher_run(deployed):
+        runs += runs_claiming_mutex(
+            kubectl.json("get", "workflows")["items"],
+            kubectl.json("get", "workflowtemplates")["items"],
+            teacher_run_plan(deployed).mutex,
+        )
+    pause = serving_pause()
+    if pause is not None:
+        runs.append(pause.run)
+    return runs
 
 
 @pytest.fixture(scope="module", autouse=True)
-def scheduled_runs_held(kubectl, plan):
-    """The module owns the teacher mutex: the CronWorkflows (the serving-pause
-    reaper among them) and the quality monitor's triggers that start runs
-    claiming it are held while it runs, and a run started before that ends
-    first. Inside an e2e session the session already holds them."""
+def scheduled_runs_held(kubectl, plan, serving_pause):
+    """The CronWorkflows (the serving-pause reaper among them) and the quality
+    monitor's triggers that start optimization runs are held while the module
+    runs, and a real run started before that ends first: the serving pause it
+    records is the one the stand-in's run records too. Inside an e2e session
+    the session already holds them."""
     token = new_session_token()
     holder = session_trigger_holder(token)
     suspended = suspend_cronworkflows_for_session(token)
@@ -74,9 +130,15 @@ def scheduled_runs_held(kubectl, plan):
         assert suspended.failures == ()
         hold_quality_triggers(holder, SESSION_TRIGGER_HOLD_SECONDS)
         deadline = time.monotonic() + _IN_FLIGHT_RUN_TIMEOUT_S
-        while (runs := _claiming_runs(kubectl, plan)) and time.monotonic() < deadline:
+        while (
+            runs := _real_runs_in_flight(kubectl, serving_pause)
+        ) and time.monotonic() < deadline:
             time.sleep(5)
-        assert (runs, _claims(kubectl, plan)) == ([], [])
+        assert (runs, _claiming_runs(kubectl, plan), _claims(kubectl, plan)) == (
+            [],
+            [],
+            [],
+        )
         yield
     finally:
         restored = restore_cronworkflows(suspended.restore_names)
@@ -141,23 +203,6 @@ def standing_leases(kubectl) -> list[str]:
 
 
 @pytest.fixture
-def serving_pause(kubectl, plan, monkeypatch):
-    """Read the recorded serving pause from the cluster's config store."""
-    from cogniverse_core.query.serving_pause import current_serving_pause
-    from cogniverse_foundation.config.utils import create_default_config_manager
-
-    env = dict(plan.make_room[0][0].env)
-    lease = TeacherLease(kubectl=kubectl)
-    port = lease.host_port(
-        env["BACKEND_URL"].split("://", 1)[1], int(env["BACKEND_PORT"])
-    )
-    monkeypatch.setenv("BACKEND_URL", "http://127.0.0.1")
-    monkeypatch.setenv("BACKEND_PORT", str(port))
-    monkeypatch.chdir(Path(__file__).resolve().parents[2])
-    return lambda: current_serving_pause(create_default_config_manager().store)
-
-
-@pytest.fixture
 def idle_teacher(kubectl, plan, serving_pause, standing_leases):
     """The cluster as serving leaves it: teacher stopped, paused services up,
     no unfinished run that claims the teacher mutex, no lease holder running,
@@ -195,7 +240,7 @@ def _assert_serving_restored(
 
 
 def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
-    kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
+    stand_in, kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
 ):
     foreign = json.loads(
         kubectl.run(
@@ -233,7 +278,7 @@ def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
             time.sleep(2)
 
         with pytest.raises(TeacherLeaseRefused) as caught:
-            TeacherLease(kubectl=kubectl, state_dir=tmp_path).acquire()
+            _lease(stand_in, kubectl, state_dir=tmp_path).acquire()
 
         assert str(caught.value) == (
             f"mutex {plan.mutex!r} is claimed by {foreign} (holding, phase "
@@ -252,9 +297,9 @@ def test_a_claimed_teacher_mutex_refuses_the_lease_and_scales_nothing(
 
 
 def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(
-    kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
+    stand_in, kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
 ):
-    leases = [TeacherLease(kubectl=kubectl, state_dir=tmp_path) for _ in range(2)]
+    leases = [_lease(stand_in, kubectl, state_dir=tmp_path) for _ in range(2)]
     barrier = threading.Barrier(len(leases))
     outcomes: list = [None] * len(leases)
 
@@ -318,9 +363,9 @@ def test_concurrent_holders_share_one_teacher_and_the_last_restores_serving(
 
 
 def test_a_teacher_missing_its_boot_deadline_restores_serving(
-    kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
+    stand_in, kubectl, plan, serving_pause, idle_teacher, standing_leases, tmp_path
 ):
-    lease = TeacherLease(kubectl=kubectl, state_dir=tmp_path, boot_deadline_seconds=0)
+    lease = _lease(stand_in, kubectl, state_dir=tmp_path, boot_deadline_seconds=0)
 
     with pytest.raises(TeacherLeaseError) as caught:
         lease.acquire()
