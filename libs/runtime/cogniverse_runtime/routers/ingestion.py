@@ -861,6 +861,7 @@ class ReindexRequest(BaseModel):
 
     tenant_id: str
     content_type: str
+    profile: Optional[str] = None
 
 
 @router.post("/reindex")
@@ -869,14 +870,15 @@ async def reindex_uploads(
     config_manager: ConfigManager = Depends(get_config_manager_dependency),
 ) -> Dict[str, Any]:
     """Queue every stored upload of one content type under the tenant's
-    default profiles for it.
+    default profiles for it, or under ``profile`` alone when the request names
+    one.
 
     Each upload goes to the type's default profile and the profiles beside it
     that read the file, as a fresh upload naming no profile would. An ingest
     already run or in flight for an upload and profile is answered with
     ``existing: true`` and not queued again, so a repeat of the call, or one
-    after a queue outage, queues only what is missing. Uploads no default
-    profile reads are listed under ``unreadable``.
+    after a queue outage, queues only what is missing. Uploads none of the
+    profiles reads are listed under ``unreadable``.
     """
     from botocore.exceptions import BotoCoreError, ClientError
     from redis.exceptions import RedisError
@@ -958,8 +960,14 @@ async def reindex_uploads(
             continue
         try:
             profiles = await asyncio.to_thread(
-                _resolve_upload_profiles, tenant_id, None, filename, config_manager
+                _resolve_upload_profiles,
+                tenant_id,
+                request.profile,
+                filename,
+                config_manager,
             )
+        except _InvalidUploadProfile as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except _UnreadableUpload as exc:
             unreadable.append(
                 {"source_url": source_url, "filename": filename, "reason": str(exc)}

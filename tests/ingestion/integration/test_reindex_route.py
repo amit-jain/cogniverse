@@ -133,13 +133,19 @@ async def _own_redis_client():
     await redis_client_mod.close_redis()
 
 
-async def _reindex(runtime, tenant: str, content_type: str) -> httpx.Response:
+async def _reindex(
+    runtime, tenant: str, content_type: str, **options
+) -> httpx.Response:
     transport = httpx.ASGITransport(app=runtime["app"])
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await client.post(
             "/ingestion/reindex",
-            json={"tenant_id": tenant, "content_type": content_type},
+            json={"tenant_id": tenant, "content_type": content_type, **options},
         )
+
+
+def _ingest_ids(body: dict) -> list[str]:
+    return sorted(i["ingest_id"] for item in body["items"] for i in item["ingests"])
 
 
 def _queued(body: dict) -> list[tuple]:
@@ -192,9 +198,58 @@ async def test_a_second_run_queues_nothing_new(runtime):
 
     assert [row[3] for row in _queued(first)] == [False, False, False]
     assert [row[3] for row in _queued(second)] == [True, True, True]
-    assert sorted(
-        i["ingest_id"] for item in second["items"] for i in item["ingests"]
-    ) == sorted(i["ingest_id"] for item in first["items"] for i in item["ingests"])
+    assert _ingest_ids(second) == _ingest_ids(first)
+
+
+@pytest.mark.asyncio
+async def test_a_named_profile_queues_the_uploads_it_reads_under_it_alone(runtime):
+    """Under the page profile the PDF is queued once and the Markdown file is
+    listed as unreadable; the text profile's ingests stay unqueued."""
+    tenant, urls = runtime["tenants"]["own"], runtime["urls"]["own"]
+    page_profile, text_profile = DOCUMENT_PROFILES
+
+    pages = (await _reindex(runtime, tenant, "document", profile=page_profile)).json()
+    texts = (await _reindex(runtime, tenant, "document", profile=text_profile)).json()
+
+    assert _queued(pages) == [
+        ("guide.pdf", urls["guide.pdf"], page_profile, False, "queued")
+    ]
+    assert pages["unreadable"] == [
+        {
+            "source_url": urls["notes.md"],
+            "filename": "notes.md",
+            "reason": (
+                f"notes.md is a .md file; profile '{page_profile}' ingests "
+                "PDF files (.pdf)."
+            ),
+        }
+    ]
+    assert _queued(texts) == [
+        ("guide.pdf", urls["guide.pdf"], text_profile, False, "queued"),
+        ("notes.md", urls["notes.md"], text_profile, False, "queued"),
+    ]
+    assert texts["unreadable"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_named_profile_that_is_not_configured_queues_nothing(runtime):
+    redis = await redis_client_mod.get_redis(
+        runtime["app"]
+        .dependency_overrides[ingestion_router.get_config_manager_dependency]()
+        .get_system_config()
+        .redis_url
+    )
+    keys_before = sorted(await redis.keys("*"))
+
+    response = await _reindex(
+        runtime, runtime["tenants"]["own"], "document", profile="document_missing"
+    )
+
+    assert (response.status_code, response.json()) == (
+        422,
+        {"detail": "profile must name a configured profile with usable strategies"},
+    )
+    assert sorted(await redis.keys("*")) == keys_before
 
 
 @pytest.mark.asyncio
