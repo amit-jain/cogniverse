@@ -49,7 +49,6 @@ The runtime sits at the top of the package hierarchy, depending on all other mod
 The runtime entry surfaces are `cogniverse_runtime/main.py`,
 `cogniverse_runtime/runtime_cli.py` (the image's command),
 `cogniverse_runtime/agent_dispatcher.py`,
-`cogniverse_runtime/inference_services.py`,
 `cogniverse_runtime/startup_wait.py`,
 `cogniverse_runtime/provision_tenant.py`, and
 `cogniverse_runtime/synthetic_config.py`.
@@ -73,19 +72,20 @@ cogniverse_runtime/
 ├── agent_registry_store.py          # Redis store of agent registrations
 ├── ingestion_jobs.py                # /ingestion/start job status, owner leases
 ├── memory_init.py                   # Mem0 client + per-tenant memory setup
-├── messaging.py                     # In-pod InboundQueueRegistry primitive
-├── messaging_redis.py               # Redis-backed cross-pod + durable variant
 ├── openshell_cert_rotator.py        # mTLS cert rotation for OpenShell sandbox
 ├── openshell_health.py              # OpenShell gateway health probing
 ├── optimization_cli.py              # DSPy optimizer entrypoint (compile/serve)
 ├── quality_monitor_cli.py           # Quality-monitor CLI entry
+├── question_bank_cli.py             # Daily question-bank run through the gateway
+├── quality_monitor.py               # QualityMonitor: golden-set + live-traffic evaluation, Argo triggers
+├── online_evaluator.py              # OnlineEvaluator: per-span scoring persisted as annotations
+├── trace_reranking.py               # apply_reranking_to_traces: live rerankers over evaluation traces
 ├── sandbox_http.py                  # Sandbox HTTP transport layer
 ├── sandbox_manager.py               # SandboxManager + policy enforcement
 ├── sandbox_pool.py                  # Capacity-bounded per-task sandbox leases
 ├── session_state.py                 # Conversation ledger + /v1 continuation store in Redis
 ├── task_events.py                   # Workflow + ingestion task events, cancellation, active index in Redis
 ├── inference_health_check.py        # Startup inference-service probes
-├── inference_services.py            # Validated external inference endpoints
 ├── startup_wait.py                  # Dependency-readiness command + in-process startup wait
 ├── synthetic_config.py              # Synthetic-service runtime configuration
 ├── routers/                         # FastAPI routers (one per API surface)
@@ -116,17 +116,16 @@ cogniverse_runtime/
 │   ├── processor_manager.py         # Auto-discovery of processors
 │   ├── strategies.py                # Concrete strategy implementations
 │   ├── strategy.py                  # Strategy base classes
+│   ├── strategy_registry.py         # StrategyRegistry / get_registry over StrategyConfig
 │   ├── strategy_factory.py          # Profile-driven strategy construction
 │   ├── processing_strategy_set.py
-│   ├── exceptions.py
 │   └── processors/                  # Per-processor implementations
 │       ├── keyframe_processor.py
 │       ├── chunk_processor.py
-│       ├── audio_transcriber.py
 │       ├── audio_processor.py
-│       ├── audio_embedding_generator.py
 │       ├── vlm_processor.py
 │       ├── vlm_descriptor.py
+│       ├── chunk_description_processor.py
 │       ├── single_vector_processor.py
 │       └── embedding_generator/     # Embedding subsystem
 │           ├── embedding_generator.py
@@ -137,7 +136,6 @@ cogniverse_runtime/
 ├── ingestion_worker/                # Async Redis-Streams ingestion worker
 │   ├── worker.py                    # Worker entrypoint + queue consumer
 │   ├── queue.py
-│   ├── redis_client.py
 │   ├── minio_client.py
 │   ├── submit_api.py
 │   ├── status_api.py
@@ -187,6 +185,10 @@ passes the same service definition into the container environment, production
 app, and authenticated `/v1/models` wrapper. A load failure returns HTTP 503
 whose `detail` matches
 `clap_embed: model laion/clap-htsat-unfused load failed (<ExceptionType>): <cause>`.
+The same sidecar answers `POST /detect/voice` and `GET /detect/voice/rule`
+(`docs/operations/models-and-inference.md`); `/health` loads its voice
+detection models too, the event model from the folder
+`CLAP_EMBED_VOICE_EVENT_MODEL_DIR` names (`/opt/voice-events` in the image).
 Run the sidecar locally with
 `uv run python -m cogniverse_cli.modal_inference.servers.clap`.
 
@@ -292,6 +294,15 @@ exits cleanly. The store's own read budget (five 30s visits) bounds each
 attempt, so a paused Vespa costs ~154s per attempt, never a restart.
 
 ### Queued ingestion transaction
+
+A pipeline failure on a service another attempt can reach — a 5xx, a refused
+connection or a timeout anywhere in the exception's cause chain
+(`is_transient_failure`), such as ASR stopped for a teacher run — marks the
+failed envelope `transient`, and the worker raises `TransientIngestFailure`:
+it publishes a nonterminal `retrying` event and keeps the in-flight marker,
+tenant concurrency slot and Redis Streams pending entry. The reaper re-drives
+the job like any orphaned entry and dead-letters it past
+`INGEST_REAPER_MAX_DELIVERIES`. Any other failure is a terminal `failed`.
 
 The ingestion worker treats content feed and knowledge-graph extraction as one
 durable transaction. Immediately after content is fed, and before entering the
@@ -471,8 +482,8 @@ tenant's semantic-router tier.
 
 | Route | Effect |
 |---|---|
-| `POST /admin/tenants` | Create a tenant, auto-creating its organization and deploying its base schemas: the `base_schemas` named, else `TENANT_BASE_SCHEMAS` |
-| `GET /admin/base-schemas` | `{schemas, default}`: the shipped schemas a tenant can be given (every shipped schema but the deployment-wide metadata ones) and `TENANT_BASE_SCHEMAS`; 503 `base_schemas_unavailable` when the backend does not answer |
+| `POST /admin/tenants` | Create a tenant, auto-creating its organization and deploying its base schemas: the `base_schemas` named, else `tenant_base_schemas()` (the schema of the system's default video profile when one is configured, then `agent_memories` and `provenance`), read before anything is written; 503 `config_store_unavailable` when the config store does not answer that read |
+| `GET /admin/base-schemas` | `{schemas, default}`: the shipped schemas a tenant can be given (every shipped schema but the deployment-wide metadata ones) and `tenant_base_schemas()`; 503 `base_schemas_unavailable` when the backend or the config store does not answer |
 | `GET /admin/tenants/{tenant_id}` | Tenant registry row |
 | `DELETE /admin/tenants/{tenant_id}` | Delete the tenant, its schemas and its data |
 | `GET /admin/tenants/{tenant_id}/tier` | The tenant's semantic-router tier |
@@ -602,6 +613,14 @@ class PipelineConfig:
     search_backend: str = "byaldi"  # "byaldi" or "vespa"
 ```
 
+A pipeline built without a `config` (as the ingestion worker builds it) takes
+`PipelineConfig.from_app_config(app_config, schema_name)`: the config's
+top-level `pipeline_config`, with the profile's own `pipeline_config` taking
+precedence key by key, so a profile that turns descriptions off builds no
+description processor. `PipelineConfig.from_config(tenant_id, config_manager,
+profile_name)` reads the tenant's config and does the same; a `profile_name`
+the config does not define raises `ValueError`.
+
 ### Processing Strategies
 
 Strategies define how videos are processed. Each strategy specifies required processors:
@@ -696,6 +715,9 @@ manager = ProcessorManager(logger)
 # pass {} when no remote services are deployed.
 manager.initialize_from_strategies(strategy_set, service_urls={})
 
+# The service names that call resolves for a strategy set
+ProcessorManager.required_services(strategy_set)
+
 # Get processor by name
 keyframe_processor = manager.get_processor("keyframe")
 
@@ -713,7 +735,7 @@ manager.list_processors()
 | `VLMProcessor` | `vlm` | Generate frame descriptions via an OpenAI-compatible `/v1` VLM endpoint |
 | `SingleVectorProcessor` | `single_vector` | Process for single-vector embeddings |
 
-`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioTranscriber` (Whisper transcription), `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings), and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
+`AudioProcessor` and `VLMProcessor` are thin `BaseProcessor` wrappers that delegate to internal helper classes: `AudioEmbeddingGenerator` (CLAP acoustic/semantic embeddings, in `cogniverse_core.common.models`) and `VLMDescriptor` (OpenAI-compatible `/v1` VLM endpoint client). These helpers are not `BaseProcessor` subclasses themselves and are not addressable by name through `ProcessorManager`.
 
 ---
 
@@ -807,9 +829,11 @@ A route taking a tenant ID in its path, query or body canonicalizes it with
 store is read.
 
 Codes by router: search `search_failed`, `search_degraded`,
+`search_timed_out`, `search_unavailable`,
 `invalid_search_request`, `invalid_tenant_id`, `query_encoder_not_configured`,
 `query_encoder_unavailable`, `rerank_failed`; agents `search_degraded`,
-`inference_service_unavailable`, `no_execution_path`,
+`search_timed_out`,
+`query_encoder_paused`, `inference_service_unavailable`, `no_execution_path`,
 `agent_registry_unavailable`, `annotation_queue_unavailable`,
 `session_state_unavailable`; admin
 `stats_unavailable`, `profile_create_failed`, `profile_list_failed`,
@@ -830,6 +854,14 @@ tenant management `organization_create_failed`, `organization_list_failed`,
 `ingestion_job_store_unavailable`; tenant jobs and
 optimization `argo_unavailable`, `argo_rejected`, `argo_no_workflow_name`;
 wiki `wiki_delete_failed`; synthetic `profile_selection_timeout`.
+
+Three typed failures are mapped app-wide, for routes without a mapping of
+their own: Vespa's degraded coverage (`VespaSearchDegraded`) is a 503
+`search_degraded`, a query that ran out of its time budget (`SearchTimedOut`)
+is a 504 `search_timed_out` with `strategy` and `timeout_s`, and a request
+reaching a tenant marked deleted
+(`TenantDeletedError`, raised by the tenant's first schema deploy or a memory
+write) is a 410 `tenant_deleted` with `tenant_id`.
 
 ### Search Endpoints
 
@@ -858,6 +890,12 @@ the streamed `final` event's `data`, carry `source_search_incomplete`.
 `source`; other profiles keep `segment` unless their config opts into a
 different default.
 
+An omitted `strategy` searches with the profile's `default_ranking`, or the
+schema's only rank profile when it has one. A profile whose schema has several
+rank profiles and no `default_ranking`, and a `strategy` the profile's schema
+does not have, answer 400 naming the profile and its rank profiles.
+The response's `strategy` names the rank profile the search ran with; an error
+body's `strategy` is the one requested (`null` when none was).
 The profile's query encoder is built only when the resolved strategy needs
 query embeddings, so a text-only strategy (`bm25_only`) answers whether or not
 the profile's encoder service is configured or reachable. An encoder failure
@@ -873,8 +911,12 @@ answers with a `detail` built from typed fields, never the exception text
   strategy, service, failure, retry_after_s, message}`, where `failure` names
   the underlying error type.
 
-Any other failure is typed the same way (see Failure Bodies): Vespa's
-degraded coverage is a 503 `search_degraded`, request input the profile or
+Any other failure is typed the same way (see Failure Bodies): a query that
+ran out of its ranking's time budget is a 504 `search_timed_out`, its
+`strategy` the ranking that ran out and `timeout_s` its budget; an open search
+breaker (Vespa failed 5 times within 60 s) is a 503 `search_unavailable` with
+`Retry-After` and `retry_after_s`, the whole seconds until the breaker admits a
+trial search; Vespa's degraded coverage is a 503 `search_degraded`, request input the profile or
 schema cannot serve (an unknown profile or strategy) a 400
 `invalid_search_request`, a missing tenant a 400 `invalid_tenant_id`, and
 anything else a 500 `search_failed`; each carries `profile` and `strategy`.
@@ -888,7 +930,7 @@ curl "http://localhost:8000/search/strategies?tenant_id=acme:acme"
 ```
 Strategies are per-profile (derived from the profile's schema), so `tenant_id`
 is required and an optional `profile` defaults to the tenant's active profile.
-With no `profile` and no default video profile from `resolve_default_profile`, `POST /search` and `GET /search/strategies` return 400 `No profile specified on the request and tenant '<tenant>' has no configured default video profile.` `POST /ingestion/upload` answers the same 400, and the dispatcher (A2A, `/v1`, `/agents`) and `SearchAgent` refuse with the same message.
+With no `profile` and no default video profile from `resolve_default_profile`, `POST /search` and `GET /search/strategies` return 400 `No profile specified on the request and tenant '<tenant>' has no configured default video profile.` `POST /ingestion/upload` answers the same 400, and the dispatcher (A2A, `/v1`, `/agents`) and `SearchAgent` refuse a video search with the same message; a gateway-routed search for another modality (a `text` query searches the tenant's default document profile) answers `No <modality> content indexed for tenant '<tenant>'` with no results when the tenant has no profile for it.
 The returned names can be passed straight to the `strategy` field of `POST /search`.
 
 **GET /search/profiles** - List the profiles this tenant can be served
@@ -929,7 +971,7 @@ curl -X POST http://localhost:8000/ingestion/start \
 ```
 Body fields mirror `IngestionRequest`: `video_dir`, `profile`, `backend` (default `"vespa"`), `tenant_id` (required), `org_id` (optional), `content_type`, `max_videos`, `batch_size` (default `10`). An `org_id` supplied alongside a simple `tenant_id` (no colon) is combined into the canonical `org:tenant` form for both the backend resolution and the background pipeline, matching `/ingestion/upload` and the search route.
 
-Before it answers, the route opens the job's ingestion task on the shared task event store (its status stream `ingest:status:<job_id>`), so the job is streamed (`/events/ingestion/{job_id}` or `/ingestion/{job_id}/events`), listed and cancelled from any process; the pipeline reports to it, a cancellation stops the pipeline before its next video, and the task ends with `complete`, `failed` or `cancelled` once the job's outcome is recorded. A task store that does not answer is a 503 `task_events_unavailable` with `job_id`, and nothing starts; a job store that does not answer after the task opened ends the task `failed`.
+Before it answers, the route opens the job's ingestion task on the shared task event store (its status stream `ingest:status:<job_id>`), so the job is streamed (`/events/ingestion/{job_id}`, or `/ingestion/{job_id}/events` once its first event is appended — before that it is a 404), listed and cancelled from any process; the pipeline reports to it, a cancellation stops the pipeline before its next video, and the task ends with `complete`, `partial`, `failed` or `cancelled` once the job's outcome is recorded. A task store that does not answer is a 503 `task_events_unavailable` with `job_id`, and nothing starts; a job store that does not answer after the task opened ends the task `failed`.
 
 **POST /ingestion/upload** - Upload a file to MinIO and enqueue ingestion via Redis
 ```bash
@@ -939,21 +981,27 @@ curl -X POST "http://localhost:8000/ingestion/upload?wait=true&wait_timeout=300&
   -F "backend=vespa" \
   -F "tenant_id=acme"
 ```
-Form fields: `file` (required), `profile` (optional), `backend` (default `"vespa"`), `tenant_id` (required — 400 if missing), `org_id` (optional). An omitted profile resolves from the canonical tenant's `backend.default_profiles.video.profile`, then `active_video_profile` — through `cogniverse_foundation.config.utils.resolve_default_profile`, the single resolver `POST /search`, `GET /search/strategies` and the dispatcher's grounding plan also call, so a tenant that named no profile ingests into the corpus it queries. The selected profile must exist in that tenant's merged profile catalog and provide processing strategies; an explicitly named profile may be of any modality, while an omitted one resolves to the tenant's default video profile. An invalid explicit profile returns 422; an empty `profile` field is dropped as an omitted form value and resolves the tenant default, while a whitespace-only one is an invalid explicit profile; an omitted profile with no default video profile returns the same 400 as `POST /search`, and other missing or unavailable profile configuration returns 503, before the file is read, stored, or queued. The profile's segmentation strategy decides which files its pipeline reads (`cogniverse_runtime.ingestion.strategies.ingested_files`): video segmentation reads `.avi`, `.mkv`, `.mov`, `.mp4`, `.webm`; document text `.doc`, `.docx`, `.md`, `.pdf`, `.rtf`, `.txt`; document pages `.pdf`; audio, image and code segmentation their own suffixes. A file whose suffix (case-insensitive) is not one of them is refused with 400 before it is stored or queued, e.g. `zephyr_kangaroo.txt is a .txt file; profile 'video_colpali_smol500_mv_frame' ingests video files (.avi, .mkv, .mov, .mp4, .webm).`; a profile with no segmentation strategy is 422 when named, 503 when it is the tenant default. Query params: `wait` (default `false` — returns immediately with just `ingest_id`), `wait_timeout` (seconds, `10`-`900`, default `300`, applies only when `wait=true`), `force` (default `false`, bypasses idempotency and re-enqueues even on a cache hit).
+Form fields: `file` (required), `profile` (optional), `backend` (default `"vespa"`), `tenant_id` (required — 400 if missing), `org_id` (optional). An empty file answers 400 `Upload <name> is empty; there is nothing to index.` and queues nothing. An omitted profile resolves by the file's content type: its suffix picks the type (`cogniverse_runtime.ingestion.strategies.upload_content_type` over `UPLOAD_TYPE_EXTENSIONS`: `video`, `image`, `audio`, `document`, `code`), then the canonical tenant's `backend.default_profiles.<type>.profile`, then `active_<type>_profile` — through `cogniverse_foundation.config.utils.resolve_default_profile`, the single resolver `POST /search`, `GET /search/strategies` and the dispatcher's grounding plan also call, so a tenant that named no profile ingests into the corpus it queries. A suffix no type reads answers 400 `<name> is a <suffix> file, which no content type reads; name a profile that ingests it.` The selected profile must exist in that tenant's merged profile catalog and provide processing strategies; an explicitly named profile may be of any modality, while an omitted one must be of the file's type. An invalid explicit profile returns 422; an empty `profile` field is dropped as an omitted form value and resolves the tenant default, while a whitespace-only one is an invalid explicit profile; an omitted profile whose type has no default returns 400 `No profile specified on the request and tenant '<tenant>' has no configured default <type> profile.`, and a default of another type or other missing or unavailable profile configuration returns 503, before the file is read, stored, or queued. The profile's segmentation strategy decides which files its pipeline reads (`cogniverse_runtime.ingestion.strategies.ingested_files`): video segmentation reads `.avi`, `.mkv`, `.mov`, `.mp4`, `.webm`; document text `.doc`, `.docx`, `.md`, `.pdf`, `.rtf`, `.txt`; document pages `.pdf`; audio, image and code segmentation their own suffixes. A file whose suffix (case-insensitive) is not one of them is refused with 400 before it is stored or queued, e.g. `zephyr_kangaroo.txt is a .txt file; profile 'video_colpali_smol500_mv_frame' ingests video files (.avi, .mkv, .mov, .mp4, .webm).`; a profile with no segmentation strategy is 422 when named, 503 when it is the tenant default. Query params: `wait` (default `false` — returns immediately with just `ingest_id`), `wait_timeout` (seconds, `10`-`900`, default `300`, applies only when `wait=true`), `force` (default `false`, bypasses idempotency and re-enqueues even on a cache hit).
 
-Response always includes `ingest_id`, `sha`, `state` (the status stream's newest event: `queued`|`in_flight`|`running`|`retrying`|`complete`|`failed`|`cancelled`), `existing` (`true` on an idempotency hit, where `state` reports the existing run and its status stream is re-seeded if it has been reclaimed, so the returned `ingest_id` always resolves through `GET /ingestion/{id}/status`), `filename`, `source_url`, `wait_timed_out`. The object key is the content hash; the name the file was uploaded under travels as `filename` on the job's first status event (`queued`, or the re-seeded snapshot), so a client following the ingest by its id shows that name. The `error` of a `failed` or `retrying` event names files by their file name only: the worker reduces every absolute path in it to its last component. Without `wait=true` the response stops there with `status: "queued"`. When `wait=true` reaches a terminal state, the response (200) additionally includes `video_id`, `chunks_created`, `documents_fed`, `status` (`"success"` or the terminal `state`), and `graph_nodes`/`graph_edges` — the worker's per-segment KG-extraction counts carried through the terminal event (the route surfaces them verbatim rather than re-extracting), and, for a transcribed video, `transcript_dropped_chunks`: the chunks left out of its transcript because every answer for them looped. A `failed` terminal additionally carries the worker's `error` and `error_type`. When `wait_timeout` lapses first, the response is **202** with `status: "wait_timeout"`, `wait_timed_out: true`, `state` as the stream last showed it, and the `error`/`error_type` of a `retrying` job; poll `GET /ingestion/{id}/status` for the terminal. 429 on backpressure rejection (`axis`, `current`, `limit`, `message`); 503 if Redis/MinIO aren't configured, or if the job's status stream yielded no event at all during the wait (its state is unknown, never rendered as `queued`).
+Response always includes `ingest_id`, `sha` (the ingest's idempotency key, `<org:tenant>:<16 hex>`), `state` (the status stream's newest event: `queued`|`in_flight`|`running`|`retrying`|`complete`|`partial`|`failed`|`cancelled`), `existing` (`true` on an idempotency hit, where `state` reports the existing run and its status stream is re-seeded if it has been reclaimed — from the run's terminal record, so its `result` counts survive — and the returned `ingest_id` always resolves through `GET /ingestion/{id}/status`), `filename`, `source_url`, `wait_timed_out`. The object key is the content hash, and the stored object keeps the file name of its first upload, which the worker indexes as the title; `force=true` re-indexes the file under the name of the forced upload. The name the file was uploaded under travels as `filename` on the job's first status event (`queued`, or the re-seeded snapshot), so a client following the ingest by its id shows that name. The `error` of a `failed` or `retrying` event names files by their file name only: the worker reduces every absolute path in it to its last component. Without `wait=true` the response stops there with `status: "queued"`. When `wait=true` reaches a terminal state, the response (200) additionally includes `video_id`, `chunks_created`, `documents_fed`, `status` (`"success"` or the terminal `state`), and `graph_nodes`/`graph_edges` — the worker's per-segment KG-extraction counts carried through the terminal event (the route surfaces them verbatim rather than re-extracting), and, for a transcribed video, `transcript_dropped_chunks`: the chunks sent to speech-to-text that have no text in its transcript, each with what the voice detector `heard` (`voice` or `speech`) and the `reason` (`garbled`, `empty` or `not_speech`). A `failed` terminal additionally carries the worker's `error` and `error_type`. A `partial` terminal — some segments indexed, the rest failed after their attempts — carries `error`, `error_type: "PartialIngestion"` and `segment_errors` (`{segment_id, error_type, error}` per segment not indexed); a partial ingest is not recorded as done, so uploading the same bytes again runs it again. When `wait_timeout` lapses first, the response is **202** with `status: "wait_timeout"`, `wait_timed_out: true`, `state` as the stream last showed it, and the `error`/`error_type` of a `retrying` job; poll `GET /ingestion/{id}/status` for the terminal. 429 on backpressure rejection (`axis`, `current`, `limit`, `message`); 503 if Redis/MinIO aren't configured, or if the job's status stream yielded no event at all during the wait (its state is unknown, never rendered as `queued`).
+
+**DELETE /ingestion/items/{item_id}?tenant_id=...** - Delete one uploaded item
+```bash
+curl -X DELETE "http://localhost:8000/ingestion/items/<sha256 of the file>?tenant_id=acme:production"
+```
+`item_id` is the sha256 of the uploaded bytes: the `video_id` of a waited upload and the source id its search results carry. The route removes, in order, the item's documents from every deployed schema of the tenant's profiles (`VespaBackend.delete_item_documents`: ids equal to the item id or beginning with it and an underscore), the knowledge-graph edges whose `source_doc_id` is the item (`GraphManager.delete_edges_from`), the `ingest:done` / `ingest:by_sha` / `ingest:submitted` markers of each stored upload under each of the tenant's profiles, and the stored file with its keyframes. Graph nodes stay: a node is shared by every item naming its entity. 200 answers `{tenant_id, item_id, documents: {schema: count}, graph_edges, markers, objects}`; afterwards the same file uploads as new (`existing: false`). **422** for an id that is not 64 lowercase hex characters; **404** for an unknown tenant or when the tenant stores nothing under the id; **409** `item_ingest_in_flight` with `ingest_ids` while an ingest of the item is in flight, nothing removed; **503** `item_delete_incomplete` with `step` (`list_objects`, `check_in_flight`, `documents`, `graph_edges`, `markers`, `objects`) and `removed` (the counts of the steps that finished) when a store fails. Every step is idempotent and the stored file goes last, so a repeat of the call removes the rest.
 
 **GET /ingestion/profiles?tenant_id=...** - What an upload can go to
 ```bash
 curl "http://localhost:8000/ingestion/profiles?tenant_id=acme:production"
 ```
-Answers `{tenant_id, backend, default_profile, profiles: [{name, type, kind, extensions}]}`: the backend uploads ingest to, every profile of the tenant whose segmentation reads one uploaded file with the kind of file (`video`, `document`, `PDF`, `audio`, `image`, `source`) and its suffixes (the same `ingested_files` mapping the upload route refuses by), sorted by name, and the profile an upload naming none goes to (`null` when the tenant's default cannot take uploads). A malformed tenant is 400, an unregistered one 404, a tenant without a usable profile catalog 503, and a config store that does not answer 503 `upload_profile_unavailable`.
+Answers `{tenant_id, backend, default_profiles: {<type>: <profile>}, profiles: [{name, type, kind, extensions}]}`: the backend uploads ingest to, every profile of the tenant whose segmentation reads one uploaded file with the kind of file (`video`, `document`, `PDF`, `audio`, `image`, `source`) and its suffixes (the same `ingested_files` mapping the upload route refuses by), sorted by name, and per content type the profile an upload of that type naming none goes to (a type whose default is not a listed profile of that type is left out). The web client's upload form checks the default of the picked file's type. A malformed tenant is 400, an unregistered one 404, a tenant without a usable profile catalog 503, and a config store that does not answer 503 `upload_profile_unavailable`.
 
 **GET /ingestion/status/{job_id}** - Check processing status
 ```bash
 curl http://localhost:8000/ingestion/status/job-123
 ```
-The job runs in the runtime process that accepted `POST /ingestion/start`; its status record lives in Redis (`IngestionJobStore`, `cogniverse_runtime/ingestion_jobs.py`), written before `/ingestion/start` answers, so every process and replica answers this route for it. The record is `{job_id, status, videos_processed, videos_total, errors}`; `status` moves from `started` to `processing` to a finished value (`completed`, `completed_with_errors`, `cancelled`, `failed`), after which no write changes it. While the job runs its process renews a 30-second lease every 10 seconds; a job still `started` or `processing` whose lease lapsed reads as `failed`, with `the runtime process running this job stopped before it finished` appended to `errors`. A record expires 24 hours after its last write or lease renewal; 404 for an unknown or expired job. When the job store's Redis cannot be reached, `/ingestion/start` answers 503 without starting the job and this route answers 503, both `ingestion_job_store_unavailable` with `job_id`.
+The job runs in the runtime process that accepted `POST /ingestion/start`; its status record lives in Redis (`IngestionJobStore`, `cogniverse_runtime/ingestion_jobs.py`), written before `/ingestion/start` answers, so every process and replica answers this route for it. The record is `{job_id, status, videos_processed, videos_total, errors}`; `status` moves from `started` to `processing` to a finished value (`completed`, `partial`, `cancelled`, `failed`; `partial` when some videos were not fully indexed and at least one video was indexed in whole or part), after which no write changes it. While the job runs its process renews a 30-second lease every 10 seconds; a job still `started` or `processing` whose lease lapsed reads as `failed`, with `the runtime process running this job stopped before it finished` appended to `errors`. A record expires 24 hours after its last write or lease renewal; 404 for an unknown or expired job. When the job store's Redis cannot be reached, `/ingestion/start` answers 503 without starting the job and this route answers 503, both `ingestion_job_store_unavailable` with `job_id`.
 
 ### Agents Endpoints
 
@@ -985,30 +1033,30 @@ curl http://localhost:8000/agents/
 curl http://localhost:8000/agents/stats
 ```
 
-The annotation queue lives in Redis (`AnnotationQueue`, `cogniverse_agents/routing/annotation_queue.py`), so every runtime process and replica serves the same requests; when that Redis cannot be reached every queue route answers 503 `annotation_queue_unavailable`, with `span_id` on the routes for one request.
+The annotation queue lives in Redis (`AnnotationQueue`, `cogniverse_agents/routing/annotation_queue.py`), so every runtime process and replica serves the same requests. Every request belongs to one tenant, and every queue route takes the tenant as the required `tenant_id` query parameter (simple or `org:tenant` form; without it 422, malformed 400) and reads and acts on that tenant's requests alone: a span of another tenant answers 404 exactly as an unknown span does and is left unchanged. When that Redis cannot be reached every queue route answers 503 `annotation_queue_unavailable` with `tenant_id`, and `span_id` on the routes for one request.
 
-**GET /agents/annotations/queue** - Annotation-queue statistics and the first 50 requests of each list (routing feedback loop): `pending` by priority then timestamp, `assigned` by SLA deadline, `expired` most recently expired first. Assigned requests past their deadline turn `expired` on this read; completed and expired requests are removed seven days after they finished.
+**GET /agents/annotations/queue?tenant_id=** - The tenant's annotation-queue statistics and the first 50 requests of each list (routing feedback loop): `pending` by priority then timestamp, `assigned` by SLA deadline, `expired` most recently expired first. Assigned requests past their deadline turn `expired` on this read; completed and expired requests are removed seven days after they finished.
 ```bash
-curl http://localhost:8000/agents/annotations/queue
+curl "http://localhost:8000/agents/annotations/queue?tenant_id=acme:production"
 ```
 
-**POST /agents/annotations/queue/enqueue** - Add a batch of requests in `AnnotationRequest.to_dict` shape; answers `{enqueued, skipped, queue_total}`, skipping spans already queued. A batch that would take the pending and assigned requests past 10,000 is refused whole with 429.
+**POST /agents/annotations/queue/enqueue?tenant_id=** - Add a batch of the tenant's requests in `AnnotationRequest.to_dict` shape; answers `{enqueued, skipped, queue_total}`, skipping spans already in the tenant's queue, with `queue_total` the tenant's requests. Every request names the tenant in its `tenant_id`; one naming none or another tenant refuses the batch with 400 naming it (`requests[<i>] (span <id>) names no tenant_id`). A batch that would take the tenant's pending and assigned requests past 10,000 is refused whole with 429; the limit holds per tenant. A batch of a tenant whose delete has begun clearing its queue is refused whole with 410 `tenant_deleted` (with `tenant_id`) and nothing is written: the check runs in the script that would write, so an annotation cycle still running when its tenant is deleted cannot queue requests after the delete removed them.
 
-**GET /agents/annotations/queue/{span_id}** - One annotation request by span id (404 when absent)
+**GET /agents/annotations/queue/{span_id}?tenant_id=** - One of the tenant's annotation requests by span id (404 when absent)
 ```bash
-curl http://localhost:8000/agents/annotations/queue/span-123
+curl "http://localhost:8000/agents/annotations/queue/span-123?tenant_id=acme:production"
 ```
 
-**POST /agents/annotations/queue/{span_id}/assign** - Assign a pending annotation to a reviewer
+**POST /agents/annotations/queue/{span_id}/assign?tenant_id=** - Assign one of the tenant's pending annotations to a reviewer
 ```bash
-curl -X POST http://localhost:8000/agents/annotations/queue/span-123/assign \
+curl -X POST "http://localhost:8000/agents/annotations/queue/span-123/assign?tenant_id=acme:production" \
   -H "Content-Type: application/json" \
   -d '{"reviewer": "alice", "sla_hours": 24}'
 ```
 
-**POST /agents/annotations/queue/{span_id}/complete** - Record a completed annotation label
+**POST /agents/annotations/queue/{span_id}/complete?tenant_id=** - Record a completed annotation label on one of the tenant's requests, stored on the span for the tenant; `persisted` is false only for a completion without a label
 ```bash
-curl -X POST http://localhost:8000/agents/annotations/queue/span-123/complete \
+curl -X POST "http://localhost:8000/agents/annotations/queue/span-123/complete?tenant_id=acme:production" \
   -H "Content-Type: application/json" \
   -d '{"label": "correct"}'
 ```
@@ -1036,11 +1084,11 @@ curl http://localhost:8000/agents/video-search-agent/card
 curl -X DELETE http://localhost:8000/agents/video-search-agent
 ```
 
-**POST /agents/{agent_name}/process** - Process task with agent in-process. Dispatches by capability: `routing` routes through `OrchestratorAgent` (with memory, query enhancement, entity extraction) and executes the recommended downstream agent via `_execute_downstream_agent`; `search`/`video_search`/`retrieval` execute via `SearchService`; `summarization`/`detailed_report`/`text_analysis` instantiate their respective agents; unsupported capabilities raise `ValueError`. Supports multi-turn conversations via `conversation_history` field — a list of `{"role": "user"|"agent", "content": "..."}` dicts. When present, the dispatcher rewrites any query `needs_history_rewrite` does not find standalone with `ConversationalQueryRewriteModule` to resolve anaphoric references (e.g., "show me more" → "show me more basketball videos") before search, deep research or orchestration runs it. Search and orchestration responses then include `original_query` and `rewritten_query`.
+**POST /agents/{agent_name}/process** - Process task with agent in-process. Dispatches by capability: `routing` routes through `OrchestratorAgent` (with memory, query enhancement, entity extraction) and executes the recommended downstream agent via `_execute_downstream_agent`; `search`/`video_search`/`retrieval` execute via `SearchService`; `summarization`/`detailed_report`/`text_analysis` instantiate their respective agents; unsupported capabilities raise `ValueError`. Supports multi-turn conversations via `conversation_history` field — a list of `{"role": "user"|"agent", "content": "..."}` dicts. When present, a query `needs_history_rewrite` finds standalone runs as asked with no LM call; for any other, `ConversationalQueryRewriteModule` first decides whether the query refers back to the conversation (`refers_to_history`: `self_contained` or `refers_back`). A self-contained query runs verbatim; a query that refers back has its references resolved (e.g., "show me more" → "show me more basketball videos") before search, deep research or orchestration runs it. Search and orchestration responses then include `original_query` and `rewritten_query`.
 
 `context.max_output_tokens`, when set, caps the completion every LM call of the dispatch may produce; the endpoint's configured `max_tokens` still applies when smaller. A value that is not a positive integer returns 400 before any generation.
 
-Error mapping: `VespaSearchDegraded` returns 503 `search_degraded`; `InferenceServiceUnavailableError` returns 503 `inference_service_unavailable` with `service` and `module` — either an unconfigured service missing its in-process backend (an audio query with no `clap_embed` sidecar) or a configured sidecar that is unreachable (ColBERT pooling when the `colbert-pylate` pod is down); both bodies carry `agent` and `request_id` (see Failure Bodies). A query encoder failure answers like `POST /search`: `EncoderNotConfiguredError` a 500 `query_encoder_not_configured`, `EncoderUnavailableError` a 503 `query_encoder_unavailable` with `Retry-After`, each with `agent` and `request_id`. `ValueError` returns 404 or 400 by message, and 501 `no_execution_path` for a capability with no execution path. A failure on the chat LLM (`llm_dependency_failure` in `cogniverse_runtime/llm_dependency.py`: a `RoutedLMCallFailed`, an `LMEndpointNotServing`, a litellm provider error or a prompt-sizing failure, the raised exception itself or its `__cause__` chain) returns 503 when the LLM is unavailable — nothing deployed (`UpstreamNotServing`, `LMEndpointNotServing`), not answering, overloaded, rate-limited, its context window or tokenizer unreadable (`ContextWindowUnavailableError`, `TokenCountUnavailableError`) — and 502 when it rejected the request (`UpstreamAuthRejected`, `RouterDecodeFailed`, another 4xx) or the prompt cannot fit its window (`PromptBudgetExceededError`). Its `detail` is `{error: "llm_unavailable" | "llm_request_rejected", dependency: "llm", agent, failure, upstream_status, model, retry_after_s, request_id, message}`, built from the failure's typed fields; a not-serving endpoint also answers `Retry-After` with the seconds until it is rechecked. A complex query whose orchestrator cannot plan because the LLM is undeployed therefore gets a 503 within milliseconds once the first 404 has been seen. Any other failure returns 500 with a JSON `detail` naming the agent, the exception type and the `request_id` — the traceback and the exception text stay in the runtime log, since backend URLs there can carry credentials.
+Error mapping: `VespaSearchDegraded` returns 503 `search_degraded`; `SearchTimedOut` returns 504 `search_timed_out` with `strategy`, `timeout_s`, `agent` and `request_id`; `InferenceServiceUnavailableError` returns 503 `inference_service_unavailable` with `service` and `module` — either an unconfigured service missing its in-process backend (an audio query with no `clap_embed` sidecar) or a configured sidecar that is unreachable (ColBERT pooling when the `colbert-pylate` pod is down); both bodies carry `agent` and `request_id` (see Failure Bodies). A query encoder failure answers like `POST /search`: `EncoderNotConfiguredError` a 500 `query_encoder_not_configured`, `EncoderUnavailableError` a 503 `query_encoder_unavailable` with `Retry-After`, each with `agent` and `request_id`. `ServingPausedError` (an optimization run stopped the encoder) returns a 503 `query_encoder_paused` with `profile`, `service`, `run`, the pause message, `agent` and `request_id`, and no `Retry-After`: the encoder returns when the run ends. `ValueError` returns 404 or 400 by message, and 501 `no_execution_path` for a capability with no execution path. A failure on the chat LLM (`llm_dependency_failure` in `cogniverse_runtime/llm_dependency.py`: a `RoutedLMCallFailed`, an `LMEndpointNotServing`, a litellm provider error or a prompt-sizing failure, the raised exception itself or its `__cause__` chain) returns 503 when the LLM is unavailable — nothing deployed (`UpstreamNotServing`, `LMEndpointNotServing`), not answering, overloaded, rate-limited, its context window or tokenizer unreadable (`ContextWindowUnavailableError`, `TokenCountUnavailableError`) — and 502 when it rejected the request (`UpstreamAuthRejected`, `RouterDecodeFailed`, another 4xx) or the prompt cannot fit its window (`PromptBudgetExceededError`). Its `detail` is `{error: "llm_unavailable" | "llm_request_rejected", dependency: "llm", agent, failure, upstream_status, model, retry_after_s, request_id, message}`, built from the failure's typed fields; a not-serving endpoint also answers `Retry-After` with the seconds until it is rechecked. A complex query whose orchestrator cannot plan because the LLM is undeployed therefore gets a 503 within milliseconds once the first 404 has been seen. Any other failure returns 500 with a JSON `detail` naming the agent, the exception type and the `request_id` — the traceback and the exception text stay in the runtime log, since backend URLs there can carry credentials.
 
 **POST /agents/{agent_name}/message** - Enqueue an inbound message for a running agent session (202 on success)
 ```bash
@@ -1065,7 +1113,7 @@ curl "http://localhost:8000/agents/routing_agent/sessions/sess-123?tenant_id=acm
 
 #### AgentDispatcher and egress enforcement
 
-`AgentDispatcher` (`agent_dispatcher.py`) is the class behind `/agents/{agent_name}/process` — it holds the per-capability dispatch logic described above. Before dispatching to `search_agent`, `routing_agent`, `summarizer_agent`, `coding_agent`, or `orchestrator_agent` it calls `consult_egress_policy(agent_name)` to look up that agent's OpenShell egress allow-list (from `configs/agent_policies/`), then `_verify_egress(agent_name, tenant_id)` to confirm every resolved endpoint (LLM, inference service, etc.) the agent is about to call is within that allow-list. Both run on a worker thread (`asyncio.to_thread`): `_verify_egress` reads the system and tenant config, from the store when the process holds no copy within its staleness bound. Which endpoint kinds an agent may reach is derived from the capabilities it is registered with: every agent reaches the LM, and a retrieval or coding capability adds Vespa (`egress_endpoint_kinds()` returns the map). The LLM endpoint checked is the semantic router's address when LM calls are routed, the configured `llm_config.primary.api_base` otherwise. Policy rules name each service at its default address (`sandbox_http.default_service_addresses()`: Vespa at the `SystemConfig` default, the LLM at `DEFAULT_LLM_ADDRESS`, `localhost:11434`), and a rule for a default address admits the address the deployment serves that service at, as the policy-enforcing transport does. A resolved endpoint outside the allow-list logs an "egress policy DRIFT" warning rather than failing the request — the check is a drift detector for policy authors, not a hard block. An address with no explicit port resolves to its scheme's default (443 for `https`, 80 for `http`), and a bare host with no scheme to the service's own default port. An unreadable system config or an address that does not parse logs the skip and drops that endpoint from the check, so the pre-flight never turns a dispatch into an error. The runtime response's `gateway` block carries `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, and `gliner_threshold`.
+`AgentDispatcher` (`agent_dispatcher.py`) is the class behind `/agents/{agent_name}/process` — it holds the per-capability dispatch logic described above. Before dispatching to `search_agent`, `routing_agent`, `summarizer_agent`, `coding_agent`, or `orchestrator_agent` it calls `consult_egress_policy(agent_name)` to look up that agent's OpenShell egress allow-list (from `configs/agent_policies/`), then `_verify_egress(agent_name, tenant_id)` to confirm every resolved endpoint (LLM, inference service, etc.) the agent is about to call is within that allow-list. Both run on a worker thread (`asyncio.to_thread`): `_verify_egress` reads the system and tenant config, from the store when the process holds no copy within its staleness bound. Which endpoint kinds an agent may reach is derived from the capabilities it is registered with: every agent reaches the LM, and a retrieval or coding capability adds Vespa (`egress_endpoint_kinds()` returns the map). The LLM endpoint checked is the semantic router's address when LM calls are routed, the configured `llm_config.primary.api_base` otherwise. Policy rules name each service at its default address (`sandbox_http.default_service_addresses()`: Vespa at the `SystemConfig` default, the LLM at `DEFAULT_LLM_ADDRESS`, `cogniverse-vllm-llm-student:8000`), and a rule for a default address admits the address the deployment serves that service at, as the policy-enforcing transport does. A resolved endpoint outside the allow-list logs an "egress policy DRIFT" warning rather than failing the request — the check is a drift detector for policy authors, not a hard block. An address with no explicit port resolves to its scheme's default (443 for `https`, 80 for `http`), and a bare host with no scheme or port is skipped with a warning naming the config key. An unreadable system config or an address that does not parse logs the skip and drops that endpoint from the check, so the pre-flight never turns a dispatch into an error. The runtime response's `gateway` block carries `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, and `router_decision` (the GLiClass router's decision, `RouterDecisionName`, or null when the tenant routes without the router); the orchestrated path's `gateway_context` carries `modality`, `generation_type`, `confidence` and `router_decision`.
 
 Each dispatch binds the canonical request tenant through
 `cogniverse_foundation.telemetry.tenant_context.tenant_span_context`, so DSPy
@@ -1085,12 +1133,15 @@ over the tenant's own servable profiles — the set `GET /search/profiles`
 advertises, each of which resolves an embedding service AND has this tenant's
 schema deployed; the built-in profile whose schema registration deployed is
 one of them — restricted to the profiles whose declared type carries the
-routed modality (`MODALITY_PROFILE_TYPES` in `gateway_agent.py`; `document` and `wiki`
-profiles both carry the document and text modalities). The modality is the
+routed sources (a profile's type is its source). The source is the
 router's own decision, read from `context["detected_modalities"]` when the
 request came through the gateway, otherwise the model-independent branch of
-that same classifier. Several matching profiles are searched together and
-merged by the SearchAgent's RRF ensemble.
+that same classifier. A gateway-routed answer also grounds on the sources a
+search would read beside the routed one: the router's next-ranked source when
+it did not bind the routed one and the tenant serves both, then the wiki
+(`[<source>, <paired source>, "wiki"]`, each only when served). Several
+matching profiles are searched together and merged by the SearchAgent's RRF
+ensemble.
 
 The summarizer, detailed report and deep research agents run with the
 runtime's telemetry manager, so every run — dispatched or streamed — is traced
@@ -1142,8 +1193,11 @@ left out. `no_deployed_schema_for_profile` is the state only when no profile
 was left to search.
 
 `profiles` names the profiles whose search ran. A fan-out leg that could not
-encode its query or whose search raised is listed in `degraded_profiles` as
-`{"profile": ..., "reason": "encode_failed" | "search_failed"}` and the state
+encode its query, whose search raised, or that was still running when the
+budget ran out is listed in `degraded_profiles` as
+`{"profile": ..., "reason": "encode_failed" | "search_failed" | "paused_for_optimization" | "timeout"}`
+(`paused_for_optimization`: an optimization run stopped the leg's encoder
+service, as recorded in `cogniverse_core.query.serving_pause`) and the state
 becomes `searched_servable_profiles_degraded`, so a partial grounding is
 reported as partial rather than as a complete one. The same per-leg outcome is
 on `SearchOutput.degraded_profiles`, and `SearchOutput.profiles` likewise names
@@ -1162,9 +1216,14 @@ its `input-required` terminal event. A dependency outage is different in kind �
 the result is unknown rather than empty — and fails the turn.
 
 The grounding search is bounded by `answer_grounding_search_timeout_seconds`
-(seconds, `configs/config.json` and the chart's copy). Exceeding it raises
-`AnswerGroundingUnavailable`, so a leg whose encoder never answers cannot hold
-an answer open. A config the budget cannot be read from fails the same way; a
+(seconds, `configs/config.json` and the chart's copy). The search gets what is
+left of it as `SearchInput.deadline_s`: the fan-out stops waiting at that
+deadline less `ENSEMBLE_FUSION_RESERVE_S` (0.25s), names each leg still
+running as `timeout` and grounds the answer in the legs that finished, so one
+leg whose encoder never answers neither holds the answer open nor fails it.
+Every leg timing out, or anything before the legs running past the budget,
+raises `AnswerGroundingUnavailable`. A config the budget cannot be read from
+fails the same way; a
 config that does not declare it raises `ValueError`, rather than searching
 unbounded. The
 fan-out is paid in parallel: profiles sharing an embedding model share one
@@ -1184,14 +1243,15 @@ and is never treated as a failed retrieval.
 
 A dispatched search's envelope carries `status`, `agent`, `message`,
 `results_count`, `results`, `profile`, `profiles`, `degraded_profiles`,
-`search_mode` and `query_rewrite`. The rewrite reports under `query_rewrite`
+`search_mode`, `modality` (the content type searched), `span_id` and
+`query_rewrite`. The rewrite reports under `query_rewrite`
 and nowhere else: `enhanced_query` is the query the search ran (`null` when no
 rewrite applied) and `degraded` names why one did not (`query_rewrite_failed` /
 `query_rewrite_timed_out` / `query_rewrite_lm_not_serving`, `null` otherwise). The gateway surfaces the
 downstream agent's envelope as its own response, so the enhancement stays
 nested there rather than being a top-level field of the routing response.
 
-Completed dispatch envelopes carry `answer`: the human-facing text of the turn, produced by `harness_turn.extract_answer_text` and read by the wiki auto-file hook and the harness transports. The hook does not run for a dispatch whose context carries `orchestration_step` (`cogniverse_agents.orchestrator_agent.step_context`, sent with every dispatch the orchestrator makes for a run); the run is filed once by the dispatch that started it, as `orchestrator_agent` with its steps' entities, when its status is `success`. `harness_turn` derives that text from the agent's own output — nested under `result` / `orchestration_result`, or flat for the generic path — falling back to the envelope's message and hits. A search envelope's message names the query as the caller asked it (`Found N results for '<query>'`; the rewrite the search ran is under `query_rewrite`), and each hit is one line naming its title (the video, document, image or clip) and, for a video segment, its `m:ss–m:ss` range, then the first line of its description or transcript (at most 200 characters); a backend document id is never part of the answer. An entity extraction, query enhancement or profile selection result reads as one sentence (`Found 4 entities: Daenerys (person), …`, `Enhanced "<query>" to "<rewrite>".`, `Selected profile <profile> for a video search (confidence 0.95).`); any other result without answer text renders as JSON of its payload. An error envelope raises `NoAnswerError` and is left without an `answer`, so a failure is never rendered as a reply. A generation the adapter cannot turn into the signature's outputs (any `AdapterParseError`) ends the turn as one of those error envelopes, naming the request id and — for `LMOutputIncomplete` — the fields the LM never filled, rather than an answer assembled from placeholder values. The module also holds `derive_request_seed` (the canary/variant bucket for a conversation, anchored on its first user message) and `to_openai_tool_calls`.
+Completed dispatch envelopes carry `answer`: the human-facing text of the turn, produced by `harness_turn.extract_answer_text` and read by the harness transports. The hook (`_maybe_auto_file_wiki`) files a reply's `written` answer through `WikiManager.file_answer` when its `status` is `written`, its `missing` is empty and `cogniverse_agents.answer_support.unsupported_sentences` finds every sentence supported by an item it cites; the router service reads each sentence beside the text of each cited hit (`SUPPORT_INSTRUCTION`). No gliclass service, a service failure or an unsupported sentence files nothing. The hook does not run for a dispatch whose context carries `orchestration_step` (`cogniverse_agents.orchestrator_agent.step_context`, sent with every dispatch the orchestrator makes for a run). `harness_turn` derives that text from the agent's own output — nested under `result` / `orchestration_result`, or flat for the generic path — falling back to the envelope's message and hits (a gateway reply's own hits are read before its `downstream_result`, since they are the downstream's or the merged list). A search envelope's message names the query as the caller asked it (`Found N results for '<query>'`; the rewrite the search ran is under `query_rewrite`), and each hit is one line naming its title (the video, document, image or clip), after its `[<source>]` when a merged list tags it, and, for a video segment, its `m:ss–m:ss` range, then the first line of its description or transcript (at most 200 characters); a backend document id is never part of the answer. A reply's `searched_with` block that is `{"degraded": ...}` follows the hits after a blank line as `Partial results: <reason>.`. A reply's `wiki` block (the tenant's wiki pages found beside a search of another source) follows the hits after a blank line: `From the wiki:` and its pages as hit lines, or `From the wiki: unavailable (<reason>)` when the block is `{"degraded": ...}`; a block with no pages adds nothing, and a stamped `answer` already carries the section. The conversation turn saves that answer; the wiki auto-file hook files it without the section, so the wiki never files its own pages back as a session. An entity extraction, query enhancement or profile selection result reads as one sentence (`Found 4 entities: Daenerys (person), …`, `Enhanced "<query>" to "<rewrite>".`, `Selected profile <profile> for a video search (confidence 0.95).`); any other result without answer text renders as JSON of its payload. An error envelope raises `NoAnswerError` and is left without an `answer`, so a failure is never rendered as a reply. A generation the adapter cannot turn into the signature's outputs (any `AdapterParseError`) ends the turn as one of those error envelopes, naming the request id and — for `LMOutputIncomplete` — the fields the LM never filled, rather than an answer assembled from placeholder values. The module also holds `derive_request_seed` (the canary/variant bucket for a conversation, anchored on its first user message) and `to_openai_tool_calls`.
 
 **Server-managed conversation history.** When a dispatch carries a `context_id` and no `conversation_history` of its own (the messaging gateway), the dispatcher loads that context's recent turns from Mem0 before the agent runs and persists the user + assistant turns after. Turn order and the saves still landing live in the shared `ConversationLedger` (`cogniverse_runtime/session_state.py`) on the runtime's Redis, so every worker and replica serves any turn of any context: when a turn's answer is ready, before the reply returns, the ledger gives it a position from Redis' clock (two per turn: the user row takes the position, the reply the next) and marks it pending; the save stores the rows with those positions as their `seq`, and settles the turn when it lands or fails. A load first waits for the context's pending turns, on whichever process accepted them, bounded by `CONVERSATION_SAVE_TIMEOUT_S`, so the next turn reads the previous one; a pending turn whose process died stops holding the context at its lease, `CONVERSATION_SAVE_LEASE_S`. Rows read back in position order, so turns answered by different processes stay in the order their replies were accepted whichever save lands first. Redis is not optional on this path: an unconfigured ledger or a Redis that does not answer within `SHARED_STATE_REDIS_TIMEOUT_SECONDS` raises `SessionStateUnavailable` — before the agent runs on the load, or instead of the reply when the answer cannot be given its position — and `POST /agents/{name}/process` answers 503 `session_state_unavailable` with `agent`, `context_id` and `request_id`; nothing falls back to process memory. The Mem0 read is on the reply path and bounded by `CONVERSATION_LOAD_TIMEOUT_S` (5s; a real read measures ~0.02s) — a hung Mem0 degrades to no history and the agent still answers, and the degrade is reported: the envelope carries a `conversation` block `{"state", "turn_count", "reason"}` whose state is `loaded`, `unavailable` (the read failed; `reason` is the repr of the failure) or `incomplete` (earlier turns were still saving when the wait budget ran out; `reason` counts them), so a context with no prior turns is distinguishable from one whose turns were not read. The save is **not** on the reply path: it runs through `_spawn_background`, and separate contexts save concurrently. The assistant turn is `result["answer"]`, the rendered answer the caller was handed; an envelope with no answer persists the user turn alone. The save appends the user turn and then the assistant turn, and each append is retried on its own: `CONVERSATION_SAVE_ATTEMPTS` (4) attempts, `CONVERSATION_SAVE_RETRY_BACKOFF_S` (0.25s) doubling per retry, stopping early when the remaining budget cannot hold the next attempt plus `CONVERSATION_SAVE_STEP_RESERVE_S`. Only a failure the write never got a verdict for is retried (transport, timeout, a retryable status — `cogniverse_core.conversation.is_transient_turn_write_error`); a document the backend refused is not. An append that landed is never repeated, and the store build is not retried because a failed build leaves nothing half-written. When the assistant append is given up on, the user turn stays and a durable `assistant_missing` marker row records the failure type in the reply's place — never fabricated assistant text — so a half-turn is findable after a restart through `ConversationStore.get_missing_assistant_markers`, while the loaded history shows an unanswered user message. A save that fails or exceeds `CONVERSATION_SAVE_TIMEOUT_S` (20s; a fresh process's first save measures ~7.2s, later saves ~0.1s) records the loss in the ledger with the exception's type (its message stays in the log, since it can quote the turn): `await conversation_persist_status()` reports `{"pending": N, "failed": [(tenant_id, context_id), …]}` — `pending` this process's saves still running, `failed` every context's unrecovered loss, oldest first — and `await conversation_persist_failure(tenant_id, context_id)` returns a `ConversationPersistFailed` naming the tenant, context, `error_type` and `position`, so a lost turn is readable from any process rather than silent. A loss is recovered once a later turn of the same context lands, whichever outcome reaches Redis first; the record holds the newest `CONVERSATION_PERSIST_FAILURE_CAPACITY` contexts, evicting oldest-first, and a context's ledger state expires `CONVERSATION_STATE_RETENTION_S` (7 days) after its last turn. `drain_conversation_saves()` lands this process's in-flight saves within `CONVERSATION_SHUTDOWN_DRAIN_TIMEOUT_S`; the runtime's shutdown calls it through `routers.agents.drain_conversation_saves()`. A caller that sends its own history saves its turns through the same ledger with `await record_conversation_turn(tenant_id, context_id, query, result)` (the AG-UI surface, under `ag-ui:{threadId}`), and `await read_conversation(tenant_id, context_id)` returns every stored turn of a context as a `ConversationHistory` once its pending saves land — `incomplete` while a save is pending past the budget or a lost turn is unrecovered — raising when the ledger or the store cannot be read, or `ConversationMemoryUnavailable` when the tenant has no conversation memory.
 
@@ -1216,15 +1276,15 @@ modules; the tenant's visual-disable setting rejects them explicitly.
 
 #### Inbound messaging (per-session)
 
-The runtime ships an inbound-messaging primitive in `cogniverse_runtime.messaging` so callers can push messages INTO a running agent session — the inverse of the outbound `EventQueue` pattern. Three primitives:
+The runtime serves an inbound-messaging primitive from `cogniverse_core.messaging` (`cogniverse_core/messaging.py`) so callers can push messages INTO a running agent session — the inverse of the outbound `EventQueue` pattern. Three primitives:
 
 - `InboundMessage` — frozen dataclass: `session_id`, `role`, `content`, `tags: tuple[str, ...]`, `created_at`, `deadline_ms`. Tags drive agent behaviour: `("stop",)` triggers cooperative cancellation; `("constraint",)` / `("interrupt",)` inject context into the next iteration; `("system",)` is reserved for supervisor messages.
 - `InboundQueue` — per-session async FIFO. `enqueue()` is non-blocking; `drain()` returns all buffered messages in submission order AND atomically clears the buffer. Past-deadline messages drop at drain (not at enqueue) so a slow agent that drains rarely still sees fresh messages.
 - `InboundQueueRegistry` — registry of `(session_id) -> InboundQueue` shared between the HTTP route and the agent. `get_or_create_queue(session_id, tenant_id)` is idempotent (same instance on re-resolve). `get_queue(session_id)` returns `None` for unknown sessions so the HTTP route can decide between 202 (active) and 404 (not active). `close_queue(session_id)` removes the queue from the registry AND marks the underlying queue closed — subsequent `enqueue()` raises `QueueClosedError`. Cross-tenant session-id collision raises `ValueError`.
 
-Module-level singleton via `get_inbound_queue_registry()`; the HTTP route and the orchestrator both go through the singleton so messages from either side land in the same buffer.
+Module-level singleton via `get_inbound_queue_registry()`. The HTTP route (`routers.agents._resolve_inbound_registry`) and the orchestrator both resolve the registry through `cogniverse_core.messaging_redis.resolve_inbound_queue_registry(SystemConfig.redis_url)`, so messages from either side land in the same buffer.
 
-Multi-pod + durability are shipped via `cogniverse_runtime.messaging_redis`. When `REDIS_URL` is set in the runtime env, `routers.agents._resolve_inbound_registry` (and the orchestrator's equivalent resolver) swap in a `RedisInboundQueueRegistry` whose Redis state survives pod restarts AND routes correctly across pods sharing the same Redis. Redis state shape:
+Multi-pod + durability are shipped via `cogniverse_core.messaging_redis` (`cogniverse_core/messaging_redis.py`). When `SystemConfig.redis_url` is set (from `REDIS_URL` at runtime startup), `resolve_inbound_queue_registry` returns a `RedisInboundQueueRegistry` on the shared Redis pool (`cogniverse_core.redis_client.get_redis`) whose Redis state survives pod restarts AND routes correctly across pods sharing the same Redis. Redis state shape:
 
 - `session:<session_id>:tenant` — string with TTL. Value is the tenant_id. `SET NX` semantics make cross-tenant collision detection atomic.
 - `inbound:<tenant_id>:<session_id>` — list. `enqueue` does LPUSH and refreshes an EXPIRE bounded by the active-marker TTL, so an abandoned (never-closed) session self-expires instead of leaking; `drain` runs a server-side Lua script that LRANGE + DEL atomically so concurrent enqueues are never partially observed.
@@ -1233,7 +1293,7 @@ Verified end-to-end against a live cluster with `kubectl delete pod --wait=true`
 
 #### Outbound messaging (delivery)
 
-The inverse path — the runtime hands job-completion notifications to the gateway for delivery — ships alongside the inbound primitive in `cogniverse_runtime.messaging`:
+The inverse path — the runtime hands job-completion notifications to the gateway for delivery — lives alongside the inbound primitive in `cogniverse_core.messaging`:
 
 - `OutboundMessage` — frozen dataclass: `tenant_id`, `chat_id`, `text`, `created_at`, `platform="telegram"`.
 - `OutboundQueue` — process-wide async FIFO. `enqueue()` appends under a lock; `drain()` returns every buffered message AND atomically clears the buffer, so a concurrent enqueue racing a drain is never lost or duplicated. Module-level singleton via `get_outbound_queue()`.
@@ -1320,7 +1380,7 @@ Admin events every worker process and replica acts on. Each worker's lifespan su
 **GET /admin/organizations/{org_id}/tenants** - List tenants for an organization
 **POST /admin/tenants** - Create tenant (writes `tenant_metadata`). The `base_schemas` list deploys in one application activation and one convergence wait. Metadata is written after schema registration. A failed convergence or registration preserves pending schema intents for recovery and is not retried as a transport failure. Accepts both simple form (`acme`) and colon form (`acme:production`); simple form is normalized to `acme:acme` before storage. A tenant whose delete did not complete (`tenant_delete_pending`) has that delete finished first, every step of `DELETE /admin/tenants/{tenant_full_id}` run again so every worker releases it and its schemas and record go; then its marker is cleared and the tenant is created. A step of that delete that fails answers 503 `tenant_delete_incomplete` naming the step's `failure`, and the tenant stays marked; a retried create or delete finishes it. The marker a completed delete leaves is cleared without reaching the workers again. 409 when the tenant exists and no delete of it is pending.
 **GET /admin/tenants/{tenant_full_id}** - Get tenant. Path param is canonicalized via `canonical_tenant_id` (see [common.md#canonical_tenant_id](common.md#canonical_tenant_id)), so simple form (`acme`) and colon form (`acme:acme`) resolve identically. A malformed ID answers 400 `invalid_tenant_id`.
-**DELETE /admin/tenants/{tenant_full_id}** - Delete tenant. Path param is canonicalized like GET. Drops registered schemas — including `agent_memories_<tenant>` and `provenance_<tenant>`, which the memory path deploys on first use — and the tenant's own Vespa-side orphans matching its suffix; if the redeploy would still leave a Vespa-only schema with no registry record (a peer tenant's data it cannot confirm is an orphan), it **refuses** with a `BackendDeploymentError` rather than dropping it. Data and schema go first and the tenant record last, so any failed step leaves the record present and the delete retryable; the tenant record has no intermediate `deleting` status. A `tenant_metadata` delete that reports no confirmation re-reads the record and only 502s while it is still present. Creates and deletes of one tenant run one at a time on every process and replica: each holds the tenant's lease in the config store (`_tenant_operation`, service `tenant_operation_lease`, keyed by the canonical tenant id) for its whole run. A delete removes the tenant it found when it arrived: one whose tenant was deleted while it waited for the lease — and maybe created again — answers `deleted` with an empty `deleted_schemas` and `workers_released` and leaves the tenant as it is, so of concurrent deletes exactly one drops the schemas. A lease another create or delete holds for `TENANT_OPERATION_WAIT_S` (600 s) answers 503 `tenant_operation_in_progress`, and a config store that cannot take the lease 503 `tenant_operation_unavailable`, both with nothing changed. Once the schemas are dropped, every config-store row of the tenant is deleted (`_delete_tenant_state`): its own rows in every scope — registry tombstones, backend profiles, pin quotas, signature variants and other overrides — its schema deployment intents, its provenance write lease and the drift migration's recorded refusals of its schemas (`delete_tenant_refusals`); the registry rows and deployment intents are deleted holding the Vespa deployment lease, so no deployer building a package reads a registry row between the deletion of its tombstone and of the registration under it, and a delete that cannot take the lease keeps them like a row that cannot be deleted. Kept are the deletion marker until a create, the tenant's operation lease, through which creates and deletes of it contend, and its revoked harness keys, which are immutable. A row that cannot be deleted is logged at ERROR naming the tenant and the row, and the delete still answers `deleted` but stays pending: its retry, which then answers `deleted` with nothing dropped, or the next create of the tenant deletes the rest; a refusal left behind is also removed by the next migration run. With its rows go its telemetry projects (`_delete_tenant_projects`): every project `TelemetryConfig.is_tenant_project` names its own — `cogniverse-<tenant>` and each `cogniverse-<tenant>-<service>`, from the configured templates — with their spans, through the telemetry provider's `list_projects` / `delete_project`; then the CronWorkflows of its scheduled jobs (`routers.tenant.delete_tenant_cron_workflows`): every CronWorkflow labelled `app=cogniverse,tenant=<sanitized tenant>` whose `tenant-id` run argument is the tenant, so none fires again; and then its Argo Workflows (`routers.tenant.delete_tenant_workflows`): every Workflow whose `tenant-id` argument is the tenant, run on demand or spawned by a schedule — one not yet `Succeeded`, `Failed` or `Error` is first terminated as `POST .../optimize/runs/{name}/cancel` does, and every one is then deleted. Schedules go before Workflows are listed, so a run a schedule spawns while the delete reaches it is stopped too. Another tenant's schedules and runs are never touched, even when they share the tenant's sanitized label. A deployment with telemetry disabled or without Argo (`WORKFLOW_API_URL` unset) has none to delete and completes without them. A Phoenix or Argo that cannot be listed, or a project, CronWorkflow or Workflow it refuses to delete or stop, is logged at ERROR naming the tenant, what was not removed and why (`Cannot list the telemetry projects of deleted tenant <id>`, `Cannot delete telemetry project <name> of deleted tenant <id>`, `Cannot list the CronWorkflows of deleted tenant <id>`, `Cannot delete CronWorkflow <name> of deleted tenant <id>`, `Cannot list the workflows of deleted tenant <id>`, `Cannot stop workflow <name> of deleted tenant <id>`, `Cannot delete workflow <name> of deleted tenant <id>`), and the delete stays pending like a row that could not be deleted; a Workflow Argo would not stop is not deleted until the retry stops it. Last go its ingest objects (`_delete_tenant_objects` → `ingestion_worker.minio_client.delete_tenant_objects`): every object under `<tenant>/` in the ingest bucket (`MINIO_DEFAULT_BUCKET`) — its uploads and keyframes; the trailing slash keeps a tenant whose id begins with this one's apart. A tenant id with no record or schemas but with objects in the bucket is deleted, not answered 404. A deployment with no object store (`SystemConfig.minio_endpoint` empty) has none to delete. An object store that cannot be reached (5 s connect, 30 s read, two attempts) or an object it refuses to delete is logged at ERROR (`Cannot remove the ingest objects of deleted tenant <id>`, `Cannot delete <n> ingest object(s), the first <key>, of deleted tenant <id>`) and the delete stays pending the same way. Before anything is dropped the tenant is marked deleted in the config store (`mark_tenant_deleted`, see [common.md](common.md)), so from then on every runtime process refuses its schema deploys and memory writes; then a `tenant_deleted` cluster event makes every worker process and replica release the tenant (`release_deleted_tenant`): its existence-cache entry, its cached per-tenant state — gateway agent, generic A2A agents, orchestrator agent, search agents, content-rail chains, `GraphManager`, `ArtifactManager` — in every registered `TenantLRUCache` via `evict_tenant_from_registered_caches` (see [Foundation Module](./foundation.md#tenant-scoped-caching)), its warm `Mem0MemoryManager` and its queued background memory writes. The delete waits for every worker's acknowledgement before the schemas go and answers with `workers_released`. It then cancels the tenant's running and queued tasks wherever they run (`TaskEventStore.cancel_tenant`, see [events.md](events.md), with the reason `tenant <id> was deleted`): a workflow stops at its next phase, an ingestion run before its next video, and a queued ingestion job settles `cancelled` without running. A task event store that does not answer is logged at ERROR naming the tenant and the delete stays pending, so its retry or the next create of the tenant cancels them. A marker the store cannot write answers 503 `tenant_delete_marker_unavailable` with nothing changed; a worker that does not confirm within `TENANT_DELETE_ACK_TIMEOUT_S` (15 s), or a Redis that cannot carry the event, answers 503 `tenant_delete_incomplete` with the tenant marked and nothing dropped, and a retry completes the delete. The delete is recorded pending with its marker and complete once every step has run (`complete_tenant_delete`); the marker stays until `POST /admin/tenants` creates the tenant again, which first finishes a delete still pending.
+**DELETE /admin/tenants/{tenant_full_id}** - Delete tenant. Path param is canonicalized like GET. Drops registered schemas — including `agent_memories_<tenant>` and `provenance_<tenant>`, which the memory path deploys on first use — and the tenant's own Vespa-side orphans matching its suffix; if the redeploy would still leave a Vespa-only schema with no registry record (a peer tenant's data it cannot confirm is an orphan), it **refuses** with a `BackendDeploymentError` rather than dropping it. Data and schema go first and the tenant record last, so any failed step leaves the record present and the delete retryable; the tenant record has no intermediate `deleting` status. A `tenant_metadata` delete that reports no confirmation re-reads the record and only 502s while it is still present. Creates and deletes of one tenant run one at a time on every process and replica: each holds the tenant's lease in the config store (`_tenant_operation`, service `tenant_operation_lease`, keyed by the canonical tenant id) for its whole run. A delete removes the tenant it found when it arrived: one whose tenant was deleted while it waited for the lease — and maybe created again — answers `deleted` with an empty `deleted_schemas` and `workers_released` and leaves the tenant as it is, so of concurrent deletes exactly one drops the schemas. A lease another create or delete holds for `TENANT_OPERATION_WAIT_S` (600 s) answers 503 `tenant_operation_in_progress`, and a config store that cannot take the lease 503 `tenant_operation_unavailable`, both with nothing changed. Once the schemas are dropped, every config-store row of the tenant is deleted (`_delete_tenant_state`): its own rows in every scope — registry tombstones, backend profiles, pin quotas, signature variants and other overrides — its schema deployment intents, its provenance write lease and the drift migration's recorded refusals of its schemas (`delete_tenant_refusals`); the registry rows and deployment intents are deleted holding the Vespa deployment lease, so no deployer building a package reads a registry row between the deletion of its tombstone and of the registration under it, and a delete that cannot take the lease keeps them like a row that cannot be deleted. Kept are the deletion marker until a create, the tenant's operation lease, through which creates and deletes of it contend, and its revoked harness keys, which are immutable. A row that cannot be deleted is logged at ERROR naming the tenant and the row, and the delete still answers `deleted` but stays pending: its retry, which then answers `deleted` with nothing dropped, or the next create of the tenant deletes the rest; a refusal left behind is also removed by the next migration run. With its rows go its telemetry projects (`_delete_tenant_projects`): every project `TelemetryConfig.is_tenant_project` names its own — `cogniverse-<tenant>` and each `cogniverse-<tenant>-<service>`, from the configured templates — with their spans, through the telemetry provider's `list_projects` / `delete_project`; then the CronWorkflows of its scheduled jobs (`routers.tenant.delete_tenant_cron_workflows`): every CronWorkflow labelled `app=cogniverse,tenant=<sanitized tenant>` whose `tenant-id` run argument is the tenant, so none fires again; and then its Argo Workflows (`routers.tenant.delete_tenant_workflows`): every Workflow whose `tenant-id` argument is the tenant, run on demand or spawned by a schedule — one not yet `Succeeded`, `Failed` or `Error` is first stopped as `POST .../optimize/runs/{name}/cancel` does, which runs its exit handler (a teacher run's restore), and every one is deleted once finished; a stopped one still running `WORKFLOW_STOP_WAIT_S` (120 s) after its stop is not deleted, and the delete stays pending for its retry. Schedules go before Workflows are listed, so a run a schedule spawns while the delete reaches it is stopped too. Another tenant's schedules and runs are never touched, even when they share the tenant's sanitized label. A deployment with telemetry disabled or without Argo (`WORKFLOW_API_URL` unset) has none to delete and completes without them. A Phoenix or Argo that cannot be listed, or a project, CronWorkflow or Workflow it refuses to delete or stop, is logged at ERROR naming the tenant, what was not removed and why (`Cannot list the telemetry projects of deleted tenant <id>`, `Cannot delete telemetry project <name> of deleted tenant <id>`, `Cannot list the CronWorkflows of deleted tenant <id>`, `Cannot delete CronWorkflow <name> of deleted tenant <id>`, `Cannot list the workflows of deleted tenant <id>`, `Cannot stop workflow <name> of deleted tenant <id>`, `Cannot delete workflow <name> of deleted tenant <id>`), and the delete stays pending like a row that could not be deleted; a Workflow Argo would not stop is not deleted until the retry stops it. Then its queued annotation requests go (`_delete_tenant_annotations` → `AnnotationQueue.delete_tenant`), whatever their status, and the queue marks the tenant deleted in the same script that removes the first of them, so from then on its enqueues answer 410 until a create clears the mark; a queue whose Redis does not answer is logged at ERROR (`Cannot remove the queued annotation requests of deleted tenant <id>`) and the delete stays pending, and a tenant id with only queued requests is deleted, not answered 404. Then its ingestion state goes from Redis (`_delete_tenant_ingest_state` → `ingestion_worker.idempotency.delete_tenant_state`): the tenant is marked deleted there first, then its done, in-flight and submitted idempotency records, the status streams and terminal records of its ingests and its active counter are removed, so the same file uploaded by the tenant created again is ingested afresh rather than answered `existing: true` from the deleted tenant's run; from the mark on, the tenant's uploads answer 410 `tenant_deleted` and a worker running or finishing one of its runs writes none of its state, its status events included. A Redis that does not answer is logged at ERROR (`Cannot remove the ingest state of deleted tenant <id>`) and the delete stays pending. Last go its ingest objects (`_delete_tenant_objects` → `ingestion_worker.minio_client.delete_tenant_objects`): every object under `<tenant>/` in the ingest bucket (`MINIO_DEFAULT_BUCKET`) — its uploads and keyframes; the trailing slash keeps a tenant whose id begins with this one's apart. A tenant id with no record or schemas but with objects in the bucket is deleted, not answered 404. A deployment with no object store (`SystemConfig.minio_endpoint` empty) has none to delete. An object store that cannot be reached (5 s connect, 30 s read, two attempts) or an object it refuses to delete is logged at ERROR (`Cannot remove the ingest objects of deleted tenant <id>`, `Cannot delete <n> ingest object(s), the first <key>, of deleted tenant <id>`) and the delete stays pending the same way. Before anything is dropped the tenant is marked deleted in the config store (`mark_tenant_deleted`, see [common.md](common.md)), so from then on every runtime process refuses its schema deploys and memory writes; then a `tenant_deleted` cluster event makes every worker process and replica release the tenant (`release_deleted_tenant`): its existence-cache entry, its cached per-tenant state — gateway agent, generic A2A agents, orchestrator agent, search agents, content-rail chains, `GraphManager`, `ArtifactManager` — in every registered `TenantLRUCache` via `evict_tenant_from_registered_caches` (see [Foundation Module](./foundation.md#tenant-scoped-caching)), its warm `Mem0MemoryManager` and its queued background memory writes. The delete waits for every worker's acknowledgement before the schemas go and answers with `workers_released`. It then cancels the tenant's running and queued tasks wherever they run (`TaskEventStore.cancel_tenant`, see [events.md](events.md), with the reason `tenant <id> was deleted`): a workflow stops at its next phase, an ingestion run before its next video, and a queued ingestion job settles `cancelled` without running. A task event store that does not answer is logged at ERROR naming the tenant and the delete stays pending, so its retry or the next create of the tenant cancels them. A marker the store cannot write answers 503 `tenant_delete_marker_unavailable` with nothing changed; a worker that does not confirm within `TENANT_DELETE_ACK_TIMEOUT_S` (15 s), or a Redis that cannot carry the event, answers 503 `tenant_delete_incomplete` with the tenant marked and nothing dropped, and a retry completes the delete. The delete is recorded pending with its marker and complete once every step has run (`complete_tenant_delete`); the marker stays until `POST /admin/tenants` creates the tenant again, which first finishes a delete still pending and then clears the annotation queue's deletion mark, then the ingestion state's, before the config store's marker (`_free_deleted_tenant_id`); a store that does not answer then fails the create with 503 `annotation_queue_unavailable` or `ingest_state_unavailable` and nothing created, the tenant still marked deleted. A delete that found nothing clears the marks the same way, answering the same 503s.
 **POST /admin/graph/merge-article-nodes?dry_run={true|false}&tenant_id=...&exclude=...** - Merge KG nodes whose id is `the_<id>`, `a_<id>` or `an_<id>` into the same tenant's `<id>` node (`cogniverse_agents.graph.article_node_migration`). `dry_run=true` (default) reports per tenant; no `tenant_id` runs every tenant with a deployed graph; `exclude` (repeatable or comma-separated article ids such as `the_who`) is never merged and is reported as `excluded`, 400 when an entry is not an article node id; 404 when the tenant has none. A graph read Vespa answers degraded (`root.errors`, or a hit without `doc_id`, as a node or edge deleted between match and summary fill comes back) raises `VespaSearchDegraded` before any write.
 
 **POST /admin/reconcile-orphans?dry_run={true|false}&remove_tenant_orphans={true|false}** - Report two orphan classes and optionally drop each.
@@ -1341,9 +1401,9 @@ The registry-orphan half: A schema whose activation is in flight in another proc
 
 The `tenant_id` on every memory, pin, endorse, promote, and restore route below is canonicalized via `canonical_tenant_id` at route entry — mem0 partitions rows by the exact tenant string, so simple form (`acme`) and colon form (`acme:acme`) address the same partition.
 
-**DELETE /admin/memories/{tenant_id}/{memory_id}** — Delete any memory by id regardless of namespace (tries `_user_memories` then `_strategy_store`). 404 if not found in either.
+**DELETE /admin/memories/{tenant_id}/{memory_id}** — Delete any memory by id regardless of namespace (the user's, an agent's, or an agent's `_strategy_store_<agent>`). 404 if no memory has that id.
 
-**DELETE /admin/memories/{tenant_id}?type={preference|strategy|all}** — Clear memories by type (`preference` → `_user_memories`, `strategy` → `_strategy_store`); omitted/`all` clears both namespaces.
+**DELETE /admin/memories/{tenant_id}?type={preference|strategy|all}** — Clear memories by type: `preference` → `_user_memories`; `strategy` → `_strategy_store_<agent>` for every agent the tenant has an agent config for (`ConfigManager.list_agent_names`); omitted/`all` clears both. A failed read of the agent configs or of any namespace raises (500), leaving the namespaces after it uncleared.
 
 **DELETE /admin/tenants/{tenant_id}/sessions/{session_id}** — Hard-delete every `EPHEMERAL_SESSION`-retention memory tagged with `session_id`, schema-driven via `Mem0MemoryManager.drop_session`. Response includes per-kind deletion counts and a total.
 
@@ -1381,7 +1441,9 @@ Response: `{tenant_id, quotas: {"user": int, "tenant_admin": int, "org_admin": i
 
 **PUT /admin/tenants/{tenant_id}/profile_selection_ground_truth** — Upload tenant profile-selection ground truth. Body: a JSON array of rows with `query` and `expected_videos`. `query` must be non-empty after trimming, and `expected_videos` must normalize to at least one non-empty video title. The upload is canonicalized and stored as the tenant's versioned `config/profile_selection_ground_truth` blob, then activated in the artifact store. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400; store failures return 503.
 
-**PUT /admin/tenants/{tenant_id}/golden_set_ground_truth** — Upload tenant golden-set ground truth. Body: a JSON array of rows with `query` and `expected_videos`. `query` must be non-empty after trimming, and `expected_videos` must normalize to at least one non-empty video title. The upload is canonicalized and stored as the tenant's versioned `config/golden_set_ground_truth` blob, then activated in the artifact store. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400 with the row index and reason; store failures return 503.
+**PUT /admin/tenants/{tenant_id}/golden_set_ground_truth** — Upload tenant golden-set ground truth. Body: a JSON array of rows with `query`, `expected_videos`, `modality` and `set`. `query` must be non-empty after trimming, `expected_videos` must normalize to at least one non-empty source title, `modality` (the tenant profile a row is searched on) must be one of `GOLDEN_SET_MODALITIES` (audio, code, document, image, video, wiki), and `set` (the group a row is scored in) must be non-empty after trimming. The upload is canonicalized and stored as the tenant's versioned `config/golden_set_ground_truth` blob, then activated in the artifact store. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400 with the row index and reason; store failures return 503.
+
+**PUT /admin/tenants/{tenant_id}/question_bank** — Upload the tenant's question bank, the questions the daily question-bank run sends through the gateway. Body: a JSON array of rows, each with a non-empty `question` and `set` (trimmed); other keys (expected sources, a reference answer) are kept as uploaded. A question repeated in another row (compared case-insensitively) is refused with both row numbers. Stored as the tenant's versioned `config/question_bank` blob (`cogniverse_agents.optimizer.question_bank`), then activated. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400; store failures return 503.
 
 **PUT /admin/tenants/{tenant_id}/entity_extraction_ground_truth** — Upload tenant entity-extraction ground truth. Body: a JSON array of rows with `query` and `entities`, where each entity has `text` and `type`. `query` must be non-empty after trimming; `entities` must be a non-empty array; each entity `text` and `type` must be non-empty after trimming; `type` must be in `ENTITY_TYPES`; each entity `text` must casefold-match a substring of the row query; duplicate queries across rows and duplicate casefolded `text`/`type` pairs within a row are rejected. The upload is canonicalized and stored as the tenant's versioned `config/entity_extraction_ground_truth` blob, then activated in the artifact store. Response: `{tenant_id, row_count, version, active}`. Validation failures return 400; store failures return 503.
 
@@ -1397,11 +1459,11 @@ Response: `{source_tenant_id, source_memory_id, promoted_memory_id, org_trunk_te
 
 **Tenant self-service memory management** (`libs/runtime/cogniverse_runtime/routers/tenant.py`, mounted at `/admin/tenant` — see [Router Architecture](#router-architecture)). The `tenant_id` path param on the memory routes is canonicalized at route entry, so simple and colon forms address the same mem0 partition.
 
-The tenant memory routes below change only writable namespaces: `_user_memories` and an agent's own (its name, the mem0 `agent_id`). Other `_`-prefixed namespaces (`_strategy_store`, `_conversation`, `_pinning`, …) belong to the runtime and answer 403; the `/admin/memories` routes above manage them.
+The tenant memory routes below change only writable namespaces: `_user_memories` and an agent's own (its name, the mem0 `agent_id`). Other `_`-prefixed namespaces (`_strategy_store_<agent>`, `_conversation`, `_pinning`, …) belong to the runtime and answer 403; the `/admin/memories` routes above manage them.
 
 **POST /admin/tenant/{tenant_id}/memories** — Save a memory. Body: `{text: str, category?: str, kind?: str, metadata?: dict, agent_name?: str}` (`metadata` merges on top of the derived `category`/`kind` fields; `agent_name` defaults to `_user_memories`). Response: `{status: "saved", id, type, agent_name, category, kind}`, `type` being `preference`, `strategy` or `interaction` by namespace.
 
-**GET /admin/tenant/{tenant_id}/memories** — List or search a tenant's memories. Query params: `q` (semantic search when set, else list all), `type` (`preference` → `_user_memories`, `strategy` → `_strategy_store`; 400 on unknown), `agent_name` (scope to one agent's mem0 store, i.e. `agent_id=agent_name` — agents store their learned memories under their own name, so this surfaces what a specific agent has remembered), `category` (post-filter on the memory's category tag), `limit` (1–200, default 20). Selection precedence: `agent_name` → `type` → both default namespaces. Each memory carries `id`, `memory`, `type`, `owned`, `category`, `metadata`, `created_at`, `updated_at` and `score`, the similarity to `q` (null when listing). A read the store does not answer is 503 `memory_unavailable`, never an empty list.
+**GET /admin/tenant/{tenant_id}/memories** — List or search a tenant's memories. Query params: `q` (semantic search when set, else list all), `type` (`preference` → `_user_memories`, `strategy` → `_strategy_store_<agent>` for every agent the tenant has an agent config for; 400 on unknown), `agent_name` (scope to one agent's mem0 store, i.e. `agent_id=agent_name` — agents store their learned memories under their own name, so this surfaces what a specific agent has remembered), `category` (post-filter on the memory's category tag), `limit` (1–200, default 20). Selection precedence: `agent_name` → `type` → the user namespace plus every agent's strategy namespace. An agent-config read the store does not answer is 503 `agent_configs_unavailable`. Each memory carries `id`, `memory`, `type`, `owned`, `category`, `metadata`, `created_at`, `updated_at` and `score`, the similarity to `q` (null when listing). A namespace read the store does not answer is 503 `memory_unavailable` naming that namespace, never an empty list.
 
 **GET /admin/tenant/{tenant_id}/memories/stats?agent_name=...** — Count a namespace (default `_user_memories`) over its whole partition: `{agent_name, user_id, total, archived, writable}`, `user_id` being the tenant partition counted and `total` counting live rows. A read the store does not answer is 503 `memory_unavailable`, never a zero count.
 
@@ -1425,9 +1487,9 @@ Response: `{tenant_id, agent_type, state: {active, canary, retired}}`. Backed by
 
 ### Tenant Optimization Runs
 
-**GET /admin/tenant/optimize-modes** — The modes `POST /admin/tenant/{tenant_id}/optimize` accepts and the optimizer types its `synthetic` mode generates training data for, sorted: `{modes: [...], synthetic_optimizers: [...]}`.
+**GET /admin/tenant/optimize-modes** — The modes `POST /admin/tenant/{tenant_id}/optimize` accepts and the optimizer types its `synthetic` mode generates training data for, sorted: `{modes: [...], synthetic_optimizers: [...]}`. The modes are `_MANUAL_OPTIMIZE_MODES` plus the deployment's GPU modes (`WorkflowSettings.gpu_modes`, from `OPTIMIZATION_GPU_MODES`): `router-adapter` where the chart renders the GPU trainer (`argo.optimization.gpuRun`), nowhere else.
 
-**POST /admin/tenant/{tenant_id}/optimize** — `{mode, lookback_hours, optimizers, options}` submits a one-off Workflow running `optimization_cli --mode <mode>` for the tenant. `lookback_hours` (above 0, at most 8760, default 48) is the run's `lookback-hours`. `optimizers` is required for `synthetic`, whose generated examples are submitted for review (at or above the auto-approval threshold they are approved at once), and becomes its `agents` argument; it is refused for every other mode. `options` are the run options of the `synthetic` (`SyntheticRunOptions`: `count`, `vespa_sample_size`, `strategy`, `max_profiles`, `human_review`) and the `routing`, `workflow` and `unified` modes (`ModuleRunOptions`: `max_iterations`, `use_synthetic_data`, `dataset_name`, a dataset named `<name>-<tenant>`), both in `cogniverse_runtime.optimization_options`; validated there (422 naming the field), passed to the run as its `options` argument (the CLI's `--options`) and refused for every other mode (400). `routing` runs `gateway-thresholds`, `entity-extraction` and `profile` in one pod; `unified` runs those, then `workflow`. 400 for an unknown mode or optimizer.
+**POST /admin/tenant/{tenant_id}/optimize** — `{mode, lookback_hours, optimizers, options}` submits a one-off Workflow running `optimization_cli --mode <mode>` for the tenant. `lookback_hours` (above 0, at most 8760, default 48) is the run's `lookback-hours`. `optimizers` is required for `synthetic`, whose generated examples are submitted for review (at or above the auto-approval threshold they are approved at once), and becomes its `agents` argument; it is refused for every other mode. `options` are the run options of the `synthetic` (`SyntheticRunOptions`: `count`, `vespa_sample_size`, `strategy`, `max_profiles`, `human_review`) and the `routing`, `workflow` and `unified` modes (`ModuleRunOptions`: `max_iterations`, `use_synthetic_data`, `dataset_name`, a dataset named `<name>-<tenant>`), and the `router-adapter` mode (`RouterAdapterRunOptions`: `question`, `min_router_examples`, `router_holdout_fraction`, `epochs`, `batch_size`, `learning_rate`, `head_learning_rate`, `lora_r`, `lora_alpha`, `lora_dropout`, `seed`), all in `cogniverse_runtime.optimization_options`; validated there (422 naming the field), passed to the run as its `options` argument (the CLI's `--options`) and refused for every other mode (400). `routing` runs `gateway-thresholds`, `entity-extraction` and `profile` in one pod; `unified` runs those, then `workflow`. 400 for an unknown mode or optimizer.
 
 **GET /admin/tenant/{tenant_id}/optimize/runs** — List the tenant's optimization Workflows from Argo, newest first. Query param `limit` (1–100, default 20) caps the response. Response: `{runs: [{workflow_name, mode, trigger, phase, started_at, finished_at}, ...]}`. `phase` is Argo's, except `Cancelled` for a finished run that was shut down (`spec.shutdown` set), which Argo itself ends `Succeeded` or `Failed`; `GET .../optimize/runs/{workflow_name}` reports the same phase, with `steps` (each pod step's phase; a step Argo omitted reads `Skipped`) and `step_outcomes` (per pod step, the results in the outcome document its optimizer wrote: `[{name, status, reason, decision, served_score, skip_above_score, baseline_score, current_score, candidate_score, rollback_version, error}]`, `name` being the optimizer, agent or module step inside a document that carries several). A step that succeeded without compiling because its served score was already at the tenant's ceiling reads `status: "skipped"`, `reason: "served_score_at_ceiling"`; the web client's Optimization runs view shows it in the step's Outcome column. A step that wrote no document, or one that is not JSON, has no entry.
 
@@ -1499,7 +1561,7 @@ The orchestrator records each workflow as a `cogniverse.orchestration` span in t
 
 **GET /admin/tenant/{tenant_id}/search-annotations/count?lookback_days=** (1–90, default 30) — `{lookback_days, annotated_searches}`.
 
-**POST /admin/tenant/{tenant_id}/golden-dataset** — `{min_rating (0–1, default 0.8), lookback_days (1–90, default 30)}`: every annotated search whose mean score reaches `min_rating` contributes its query and its top five results keyed by `result_source_title_key`, each scored by reciprocal rank: `{dataset: {query: {expected_videos, relevance_scores, avg_relevance, profile, timestamp}}, untitled_results}`.
+**POST /admin/tenant/{tenant_id}/golden-dataset** — `{min_rating (0–1, default 0.8), lookback_days (1–90, default 30)}`: every annotated search whose mean score reaches `min_rating` contributes its query and its top five results keyed by `result_source_title_key`, each scored by reciprocal rank, with its profile's `modality`: `{dataset: {query: {expected_videos, relevance_scores, avg_relevance, profile, modality, timestamp}}, untitled_results, unplaced_searches}`. A well-rated search on a profile that is not one of the tenant's, or whose type is not a golden-set modality, is left out and counted in `unplaced_searches`.
 
 **GET /admin/tenant/{tenant_id}/synthetic/settings** — `{confidence_threshold, sampling_strategies, optimizers: [{name, description, schema_name, agent_type, backend_query_strategy}]}`.
 
@@ -1511,7 +1573,7 @@ The orchestrator records each workflow as a `cogniverse.orchestration` span in t
 
 **GET /admin/tenant/{tenant_id}/optimization-metrics?lookback_days=** (1–90, default 7) — `{lookback_days, spans, routing: {accuracy, total_decisions, avg_latency_ms, confidence_calibration, per_agent: [{agent, precision, recall, f1}]} | null, evaluation: {spans, queries}, training: [{date, runs}]}`, from `RoutingEvaluator` and the spans whose names match `eval|ndcg` and `train|optim`. `avg_latency_ms` is the mean decision time over the decisions that carry one (each `cogniverse.routing` span's duration), `null` when none does.
 
-**GET /admin/tenant/{tenant_id}/embeddings/atlas?profile=&limit=** — A 2D map of up to `limit` (1–2000, default 500) of the tenant's documents under `profile`, in Vespa's visit order (`routers/embedding_atlas.py`): each document's stored embedding (the schema's first float tensor field; a multi-vector one pooled to the mean of its vectors) placed on the set's first two principal axes, each axis oriented so its largest loading is positive. `{tenant_id, profile, schema_name, embedding_field, dimensions, explained_variance: [across, up], without_embedding, points: [{id, x, y, title, text}]}`, with `text` cut to 280 characters. **404** for an unknown profile or a schema not deployed for the tenant; **422** for a schema with no float embedding field; **502** `embedding_export_failed` when Vespa cannot be read and `embedding_unreadable` for a tensor the route does not read.
+**GET /admin/tenant/{tenant_id}/embeddings/atlas?profile=&limit=** — A 2D map of up to `limit` (1–2000, default 500) of the tenant's documents under `profile`, in Vespa's visit order (`routers/embedding_atlas.py`): each document's stored embedding (the schema's first float tensor field; a multi-vector one pooled to the mean of its vectors) placed on the set's first two principal axes, each axis oriented so its largest loading is positive. `{tenant_id, profile, schema_name, embedding_field, dimensions, explained_variance: [across, up], without_embedding, points: [{id, x, y, title, text}]}`, with `text` cut to 280 characters. The documents are read with the backend's `iter_documents`, asking only for the embedding field and the title and text fields the schema declares, and each tensor is pooled as its document arrives, so a read holds one pooled vector per document and at most two documents' tensors at a time. **404** for an unknown profile or a schema not deployed for the tenant; **422** for a schema with no float embedding field; **502** `embedding_export_failed` when Vespa cannot be read and `embedding_unreadable` for a tensor the route does not read.
 
 **POST /admin/tenant/{tenant_id}/embeddings/atlas/umap** — Body `{profile, limit (4–2000, default 500), queries (at most 10)}`. The same documents and pooled embeddings laid out with UMAP (`libs/runtime/cogniverse_runtime/atlas_projection.py`: 2 components, `n_neighbors` min(15, n−1), started from the vectors' principal axes, every random draw from seed 42 and BLAS held to one thread, so every process on a host lays the same documents out at the same places), grouped into automatic clusters (HDBSCAN over the layout, each named by its three most distinctive TF-IDF terms, read with file extensions cut off, words split at `_`, `-` and `.`, and pieces holding a digit (ids, frame numbers) left out; a name an earlier cluster already has takes the cluster's next terms, failing that its number, so names are unique on a map), and each query — encoded with the profile's query encoder and pooled — placed on the fitted layout with its three most similar documents by cosine similarity of pooled vectors: `{tenant_id, profile, schema_name, embedding_field, dimensions, without_embedding, computed_at, generation, points: [{id, x, y, title, text, cluster}], clusters: [{id, label, size}], queries: [{label, text, x, y, similar: [{id, title, similarity}]}]}`, `cluster` −1 for a document in none. The layout is cached per tenant, profile and limit while the tenant and profile's generation in the shared-state Redis is unchanged: stored in that Redis under its generation (`LAYOUT_KEY`, kept `LAYOUT_TTL_S`, 24 h) so every worker process and replica serves the one layout, and kept in each process (at most 8). One process builds a map, holding its build lease (`BUILD_KEY`, `BUILD_LEASE_S`, 300 s) while the others wait for the stored map; concurrent reads in a process share one build, and a failed build is not kept. A stored map is base64 of a compressed numpy archive loaded with pickle refused: the coordinates, clusters, pooled vectors and the fitted reducer's arrays, with the documents, cluster names, timestamps and reducer settings as JSON; an entry that does not load as one is deleted, logged at WARNING and built again. **404**/**502** as for `/embeddings/atlas`; **422** for fewer than 4 documents with an embedding or queries encoding to another length than the documents; **502** `query_encoding_failed` when the encoder fails; **503** `atlas_cache_unavailable` when Redis cannot be read or written, and no map is laid out without it.
 
@@ -1728,6 +1790,10 @@ The response is SSE, one AG-UI event per `data:` line:
 | `RUN_FINISHED` | last; `outcome.pendingToolCallIds` lists a suspended run's calls |
 | `RUN_ERROR` | last, in place of `RUN_FINISHED`, when the turn failed or its reply could not be saved to the thread |
 
+While a run sends no event for `KEEPALIVE_INTERVAL_S` (15 s) it sends a
+`: keep-alive` SSE comment, which clients skip, so no idle timeout between the
+runtime and a client cuts a run on a slow step; none follows the last event.
+
 Token streaming, the answer-field filter and the reconciliation with the final
 payload are the `/v1` live-token path (`openai_compat.answer_token_events`); an
 agent without `streams_answer_tokens`, or a run resuming a tool exchange, runs
@@ -1941,9 +2007,8 @@ export BACKEND_PORT="8080"
 
 # Deployment overrides applied to SystemConfig at startup (all optional;
 # absent env leaves the config.json value in place)
-export LLM_ENDPOINT="http://llm-service:11434"
-export LLM_ENGINE="ollama"
-export LLM_MODEL="qwen2.5:7b"                    # bare model id; provider prefix attached automatically
+export LLM_ENDPOINT="http://cogniverse-vllm-llm-student:8000/v1"
+export LLM_MODEL="google/gemma-4-e4b-it"         # bare model id; provider prefix attached automatically
 export TELEMETRY_HTTP_ENDPOINT="http://phoenix:6006"
 export TELEMETRY_OTLP_ENDPOINT="http://phoenix:4317"
 export TELEMETRY_REQUIRED="false"                # "true" fails startup if Phoenix is unreachable
@@ -1999,6 +2064,7 @@ export WORKFLOW_NAMESPACE="cogniverse"                   # k8s namespace (defaul
 export RUNTIME_SERVICE_ACCOUNT="default"                 # service account for job pods (default: default)
 export JOB_WORKFLOW_TEMPLATE="tenant-cron-job"           # WorkflowTemplate name for tenant cron jobs
 export OPTIMIZATION_WORKFLOW_TEMPLATE="optimization-job" # WorkflowTemplate name for optimization runs
+export OPTIMIZATION_GPU_MODES="router-adapter"          # modes that template trains in the GPU trainer image (default: none)
 ```
 
 Deployment commands can be gated with
@@ -2184,6 +2250,8 @@ flowchart TB
 
 - `cogniverse-synthetic`: Synthetic data generation
 
+- `cogniverse-evaluation`: Metrics, evaluators and experiment tracking used by `QualityMonitor`, `OnlineEvaluator` and `trace_reranking`
+
 - `cogniverse-telemetry-phoenix`: Phoenix provider for admin canary routes and the optimization and quality-monitor CLIs
 
 **Dependents:**
@@ -2268,8 +2336,10 @@ DELETE /admin/tenants/acme:production
 |----------|---------|
 | `validate_org_id(org_id)` | Validate org ID format (alphanumeric + underscore) |
 | `validate_tenant_name(tenant_name)` | Validate tenant name format |
-| `get_backend()` | Resolve the metadata backend from the registry (per call) |
+| `get_backend()` | Resolve the metadata backend through `BackendRegistry.get_metadata_backend` (per call) |
 | `metadata_backend()` | Context manager: resolve + hold the backend for one operation |
+| `assert_tenant_exists(tenant_id)` | 404 for an unregistered tenant, 503 when the registry read fails; positive results cached 30 s |
+| `invalidate_tenant_exists(tenant_id)` | Drop a deleted tenant from the existence cache |
 | `set_schema_loader(schema_loader)` | Inject SchemaLoader during app startup |
 | `set_backend(backend)` | Inject the metadata backend; `None` restores registry resolution |
 
@@ -2384,7 +2454,7 @@ class EmbeddingResult:
     documents_processed: int
     documents_fed: int
     processing_time: float
-    errors: list[str]
+    errors: list[dict[str, str]]  # {segment_id, error_type, error}
     metadata: dict
 ```
 
@@ -2598,7 +2668,7 @@ and config version count explicitly; its file reports include the resolved root,
 scanned and deleted counts, and deletion errors. Memory retention follows each
 registered kind's schema TTL.
 
-**Modes:** the full `--mode` choice set is `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `entity-extraction`, `synthetic`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`. `--tenant-id` is required for every mode except `cleanup`, `egress-netpol`, and `monthly-reports`, which run globally.
+**Modes:** the full `--mode` choice set is `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`. `--tenant-id` is required for every mode except `cleanup`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers` and `release-quality-triggers`.
 
 ```bash
 python -m cogniverse_runtime.optimization_cli --mode simba --tenant-id acme:production
@@ -2646,6 +2716,36 @@ See [Evaluation & Optimization Loop](../architecture/evaluation-optimization-loo
 
 ---
 
+## Question Bank CLI
+
+**Location:** `libs/runtime/cogniverse_runtime/question_bank_cli.py`
+
+Sends one day's slice of a tenant's question bank through the gateway
+(`POST /agents/gateway_agent/process`, one question at a time), so a tenant
+without user traffic still records the searches and written answers the
+quality monitor scores and trains on.
+
+```bash
+python -m cogniverse_runtime.question_bank_cli --tenant-id bench:public \
+    --runtime-url http://cogniverse-runtime:8000 \
+    --phoenix-url http://cogniverse-phoenix:6006 --phoenix-grpc cogniverse-phoenix:4317 \
+    --count 40 [--day 2026-12-08] [--timeout 600]
+```
+
+The day's slice is `questions_for_day(rows, day, count)`: the bank in its
+stored order, `count` rows at a time from where the previous day stopped,
+wrapping round, so every question is sent before any is sent again. A
+failed question (non-200, a body that is not JSON, or a transport error) is
+recorded with its error and the rest are still sent. Prints a JSON summary
+`{tenant_id, day, bank_size, sent, answered, failed: [{question, error}],
+questions: [{question, set, status, seconds, routed_to, error}]}`. Exit 0
+when every question was answered, 1 when any failed or the bank could not
+be read (the bank's `to_result()` is printed, `reason`
+`question_bank_missing`, `question_bank_store_unavailable` or
+`question_bank_invalid`).
+
+---
+
 ## Quality Monitor CLI
 
 **Location:** `libs/runtime/cogniverse_runtime/quality_monitor_cli.py`
@@ -2657,15 +2757,17 @@ python -m cogniverse_runtime.quality_monitor_cli \
     --tenant-id acme:production \
     --runtime-url http://cogniverse-runtime:28000 \
     --phoenix-url http://cogniverse-phoenix:6006 \
-    --llm-base-url http://localhost:11434 \
-    --llm-model qwen2.5:7b \
+    --llm-base-url http://cogniverse-vllm-llm-student:8000/v1 \
+    --llm-model google/gemma-4-e4b-it \
     --argo-url http://argo-server:2746 --argo-namespace cogniverse \
     --golden-interval 7200 --live-interval 14400 --live-sample-count 20
 ```
 
+`--compare-answers-with-teacher` adds the teacher to the check of written answers: each live evaluation samples `--live-sample-count` of them, the tenant's teacher LM (`teacher_lm_or_raise`) answers each accepted one's request from the same items and then judges the request part by part (two teacher calls per accepted answer), and an answer that leaves out a part the items hold, or states one they do not, scores 0.0 and is stored with the teacher's reply and the judged parts as a low-scoring row. A teacher that is not serving leaves the writer unscored for that evaluation and named in `LiveEvalResult.failed`. The chart sets the flag from `runtime.qualityMonitor.compareAnswersWithTeacher` and refuses it for a teacher that runs only during optimization.
+
 `--tenant-id` and `--llm-model` are required. Phoenix is named by `TELEMETRY_OTLP_ENDPOINT` and by `TELEMETRY_HTTP_ENDPOINT` (or `--phoenix-url` when that variable is unset); the process exits 2 naming whichever is missing, after the telemetry configuration store is ready. `--argo-url` defaults to `None`, which disables auto-submission of optimization workflows (the monitor still evaluates and logs, it just won't trigger retraining). `--once` runs a single forced optimization cycle and exits (bypassing the quality-threshold check), for Argo CronWorkflows doing scheduled distillation, instead of looping.
 
-Startup blocks until its dependencies are ready instead of crash-looping on boot ordering: it retries the telemetry configuration store through `startup_wait.wait_for_startup_dependency` while it raises transport errors (`httpr.TransportError` / `requests.RequestException`) or `ConfigStoreUnavailableError`, and, for the monitor loop and `--once` (not the annotation modes), posts the first golden-dataset query to the runtime's `/search/` route until it returns HTTP 200 with a results list. The serving loop itself also retries forever if `monitor.run()` raises or returns unexpectedly, so a broken monitor stays observable in logs without taking the pod out of service. `--startup-timeout` and `--startup-poll-interval` act as grace-window logging for both waits; once that window elapses, each helper keeps retrying until the dependency is ready.
+Startup blocks until its dependencies are ready instead of crash-looping on boot ordering: it retries the telemetry configuration store through `startup_wait.wait_for_startup_dependency` while it raises transport errors (`httpr.TransportError` / `requests.RequestException`) or `ConfigStoreUnavailableError`, and, for the monitor loop and `--once` (not the annotation modes), asks the runtime's readiness route (`startup_wait.RUNTIME_READY_ROUTE`, `/health/ready`) until it answers 200 (`_wait_for_runtime_ready`, one probe waiting 10 s at most), then, when the tenant has a golden set and a default profile for every modality its rows name, posts the first golden row's query on its modality's profile to the runtime's `/search/` route until it returns HTTP 200 with a results list. The serving loop itself also retries forever if `monitor.run()` raises or returns unexpectedly, so a broken monitor stays observable in logs without taking the pod out of service. `--startup-timeout` and `--startup-poll-interval` act as grace-window logging for these waits; once that window elapses, each helper keeps retrying until the dependency is ready.
 
 ---
 
@@ -2721,14 +2823,14 @@ requires a valid `harness.models` map. Its `cogniverse` and `cogniverse/coding`
 entries select the answer and workspace agents; `COGNIVERSE_ACP_AGENT` and
 `COGNIVERSE_ACP_CODING_AGENT` override those selections. Invalid configuration
 exits with status 2. Dispatcher construction is lazy and locked across concurrent
-first prompts. The shared `entrypoint_env` resolver reads `MINIO_ENDPOINT`,
+first prompts. `cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults` reads `MINIO_ENDPOINT`,
 `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `TELEMETRY_OTLP_ENDPOINT`,
 `TELEMETRY_HTTP_ENDPOINT`, `COGNIVERSE_SEMANTIC_EMBED_URL`,
 `COGNIVERSE_SEMANTIC_EMBED_MODEL`, `COGNIVERSE_TENANT_CACHE_CAPACITY`,
 `COGNIVERSE_ORCH_RLM_PROMOTION`, `COGNIVERSE_ORCH_RLM_PROMOTION_FRACTION`,
 and `COGNIVERSE_RLM_SKIP_DENO_CHECK` once at startup. The semantic embedder
 URL falls back to the `denseon` entry of `INFERENCE_SERVICE_URLS`, and
-`configure_runtime_library_defaults` sets it as the embedder default in every
+`cogniverse_runtime.entrypoint_env.configure_runtime_library_defaults` sets it as the embedder default in every
 entrypoint that calls it: the runtime, the ingestion worker, the quality
 monitor, the optimization CLI, tenant provisioning and ACP.
 The runtime and the ingestion worker hand both telemetry endpoints to the

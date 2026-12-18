@@ -26,7 +26,6 @@ E2E_HOST_PORTS = {
     33400: 28400,  # web
     33006: 26006,  # phoenix ui
     33317: 4317,  # otel grpc
-    33434: 11434,  # llm (ollama-compat)
     33746: 2746,  # argo server
     33881: 28081,  # semantic-router envoy
     33901: 29001,  # inference sidecars
@@ -40,6 +39,9 @@ E2E_HOST_PORTS = {
     33909: 29009,
     33910: 29010,
     33911: 29011,
+    33912: 29012,
+    33913: 29013,
+    33914: 29014,
 }
 
 # The Phoenix UI a browser on the host opens; the chart's phoenix.uiUrl.
@@ -53,6 +55,10 @@ TENANT_DEPLOY_TIMEOUT_S = 180.0
 Vespa application package and wait for convergence, so they scale with the
 cluster's schema count. Measured: 33.3 s, 35.9 s, 43.3 s idle; 86.7 s under
 sweep load; the convergence gate alone may hold up to 120 s."""
+ORCHESTRATOR_PROCESS_TIMEOUT_S = 480.0
+"""Budget for one /process request the orchestrator answers. Measured on this
+cluster: 155 s p95 and 232 s max idle (golden40); 136 s, 176 s, 229 s for
+cue-less gateway calls; single calls overshoot 240 s under sweep load."""
 K3S_VALUES = Path(__file__).resolve().parents[2] / "charts/cogniverse/values.k3s.yaml"
 
 
@@ -69,7 +75,7 @@ def seeded_tenant_id(values_path: Path = K3S_VALUES) -> str:
 
 TENANT_ID = seeded_tenant_id()
 IN_POD_TELEMETRY_PRELUDE = (
-    "from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults; "
+    "from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults; "
     "from cogniverse_foundation.telemetry.manager import get_telemetry_manager; "
     "get_telemetry_manager(otlp_endpoint=resolve_library_env_defaults()['telemetry_otlp_endpoint']); "
 )

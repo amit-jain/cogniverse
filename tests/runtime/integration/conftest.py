@@ -65,6 +65,7 @@ TENANT_B_PROFILE = BackendProfileConfig(
     type="video",
     schema_name="video_colpali_smol500_mv_frame",
     embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+    extra_config={"default_ranking": "default"},
 )
 
 
@@ -176,7 +177,10 @@ def config_manager(vespa_instance):
             # through the vLLM sidecar. The URL for this service name is
             # injected into SystemConfig.inference_service_urls by the
             # search test once the service is resolved (tomoro_search_url).
-            extra_config={"inference_services": {"embedding": "tomoro_embedding"}},
+            extra_config={
+                "inference_services": {"embedding": "tomoro_embedding"},
+                "default_ranking": "default",
+            },
         ),
         tenant_id="test:unit",
     )
@@ -184,6 +188,7 @@ def config_manager(vespa_instance):
         profile_type="video",
         embedding_type="single_vector",
         model_loader="embeddinggemma2",
+        modalities=("video", "audio"),
     )
     cm.add_backend_profile(
         dataclasses.replace(single_vector_video, profile_name="test_embeddinggemma2"),
@@ -211,6 +216,7 @@ def config_manager(vespa_instance):
                 type="video",
                 schema_name="video_colpali_smol500_mv_frame",
                 embedding_model="TomoroAI/tomoro-colqwen3-embed-4b",
+                extra_config={"default_ranking": "default"},
             ),
             tenant_id=_tenant,
         )
@@ -369,27 +375,17 @@ def _set_test_backend_env(request):
         os.environ.pop("BACKEND_PORT", None)
 
 
-@pytest.fixture(scope="module")
-def memory_manager(
+def _build_memory_manager(
     vespa_instance,
     config_manager,
     schema_loader,
     shared_denseon,
-    ensure_host_ollama,
+    *,
+    llm_model: str,
+    llm_base_url: str,
 ):
-    """Real Mem0MemoryManager backed by test Vespa Docker + denseon.
-
-    Follows the same pattern as tests/memory/conftest.py shared_memory_vespa.
-    Uses the same Vespa instance as search tests. Requires the configured LM endpoint
-    for Mem0's LLM-based memory extraction; embeddings go through the
-    denseon sidecar (DenseOn / 768-dim) at shared_denseon.
-
-    ``ensure_host_ollama`` is requested here, not left to the ``requires_lm``
-    marker: the marker's provisioner is appended to the item's fixture closure
-    after it has been scope-sorted, so it would run *after* this fixture reads
-    ``get_llm_base_url()`` and Mem0 would be built against whatever endpoint
-    the unactivated config names.
-    """
+    """Real Mem0MemoryManager for tenant ``test:unit`` on the test Vespa,
+    embedding through ``shared_denseon`` and extracting through the given LM."""
     from cogniverse_core.memory.manager import Mem0MemoryManager, affirm_memory_profile
 
     Mem0MemoryManager._instances.clear()
@@ -415,9 +411,9 @@ def memory_manager(
         backend_host="http://localhost",
         backend_port=vespa_instance["http_port"],
         backend_config_port=vespa_instance["config_port"],
-        llm_model=get_llm_model(),
+        llm_model=llm_model,
         embedding_model="lightonai/DenseOn",
-        llm_base_url=get_llm_base_url(),
+        llm_base_url=llm_base_url,
         embedder_base_url=shared_denseon,
         config_manager=config_manager,
         schema_loader=schema_loader,
@@ -456,6 +452,68 @@ def memory_manager(
                 f"this schema will race the activation"
             )
 
+    return mm
+
+
+@pytest.fixture(scope="module")
+def memory_manager(
+    vespa_instance,
+    config_manager,
+    schema_loader,
+    shared_denseon,
+    ensure_served_llms,
+):
+    """Real Mem0MemoryManager backed by test Vespa Docker + denseon.
+
+    Follows the same pattern as tests/memory/conftest.py shared_memory_vespa.
+    Uses the same Vespa instance as search tests. Requires the configured LM endpoint
+    for Mem0's LLM-based memory extraction; embeddings go through the
+    denseon sidecar (DenseOn / 768-dim) at shared_denseon.
+
+    ``ensure_served_llms`` is requested here, not left to the ``requires_lm``
+    marker: the marker's provisioner is appended to the item's fixture closure
+    after it has been scope-sorted, so it would run *after* this fixture reads
+    ``get_llm_base_url()`` and Mem0 would be built against whatever endpoint
+    the unactivated config names.
+    """
+    from cogniverse_core.memory.manager import Mem0MemoryManager
+
+    mm = _build_memory_manager(
+        vespa_instance,
+        config_manager,
+        schema_loader,
+        shared_denseon,
+        llm_model=get_llm_model(),
+        llm_base_url=get_llm_base_url(),
+    )
+    yield mm
+
+    Mem0MemoryManager._instances.clear()
+    BackendRegistry._backend_instances.clear()
+
+
+@pytest.fixture(scope="module")
+def memory_manager_without_lm(
+    vespa_instance, config_manager, schema_loader, shared_denseon
+):
+    """Real Mem0MemoryManager for writes with ``infer=False`` and searches,
+    neither of which calls the LM. Its LM endpoint is a closed port, so any
+    LM call fails instead of reaching a model."""
+    import socket
+
+    from cogniverse_core.memory.manager import Mem0MemoryManager
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_port = s.getsockname()[1]
+    mm = _build_memory_manager(
+        vespa_instance,
+        config_manager,
+        schema_loader,
+        shared_denseon,
+        llm_model="openai/no-llm",
+        llm_base_url=f"http://127.0.0.1:{dead_port}/v1",
+    )
     yield mm
 
     Mem0MemoryManager._instances.clear()
@@ -558,7 +616,7 @@ def health_client(vespa_instance, config_manager):
 
 def _is_llm_available() -> bool:
     """Cheap reachability probe for the test LM provisioned by the
-    session-scoped ``ensure_host_ollama`` fixture (tests/conftest.py).
+    session-scoped ``ensure_served_llms`` fixture (tests/conftest.py).
 
     MUST NOT spawn: the ``skip_if_no_lm`` marker below calls it at module
     import (collection) time, so a model-loading call here would block
@@ -575,7 +633,7 @@ skip_if_no_lm = pytest.mark.requires_lm
 
 
 @pytest.fixture
-def teacher_role_on_test_lm(ensure_host_ollama, tmp_path, monkeypatch):
+def teacher_role_on_test_lm(ensure_served_llms, tmp_path, monkeypatch):
     """Serve the teacher role from the provisioned test LM.
 
     ``BootstrapFewShot`` generates its demos on ``llm_config.teacher``, so a

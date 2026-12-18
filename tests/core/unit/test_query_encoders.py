@@ -570,6 +570,37 @@ class TestSharedQueryEncoder:
         assert faults[0] is faults[1] is faults[2]
         assert (faults[0].profile, faults[0].__cause__) == ("p", down)
 
+    def test_an_outage_names_the_profiles_configured_service(self):
+        """The client's own label for the sidecar stays on the cause; the
+        fault names the service the profile is configured with."""
+        down = InferenceServiceUnavailableError(
+            "colbert_pooling", "remote ColBERT pooling sidecar unreachable"
+        )
+
+        def encode(query):
+            raise down
+
+        shared = SharedQueryEncoder(
+            "code_lateon_mv",
+            lambda: type("E", (), {"encode": staticmethod(encode)})(),
+            service="code_colbert_pylate",
+        )
+
+        with pytest.raises(EncoderUnavailableError) as caught:
+            shared.encode("q")
+
+        assert (
+            caught.value.service,
+            str(caught.value),
+            caught.value.__cause__,
+        ) == (
+            "code_colbert_pylate",
+            "Query encoder for profile 'code_lateon_mv' is unavailable — inference "
+            "service 'code_colbert_pylate' did not serve the request: "
+            "InferenceServiceUnavailableError",
+            down,
+        )
+
     def test_a_rejected_query_is_a_configuration_gap(self):
         def encode(query):
             raise ValueError(

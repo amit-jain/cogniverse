@@ -479,7 +479,7 @@ class TestQueryDictCarriesProfileContract:
             "type": "video",
             "profile": "frame_based_colpali",
             "tenant_id": "acme:acme",
-            "strategy": "default",
+            "strategy": None,
             "top_k": 10,
             "filters": None,
             "result_granularity": "source",

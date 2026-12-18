@@ -177,9 +177,14 @@ def test_installed_cli_wheel_owns_modal_deployments_and_servers(tmp_path):
         wheels[package] = _build_wheel(package, distribution_dir)
         pending.extend(sorted(_declared_workspace_dependencies(wheels[package])))
     assert set(wheels) == {
+        "cogniverse-agents",
         "cogniverse-cli",
+        "cogniverse-core",
+        "cogniverse-evaluation",
         "cogniverse-foundation",
         "cogniverse-sdk",
+        "cogniverse-synthetic",
+        "cogniverse-vespa",
     }
 
     run_dir = tmp_path / "run"

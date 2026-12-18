@@ -22,6 +22,9 @@ from cogniverse_core.common.tenant_utils import (
     mark_tenant_deleted,
 )
 from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.registries.ingestion_strategy_registry import (
+    IngestionStrategyRegistry,
+)
 from cogniverse_core.validation.profile_validator import ProfileValidator
 from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_foundation.config.unified_config import PROCESS_TYPES
@@ -170,6 +173,7 @@ def _create_through_api(runtime_url: str, tenant: str, name: str) -> None:
             "embedding_type": "multi_vector",
             "model_loader": "colpali",
             "strategies": STRATEGIES,
+            "extra_config": {"default_ranking": "default"},
         },
     )
     assert created.status_code == 201, created.text
@@ -556,6 +560,7 @@ class TestStartFromShippedProfile:
         assert json.loads(
             form.get_by_label("Extra config", exact=True).input_value()
         ) == {
+            "default_ranking": "hybrid_float_bm25",
             "result_granularity": "source",
             "inference_services": {"embedding": "colbert_pylate"},
         }
@@ -633,8 +638,9 @@ class TestRefusedCreate:
             strategies=json.dumps({"embedding": {"class": "NoSuchStrategy"}}),
         )
         expect(form.get_by_role("alert")).to_have_text(
-            "Profile validation failed: Strategy class 'NoSuchStrategy' not found. "
-            "Ensure the class is importable from the configured module path."
+            "Profile validation failed: Strategy class 'NoSuchStrategy' is not a "
+            "registered ingestion strategy. Registered: "
+            f"{sorted(IngestionStrategyRegistry.list_available())}"
         )
         assert _detail(runtime_url, tenant, name).status_code == 404
 

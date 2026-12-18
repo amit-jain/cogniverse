@@ -9,33 +9,31 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 - **Helm Chart**: `charts/cogniverse/` (plus the bundled `openshell`
   subchart at `charts/cogniverse/charts/openshell`)
 
-- **StatefulSets** (persistent storage): Vespa, Phoenix, and LLM — only
-  when `llm.engine: ollama` (the chart default); `llm.engine: vllm`
-  deploys the LLM as a Deployment instead (see LLM serving below)
+- **StatefulSets** (persistent storage): Vespa, Phoenix
 
 - **Deployments**: Runtime (with an optional in-pod `quality-monitor`
   sidecar container), Web client, Ingestor workers (dequeue ingestion
   jobs from Redis), MinIO, Redis, Semantic Router (`Envoy` +
   `vllm-sr` router), Messaging Gateway (Telegram/Slack, disabled by
-  default), LLM (only when `llm.engine: vllm`), and one Deployment per
+  default), and one Deployment per
   entry under `inference.*` — `vllm_colpali` (ColQwen3 token-embed),
   `colbert_pylate`, `code_colbert_pylate`, `denseon` (dense
-  single-vector embeddings), `gliner` (zero-shot NER), `clap_embed`
+  single-vector embeddings), `pplx_embed` (8-bit document text
+  embeddings), `gliner` (zero-shot NER), `clap_embed`
   (audio embeddings), `face_embed`, `vllm_asr` (transcription),
   `vllm_omni_embed` (EmbeddingGemma 2 text/video/audio embeddings),
   `vllm_llm_student`, and `vllm_llm_teacher`
 
-- **LLM serving**: `llm.engine: ollama` is the chart default (deploys
-  `Ollama` as a StatefulSet). Set `llm.engine: vllm` to deploy a
-  built-in vLLM Deployment instead (the ROCm GPU overlay,
-  `values.rocm.yaml`, switches to `vllm` by default) — or
-  `llm.engine: external` to point at an existing endpoint with no pod.
-  Configure once via `llm.builtin.enabled` and `llm.engine` in your
-  values file.
+- **LLM serving**: the chat model is served by the `vllm_llm_student`
+  Deployment (enabled by default). To serve it off-cluster, set
+  `runtime.primaryLLM.apiBase` (and optionally `runtime.primaryLLM.model`)
+  with `inference.vllm_llm_student.enabled=false`, as
+  `values.modal-llm.yaml` does; the chart refuses to render with the
+  student disabled and `apiBase` unset.
 
 > See [`models-and-inference.md`](./models-and-inference.md) for the
 > canonical list of every model, image source, and deployment style
-> (custom-built sidecars vs official vLLM/Ollama images, CPU vs ROCm,
+> (custom-built sidecars vs official vLLM images, CPU vs ROCm,
 > student vs teacher LLM).
 
 - **Argo Workflows**: chart-managed `WorkflowTemplate`s (`job-runner`,
@@ -48,7 +46,7 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 
 - **Ingress**: NGINX (Traefik on K3s) with TLS/SSL
 
-- **Init Jobs**: Schema deployment, model pulling — plus the optional
+- **Init Jobs**: Schema deployment — plus the optional
   HF-cache MinIO-populate Job and openshell mTLS-cert Job when their
   features are enabled
 
@@ -80,7 +78,7 @@ Cogniverse provides production-ready Helm charts for Kubernetes deployment with:
 
 - 64GB RAM per node
 
-- GPU nodes for vLLM inference sidecars (or for Ollama if used)
+- GPU nodes for vLLM inference sidecars
 
 - NVMe/SSD storage
 
@@ -218,13 +216,17 @@ ingress:
       hosts:
         - cogniverse.your-domain.com
 
-# GPU configuration for LLM (nodeSelector, tolerations, and the
-# nvidia.com/gpu or amd.com/gpu resource request are all wired
-# automatically off llm.device — no manual resource block needed)
-llm:
-  engine: vllm
-  device: cuda
-  gpuCount: 1
+# GPU for the chat LLM: nodeSelector and tolerations follow device;
+# useDevicePlugin adds the nvidia.com/gpu resource request
+inference:
+  vllm_llm_student:
+    device: cuda
+    gpuCount: 1
+    useDevicePlugin: true
+    imagesByDevice:
+      cuda:
+        repository: vllm/vllm-openai
+        tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
 ```
 
 ### Deploy to Production
@@ -472,26 +474,6 @@ phoenix:
       cpu: "1"
       memory: "2Gi"
 
-llm:
-  engine: ollama
-  device: cpu
-  nodeSelector: {}
-  tolerations: []
-  ollama:
-    persistence:
-      enabled: true
-      storageClass: "local-path"
-      size: "20Gi"
-    resources:
-      requests:
-        cpu: "1"
-        memory: "4Gi"
-      limits:
-        cpu: "2"
-        memory: "8Gi"
-    models:
-      - "gemma3:4b"
-
 # Ingress with Traefik (K3s default)
 ingress:
   enabled: true
@@ -514,14 +496,10 @@ config:
   tenants:
     - id: "default"
       name: "Default Tenant"
-  llmModels:
-    - "gemma3:4b"
 
 # Enable init jobs
 initJobs:
   schemaDeployment:
-    enabled: true
-  modelPulling:
     enabled: true
 ```
 
@@ -620,12 +598,15 @@ well under 1.0. Summing them to ~1.0 leaves the host with no eviction
 headroom: allocation pressure then drives `svm_range_restore` churn that
 starves the compositor.
 
-The budget after reserving 77.5 GiB for the non-GPU workloads — cluster
+The budget after reserving 73.5 GiB for the non-GPU workloads — cluster
 services (31.5 GiB of memory limits), desktop and daemons, the e2e suite's
 own containers, the pylate pods that allocate from the pool without
-declaring a fraction, GLiNER, and page-cache slack — leaves 45.96 GiB, so the
-enabled fractions are capped at **0.47** (45.12 GiB). The deployed
-configuration, with both chat models on Modal, sums to 0.27.
+declaring a fraction (6 GiB), GLiNER (6 GiB), and page-cache slack — leaves
+49.96 GiB; the enabled fractions are capped at **0.47** (45.12 GiB). The
+encoders alone sum to 0.35; with the student served locally the resident set
+is 0.57. The teacher is on demand: a teacher run stops ColPali, the
+EmbeddingGemma 2 encoder and transcription, so the student, teacher and
+DenseOn it leaves resident sum to 0.47 (`test_a_teacher_run_keeps_the_pool_within_the_budget`).
 
 Size each fraction from need, not from habit: the weights at their served
 precision plus a KV allowance for the configured `--max-model-len` x
@@ -640,9 +621,14 @@ enabled fractions and fails when they exceed the cap. It also fails if a
 service's rendered form escapes its parser, so a service cannot drop out of
 the budget silently.
 
-With the student and the distillation teacher both resident the fractions sum
-to 0.69, over the cap, which is why this host serves them from Modal
-(`values.modal-llm.yaml`).
+Pod memory requests on this host (values.k3s.yaml + values.rocm.yaml) total
+117.4 GiB with the teacher idle, sized from measured cgroup peaks (Vespa
+5.85 GiB under 12Gi, GLiNER 3.87 under 6Gi, CLAP 1.17 under 2Gi, face 1.25
+under 2Gi, the code encoder 1.70 under 2Gi, the quality monitor 0.59 under
+1Gi). With the e2e cluster's face service and one 0.75 GiB workflow step
+that is 120.3 GiB of the 123.46 GiB node; a teacher run stops 40 GiB and
+starts 20 GiB, and a GPU run stops the same 40 GiB and runs a 5.7 GiB trainer
+in place of the workflow step (`test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run`).
 
 #### Pods that allocate without a fraction
 
@@ -951,22 +937,21 @@ multiTenant:
 
 ### GPU Configuration
 
-For a GPU-backed LLM pod, set `llm.device` — the chart wires the
-matching `nodeSelector`, `tolerations`, and `nvidia.com/gpu` /
-`amd.com/gpu` resource request automatically:
+For a GPU-backed student, set `inference.vllm_llm_student.device` — the
+chart wires the matching `nodeSelector` and `tolerations`, and with
+`useDevicePlugin: true` the `nvidia.com/gpu` / `amd.com/gpu` resource
+request:
 
 ```yaml
-llm:
-  engine: ollama          # or vllm
-  device: cuda            # cpu | cuda | rocm | mps (vllm only)
-  gpuCount: 1
-  ollama:
-    resources:
-      limits:
-        memory: "16Gi"
-      requests:
-        cpu: "4"
-        memory: "8Gi"
+inference:
+  vllm_llm_student:
+    device: cuda            # cpu | cuda | rocm
+    gpuCount: 1
+    useDevicePlugin: true
+    imagesByDevice:
+      cuda:
+        repository: vllm/vllm-openai
+        tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
 ```
 
 ### Persistent Storage

@@ -50,6 +50,11 @@
         "indexing": ["summary", "attribute"]
       },
       {
+        "name": "origin",
+        "type": "string",
+        "indexing": ["summary", "attribute"]
+      },
+      {
         "name": "entities",
         "type": "string",
         "indexing": ["summary"]
@@ -101,8 +106,14 @@
           "type": "tensor<float>(d0[768])"
         }
       ],
+      "functions": [
+        {
+          "name": "page_tier",
+          "expression": "if (attribute(origin) == \"saved\", 2, if (attribute(origin) == \"filed\", 1, 0))"
+        }
+      ],
       "first_phase": {
-        "expression": "closeness(field, embedding)"
+        "expression": "1000000 * page_tier + closeness(field, embedding)"
       },
       "match_features": [
         "closeness(field, embedding)",
@@ -111,8 +122,14 @@
     },
     {
       "name": "bm25",
+      "functions": [
+        {
+          "name": "page_tier",
+          "expression": "if (attribute(origin) == \"saved\", 2, if (attribute(origin) == \"filed\", 1, 0))"
+        }
+      ],
       "first_phase": {
-        "expression": "bm25(title) + bm25(content)"
+        "expression": "1000000 * page_tier + bm25(title) + bm25(content)"
       }
     },
     {
@@ -123,8 +140,14 @@
           "type": "tensor<float>(d0[768])"
         }
       ],
+      "functions": [
+        {
+          "name": "page_tier",
+          "expression": "if (attribute(origin) == \"saved\", 2, if (attribute(origin) == \"filed\", 1, 0))"
+        }
+      ],
       "first_phase": {
-        "expression": "0.6 * closeness(field, embedding) + 0.2 * bm25(title) + 0.2 * bm25(content)"
+        "expression": "1000000 * page_tier + 0.6 * closeness(field, embedding) + 0.2 * bm25(title) + 0.2 * bm25(content)"
       },
       "match_features": [
         "closeness(field, embedding)",

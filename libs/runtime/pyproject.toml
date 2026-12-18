@@ -14,15 +14,17 @@ dependencies = [
     "cogniverse-foundation",
     "cogniverse-core",
     "cogniverse-synthetic",
+    "cogniverse-vespa",
     # Required, not optional: main.py mounts the search and ingestion
     # routers unconditionally and both import cogniverse_agents at module
     # load (search.service.SearchService, graph.graph_schema.Mention), so a
     # base install without agents cannot even import the app to start.
     "cogniverse-agents",
     # Admin canary routes and the optimization/quality-monitor CLIs construct
-    # PhoenixProvider directly. The provider also supplies their evaluation
-    # dependency, so these installed entry points require it in the base package.
+    # PhoenixProvider directly, so these installed entry points require it in
+    # the base package.
     "cogniverse-telemetry-phoenix",
+    "cogniverse-evaluation",
 
     # FastAPI and server
     "fastapi==0.141.1",
@@ -37,8 +39,9 @@ dependencies = [
 
     # Audio processing — librosa stays in base (used by audio embedding).
     # CLAP acoustic embeddings import transformers directly
-    # (audio_embedding_generator); undeclared, the deployed image lacks it.
-    "transformers==4.56.2",
+    # (cogniverse_core.common.models.audio_embedding_generator, which the
+    # runtime runs for audio segments).
+    "transformers==5.3.0",
     # In-process Whisper (openai-whisper, faster-whisper) lives in the
     # whisper-local extra so the default runtime image relies on the
     # cluster vLLM ASR sidecar instead of shipping ~3 GB of model code.
@@ -93,7 +96,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-vespa = ["cogniverse-vespa"]
 agents = ["cogniverse-agents"]
 torch-local = ["cogniverse-agents[torch-local]"]
 # Opt-in for in-process Whisper. Production deployments POST audio to
@@ -105,7 +107,30 @@ whisper-local = [
     "openai-whisper==20250625",
     "faster-whisper==1.2.1",
 ]
-all = ["cogniverse-vespa", "cogniverse-agents"]
+# Router adapter training (`optimization_cli` mode that fine-tunes GLiClass).
+finetuning = ["cogniverse-finetuning"]
+all = ["cogniverse-agents"]
+
+[project.entry-points."cogniverse.ingestion.strategies"]
+AudioEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:AudioEmbeddingStrategy"
+AudioFileSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:AudioFileSegmentationStrategy"
+AudioTranscriptionStrategy = "cogniverse_runtime.ingestion.strategies:AudioTranscriptionStrategy"
+ChunkDescriptionStrategy = "cogniverse_runtime.ingestion.strategies:ChunkDescriptionStrategy"
+ChunkSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:ChunkSegmentationStrategy"
+CodeSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:CodeSegmentationStrategy"
+CodeTextEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:CodeTextEmbeddingStrategy"
+DocumentSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:DocumentSegmentationStrategy"
+DocumentTextEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:DocumentTextEmbeddingStrategy"
+DocumentVisualEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:DocumentVisualEmbeddingStrategy"
+DocumentVisualSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:DocumentVisualSegmentationStrategy"
+FrameSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:FrameSegmentationStrategy"
+ImageSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:ImageSegmentationStrategy"
+MultiVectorEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:MultiVectorEmbeddingStrategy"
+NoDescriptionStrategy = "cogniverse_runtime.ingestion.strategies:NoDescriptionStrategy"
+NoTranscriptionStrategy = "cogniverse_runtime.ingestion.strategies:NoTranscriptionStrategy"
+SingleVectorEmbeddingStrategy = "cogniverse_runtime.ingestion.strategies:SingleVectorEmbeddingStrategy"
+SingleVectorSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:SingleVectorSegmentationStrategy"
+VLMDescriptionStrategy = "cogniverse_runtime.ingestion.strategies:VLMDescriptionStrategy"
 
 [tool.uv.sources]
 cogniverse-sdk = { workspace = true }
@@ -115,6 +140,8 @@ cogniverse-synthetic = { workspace = true }
 cogniverse-vespa = { workspace = true }
 cogniverse-agents = { workspace = true }
 cogniverse-telemetry-phoenix = { workspace = true }
+cogniverse-evaluation = { workspace = true }
+cogniverse-finetuning = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

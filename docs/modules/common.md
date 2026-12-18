@@ -94,7 +94,7 @@ surface without repeating their implementation guides.
 | `dynamic_dspy_mixin` | `DynamicDSPyMixin` | Runtime DSPy LM, signature, module, and optimizer configuration. |
 | `dspy_module_registry` | `DSPyModuleRegistry`, `DSPyOptimizerRegistry` | Re-exports of the Foundation registries used by the mixin. |
 | `health_mixin` | `HealthCheckMixin` | Standard component health-check behavior. |
-| `tenant_utils` | `SYSTEM_TENANT_ID`, `TEST_TENANT_ID`, `parse_tenant_id`, `canonical_tenant_id`, `get_tenant_storage_path`, `validate_tenant_id`, `require_tenant_id`, `sanitize_k8s_label_value`, `invalidate_tenant_exists`, `assert_tenant_exists` | Pure tenant helpers re-exported from Foundation plus Core's tenant-registry existence cache. |
+| `tenant_utils` | `SYSTEM_TENANT_ID`, `TEST_TENANT_ID`, `parse_tenant_id`, `canonical_tenant_id`, `get_tenant_storage_path`, `validate_tenant_id`, `require_tenant_id`, `sanitize_k8s_label_value`, and the tenant deletion markers | Pure tenant helpers re-exported from Foundation plus the deletion markers. The tenant-registry existence check (`assert_tenant_exists`) is the runtime's (`cogniverse_runtime.admin.tenant_manager`). |
 | `vlm_interface` | `VisualAnalysisSignature`, `VLMInterface` | DSPy signature and interface for vision-language analysis. |
 
 | Cache module | Public API | Purpose |
@@ -115,7 +115,8 @@ surface without repeating their implementation guides.
 | Model module | Public API | Purpose |
 | --- | --- | --- |
 | `models.model_loaders` | `ModelLoader`, `ColPaliModelLoader`, `ColQwenModelLoader`, `ColBERTModelLoader`, `ModelLoaderFactory`, `get_or_load_model`, `is_remote_only_model`, `COLPALI_PROCESSOR_REVISIONS`, `EMBEDDING_MODEL_LOADERS` | Local loader contracts, concrete loaders, loader selection, cache lookup, the Hub processor revisions the ColPali loader pins, and the `model_loader` values ingestion embeds with. |
-| `models.model_loaders` | `RemoteInferenceClient`, `RemoteColPaliLoader`, `RemoteEmbeddingGemma2Loader`, `RemoteColBERTLoader`, `RemoteWhisperLoader`, `RemoteGlinerClient`, `get_or_load_gliner`, `GLINER_ENTITY_THRESHOLD` | Authenticated remote inference clients, cached GLiNER resolution, and the one GLiNER entity threshold both paths use. |
+| `models.model_loaders` | `RemoteInferenceClient`, `RemoteColPaliLoader`, `RemoteEmbeddingGemma2Loader`, `RemoteColBERTLoader`, `RemoteWhisperLoader`, `RemoteGlinerClient`, `get_or_load_gliner`, `GLINER_ENTITY_THRESHOLD`, `RemoteGliclassClient`, `GliclassAdapterUnavailable` | Authenticated remote inference clients, cached GLiNER resolution, and the one GLiNER entity threshold both paths use. |
+| `models.voice_detection` | `remote_voice_detector`, `RemoteVoiceDetector`, `VoiceDetectionError`, `VOICE_DETECTION_TIMEOUT_S`, `voice_detection_rule`, `VoiceRuleError`, `VOICE_RULE_TIMEOUT_S` | Client of the sound-embedding service's `POST /detect/voice`, asked before each transcription chunk, and of `GET /detect/voice/rule`, the rule a transcript is cached under. |
 | `models.semantic_embedder` | `SemanticEmbedder`, `RemoteOpenAIEmbedder`, `SemanticEmbedderNotConfiguredError`, `get_semantic_embedder`, `reset_semantic_embedder_cache` | OpenAI-compatible semantic embedding and cache control. |
 
 | Utility module | Public API | Purpose |
@@ -253,7 +254,6 @@ class SystemConfig:
 
     # LLM configuration
     llm_model: str = "google/gemma-4-e4b-it"
-    llm_engine: str = "vllm"
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
@@ -354,6 +354,8 @@ class RoutingConfigUnified:
     gliner_model: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
+    router_enabled: bool = True  # route with the router when the gliclass service runs
+    search_query_rewrite: bool = False  # rewrite each dispatched search's query first
 
     # Optimization
     enable_auto_optimization: bool = True
@@ -941,20 +943,25 @@ Beyond the four functions above, `tenant_utils` exports:
 | `TEST_TENANT_ID` | constant (`"test:unit"`) | Sentinel tenant_id used by test fixtures; registered once per session via `POST /admin/tenants`. |
 | `require_tenant_id(tenant_id, *, source)` | function | Raises `ValueError` if `tenant_id` is `None`/empty/non-string, then returns it canonicalized via `canonical_tenant_id`. `source` names the caller (e.g. `"RoutingConfigUnified"`) for the error message. Used by `RoutingConfigUnified.__post_init__` and `ConfigManager` to enforce a required tenant_id. |
 | `sanitize_k8s_label_value(value)` | function | Makes a value legal as a Kubernetes label value (`([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]`, ≤63 chars): unsupported chars (e.g. the `:` in a canonical tenant_id) become `-`, edges are trimmed, empty results fall back to `"unknown"` (`"acme:acme"` → `"acme-acme"`). Shared by the tenant router's Argo CronWorkflow labels and `quality_monitor`'s optimization-workflow labels; the raw tenant_id still travels via CLI args / workflow parameters wherever the exact value matters. |
-| `invalidate_tenant_exists(tenant_id)` | function | Drops a tenant from the positive-only existence cache after deletion, so a deleted tenant doesn't keep passing `assert_tenant_exists` for the remainder of the TTL. |
-| `assert_tenant_exists(tenant_id)` | async function | Raises `HTTPException(404)` if `tenant_id` was never registered (looked up via `TenantManager.get_tenant_internal`). `SYSTEM_TENANT_ID` bypasses the check. Positive results are cached for 30 seconds since this runs on every search/ingestion/graph request. |
 | `mark_tenant_deleted(store, tenant_id)` | function | Writes the tenant's deletion marker (an immutable config record: `SYSTEM_TENANT_ID`, `ConfigScope.SYSTEM`, service `tenant_deletions`, key the canonical tenant id), after a record under service `tenant_deletions_pending` that says its delete has not completed. Idempotent. The tenant delete writes them before dropping anything. |
 | `complete_tenant_delete(store, tenant_id)` / `tenant_delete_pending(store, tenant_id)` | functions | The first removes the pending record once every step of the delete has run; the marker stays. The second reads whether the tenant is marked and its delete still pending; tenant create finishes such a delete before creating. A pending record without the marker is no delete. |
 | `tenant_is_deleted(store, tenant_id)` / `raise_if_tenant_deleted(store, tenant_id)` | functions | Read the marker from the store now (one document point read); the second raises `TenantDeletedError`. A store outage raises rather than reading as "not deleted". `SchemaRegistry.deploy_schemas` checks it before deciding and again under the deploy lease before activating, and `Mem0MemoryManager.add_memory` / `update_memory` / `restore_archived_memory` check it before writing, so no process recreates a deleted tenant's schemas or memories. |
 | `clear_tenant_deleted(store, tenant_id)` | function | Removes the marker and its pending record; tenant create calls it before deploying the tenant's schemas. Returns `False` when the tenant was not marked. |
-| `TenantDeletedError` | exception | A write or schema deploy for a tenant marked deleted; the admin deploy route answers it with 410 `tenant_deleted`. |
+| `TenantDeletedError` | exception | A write or schema deploy for a tenant marked deleted; every runtime route answers it with 410 `tenant_deleted`. |
+
+The tenant-registry existence check lives in the runtime, beside the registry
+it reads (`libs/runtime/cogniverse_runtime/admin/tenant_manager.py`):
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `invalidate_tenant_exists(tenant_id)` | function | Drops a tenant from the positive-only existence cache after deletion, so a deleted tenant doesn't keep passing `assert_tenant_exists` for the remainder of the TTL. |
+| `assert_tenant_exists(tenant_id)` | async function | Raises `HTTPException(404)` if `tenant_id` was never registered (looked up via `get_tenant_internal`), and 503 when the registry read fails. `SYSTEM_TENANT_ID` bypasses the check. Positive results are cached for 30 seconds since this runs on every search/ingestion/graph request. |
 
 ```python
 from dataclasses import dataclass
 
-from cogniverse_core.common.tenant_utils import (
-    SYSTEM_TENANT_ID,
-    require_tenant_id,
+from cogniverse_core.common.tenant_utils import require_tenant_id
+from cogniverse_runtime.admin.tenant_manager import (
     assert_tenant_exists,
     invalidate_tenant_exists,
 )
@@ -1212,7 +1219,7 @@ def initialize_dynamic_dspy(self, config: AgentConfig):
                     agent_url="http://localhost:8000",
                     capabilities=["text_processing"],
                     skills=[],
-                    llm_model="ollama/llama3.2",
+                    llm_model="openai/google/gemma-4-e4b-it",
                     module_config=ModuleConfig(
                         module_type=DSPyModuleType.CHAIN_OF_THOUGHT,
                         signature="default"
@@ -1313,7 +1320,7 @@ def create_optimizer(
     """
 ```
 
-**Complete usage pattern:** The configured Ollama endpoint must be reachable
+**Complete usage pattern:** The configured LLM endpoint must be reachable
 when `analyze_query()` performs inference.
 ```text
 from cogniverse_core.common.dynamic_dspy_mixin import DynamicDSPyMixin
@@ -1331,8 +1338,8 @@ class SmartAgent(DynamicDSPyMixin):
             agent_url="http://localhost:8000",
             capabilities=["query_analysis"],
             skills=[],
-            llm_model="ollama/llama3.2",
-            llm_base_url="http://localhost:11434",
+            llm_model="openai/google/gemma-4-e4b-it",
+            llm_base_url="http://localhost:29010/v1",
             module_config=ModuleConfig(
                 module_type=DSPyModuleType.CHAIN_OF_THOUGHT,
                 signature="analyze",
@@ -1714,8 +1721,10 @@ Integration tests name each production inference dependency with
 `@pytest.mark.requires_inference("<service>")`. Collection resolves the named
 services plus every service a shipped profile using that embedding service
 resolves at pipeline init, derived from `configs/config.json` through the
-production `StrategyFactory`: `vllm_colpali`, `vllm_omni_embed` and
-`colbert_pylate` each expand to include `vllm_asr`. The registered automatic
+production `StrategyFactory` and `ProcessorManager.required_services`:
+`vllm_colpali`, `vllm_omni_embed` and `colbert_pylate` each expand to include
+`vllm_asr` and `clap_embed`, and `vllm_omni_embed` also `vllm_llm_pro`. The
+registered automatic
 provider order is:
 
 1. the `cogniverse-e2e` k3d workload;

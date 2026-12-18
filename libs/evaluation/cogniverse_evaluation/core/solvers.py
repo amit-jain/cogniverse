@@ -4,7 +4,9 @@ Solvers for evaluation modes.
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -14,6 +16,13 @@ from inspect_ai.model import ModelOutput
 from inspect_ai.solver import Solver, solver
 
 logger = logging.getLogger(__name__)
+
+TraceReranker = Callable[
+    [list[dict[str, Any]], str, dict[str, Any]], Awaitable[list[dict[str, Any]]]
+]
+"""``reranker(traces, strategy, config) -> traces`` reorders each trace's
+``results``; the runtime supplies
+``cogniverse_runtime.trace_reranking.apply_reranking_to_traces``."""
 
 
 def _resolve_project(config: dict[str, Any]) -> str:
@@ -293,9 +302,23 @@ def create_retrieval_solver(
     return solve
 
 
+def _ground_truth_backend(config: dict[str, Any]):
+    """The shared search backend from core's BackendRegistry."""
+    from cogniverse_core.registries.backend_registry import BackendRegistry
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+    return BackendRegistry.get_instance().get_search_backend(
+        config.get("search_backend", "vespa"),
+        config_manager=config["config_manager"],
+        schema_loader=FilesystemSchemaLoader(Path(config["schemas_dir"])),
+    )
+
+
 @solver
 def create_batch_solver(
-    trace_ids: list[str] | None = None, config: dict[str, Any] | None = None
+    trace_ids: list[str] | None = None,
+    config: dict[str, Any] | None = None,
+    reranker: TraceReranker | None = None,
 ) -> Solver:
     """
     Solver that loads existing traces from Phoenix and extracts ground truth.
@@ -303,11 +326,34 @@ def create_batch_solver(
     Args:
         trace_ids: Specific trace IDs to load (None for recent)
         config: Additional configuration including ground_truth_strategy
+        reranker: Reorders trace results when ``config["reranking_strategy"]``
+            names a strategy (anything but ``"none"``).
 
     Returns:
         Solver that loads actual traces with ground truth
+
+    Raises:
+        ValueError: ``reranking_strategy`` is set without ``reranker``, or
+            ``use_backend_for_ground_truth`` is set without ``config_manager``
+            and ``schemas_dir``.
     """
     config = config or {}
+    reranking_strategy = config.get("reranking_strategy")
+    rerank = bool(reranking_strategy) and reranking_strategy != "none"
+    if rerank and reranker is None:
+        raise ValueError(
+            f"reranking_strategy {reranking_strategy!r} requires a reranker "
+            "callable: pass reranker= to create_batch_solver / evaluation_task "
+            "(the runtime provides "
+            "cogniverse_runtime.trace_reranking.apply_reranking_to_traces)"
+        )
+    if config.get("use_backend_for_ground_truth", False) and (
+        config.get("config_manager") is None or not config.get("schemas_dir")
+    ):
+        raise ValueError(
+            "use_backend_for_ground_truth requires 'config_manager' and "
+            "'schemas_dir' in the evaluation config"
+        )
 
     async def solve(state, generate):
         """Load and evaluate existing traces with ground truth extraction."""
@@ -318,24 +364,13 @@ def create_batch_solver(
         provider = get_evaluation_provider()
 
         # Get ground truth strategy
-        from .ground_truth import get_ground_truth_strategy
+        from .ground_truth import GroundTruthExtractionError, get_ground_truth_strategy
 
         ground_truth_strategy = get_ground_truth_strategy(config)
 
-        # Get backend if needed for ground truth extraction
         backend = None
         if config.get("use_backend_for_ground_truth", False):
-            from cogniverse_agents.search.service import SearchService
-            from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-            from cogniverse_foundation.config.manager import ConfigManager
-            from cogniverse_foundation.config.utils import get_config
-
-            ground_truth_config_manager = ConfigManager()
-            main_config = get_config(
-                tenant_id=SYSTEM_TENANT_ID, config_manager=ground_truth_config_manager
-            )
-            search_service = SearchService(main_config)
-            backend = search_service.backend
+            backend = _ground_truth_backend(config)
 
         # Get traces
         project = _resolve_project(config)
@@ -374,10 +409,23 @@ def create_batch_solver(
         for _, row in df.iterrows():
             trace_data = trace_dict_from_span_row(row)
 
-            # Extract ground truth for this trace
-            ground_truth_result = await ground_truth_strategy.extract_ground_truth(
-                trace_data, backend
-            )
+            # A failed extraction is recorded on its trace and carries no
+            # ground truth or confidence; the other traces still extract.
+            try:
+                ground_truth_result = await ground_truth_strategy.extract_ground_truth(
+                    trace_data, backend
+                )
+            except GroundTruthExtractionError as e:
+                logger.warning(
+                    f"Ground truth extraction failed for trace "
+                    f"{trace_data.get('trace_id')}: {e}"
+                )
+                trace_data["ground_truth_error"] = {
+                    "error_type": type(e).__name__,
+                    "error": str(e),
+                }
+                traces.append(trace_data)
+                continue
 
             trace_data["ground_truth"] = ground_truth_result["expected_items"]
             trace_data["ground_truth_confidence"] = ground_truth_result["confidence"]
@@ -387,28 +435,30 @@ def create_batch_solver(
 
         logger.info(f"Loaded {len(traces)} traces with ground truth extraction")
 
-        # Apply reranking if configured — uses the live production rerankers.
-        reranking_strategy = config.get("reranking_strategy")
-        if reranking_strategy and reranking_strategy != "none":
-            from .reranking import apply_reranking_to_traces
-
+        if rerank:
             rerank_cfg = dict(config.get("reranking_config", {}))
             rerank_cfg.setdefault("tenant_id", config.get("tenant_id", ""))
-            traces = await apply_reranking_to_traces(
-                traces, reranking_strategy, rerank_cfg
-            )
+            traces = await reranker(traces, reranking_strategy, rerank_cfg)
             logger.info(f"Applied {reranking_strategy} reranking strategy")
 
         matched = _traces_for_query(traces, query, project)
         state.metadata["trace_ids"] = [str(trace["trace_id"]) for trace in matched]
+        extracted = [t for t in matched if "ground_truth_error" not in t]
         state.metadata["ground_truth_stats"] = {
             "total_traces": len(matched),
             "traces_with_ground_truth": sum(
-                1 for t in matched if t.get("ground_truth")
+                1 for t in extracted if t.get("ground_truth")
             ),
-            "average_confidence": float(
-                np.mean([t.get("ground_truth_confidence", 0) for t in matched])
+            "average_confidence": (
+                float(np.mean([t["ground_truth_confidence"] for t in extracted]))
+                if extracted
+                else None
             ),
+            "ground_truth_failures": [
+                {"trace_id": str(t["trace_id"]), **t["ground_truth_error"]}
+                for t in matched
+                if "ground_truth_error" in t
+            ],
         }
         if reranking_strategy:
             state.metadata["reranking_strategy"] = reranking_strategy

@@ -4,10 +4,10 @@ network_policies:
       port: 8080
       protocol: "tcp"
       comment: "Vespa search backend"
-    - host: "localhost"
-      port: 11434
+    - host: "cogniverse-vllm-llm-student"
+      port: 8000
       protocol: "tcp"
-      comment: "Ollama LLM inference"
+      comment: "Chat LLM inference"
   deny_all_other: true
 
 filesystem:
@@ -19,7 +19,7 @@ filesystem:
 
 inference:
   allowed_models:
-    - "ollama/qwen3:4b"
+    - "google/gemma-4-e4b-it"
 
 process:
   max_memory_mb: 2048

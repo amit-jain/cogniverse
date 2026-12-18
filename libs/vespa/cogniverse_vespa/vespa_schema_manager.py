@@ -52,7 +52,14 @@ FLUSH_COMPONENT_MAXAGE_S = 1800
 # feeding (Vespa default 0.8).
 FEED_BLOCK_DISK_LIMIT = 0.90
 
+# Fraction of the content node's memory at which the cluster controller blocks
+# feeding (Vespa default 0.8). Proton measures only itself against the whole
+# pod limit, which it shares with the container, config server and the other
+# Vespa services; the chart sizes the pod so their share fits above this.
+FEED_BLOCK_MEMORY_LIMIT = 0.65
+
 _DISK_LIMIT_PATH = ("tuning", "resource_limits", "disk")
+_MEMORY_LIMIT_PATH = ("tuning", "resource_limits", "memory")
 
 
 _FLUSH_MAXAGE_PATH = (
@@ -77,12 +84,12 @@ def _child(parent: VT, tag: str) -> VT:
 
 
 def build_services_config(app_package: ApplicationPackage) -> ServicesConfiguration:
-    """services.xml for ``app_package`` with the feed-block disk limit and
-    the proton flush bound set.
+    """services.xml for ``app_package`` with the feed-block disk and memory
+    limits and the proton flush bound set.
 
     A package without ``services_config`` gets pyvespa's default layout; one
-    that already carries a services tree keeps it, including a disk limit it
-    declares, and gains the flush bound.
+    that already carries a services tree keeps it, including a disk or
+    memory limit it declares, and gains the flush bound.
     """
     if app_package.services_config is None:
         root = services(
@@ -119,11 +126,15 @@ def build_services_config(app_package: ApplicationPackage) -> ServicesConfigurat
             f"services.xml for {app_package.name} must declare exactly one "
             f"content cluster, found {len(content_tags)}"
         )
-    disk_tag = content_tags[0]
-    for tag in _DISK_LIMIT_PATH:
-        disk_tag = _child(disk_tag, tag)
-    if not disk_tag.children:
-        disk_tag.children = (f"{FEED_BLOCK_DISK_LIMIT:.2f}",)
+    for path, limit in (
+        (_DISK_LIMIT_PATH, FEED_BLOCK_DISK_LIMIT),
+        (_MEMORY_LIMIT_PATH, FEED_BLOCK_MEMORY_LIMIT),
+    ):
+        limit_tag = content_tags[0]
+        for tag in path:
+            limit_tag = _child(limit_tag, tag)
+        if not limit_tag.children:
+            limit_tag.children = (f"{limit:.2f}",)
     maxage_tag = content_tags[0]
     for tag in _FLUSH_MAXAGE_PATH:
         maxage_tag = _child(maxage_tag, tag)
@@ -139,11 +150,16 @@ def services_tuning_current(services_xml: str) -> bool:
     content_cluster = ElementTree.fromstring(services_xml).find("content")
     if content_cluster is None:
         return False
-    maxage_path = "/".join(_FLUSH_MAXAGE_PATH)
-    disk_path = "/".join(tag.replace("_", "-") for tag in _DISK_LIMIT_PATH)
-    return content_cluster.findtext(disk_path) == (
-        f"{FEED_BLOCK_DISK_LIMIT:.2f}"
-    ) and content_cluster.findtext(maxage_path) == str(FLUSH_COMPONENT_MAXAGE_S)
+    expected = {
+        _DISK_LIMIT_PATH: f"{FEED_BLOCK_DISK_LIMIT:.2f}",
+        _MEMORY_LIMIT_PATH: f"{FEED_BLOCK_MEMORY_LIMIT:.2f}",
+        _FLUSH_MAXAGE_PATH: str(FLUSH_COMPONENT_MAXAGE_S),
+    }
+    return all(
+        content_cluster.findtext("/".join(tag.replace("_", "-") for tag in path))
+        == value
+        for path, value in expected.items()
+    )
 
 
 # Float MaxSim per query token over the in-code image schema's patches.

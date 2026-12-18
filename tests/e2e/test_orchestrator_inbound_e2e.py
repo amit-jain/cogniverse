@@ -54,6 +54,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.e2e.cluster import ORCHESTRATOR_PROCESS_TIMEOUT_S
+
 RUNTIME_BASE = os.environ.get(
     "COGNIVERSE_RUNTIME_BASE",
     "http://localhost:33000",
@@ -199,7 +201,7 @@ def _run_orchestrator_process(
     query: str,
     session_id: str,
     tenant_id: str,
-    timeout: float = 480.0,
+    timeout: float = ORCHESTRATOR_PROCESS_TIMEOUT_S,
 ) -> dict:
     """Submit /process and return the parsed orchestration_result.
 

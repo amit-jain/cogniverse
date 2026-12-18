@@ -62,16 +62,34 @@ def _wait_for_telemetry_manager(
     )
 
 
-def _tenant_search_profile(tenant_id: str, config_manager=None) -> str | None:
-    """The tenant's selected default video profile, through the resolver
-    upload, search and the dispatcher share; None when none is selected."""
+def _deployment_config_manager():
+    """The deployment's config manager: tenant profiles and trigger holds."""
+    from cogniverse_foundation.config.utils import create_default_config_manager
+
+    return create_default_config_manager()
+
+
+def _quality_thresholds(tenant_id: str, config_manager):
+    """The monitor's thresholds, with the tenant's floor on written answers
+    the citation check accepts (``cited_answer_accept_floor``)."""
+    from cogniverse_runtime.quality_monitor import QualityThresholds
+
+    triggers = _load_automation_rules(tenant_id, config_manager).optimization_triggers
+    return QualityThresholds(
+        cited_answer_accept_floor=triggers.cited_answer_accept_floor
+    )
+
+
+def _tenant_search_profiles(tenant_id: str, config_manager=None) -> dict[str, str]:
+    """The tenant's golden-set search profiles by modality
+    (``golden_search_profiles``)."""
     from cogniverse_foundation.config.utils import (
         create_default_config_manager,
         get_config,
-        resolve_default_profile,
     )
+    from cogniverse_runtime.quality_monitor import golden_search_profiles
 
-    return resolve_default_profile(
+    return golden_search_profiles(
         get_config(
             tenant_id=tenant_id,
             config_manager=config_manager or create_default_config_manager(),
@@ -79,46 +97,78 @@ def _tenant_search_profile(tenant_id: str, config_manager=None) -> str | None:
     )
 
 
+def _wait_for_runtime_ready(
+    *,
+    runtime_url: str,
+    timeout_seconds: float = 300.0,
+    poll_interval_seconds: float = 2.0,
+    probe_timeout_seconds: float = 10.0,
+) -> dict:
+    """Wait until the runtime's readiness route answers 200; returns its reply.
+
+    The startup timeout is a grace window for noisy logging only. Once it
+    elapses, keep retrying. One probe waits ``probe_timeout_seconds`` at most.
+    """
+    import requests
+
+    from cogniverse_runtime.startup_wait import (
+        RUNTIME_READY_ROUTE,
+        wait_for_startup_dependency,
+    )
+
+    def ready() -> dict:
+        response = requests.get(
+            f"{runtime_url.rstrip('/')}{RUNTIME_READY_ROUTE}",
+            timeout=probe_timeout_seconds,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    return wait_for_startup_dependency(
+        ready,
+        dependency="Runtime readiness dependency",
+        process="sidecar",
+        timeout_seconds=timeout_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+        retry_forever=True,
+        log=logger,
+    )
+
+
 def _wait_for_runtime_search(
     *,
     runtime_url: str,
     tenant_id: str,
-    search_profile: str,
+    search_profiles: dict[str, str],
     golden_dataset_path: str | None = None,
     golden_queries: list[dict] | None = None,
     timeout_seconds: float = 300.0,
     poll_interval_seconds: float = 2.0,
     post=None,
 ) -> dict:
-    """Wait until the production search route accepts a real golden query.
+    """Wait until the production search route accepts a real golden query:
+    the first golden row, on the tenant's profile for its modality.
 
     The startup timeout is a grace window for noisy logging only. Once it
     elapses, keep retrying until the tenant exists and search succeeds.
     """
     import requests
 
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        canonicalize_golden_set_ground_truth_rows,
+    )
+
     if golden_queries is None:
         if golden_dataset_path is None:
             raise ValueError("golden_dataset_path or golden_queries is required")
         with open(golden_dataset_path, encoding="utf-8") as golden_file:
             golden_queries = json.load(golden_file)
-    query = next(
-        (
-            entry["query"]
-            for entry in golden_queries
-            if isinstance(entry, dict)
-            and isinstance(entry.get("query"), str)
-            and entry["query"].strip()
-        ),
-        None,
-    )
-    if query is None:
-        raise ValueError("Golden dataset has no non-empty query for readiness")
+    row = canonicalize_golden_set_ground_truth_rows(golden_queries)[0]
 
     post = post or requests.post
     payload = {
-        "query": query,
-        "profile": search_profile,
+        "query": row["query"],
+        "profile": search_profiles[row["modality"]],
         "top_k": 1,
         "tenant_id": tenant_id,
     }
@@ -305,7 +355,7 @@ async def run_annotation_cycle(
     per the annotation thresholds, spans already carrying an annotation are
     dropped, the batch is capped at
     ``optimization_triggers.max_annotations_per_cycle``, and the remainder is
-    POSTed to the runtime's ``/agents/annotations/queue/enqueue`` worklist,
+    POSTed to the tenant's ``/agents/annotations/queue/enqueue`` worklist,
     which every runtime process shares and which skips spans already queued.
     """
     import httpx
@@ -361,7 +411,6 @@ async def run_annotation_cycle(
             if request.span_id in annotated_ids:
                 already_annotated += 1
                 continue
-            request.tenant_id = tenant_id
             to_enqueue.append(request)
 
     if len(to_enqueue) > triggers.max_annotations_per_cycle:
@@ -380,6 +429,7 @@ async def run_annotation_cycle(
         try:
             response = await client.post(
                 f"{runtime_url.rstrip('/')}/agents/annotations/queue/enqueue",
+                params={"tenant_id": tenant_id},
                 json=payload,
             )
             response.raise_for_status()
@@ -500,7 +550,7 @@ async def run_annotation_feedback_cycle(
 
     import cogniverse_agents.routing.annotation_storage as annotation_storage_mod
     from cogniverse_core.common.tenant_utils import canonical_tenant_id
-    from cogniverse_evaluation.quality_monitor import (
+    from cogniverse_runtime.quality_monitor import (
         submit_argo_optimization_workflow,
     )
 
@@ -761,6 +811,23 @@ async def _run_quality_monitor_iteration(
         await monitor.close()
 
 
+def _answer_teacher(tenant_id: str, config_manager):
+    """Builds the tenant's teacher LM, refusing when its endpoint is not
+    serving; called once per live evaluation."""
+
+    def build():
+        from cogniverse_foundation.config.utils import get_config
+        from cogniverse_runtime.optimization_cli import teacher_lm_or_raise
+
+        return teacher_lm_or_raise(
+            get_config(
+                tenant_id=tenant_id, config_manager=config_manager
+            ).get_llm_config()
+        )
+
+    return build
+
+
 def main():
     parser = argparse.ArgumentParser(description="Cogniverse Quality Monitor")
     parser.add_argument("--tenant-id", required=True, help="Tenant ID to monitor")
@@ -779,8 +846,8 @@ def main():
     )
     parser.add_argument(
         "--llm-base-url",
-        default="http://localhost:11434",
-        help="LLM API base URL for LLM judge",
+        required=True,
+        help="OpenAI-compatible base URL of the LLM judge endpoint",
     )
     parser.add_argument(
         "--llm-model",
@@ -829,6 +896,17 @@ def main():
         help="Number of spans to sample per agent for live eval",
     )
     parser.add_argument(
+        "--compare-answers-with-teacher",
+        action="store_true",
+        help=(
+            "Also compare a sample of --live-sample-count written answers per "
+            "live evaluation with the teacher's reply to the same request and "
+            "have the teacher judge each part by part, two teacher calls per "
+            "accepted answer. Needs a teacher endpoint "
+            "that serves between optimization runs."
+        ),
+    )
+    parser.add_argument(
         "--startup-timeout",
         type=float,
         default=300.0,
@@ -871,9 +949,11 @@ def main():
     # artifacts by the canonical form, so a bare chart value like "default"
     # must not fork a parallel tenant world.
     from cogniverse_core.common.tenant_utils import canonical_tenant_id
+    from cogniverse_foundation.config.entrypoint_env import (
+        resolve_library_env_defaults,
+    )
     from cogniverse_runtime.entrypoint_env import (
         configure_runtime_library_defaults,
-        resolve_library_env_defaults,
     )
 
     runtime_env = resolve_library_env_defaults()
@@ -919,16 +999,27 @@ def main():
         with open(args.golden_dataset_path, encoding="utf-8") as golden_file:
             golden_queries = json.load(golden_file)
 
-    from cogniverse_evaluation.quality_monitor import QualityMonitor
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        canonicalize_golden_set_ground_truth_rows,
+    )
+    from cogniverse_runtime.quality_monitor import QualityMonitor
 
     telemetry_provider = _build_phoenix_provider(
         tenant_id=args.tenant_id,
         http_endpoint=telemetry_http_endpoint,
         grpc_endpoint=telemetry_otlp_endpoint,
     )
-    search_profile = None
+    search_profiles: dict[str, str] = {}
+    trigger_hold_store = None
+    thresholds = None
+    answer_teacher = None
     if not one_shot:
-        search_profile = _tenant_search_profile(args.tenant_id)
+        config_manager = _deployment_config_manager()
+        trigger_hold_store = config_manager.store
+        if args.compare_answers_with_teacher:
+            answer_teacher = _answer_teacher(args.tenant_id, config_manager)
+        thresholds = _quality_thresholds(args.tenant_id, config_manager)
+        search_profiles = _tenant_search_profiles(args.tenant_id, config_manager)
         if golden_queries is not None:
             asyncio.run(
                 _seed_golden_set_blob(
@@ -944,17 +1035,29 @@ def main():
                     tenant_id=args.tenant_id,
                 )
             )
-        if golden_queries and search_profile is None:
+        _wait_for_runtime_ready(
+            runtime_url=args.runtime_url,
+            timeout_seconds=args.startup_timeout,
+            poll_interval_seconds=args.startup_poll_interval,
+        )
+        if golden_queries:
+            golden_queries = canonicalize_golden_set_ground_truth_rows(golden_queries)
+        unprofiled = sorted(
+            {row["modality"] for row in golden_queries or []} - set(search_profiles)
+        )
+        if golden_queries and unprofiled:
             logger.warning(
-                "Tenant %s has no default video profile selected; skipping the "
-                "search readiness probe and golden-set evaluation.",
+                "Tenant %s has no default profile selected for golden-set "
+                "modalities %s; skipping the search readiness probe and "
+                "golden-set evaluation.",
                 args.tenant_id,
+                unprofiled,
             )
         elif golden_queries:
             _wait_for_runtime_search(
                 runtime_url=args.runtime_url,
                 tenant_id=args.tenant_id,
-                search_profile=search_profile,
+                search_profiles=search_profiles,
                 golden_queries=golden_queries,
                 timeout_seconds=args.startup_timeout,
                 poll_interval_seconds=args.startup_poll_interval,
@@ -990,8 +1093,11 @@ def main():
         live_eval_interval_seconds=args.live_interval,
         live_sample_count=args.live_sample_count,
         telemetry_provider=telemetry_provider,
-        search_profile=search_profile,
+        search_profiles=search_profiles,
         workflow_template=workflow_template,
+        trigger_hold_store=trigger_hold_store,
+        thresholds=thresholds,
+        answer_teacher=answer_teacher,
     )
     monitor = QualityMonitor(**monitor_kwargs)
 

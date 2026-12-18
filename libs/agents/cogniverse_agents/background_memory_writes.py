@@ -1,7 +1,7 @@
 """Agent memory writes that run after the response, off the event loop.
 
-``remember_success`` / ``remember_failure`` reach Mem0's ``add(infer=True)``,
-two LLM round trips on the shared model. A request hands them to the one
+``remember_success`` / ``remember_failure`` reach Mem0's ``add``: an embed on
+the shared DenseOn server and a vector insert. A request hands them to the one
 process-wide :class:`BackgroundMemoryWriter` instead of waiting for them.
 """
 
@@ -20,8 +20,8 @@ from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 
 logger = logging.getLogger(__name__)
 
-# Writes running at once per process; each holds one call on the shared small
-# model, so two keep background extraction to a small share of its slots.
+# Writes running at once per process; each holds one call on the shared
+# embedding server, so two keep background writes to a small share of it.
 MEMORY_WRITE_CONCURRENCY = 2
 
 # Writes accepted but not finished (running + queued), at most 4 of them per

@@ -8,7 +8,7 @@ import { CogniverseThreadRunner, NOTICE_ACTIVITY } from '../src/server/threads';
 import { deadUrl, json, runtimeServer, withAdmin, type Admin } from './fakeRuntime';
 
 function config(runtimeUrl: string): ServerConfig {
-  return { runtimeUrl, port: 4000, host: '127.0.0.1', clientDir: '/nonexistent', harnessKeyTtlS: 3600 };
+  return { runtimeUrl, port: 4000, host: '127.0.0.1', clientDir: '/nonexistent', harnessKeyTtlS: 3600, runtimeBodyTimeoutS: 300, threadRestoreTimeoutS: 30 };
 }
 
 const TENANT = 'acme:prod';
@@ -150,6 +150,23 @@ describe('CogniverseThreadRunner.connect', () => {
         code: 'thread_unavailable',
       },
     ]);
+  });
+
+  it('fails a restore the runtime does not answer within the restore timeout', async () => {
+    const [route] = withAdmin([TENANT], () => undefined);
+    const url = await runtimeServer(route);
+    const hung = { ...config(url), threadRestoreTimeoutS: 1 };
+    const started = performance.now();
+    expect(await connect(new CogniverseThreadRunner(hung, new TenantKeys(hung)), 't6')).toEqual([
+      { type: 'RUN_STARTED', threadId: 't6', runId: 'restore-t6' },
+      {
+        type: 'RUN_ERROR',
+        message: `This conversation could not be restored: The Cogniverse runtime at ${url} did not answer (TimeoutError).`,
+        code: 'thread_unavailable',
+      },
+    ]);
+    const elapsed = performance.now() - started;
+    expect([elapsed >= 1000, elapsed < 3000]).toEqual([true, true]);
   });
 
   it('restores concurrent threads each from their own turns', async () => {

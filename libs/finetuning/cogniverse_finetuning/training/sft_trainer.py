@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
+from cogniverse_finetuning.training.errors import LoRAApplicationError
+
 logger = logging.getLogger(__name__)
 
 
@@ -113,7 +115,8 @@ class SFTFinetuner:
         import torch
         from datasets import Dataset
         from peft import LoraConfig, get_peft_model
-        from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import SFTConfig as TRLSFTConfig
         from trl import SFTTrainer
 
         logger.info(f"Training {self.base_model} with {len(dataset)} examples...")
@@ -143,7 +146,7 @@ class SFTFinetuner:
         fp16 = config.get("fp16", True)
         model = AutoModelForCausalLM.from_pretrained(
             self.base_model,
-            torch_dtype=torch.float16 if fp16 else torch.float32,
+            dtype=torch.float16 if fp16 else torch.float32,
             device_map="auto",
         )
         tokenizer = AutoTokenizer.from_pretrained(self.base_model)
@@ -156,33 +159,29 @@ class SFTFinetuner:
         # 3. Apply LoRA if enabled
         use_lora = config.get("use_lora", True)
         if use_lora:
+            target_modules = config.get(
+                "target_modules", ["q_proj", "v_proj", "k_proj", "o_proj"]
+            )
             try:
                 lora_config = LoraConfig(
                     r=config.get("lora_r", 8),
                     lora_alpha=config.get("lora_alpha", 16),
-                    target_modules=config.get(
-                        "target_modules", ["q_proj", "v_proj", "k_proj", "o_proj"]
-                    ),
+                    target_modules=target_modules,
                     lora_dropout=config.get("lora_dropout", 0.1),
                     bias="none",
                     task_type="CAUSAL_LM",
                 )
                 model = get_peft_model(model, lora_config)
-                model.print_trainable_parameters()
-                logger.info("LoRA applied successfully")
             except Exception as e:
-                logger.warning(
-                    f"Failed to apply LoRA (continuing with full fine-tuning): {e}. "
-                    "This may happen if the model architecture doesn't have the expected linear layers. "
-                    "Training will proceed with full model fine-tuning instead."
-                )
-                # Continue with full fine-tuning (no LoRA)
+                raise LoRAApplicationError(self.base_model, target_modules) from e
+            model.print_trainable_parameters()
+            logger.info("LoRA applied successfully")
 
         # 4. Training arguments
         output_path = Path(self.output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
 
-        training_args = TrainingArguments(
+        training_args = TRLSFTConfig(
             output_dir=str(output_path),
             num_train_epochs=config.get("epochs", 3),
             per_device_train_batch_size=config.get("batch_size", 4),
@@ -190,17 +189,18 @@ class SFTFinetuner:
             learning_rate=config.get("learning_rate", 2e-4),
             warmup_steps=config.get("warmup_steps", 100),
             fp16=fp16,
+            bf16=False,
             logging_steps=config.get("logging_steps", 100),
             save_steps=config.get("save_steps", 500),
             eval_steps=config.get("eval_steps", 500) if val_dataset else None,
-            # transformers renamed evaluation_strategy -> eval_strategy; the old
-            # name raises TypeError on the installed transformers (>=4.x).
             eval_strategy="steps" if val_dataset else "no",
             save_total_limit=3,
             load_best_model_at_end=True if val_dataset else False,
             metric_for_best_model="eval_loss" if val_dataset else None,
             greater_is_better=False if val_dataset else None,
             report_to="none",
+            dataset_text_field=config.get("dataset_text_field", "text"),
+            max_length=config.get("max_seq_length", 512),
         )
 
         # 5. Early stopping callback (if validation enabled)
@@ -222,9 +222,7 @@ class SFTFinetuner:
             args=training_args,
             train_dataset=train_dataset,
             eval_dataset=val_dataset,
-            tokenizer=tokenizer,
-            dataset_text_field=config.get("dataset_text_field", "text"),
-            max_seq_length=config.get("max_seq_length", 512),
+            processing_class=tokenizer,
             callbacks=callbacks,
         )
 
@@ -241,7 +239,7 @@ class SFTFinetuner:
         # 9. Collect metrics and return
         metrics = {
             "train_loss": train_result.metrics.get("train_loss"),
-            "train_samples": train_result.metrics.get("train_samples"),
+            "train_samples": len(train_dataset),
             "total_examples": len(dataset),
             "train_examples": (
                 len(train_dataset)
@@ -258,7 +256,7 @@ class SFTFinetuner:
         if val_dataset:
             eval_result = trainer.evaluate()
             metrics["eval_loss"] = eval_result.get("eval_loss")
-            metrics["eval_samples"] = eval_result.get("eval_samples")
+            metrics["eval_samples"] = len(val_dataset)
             metrics["val_examples"] = len(val_dataset)
             metrics["used_validation_split"] = True
             logger.info(f"Validation loss: {metrics['eval_loss']:.4f}")

@@ -25,6 +25,7 @@ from cogniverse_cli.argo import ARGO_NAMESPACE
 
 from tests.e2e.cluster import (
     KUBECTL_CONTEXT,
+    ORCHESTRATOR_PROCESS_TIMEOUT_S,
     TENANT_ID,
     argo_workflow_controller_probe_command,
     argo_workflow_controller_probe_failure_message,
@@ -182,7 +183,10 @@ def gateway_threshold_tenant() -> str:
         for profile_name in GATEWAY_THRESHOLD_PROFILES:
             _deploy_profile_for_tenant(client, profile_name, tenant_id)
 
-    with httpx.Client(base_url=RUNTIME, timeout=120.0) as client:
+    # A seed query the gateway routes complex runs the orchestrator.
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         for query in GATEWAY_THRESHOLD_SEED_QUERIES:
             resp = client.post(
                 "/agents/gateway_agent/process",
@@ -347,25 +351,41 @@ def _wait_for_workflow_phase(
 
 
 def _kubectl_main_container_log(workflow_name: str) -> str:
-    """Return the ``main`` container's stdout for the Workflow's single pod.
-    Argo names the pod the same as the Workflow in the single-template case.
-    """
-    result = subprocess.run(
+    """Return the ``main`` container's stdout for the Workflow's
+    ``run-optimizer`` step, the pod whose Argo node name ends in
+    ``.run-optimizer``; the other steps run the golden evaluation."""
+    kubectl = ["kubectl", "--context", KUBECTL_CONTEXT, "-n", NAMESPACE]
+    listed = subprocess.run(
         [
-            "kubectl",
-            "--context",
-            KUBECTL_CONTEXT,
-            "-n",
-            NAMESPACE,
-            "logs",
-            workflow_name,
-            "-c",
-            "main",
+            *kubectl,
+            "get",
+            "pods",
+            "-l",
+            f"workflows.argoproj.io/workflow={workflow_name}",
+            "-o",
+            "json",
         ],
         capture_output=True,
         text=True,
         timeout=30,
     )
+    assert listed.returncode == 0, listed.stderr
+    optimizer_pods = [
+        pod["metadata"]["name"]
+        for pod in json.loads(listed.stdout)["items"]
+        if pod["metadata"]
+        .get("annotations", {})
+        .get("workflows.argoproj.io/node-name", "")
+        .endswith(".run-optimizer")
+    ]
+    assert len(optimizer_pods) == 1, (workflow_name, optimizer_pods)
+    result = subprocess.run(
+        [*kubectl, "logs", optimizer_pods[0], "-c", "main"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
     return result.stdout
 
 
@@ -541,3 +561,144 @@ class TestManualOptimizationDeepE2E:
                 "ArtifactManager. Log tail:\n"
                 f"{log[-2500:]}"
             )
+
+
+@pytest.mark.requires_teacher_model(owns_lease=True)
+def test_a_teacher_run_cancelled_after_making_room_restores_serving():
+    """A teacher-mode run cancelled once its make-room has stopped the
+    ingestor leaves every paused deployment at its chart replicas and ready,
+    and no serving pause on record: Argo skips the run's own restore and
+    reports the stopped run Succeeded, so the exit handler restores it."""
+    from cogniverse_core.query.serving_pause import current_serving_pause
+    from cogniverse_vespa.config.config_store import VespaConfigStore
+    from tests.utils.teacher_lease import (
+        RUNNER_TEMPLATE,
+        Kubectl,
+        serving_replicas,
+        teacher_run_plan,
+    )
+
+    kubectl = Kubectl()
+    paused = teacher_run_plan(
+        kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE)
+    ).paused
+    first_stopped = f"stop-{paused[0].deployment}"
+    tenant_id = f"{unique_id('opt_cancel')}:t1"
+    register_tenant_and_wait(tenant_id, created_by="e2e", timeout_s=600.0)
+
+    with httpx.Client(base_url=RUNTIME, timeout=60.0) as client:
+        submitted = client.post(
+            f"/admin/tenant/{tenant_id}/optimize", json={"mode": "profile"}
+        )
+        assert submitted.status_code == 200, submitted.text
+        name = submitted.json()["workflow_name"]
+
+        deadline = time.monotonic() + 600.0
+        while True:
+            workflow = _kubectl_get_workflow(name)
+            assert workflow is not None, f"{name} disappeared before making room"
+            nodes = (workflow.get("status") or {}).get("nodes") or {}
+            if any(
+                node.get("displayName") == first_stopped
+                and node.get("phase") == "Succeeded"
+                for node in nodes.values()
+            ):
+                break
+            assert time.monotonic() < deadline, (
+                f"{name} never ran {first_stopped}: "
+                f"{(workflow.get('status') or {}).get('phase')}"
+            )
+            time.sleep(1.0)
+
+        cancelled = client.post(
+            f"/admin/tenant/{tenant_id}/optimize/runs/{name}/cancel"
+        )
+        assert cancelled.status_code == 200, cancelled.text
+
+    # Restoring waits for each paused deployment to report ready, bounded by
+    # teacherRun.readyTimeout (30m).
+    _wait_for_workflow_phase(
+        name, {"Succeeded", "Failed", "Error"}, deadline_seconds=1800.0
+    )
+    assert serving_replicas(kubectl, paused) == {
+        step.deployment: (step.replicas, step.replicas) for step in paused
+    }
+    assert (
+        current_serving_pause(
+            VespaConfigStore(backend_url="http://localhost", backend_port=33080)
+        )
+        is None
+    )
+
+
+@pytest.mark.requires_teacher_model(owns_lease=True)
+def test_a_pause_left_by_a_deleted_run_is_restored_by_the_reaper():
+    """A lease run deleted before its exit handler leaves its pause recorded
+    and its deployments stopped. The serving-pause reaper restores every
+    paused deployment to its chart replicas and clears the pause; once
+    nothing is paused, the next reaper run restores nothing."""
+    from cogniverse_core.query.serving_pause import (
+        clear_serving_pause,
+        current_serving_pause,
+        record_serving_pause,
+    )
+    from cogniverse_vespa.config.config_store import VespaConfigStore
+    from tests.e2e.test_cronworkflow_execution_e2e import (
+        STOPPED_RUN_TIMEOUT_S,
+        _delete_workflow,
+        _submit_workflow_from_cron,
+        _wait_for_workflow_terminal,
+    )
+    from tests.utils.teacher_lease import (
+        RUNNER_TEMPLATE,
+        Kubectl,
+        serving_replicas,
+        teacher_run_plan,
+    )
+
+    kubectl = Kubectl()
+    plan = teacher_run_plan(kubectl.json("get", "workflowtemplate", RUNNER_TEMPLATE))
+    (ingestor,) = [s for s in plan.paused if s.deployment.endswith("-ingestor")]
+    store = VespaConfigStore(backend_url="http://localhost", backend_port=33080)
+    deleted_run = f"manual-optimize-deleted-{unique_id('reaper')}"
+
+    def reap() -> dict:
+        workflow = _submit_workflow_from_cron("cogniverse-serving-pause-reaper")
+        status = _wait_for_workflow_terminal(workflow, timeout_s=STOPPED_RUN_TIMEOUT_S)
+        _delete_workflow(workflow)
+        return status
+
+    def steps(status: dict) -> dict:
+        return {
+            node["displayName"]: node["phase"]
+            for node in status["nodes"].values()
+            if node["displayName"] in ("check", "restore-serving")
+        }
+
+    record_serving_pause(store, deleted_run, list(plan.services))
+    kubectl.run("scale", f"deployment/{ingestor.deployment}", "--replicas=0")
+    try:
+        restored = reap()
+        replicas = serving_replicas(kubectl, plan.paused)
+        pause = current_serving_pause(store)
+        idle = reap()
+    finally:
+        kubectl.run(
+            "scale",
+            f"deployment/{ingestor.deployment}",
+            f"--replicas={ingestor.replicas}",
+        )
+        clear_serving_pause(store)
+
+    assert (restored["phase"], steps(restored)) == (
+        "Succeeded",
+        {"check": "Succeeded", "restore-serving": "Succeeded"},
+    )
+    assert replicas == {
+        step.deployment: (step.replicas, step.replicas) for step in plan.paused
+    }
+    assert pause is None
+    assert (idle["phase"], steps(idle)) == (
+        "Succeeded",
+        {"check": "Succeeded", "restore-serving": "Skipped"},
+    )

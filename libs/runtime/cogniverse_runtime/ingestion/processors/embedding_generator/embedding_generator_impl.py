@@ -6,20 +6,60 @@ This module provides a simplified, strategy-driven embedding generator that hand
 all video processing profiles through a single generic method.
 """
 
+import functools
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from cogniverse_runtime.ingestion.exceptions import EmbeddingGenerationError
+from cogniverse_core.common.models.model_loaders import PPLX_EMBED_LOADER
+from cogniverse_core.ingestion.exceptions import (
+    EmbeddingGenerationError,
+    failure_record,
+    is_transient_failure,
+    segment_failure,
+)
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
+from ..single_vector_processor import spoken_between
 from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
 from .token_pooling import pool_document_tokens
+
+# Most documents held before a feed when a source becomes one document per
+# frame, chunk, page or window.
+FEED_BATCH_SIZE = 50
+
+
+class FeedBatches:
+    """A source's documents, fed FEED_BATCH_SIZE at a time, so a source that
+    becomes many documents never holds more than one batch. ``feed`` records
+    the documents the backend rejects into ``errors``."""
+
+    def __init__(self, feed: Callable[..., int], errors: list):
+        self._feed = feed
+        self._errors = errors
+        self._batch: list[Document] = []
+        self.fed = 0
+
+    def add(self, document: Document) -> bool:
+        """Queue ``document``; feed the batch once it is full. True when this
+        call fed."""
+        self._batch.append(document)
+        if len(self._batch) < FEED_BATCH_SIZE:
+            return False
+        self.flush()
+        return True
+
+    def flush(self) -> None:
+        """Feed whatever is queued."""
+        if self._batch:
+            batch, self._batch = self._batch, []
+            self.fed += self._feed(batch, errors=self._errors)
 
 
 class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
@@ -69,6 +109,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         self.processor = None
         self.segment_loader = None
         self.colbert_model = None
+        self.text_embedder = None
 
         # Per-thread cv2 capture cache: concurrent video threads share this
         # instance, so a global capture attribute was released mid-read by a
@@ -87,7 +128,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         """Loader that embeds a whole video segment in one remote call.
 
         EmbeddingGemma 2 returns ``{"embeddings_np": ...}`` from
-        ``process_video_segment``.
+        ``process_video_segment`` and one vector from ``embed_image``.
         """
         return self.segment_loader
 
@@ -99,6 +140,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         *,
         label: str,
         error_path,
+        segment_id: str | None = None,
     ):
         """Embed one segment, raising when the service returns no vector.
 
@@ -118,6 +160,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 label,
                 error_path,
                 f"{model_loader} returned no embeddings",
+                segment_id=segment_id,
             )
         self.logger.debug(
             f"    Generated {label.lower()} embeddings: "
@@ -160,6 +203,10 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 self.segment_loader, _ = get_or_load_model(
                     self.model_name, self.profile_config, self.logger
                 )
+            elif model_loader == PPLX_EMBED_LOADER:
+                self.text_embedder, _ = get_or_load_model(
+                    self.model_name, self.profile_config, self.logger
+                )
             elif model_loader in ("colpali", "colqwen"):
                 self.model, self.processor = get_or_load_model(
                     self.model_name, self.profile_config, self.logger
@@ -196,7 +243,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 documents_processed=0,
                 documents_fed=0,
                 processing_time=time.time() - start_time,
-                errors=["No segments found in video_data"],
+                errors=[
+                    failure_record(
+                        video_id, "NoSegments", "No segments found in video_data"
+                    )
+                ],
                 metadata={},
             )
 
@@ -283,12 +334,31 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         return descriptions
 
     @staticmethod
+    def _segment_transcript(
+        segment: dict[str, Any], transcript_data: Any, whole_text: str
+    ) -> str:
+        """What a segment's document stores as its transcript: for a segment
+        spanning a time range of a timed transcript, the text spoken in that
+        range; otherwise the whole transcript."""
+        if (
+            "start_time" in segment
+            and "end_time" in segment
+            and isinstance(transcript_data, dict)
+            and "segments" in transcript_data
+        ):
+            return spoken_between(
+                transcript_data["segments"], segment["start_time"], segment["end_time"]
+            )
+        return whole_text
+
+    @staticmethod
     def _segment_frame_ref(segment: dict[str, Any]) -> str | None:
-        """The keyframe's stable frame reference (matches the VLM map keys)."""
-        ref = segment.get("frame_id")
-        if ref is None:
-            ref = segment.get("frame_number")
-        return str(ref) if ref is not None else None
+        """The key a segment's description is stored under: a keyframe's frame
+        reference, a chunk's segment id."""
+        for key in ("frame_id", "frame_number", "segment_id"):
+            if segment.get(key) is not None:
+                return str(segment[key])
+        return None
 
     @staticmethod
     def _resolve_title(original_filename: str | None, fallback: str) -> str:
@@ -319,14 +389,30 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         *,
         endpoint: str | None = None,
         cause: Exception | None = None,
+        segment_id: str | None = None,
     ) -> None:
         prefix = f"{source} embedding failed for {source_path}"
         if endpoint:
             prefix += f" via {endpoint}"
-        error = EmbeddingGenerationError(f"{prefix}: {detail}")
+        context = {} if segment_id is None else {"segment_id": segment_id}
+        error = EmbeddingGenerationError(f"{prefix}: {detail}", **context)
         if cause is not None:
             raise error from cause
         raise error
+
+    def _embed_segment(self, segment_id: str, embed: Callable[[], Any]) -> Any:
+        """``embed()``, attempted a second time when the first attempt fails
+        transiently (``is_transient_failure``); a permanent failure, or a
+        second failure, raises."""
+        try:
+            return embed()
+        except Exception as first:
+            if not is_transient_failure(first):
+                raise
+            self.logger.warning(
+                f"Segment {segment_id} failed transiently, attempting it again: {first}"
+            )
+        return embed()
 
     def _process_multi_documents(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
@@ -341,19 +427,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         )
 
         documents_processed = 0
-        documents_fed = 0
         errors = []
-
-        # Accumulate documents and feed in batches: one feed per ~50 segments
-        # instead of one Vespa round-trip (+ index-wait) per segment.
-        _FEED_BATCH_SIZE = 50
-        batch: list[Document] = []
-
-        def _flush_batch() -> None:
-            nonlocal documents_fed
-            if batch:
-                documents_fed += self._feed_documents(batch, errors=errors)
-                batch.clear()
+        feeds = FeedBatches(self._feed_documents, errors)
 
         # Get additional data
         transcript_data = video_data.get("transcript", {})
@@ -399,7 +474,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     segment_idx=idx,
                     total_segments=len(segments),
                     embeddings=embeddings,
-                    transcript=transcript_text,
+                    transcript=self._segment_transcript(
+                        segment, transcript_data, transcript_text
+                    ),
                     description=description,
                     source_url=video_data.get("source_url", ""),
                     title=video_title,
@@ -407,16 +484,11 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
                 documents_processed += 1
 
-                # Queue for the next batch feed; flush at the batch boundary so
-                # at most _FEED_BATCH_SIZE documents are held at once.
-                batch.append(doc)
-
                 # Drop the per-segment embedding now — the document keeps the
                 # copy it needs; ColPali multi-vector output is ~370 KB/frame.
                 del embeddings
 
-                if len(batch) >= _FEED_BATCH_SIZE:
-                    _flush_batch()
+                if feeds.add(doc):
                     gc.collect()
                 elif (idx + 1) % 20 == 0:
                     # Force a cycle collection so generational GC reclaims any
@@ -426,16 +498,17 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
             except Exception as e:
                 self.logger.error(f"Error processing segment {idx}: {e}")
-                errors.append(f"Segment {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(self._segment_document_id(video_id, idx), e)
+                )
 
-        # Flush any remaining documents from the final partial batch.
-        _flush_batch()
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=video_id,
             total_documents=len(segments),
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,  # Set by caller
             errors=errors,
             metadata={"num_segments": len(segments)},
@@ -472,7 +545,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 self.logger.debug(f"    ✅ Added embeddings shape: {embeddings.shape}")
             except Exception as e:
                 self.logger.error(f"Error processing segment {idx}: {e}")
-                errors.append(f"Segment {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(self._segment_document_id(video_id, idx), e)
+                )
 
         if not all_embeddings:
             return EmbeddingResult(
@@ -481,7 +556,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 documents_processed=0,
                 documents_fed=0,
                 processing_time=0,
-                errors=["No embeddings generated"],
+                errors=errors,
                 metadata={},
             )
 
@@ -514,46 +589,53 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             metadata={"num_segments": len(segments)},
         )
 
+    def _text_encoder(self):
+        """The model that embeds document and code text: pplx-embed for a
+        ``pplx_embed`` profile (8-bit vectors), else ColBERT (token vectors)."""
+        if self.profile_config.get("model_loader") == PPLX_EMBED_LOADER:
+            if self.text_embedder is None:
+                self._load_model()
+            return self.text_embedder
+        if not self.colbert_model:
+            self._load_model()
+        if not self.colbert_model:
+            raise RuntimeError(
+                f"ColBERT model not loaded for text embedding. "
+                f"Expected embedding_model containing 'colbert', got: {self.model_name!r}"
+            )
+        return self.colbert_model
+
     def _text_windows(self, text: str) -> list[tuple[int, int]]:
         """Character spans of ``text`` the encoder represents in full.
 
-        A ColBERT model embeds at most its document window — 300 tokens for
+        A text model embeds at most its document window — 300 tokens for
         LateOn, 2048 for LateOn-Code — and drops the rest without saying so,
         so a single encode of a whole file indexes only its opening. The
-        tokenizer and the window belong to the served model, which returns
-        the spans that tile the text; each span is indexed as its own
-        document and the documents are aggregated per source at query time.
+        served model returns the spans that tile the text; each span is
+        indexed as its own document and the documents are aggregated per
+        source at query time.
         """
-        windows = getattr(self.colbert_model, "text_windows", None)
+        windows = getattr(self._text_encoder(), "text_windows", None)
         if windows is None:
             raise RuntimeError(
-                f"ColBERT model {self.model_name!r} cannot report its document "
+                f"Text model {self.model_name!r} cannot report its document "
                 "window, so long text would be silently truncated. Set "
                 "inference_services.embedding on the profile so the model is "
-                "served by the PyLate service."
+                "served remotely."
             )
         return windows([text])[0]
 
     def _process_document_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
-        """Process document files: encode text with ColBERT, create Documents, feed to backend."""
+        """Process document files: encode each text window with the profile's
+        text model, create Documents, feed to backend."""
         content_id = video_data.get("video_id", "unknown")
-
-        if not self.colbert_model:
-            self._load_model()
-        if not self.colbert_model:
-            raise RuntimeError(
-                f"ColBERT model not loaded for document embedding. "
-                f"Expected embedding_model containing 'colbert', got: {self.model_name!r}"
-            )
+        encoder = self._text_encoder()
 
         documents_processed = 0
-        documents_fed = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         total_documents = 0
 
@@ -568,17 +650,19 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 spans = self._text_windows(text)
                 total_documents += len(spans)
                 windows = [text[start:end] for start, end in spans]
-                encoded = self.colbert_model.encode(windows, is_query=False)
+                encoded = encoder.encode(windows, is_query=False)
 
                 self.logger.info(
                     f"  📄 Document {doc_info.get('filename', idx)}: "
                     f"{len(windows)} window(s) over {len(text)} characters"
                 )
 
-                for window_index, ((start, end), token_embeddings) in enumerate(
+                for window_index, ((start, end), window_embedding) in enumerate(
                     zip(spans, encoded)
                 ):
-                    embeddings_np = np.array(token_embeddings, dtype=np.float32)
+                    embeddings_np = np.asarray(window_embedding)
+                    if embeddings_np.dtype != np.int8:
+                        embeddings_np = embeddings_np.astype(np.float32)
                     doc = Document(
                         id=(
                             f"{content_id}_{doc_info.get('document_id', idx)}"
@@ -589,7 +673,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         status=ProcessingStatus.COMPLETED,
                     )
                     doc.add_embedding(
-                        "embedding", embeddings_np, {"type": "float", "raw": True}
+                        "embedding",
+                        embeddings_np,
+                        {"type": embeddings_np.dtype.name, "raw": True},
                     )
                     doc.add_metadata("document_id", doc_info.get("document_id", ""))
                     doc.add_metadata(
@@ -613,20 +699,24 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("source_url", video_data["source_url"])
 
                     documents_processed += 1
-                    feed_batch.append(doc)
+                    feeds.add(doc)
 
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing document {idx}: {e}")
-                errors.append(f"Document {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{doc_info.get('document_id', idx)}", e
+                    )
+                )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_documents": len(segments), "num_windows": total_documents},
@@ -647,11 +737,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         content_id = video_data.get("video_id", "unknown")
 
         documents_processed = 0
-        documents_fed = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         for idx, page in enumerate(segments):
             try:
@@ -700,19 +787,25 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 doc.add_metadata("page_count", page.get("page_count", len(segments)))
 
                 documents_processed += 1
-                feed_batch.append(doc)
+                feeds.add(doc)
 
             except Exception as e:
                 self.logger.error(f"Error processing page {idx}: {e}")
-                errors.append(f"Page {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{page.get('document_id', idx)}"
+                        f"_p{page.get('page_number', idx + 1)}",
+                        e,
+                    )
+                )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=len(segments),
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_pages": len(segments)},
@@ -741,11 +834,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             )
 
         documents_processed = 0
-        documents_fed = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         total_documents = 0
 
@@ -798,20 +888,22 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     doc.add_metadata("chunk_end", end)
 
                     documents_processed += 1
-                    feed_batch.append(doc)
+                    feeds.add(doc)
 
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing code chunk {idx}: {e}")
-                errors.append(f"Code chunk {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(f"{content_id}_{seg.get('document_id', idx)}", e)
+                )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_documents": len(segments), "num_windows": total_documents},
@@ -852,7 +944,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         if self.profile_config.get("model_loader") == "embeddinggemma2":
             return self._process_omni_audio_segments(video_data, segments)
 
-        from ..audio_embedding_generator import AudioEmbeddingGenerator
+        from cogniverse_core.common.models.audio_embedding_generator import (
+            AudioEmbeddingGenerator,
+        )
 
         content_id = video_data.get("video_id", "unknown")
 
@@ -881,12 +975,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         transcript_text = transcript_data.get("full_text", "")
 
         documents_processed = 0
-        documents_fed = 0
         total_documents = 0
-        # Segments accumulate here and feed as one batch — feeding one
-        # document per call rebuilt the feed client machinery every doc.
-        feed_batch: list[Document] = []
         errors = []
+        feeds = FeedBatches(self._feed_documents, errors)
 
         for idx, audio_info in enumerate(segments):
             try:
@@ -899,15 +990,19 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     label=str(audio_info.get("filename", idx)),
                 )
 
-                if not transcript_text.strip():
+                if transcript_text.strip():
+                    spans = self._text_windows(transcript_text)
+                    windows = [transcript_text[start:end] for start, end in spans]
+                    encoded = self.colbert_model.encode(windows, is_query=False)
+                elif acoustic_emb is not None:
+                    # No speech: the clip is indexed by its sound alone.
+                    spans, windows, encoded = [(0, 0)], [""], [None]
+                else:
                     raise ValueError(
-                        f"Audio file {audio_path.name!r} has no transcript text. "
-                        "Transcription must run before audio embedding."
+                        f"Audio file {audio_path.name!r} has no transcript text "
+                        "and no acoustic embedding: nothing to index it by."
                     )
-                spans = self._text_windows(transcript_text)
                 total_documents += len(spans)
-                windows = [transcript_text[start:end] for start, end in spans]
-                encoded = self.colbert_model.encode(windows, is_query=False)
 
                 acoustic_shape = None if acoustic_emb is None else acoustic_emb.shape
                 self.logger.info(
@@ -919,8 +1014,6 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 for window_index, ((start, end), semantic_tokens) in enumerate(
                     zip(spans, encoded)
                 ):
-                    semantic_np = np.array(semantic_tokens, dtype=np.float32)
-
                     # Create Document with dual embeddings
                     doc = Document(
                         id=(
@@ -932,10 +1025,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         status=ProcessingStatus.COMPLETED,
                     )
 
-                    # Semantic ColBERT embedding goes through standard embedding path
-                    doc.add_embedding(
-                        "embedding", semantic_np, {"type": "float", "raw": True}
-                    )
+                    if semantic_tokens is not None:
+                        doc.add_embedding(
+                            "embedding",
+                            np.array(semantic_tokens, dtype=np.float32),
+                            {"type": "float", "raw": True},
+                        )
 
                     # Acoustic CLAP embedding stored as pre-formatted Vespa field in
                     # metadata. The ingestion client's generic metadata→field mapping
@@ -973,20 +1068,24 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("source_url", video_data["source_url"])
 
                     documents_processed += 1
-                    feed_batch.append(doc)
+                    feeds.add(doc)
 
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing audio {idx}: {e}")
-                errors.append(f"Audio {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{audio_info.get('audio_id', idx)}", e
+                    )
+                )
 
-        documents_fed += self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
 
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_audio_files": len(segments), "num_windows": total_documents},
@@ -997,8 +1096,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
     ) -> EmbeddingResult:
         """One EmbeddingGemma 2 document per audio window of at most 10 s.
 
-        A file feeds only when every one of its windows embedded, so a failed
-        window never leaves the file partly indexed.
+        A window whose embedding fails, after a second attempt when the
+        failure is transient, is recorded under its document id; the file's
+        other windows still feed.
         """
         from cogniverse_core.common.models.model_loaders import (
             audio_windows,
@@ -1011,8 +1111,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         transcript_data = video_data.get("transcript") or {}
         spoken = transcript_data.get("segments") or []
 
-        feed_batch: list[Document] = []
-        errors: list[str] = []
+        errors: list[dict[str, str]] = []
+        feeds = FeedBatches(self._feed_documents, errors)
         total_documents = 0
         documents_processed = 0
         for idx, audio_info in enumerate(segments):
@@ -1022,20 +1122,30 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     audio_path
                 )
                 windows = audio_windows(float(duration))
-                vectors = [
-                    self.segment_loader.embed_audio_window(audio_path, start, end)
-                    for start, end in windows
-                ]
                 audio_id = audio_info.get("audio_id", audio_path.stem)
                 title = self._resolve_title(
                     video_data.get("original_filename"),
                     audio_info.get("filename") or audio_path.name or audio_id,
                 )
-                for window_index, ((start, end), vector) in enumerate(
-                    zip(windows, vectors)
-                ):
+                total_documents += len(windows)
+                for window_index, (start, end) in enumerate(windows):
+                    window_id = f"{content_id}_{audio_id}_w{window_index:04d}"
+                    try:
+                        vector = self._embed_segment(
+                            window_id,
+                            functools.partial(
+                                self.segment_loader.embed_audio_window,
+                                audio_path,
+                                start,
+                                end,
+                            ),
+                        )
+                    except Exception as e:
+                        self.logger.error(f"Error embedding audio {window_id}: {e}")
+                        errors.append(segment_failure(window_id, e))
+                        continue
                     doc = Document(
-                        id=f"{content_id}_{audio_id}_w{window_index:04d}",
+                        id=window_id,
                         content_type=ContentType.AUDIO,
                         content_id=content_id,
                         status=ProcessingStatus.COMPLETED,
@@ -1064,28 +1174,35 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         doc.add_metadata("audio_language", str(language))
                     if video_data.get("source_url"):
                         doc.add_metadata("source_url", video_data["source_url"])
-                    feed_batch.append(doc)
-                total_documents += len(windows)
-                documents_processed += len(windows)
+                    feeds.add(doc)
+                    documents_processed += 1
             except Exception as e:
                 total_documents += 1
                 self.logger.error(f"Error processing audio {idx}: {e}")
-                errors.append(f"Audio {idx}: {str(e)}")
+                errors.append(
+                    segment_failure(
+                        f"{content_id}_{audio_info.get('audio_id', idx)}", e
+                    )
+                )
 
-        documents_fed = self._feed_documents(feed_batch, errors=errors)
+        feeds.flush()
         return EmbeddingResult(
             video_id=content_id,
             total_documents=total_documents,
             documents_processed=documents_processed,
-            documents_fed=documents_fed,
+            documents_fed=feeds.fed,
             processing_time=0,
             errors=errors,
             metadata={"num_audio_files": len(segments), "num_windows": total_documents},
         )
 
     def _generate_segment_embeddings(
-        self, segment: dict[str, Any], video_path: Path, video_data: dict[str, Any]
-    ) -> np.ndarray | None:
+        self,
+        segment: dict[str, Any],
+        video_path: Path,
+        video_data: dict[str, Any],
+        segment_id: str,
+    ) -> np.ndarray:
         """
         Generate embeddings for a single segment.
 
@@ -1093,6 +1210,10 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         - Frame: Load image and process
         - Chunk: Process video file or segment
         - Window: Process time range
+
+        Raises:
+            EmbeddingGenerationError: the segment's embedding failed.
+            ValueError: the segment carries no path and no time range.
         """
         # All segments are now dictionaries
         # Check for chunk segments first (video files)
@@ -1116,11 +1237,16 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         elif "start_time" in segment and "end_time" in segment:
             # Time-based segment (including single-vector segments)
             return self._generate_time_segment_embeddings(
-                video_path, segment["start_time"], segment["end_time"]
+                video_path,
+                segment["start_time"],
+                segment["end_time"],
+                segment_id=segment_id,
             )
         else:
-            self.logger.warning(f"Unknown segment type: {segment.keys()}")
-            return None
+            raise ValueError(
+                f"Segment {segment_id} has no path and no time range: "
+                f"keys {sorted(segment)}"
+            )
 
     # Frames grouped per remote embedding call; their per-image requests run
     # concurrently and vLLM's continuous batching shares the forward passes.
@@ -1209,8 +1335,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
         Consecutive frame segments served by a remote inference client are
         encoded in batches of ``_REMOTE_FRAME_BATCH`` so their requests run
-        concurrently. Failures are yielded as the exception instance so the
-        consuming loop's per-segment error handling applies unchanged.
+        concurrently; a failed batch is followed by one call per frame. Every
+        other segment goes through ``_embed_segment``. Failures are yielded as
+        the exception instance so the consuming loop records them.
         """
         from cogniverse_core.common.models.model_loaders import (
             RemoteInferenceClient,
@@ -1253,8 +1380,18 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         yield i + offset, s, emb
                     i += len(batch)
                     continue
+            segment_id = self._segment_document_id(video_data["video_id"], i)
             try:
-                emb = self._generate_segment_embeddings(segment, video_path, video_data)
+                emb = self._embed_segment(
+                    segment_id,
+                    functools.partial(
+                        self._generate_segment_embeddings,
+                        segment,
+                        video_path,
+                        video_data,
+                        segment_id,
+                    ),
+                )
             except Exception as exc:
                 emb = exc
             yield i, segment, emb
@@ -1262,6 +1399,12 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
     def _generate_frame_embeddings(self, frame_path: Path) -> np.ndarray | None:
         """Generate embeddings for a single frame."""
+        if self._segment_embedder is not None:
+            try:
+                return self._segment_embedder.embed_image(frame_path)
+            except Exception as e:
+                self._raise_embedding_error("Frame", frame_path, str(e), cause=e)
+
         if not self.model:
             with self._model_load_lock:
                 if not self.model:
@@ -1384,7 +1527,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     endpoint = self._remote_endpoint_label(self.processor)
                     try:
                         result = self.processor.process_images(
-                            frames, model_name=self.model_name
+                            frames, model_name=self.model_name, retried=False
                         )
                     except Exception as e:
                         self._raise_embedding_error(
@@ -1535,9 +1678,20 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         self._tls.segment_capture = None
 
     def _generate_time_segment_embeddings(
-        self, video_path: Path, start_time: float, end_time: float
-    ) -> np.ndarray | None:
-        """Generate embeddings for a time segment."""
+        self,
+        video_path: Path,
+        start_time: float,
+        end_time: float,
+        *,
+        segment_id: str,
+    ) -> np.ndarray:
+        """Generate embeddings for a time segment.
+
+        Raises:
+            EmbeddingGenerationError: carrying ``segment_id``, when the segment
+                yields no frames or the embedding call fails.
+        """
+        label = "Time segment"
         try:
             if self._segment_embedder is not None:
                 self.logger.debug(
@@ -1547,87 +1701,108 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                     video_path,
                     start_time,
                     end_time,
-                    label="Time segment",
+                    label=label,
                     error_path=video_path,
+                    segment_id=segment_id,
                 )
-            else:
-                # Extract frames from time segment for other models
-                import cv2
+            # Extract frames from time segment for other models
+            import cv2
 
-                # ColPali/ColQwen load lazily on first use; this frame-extraction
-                # path uses self.model/self.processor, so load them if needed.
-                if (
-                    self.profile_config.get("model_loader") in ("colpali", "colqwen")
-                    and not self.model
-                ):
-                    with self._model_load_lock:
-                        if not self.model:
-                            self._load_model()
+            # ColPali/ColQwen load lazily on first use; this frame-extraction
+            # path uses self.model/self.processor, so load them if needed.
+            if (
+                self.profile_config.get("model_loader") in ("colpali", "colqwen")
+                and not self.model
+            ):
+                with self._model_load_lock:
+                    if not self.model:
+                        self._load_model()
 
-                cap = self._get_video_capture(video_path)
-                fps = cap.get(cv2.CAP_PROP_FPS)
+            cap = self._get_video_capture(video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS)
 
-                # Set to start time
-                start_frame = int(start_time * fps)
-                end_frame = int(end_time * fps)
-                cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+            # Set to start time
+            start_frame = int(start_time * fps)
+            end_frame = int(end_time * fps)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 
-                frames = []
-                target_fps = self.profile_config.get("fps", 0.5)
-                interval = int(fps / target_fps) if fps > target_fps else 1
+            frames = []
+            target_fps = self.profile_config.get("fps", 0.5)
+            interval = int(fps / target_fps) if fps > target_fps else 1
 
-                for frame_idx in range(
-                    start_frame, min(end_frame, start_frame + 10 * interval), interval
-                ):
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-                    ret, frame = cap.read()
-                    if ret:
-                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        frames.append(Image.fromarray(frame_rgb))
+            for frame_idx in range(
+                start_frame, min(end_frame, start_frame + 10 * interval), interval
+            ):
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                ret, frame = cap.read()
+                if ret:
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    frames.append(Image.fromarray(frame_rgb))
 
-                if not frames:
-                    return None
-
-                # Remote ColPali/ColQwen path — same dict-vs-tensor split as
-                # _generate_frame_embeddings.
-                from cogniverse_core.common.models.model_loaders import (
-                    RemoteInferenceClient,
+            if not frames:
+                self._raise_embedding_error(
+                    label,
+                    video_path,
+                    f"no readable frames between {start_time:.1f}s and {end_time:.1f}s",
+                    segment_id=segment_id,
                 )
 
-                if isinstance(self.processor, RemoteInferenceClient):
-                    result = self.processor.process_images(
-                        frames, model_name=self.model_name
+            # Remote ColPali/ColQwen path — same dict-vs-tensor split as
+            # _generate_frame_embeddings.
+            from cogniverse_core.common.models.model_loaders import (
+                RemoteInferenceClient,
+            )
+
+            if isinstance(self.processor, RemoteInferenceClient):
+                endpoint = self._remote_endpoint_label(self.processor)
+                result = self.processor.process_images(
+                    frames, model_name=self.model_name, retried=False
+                )
+                embeddings_arr = np.asarray(result.get("embeddings", []))
+                if embeddings_arr.size == 0:
+                    self._raise_embedding_error(
+                        label,
+                        video_path,
+                        f"no embeddings returned for {len(frames)} frame(s)",
+                        endpoint=endpoint,
+                        segment_id=segment_id,
                     )
-                    embeddings_arr = np.asarray(result.get("embeddings", []))
-                    if embeddings_arr.size == 0:
-                        return None
-                    if len(frames) > 1 and embeddings_arr.ndim >= 2:
-                        embeddings_arr = embeddings_arr.mean(axis=0, dtype=np.float64)
-                    if embeddings_arr.ndim == 2 and embeddings_arr.shape[0] > 1:
-                        embeddings_arr = pool_document_tokens(
-                            embeddings_arr, self._token_pool_factor
-                        )
-                    return embeddings_arr.astype(np.float32, copy=False)
+                if len(frames) > 1 and embeddings_arr.ndim >= 2:
+                    embeddings_arr = embeddings_arr.mean(axis=0, dtype=np.float64)
+                if embeddings_arr.ndim == 2 and embeddings_arr.shape[0] > 1:
+                    embeddings_arr = pool_document_tokens(
+                        embeddings_arr, self._token_pool_factor
+                    )
+                return embeddings_arr.astype(np.float32, copy=False)
 
-                import torch
+            import torch
 
-                batch_inputs = self.processor.process_images(frames).to(
-                    self.model.device
-                )
-                with torch.no_grad():
-                    embeddings = self.model(**batch_inputs)
+            batch_inputs = self.processor.process_images(frames).to(self.model.device)
+            with torch.no_grad():
+                embeddings = self.model(**batch_inputs)
 
-                embeddings_np = embeddings.cpu().numpy()
-                seg_arr = (
-                    embeddings_np.mean(axis=0) if len(frames) > 1 else embeddings_np
-                )
-                if seg_arr.ndim == 2 and seg_arr.shape[0] > 1:
-                    seg_arr = pool_document_tokens(seg_arr, self._token_pool_factor)
-                return seg_arr
+            embeddings_np = embeddings.cpu().numpy()
+            seg_arr = embeddings_np.mean(axis=0) if len(frames) > 1 else embeddings_np
+            if seg_arr.ndim == 2 and seg_arr.shape[0] > 1:
+                seg_arr = pool_document_tokens(seg_arr, self._token_pool_factor)
+            return seg_arr
 
+        except EmbeddingGenerationError:
+            raise
         except Exception as e:
             self.logger.error(f"Error generating time segment embeddings: {e}")
-            return None
+            self._raise_embedding_error(
+                label,
+                video_path,
+                f"{type(e).__name__}: {e}",
+                cause=e,
+                segment_id=segment_id,
+            )
+
+    @staticmethod
+    def _segment_document_id(video_id: str, segment_idx: int) -> str:
+        """The id of the document a video segment is indexed as."""
+        return f"{video_id}_seg_{segment_idx}"
 
     def _create_segment_document(
         self,
@@ -1647,8 +1822,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         start_time = segment.get("timestamp", segment.get("start_time", 0.0))
         end_time = segment.get("end_time", start_time + 1.0)
 
-        # Create document
-        doc_id = f"{video_id}_seg_{segment_idx}"
+        doc_id = self._segment_document_id(video_id, segment_idx)
 
         document = Document(
             id=doc_id,
@@ -1792,6 +1966,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                             reason = failed_doc.get("error", "unknown error")
                         else:
                             doc_id, reason = failed_doc, "unknown error"
-                        errors.append(f"document {doc_id}: rejected at feed ({reason})")
+                        errors.append(
+                            failure_record(str(doc_id), "FeedRejected", str(reason))
+                        )
             return int(result.get("success_count", 0))
         return 0

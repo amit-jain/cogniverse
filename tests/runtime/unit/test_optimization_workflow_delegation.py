@@ -24,17 +24,17 @@ import asyncio
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.config_loader import (
+    OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
+    WorkflowSettings,
+    get_workflow_settings,
+)
+from cogniverse_runtime.quality_monitor import (
     OPTIMIZATION_WORKFLOW_PARAMETER_NAMES,
     AgentType,
     OptimizationTrigger,
     QualityMonitor,
     submit_argo_optimization_workflow,
-)
-from cogniverse_runtime.config_loader import (
-    OPTIMIZATION_WORKFLOW_TEMPLATE_ENV,
-    WorkflowSettings,
-    get_workflow_settings,
 )
 from cogniverse_runtime.routers.tenant import _build_optimization_workflow_manifest
 
@@ -104,7 +104,7 @@ def _monitor(tenant: str = TENANT, template: str | None = TEMPLATE) -> QualityMo
         tenant_id=tenant,
         runtime_url="http://cogniverse-runtime:28000",
         phoenix_http_endpoint="http://cogniverse-phoenix:6006",
-        llm_base_url="http://cogniverse-llm:11434/v1",
+        llm_base_url="http://cogniverse-vllm-llm-student:8000/v1",
         llm_model="gemma3:4b",
         golden_dataset_path="/nonexistent.json",
         argo_api_url="https://argo-server.argo.svc.cluster.local:2746",
@@ -136,8 +136,8 @@ async def test_quality_trigger_carries_no_pod_spec_of_its_own():
         "the quality-triggered Workflow builds its own pod spec "
         f"({sorted(POD_SPEC_KEYS & set(spec))}), so the pod runs without the "
         "per-tenant optimize mutex, without cpu/memory requests and limits, "
-        "and without the INFERENCE_SERVICE_URLS / LLM_ENDPOINT / LLM_ENGINE / "
-        "LLM_MODEL env the shared WorkflowTemplate supplies"
+        "and without the INFERENCE_SERVICE_URLS / LLM_ENDPOINT / LLM_MODEL env "
+        "the shared WorkflowTemplate supplies"
     )
 
 

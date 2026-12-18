@@ -132,7 +132,7 @@ export class CogniverseThreadRunner extends InMemoryAgentRunner {
         try {
           const response = await send(
             `${this.config.runtimeUrl}/ag-ui/threads/${encodeURIComponent(request.threadId)}`,
-            { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]) },
+            { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(this.config.threadRestoreTimeoutS * 1000)]) },
           );
           const body = (await response.json().catch(() => null)) as unknown;
           if (response.ok) {

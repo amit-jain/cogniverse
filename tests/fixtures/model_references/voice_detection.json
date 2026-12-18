@@ -1,0 +1,63 @@
+{
+ "service": "clap_embed",
+ "event_model_sha256": {
+  "model.pth.tar": "ad08a4e05b58ca328154e158d24cff57a2fe796ceabb63bb701544c3f7d4f7ad",
+  "cmvn.ark": "c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473"
+ },
+ "library": {
+  "silero-vad": "6.3",
+  "fireredvad": "0.0.2",
+  "kaldi-native-fbank": "1.23.3",
+  "kaldiio": "2.18.1",
+  "torch": "2.8.0+cpu",
+  "numpy": "1.26.4"
+ },
+ "device": "cpu",
+ "recorded_by": "scripts/record_model_references.py",
+ "cases": [
+  {
+   "clip": "v_-D1gdv_gQyw_first_6s.flac",
+   "clip_sha256": "35f0c5b55890f51c3e9c9b33e43caf49fc6400e463d22475422d12f7ef408d3e",
+   "start_sample": 0,
+   "end_sample": 96000,
+   "vad_windows": 188,
+   "voiced_windows": 99,
+   "clear_windows": 92,
+   "event_frames": 598,
+   "speech_or_singing_frames": 302
+  },
+  {
+   "clip": "v_-D1gdv_gQyw_first_6s.flac",
+   "clip_sha256": "35f0c5b55890f51c3e9c9b33e43caf49fc6400e463d22475422d12f7ef408d3e",
+   "start_sample": 0,
+   "end_sample": 32000,
+   "vad_windows": 63,
+   "voiced_windows": 35,
+   "clear_windows": 34,
+   "event_frames": 198,
+   "speech_or_singing_frames": 117
+  },
+  {
+   "clip": "v_-6dz6tBH77I.flac",
+   "clip_sha256": "b5f116c7c7802a16c9bcc47fc710a155f7cf068d18685db0e6d7399a344f1f40",
+   "start_sample": 0,
+   "end_sample": 128917,
+   "vad_windows": 252,
+   "voiced_windows": 0,
+   "clear_windows": 0,
+   "event_frames": 804,
+   "speech_or_singing_frames": 209
+  },
+  {
+   "clip": "v_-6dz6tBH77I.flac",
+   "clip_sha256": "b5f116c7c7802a16c9bcc47fc710a155f7cf068d18685db0e6d7399a344f1f40",
+   "start_sample": 48000,
+   "end_sample": 80000,
+   "vad_windows": 63,
+   "voiced_windows": 0,
+   "clear_windows": 0,
+   "event_frames": 198,
+   "speech_or_singing_frames": 139
+  }
+ ]
+}

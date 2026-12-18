@@ -20,6 +20,26 @@ def _completed(returncode: int = 0, stdout: str = "", stderr: str = ""):
     )
 
 
+def _activate_gateway(home: Path, name: str, port: int) -> None:
+    gateway_dir = home / ".config" / "openshell" / "gateways" / name
+    gateway_dir.mkdir(parents=True)
+    (gateway_dir / "metadata.json").write_text(
+        json.dumps({"name": name, "gateway_port": port}), encoding="utf-8"
+    )
+    (home / ".config" / "openshell" / "active_gateway").write_text(
+        name, encoding="utf-8"
+    )
+
+
+@pytest.fixture
+def restart_policy_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Containers ``ensure_host_gateway`` gives a restart policy, recorded
+    instead of applied: Docker itself is driven by the integration test."""
+    calls: list[str] = []
+    monkeypatch.setattr(sandbox_mod, "restart_gateway_on_boot", calls.append)
+    return calls
+
+
 class TestSandboxStatusCommand:
     """Tests for ``cogniverse sandbox status``."""
 
@@ -502,9 +522,14 @@ class TestEnsureSandboxReady:
     """Tests for :func:`cogniverse_cli.sandbox.ensure_sandbox_ready`."""
 
     def test_threads_kube_context_into_sync(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        restart_policy_calls: list[str],
     ) -> None:
         sync_calls: list[str | None] = []
+        monkeypatch.setenv("HOME", str(tmp_path))
+        _activate_gateway(tmp_path, "openshell", 28080)
         monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
         monkeypatch.setattr(sandbox_mod, "gateway_running", lambda: True)
         monkeypatch.setattr(
@@ -517,6 +542,7 @@ class TestEnsureSandboxReady:
             sandbox_mod.ensure_sandbox_ready(kube_context="k3d-cogniverse-e2e") is True
         )
         assert sync_calls == ["k3d-cogniverse-e2e"]
+        assert restart_policy_calls == ["openshell-cluster-openshell"]
 
 
 class TestGatewayRunningRequiresAReachablePort:
@@ -524,14 +550,7 @@ class TestGatewayRunningRequiresAReachablePort:
 
     @staticmethod
     def _write_active_gateway(home: Path, port: int) -> None:
-        gateway_dir = home / ".config" / "openshell" / "gateways" / "gw"
-        gateway_dir.mkdir(parents=True)
-        (gateway_dir / "metadata.json").write_text(
-            json.dumps({"name": "gw", "gateway_port": port}), encoding="utf-8"
-        )
-        (home / ".config" / "openshell" / "active_gateway").write_text(
-            "gw", encoding="utf-8"
-        )
+        _activate_gateway(home, "gw", port)
 
     @staticmethod
     def _closed_port() -> int:
@@ -566,7 +585,9 @@ class TestGatewayRunningRequiresAReachablePort:
         )
         assert sandbox_mod.gateway_running() is False
 
-    def test_dead_gateway_is_restarted_rather_than_reused(self, tmp_path, monkeypatch):
+    def test_dead_gateway_is_restarted_rather_than_reused(
+        self, tmp_path, monkeypatch, restart_policy_calls
+    ):
         monkeypatch.setenv("HOME", str(tmp_path))
         self._write_active_gateway(tmp_path, self._closed_port())
         monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
@@ -583,8 +604,13 @@ class TestGatewayRunningRequiresAReachablePort:
         )
         assert sandbox_mod.ensure_host_gateway() is True
         assert started == [True]
+        assert restart_policy_calls == ["openshell-cluster-gw"]
 
-    def test_live_gateway_is_reused_without_start(self, monkeypatch):
+    def test_live_gateway_is_reused_without_start(
+        self, monkeypatch, tmp_path, restart_policy_calls
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        _activate_gateway(tmp_path, "openshell", 28080)
         monkeypatch.setattr(sandbox_mod, "openshell_installed", lambda: True)
         monkeypatch.setattr(sandbox_mod, "gateway_running", lambda: True)
         start = MagicMock(side_effect=AssertionError("start_gateway must not run"))
@@ -592,6 +618,9 @@ class TestGatewayRunningRequiresAReachablePort:
 
         assert sandbox_mod.ensure_host_gateway() is True
         start.assert_not_called()
+        assert restart_policy_calls == ["openshell-cluster-openshell"], (
+            "a gateway created before its restart policy existed gets one on reuse"
+        )
 
 
 class TestStartGatewayRecoversStaleRegistration:
@@ -650,8 +679,12 @@ class TestEnsureHostGatewayRecoversCorruptedState:
     corruption happens.
     """
 
-    def test_retries_once_after_a_failed_start(self, monkeypatch):
+    def test_retries_once_after_a_failed_start(
+        self, monkeypatch, tmp_path, restart_policy_calls
+    ):
         attempts: list[int] = []
+        monkeypatch.setenv("HOME", str(tmp_path))
+        _activate_gateway(tmp_path, "openshell", 28080)
 
         def fake_start() -> bool:
             attempts.append(len(attempts) + 1)
@@ -666,8 +699,9 @@ class TestEnsureHostGatewayRecoversCorruptedState:
             "a failed start clears the corrupt state, so the retry is what "
             f"recovers it; attempts were {attempts}"
         )
+        assert restart_policy_calls == ["openshell-cluster-openshell"]
 
-    def test_gives_up_after_the_retry(self, monkeypatch):
+    def test_gives_up_after_the_retry(self, monkeypatch, restart_policy_calls):
         attempts: list[int] = []
 
         def fake_start() -> bool:
@@ -682,3 +716,4 @@ class TestEnsureHostGatewayRecoversCorruptedState:
         assert attempts == [1, 2], (
             f"two failures is a real failure, not a loop; attempts were {attempts}"
         )
+        assert restart_policy_calls == []

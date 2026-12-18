@@ -134,13 +134,10 @@ newgrp render
 
 #### Why ROCm 6.4 (and not 7.0)?
 
-The ROCm wheel index pin in `pyproject.toml` is `rocm6.4`. ROCm 6.3 added
-support for Strix Halo / gfx1151, so 6.4 covers it. Bumping to ROCm 7.0
-would require `torch>=2.10.0`, which forces `colpali-engine>=0.3.15`,
-which requires `transformers>=5.3.0`. But `pylate==1.4.0` (latest release)
-caps `transformers<=4.56.2`, so the upgrade chain is blocked upstream
-until pylate ships a transformers v5–compatible release. Revisit when
-that happens.
+The ROCm wheel index pin in `pyproject.toml` is `rocm6.4`, which publishes
+`torch==2.8.0+rocm6.4`, the workspace torch pin. ROCm 6.3 added support for
+Strix Halo / gfx1151, so 6.4 covers it. The ROCm 7.0 index starts at
+`torch==2.10.0`.
 
 ### 3. Start Core Services
 
@@ -157,12 +154,6 @@ docker run -d --name phoenix \
   -v phoenix-data:/data \
   -e PHOENIX_WORKING_DIR=/data \
   arizephoenix/phoenix:latest
-
-# Start Ollama (local LLM)
-docker run -d --name ollama \
-  -p 11434:11434 \
-  -v ollama-data:/root/.ollama \
-  ollama/ollama:latest
 ```
 
 ### 3a. (Optional) Whisper ASR via vLLM
@@ -187,28 +178,37 @@ curl -s http://localhost:8000/health
 ```
 
 Point the agent at it by setting `whisper_endpoint` on
-`AudioAnalysisDeps`. In a Helm-deployed stack the runtime reads it from
-`system_config.inference_service_urls["vllm_asr"]`, populated by the
-chart template `charts/cogniverse/templates/all-resources.yaml`.
+`AudioAnalysisDeps`, together with `voice_endpoint`, the sound-embedding
+service whose `POST /detect/voice` hears each chunk first. The runtime's
+dispatcher builds the served audio agent for search and sets neither; in a
+Helm-deployed stack transcription runs in the ingestion pipeline, which
+resolves both services from `system_config.inference_service_urls`,
+populated by the chart template
+`charts/cogniverse/templates/all-resources.yaml`.
 `inference.vllm_asr.enabled` defaults to `true` in
 `charts/cogniverse/values.yaml` because the default video-ingestion
 profiles hard-require transcription; disable it explicitly only if your
 deployment never ingests video.
 
 For the ingestion side, profiles pick the endpoint by setting
-`inference_services.transcription: "vllm_asr"` at profile level.
+`inference_services.transcription: "vllm_asr"` at profile level, together
+with `inference_services.voice_detection: "clap_embed"`; a profile naming one
+without the other fails validation, and the chart refuses a default video
+profile whose `clap_embed` is neither enabled nor given an `externalUrl`
+(`values.rocm.yaml` and `values.cuda.yaml` enable it).
 `StrategyFactory` injects the service name into
 `AudioTranscriptionStrategy`'s params; the same profile-level map drives
 embedding routing via `inference_services.embedding`. `AudioProcessor`
 (ingestion) and `AudioAnalysisAgent` (runtime) both honor the same
 `INFERENCE_SERVICE_URLS` lookup.
 
-### 4. Pull Required Models
+### 4. Chat LLM
 
-```bash
-# Pull Ollama models
-docker exec ollama ollama pull gemma3:4b
-```
+The chat model `google/gemma-4-e4b-it` is served by vLLM: the
+`inference.vllm_llm_student` pod of a `cogniverse up` cluster (host port
+29010), or any OpenAI-compatible endpoint set as
+`llm_config.primary.api_base` in `configs/config.json` (default
+`http://localhost:29010/v1`).
 
 ### 5. Verify Installation
 
@@ -219,8 +219,8 @@ curl http://localhost:8080/ApplicationStatus
 # Check Phoenix
 curl http://localhost:6006/health
 
-# Check Ollama
-curl http://localhost:11434/api/tags
+# Check the chat LLM
+curl http://localhost:29010/v1/models
 ```
 
 ---
@@ -346,10 +346,10 @@ flowchart TB
         Runtime["<span style='color:#000'>cogniverse_runtime<br/>FastAPI Server</span>"]
     end
 
-    subgraph Services["<span style='color:#000'>Docker Services</span>"]
+    subgraph Services["<span style='color:#000'>Services</span>"]
         VespaDB["<span style='color:#000'>Vespa:8080<br/>Vector Database</span>"]
         PhoenixSvc["<span style='color:#000'>Phoenix:6006<br/>Telemetry</span>"]
-        Ollama["<span style='color:#000'>Ollama:11434<br/>Local LLM</span>"]
+        Student["<span style='color:#000'>vLLM student:29010<br/>Chat LLM</span>"]
     end
 
     SDK --> Foundation_pkg
@@ -370,7 +370,7 @@ flowchart TB
 
     Runtime --> VespaDB
     Runtime --> PhoenixSvc
-    Agents --> Ollama
+    Agents --> Student
 
     style Foundation fill:#a5d6a7,stroke:#388e3c,color:#000
     style Core fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -389,7 +389,7 @@ flowchart TB
     style Runtime fill:#90caf9,stroke:#1565c0,color:#000
     style VespaDB fill:#b0bec5,stroke:#546e7a,color:#000
     style PhoenixSvc fill:#b0bec5,stroke:#546e7a,color:#000
-    style Ollama fill:#b0bec5,stroke:#546e7a,color:#000
+    style Student fill:#b0bec5,stroke:#546e7a,color:#000
 ```
 
 ---
@@ -403,7 +403,7 @@ flowchart TB
 | **Phoenix Web** | 6006 | Traces & experiments |
 | **Web client** | 4000 (k3d NodePort 28400) | The Cogniverse UI ([Web Client](../modules/web-client.md)) |
 | **Phoenix Collector** | 4317 | OTLP span collection (gRPC) |
-| **Ollama** | 11434 | LLM inference API |
+| **vLLM student** | 8000 (k3d NodePort 29010) | OpenAI-compat chat completions (`/v1/chat/completions`, `/health`) |
 | **vLLM ASR (Whisper)** | 29005† | OpenAI-compat ASR (`/v1/audio/transcriptions`, `/health`) |
 
 † `29005` is the k3d/Helm chart `nodePort` (`charts/cogniverse/values.yaml`
@@ -589,17 +589,6 @@ echo $TELEMETRY_OTLP_ENDPOINT
 
 # Check Phoenix logs
 docker logs phoenix
-```
-
-### Ollama Model Issues
-
-```bash
-# List installed models
-docker exec ollama ollama list
-
-# Remove and re-pull model
-docker exec ollama ollama rm gemma3:4b
-docker exec ollama ollama pull gemma3:4b
 ```
 
 ---

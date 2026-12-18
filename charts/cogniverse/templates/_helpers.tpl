@@ -97,63 +97,6 @@ never changes the pods that use it.
 curlimages/curl:8.14.1
 {{- end -}}
 
-{{/*
-LLM endpoint URL. The chart talks to every LLM backend through the
-OpenAI-compatible HTTP shape (``/v1/chat/completions``,
-``/v1/embeddings``); modern Ollama, vLLM, and external SaaS providers
-all expose it. This helper picks the backend host:port based on
-``llm.engine`` plus the ``llm.external.enabled`` switch:
-
-  - ``external`` (engine)       → ``llm.external.url`` (required)
-  - ``external.enabled = true`` → ``llm.external.url`` (overrides in-cluster)
-  - ``vllm`` / ``ollama``       → in-cluster ``-llm`` service on the
-                                   matching backend port
-
-The ``/v1`` suffix is appended so litellm's openai provider can post
-chat/completions directly. Single source of truth for every consumer
-(runtime, agents, init jobs, optimization workflows) so the URL never
-drifts between sites.
-*/}}
-{{- define "cogniverse.llmEndpoint" -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if .Values.llm.external.enabled -}}
-{{- required "llm.external.url is required when llm.external.enabled=true" .Values.llm.external.url -}}
-{{- else if eq $engine "external" -}}
-{{- required "llm.external.url is required when llm.engine=external" .Values.llm.external.url -}}
-{{- else if eq $engine "vllm" -}}
-{{- printf "http://%s-llm:%d/v1" (include "cogniverse.fullname" .) (int .Values.llm.vllm.service.port) -}}
-{{- else if eq $engine "ollama" -}}
-{{- printf "http://%s-llm:%d/v1" (include "cogniverse.fullname" .) (int .Values.llm.ollama.service.port) -}}
-{{- else -}}
-{{- fail (printf "llm.engine must be one of [ollama, vllm, external], got %q" $engine) -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-Whether the chart should deploy an in-cluster LLM pod (true for engine
-ollama / vllm; false for engine external).
-*/}}
-{{- define "cogniverse.llmDeploysPod" -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if or (eq $engine "ollama") (eq $engine "vllm") -}}true{{- end -}}
-{{- end -}}
-
-{{/*
-vLLM student LLM endpoint — runtime hot path. Where the student is actually
-served, with the ``/v1`` suffix so the generic OpenAI-compatible client can hit
-/v1/chat/completions. ``runtime.primaryLLM.apiBase`` wins when set: it is how
-the student moves off-cluster, and building the Service URL unconditionally
-pointed every consumer at a Service that no longer exists. Reads the value
-directly rather than delegating to primaryLLMEndpoint, which falls back here.
-*/}}
-{{- define "cogniverse.llmStudentEndpoint" -}}
-{{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.apiBase -}}
-{{- .Values.runtime.primaryLLM.apiBase -}}
-{{- else -}}
-{{- include "cogniverse.llmStudentServiceUrl" . -}}
-{{- end -}}
-{{- end -}}
-
 {{/* The in-cluster vllm-llm-student Service's /v1 URL. */}}
 {{- define "cogniverse.llmStudentServiceUrl" -}}
 {{- printf "http://%s-vllm-llm-student:%d/v1" (include "cogniverse.fullname" .) (int .Values.inference.vllm_llm_student.service.port) -}}
@@ -190,17 +133,15 @@ Call with (dict "url" $url "root" $).
 
 {{/*
 vLLM teacher LLM endpoint: the DSPy compile-time teacher and the backend
-the semantic router serves pro-reasoning from. Resolves to the teacher
-entry in ``cogniverse.inferenceServiceUrls`` when that service is rendered
-with ``externalUrl``; otherwise to the in-cluster vllm-llm-teacher service,
-which ships at scale-to-zero (replicaCount: 0) until a device overlay or an
-optimization_cli run scales it.
+the semantic router serves pro-reasoning from. Resolves to the teacher's
+``externalUrl`` when it has one; otherwise to the in-cluster vllm-llm-teacher
+service, which ships at scale-to-zero (replicaCount: 0) until a device overlay
+or an optimization_cli run scales it.
 */}}
 {{- define "cogniverse.llmTeacherEndpoint" -}}
-{{- $urls := include "cogniverse.inferenceServiceUrls" . | fromJson -}}
-{{- $teacher := index $urls "vllm_llm_teacher" -}}
-{{- if $teacher -}}
-{{- printf "%s/v1" $teacher -}}
+{{- $external := .Values.inference.vllm_llm_teacher.externalUrl -}}
+{{- if $external -}}
+{{- printf "%s/v1" $external -}}
 {{- else -}}
 {{- printf "http://%s-vllm-llm-teacher:%d/v1" (include "cogniverse.fullname" .) (int .Values.inference.vllm_llm_teacher.service.port) -}}
 {{- end -}}
@@ -209,7 +150,7 @@ optimization_cli run scales it.
 {{/*
 litellm provider prefix the runtime emits for every model id. The
 chart talks to all backends through the OpenAI-compatible wire
-contract (vLLM, modern Ollama, OpenAI proper, Modal, Anyscale,
+contract (vLLM, OpenAI proper, Modal, Anyscale,
 Together…) so one prefix routes them all; the actual destination is
 selected by ``api_base``. Centralised here so any future provider
 swap is a one-line change.
@@ -218,7 +159,7 @@ swap is a one-line change.
 
 {{/*
 Default api_key value for endpoints that don't require authentication
-(in-cluster vLLM/Ollama). litellm's openai-compatible client refuses
+(in-cluster vLLM). litellm's openai-compatible client refuses
 to dispatch with a null/empty key, so we hand it a sentinel string;
 the receiving server ignores Authorization headers it doesn't check.
 External SaaS providers should override via runtime.primaryLLM.apiKey
@@ -271,6 +212,144 @@ reference it by this name, so it is resolved in one place.
 {{ include "cogniverse.fullname" . }}-optimization-runner
 {{- end -}}
 
+{{/* The mutex a run holds from bringing the on-demand teacher up until its restore. */}}
+{{- define "cogniverse.teacherMutexName" -}}
+optimization-teacher
+{{- end -}}
+
+{{/*
+The deployments a teacher run stops for room, as a JSON list of
+{deployment, replicas[, service]}: replicas is the chart's count to restore,
+service the inference service key when the deployment is one. Entries that
+are disabled, external or absent are skipped: nothing runs to pause.
+*/}}
+{{- define "cogniverse.teacherRunPauses" -}}
+{{- $fullName := include "cogniverse.fullname" . -}}
+{{- $out := list -}}
+{{- range .Values.argo.optimization.teacherRun.pauses -}}
+{{- if eq . "ingestor" -}}
+{{- if $.Values.ingestor.enabled -}}
+{{- $out = append $out (dict "deployment" (printf "%s-ingestor" $fullName) "replicas" (int $.Values.ingestor.replicaCount) "selector" (printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=ingestor" $.Release.Name)) -}}
+{{- end -}}
+{{- else -}}
+{{- $cfg := (index $.Values.inference .) | default dict -}}
+{{- if and $cfg.enabled (not $cfg.externalUrl) -}}
+{{- $out = append $out (dict "deployment" (printf "%s-%s" $fullName (kebabcase .)) "replicas" (int $cfg.replicaCount) "service" . "selector" (printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=inference-%s" $.Release.Name .)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/*
+"true" when a GPU run renders: argo.optimization.gpuRun is enabled and the
+gliclass router service, whose model cache the trainer reads, runs in the
+cluster. cogniverse_cli.images builds the trainer image on the same condition.
+*/}}
+{{/*
+The MinIO mirror of the open router corpus the __system__ router adapter
+trains from: written by the open-corpus-mirror hook Job, read by the trainer.
+*/}}
+{{- define "cogniverse.openCorpusUri" -}}
+s3://{{ .Values.minio.adapterBucket }}/open-router-corpus
+{{- end -}}
+
+{{- define "cogniverse.gpuRunEnabled" -}}
+{{- $cfg := .Values.inference.gliclass | default dict -}}
+{{- if and .Values.argo.optimization.gpuRun.enabled $cfg.enabled (not $cfg.externalUrl) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+The step groups that make room for a serving lease: record the pause, then
+stop the consumers (the ingestor) before the model services they call, each
+group followed by a wait until its pods have exited.
+*/}}
+{{- define "cogniverse.makeRoomSteps" -}}
+{{- $servers := list -}}
+{{- $consumers := list -}}
+{{- range (include "cogniverse.teacherRunPauses" . | fromJsonArray) -}}
+{{- if .service -}}
+{{- $servers = append $servers . -}}
+{{- else -}}
+{{- $consumers = append $consumers . -}}
+{{- end -}}
+{{- end -}}
+- - name: record-pause
+    template: serving-pause
+    arguments:
+      parameters:
+      - name: mode
+        value: pause-serving
+{{- range (list $consumers $servers) }}
+{{- if . }}
+- {{- range . }}
+  - name: stop-{{ .deployment }}
+    template: scale-deployment
+    arguments:
+      parameters:
+      - name: deployment
+        value: {{ .deployment }}
+      - name: replicas
+        value: "0"
+  {{- end }}
+# A stopped pod holds its memory until it exits.
+- {{- range . }}
+  - name: gone-{{ .deployment }}
+    template: wait-pods-gone
+    arguments:
+      parameters:
+      - name: selector
+        value: {{ .selector | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The model-cache volume source of inference service ``.name``: the shared
+host cache (hfCache.enabled), the service's PVC (hfCache.persistence), or
+its node-local directory. Takes (dict "root" $ "name" <service key>).
+*/}}
+{{- define "cogniverse.modelCacheVolumeSource" -}}
+{{- $root := .root -}}
+{{- $persistence := ($root.Values.hfCache.persistence | default dict) -}}
+{{- if $root.Values.hfCache.enabled -}}
+hostPath:
+  path: {{ $root.Values.hfCache.path }}
+  type: Directory
+{{- else if $persistence.enabled -}}
+persistentVolumeClaim:
+  claimName: {{ include "cogniverse.fullname" $root }}-{{ .name | kebabcase }}-model-cache
+{{- else -}}
+hostPath:
+  path: /var/lib/cogniverse/hf-cache/{{ .name }}
+  type: DirectoryOrCreate
+{{- end -}}
+{{- end -}}
+
+{{/*
+Modes whose training reads profile labels a label stage saved first
+(optimization_cli STAGE_MODES["labels"]), and the mode whose golden set is
+scored after its training (STAGE_MODES["eval"]).
+*/}}
+{{- define "cogniverse.profileLabelModes" -}}
+["profile", "routing", "unified"]
+{{- end -}}
+
+{{- define "cogniverse.goldenEvalMode" -}}
+triggered
+{{- end -}}
+
+{{/* The run-optimizer arguments, passed through from the workflow's own. */}}
+{{- define "cogniverse.optimizerWorkflowArguments" -}}
+{{- range list "mode" "tenant-id" "lookback-hours" "agents" "trigger-dataset" "options" }}
+- name: {{ . }}
+  value: "{{ printf "{{workflow.parameters.%s}}" . }}"
+{{- end }}
+{{- end -}}
+
 {{/*
 Env for a pod that submits optimization Workflows: the name of the shared
 WorkflowTemplate the submitted Workflow references. That template owns the
@@ -302,71 +381,76 @@ served model name an OAI-compatible endpoint expects. */}}
 {{- .Values.inference.vllm_llm_teacher.model -}}
 {{- end -}}
 
-{{/*
-Runtime primary LLM model — the model id the runtime hands to
-``dspy.LM`` verbatim. ``create_dspy_lm`` does no string manipulation
-on it, so the chart is the single place that picks the model id.
+{{/* Set when the pro pod serves: enabled, and resident or at an externalUrl. */}}
+{{- define "cogniverse.llmProServes" -}}
+{{- $pro := .Values.inference.vllm_llm_pro -}}
+{{- if or $pro.externalUrl (and $pro.enabled (not (include "cogniverse.inferenceOnDemand" $pro))) -}}
+true
+{{- end -}}
+{{- end -}}
 
-Resolution order:
-  1. ``runtime.primaryLLM.model`` if explicitly set — escape hatch for
-     ops who want to override the chart's default.
-  2. Bare model id derived from the chosen engine:
-       - ``vllm``     → ``inference.vllm_llm_student.model``
-       - else         → ``llm.model``
-     prefixed with ``cogniverse.llmProviderPrefix``.
+{{/* The pro pod's /v1 endpoint: its ``externalUrl`` when it has one, else its in-cluster Service. */}}
+{{- define "cogniverse.llmProEndpoint" -}}
+{{- $pro := .Values.inference.vllm_llm_pro -}}
+{{- if $pro.externalUrl -}}
+{{- printf "%s/v1" $pro.externalUrl -}}
+{{- else -}}
+{{- printf "http://%s-vllm-llm-pro:%d/v1" (include "cogniverse.fullname" .) (int $pro.service.port) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The pro pod's model as ``dspy.LM`` takes it. */}}
+{{- define "cogniverse.proLLMModel" -}}
+{{- printf "%s/%s" (include "cogniverse.llmProviderPrefix" .) .Values.inference.vllm_llm_pro.model -}}
+{{- end -}}
+
+{{/*
+Runtime primary LLM model, the id the runtime hands to ``dspy.LM`` verbatim:
+``runtime.primaryLLM.model`` when set, else the student's model with
+``cogniverse.llmProviderPrefix``.
 */}}
 {{- define "cogniverse.primaryLLMModel" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.model -}}
 {{- .Values.runtime.primaryLLM.model -}}
 {{- else -}}
-{{- $prefix := include "cogniverse.llmProviderPrefix" . -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if eq $engine "vllm" -}}
-{{- printf "%s/%s" $prefix .Values.inference.vllm_llm_student.model -}}
-{{- else -}}
-{{- printf "%s/%s" $prefix .Values.llm.model -}}
-{{- end -}}
+{{- printf "%s/%s" (include "cogniverse.llmProviderPrefix" .) .Values.inference.vllm_llm_student.model -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Same as ``cogniverse.primaryLLMModel`` but WITHOUT the provider prefix.
-Use this when sending the model id directly to an OAI-compatible
-``/v1/chat/completions`` endpoint (vLLM, llama.cpp server, etc.) —
-those servers reject ``openai/google/gemma-4-e4b-it`` with 404 because
-the actual served model name is ``google/gemma-4-e4b-it``. DSPy /
-litellm needs the prefix for provider routing; raw HTTP does not.
+``cogniverse.primaryLLMModel`` without the provider prefix, for callers that
+post to ``/v1/chat/completions`` directly: vLLM matches the served model name
+(``google/gemma-4-e4b-it``), not the litellm-routed form.
 */}}
 {{- define "cogniverse.primaryLLMModelBare" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.model -}}
 {{- .Values.runtime.primaryLLM.model -}}
 {{- else -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if eq $engine "vllm" -}}
 {{- .Values.inference.vllm_llm_student.model -}}
-{{- else -}}
-{{- .Values.llm.model -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Runtime primary LLM api_base. Resolves to ``runtime.primaryLLM.apiBase``
-when set, otherwise to the endpoint matching ``llm.engine``:
-  - ollama   → ``cogniverse.llmEndpoint`` (the in-cluster Ollama service)
-  - vllm     → ``cogniverse.llmStudentEndpoint`` (in-cluster vllm-llm-student)
-  - external → ``cogniverse.llmEndpoint`` (the configured external URL)
+Runtime primary LLM api_base: ``runtime.primaryLLM.apiBase`` when the chat
+model is served off-cluster, else the in-cluster vllm-llm-student Service.
+An apiBase naming that Service, in any spelling
+(cogniverse.clusterEndpointKey), needs inference.vllm_llm_student enabled.
 */}}
 {{- define "cogniverse.primaryLLMEndpoint" -}}
 {{- if and .Values.runtime.primaryLLM .Values.runtime.primaryLLM.apiBase -}}
-{{- .Values.runtime.primaryLLM.apiBase -}}
-{{- else -}}
-{{- $engine := .Values.llm.engine | default "ollama" -}}
-{{- if eq $engine "vllm" -}}
-{{- include "cogniverse.llmStudentEndpoint" . -}}
-{{- else -}}
-{{- include "cogniverse.llmEndpoint" . -}}
+{{- $apiBase := .Values.runtime.primaryLLM.apiBase -}}
+{{- if not .Values.inference.vllm_llm_student.enabled -}}
+{{- $apiBaseKey := include "cogniverse.clusterEndpointKey" (dict "url" $apiBase "root" .) -}}
+{{- $studentKey := include "cogniverse.clusterEndpointKey" (dict "url" (include "cogniverse.llmStudentServiceUrl" .) "root" .) -}}
+{{- if eq $apiBaseKey $studentKey -}}
+{{- fail (printf "runtime.primaryLLM.apiBase=%s is the in-cluster vllm_llm_student Service: set inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase at a served endpoint" $apiBase) -}}
 {{- end -}}
+{{- end -}}
+{{- $apiBase -}}
+{{- else if .Values.inference.vllm_llm_student.enabled -}}
+{{- include "cogniverse.llmStudentServiceUrl" . -}}
+{{- else -}}
+{{- fail "inference.vllm_llm_student.enabled=false needs runtime.primaryLLM.apiBase: the chat model is served by the student pod or off-cluster" -}}
 {{- end -}}
 {{- end -}}
 
@@ -438,16 +522,23 @@ endpoint. */}}
 {{- include "cogniverse.srEndpointProtocol" (include "cogniverse.primaryLLMEndpoint" .) -}}
 {{- end -}}
 
-{{/* A missing teacher serves pro decisions on the student and names why. */}}
+{{/* With no pro pod, a teacher that is not serving, or that answers training only, serves pro decisions on the student and names why. */}}
 {{- define "cogniverse.srTierDegraded" -}}
-{{- if and .Values.semanticRouter.enabled (not .Values.inference.vllm_llm_teacher.enabled) (not .Values.inference.vllm_llm_teacher.externalUrl) -}}
+{{- $teacher := .Values.inference.vllm_llm_teacher -}}
+{{- if and .Values.semanticRouter.enabled (not (include "cogniverse.llmProServes" .)) (or $teacher.trainingOnly (and (not $teacher.externalUrl) (or (not $teacher.enabled) (include "cogniverse.inferenceOnDemand" $teacher)))) -}}
 pro_model_unavailable
 {{- end -}}
 {{- end -}}
 
 {{- define "cogniverse.srTierWarning" -}}
 {{- if include "cogniverse.srTierDegraded" . -}}
-WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.
+{{- if .Values.inference.vllm_llm_teacher.trainingOnly -}}
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving and inference.vllm_llm_teacher.trainingOnly=true.
+{{- else if .Values.inference.vllm_llm_teacher.enabled -}}
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving and inference.vllm_llm_teacher runs only during optimization (replicaCount=0) and inference.vllm_llm_teacher.externalUrl is empty.
+{{- else -}}
+WARNING: pro_model_unavailable: pro-reasoning uses the student because inference.vllm_llm_pro is not serving, inference.vllm_llm_teacher.enabled=false and inference.vllm_llm_teacher.externalUrl is empty.
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -460,7 +551,9 @@ llm_teacher
 {{- end -}}
 
 {{- define "cogniverse.srProEndpoint" -}}
-{{- if include "cogniverse.srTierDegraded" . -}}
+{{- if include "cogniverse.llmProServes" . -}}
+{{- include "cogniverse.llmProEndpoint" . -}}
+{{- else if include "cogniverse.srTierDegraded" . -}}
 {{- include "cogniverse.primaryLLMEndpoint" . -}}
 {{- else -}}
 {{- include "cogniverse.llmTeacherEndpoint" . -}}
@@ -468,14 +561,16 @@ llm_teacher
 {{- end -}}
 
 {{- define "cogniverse.srProModelBare" -}}
-{{- if include "cogniverse.srTierDegraded" . -}}
+{{- if include "cogniverse.llmProServes" . -}}
+{{- .Values.inference.vllm_llm_pro.model -}}
+{{- else if include "cogniverse.srTierDegraded" . -}}
 {{- include "cogniverse.primaryLLMModelBare" . -}}
 {{- else -}}
 {{- include "cogniverse.teacherLLMModelBare" . -}}
 {{- end -}}
 {{- end -}}
 
-{{/* The teacher backend Envoy serves pro-reasoning from. */}}
+{{/* The backend Envoy serves pro-reasoning from: the pro pod, else the teacher, else the student. */}}
 {{- define "cogniverse.srTeacherHost" -}}
 {{- include "cogniverse.srEndpointHost" (include "cogniverse.srProEndpoint" .) -}}
 {{- end -}}
@@ -492,13 +587,7 @@ llm_teacher
 Return the proper Docker Image Registry Secret Names
 */}}
 {{- define "cogniverse.imagePullSecrets" -}}
-{{- $llmImage := dict -}}
-{{- if eq (.Values.llm.engine | default "ollama") "vllm" -}}
-{{- $llmImage = .Values.llm.vllm.image -}}
-{{- else if eq (.Values.llm.engine | default "ollama") "ollama" -}}
-{{- $llmImage = .Values.llm.ollama.image -}}
-{{- end -}}
-{{- include "common.images.pullSecrets" (dict "images" (list .Values.image .Values.vespa.image .Values.phoenix.image $llmImage) "global" .Values.global) -}}
+{{- include "common.images.pullSecrets" (dict "images" (list .Values.image .Values.vespa.image .Values.phoenix.image) "global" .Values.global) -}}
 {{- end -}}
 
 {{/*
@@ -577,6 +666,17 @@ LLM services use their own helpers: the student is overridden via
 ``runtime.primaryLLM``, while the teacher keeps its key in this map and can
 point at Modal.
 */}}
+{{/*
+An in-cluster inference service shipped at replicaCount 0 is on demand: it
+runs only while a workflow scales it up, so nothing routes to it and it is
+left out of the inference service URLs. So is a training-only teacher.
+*/}}
+{{- define "cogniverse.inferenceOnDemand" -}}
+{{- if and .enabled (not .externalUrl) (hasKey . "replicaCount") (eq (int .replicaCount) 0) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "cogniverse.inferenceServiceUrls" -}}
 {{- $fullName := include "cogniverse.fullname" . -}}
 {{- range $name, $cfg := .Values.inference -}}
@@ -592,7 +692,7 @@ point at Modal.
 {
 {{- $first := true -}}
 {{- range $name, $cfg := .Values.inference -}}
-{{- if or $cfg.enabled $cfg.externalUrl }}
+{{- if and (not $cfg.trainingOnly) (or (and $cfg.enabled (not (include "cogniverse.inferenceOnDemand" $cfg))) $cfg.externalUrl) }}
 {{- if not $first }},{{ end -}}
 {{- $first = false }}
   "{{ $name }}": "{{ if $cfg.externalUrl }}{{ $cfg.externalUrl }}{{ else }}http://{{ $fullName }}-{{ $name | kebabcase }}:{{ $cfg.service.port }}{{ end }}"
@@ -602,35 +702,34 @@ point at Modal.
 {{- end -}}
 
 {{/*
-Fails the render when config.defaultProfiles.video selects a profile this
-composition cannot serve. Reads the profile from the rendered config.json:
-every inference_services key it binds needs an enabled service or an
-externalUrl, and a description vlm_endpoint naming the in-cluster student
-Service, in any spelling (cogniverse.clusterEndpointKey), needs
-inference.vllm_llm_student enabled.
+Fails the render when config.defaultProfiles.video or .image selects a
+profile this composition cannot serve. Reads each profile from the rendered
+config.json: it must be a profile of that type, and every inference_services
+key it binds needs an enabled service or an externalUrl.
 */}}
-{{- define "cogniverse.validateDefaultVideoProfile" -}}
-{{- $name := .Values.config.defaultProfiles.video -}}
-{{- if $name -}}
-{{- $config := tpl (.Files.Get "files/config.json") . | fromJson -}}
+{{- define "cogniverse.validateDefaultProfiles" -}}
+{{- $config := dict -}}
+{{- range $modality := list "video" "image" -}}
+{{- with $name := index $.Values.config.defaultProfiles $modality -}}
+{{- if not $config -}}
+{{- $config = tpl ($.Files.Get "files/config.json") $ | fromJson -}}
+{{- end -}}
 {{- $profile := index $config.backend.profiles $name -}}
 {{- if not $profile -}}
-{{- fail (printf "config.defaultProfiles.video=%s is not a profile in backend.profiles" $name) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s is not a profile in backend.profiles" $modality $name) -}}
+{{- end -}}
+{{- if ne $profile.type $modality -}}
+{{- fail (printf "config.defaultProfiles.%s=%s is a profile of type %s" $modality $name $profile.type) -}}
 {{- end -}}
 {{- range $role, $key := $profile.inference_services -}}
 {{- if not (hasKey $.Values.inference $key) -}}
-{{- fail (printf "config.defaultProfiles.video=%s binds inference_services.%s to %s, which is not a service under inference" $name $role $key) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s, which is not a service under inference" $modality $name $role $key) -}}
 {{- end -}}
 {{- $svc := index $.Values.inference $key -}}
 {{- if not (or $svc.enabled $svc.externalUrl) -}}
-{{- fail (printf "config.defaultProfiles.video=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $name $role $key $key $key) -}}
+{{- fail (printf "config.defaultProfiles.%s=%s binds inference_services.%s to %s: set inference.%s.enabled=true or inference.%s.externalUrl" $modality $name $role $key $key $key) -}}
 {{- end -}}
 {{- end -}}
-{{- $vlmEndpoint := dig "strategies" "description" "params" "vlm_endpoint" "" $profile -}}
-{{- $vlmKey := include "cogniverse.clusterEndpointKey" (dict "url" $vlmEndpoint "root" .) -}}
-{{- $studentKey := include "cogniverse.clusterEndpointKey" (dict "url" (include "cogniverse.llmStudentServiceUrl" .) "root" .) -}}
-{{- if and $vlmEndpoint (eq $vlmKey $studentKey) (not .Values.inference.vllm_llm_student.enabled) -}}
-{{- fail (printf "config.defaultProfiles.video=%s describes frames with VLMDescriptionStrategy at %s, the in-cluster vllm_llm_student Service: set inference.vllm_llm_student.enabled=true or point runtime.primaryLLM.apiBase at a served endpoint" $name $vlmEndpoint) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -26,6 +26,7 @@ _BOOKKEEPING = {"status", "item_id", "confidence", "created_at", "reviewed_at"}
 _SUPPORTED_AGENT_TYPES = APPROVED_SYNTHETIC_AGENT_TYPES
 _OUTPUT_FIELDS = APPROVED_SYNTHETIC_OUTPUT_FIELDS
 _REQUIRED_DATA_FIELDS = {
+    "gateway_router": frozenset({"query", "label", "source_item_id"}),
     "routing": frozenset({"query", "chosen_agent"}),
     "profile_selection": frozenset({"query", "selected_profile"}),
     "query_enhancement": frozenset(

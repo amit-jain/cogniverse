@@ -1,11 +1,11 @@
 """Every routed LM call site declares which router entry it takes.
 
-The router bills a domain classification before it picks a decision for a
-request on the ``auto`` alias. A bounded-output call - one whose answer is a
-selection from a fixed vocabulary, a short structured record, or a one-line
-transformation - has nothing to gain from that classification, so it names the
-``cogniverse-classification`` entrypoint instead and the router chooses from
-the tenant tier alone.
+The ``auto`` alias serves a pro tenant the reasoning model with thinking
+allowed. A bounded-output call - one whose answer is a selection from a fixed
+vocabulary, a short structured record, or a one-line transformation - has
+nothing to gain from that, so it names the ``cogniverse-classification``
+entrypoint instead, which serves the basic model with reasoning off to every
+tier.
 
 The two sets are the whole vocabulary: an agent in neither is an agent nobody
 classified, and a call site naming something the chart does not serve reaches
@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from cogniverse_foundation.config.semantic_router import (
+    ANSWER_CALL_SITES,
     CLASSIFICATION_CALL_SITES,
     FREE_FORM_CALL_SITES,
     SHORT_REASONING_CALL_SITES,
@@ -38,10 +39,17 @@ _REPO = Path(__file__).resolve().parents[3]
 _SHIPPED_CONFIG = _REPO / "configs" / "config.json"
 _LIBS = _REPO / "libs"
 
-# Call sites that are not agents: a shared LM seam reached from many agents,
-# so it has no agent name of its own.
+# Call sites that are not registered agents: a shared LM seam reached from
+# many agents, so it has no agent name of its own, and the search planner and
+# answer writer the dispatcher runs in-process for a gateway query.
 _NON_AGENT_CALL_SITES = frozenset(
-    {"dynamic_dspy_module", "rlm_inference", "vlm_interface"}
+    {
+        "cited_answer_agent",
+        "dynamic_dspy_module",
+        "rlm_inference",
+        "search_plan_agent",
+        "vlm_interface",
+    }
 )
 
 
@@ -82,26 +90,31 @@ class TestTheCatalogCoversTheShippedAgents:
     def test_the_catalog_names_nothing_the_deployment_does_not_run(self):
         """A name in neither configs/config.json nor the non-agent seam list is
         a dead entry the router will never be asked for."""
-        classified = CLASSIFICATION_CALL_SITES | FREE_FORM_CALL_SITES
+        classified = (
+            CLASSIFICATION_CALL_SITES | FREE_FORM_CALL_SITES | ANSWER_CALL_SITES
+        )
         assert classified - _shipped_agents() == set(_NON_AGENT_CALL_SITES)
 
     def test_the_bounded_output_agents_are_exactly_these(self):
         assert CLASSIFICATION_CALL_SITES == frozenset(
             {
+                "code_search_agent",
                 "entity_extraction_agent",
                 "gateway_agent",
                 "orchestrator_agent",
                 "profile_selection_agent",
                 "query_enhancement_agent",
                 "search_agent",
+                "search_plan_agent",
+                "wiki_search_agent",
             }
         )
 
 
 class TestTheShortReasoningCallSites:
-    """Short free-form calls whose auto-alias decision was measured constant
-    per tier: they enter on the tier-only short-reasoning entrypoint, so the
-    router picks the same model and reasoning mode without classifying."""
+    """Short free-form calls enter on the short-reasoning entrypoint, whose
+    recipe serves each tier the model and reasoning mode the auto alias
+    serves it."""
 
     def test_the_short_reasoning_call_sites_are_exactly_these(self):
         assert SHORT_REASONING_CALL_SITES == frozenset(
@@ -131,12 +144,32 @@ class TestTheShortReasoningCallSites:
         )
 
 
+class TestTheAnswerCallSites:
+    """A written answer enters on the answer entrypoint, whose recipe serves
+    the reasoning model with reasoning off to every tier."""
+
+    def test_the_answer_call_sites_are_exactly_these(self):
+        assert ANSWER_CALL_SITES == frozenset({"cited_answer_agent"})
+
+    def test_an_answer_call_site_is_in_no_other_set(self):
+        assert ANSWER_CALL_SITES & CLASSIFICATION_CALL_SITES == frozenset()
+        assert ANSWER_CALL_SITES & FREE_FORM_CALL_SITES == frozenset()
+        assert ANSWER_CALL_SITES & SHORT_REASONING_CALL_SITES == frozenset()
+
+    def test_the_answer_writer_takes_the_answer_entrypoint(self):
+        assert (
+            routed_model_for(SemanticRouterConfig(), "cited_answer_agent")
+            == "openai/cogniverse-answer"
+        )
+
+
 class TestEveryCallSiteInLibsIsClassified:
     def test_every_literal_call_site_is_in_the_catalog(self):
         classified = (
             CLASSIFICATION_CALL_SITES
             | FREE_FORM_CALL_SITES
             | SHORT_REASONING_CALL_SITES
+            | ANSWER_CALL_SITES
         )
         unknown = {
             value: where
@@ -147,7 +180,7 @@ class TestEveryCallSiteInLibsIsClassified:
 
     def test_the_dispatcher_and_the_shared_seams_are_the_literal_call_sites(self):
         """The set of literals is small and named, so a new one is a visible
-        edit here rather than a silent default onto the classifying alias."""
+        edit here rather than a silent default onto the auto alias."""
         assert set(_literal_call_sites()) == {
             "coding_agent",
             "deep_research_decomposition",
@@ -162,11 +195,19 @@ class TestTheModelNameMatchesTheChart:
     def test_the_configured_entries_name_the_charts_entrypoints(self):
         """The runtime's virtual model names are exactly the chart's
         entrypoints: bounded calls on classification, image-bearing calls on
-        vision, short free-form calls on short-reasoning, all sent with
-        litellm's openai/ prefix."""
+        vision, short free-form calls on short-reasoning, written answers on
+        answer, all sent with litellm's openai/ prefix."""
         entrypoints = _chart_router_config()["entrypoints"]
-        served = {name for e in entrypoints for name in e["model_names"]}
+        (auto,) = [e for e in entrypoints if e.get("default")]
+        served = {
+            name
+            for e in entrypoints
+            if not e.get("default")
+            for name in e["model_names"]
+        }
         config = SemanticRouterConfig()
+        assert config.routed_model.split("/", 1)[1] in auto["model_names"]
+        assert auto["model_names"] == ["vllm-sr/auto", "auto", "MoM"]
         assert config.classification_model.split("/", 1) == [
             "openai",
             "cogniverse-classification",
@@ -176,10 +217,12 @@ class TestTheModelNameMatchesTheChart:
             "openai",
             "cogniverse-short-reasoning",
         ]
+        assert config.answer_model.split("/", 1) == ["openai", "cogniverse-answer"]
         assert served == {
             config.classification_model.split("/", 1)[1],
             config.vision_model.split("/", 1)[1],
             config.short_reasoning_model.split("/", 1)[1],
+            config.answer_model.split("/", 1)[1],
         }
 
     def test_the_free_form_model_is_the_routers_auto_alias(self):
@@ -197,9 +240,9 @@ class TestTheModelNameMatchesTheChart:
         assert routed_model_for(config, "summarizer_agent") == "openai/auto"
 
     def test_an_unclassified_call_site_takes_the_auto_alias(self):
-        """The classifying entry is the safe default: an agent added without a
-        classification keeps today's behaviour instead of inheriting a bounded
-        decision that may not fit it."""
+        """The free-form entry is the default: an agent added without a
+        classification does not inherit a bounded decision that may not fit
+        it."""
         config = SemanticRouterConfig()
         assert routed_model_for(config, "an_agent_added_tomorrow") == "openai/auto"
 
@@ -215,4 +258,5 @@ class TestTheModelNameMatchesTheChart:
             "classification_model": "openai/cogniverse-classification",
             "vision_model": "openai/cogniverse-vision",
             "short_reasoning_model": "openai/cogniverse-short-reasoning",
+            "answer_model": "openai/cogniverse-answer",
         }

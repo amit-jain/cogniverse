@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -24,13 +26,15 @@ from fastapi import FastAPI
 import cogniverse_foundation.telemetry.manager as telemetry_manager_module
 from cogniverse_agents.routing.profile_performance_optimizer import FEATURE_NAMES
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.telemetry.config import BatchExportConfig, TelemetryConfig
 from cogniverse_foundation.telemetry.manager import TelemetryManager
 from cogniverse_foundation.telemetry.registry import get_telemetry_registry
 from cogniverse_runtime.optimization_cli import _dataset_profile_ground_truth_rows
-from cogniverse_runtime.routers import optimization_framework
+from cogniverse_runtime.routers import approvals, optimization_framework
 from cogniverse_sdk.document import source_title_key
 from tests.utils.http_fault_proxy import InterceptFaultProxy
+from tests.utils.memory_store import InMemoryConfigStore
 from tests.utils.telemetry_metric_spans import (
     record_routing,
     record_search,
@@ -69,10 +73,15 @@ def telemetry(phoenix_container, phoenix_proxy):
 
 
 @pytest.fixture()
-def app(telemetry, phoenix_proxy):
+def app(telemetry, phoenix_proxy, monkeypatch):
+    """The router, with the config manager the runtime hands the approvals
+    router at startup: the shipped config over an in-memory store."""
+    monkeypatch.delenv("COGNIVERSE_CONFIG", raising=False)
+    approvals.set_config_manager(ConfigManager(store=InMemoryConfigStore()))
     app = FastAPI()
     app.include_router(optimization_framework.router, prefix="/admin/tenant")
     yield app
+    approvals.set_config_manager(None)
     phoenix_proxy.intercept = None
 
 
@@ -111,16 +120,23 @@ def _annotated(count):
     return lambda body: sum(1 for s in body["searches"] if s["annotation"]) == count
 
 
+_SHIPPED_DEFAULTS = json.loads(Path("configs/config.json").read_text())["backend"][
+    "default_profiles"
+]
+# Two of the tenant's own profiles, of different modalities.
+SUNSET_PROFILE = _SHIPPED_DEFAULTS["video"]["profile"]
+HARBOUR_PROFILE = _SHIPPED_DEFAULTS["audio"]["profile"]
 SUNSET = "sunset over the sea"
 HARBOUR = "boats in the harbour"
+LIGHTHOUSE = "lighthouse at dusk"
 SUNSET_TITLES = ["Sunset Reel", "Beach Walk", "Night Sky", "Pier", "Waves", "Gulls"]
 HARBOUR_TITLES = ["Harbour Tour", "Ferry"]
 
 
 async def _seed_two_searches(telemetry, client, tenant):
-    record_search(tenant, SUNSET, "video_colpali", "hybrid", SUNSET_TITLES)
+    record_search(tenant, SUNSET, SUNSET_PROFILE, "hybrid", SUNSET_TITLES)
     time.sleep(0.01)
-    record_search(tenant, HARBOUR, "video_embeddinggemma2", "bm25", HARBOUR_TITLES)
+    record_search(tenant, HARBOUR, HARBOUR_PROFILE, "bm25", HARBOUR_TITLES)
     telemetry.force_flush(timeout_millis=10000)
     body = await _until(client, _searches_path(tenant), _searches(2))
     return {search["query"]: search for search in body["searches"]}
@@ -128,7 +144,7 @@ async def _seed_two_searches(telemetry, client, tenant):
 
 async def test_a_reviewer_rates_searches_and_the_ratings_read_back(telemetry, app):
     tenant, other = _tenant("annotate"), _tenant("annotateother")
-    record_search(other, "other tenant search", "video_colpali", "hybrid", ["X"])
+    record_search(other, "other tenant search", SUNSET_PROFILE, "hybrid", ["X"])
     async with _client(app) as client:
         searches = await _seed_two_searches(telemetry, client, tenant)
         listed = (await client.get(_searches_path(tenant))).json()["searches"]
@@ -137,8 +153,8 @@ async def test_a_reviewer_rates_searches_and_the_ratings_read_back(telemetry, ap
             query: (s["results"], s["profile"], s["strategy"], s["annotation"])
             for query, s in searches.items()
         } == {
-            SUNSET: (SUNSET_TITLES[:5], "video_colpali", "hybrid", None),
-            HARBOUR: (HARBOUR_TITLES, "video_embeddinggemma2", "bm25", None),
+            SUNSET: (SUNSET_TITLES[:5], SUNSET_PROFILE, "hybrid", None),
+            HARBOUR: (HARBOUR_TITLES, HARBOUR_PROFILE, "bm25", None),
         }
 
         sunset, harbour = searches[SUNSET]["span_id"], searches[HARBOUR]["span_id"]
@@ -251,7 +267,7 @@ async def test_concurrent_ratings_each_land_on_their_own_search(
     tenant = _tenant("concurrentrate")
     queries = [f"concurrent query {index}" for index in range(6)]
     for query in queries:
-        record_search(tenant, query, "video_colpali", "hybrid", [f"{query} title"])
+        record_search(tenant, query, SUNSET_PROFILE, "hybrid", [f"{query} title"])
     telemetry.force_flush(timeout_millis=10000)
     async with _client(app) as client:
         body = await _until(client, _searches_path(tenant), _searches(6))
@@ -291,16 +307,21 @@ async def test_golden_dataset_keeps_the_well_rated_searches(telemetry, app):
     async with _client(app) as client:
         searches = await _seed_two_searches(telemetry, client, tenant)
         # An unrated search contributes nothing.
-        record_search(tenant, "keynote talk", "video_colpali", "hybrid", ["Keynote"])
+        record_search(tenant, "keynote talk", SUNSET_PROFILE, "hybrid", ["Keynote"])
+        # A well-rated search on a profile the tenant no longer has.
+        record_search(tenant, LIGHTHOUSE, "retired_frames", "hybrid", ["Lighthouse"])
         telemetry.force_flush(timeout_millis=10000)
-        await _until(client, _searches_path(tenant), _searches(3))
-        for query, value in ((SUNSET, 1.0), (HARBOUR, 0.6)):
+        listed = await _until(client, _searches_path(tenant), _searches(4))
+        searches[LIGHTHOUSE] = next(
+            s for s in listed["searches"] if s["query"] == LIGHTHOUSE
+        )
+        for query, value in ((SUNSET, 1.0), (HARBOUR, 0.6), (LIGHTHOUSE, 1.0)):
             response = await client.post(
                 f"/admin/tenant/{tenant}/search-annotations/{searches[query]['span_id']}",
                 json={"kind": "relevance", "value": value},
             )
             assert response.status_code == 200
-        await _until(client, _searches_path(tenant), _annotated(2))
+        await _until(client, _searches_path(tenant), _annotated(3))
         built = await client.post(
             f"/admin/tenant/{tenant}/golden-dataset",
             json={"min_rating": 0.8, "lookback_days": 1},
@@ -321,14 +342,19 @@ async def test_golden_dataset_keeps_the_well_rated_searches(telemetry, app):
             key: 1.0 / (rank + 1) for rank, key in enumerate(sunset_keys)
         },
         "avg_relevance": 1.0,
-        "profile": "video_colpali",
+        "profile": SUNSET_PROFILE,
+        "modality": "video",
     }
     assert entry["timestamp"][:10] == datetime.now(timezone.utc).date().isoformat()
-    assert body["untitled_results"] == 0
+    assert (body["untitled_results"], body["unplaced_searches"]) == (0, 1)
     assert sorted(everything.json()["dataset"]) == sorted([SUNSET, HARBOUR])
-    assert everything.json()["dataset"][HARBOUR]["expected_videos"] == [
-        source_title_key(title) for title in HARBOUR_TITLES
-    ]
+    harbour = everything.json()["dataset"][HARBOUR]
+    assert (harbour["expected_videos"], harbour["profile"], harbour["modality"]) == (
+        [source_title_key(title) for title in HARBOUR_TITLES],
+        HARBOUR_PROFILE,
+        "audio",
+    )
+    assert everything.json()["unplaced_searches"] == 1
 
 
 async def test_a_dataset_uploaded_as_csv_is_the_tenants_and_trains_profiles(

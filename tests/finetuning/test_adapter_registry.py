@@ -4,13 +4,27 @@ Unit tests for the Adapter Registry.
 Tests the registry models, registry interface, and vespa store with mocks.
 """
 
+import ast
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from cogniverse_finetuning.registry.models import AdapterMetadata
+from cogniverse_core.adapters.models import AdapterMetadata
+
+
+def _environment_reads(source: str) -> list[tuple[int, str]]:
+    """Each ``os.environ`` / ``os.getenv`` reference in ``source``, by line."""
+    return sorted(
+        (node.lineno, f"os.{node.attr}")
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Attribute)
+        and node.attr in {"environ", "getenv"}
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "os"
+    )
 
 
 class TestAdapterMetadata:
@@ -93,6 +107,53 @@ class TestAdapterMetadata:
         assert metadata.metrics == {"train_loss": 0.5}  # Parsed JSON
         assert metadata.training_config == {"epochs": 3}  # Parsed JSON
 
+    @pytest.mark.parametrize(
+        ("field", "value", "allowed"),
+        [
+            ("model_type", "ranker", "['llm', 'embedding', 'classifier']"),
+            (
+                "training_method",
+                "lora",
+                "['sft', 'dpo', 'embedding', 'sft_multi_turn', 'classifier_lora']",
+            ),
+        ],
+    )
+    def test_an_unknown_model_type_or_method_is_refused(self, field, value, allowed):
+        kwargs = dict(
+            adapter_id="a1",
+            tenant_id="tenant1",
+            name="router",
+            version="1.0.0",
+            base_model="knowledgator/gliclass-v4-edge",
+            model_type="classifier",
+            agent_type="gateway_router",
+            training_method="classifier_lora",
+            adapter_path="/path/to/adapter",
+        )
+        kwargs[field] = value
+
+        with pytest.raises(ValueError) as raised:
+            AdapterMetadata(**kwargs)
+
+        assert str(raised.value) == f"{field} must be one of {allowed}, not {value!r}"
+
+    def test_a_stored_document_without_its_model_type_is_refused(self):
+        fields = {
+            "adapter_id": "a1",
+            "tenant_id": "tenant1",
+            "name": "router",
+            "version": "1.0.0",
+            "base_model": "knowledgator/gliclass-v4-edge",
+            "agent_type": "gateway_router",
+            "training_method": "classifier_lora",
+            "adapter_path": "/path/to/adapter",
+        }
+
+        with pytest.raises(KeyError) as raised:
+            AdapterMetadata.from_vespa_doc({"fields": fields})
+
+        assert raised.value.args == ("model_type",)
+
     def test_str_representation(self):
         """Test string representation."""
         metadata = AdapterMetadata(
@@ -126,7 +187,7 @@ class TestAdapterRegistry:
     @pytest.fixture
     def registry(self, mock_store):
         """Create registry with mocked store."""
-        from cogniverse_finetuning.registry import AdapterRegistry
+        from cogniverse_core.adapters import AdapterRegistry
 
         return AdapterRegistry(store=mock_store)
 
@@ -495,17 +556,7 @@ class TestVespaAdapterStore:
 
             def query(self, yql):
                 self.query_count += 1
-                if "is_active = 1" in yql:
-                    hits = [
-                        {"fields": f}
-                        for f in self.docs.values()
-                        if f.get("is_active") == 1
-                    ]
-                elif "adapter_id contains" in yql:
-                    hits = [{"fields": f} for aid, f in self.docs.items() if aid in yql]
-                else:
-                    hits = []
-                return _Resp(hits[:1])
+                return _Resp(_vespa_hits(self.docs, yql))
 
             def feed_data_point(self, schema, data_id, fields):
                 self.feeds.append(dict(fields))
@@ -535,7 +586,7 @@ class TestVespaAdapterStore:
 
         store.set_active("adp_new", "t1", "routing")
 
-        # get_active (1) + read adp_old (1) + read adp_new (1) = 3 queries.
+        # read adp_new (1) + active set (1) + read adp_old (1) = 3 queries.
         assert fake.query_count == 3, fake.query_count
         # One write per adapter, not one per field.
         assert len(fake.feeds) == 2, [f.get("adapter_id") for f in fake.feeds]
@@ -649,7 +700,7 @@ class TestLocalStorage:
 
     def test_upload_local_storage(self, temp_dirs):
         """Test uploading adapter to local storage."""
-        from cogniverse_finetuning.registry.storage import LocalStorage
+        from cogniverse_core.adapters.storage import LocalStorage
 
         storage = LocalStorage()
         source = str(temp_dirs["source"])
@@ -666,7 +717,7 @@ class TestLocalStorage:
 
     def test_download_local_storage(self, temp_dirs):
         """Test downloading adapter from local storage."""
-        from cogniverse_finetuning.registry.storage import LocalStorage
+        from cogniverse_core.adapters.storage import LocalStorage
 
         storage = LocalStorage()
         source = f"file://{temp_dirs['source']}"
@@ -681,7 +732,7 @@ class TestLocalStorage:
 
     def test_exists_local_storage(self, temp_dirs):
         """Test checking if adapter exists in local storage."""
-        from cogniverse_finetuning.registry.storage import LocalStorage
+        from cogniverse_core.adapters.storage import LocalStorage
 
         storage = LocalStorage()
 
@@ -691,7 +742,7 @@ class TestLocalStorage:
 
     def test_upload_same_location(self, temp_dirs):
         """Test uploading to same location (no-op)."""
-        from cogniverse_finetuning.registry.storage import LocalStorage
+        from cogniverse_core.adapters.storage import LocalStorage
 
         storage = LocalStorage()
         source = str(temp_dirs["source"])
@@ -706,7 +757,7 @@ class TestGetStorageBackend:
 
     def test_get_local_storage_file_uri(self):
         """Test getting LocalStorage for file:// URI."""
-        from cogniverse_finetuning.registry.storage import (
+        from cogniverse_core.adapters.storage import (
             LocalStorage,
             get_storage_backend,
         )
@@ -717,7 +768,7 @@ class TestGetStorageBackend:
 
     def test_get_local_storage_plain_path(self):
         """Test getting LocalStorage for plain path."""
-        from cogniverse_finetuning.registry.storage import (
+        from cogniverse_core.adapters.storage import (
             LocalStorage,
             get_storage_backend,
         )
@@ -728,7 +779,7 @@ class TestGetStorageBackend:
 
     def test_get_hf_storage(self):
         """Test getting HuggingFaceStorage for hf:// URI."""
-        from cogniverse_finetuning.registry.storage import (
+        from cogniverse_core.adapters.storage import (
             HuggingFaceStorage,
             get_storage_backend,
         )
@@ -739,44 +790,99 @@ class TestGetStorageBackend:
 
     def test_unsupported_scheme(self):
         """Test error for unsupported storage scheme."""
-        from cogniverse_finetuning.registry.storage import get_storage_backend
+        from cogniverse_core.adapters.storage import get_storage_backend
 
         with pytest.raises(ValueError, match="Unsupported storage scheme"):
             get_storage_backend("unknown://bucket/path")
 
     def test_get_hf_storage_forwards_token(self):
-        from cogniverse_finetuning.registry.storage import get_storage_backend
+        from cogniverse_core.adapters.storage import get_storage_backend
 
         storage = get_storage_backend("hf://myorg/my-repo", token="hf_secret_abc")
 
         assert storage.token == "hf_secret_abc"
 
-    def test_get_s3_storage_reads_connection_settings_from_env(self, monkeypatch):
-        from cogniverse_finetuning.registry.storage import (
-            S3Storage,
+    @pytest.fixture
+    def configured_s3(self):
+        from cogniverse_core.adapters.storage import (
             S3StorageConfig,
-            get_storage_backend,
+            configure_adapter_storage_defaults,
+            configured_adapter_storage_defaults,
         )
 
-        monkeypatch.setenv("MINIO_ENDPOINT", "http://minio.example:9000")
-        monkeypatch.setenv("MINIO_ACCESS_KEY", "minio_access")
-        monkeypatch.setenv("MINIO_SECRET_KEY", "minio_secret")
-        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-2")
-
-        storage = get_storage_backend("s3://adapter-bucket/adapters/model")
-
-        assert isinstance(storage, S3Storage)
-        assert storage.config == S3StorageConfig(
+        previous = configured_adapter_storage_defaults()
+        configured = S3StorageConfig(
             endpoint_url="http://minio.example:9000",
             access_key="minio_access",
             secret_key="minio_secret",
             region="eu-west-2",
         )
+        configure_adapter_storage_defaults(configured)
+        yield configured
+        configure_adapter_storage_defaults(previous)
+
+    def test_get_s3_storage_uses_the_configured_connection_not_the_env(
+        self, monkeypatch, configured_s3
+    ):
+        from cogniverse_core.adapters.storage import S3Storage, get_storage_backend
+
+        monkeypatch.setenv("MINIO_ENDPOINT", "http://env-endpoint:9000")
+        monkeypatch.setenv("MINIO_ACCESS_KEY", "env-access")
+        monkeypatch.setenv("MINIO_SECRET_KEY", "env-secret")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "env-region")
+
+        storage = get_storage_backend("s3://adapter-bucket/adapters/model")
+
+        assert type(storage) is S3Storage
+        assert storage.config == configured_s3
+
+    def test_explicit_s3_settings_win_over_the_configured_connection(
+        self, configured_s3
+    ):
+        from cogniverse_core.adapters.storage import (
+            S3StorageConfig,
+            get_storage_backend,
+        )
+
+        storage = get_storage_backend(
+            "s3://adapter-bucket/adapters/model",
+            endpoint_url="http://explicit:9000",
+            access_key="explicit-access",
+        )
+
+        assert storage.config == S3StorageConfig(
+            endpoint_url="http://explicit:9000",
+            access_key="explicit-access",
+            secret_key="minio_secret",
+            region="eu-west-2",
+        )
+
+    def test_the_storage_module_reads_no_environment(self):
+        from cogniverse_core.adapters import storage as storage_mod
+
+        source = Path(storage_mod.__file__).read_text()
+
+        assert _environment_reads(source) == []
+
+    def test_the_environment_read_detector_finds_every_form(self):
+        source = (
+            "import os\n"
+            "a = os.environ.get('A')\n"
+            "b = os.environ['B']\n"
+            "c = os.getenv('C')\n"
+            "d = os.path.join('x', 'y')\n"
+        )
+
+        assert _environment_reads(source) == [
+            (2, "os.environ"),
+            (3, "os.environ"),
+            (4, "os.getenv"),
+        ]
 
     def test_s3_storage_uses_explicit_config(self, monkeypatch):
         import boto3
 
-        from cogniverse_finetuning.registry.storage import (
+        from cogniverse_core.adapters.storage import (
             S3Storage,
             S3StorageConfig,
         )
@@ -816,7 +922,7 @@ class TestGetStorageBackend:
         assert captured["kwargs"]["region_name"] == "eu-central-1"
 
     def test_upload_adapter_forwards_token_to_backend(self, monkeypatch):
-        from cogniverse_finetuning.registry import storage as storage_mod
+        from cogniverse_core.adapters import storage as storage_mod
 
         captured = {}
 
@@ -843,7 +949,7 @@ class TestInferenceHelpers:
 
     def test_resolve_adapter_path_file_uri(self, tmp_path):
         """Test resolving file:// URI to local path."""
-        from cogniverse_finetuning.registry.inference import resolve_adapter_path
+        from cogniverse_core.adapters.inference import resolve_adapter_path
 
         # cache_dir is mandatory even for file:// URIs — uniform call
         # signature across all callers (no branching defaults).
@@ -855,7 +961,7 @@ class TestInferenceHelpers:
 
     def test_resolve_adapter_path_plain_path(self, tmp_path):
         """Test resolving plain local path."""
-        from cogniverse_finetuning.registry.inference import resolve_adapter_path
+        from cogniverse_core.adapters.inference import resolve_adapter_path
 
         path = resolve_adapter_path(
             "/data/adapters/routing_sft", cache_dir=str(tmp_path)
@@ -868,14 +974,14 @@ class TestInferenceHelpers:
         or env reads."""
         import pytest
 
-        from cogniverse_finetuning.registry.inference import resolve_adapter_path
+        from cogniverse_core.adapters.inference import resolve_adapter_path
 
         with pytest.raises(ValueError, match="non-empty cache_dir"):
             resolve_adapter_path("file:///data/x", cache_dir="")
 
     def test_adapter_info_dataclass(self):
         """Test AdapterInfo dataclass."""
-        from cogniverse_finetuning.registry.inference import AdapterInfo
+        from cogniverse_core.adapters.inference import AdapterInfo
 
         info = AdapterInfo(
             adapter_id="test-123",
@@ -897,13 +1003,11 @@ class TestInferenceHelpers:
 
         import pytest
 
-        from cogniverse_finetuning.registry.inference import (
+        from cogniverse_core.adapters.inference import (
             get_active_adapter_for_inference,
         )
 
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry"
-        ) as mock_registry_cls:
+        with patch("cogniverse_core.adapters.AdapterRegistry") as mock_registry_cls:
             mock_registry_cls.return_value.get_active_adapter.side_effect = (
                 ConnectionError("registry down")
             )
@@ -913,13 +1017,11 @@ class TestInferenceHelpers:
     def test_get_active_adapter_for_inference_none_when_genuinely_absent(self):
         from unittest.mock import patch
 
-        from cogniverse_finetuning.registry.inference import (
+        from cogniverse_core.adapters.inference import (
             get_active_adapter_for_inference,
         )
 
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry"
-        ) as mock_registry_cls:
+        with patch("cogniverse_core.adapters.AdapterRegistry") as mock_registry_cls:
             mock_registry_cls.return_value.get_active_adapter.return_value = None
             assert get_active_adapter_for_inference("tenant1", "routing") is None
 
@@ -929,13 +1031,11 @@ class TestInferenceHelpers:
 
         import pytest
 
-        from cogniverse_finetuning.registry.inference import (
+        from cogniverse_core.adapters.inference import (
             list_available_adapters,
         )
 
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry"
-        ) as mock_registry_cls:
+        with patch("cogniverse_core.adapters.AdapterRegistry") as mock_registry_cls:
             mock_registry_cls.return_value.list_adapters.side_effect = ConnectionError(
                 "registry down"
             )
@@ -956,7 +1056,7 @@ class TestConvenienceFunctions:
 
     def test_upload_adapter_function(self, temp_adapter_dir, tmp_path):
         """Test upload_adapter convenience function."""
-        from cogniverse_finetuning.registry.storage import upload_adapter
+        from cogniverse_core.adapters.storage import upload_adapter
 
         dest = str(tmp_path / "uploaded")
         result = upload_adapter(str(temp_adapter_dir), dest)
@@ -966,7 +1066,7 @@ class TestConvenienceFunctions:
 
     def test_download_adapter_function(self, temp_adapter_dir, tmp_path):
         """Test download_adapter convenience function."""
-        from cogniverse_finetuning.registry.storage import download_adapter
+        from cogniverse_core.adapters.storage import download_adapter
 
         dest = str(tmp_path / "downloaded")
         result = download_adapter(f"file://{temp_adapter_dir}", dest)
@@ -1071,8 +1171,8 @@ class TestInferenceResolverStorageContracts:
     def test_resolve_adapter_path_hf_uri_uses_downloader(self, tmp_path, monkeypatch):
         from pathlib import Path
 
-        import cogniverse_finetuning.registry as registry_pkg
-        from cogniverse_finetuning.registry.inference import resolve_adapter_path
+        import cogniverse_core.adapters as registry_pkg
+        from cogniverse_core.adapters.inference import resolve_adapter_path
 
         captured = {}
 
@@ -1095,7 +1195,7 @@ class TestInferenceResolverStorageContracts:
         assert (tmp_path / "my-adapter" / "config.json").exists()
 
     def test_resolve_adapter_path_rejects_gs_uri(self, tmp_path):
-        from cogniverse_finetuning.registry.inference import resolve_adapter_path
+        from cogniverse_core.adapters.inference import resolve_adapter_path
 
         with pytest.raises(ValueError, match="gs:// adapter URIs are not supported"):
             resolve_adapter_path("gs://bucket/adapters/model", cache_dir=str(tmp_path))
@@ -1104,7 +1204,7 @@ class TestInferenceResolverStorageContracts:
 @pytest.mark.unit
 class TestModalVolumeStorage:
     def test_factory_builds_modal_storage(self, tmp_path):
-        from cogniverse_finetuning.registry.storage import (
+        from cogniverse_core.adapters.storage import (
             ModalVolumeStorage,
             get_storage_backend,
         )
@@ -1120,7 +1220,7 @@ class TestModalVolumeStorage:
         assert storage.volume_path == "adapters/routing_sft"
 
     def test_round_trip_preserves_nested_files(self, tmp_path):
-        from cogniverse_finetuning.registry.storage import ModalVolumeStorage
+        from cogniverse_core.adapters.storage import ModalVolumeStorage
 
         fake_volume = _FakeModalVolume(tmp_path / "volume")
         storage = ModalVolumeStorage(
@@ -1148,7 +1248,7 @@ class TestModalVolumeStorage:
         assert (downloaded / "nested" / "weights.bin").read_bytes() == b"modal-weights"
 
     def test_download_raises_when_volume_call_fails(self, tmp_path):
-        from cogniverse_finetuning.registry.storage import ModalVolumeStorage
+        from cogniverse_core.adapters.storage import ModalVolumeStorage
 
         fake_volume = _FakeModalVolume(tmp_path / "volume", fail_stage="listdir")
         storage = ModalVolumeStorage(
@@ -1248,10 +1348,28 @@ class TestUpdateFieldFiltering:
 
 @pytest.mark.unit
 def test_resolve_adapter_path_rejects_underivable_name(tmp_path):
-    from cogniverse_finetuning.registry import resolve_adapter_path
+    from cogniverse_core.adapters import resolve_adapter_path
 
     with pytest.raises(ValueError, match="adapter name"):
         resolve_adapter_path("s3://", cache_dir=str(tmp_path))
+
+
+def _vespa_hits(docs, yql):
+    """The hits Vespa answers the store's adapter queries with: the active
+    set newest activation first, an id lookup by id, each up to the query's
+    limit. A document never activated has no ``activated_at_ns``, which Vespa
+    sorts last."""
+    if "is_active = 1" in yql:
+        matched = sorted(
+            (f for f in docs.values() if f.get("is_active") == 1),
+            key=lambda f: (f.get("activated_at_ns", -(2**63)), f["adapter_id"]),
+            reverse=True,
+        )
+    elif "adapter_id contains" in yql:
+        matched = [f for aid, f in docs.items() if f'"{aid}"' in yql]
+    else:
+        matched = []
+    return [{"fields": f} for f in matched][: int(yql.rsplit("limit ", 1)[1])]
 
 
 class TestSetActiveCrashConsistency:
@@ -1266,17 +1384,7 @@ class TestSetActiveCrashConsistency:
                 self.feeds = []
 
             def query(self, yql):
-                if "is_active = 1" in yql:
-                    hits = [
-                        {"fields": f}
-                        for f in self.docs.values()
-                        if f.get("is_active") == 1
-                    ]
-                elif "adapter_id contains" in yql:
-                    hits = [{"fields": f} for aid, f in self.docs.items() if aid in yql]
-                else:
-                    hits = []
-                return _Resp(hits[:1])
+                return _Resp(_vespa_hits(self.docs, yql))
 
             def feed_data_point(self, schema, data_id, fields):
                 if fields["adapter_id"] == fail_on_adapter:
@@ -1304,10 +1412,10 @@ class TestSetActiveCrashConsistency:
         )
 
     def test_activation_failure_restores_previous_active(self):
-        """A failure between deactivate-old and activate-new must not leave
-        the tenant with ZERO active adapters — inference silently reverts to
-        the base model until a retry. The switch compensates by re-activating
-        the previous adapter before surfacing the error."""
+        """A failed activation write must not leave the tenant with ZERO
+        active adapters — inference would silently revert to the base model
+        until a retry. The previous adapter stays active and the error
+        surfaces."""
         from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
 
         fake = self._fake_app(fail_on_adapter="adp_new")

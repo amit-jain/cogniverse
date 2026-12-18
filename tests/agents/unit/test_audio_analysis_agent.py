@@ -30,11 +30,15 @@ from cogniverse_agents.audio_analysis_agent import (
     TranscriptionResult,
     _parse_remote_transcription,
 )
+from cogniverse_core.common.models.voice_detection import VoiceDetectionError
 from cogniverse_core.common.models.whisper_transcription import (
     TRANSCRIBE_ATTEMPTS,
     EmptyTranscriptError,
     loudest_frame_dbfs,
+    pcm16_wav_samples,
 )
+from cogniverse_core.registries.backend_registry import BackendRegistry
+from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -129,12 +133,36 @@ def _write_tone(
     return path.read_bytes()
 
 
+class _Detector:
+    """The module's voice detector: a real HTTP server hearing clear speech in
+    every chunk unless a test sets ``heard`` or ``fail_status``."""
+
+    running: ScriptedVoiceDetector
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _voice_detector_server():
+    with ScriptedVoiceDetector() as running:
+        _Detector.running = running
+        yield
+
+
+@pytest.fixture(autouse=True)
+def voice_detector(_voice_detector_server) -> Iterator[ScriptedVoiceDetector]:
+    running = _Detector.running
+    running.requests.clear()
+    yield running
+    running.heard = lambda samples: "speech"
+    running.fail_status = None
+
+
 def _agent_for_remote_transcription(base_url: str, authorization: str):
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
             tenant_id="test_tenant",
             whisper_endpoint=base_url,
             whisper_headers={"Authorization": authorization},
+            voice_endpoint=_Detector.running.url,
             config_manager=_in_memory_config_manager(),
         )
     )
@@ -173,17 +201,21 @@ class TestAudioAnalysisAgent:
         """Set up test fixtures"""
         self._schema_backend = MagicMock()
         self._schema_backend.schema_exists = MagicMock(return_value=True)
-        self._schema_backend_patch = patch(
-            "cogniverse_runtime.admin.tenant_manager.get_backend",
+        self._config_manager = _in_memory_config_manager()
+        self._schema_loader = object()
+        self._schema_backend_patch = patch.object(
+            BackendRegistry,
+            "get_metadata_backend",
             return_value=self._schema_backend,
         )
-        self._schema_backend_patch.start()
+        self._resolve_metadata_backend = self._schema_backend_patch.start()
         self.agent = AudioAnalysisAgent(
             deps=AudioAnalysisDeps(
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 whisper_model_size="base",
-                config_manager=_in_memory_config_manager(),
+                config_manager=self._config_manager,
+                schema_loader=self._schema_loader,
             ),
             port=8006,
         )
@@ -223,11 +255,16 @@ class TestAudioAnalysisAgent:
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.internal.example.com",
                 whisper_headers={"Authorization": "Bearer custom-whisper-key"},
+                voice_endpoint="http://clap-embed.internal.example.com:8080",
                 config_manager=_in_memory_config_manager(),
             )
         )
 
         assert agent._whisper_headers == {"Authorization": "Bearer custom-whisper-key"}
+        assert (agent._voice_endpoint, dict(agent._voice_headers)) == (
+            "http://clap-embed.internal.example.com:8080",
+            {},
+        )
         with pytest.raises(TypeError):
             agent._whisper_headers["Authorization"] = "Bearer replacement"
 
@@ -239,6 +276,7 @@ class TestAudioAnalysisAgent:
         deps = AudioAnalysisDeps(
             tenant_id="test_tenant",
             whisper_endpoint="https://whisper.modal.run",
+            voice_endpoint="https://clap-embed.modal.run",
             config_manager=_in_memory_config_manager(),
         )
 
@@ -249,6 +287,52 @@ class TestAudioAnalysisAgent:
         assert revalidated is deps
         assert deps.whisper_headers == {}
         assert agent._whisper_headers == {"Authorization": f"Bearer {initial_token}"}
+        assert agent._voice_headers == {"Authorization": f"Bearer {initial_token}"}
+        with pytest.raises(TypeError):
+            agent._voice_headers["Authorization"] = "Bearer replacement"
+
+    @pytest.mark.parametrize(
+        "endpoints, message",
+        [
+            (
+                {"whisper_endpoint": "http://whisper.internal:8000"},
+                "whisper_endpoint requires voice_endpoint",
+            ),
+            (
+                {"voice_endpoint": "http://clap-embed.internal:8080"},
+                "voice_endpoint requires whisper_endpoint",
+            ),
+        ],
+    )
+    def test_transcription_and_voice_endpoints_are_set_together(
+        self, endpoints, message
+    ):
+        with pytest.raises(ValueError) as refused:
+            AudioAnalysisDeps(
+                tenant_id="test_tenant",
+                config_manager=_in_memory_config_manager(),
+                **endpoints,
+            )
+
+        assert [error["msg"] for error in refused.value.errors()] == [
+            f"Value error, {message}"
+        ]
+
+    def test_a_modal_voice_endpoint_requires_the_environment_credential(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("COGNIVERSE_INFERENCE_API_KEY", raising=False)
+
+        with pytest.raises(
+            RuntimeError,
+            match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
+        ):
+            AudioAnalysisDeps(
+                tenant_id="test_tenant",
+                whisper_endpoint="http://whisper.internal:8000",
+                voice_endpoint="https://clap-embed.modal.run",
+                config_manager=_in_memory_config_manager(),
+            )
 
     @pytest.mark.parametrize(
         "headers",
@@ -511,15 +595,25 @@ class TestAudioAnalysisAgent:
         self.agent._embedding_generator.generate_acoustic_text_embedding.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_search_audio_default_mode_is_semantic(self):
-        # audio_content's schema ranks with phased_semantic, the first
-        # default mode a profile's schema can serve.
+    @pytest.mark.parametrize(
+        "ranking", ["phased_semantic", "hybrid_semantic_bm25", "transcript_search"]
+    )
+    async def test_search_audio_naming_no_mode_ranks_with_a_configured_speech_default(
+        self, ranking
+    ):
         from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
         backend = MagicMock()
         backend.search = MagicMock(return_value=[])
         self.agent._get_backend = MagicMock(return_value=backend)
         self.agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+        self.agent._backend_config = {
+            "backend": {
+                "profiles": {
+                    "audio_clap_semantic": {"type": "audio", "default_ranking": ranking}
+                }
+            }
+        }
         self.agent._embedding_generator = MagicMock(
             generate_acoustic_text_embedding=MagicMock(
                 side_effect=AssertionError("acoustic embedding should not be used")
@@ -534,12 +628,43 @@ class TestAudioAnalysisAgent:
                 "query": "machine learning",
                 "type": "audio",
                 "profile": "audio_clap_semantic",
-                "strategy": "phased_semantic",
+                "strategy": ranking,
                 "tenant_id": "test_tenant",
                 "top_k": 10,
             }
         )
         self.agent._embedding_generator.generate_acoustic_text_embedding.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_search_audio_naming_no_mode_ranks_the_shipped_profile_acoustically(
+        self,
+    ):
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        self.agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+        self.agent._backend_config = {
+            "backend": load_shipped_config(Path("configs/config.json"))["backend"]
+        }
+        self.agent._embedding_generator = MagicMock()
+        self.agent._embedding_generator.generate_acoustic_text_embedding.return_value = np.ones(
+            512, dtype=np.float32
+        )
+        self.agent._search_by_acoustic_embedding = AsyncMock(return_value=[])
+        self.agent._get_backend = MagicMock(
+            side_effect=AssertionError("backend should not be used")
+        )
+
+        results = await self.agent.search_audio(query="glass breaking", limit=4)
+
+        assert results == []
+        self.agent._embedding_generator.generate_acoustic_text_embedding.assert_called_once_with(
+            "glass breaking"
+        )
+        call_args = self.agent._search_by_acoustic_embedding.await_args.args
+        assert call_args[0].shape == (512,)
+        assert call_args[1] == 4
+        self.agent._get_backend.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_search_audio_semantic_mode_maps_backend_hits_exactly(self):
@@ -631,6 +756,9 @@ class TestAudioAnalysisAgent:
         assert results == []
         assert self._schema_backend.schema_exists.call_args_list == [
             call("audio_content", tenant_id="test_tenant")
+        ]
+        assert self._resolve_metadata_backend.call_args_list == [
+            call(self._config_manager, self._schema_loader)
         ]
         self.agent._embedding_generator.generate_acoustic_text_embedding.assert_not_called()
         self.agent._search_by_acoustic_embedding.assert_not_awaited()
@@ -744,7 +872,9 @@ class TestAudioAnalysisAgent:
         assert result.confidence == 1.0
 
     @pytest.mark.asyncio
-    async def test_transcribe_audio_via_vllm_sidecar(self, tmp_path, monkeypatch):
+    async def test_transcribe_audio_via_vllm_sidecar(
+        self, tmp_path, monkeypatch, voice_detector
+    ):
         """Sidecar path POSTs multipart to vLLM /v1/audio/transcriptions.
 
         Pins the agent against the vLLM Whisper contract — the chart-deployed
@@ -772,6 +902,7 @@ class TestAudioAnalysisAgent:
             deps=AudioAnalysisDeps(
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.modal.run",
+                voice_endpoint=voice_detector.url,
                 config_manager=_in_memory_config_manager(),
             )
         )
@@ -782,6 +913,11 @@ class TestAudioAnalysisAgent:
             agent._whisper_endpoint = base_url
             result = await agent.transcribe_audio(f"file://{clip}")
 
+        # The detector is asked once about the clip, without the
+        # transcription endpoint's credential.
+        assert voice_detector.requests == [
+            (pcm16_wav_samples(clip_bytes).tobytes(), None)
+        ]
         assert len(captured_requests) == 2
         for request, response_format in zip(
             captured_requests, (b"verbose_json", b"json")
@@ -848,6 +984,93 @@ class TestAudioAnalysisAgent:
             for request in captured_requests
         ] == [b"verbose_json", b"json"]
         assert (result.text, result.segments, result.language) == ("", [], "en")
+
+    @pytest.mark.asyncio
+    async def test_a_clip_with_no_voice_is_transcribed_empty_without_a_request(
+        self, tmp_path, monkeypatch, voice_detector
+    ):
+        clip = tmp_path / "audio.wav"
+        clip_bytes = _write_tone(clip, seconds=1.5)
+        voice_detector.heard = lambda samples: "none"
+        response = {
+            "text": " Thank you.",
+            "language": "en",
+            "duration": 1.5,
+            "segments": [{"start": 0.0, "end": 1.5, "text": " Thank you."}],
+        }
+
+        with _transcription_server(response) as (base_url, captured_requests):
+            agent = _agent_for_remote_transcription(base_url, "Bearer t")
+            monkeypatch.setattr(agent, "_get_audio_path", lambda _: str(clip))
+            result = await agent.transcribe_audio(f"file://{clip}")
+
+        assert captured_requests == []
+        assert voice_detector.requests == [
+            (pcm16_wav_samples(clip_bytes).tobytes(), None)
+        ]
+        assert (result.text, result.segments, result.language) == ("", [], "unknown")
+
+    @pytest.mark.asyncio
+    async def test_a_voice_detector_giving_no_answer_stops_the_transcription(
+        self, tmp_path, monkeypatch, voice_detector
+    ):
+        clip = tmp_path / "audio.wav"
+        _write_tone(clip, seconds=1.5)
+        voice_detector.fail_status = 503
+        response = {
+            "text": " hello",
+            "language": "en",
+            "duration": 1.5,
+            "segments": [{"start": 0.0, "end": 1.5, "text": " hello"}],
+        }
+
+        with _transcription_server(response) as (base_url, captured_requests):
+            agent = _agent_for_remote_transcription(base_url, "Bearer t")
+            monkeypatch.setattr(agent, "_get_audio_path", lambda _: str(clip))
+            with pytest.raises(VoiceDetectionError) as caught:
+                await agent.transcribe_audio(f"file://{clip}")
+
+        assert caught.value.args == (
+            f"voice detection at {voice_detector.url}/detect/voice gave no answer "
+            'for chunk 0 (0.00-1.50s): HTTP 503: {"detail":"detector failing"}',
+        )
+        assert captured_requests == []
+
+    @pytest.mark.asyncio
+    async def test_a_voice_detector_that_is_down_stops_the_transcription(
+        self, tmp_path, monkeypatch
+    ):
+        clip = tmp_path / "audio.wav"
+        _write_tone(clip, seconds=1.5)
+        down = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        host, port = down.server_address
+        down.server_close()
+        response = {
+            "text": " hello",
+            "language": "en",
+            "duration": 1.5,
+            "segments": [{"start": 0.0, "end": 1.5, "text": " hello"}],
+        }
+
+        with _transcription_server(response) as (base_url, captured_requests):
+            agent = AudioAnalysisAgent(
+                deps=AudioAnalysisDeps(
+                    tenant_id="test_tenant",
+                    whisper_endpoint=base_url,
+                    voice_endpoint=f"http://{host}:{port}",
+                    config_manager=_in_memory_config_manager(),
+                )
+            )
+            monkeypatch.setattr(agent, "_get_audio_path", lambda _: str(clip))
+            with pytest.raises(VoiceDetectionError) as caught:
+                await agent.transcribe_audio(f"file://{clip}")
+
+        assert (caught.value.url, caught.value.chunk_index) == (
+            f"http://{host}:{port}/detect/voice",
+            0,
+        )
+        assert type(caught.value.__cause__) is requests.ConnectionError
+        assert captured_requests == []
 
     @pytest.mark.asyncio
     async def test_transcription_outage_propagates_without_leaking_key(
@@ -1594,26 +1817,48 @@ class TestAudioSearchEventLoop:
         release = threading.Event()
 
         class _Resp:
+            status_code = 200
+
+            def __init__(self, body):
+                self._body = body
+
             def raise_for_status(self):
                 return None
 
             def json(self):
-                return {
+                return self._body
+
+        posted = []
+
+        def blocking_post(url, **kwargs):
+            posted.append(url)
+            assert release.wait(timeout=5), "event loop was blocked by requests.post"
+            if url == "http://voice:8080/detect/voice":
+                return _Resp(
+                    {
+                        "heard": "speech",
+                        "rule": "0123456789abcdef",
+                        "voiced_s": 0.9,
+                        "clear_s": 0.8,
+                        "event_share": 0.9,
+                    }
+                )
+            return _Resp(
+                {
                     "text": "hello world",
                     "language": "en",
                     "segments": [],
                     "duration": 1.0,
                 }
-
-        def blocking_post(url, **kwargs):
-            assert release.wait(timeout=5), "event loop was blocked by requests.post"
-            return _Resp()
+            )
 
         monkeypatch.setattr("requests.post", blocking_post)
         agent = self._bare_agent(
             _whisper_endpoint="http://asr:8000",
             _whisper_headers={},
             _whisper_model="whisper-1",
+            _voice_endpoint="http://voice:8080",
+            _voice_headers={},
         )
         monkeypatch.setattr(agent, "_get_audio_path", lambda url: str(audio))
 
@@ -1627,6 +1872,8 @@ class TestAudioSearchEventLoop:
         )
         assert result.text == "hello world"
         assert result.language == "en"
+        assert posted[0] == "http://voice:8080/detect/voice"
+        assert set(posted[1:]) == {"http://asr:8000/v1/audio/transcriptions"}
 
 
 class _Vec:
@@ -1693,6 +1940,8 @@ async def test_search_hybrid_offloads_blocking_backend_search(monkeypatch):
 @pytest.mark.asyncio
 async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     """Same contract for the pure-acoustic search mode."""
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
     release = threading.Event()
 
     def blocking_embed(query):
@@ -1702,13 +1951,15 @@ async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     agent = _bare_acoustic_agent(blocking_embed)
     schema_backend = MagicMock()
     schema_backend.schema_exists = MagicMock(return_value=True)
-    monkeypatch.setattr(
-        "cogniverse_runtime.admin.tenant_manager.get_backend",
-        lambda: schema_backend,
-    )
+    config_manager = _in_memory_config_manager()
+    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
+    agent._config_manager = config_manager
+    agent.schema_loader = schema_loader
+    resolve = MagicMock(return_value=schema_backend)
+    monkeypatch.setattr(BackendRegistry, "get_metadata_backend", resolve)
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda endpoint, params, timeout: _EmptyVespaResp(),
+        lambda endpoint, params, *, timeout_s, correlation_id: _EmptyVespaResp(),
     )
 
     async def releaser():
@@ -1722,6 +1973,10 @@ async def test_search_acoustic_offloads_blocking_clap_encode(monkeypatch):
     assert schema_backend.schema_exists.call_args_list == [
         call("audio_content", tenant_id="test:test"),
         call("audio_content", tenant_id="test:test"),
+    ]
+    assert resolve.call_args_list == [
+        call(config_manager, schema_loader),
+        call(config_manager, schema_loader),
     ]
 
 

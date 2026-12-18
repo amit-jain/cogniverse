@@ -11,10 +11,11 @@ ColPali model generates real embeddings for test documents.
 import asyncio
 import json
 import logging
+import re
 import socket
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import httpx
@@ -33,7 +34,15 @@ from cogniverse_agents.optimizer.golden_set_ground_truth import (
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
 from cogniverse_core.query.encoders import QueryEncoderFactory
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+from cogniverse_foundation.telemetry.providers.base import (
+    DatasetNotFoundError,
+    DatasetStoreUnavailableError,
+)
+from cogniverse_foundation.telemetry.span_contract import (
+    record_search_io_on_current_span,
+)
+from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -42,11 +51,16 @@ from cogniverse_evaluation.quality_monitor import (
     QualityMonitor,
     Verdict,
 )
-from cogniverse_foundation.telemetry.providers.base import (
-    DatasetNotFoundError,
-    DatasetStoreUnavailableError,
+from cogniverse_runtime.quality_trigger_hold import (
+    HOLD_SERVICE,
+    hold_triggers,
+    release_triggers,
 )
+from cogniverse_sdk.document import Document, SearchResult
+from cogniverse_sdk.interfaces.config_store import ConfigScope
+from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
+from tests.utils.llm_endpoint_stub import serve_llm_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +73,8 @@ GOLDEN_QUERIES = [
         "ground_truth": "A solid red square",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "squares",
     },
     {
         "query": "a solid blue square",
@@ -66,6 +82,8 @@ GOLDEN_QUERIES = [
         "ground_truth": "A solid blue square",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "squares",
     },
     {
         "query": "cat sleeping on sofa",
@@ -73,6 +91,8 @@ GOLDEN_QUERIES = [
         "ground_truth": "Cat sleeping",
         "query_type": "question",
         "source": "test",
+        "modality": "video",
+        "set": "squares",
     },
 ]
 
@@ -309,7 +329,7 @@ async def monitor_with_real_search(
     )
     monitor = QualityMonitor(
         tenant_id=qm_tenant,
-        search_profile=SEARCH_PROFILE,
+        search_profiles={"video": SEARCH_PROFILE},
         runtime_url="http://testserver",
         phoenix_http_endpoint=phoenix_container["http_endpoint"],
         llm_base_url=get_llm_base_url(),
@@ -410,6 +430,14 @@ class TestGoldenEvalRealVespa:
             "mean_precision_at_5": pytest.approx(2 / 9),
             "query_count": 3,
             "failed_query_count": 0,
+            "sets": {
+                "squares": {
+                    "mrr": pytest.approx(2 / 3),
+                    "ndcg": pytest.approx(2 / 3),
+                    "precision@5": pytest.approx(2 / 9),
+                    "query_count": 3,
+                }
+            },
         }
 
     @pytest.mark.asyncio
@@ -438,15 +466,13 @@ class TestGoldenEvalRealVespa:
         # Only check_thresholds' records: whether the evaluations above logged
         # at INFO depends on the level another module left on the root logger.
         caplog.clear()
-        with caplog.at_level(
-            logging.INFO, logger="cogniverse_evaluation.quality_monitor"
-        ):
+        with caplog.at_level(logging.INFO, logger="cogniverse_runtime.quality_monitor"):
             verdicts = monitor.check_thresholds(result2, None)
         assert verdicts == {AgentType.SEARCH: Verdict.OPTIMIZE}
         assert [
             record.message
             for record in caplog.records
-            if record.name == "cogniverse_evaluation.quality_monitor"
+            if record.name == "cogniverse_runtime.quality_monitor"
         ] == [
             "Golden MRR dropped 29.8% (0.950 → 0.667)",
             "Golden nDCG dropped 29.8% (0.950 → 0.667)",
@@ -454,6 +480,184 @@ class TestGoldenEvalRealVespa:
             "and each optimizer's population floor decides whether there is "
             "enough data to train",
         ]
+
+
+TRIGGER_DATASETS = "optimization-trigger"
+RUNNER_TEMPLATE = "cogniverse-optimization-runner"
+
+
+def _answer_as_argo(monitor) -> list[httpx.Request]:
+    """Point ``monitor``'s submissions at a recording transport that answers
+    as argo-server accepts a Workflow. Argo cannot run here: it needs a
+    Kubernetes API server and its workflow controller."""
+    requests: list[httpx.Request] = []
+
+    def accept(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200, json={"metadata": {"name": "quality-triggered-optimization-x1"}}
+        )
+
+    monitor.argo_api_url = "https://argo.test"
+    monitor.workflow_template = RUNNER_TEMPLATE
+    monitor._argo_client = httpx.AsyncClient(transport=httpx.MockTransport(accept))
+    return requests
+
+
+async def _store_a_better_baseline(monitor) -> None:
+    """A baseline the next golden eval (MRR 2/3) has dropped 29.8% from, so
+    search is due for optimization."""
+    await monitor._store_golden_eval_result(
+        GoldenEvalResult(
+            timestamp=datetime.utcnow(),
+            tenant_id=monitor.tenant_id,
+            mean_mrr=0.95,
+            mean_ndcg=0.95,
+            mean_precision_at_5=0.8,
+            query_count=3,
+        )
+    )
+
+
+def _clear_trigger_holds(store) -> None:
+    for entry in store.list_configs(SYSTEM_TENANT_ID, ConfigScope.SYSTEM, HOLD_SERVICE):
+        store.delete_config(
+            SYSTEM_TENANT_ID, ConfigScope.SYSTEM, HOLD_SERVICE, entry.config_key
+        )
+
+
+def _monitor_records(caplog, function: str, level: int) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.quality_monitor"
+        and record.funcName == function
+        and record.levelno == level
+    ]
+
+
+@pytest.mark.integration
+class TestTriggerHoldRealVespa:
+    """The scheduled loop reads the trigger holds in the real config store
+    before it stores a trigger dataset or submits a run."""
+
+    @pytest.mark.asyncio
+    async def test_a_held_monitor_evaluates_but_submits_nothing_until_released(
+        self, monitor_with_real_search, config_manager, caplog
+    ):
+        monitor = monitor_with_real_search
+        store = config_manager.store
+        monitor.trigger_hold_store = store
+        requests = _answer_as_argo(monitor)
+        until = datetime.now(timezone.utc) + timedelta(hours=1)
+        _clear_trigger_holds(store)
+        hold_triggers(store, "e2e-session-qm", until)
+        try:
+            await _store_a_better_baseline(monitor)
+            caplog.clear()
+            with caplog.at_level(
+                logging.WARNING, logger="cogniverse_runtime.quality_monitor"
+            ):
+                held = await monitor._run_scheduled_iteration(
+                    now=100.0, last_golden=float("-inf"), last_live=100.0
+                )
+            held_logs = _monitor_records(
+                caplog, "_trigger_optimization", logging.WARNING
+            )
+            held_datasets = await _dataset_names(monitor, TRIGGER_DATASETS)
+            held_requests = list(requests)
+        finally:
+            release_triggers(store, "e2e-session-qm")
+
+        await _store_a_better_baseline(monitor)
+        released = await monitor._run_scheduled_iteration(
+            now=200.0, last_golden=float("-inf"), last_live=200.0
+        )
+        (trigger_dataset,) = await _dataset_names(monitor, TRIGGER_DATASETS)
+
+        assert (held, released) == ((100.0, 100.0), (200.0, 200.0))
+        assert held_logs == [
+            "Optimization needed for ['search'] but triggers are held by "
+            f"e2e-session-qm until {until.isoformat()}; not submitting this cycle"
+        ]
+        assert (held_datasets, held_requests) == ([], [])
+        (request,) = requests
+        assert (request.method, str(request.url)) == (
+            "POST",
+            f"https://argo.test/api/v1/workflows/{monitor.argo_namespace}",
+        )
+        workflow = json.loads(request.content)["workflow"]
+        assert workflow["metadata"]["generateName"].startswith(
+            "quality-triggered-optimization-"
+        )
+        assert workflow["spec"] == {
+            "workflowTemplateRef": {"name": RUNNER_TEMPLATE},
+            "arguments": {
+                "parameters": [
+                    {"name": "mode", "value": "triggered"},
+                    {"name": "tenant-id", "value": monitor.tenant_id},
+                    {"name": "lookback-hours", "value": "4.0"},
+                    {"name": "agents", "value": "search"},
+                    {"name": "trigger-dataset", "value": trigger_dataset},
+                ]
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_hold_store_submits_nothing_and_says_why(
+        self, monitor_with_real_search, caplog
+    ):
+        monitor = monitor_with_real_search
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            dead_port = reserved.getsockname()[1]
+        monitor.trigger_hold_store = VespaConfigStore(
+            backend_url="http://localhost", backend_port=dead_port
+        )
+        requests = _answer_as_argo(monitor)
+        await _store_a_better_baseline(monitor)
+        caplog.clear()
+        with caplog.at_level(
+            logging.ERROR, logger="cogniverse_runtime.quality_monitor"
+        ):
+            attempted = await monitor._run_scheduled_iteration(
+                now=100.0, last_golden=float("-inf"), last_live=100.0
+            )
+        (failure,) = _monitor_records(caplog, "_run_scheduled_iteration", logging.ERROR)
+
+        assert attempted == (100.0, 100.0)
+        assert re.fullmatch(
+            r"Optimization trigger cycle failed: Failed to read Vespa config "
+            r"visit after 5 attempts over \d+\.\d+s: ConnectionError: .*"
+            rf"port={dead_port}\).*\[Errno 111\] Connection refused.*; "
+            r"retrying next cycle",
+            failure,
+            re.DOTALL,
+        ), failure
+        assert (await _dataset_names(monitor, TRIGGER_DATASETS), requests) == ([], [])
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_with_no_hold_store_submits_nothing_and_says_why(
+        self, monitor_with_real_search, caplog
+    ):
+        monitor = monitor_with_real_search
+        requests = _answer_as_argo(monitor)
+        await _store_a_better_baseline(monitor)
+        caplog.clear()
+        with caplog.at_level(
+            logging.ERROR, logger="cogniverse_runtime.quality_monitor"
+        ):
+            attempted = await monitor._run_scheduled_iteration(
+                now=100.0, last_golden=float("-inf"), last_live=100.0
+            )
+
+        assert attempted == (100.0, 100.0)
+        assert _monitor_records(caplog, "_run_scheduled_iteration", logging.ERROR) == [
+            "Optimization trigger cycle failed: the quality monitor for "
+            f"{monitor.tenant_id} has no config store to read trigger holds "
+            "from; retrying next cycle"
+        ]
+        assert (await _dataset_names(monitor, TRIGGER_DATASETS), requests) == ([], [])
 
 
 @pytest.mark.integration
@@ -476,6 +680,7 @@ class TestForceOptimizationCycle:
                 "query_enhancement",
                 "entity_extraction",
                 "profile_selection",
+                "cited_answer",
             ],
             "submitted_to_argo": False,
         }
@@ -540,6 +745,7 @@ class TestForceOptimizationCycle:
                 "query_enhancement",
                 "entity_extraction",
                 "profile_selection",
+                "cited_answer",
             ],
             "submitted_to_argo": False,
         }
@@ -573,7 +779,7 @@ def _live_result(tenant_id, sample_count):
 async def phoenix_monitor(phoenix_container, real_telemetry, qm_tenant):
     monitor = QualityMonitor(
         tenant_id=qm_tenant,
-        search_profile=SEARCH_PROFILE,
+        search_profiles={"video": SEARCH_PROFILE},
         runtime_url="http://testserver",
         phoenix_http_endpoint=phoenix_container["http_endpoint"],
         llm_base_url=get_llm_base_url(),
@@ -691,7 +897,7 @@ class TestQualityMonitorTenantOwnership:
         runtime_url = f"http://127.0.0.1:{port}"
         monitor = QualityMonitor(
             tenant_id=qm_tenant,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url=runtime_url,
             phoenix_http_endpoint=phoenix_container["http_endpoint"],
             llm_base_url=runtime_url,
@@ -732,7 +938,7 @@ class TestQualityMonitorTenantOwnership:
                     ),
                 ),
                 patch(
-                    "cogniverse_evaluation.quality_monitor.asyncio.sleep",
+                    "cogniverse_runtime.quality_monitor.asyncio.sleep",
                     side_effect=controlled_sleep,
                 ),
                 caplog.at_level(logging.INFO),
@@ -768,11 +974,17 @@ class TestQualityMonitorTenantOwnership:
                 first_release = await next_monitor_release()
 
                 deadline = time.monotonic() + 30
-                queued = await agents_router.get_annotation_queue().get(routing_span_id)
+                queued = (
+                    await agents_router.get_annotation_queue()
+                    .for_tenant(qm_tenant)
+                    .get(routing_span_id)
+                )
                 while queued is None and time.monotonic() < deadline:
                     await real_sleep(0.1)
-                    queued = await agents_router.get_annotation_queue().get(
-                        routing_span_id
+                    queued = (
+                        await agents_router.get_annotation_queue()
+                        .for_tenant(qm_tenant)
+                        .get(routing_span_id)
                     )
 
                 assert lifecycle_task.done() is False
@@ -800,7 +1012,11 @@ class TestQualityMonitorTenantOwnership:
                         "metadata": {},
                     }
                 ]
-                queued = await agents_router.get_annotation_queue().get(routing_span_id)
+                queued = (
+                    await agents_router.get_annotation_queue()
+                    .for_tenant(qm_tenant)
+                    .get(routing_span_id)
+                )
                 assert queued.to_dict() == {
                     "span_id": routing_span_id,
                     "timestamp": queued.timestamp.isoformat(),
@@ -831,7 +1047,7 @@ class TestQualityMonitorTenantOwnership:
                     for record in caplog.records
                     if record.name
                     in {
-                        "cogniverse_evaluation.quality_monitor",
+                        "cogniverse_runtime.quality_monitor",
                         "cogniverse_runtime.quality_monitor_cli",
                     }
                 ]
@@ -888,7 +1104,7 @@ class TestQualityMonitorTenantOwnership:
                     sum(
                         record.getMessage().startswith("Golden eval:")
                         for record in caplog.records
-                        if record.name == "cogniverse_evaluation.quality_monitor"
+                        if record.name == "cogniverse_runtime.quality_monitor"
                     )
                     == 1
                 )
@@ -901,7 +1117,7 @@ class TestQualityMonitorTenantOwnership:
             missing_tenant = f"qm:{uuid.uuid4().hex}"
             present_monitor = QualityMonitor(
                 tenant_id=qm_tenant,
-                search_profile=SEARCH_PROFILE,
+                search_profiles={"video": SEARCH_PROFILE},
                 runtime_url=runtime_url,
                 phoenix_http_endpoint=phoenix_container["http_endpoint"],
                 llm_base_url=runtime_url,
@@ -911,7 +1127,7 @@ class TestQualityMonitorTenantOwnership:
             )
             missing_monitor = QualityMonitor(
                 tenant_id=missing_tenant,
-                search_profile=SEARCH_PROFILE,
+                search_profiles={"video": SEARCH_PROFILE},
                 runtime_url=runtime_url,
                 phoenix_http_endpoint=phoenix_container["http_endpoint"],
                 llm_base_url=runtime_url,
@@ -967,11 +1183,18 @@ class TestQualityMonitorTenantOwnership:
         )
         second_tenant = f"qm:{uuid.uuid4().hex}"
         second_provider = real_telemetry.get_provider(tenant_id=second_tenant)
-        second_rows = [{"query": "tenant two only", "expected_videos": ["v_second"]}]
+        second_rows = [
+            {
+                "query": "tenant two only",
+                "expected_videos": ["v_second"],
+                "modality": "video",
+                "set": "squares",
+            }
+        ]
         await _seed_golden_rows(second_provider, second_tenant, second_rows)
         second = QualityMonitor(
             tenant_id=second_tenant,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://unused",
             phoenix_http_endpoint=first.phoenix_http_endpoint,
             llm_base_url=first.llm_base_url,
@@ -1039,7 +1262,7 @@ class TestQualityMonitorTenantOwnership:
             )
             monitor = QualityMonitor(
                 tenant_id=healthy.tenant_id,
-                search_profile=SEARCH_PROFILE,
+                search_profiles={"video": SEARCH_PROFILE},
                 runtime_url=healthy.runtime_url,
                 phoenix_http_endpoint=unavailable_url,
                 llm_base_url=healthy.llm_base_url,
@@ -1220,7 +1443,7 @@ class TestXGBoostGateViaPhoenixProvider:
 
         monitor = QualityMonitor(
             tenant_id="xgboost_gate_test",
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint=phoenix_url,
             llm_base_url=get_llm_base_url(),
@@ -1259,7 +1482,7 @@ class TestXGBoostGateViaPhoenixProvider:
 
         monitor = QualityMonitor(
             tenant_id="xgboost_skip_test",
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint="http://localhost:99999",
             llm_base_url=get_llm_base_url(),
@@ -1321,6 +1544,7 @@ class TestStoreOperationsRealPhoenix:
             "mean_precision_at_5": 0.5,
             "query_count": 10,
             "failed_query_count": 0,
+            "sets": {},
         }
 
     @pytest.mark.asyncio
@@ -1524,6 +1748,86 @@ class TestLiveTrafficRealPhoenix:
             "summary span should be dropped when search-result shape is required"
         )
 
+    @pytest.mark.asyncio
+    async def test_a_recorded_search_reaches_the_judge_with_its_titles_and_text(
+        self, real_telemetry
+    ):
+        """A search recorded the way the search agent records it lands in
+        Phoenix, the monitor reads it back, and the judge is shown each
+        result's title and text."""
+        tenant_id = f"qmrt{uuid.uuid4().hex[:8]}:search-text"
+        real_telemetry.register_project(
+            tenant_id=tenant_id,
+            project_name=None,
+            otlp_endpoint=real_telemetry.config.provider_config["grpc_endpoint"],
+            http_endpoint=real_telemetry.config.provider_config["http_endpoint"],
+            use_sync_export=True,
+        )
+        source = "178dd6860d6bdc47cf1bd29a1ce6b29b684d8674a31fd58c9bb18e8b7064558c"
+        frame = SearchResult(
+            Document(
+                id=f"{source}_seg_7",
+                metadata={
+                    "segment_description": (
+                        "This video frame captures a man performing a "
+                        "weightlifting exercise indoors."
+                    ),
+                    "audio_transcript": "That'd do. More power! Not bad.",
+                    "source_id": source,
+                    "source_title": "v_-HpCLXdtcas.mkv",
+                },
+            ),
+            7.83,
+        )
+        with real_telemetry.span(name="SearchAgent.process", tenant_id=tenant_id):
+            record_search_io_on_current_span(
+                "clean and jerk", [frame.to_dict()], "video"
+            )
+        real_telemetry.force_flush(timeout_millis=10000)
+
+        from cogniverse_evaluation.span_evaluator import SpanEvaluator
+
+        probe = SpanEvaluator(
+            tenant_id=tenant_id, project_name=f"cogniverse-{tenant_id}"
+        )
+        assert (await _wait_for_span(probe, "SearchAgent.process")).shape[0] == 1
+        judge = serve_llm_endpoint(model="stub-judge", reply="Score: 8/10")
+        monitor = QualityMonitor(
+            tenant_id=tenant_id,
+            search_profiles={"video": SEARCH_PROFILE},
+            runtime_url="http://localhost:99999",
+            phoenix_http_endpoint=real_telemetry.config.provider_config[
+                "http_endpoint"
+            ],
+            llm_base_url=judge.api_base.removesuffix("/v1"),
+            llm_model="stub-judge",
+            golden_dataset_path="",
+        )
+        try:
+            result = await asyncio.wait_for(
+                monitor.evaluate_live_traffic(), timeout=180
+            )
+        finally:
+            await monitor.close()
+            judge.close()
+
+        assert [
+            body["messages"][-1]["content"]
+            for body in judge.posted("/v1/chat/completions")
+        ] == [
+            "Query: clean and jerk\n\n"
+            "Search Results:\n"
+            "  1. v_-HpCLXdtcas.mkv\n"
+            "     This video frame captures a man performing a weightlifting "
+            "exercise indoors. That'd do. More power! Not bad.\n\n"
+            "Rate the relevance of these search results to the query. "
+            "Consider: Are the results topically relevant? Is the ranking order "
+            "sensible? Would a user find these results helpful?\n"
+            "Score: X/10"
+        ]
+        search = result.agent_results[AgentType.SEARCH]
+        assert (search.score, search.sample_count) == (0.8, 1)
+
     @pytest.mark.requires_lm
     @pytest.mark.local_only
     @pytest.mark.asyncio
@@ -1563,7 +1867,7 @@ class TestLiveTrafficRealPhoenix:
 
         monitor = QualityMonitor(
             tenant_id=tenant_id,
-            search_profile=SEARCH_PROFILE,
+            search_profiles={"video": SEARCH_PROFILE},
             runtime_url="http://localhost:99999",
             phoenix_http_endpoint=real_telemetry.config.provider_config[
                 "http_endpoint"

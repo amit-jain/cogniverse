@@ -283,6 +283,60 @@ def test_scheduled_distillation_names_the_shared_workflow_template():
     assert env["TELEMETRY_OTLP_ENDPOINT"] == "cogniverse-phoenix:4317"
 
 
+def _monitor_args_from(manifests, flag: str) -> list:
+    args = _quality_monitor_container(manifests)["args"]
+    return args[args.index(flag) :]
+
+
+def test_the_monitor_compares_answers_with_the_teacher_only_when_set():
+    served = "inference.vllm_llm_teacher.externalUrl=http://teacher.example:28450"
+
+    off = _monitor_args_from(_render_chart([served]), "--live-sample-count")
+    on = _monitor_args_from(
+        _render_chart(
+            [
+                served,
+                "runtime.qualityMonitor.compareAnswersWithTeacher=true",
+                "runtime.qualityMonitor.liveSampleCount=30",
+            ]
+        ),
+        "--live-sample-count",
+    )
+
+    assert off[:3] == ["--live-sample-count", "20", "--argo-url"]
+    assert on[:4] == [
+        "--live-sample-count",
+        "30",
+        "--compare-answers-with-teacher",
+        "--argo-url",
+    ]
+
+
+def test_comparing_with_a_teacher_that_runs_only_during_optimization_is_refused():
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "cogniverse",
+            str(CHART_PATH),
+            "--set",
+            "runtime.qualityMonitor.tenantId=test-tenant",
+            "--set",
+            "runtime.qualityMonitor.compareAnswersWithTeacher=true",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[0].split("): ", 1)[1] == (
+        "runtime.qualityMonitor.compareAnswersWithTeacher needs a teacher that "
+        "serves between optimization runs: set "
+        "inference.vllm_llm_teacher.replicaCount above 0 or its externalUrl"
+    )
+
+
 def test_annotation_crons_fall_back_to_default_tenant():
     """With qualityMonitor.enabled=false its tenantId fail-guard never runs,
     so an empty tenantId (the chart default) must fall back to "default"

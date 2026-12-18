@@ -84,7 +84,7 @@ SCHEMA_REFERENCE_FIXTURES = {
     ),
     "tests/backends/unit/test_build_query_inputs.py": (
         "Injected query strategy, tenant identities and tenant schema names",
-        "agent_memories_acme_acme video_colpali video_embeddinggemma2_acme_acme video_frame video_frame_acme_acme",
+        "agent_memories_acme_acme image_embeddinggemma2_sv_acme_acme video_colpali video_colpali_smol500_mv_frame_acme video_embeddinggemma2_acme_acme video_frame video_frame_acme_acme",
     ),
     "tests/backends/unit/test_delete_schema_suffix_guard.py": (
         "Synthetic registry rows and deletion failures",
@@ -151,6 +151,10 @@ SCHEMA_REFERENCE_FIXTURES = {
         "Injected backend timeout target",
         "video_acme_acme",
     ),
+    "tests/common/unit/test_check_embedding_integrity.py": (
+        "Tenant-scoped document type of the shipped code_lateon_mv schema",
+        "code_lateon_mv_acme_prod",
+    ),
     "tests/common/unit/test_profile_validator.py": (
         "Malformed and absent temporary schema files",
         "invalid_schema malformed nonexistent",
@@ -178,6 +182,10 @@ SCHEMA_REFERENCE_FIXTURES = {
     "tests/evaluation/unit/test_ground_truth.py": (
         "Injected backend schema and ranking metadata",
         "cached_schema test test_schema video_schema",
+    ),
+    "tests/evaluation/unit/test_ground_truth_extraction_errors.py": (
+        "Fake backend schema and an undiscoverable schema for extraction failures",
+        "unknown_schema video_test",
     ),
     "tests/evaluation/unit/test_schema_agnostic.py": (
         "Schema analyzer modality fixtures",
@@ -336,6 +344,10 @@ SCHEMA_REFERENCE_FIXTURES = {
         "Backend double registration and mutation fixtures",
         "audio_segment changed_after_registration mock_full test_schema video_frame workflow_test",
     ),
+    "tests/utils/vespa_test_helpers.py": (
+        "Vespa answer recorded from the cluster tenant qp:docci's image schema",
+        "image_colpali_mv_qp_docci",
+    ),
     "tests/utils/test_vllm_sidecar.py": (
         "Injected deployment return values for fixture wiring checks",
         "video_colpali_smol500_mv_frame_bright_probe_test video_colpali_smol500_mv_frame_bright_probe_test_bright_probe_test video_colpali_smol500_mv_frame_test_tenant",
@@ -439,6 +451,20 @@ backend.search(schema_name="video_typo_mv_frame")
         (1, "deliberately_missing"),
         (2, "test_schema"),
         (3, "video_typo_mv_frame"),
+    }
+
+
+def test_detector_reads_a_dict_keyed_by_a_schema_as_naming_none_in_its_values():
+    source = """\
+PAGES_SCHEMA = "document_visual"
+rankings = {PAGES_SCHEMA: "phased"}
+sent = {schema_name: [("phased", "3.5s")]}
+named = {"schema_name": "deliberately_missing", "restrict": "test_schema"}
+"""
+    assert schema_references(source) == {
+        (1, "document_visual"),
+        (4, "deliberately_missing"),
+        (4, "test_schema"),
     }
 
 

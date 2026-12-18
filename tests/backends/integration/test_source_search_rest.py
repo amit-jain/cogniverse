@@ -273,6 +273,11 @@ def test_concurrent_requests_each_report_their_own_flag(client, spans):
 DEGRADED = _grouped_body(
     60,
     [{"id": "group:root:0", "relevance": 1.0}],
+    coverage={"coverage": 40, "degraded": {"non-ideal-state": True}},
+)
+OUT_OF_TIME = _grouped_body(
+    60,
+    [{"id": "group:root:0", "relevance": 1.0}],
     coverage={"coverage": 40, "degraded": {"timeout": True}},
 )
 GROUPS_LOST = _grouped_body(60, [{"id": "group:root:0", "relevance": 1.0}])
@@ -325,6 +330,40 @@ def test_a_faulted_search_is_a_server_error_not_an_empty_answer(client, faulted)
     assert message not in response.text
     assert "source_search_incomplete" not in response.text
     assert _search_requests(proxy) == FAST_RETRY.max_attempts
+
+
+@pytest.fixture
+def out_of_time(vespa_instance, rest_corpus, client):
+    """The request's SearchService searches through a real backend whose
+    Vespa answers every search as a ranking that ran out of its budget."""
+
+    def intercept(method, path, payload):
+        return (200, OUT_OF_TIME) if _is_backend_search(path, payload) else None
+
+    backend, proxy = _fault_backend(rest_corpus, vespa_instance, intercept)
+    try:
+        with patch.object(SearchService, "_get_backend", lambda *_: backend):
+            yield proxy
+    finally:
+        backend.close()
+        proxy.__exit__(None, None, None)
+
+
+def test_a_search_out_of_time_is_a_504_after_one_query(client, out_of_time):
+    response = _post(client, "restcorpus")
+
+    assert response.status_code == 504, response.text
+    assert response.json() == {
+        "detail": {
+            "error": "search_timed_out",
+            "message": "Ranking 'float_float' ran out of its 2 s budget for this query.",
+            "failure": "SearchTimedOut",
+            "profile": PROFILE,
+            "strategy": "float_float",
+            "timeout_s": 2.0,
+        }
+    }
+    assert _search_requests(out_of_time) == 1
 
 
 def test_a_faulted_stream_ends_in_an_error_event_not_a_final_one(client, faulted):

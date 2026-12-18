@@ -1,9 +1,8 @@
-"""Coverage for repo CLI scripts that previously had no tests.
+"""Coverage for repo CLI scripts.
 
-``version_bump`` carries pure semantic-version logic exercised directly; the
-Vespa/Phoenix management CLIs are service wrappers, so they get a ``--help``
-smoke test that proves the entry point imports and its argparse is valid
-without needing a live backend. Scripts whose ``main()`` takes injectable
+The Vespa/Phoenix management CLIs are service wrappers, so they get a
+``--help`` smoke test that proves the entry point imports and its argparse is
+valid without needing a live backend. Scripts whose ``main()`` takes injectable
 boundaries (config manager, subprocess, requests, tracker) additionally get
 in-process tests with those boundaries stubbed.
 """
@@ -21,7 +20,7 @@ import subprocess
 import sys
 import types
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -36,9 +35,6 @@ def _load(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-vb = _load("version_bump")
 
 
 def test_ci_local_builds_verbose_long_traceback_command():
@@ -175,8 +171,8 @@ _CI_SELECTION_COMMANDS = [
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false COVERAGE_FILE=.coverage"
     " uv run python -m pytest tests/agents/unit -m unit -v -p"
     " no:cacheprovider --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
-    " COVERAGE_FILE=.coverage uv run python -m pytest"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false COVERAGE_FILE=.coverage"
+    " uv run python -m pytest"
     " tests/agents/integration -m ci_fast -v -p no:cacheprovider --tb=long",
     "uv run python -m pytest tests/charts -v -p no:cacheprovider --tb=long",
     "uv run python -m pytest tests/cli/unit"
@@ -184,6 +180,7 @@ _CI_SELECTION_COMMANDS = [
     " --ignore=tests/cli/integration/test_release_scripts.py"
     " --ignore=tests/cli/integration/test_release_clean_install.py"
     " --ignore=tests/cli/integration/test_image_model_provisioning.py"
+    " --ignore=tests/cli/integration/test_finetuning_image.py"
     " -m 'not local_only' -v -p no:cacheprovider --tb=long",
     "uv run python -m pytest"
     " tests/cli/integration/test_release_scripts.py"
@@ -195,7 +192,8 @@ _CI_SELECTION_COMMANDS = [
     " no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
     " python -m pytest tests/core/unit tests/memory/unit tests/utils/test_kg_lookup.py"
-    " tests/utils/test_memory_store.py -m unit -v -p no:cacheprovider --tb=long",
+    " tests/utils/test_memory_store.py tests/utils/test_backend_registry_state.py"
+    " -m unit -v -p no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
     " python -m pytest tests/memory/unit -m 'unit and ci_fast' -v -p no:cacheprovider"
     " --tb=long",
@@ -226,10 +224,9 @@ _CI_SELECTION_COMMANDS = [
     "uv run python -m pytest tests/messaging/unit"
     " tests/messaging/integration -m 'not local_only' -v -p no:cacheprovider --tb=long",
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false COVERAGE_FILE=.coverage uv run"
-    " python -m pytest tests/routing/unit -m 'unit and not requires_ollama' -v -p"
-    " no:cacheprovider --tb=long",
+    " python -m pytest tests/routing/unit -m unit -v -p no:cacheprovider --tb=long",
     _RUNTIME_UNIT_COMMAND,
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest tests/runtime/integration"
     " --ignore=tests/runtime/integration/test_acp_process.py"
     " --ignore=tests/runtime/integration/test_admin_harness_keys.py"
@@ -266,14 +263,14 @@ _CI_SELECTION_COMMANDS = [
     " --ignore=tests/runtime/integration/test_web_search_session.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest"
     " tests/runtime/integration/test_admin_harness_keys.py"
     " tests/runtime/integration/test_admin_organization_listing.py"
     " tests/runtime/integration/test_embedding_atlas_umap_routes.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest"
     " tests/runtime/integration/test_acp_process.py"
     " tests/runtime/integration/test_approval_routes.py"
@@ -285,13 +282,13 @@ _CI_SELECTION_COMMANDS = [
     " tests/runtime/integration/test_signature_variant_persistence.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest"
     " tests/runtime/integration/test_reconcile_tenant_orphans.py"
     " tests/runtime/integration/test_tenant_delete_memory_schema.py"
     " -m 'integration and ci_fast and not requires_lm' -v -p no:cacheprovider"
     " --tb=long",
-    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false TEST_LLM_MODEL=qwen2.5:0.5b"
+    "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false"
     " uv run python -m pytest tests/admin -m integration -v"
     " -p no:cacheprovider --tb=long",
     _PLATFORM_INTEGRATION_COMMAND,
@@ -402,7 +399,7 @@ def test_ci_local_runs_a_selection_under_its_ci_environment(monkeypatch):
         "paths": ["tests/synth/integration"],
         "ignores": [],
         "marker": None,
-        "env": {"TEST_LLM_MODEL": "qwen2.5:0.5b"},
+        "env": {"TEST_LLM_MODEL": "google/gemma-4-e4b-it"},
         "unit": False,
     }
     monkeypatch.setattr(ci_local, "discover", lambda: [selection])
@@ -420,7 +417,12 @@ def test_ci_local_runs_a_selection_under_its_ci_environment(monkeypatch):
     monkeypatch.setattr(ci_local.subprocess, "run", record)
     assert ci_local.main() == 0
     assert launched == [
-        (ci_local.build_argv(selection), ci_local.REPO, "qwen2.5:0.5b", "unset")
+        (
+            ci_local.build_argv(selection),
+            ci_local.REPO,
+            "google/gemma-4-e4b-it",
+            "unset",
+        )
     ]
 
 
@@ -571,34 +573,6 @@ def test_test_runner_commands_never_request_short_tracebacks():
                 offenders.append(f"{path.name}:{line_number}")
 
     assert offenders == []
-
-
-class TestVersionBump:
-    def test_parse_valid(self):
-        assert vb.parse_version("1.2.3") == (1, 2, 3, "")
-        assert vb.parse_version("10.0.4-alpha.1") == (10, 0, 4, "-alpha.1")
-
-    @pytest.mark.parametrize("bad", ["1.2", "v1.2.3", "1.2.3.4", "", "1.2.x"])
-    def test_parse_invalid_raises(self, bad):
-        with pytest.raises(ValueError):
-            vb.parse_version(bad)
-
-    def test_format(self):
-        assert vb.format_version(1, 2, 3) == "1.2.3"
-        assert vb.format_version(1, 2, 3, "-rc.0") == "1.2.3-rc.0"
-
-    def test_bump_major_minor_patch(self):
-        assert vb.bump_version("1.2.3", "major") == "2.0.0"
-        assert vb.bump_version("1.2.3", "minor") == "1.3.0"
-        assert vb.bump_version("1.2.3", "patch") == "1.2.4"
-        assert vb.bump_version("1.2.3-alpha.1", "patch") == "1.2.4"
-
-    def test_bump_prerelease(self):
-        assert vb.bump_version("1.2.3", "prerelease", "alpha") == "1.2.4-alpha.0"
-        assert (
-            vb.bump_version("1.2.4-alpha.0", "prerelease", "alpha") == "1.2.4-alpha.1"
-        )
-        assert vb.bump_version("1.2.4-alpha.1", "prerelease", "beta") == "1.2.4-beta.0"
 
 
 _WRAPPER_CLIS = [
@@ -811,58 +785,6 @@ class TestSetupGliner:
         assert "GLiNER setup complete!" in out
 
 
-class TestSetupOllama:
-    """Tests for setup_ollama helpers with stubbed subprocess/requests."""
-
-    @pytest.fixture()
-    def mod(self):
-        return _load("setup_ollama")
-
-    def test_check_installed_true(self, mod, monkeypatch):
-        run = MagicMock(
-            return_value=subprocess.CompletedProcess(
-                args=[], returncode=0, stdout="ollama version 0.5.1\n", stderr=""
-            )
-        )
-        monkeypatch.setattr(mod.subprocess, "run", run)
-        assert mod.check_ollama_installed() is True
-        assert run.call_args[0][0] == ["ollama", "--version"]
-
-    def test_check_installed_binary_missing(self, mod, monkeypatch):
-        run = MagicMock(side_effect=FileNotFoundError("ollama"))
-        monkeypatch.setattr(mod.subprocess, "run", run)
-        assert mod.check_ollama_installed() is False
-
-    def test_check_running_http_200(self, mod, monkeypatch):
-        urls = []
-
-        def fake_get(url, timeout):
-            urls.append((url, timeout))
-            return types.SimpleNamespace(status_code=200)
-
-        monkeypatch.setattr(mod.requests, "get", fake_get)
-        assert mod.check_ollama_running() is True
-        assert urls == [("http://localhost:11434/api/tags", 5)]
-
-    def test_check_running_connection_refused(self, mod, monkeypatch):
-        def fake_get(url, timeout):
-            raise ConnectionError("refused")
-
-        monkeypatch.setattr(mod.requests, "get", fake_get)
-        assert mod.check_ollama_running() is False
-
-    def test_pull_model_already_available_skips_pull(self, mod, monkeypatch):
-        run = MagicMock(
-            return_value=subprocess.CompletedProcess(
-                args=[], returncode=0, stdout="deepseek-r1:1.5b  2GB\n", stderr=""
-            )
-        )
-        monkeypatch.setattr(mod.subprocess, "run", run)
-        assert mod.pull_deepseek_model() is True
-        run.assert_called_once()
-        assert run.call_args[0][0] == ["ollama", "list"]
-
-
 class TestSeedBrightCorpus:
     """Tests for seed_bright_corpus row loading (Vespa paths need a live cluster)."""
 
@@ -888,9 +810,12 @@ class TestRunExperimentsWithVisualization:
     def test_main_wires_tracker(self, monkeypatch, capsys):
         import inspect
 
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
         from cogniverse_evaluation.core.experiment_tracker import (
             ExperimentTracker as RealExperimentTracker,
         )
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.memory_store import InMemoryConfigStore
 
         real_signature = inspect.signature(RealExperimentTracker)
 
@@ -909,6 +834,11 @@ class TestRunExperimentsWithVisualization:
             return tracker
 
         tracker_cls = MagicMock(name="ExperimentTracker", side_effect=_construct)
+        config_manager = ConfigManager(store=InMemoryConfigStore())
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.create_default_config_manager",
+            lambda: config_manager,
+        )
 
         pkg = types.ModuleType("cogniverse_evaluation")
         core = types.ModuleType("cogniverse_evaluation.core")
@@ -945,11 +875,17 @@ class TestRunExperimentsWithVisualization:
             llm_model=None,
             llm_base_url=None,
         )
-        tracker.get_experiment_configurations.assert_called_once_with(
-            profiles=["frame_based_colpali"],
-            strategies=None,
-            all_strategies=True,
-        )
+        tracker.get_experiment_configurations.assert_called_once()
+        kwargs = tracker.get_experiment_configurations.call_args.kwargs
+        schema_loader = kwargs.pop("schema_loader")
+        assert kwargs == {
+            "config_manager": config_manager,
+            "profiles": ["frame_based_colpali"],
+            "strategies": None,
+            "all_strategies": True,
+        }
+        assert type(schema_loader) is FilesystemSchemaLoader
+        assert schema_loader.base_path == Path("configs/schemas")
         tracker.create_or_get_dataset.assert_called_once_with(
             dataset_name="golden_eval_v1", csv_path=None, force_new=False
         )
@@ -1126,9 +1062,16 @@ def _docker(*args: str) -> str:
 
 
 def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    return _free_ports(1)[0]
+
+
+def _free_ports(count: int) -> list[int]:
+    """``count`` distinct free ports, all held open while they are picked."""
+    with ExitStack() as stack:
+        socks = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in socks:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in socks]
 
 
 def _sleeping_container(*name: str) -> str:
@@ -1303,13 +1246,14 @@ class TestStartPhoenixShell:
 
     @staticmethod
     def _env(tmp_path, name: str, **extra: str) -> dict[str, str]:
+        port, otlp_port = _free_ports(2)
         return {
             **os.environ,
             "PHOENIX_DATA_DIR": str(tmp_path),
             "PHOENIX_CONTAINER_NAME": name,
             "PHOENIX_IMAGE": _TINY_IMAGE,
-            "PHOENIX_PORT": str(_free_port()),
-            "PHOENIX_OTLP_PORT": str(_free_port()),
+            "PHOENIX_PORT": str(port),
+            "PHOENIX_OTLP_PORT": str(otlp_port),
             "PHOENIX_LABELS": f"{_OWNER_PID_LABEL}={os.getpid()}",
             **extra,
         }
@@ -1383,7 +1327,7 @@ class TestStartPhoenixShell:
             f"{_YELLOW}No Phoenix container recorded in {cid_file}{_NC}\n"
             f"{_GREEN}Phoenix started on http://localhost:{env['PHOENIX_PORT']}{_NC}\n"
             f"{_GREEN}Data directory: {tmp_path}{_NC}\n",
-        )
+        ), started.stderr
         assert launched == f"{recorded} {name} {os.getpid()}"
         assert (stopped.returncode, stopped.stdout) == (
             0,

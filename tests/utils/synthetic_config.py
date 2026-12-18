@@ -1,6 +1,7 @@
 """Canonical synthetic-service configuration used by real-boundary tests."""
 
 from cogniverse_foundation.config.unified_config import (
+    PROFILE_SCORING_OPTIMIZERS,
     AgentMappingRule,
     DSPyModuleConfig,
     OptimizerGenerationConfig,
@@ -22,15 +23,7 @@ def video_synthetic_generator_config(tenant_id: str) -> SyntheticGeneratorConfig
                 )
             ],
         )
-        for optimizer_name in (
-            "cross_modal",
-            "entity_extraction",
-            "profile",
-            "query_enhancement",
-            "routing",
-            "unified",
-            "workflow",
-        )
+        for optimizer_name in sorted(PROFILE_SCORING_OPTIMIZERS)
     }
     scoring_configs["routing"].dspy_modules = {
         "query_generator": DSPyModuleConfig(

@@ -742,6 +742,7 @@ _TEXT_FIRST = {
         "hybrid_bm25_binary_no_description",
         "hybrid_bm25_float_no_description",
     ],
+    "video_embeddinggemma2_sv_chunk_30s": ["hybrid_bm25_binary"],
     "video_embeddinggemma2_sv_chunk_6s": ["hybrid_bm25_binary", "hybrid_bm25_float"],
 }
 
@@ -760,6 +761,62 @@ def test_only_the_text_first_hybrids_rank_text_matches_alone():
     assert found == {
         base: [(name, False) for name in names] for base, names in _TEXT_FIRST.items()
     }
+
+
+@pytest.mark.unit
+def test_rerank_count_is_the_second_phases_own_and_none_without_one():
+    schemas = _REPO_ROOT / "configs" / "schemas"
+    reranking = {}
+    for path in sorted(schemas.glob("*embeddinggemma2*_schema.json")):
+        strategies = RankingStrategyExtractor().extract_from_schema(path)
+        reranking[path.name.removesuffix("_schema.json")] = {
+            name: info.rerank_count for name, info in strategies.items()
+        }
+
+    assert reranking == {
+        "audio_embeddinggemma2": {
+            name: None
+            for name in RankingStrategyExtractor().extract_from_schema(
+                schemas / "audio_embeddinggemma2_schema.json"
+            )
+        },
+        "image_embeddinggemma2_sv": {
+            "default": 100,
+            "bm25_only": None,
+            "binary_binary": None,
+            "float_binary": None,
+            "phased": 100,
+            "hybrid_binary_bm25": None,
+        },
+        "video_embeddinggemma2_sv_chunk_30s": {
+            "default": 100,
+            "bm25_only": None,
+            "binary_binary": None,
+            "float_binary": None,
+            "phased": 100,
+            "hybrid_binary_bm25": None,
+            "hybrid_bm25_binary": None,
+        },
+        "video_embeddinggemma2_sv_chunk_6s": {
+            name: (100 if name in ("default", "phased") else None)
+            for name in RankingStrategyExtractor().extract_from_schema(
+                schemas / "video_embeddinggemma2_sv_chunk_6s_schema.json"
+            )
+        },
+    }
+
+    extractor = RankingStrategyExtractor()
+    assert [
+        extractor._rerank_count(profile)
+        for profile in (
+            {"second_phase": {"expression": "x", "rerank_count": 40}},
+            {"second-phase": {"expression": "x", "rerank-count": 25}},
+            {"second_phase": {"expression": "x"}},
+            {"second_phase": "sum(x)"},
+            {"second_phase": {}},
+            {"first_phase": "bm25(title)"},
+        )
+    ] == [40, 25, 100, 100, None, None]
 
 
 def _text_match_profile(**overrides):
@@ -967,6 +1024,109 @@ def test_numeric_first_phase_attribute_is_not_an_embedding_field(tmp_path):
     )
 
 
+_TIERED_FIELDS = {
+    "fields": [
+        {"name": "title", "type": "string"},
+        {"name": "origin", "type": "string"},
+        {"name": "embedding", "type": "tensor<float>(d0[8])"},
+    ]
+}
+_ORIGIN_TIER = {
+    "name": "origin_tier",
+    "expression": 'if (attribute(origin) == "saved", 1, 0)',
+}
+
+
+@pytest.mark.unit
+def test_a_string_attribute_a_profile_ranks_by_is_no_embedding_field(tmp_path):
+    """A profile that ranks by a string attribute read before its embedding
+    — through a function, or in the first phase itself — still searches and
+    scores the embedding; a text profile reading it has no embedding field."""
+    query = [{"name": "query(q)", "type": "tensor<float>(d0[8])"}]
+    path = _write_schema(
+        tmp_path,
+        {
+            "name": "tiered",
+            "document": _TIERED_FIELDS,
+            "rank_profiles": [
+                {
+                    "name": "hybrid",
+                    "inputs": query,
+                    "functions": [_ORIGIN_TIER],
+                    "first_phase": (
+                        "origin_tier + closeness(field, embedding) + bm25(title)"
+                    ),
+                },
+                {
+                    "name": "dot",
+                    "inputs": query,
+                    "first_phase": (
+                        'if (attribute(origin) == "saved", 1, 0) '
+                        "+ sum(query(q) * attribute(embedding))"
+                    ),
+                },
+                {
+                    "name": "bm25",
+                    "functions": [_ORIGIN_TIER],
+                    "first_phase": "origin_tier + bm25(title)",
+                },
+            ],
+        },
+    )
+
+    strategies = RankingStrategyExtractor().extract_from_schema(path)
+
+    assert {
+        name: (
+            s.embedding_field,
+            s.first_phase_embedding_field,
+            s.nearestneighbor_field,
+            s.input_fields,
+        )
+        for name, s in strategies.items()
+    } == {
+        "hybrid": ("embedding", "embedding", "embedding", {"q": "embedding"}),
+        "dot": ("embedding", "embedding", "embedding", {"q": "embedding"}),
+        "bm25": (None, None, None, {}),
+    }
+
+
+@pytest.mark.unit
+def test_the_shipped_wiki_profiles_search_the_page_embedding():
+    """Every shipped wiki profile ranks by the page's origin; the ones with a
+    query tensor search and score the page embedding all the same."""
+    strategies = RankingStrategyExtractor().extract_from_schema(
+        _REPO_ROOT / "configs" / "schemas" / "wiki_pages_schema.json"
+    )
+
+    assert {
+        name: (
+            s.strategy_type,
+            s.embedding_field,
+            s.first_phase_embedding_field,
+            s.nearestneighbor_field,
+            s.input_fields,
+        )
+        for name, s in strategies.items()
+    } == {
+        "semantic_search": (
+            SearchStrategyType.PURE_VISUAL,
+            "embedding",
+            "embedding",
+            "embedding",
+            {"q": "embedding"},
+        ),
+        "bm25": (SearchStrategyType.PURE_TEXT, None, None, None, {}),
+        "hybrid": (
+            SearchStrategyType.HYBRID,
+            "embedding",
+            "embedding",
+            "embedding",
+            {"q": "embedding"},
+        ),
+    }
+
+
 def _float_schema(name: str) -> dict:
     return {
         "name": name,
@@ -1076,3 +1236,219 @@ def test_a_failed_rename_keeps_the_previous_file(tmp_path, monkeypatch):
     assert caught.value.errno == 28
     assert path.read_text() == previous
     assert sorted(p.name for p in tmp_path.glob("*.tmp")) == []
+
+
+def _budget_schema(name: str, budgets: dict) -> dict:
+    """A schema with one rank profile per entry of ``budgets``, each declaring
+    that time budget."""
+    return {
+        "name": name,
+        "document": {"fields": [{"name": "embedding", "type": "tensor<float>(v[8])"}]},
+        "rank_profiles": [
+            {
+                "name": ranking,
+                "inputs": [{"name": "query(qt)", "type": "tensor<float>(v[8])"}],
+                "first_phase": "closeness(field, embedding)",
+                "timeout": budget_s,
+            }
+            for ranking, budget_s in budgets.items()
+        ],
+    }
+
+
+def _write_budget_schema(folder: Path, name: str, budgets: dict) -> Path:
+    path = folder / f"{name}_schema.json"
+    path.write_text(json.dumps(_budget_schema(name, budgets)))
+    return path
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("schema", "ranking", "budget_s"),
+    [
+        ("document_visual", "phased", 5.0),
+        ("document_text", "hybrid_float_bm25", 2.0),
+        ("image_colpali_mv", "phased", 5.0),
+        ("video_colpali_smol500_mv_frame", "default", 10.0),
+        ("video_colpali_smol500_mv_frame", "phased", 10.0),
+        ("video_colpali_smol500_mv_frame", "binary_binary", 2.0),
+        ("audio_content", "acoustic_similarity", 2.0),
+        ("audio_embeddinggemma2", "acoustic_similarity", 2.0),
+    ],
+)
+def test_a_shipped_rank_profile_has_the_budget_its_schema_declares(
+    schema, ranking, budget_s
+):
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    budget = rank_profile_timeout_s(_REPO_ROOT / "configs" / "schemas", schema, ranking)
+
+    assert (type(budget), budget) == (float, budget_s)
+
+
+@pytest.mark.unit
+def test_each_rank_profile_reads_its_own_budget_in_seconds(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    _write_budget_schema(tmp_path, "pages", {"quick": 0.25, "deep": 7})
+    _write_budget_schema(tmp_path, "clips", {"quick": 1.5})
+
+    budgets = {
+        (schema, ranking): rank_profile_timeout_s(tmp_path, schema, ranking)
+        for schema, ranking in (
+            ("pages", "quick"),
+            ("pages", "deep"),
+            ("clips", "quick"),
+        )
+    }
+
+    assert budgets == {
+        ("pages", "quick"): 0.25,
+        ("pages", "deep"): 7.0,
+        ("clips", "quick"): 1.5,
+    }
+    assert [type(budget) for budget in budgets.values()] == [float, float, float]
+
+
+@pytest.mark.unit
+def test_an_edited_budget_is_the_one_read_next(tmp_path):
+    import os
+
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    path = _write_budget_schema(tmp_path, "pages", {"deep": 1.0})
+    first = rank_profile_timeout_s(tmp_path, "pages", "deep")
+
+    _write_budget_schema(tmp_path, "pages", {"deep": 4.0})
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert (first, rank_profile_timeout_s(tmp_path, "pages", "deep")) == (1.0, 4.0)
+
+
+@pytest.mark.unit
+def test_a_callers_changes_to_its_copy_of_the_strategies_reach_no_budget(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        extract_all_ranking_strategies,
+        rank_profile_timeout_s,
+    )
+
+    _write_budget_schema(tmp_path, "pages", {"quick": 0.25, "deep": 7.0})
+    _write_budget_schema(tmp_path, "clips", {"quick": 1.5})
+    before = rank_profile_timeout_s(tmp_path, "pages", "deep")
+
+    copy = extract_all_ranking_strategies(tmp_path)
+    copy["pages"]["deep"].timeout = 0.001
+    del copy["pages"]["quick"]
+    del copy["clips"]
+
+    assert (
+        before,
+        rank_profile_timeout_s(tmp_path, "pages", "deep"),
+        rank_profile_timeout_s(tmp_path, "pages", "quick"),
+        rank_profile_timeout_s(tmp_path, "clips", "quick"),
+    ) == (7.0, 7.0, 0.25, 1.5)
+    assert {
+        schema: {name: info.timeout for name, info in rankings.items()}
+        for schema, rankings in extract_all_ranking_strategies(tmp_path).items()
+    } == {"pages": {"quick": 0.25, "deep": 7.0}, "clips": {"quick": 1.5}}
+
+
+@pytest.mark.unit
+def test_a_budget_of_a_schema_the_folder_lacks_is_refused(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        RankProfileNotDeclaredError,
+        rank_profile_timeout_s,
+    )
+
+    _write_budget_schema(tmp_path, "pages", {"deep": 7.0})
+    _write_budget_schema(tmp_path, "clips", {"quick": 1.5})
+
+    with pytest.raises(RankProfileNotDeclaredError) as refused:
+        rank_profile_timeout_s(tmp_path, "songs", "deep")
+
+    assert str(refused.value) == (
+        f"Schema 'songs' is not declared in {tmp_path}, so ranking 'deep' has no "
+        "time budget. Declared schemas: ['clips', 'pages']"
+    )
+
+
+@pytest.mark.unit
+def test_a_budget_of_a_ranking_the_schema_lacks_is_refused(tmp_path):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        RankProfileNotDeclaredError,
+        rank_profile_timeout_s,
+    )
+
+    _write_budget_schema(tmp_path, "pages", {"quick": 0.25, "deep": 7.0})
+
+    with pytest.raises(RankProfileNotDeclaredError) as refused:
+        rank_profile_timeout_s(tmp_path, "pages", "phased")
+
+    assert str(refused.value) == (
+        "Schema 'pages' declares no rank profile 'phased', so it has no time "
+        "budget. Declared rank profiles: ['quick', 'deep']"
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fault", ["unreadable schema file", "absent folder"])
+def test_a_schema_that_cannot_be_read_has_no_budget(tmp_path, fault):
+    from cogniverse_vespa.ranking_strategy_extractor import (
+        RankProfileNotDeclaredError,
+        rank_profile_timeout_s,
+    )
+
+    if fault == "unreadable schema file":
+        folder, declared = tmp_path, ["clips"]
+        (folder / "pages_schema.json").write_text('{"name": "pages", "rank_prof')
+        _write_budget_schema(folder, "clips", {"quick": 1.5})
+    else:
+        folder, declared = tmp_path / "absent", []
+
+    with pytest.raises(RankProfileNotDeclaredError) as refused:
+        rank_profile_timeout_s(folder, "pages", "quick")
+
+    assert str(refused.value) == (
+        f"Schema 'pages' is not declared in {folder}, so ranking 'quick' has no "
+        f"time budget. Declared schemas: {declared}"
+    )
+
+
+@pytest.mark.unit
+def test_concurrent_reads_of_two_folders_each_get_their_own_budget(tmp_path):
+    """Sixteen first reads released together, eight per folder; both folders
+    declare the same schema and ranking with different budgets."""
+    import threading
+
+    from cogniverse_vespa.ranking_strategy_extractor import rank_profile_timeout_s
+
+    declared = {}
+    for name, budget_s in (("one", 1.5), ("two", 6.0)):
+        folder = tmp_path / name
+        folder.mkdir()
+        _write_budget_schema(folder, "pages", {"deep": budget_s})
+        declared[folder] = budget_s
+    barrier = threading.Barrier(16)
+    read: list = []
+    lock = threading.Lock()
+
+    def read_budget(folder: Path) -> None:
+        barrier.wait(timeout=30)
+        budget = rank_profile_timeout_s(folder, "pages", "deep")
+        with lock:
+            read.append((folder, budget))
+
+    threads = [
+        threading.Thread(target=read_budget, args=(folder,))
+        for folder in declared
+        for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert sorted(read) == sorted(
+        (folder, budget_s) for folder, budget_s in declared.items() for _ in range(8)
+    )

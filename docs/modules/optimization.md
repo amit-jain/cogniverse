@@ -9,11 +9,15 @@
 
 ```text
 libs/agents/cogniverse_agents/optimizer/
+├── cited_answer_examples.py        # Worked examples for the answer writer, built from its
+│                                    #   recorded answers (RecordedAnswer, worked_example, pick_examples)
 ├── artifact_manager.py             # ArtifactManager: ExperimentMetrics, promote_if_better,
 │                                    #   promote_to_canary, promote_canary_to_active, retire_canary,
 │                                    #   rollback_to_version, snapshot_active, save/load prompts+demos+blobs
 ├── dspy_agent_optimizer.py         # DSPyAgentPromptOptimizer + DSPyAgentOptimizerPipeline
 │                                    #   (BootstrapFewShot prompt compilation for 4 agent signatures)
+├── question_bank.py                # The tenant's question bank blob: canonicalize, load, and
+│                                    #   questions_for_day (the slice the daily run sends)
 ├── signature_variants.py           # SignatureVariantRegistry: per-tenant DSPy signature variants
 └── strategy_learner.py             # StrategyLearner: pattern + LLM distillation from traces into Mem0
 
@@ -27,9 +31,12 @@ libs/agents/cogniverse_agents/routing/
 libs/runtime/cogniverse_runtime/
 ├── optimization_cli.py             # CLI for all optimization/maintenance modes:
 │                                    # cleanup | triggered | simba | workflow | gateway-thresholds |
-│                                    # online-routing-eval | llm-annotate | online-eval | profile | entity-extraction |
-│                                    # synthetic |
-│                                    # rollback | ab-compare | egress-netpol | monthly-reports
+│                                    # online-routing-eval | llm-annotate | online-eval | profile |
+│                                    # profile-ground-truth-check | entity-extraction | synthetic | routing | unified |
+│                                    # rollback | ab-compare | egress-netpol | monthly-reports |
+│                                    # pause-serving | resume-serving | serving-pause-check |
+│                                    # hold-quality-triggers | release-quality-triggers |
+│                                    # router-adapter
 ├── quality_monitor_cli.py          # QualityMonitor driver — submits `--mode triggered` Argo Workflows
 │                                    #   on quality drops; `--once` forces a distillation pass
 └── routers/tenant.py               # POST /admin/tenant/{id}/optimize (on-demand submit) + status/cancel/retry
@@ -81,8 +88,9 @@ gateway agent refreshes on a `GATEWAY_ARTIFACT_TTL_S` interval).
   (scaled to 8/16/2-round settings once ≥50 training examples are available, 4/8/1-round below that). The one
   exception is `--mode triggered`'s reflective recompile for an all-failure agent, which compiles with
   `dspy.teleprompt.GEPA` (see [Triggered Optimization](#8-triggered-optimization-quality-monitor-driven)); no
-  mode invokes MIPROv2 or SIMBA. `ExperimentMetrics.optimizer` is a free-text field intended to record
-  whichever optimizer produced a run, but every serving call site passes `"BootstrapFewShot"`.
+  mode invokes MIPROv2 or SIMBA. The answer writer (`cited_answer`) is not compiled: `--mode triggered`
+  gives it worked examples picked from its own recorded answers. `ExperimentMetrics.optimizer` records
+  `"WorkedExamples"` for the writer and `"BootstrapFewShot"` for every other serving call site.
   The `--mode simba` name is historical (it optimizes `QueryEnhancementAgent`'s DSPy module); it does not run
   the SIMBA algorithm.
 - **Gateway Threshold Tuning**: `_compute_gateway_thresholds()` derives GLiNER/fast-path thresholds from
@@ -154,14 +162,14 @@ from cogniverse_synthetic import OPTIMIZER_REGISTRY
 ```mermaid
 flowchart TB
     WebClient["<span style='color:#000'>Web client / any client<br/>POST /admin/tenant/{id}/optimize</span>"]
-    QM["<span style='color:#000'>QualityMonitor<br/>quality_monitor_cli --once<br/>submits raw Argo Workflow on quality drop</span>"]
+    QM["<span style='color:#000'>QualityMonitor<br/>quality_monitor_cli --once<br/>submits an Argo Workflow on quality drop</span>"]
     Cron["<span style='color:#000'>Helm CronWorkflows<br/>agent-optimization (weekly) / daily-gateway /<br/>daily-cleanup / synthetic-generation / monthly-reports</span>"]
 
     WebClient --> OptCLI
     QM --> OptCLI
     Cron --> OptCLI
 
-    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>15 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, entity-extraction, synthetic, rollback,<br/>ab-compare, egress-netpol, monthly-reports</span>"]
+    OptCLI["<span style='color:#000'>optimization_cli<br/>cogniverse_runtime<br/>24 modes: cleanup, triggered, simba, workflow,<br/>gateway-thresholds, online-routing-eval, llm-annotate, online-eval,<br/>profile, profile-ground-truth-check, entity-extraction, synthetic,<br/>routing, unified, rollback, ab-compare, egress-netpol, monthly-reports,<br/>pause-serving, resume-serving, serving-pause-check,<br/>hold-quality-triggers, release-quality-triggers, router-adapter</span>"]
 
     OptCLI --> GatewayOpt["<span style='color:#000'>Gateway Threshold Optimizer<br/>_compute_gateway_thresholds(spans_df)</span>"]
     OptCLI --> DSPyModes["<span style='color:#000'>DSPy compile modes<br/>profile / entity-extraction / simba / workflow / triggered<br/>all use BootstrapFewShot</span>"]
@@ -211,7 +219,9 @@ flowchart TB
 
     Source --> Derive["<span style='color:#000'>derive_profile_labels<br/>• SearchService.search per query × usable profile, top_k 10<br/>• Result matches an expected video when its title basename (schema document_mapping.title, extension stripped) equals the expected id<br/>• Label = the one profile whose results match every expected video<br/>• Unrecovered, untitled-result and tied queries reported under label_exclusions</span>"]
 
-    Derive --> RunOpt["<span style='color:#000'>run_profile_optimization tenant_id, lookback_hours<br/>• Build dspy.Example trainset from derived labels<br/>• Holdout = tail of the derived labels<br/>• Guard on single-label collapse</span>"]
+    Derive --> Saved["<span style='color:#000'>run_profile_labels tenant_id, run<br/>• --stage labels, while the query encoders serve<br/>• Saved via ArtifactManager.save_blob 'profile_labels', run</span>"]
+
+    Saved --> RunOpt["<span style='color:#000'>run_profile_optimization tenant_id, run, lookback_hours<br/>• --stage train, under a teacher run<br/>• Build dspy.Example trainset from the saved labels<br/>• Holdout = tail of the derived labels<br/>• Guard on single-label collapse</span>"]
 
     Synthetic["<span style='color:#000'>Approved synthetic demos<br/>• _load_approved_synthetic_data 'profile'<br/>• Merged into trainset</span>"] --> RunOpt
 
@@ -221,6 +231,7 @@ flowchart TB
 
     style Source fill:#90caf9,stroke:#1565c0,color:#000
     style Derive fill:#90caf9,stroke:#1565c0,color:#000
+    style Saved fill:#90caf9,stroke:#1565c0,color:#000
     style Synthetic fill:#90caf9,stroke:#1565c0,color:#000
     style RunOpt fill:#ffcc80,stroke:#ef6c00,color:#000
     style Compile fill:#ce93d8,stroke:#7b1fa2,color:#000
@@ -285,24 +296,60 @@ def _compute_gateway_thresholds(spans_df) -> dict:
 DSPy module optimization for `ProfileSelectionAgent` — the per-query classifier that picks the
 backend profile and emits modality/complexity/intent in a `cogniverse.profile_selection` span.
 
-**CLI mode:** `--mode profile`
+**CLI mode:** `--mode profile --run <run> --stage labels`, then `--mode profile --run <run>`
+(the workflow's `profile-labels` and `run-optimizer` steps, with the workflow's name as the run).
 
-**Key function:**
+The search that derives the labels needs the query encoders, which a teacher run stops, so profile
+optimization runs in two stages keyed by the run name.
+
+**Key functions:**
 
 ```python
+async def run_profile_labels(
+    tenant_id: str,
+    run: str,
+    telemetry_otlp_endpoint: str | None = None,
+    ground_truth_dataset: str | None = None,
+    *,
+    schemas_dir: Path,
+) -> dict:
+    """Steps 1–2 below. Saves the labels with
+    ArtifactManager.save_blob("profile_labels", run, ...) and returns
+    {"status": "labeled", "run", "labeled_rows", "labels_by_profile",
+    "label_exclusions"}. A missing ground truth saves its skipped result in
+    place of labels; a retrieval exclusion rate over the cap and an
+    unreadable or invalid ground truth fail without saving anything.
+    ground_truth_dataset names a telemetry dataset of the tenant used in place
+    of the uploaded ground truth."""
+
+
 async def run_profile_optimization(
     tenant_id: str,
+    run: str,
     lookback_hours: float = 24.0,
+    telemetry_otlp_endpoint: str | None = None,
+    embedder_url: str | None = None,
+    use_synthetic_data: bool = True,
+    max_rounds: int | None = None,
 ) -> dict:
+    """Steps 3–5 below, on the labels saved under run. No labels saved
+    raises ProfileLabelsMissingError; a saved skipped result is returned as
+    is. The saved labels are deleted once it returns a result that is not a
+    failure.
     """
-    Optimize ProfileSelectionAgent's DSPy module:
+```
 
+Steps:
+
+```text
     1. Load the tenant's versioned ground-truth blob
        ("config", "profile_selection_ground_truth") before any scoring. If the
-       blob is absent, return status "failed" with the missing-label reason
-       and retryable=False. If the artifact store is unreachable or the payload
-       is malformed, return status "failed" with the store-unavailable reason,
-       retryable=True, and a chained cause. Both failures exit the CLI nonzero.
+       blob is absent, return status "skipped" with the missing-ground-truth
+       reason and retryable=False (exit 0). If the artifact store is
+       unreachable, return status "failed" with the store-unavailable reason,
+       retryable=True, and a chained cause; a malformed payload returns status
+       "failed" with the invalid reason and retryable=False. Failures exit the
+       CLI nonzero.
     2. Derive (query, available_profiles) -> selected_profile labels from those
        rows with derive_profile_labels: the tenant's SearchService runs every
        query against each profile from
@@ -327,8 +374,8 @@ async def run_profile_optimization(
        share exceeds `PROFILE_SELECTION_MAX_INCOMPLETE_SHARE` stops before
        scoring. No recovered video, untitled
        results, or profile ties are also excluded and reported under
-       label_exclusions. cogniverse.profile_selection spans are counted as
-       spans_found and not read.
+       label_exclusions. Training counts cogniverse.profile_selection spans
+       as spans_found and does not read them.
     3. Merge in approved synthetic demos for optimizer type "profile". The
        consumer projection supplies the signature-required string confidence
        sentinel and preserves the two exact input fields.
@@ -340,7 +387,7 @@ async def run_profile_optimization(
 
     Success and compile payloads also include `distinct_queries` and `holdout_queries`, so row counts and held-out query-key counts stay separate.
 
-    Returns (every shape carries
+    Returns (every shape except the three ground-truth skipped/failed ones carries
     "label_exclusions": {"count": int, "queries": list[str],
     "incomplete_comparison_rate": float}):
       - {"status": "success", "spans_found": int, "served_examples": int,
@@ -360,7 +407,7 @@ async def run_profile_optimization(
          "exclusions_by_reason": dict[str, int]}
       - {"status": "no_data", "spans_found": int, "examples": 0}
       - {"status": "failed", "reason": "retrieval_exclusion_rate_exceeded", "retryable": True,
-         "error": str, "spans_found": int, "max_incomplete_share": float}
+         "error": str, "max_incomplete_share": float}  (label stage)
       - {"status": "skipped", "reason": "profile_selection_ground_truth_missing", "retryable": False,
          "error": str}
       - {"status": "failed", "reason": "profile_selection_ground_truth_store_unavailable", "retryable": True,
@@ -380,7 +427,6 @@ async def run_profile_optimization(
          "rollback_version": int | None, "spans_found": int,
          "training_examples": int, "holdout_examples": int, "selection": {...}}
       - {"status": "failed", "error": str, "selection": {...}}
-    """
 ```
 
 Profile-selection ground truth is tenant-owned state in the artifact store, and the profile-selection optimizer returns `profile_labels_degenerate` only when the derived labels collapse to a single label value while recording `labels_by_profile`, `dominant_label_share`, and `exclusions_by_reason`.
@@ -598,8 +644,9 @@ confidence calibration), persisting scores as telemetry annotations for drift de
 **CLI mode:** `--mode triggered`
 
 Invoked by `QualityMonitor` (not an on-demand submission — `triggered` is excluded from `_MANUAL_OPTIMIZE_MODES`)
-when golden/live evaluation detects degradation. `QualityMonitor` builds and submits its own raw Argo
-`Workflow` manifest (not the shared `cogniverse-optimization-runner` `WorkflowTemplate`) running:
+when golden/live evaluation detects degradation and no trigger hold stands (`hold-quality-triggers`).
+`QualityMonitor` submits a `Workflow` referencing the shared `cogniverse-optimization-runner`
+`WorkflowTemplate`, running:
 
 ```bash
 uv run python -m cogniverse_runtime.optimization_cli \
@@ -653,6 +700,56 @@ splits each agent's rows into `low_scoring`/`high_scoring` by `category`, and fo
    result reports the outcome under `"served"` (`served_agent`, `version`, `active`, `promoted`, plus
    `baseline_score`/`candidate_score` when eval material was available or a `reason` when it wasn't).
 
+**The answer writer (`cited_answer`).** The quality monitor flags the writer when the share of its
+answers the citation check accepted falls below `cited_answer_accept_floor`; the trigger dataset's
+high-scoring rows are then its accepted answers and its low-scoring rows the rejected ones, each
+holding the request, the numbered items the writer read, what it wrote and the check's outcome
+(`recorded_answer`). With `--compare-answers-with-teacher` the monitor also has the teacher answer
+a sample of the accepted answers' requests from the same items and then judge the request part by
+part (`judged_parts`, one more teacher call): for each thing the request asks for, whether the
+items hold it and whether the answer and the teacher's reply each state it. The two answers reach
+the judge unlabelled, in an order fixed by the request (`answer_shown_first`). A row then holds
+the teacher's reply (`teacher`) and the judged parts (`parts`), always together, and an accepted
+answer scores 1.0 only when it states every part the items hold and no other
+(`answers_what_items_hold`); otherwise it scores 0.0, is a low-scoring row, and its explanation
+names the parts (`judgment`).
+`_optimize_cited_answer` scores on the LM that serves the writer (`_cited_answer_lm`: the semantic
+router's answer entry, or the writer's endpoint when routing is off); only the teacher's replies
+come from the tenant's teacher endpoint:
+
+1. Examples are picked (step 2) from the older three quarters of the accepted answers; every
+   accepted answer not picked, and the later half of the rejected ones, are probes. A reply to a
+   probe is written within `CITED_ANSWER_BUDGET_S` (30 s), the time serving gives an answer
+   (`written_reply` with `budget_s`). `_written_answer_score` scores it: nothing when it was not
+   written in time or the citation check rejects it; against an accepted answer recorded with the teacher's reply, 1.0 when the
+   teacher judges the reply to state every part the items hold and no other (one teacher call
+   per probe, carried by `AnswerProbe`) and 0.0 otherwise; against an accepted answer recorded
+   alone, 1.0 unless the reply has no sentence where the recorded answer had one;
+   against a rejected answer one less the closest token overlap between a
+   sentence of the reply and a sentence the recorded answer left uncited, so repeating the rejected
+   sentence with a citation attached earns nothing. The served writer is scored first and nothing
+   more is done at or above `optimization_skip_above_score`.
+2. `pick_examples` takes worked examples from those accepted answers: at most
+   `EXAMPLES_PER_SHAPE` (2) of each answer shape (every part answered, part answered with the rest
+   in `missing`, no sentence with all of it in `missing`), the smallest first, each within
+   `EXAMPLE_MAX_CHARS` (4000), no request twice. An example (`worked_example`) keeps the items its
+   answer cites, whole, and the first two it does not cite cut to 200 characters, renumbered.
+3. While a shape is short of examples the teacher's reply to each remaining low-scoring request is
+   offered: the one recorded with the row when the judged parts say it states every part the
+   items hold and no other (`teacher_answers_what_items_hold`), else what the stock writer writes
+   on the teacher LM (`teacher_lm_or_raise`, built once and only when it is first needed) when
+   that scores `TEACHER_EXAMPLE_MIN_SCORE` (0.5) or more (`_writer_with_examples`). A teacher
+   that is not serving fails the run.
+4. The examples are cut to the leading ones with which every recorded request still fits the
+   window serving the writer (`_fit_writer_examples`); an LM that does not know that window fails
+   the run. With none left the result is `{"status": "skipped", "reason": "no_example_fits"}`.
+5. The writer carrying the examples is scored on the same probes and published through the same
+   [promotion gate](#promotion-gate) as step 4 above, under `cited_answer_agent`. The result adds
+   `"examples": {"picked": {<shape>: n}, "kept": n}`.
+
+With no accepted row the result is `{"status": "skipped", "reason": "no_positive_examples",
+"negative_examples": N}`.
+
 **Reflective recompile (all-failure agents).** When an agent's rows are all failures there are no
 positives to bootstrap from, so `BootstrapFewShot` cannot run. With `enable_reflective_recompile`
 (**on by default** for the three servable agents `search` / `summary` / `report`), `_reflect_or_skip`
@@ -681,8 +778,20 @@ returns `{"status": "skipped", "reason": "insufficient_failures_to_reflect", "ne
 After the per-agent loop, it **also** runs strategy distillation: builds (or reuses) a
 `Mem0MemoryManager` for the tenant (requires `SystemConfig.backend_url`/`backend_port`, an `api_base` on
 the resolved LLM endpoint, and a configured `denseon` inference-service URL — raises `ValueError` if any
-are missing) and calls `StrategyLearner(memory_manager, tenant_id, llm_config).learn_from_trigger_dataset(trigger_df)`.
-Distillation failure is caught and logged as non-fatal (`results["strategies_distilled"] = 0`).
+are missing) and calls `StrategyLearner(memory_manager, tenant_id, llm_config=llm_config, config_manager=config_manager).learn_from_trigger_dataset(trigger_df)`.
+It records `results["strategy_distillation"]`: `{"status": "success", "strategies_distilled": N}`, or
+`{"status": "failed", "error": "<ExceptionType>: <message>"}` when distillation fails (including a
+memory read failing during de-duplication), which fails the run once the agents have compiled.
+
+The golden-set score is the separate `--stage eval` (`run_triggered_evaluation(tenant_id,
+trigger_dataset)`), which the workflow runs after serving is restored: it searches each golden row
+through the runtime on the tenant's default profile for the row's modality, returns
+`{"status": "skipped", "reason": "search_profile_missing", ...}` when the tenant selected none for
+a modality its rows name,
+`{"status": "skipped", "reason": "golden_set_missing", ...}` when it never uploaded a golden set, and
+otherwise `{"status": "success", "mrr", "ndcg", "precision_at_5", "baseline_mrr",
+"baseline_updated", "golden_set_growth"}`, moving the baseline when the MRR beat it and growing the
+golden set with the trigger dataset's high-scoring queries. Its failures fail the step.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py`
 
@@ -697,7 +806,7 @@ non-empty `tenant_id`.
 
 | Class | Purpose | Wired into |
 |---|---|---|
-| `TrainingDecisionModel` | Binary train/skip gate + expected-improvement estimate from `ModelingContext` features (real/synthetic sample counts, success rate, confidence, days since last training, etc.) | `cogniverse_evaluation.quality_monitor.QualityMonitor._apply_training_decision_model` — confirms or overrides the monitor's own train/skip verdict |
+| `TrainingDecisionModel` | Binary train/skip gate + expected-improvement estimate from `ModelingContext` features (real/synthetic sample counts, success rate, confidence, days since last training, etc.) | `cogniverse_runtime.quality_monitor.QualityMonitor._apply_training_decision_model` — confirms or overrides the monitor's own train/skip verdict |
 | `TrainingStrategyModel` | Multi-class selection among `TrainingStrategy.{PURE_REAL, HYBRID, SYNTHETIC, SKIP}` | Not called by any production pipeline today; exercised directly in `tests/routing/unit/test_xgboost_meta_models.py` |
 | `FusionBenefitModel` | Regression estimate of whether multi-signal fusion helps for a given context | Not called by any production pipeline today; exercised directly in tests |
 
@@ -741,7 +850,13 @@ Two distillation paths:
 support retrieval-side confidence decay; `format_strategies_for_context` renders retrieved strategies as
 prompt context (used by `MemoryAwareMixin`). `_store_strategy` deduplicates near-identical strategies
 (`DEDUP_SIMILARITY_THRESHOLD = 0.9`) by bumping `confirmation_count` on the existing record instead of
-inserting a duplicate.
+inserting a duplicate; a failed de-duplication read raises and nothing is written.
+
+Strategies live in one Mem0 namespace per agent, `_strategy_store_<agent>`. `get_strategies_for_agent(query,
+agent_name, top_k)` searches that namespace at user and org level. With `agent_name` `None` or `"*"` it reads
+the tenant's agent names from its agent configs (`ConfigManager.list_agent_names`, so the learner needs a
+`config_manager`), searches every agent's namespace, and merges the hits by score up to `top_k`. A failed
+read of the agent configs or of any namespace raises.
 
 ---
 
@@ -1001,8 +1116,11 @@ uv run python -m cogniverse_runtime.optimization_cli \
   --policy-dir configs/agent_policies/ \
   --output-dir charts/cogniverse/templates/networkpolicies/ \
   --service-map vespa=cogniverse/vespa-service:8080 \
-  --service-map llm=cogniverse/llm-service:11434
+  --service-map llm=cogniverse/cogniverse-vllm-llm-student:8000
 ```
+
+A policy rule whose host:port is a mapped service's name and port reaches that service; a
+`localhost:N` rule reaches the mapped services on port N that no rule names.
 
 Two emit modes:
 - **Per-agent** (default): one `NetworkPolicy` per agent, selecting on `app=<pod_app_label>,
@@ -1056,7 +1174,7 @@ Result dict shape: `{log_retention_days, memory_retention_days, memory_cleanup: 
 
 ### 18. **`--mode synthetic` (Synthetic Data Generation)**
 
-`run_synthetic_generation(tenant_id, optimizer_types=None, options=None)` generates training data for one or
+`run_synthetic_generation(tenant_id, optimizer_types=None, options=None, *, schemas_dir)` generates training data for one or
 more optimizer types (default: every type in `APPROVED_TRAINING_AGENT_BY_OPTIMIZER`) via
 `SyntheticDataService`. `options` is a `SyntheticRunOptions`
 (`cogniverse_runtime.optimization_options`, the CLI's `--options` JSON): `count`
@@ -1107,7 +1225,7 @@ uv run python -m cogniverse_runtime.optimization_cli \
 
 ### 18a. **`--mode routing` / `--mode unified` (module optimization)**
 
-`run_module_optimization(module, tenant_id, lookback_hours, options)` runs a
+`run_module_optimization(module, tenant_id, run, lookback_hours, options)` runs a
 module's steps in one pod (`optimization_options.MODULE_STEPS`): `routing` runs
 `gateway-thresholds`, `entity-extraction` and `profile`; `unified` runs those, then
 `workflow`. `options` is a `ModuleRunOptions`: `max_iterations` caps each DSPy
@@ -1117,7 +1235,8 @@ also what `--mode workflow --options` sets); `use_synthetic_data=false` keeps
 approved synthetic examples out of the entity-extraction and profile compiles; and
 `dataset_name` (only without synthetic data) names a telemetry dataset of the
 tenant (`<name>-<tenant>`, `query`/`expected_videos` rows) that is the profile
-step's ground truth in place of the uploaded one. The result is
+step's ground truth in place of the uploaded one; the run's `--stage labels`
+reads it, and the profile step trains on the labels it saved under `run`. The result is
 `{status, module, failed_steps, results: {step: result}}`; any failed step fails it.
 
 **File:** `libs/runtime/cogniverse_runtime/optimization_cli.py::run_module_optimization`
@@ -1148,6 +1267,66 @@ Returns `{period, generated_at, output_dir, files_written: [usage_path, perf_pat
 
 ---
 
+### 20. **`--mode router-adapter`**
+
+Trains a GLiClass router adapter (`run_router_adapter_training`): the
+tenant's source adapter, or with `question: "steps"` the steps adapter every
+tenant is served by. The entrypoint reads
+`COGNIVERSE_ADAPTER_STORAGE_URI` (where adapters are published, e.g.
+`s3://<bucket>`), `COGNIVERSE_ADAPTER_CACHE` (where adapters another pod
+trained are downloaded to) and `COGNIVERSE_OPEN_CORPUS_URI` (the MinIO mirror
+of the open router corpus a `__system__` run trains from) and
+`COGNIVERSE_TRAINER_DEVICE` (`cuda` in the chart's GPU run, whose trainer pod
+gets the vLLM pods' ROCm access: privileged, `SYS_PTRACE`, unconfined
+seccomp); a missing one fails the run naming it before any work. The chart's `open-corpus-mirror` Job (a
+post-install and post-upgrade hook, rendered with a GPU run that trains
+`router-adapter`) fills that mirror from the Hugging Face Hub and Zenodo on every deploy, uploading only
+a source whose mirrored bytes differ from its pinned sha256. The `__system__`
+adapter trains only when an operator submits `router-adapter` for tenant
+`__system__`; the weekly schedule trains the quality-monitor tenant. The base model is the GLiClass revision the `gliclass` sidecar serves
+(`INFERENCE_SERVICE_SPECS["gliclass"]`), resolved from the pod's Hugging Face
+cache.
+
+The run is the finetuning orchestrator's classifier path
+([finetuning](finetuning.md)): reviewed `cogniverse.routing` decisions in the
+tenant's default project; generated router queries, through the approval
+workflow, for a shortfall below `min_router_examples`; a tenant run starts
+from the active `__system__` adapter when one is registered. A `__system__`
+run is promoted only when it also passes the gate questions shipped with the
+finetuning package (`router_gate`). The adapter is published to
+`<storage>/<tenant>/<run directory>`, registered, and activated only on
+`promote`.
+
+A steps run (`question: "steps"`, tenant `__system__` only; another tenant
+raises before any work) trains the `gateway_steps` adapter from the recorded
+requests and the mirrored open corpus, and is promoted only when it also
+passes the steps gate questions (`steps_gate`). A wants run (`question:
+"wants"`, `__system__` only) trains the `gateway_wants` adapter the same way
+from the recorded wants and steps requests and is promoted only when it
+passes the wants gate questions (`wants_gate`). Their examples do not change
+between runs, so they are submitted by an operator, not on a schedule.
+
+`--options` is a `RouterAdapterRunOptions`: `question` (`source`, the
+default, `steps` or `wants`), `min_router_examples`, `router_holdout_fraction`,
+`epochs`, `batch_size`, `learning_rate` (default
+`ROUTER_ADAPTER_LEARNING_RATE`, 5e-5), `head_learning_rate`, `lora_r`,
+`lora_alpha`, `lora_dropout`, `seed`; any other unset field keeps
+`OrchestrationConfig`'s default.
+
+A source run returns `{status, tenant_id, adapter_id, adapter_uri,
+promotion, counts, shared_adapter_id, router_gate, router_thresholds}`
+(`router_gate` `None` for a tenant run), a steps run `{status, tenant_id,
+adapter_id, adapter_uri, promotion, counts, steps_gate}` and a wants run the
+same with `wants_gate` in place of `steps_gate`, with `status` the
+promotion decision
+(`promote`, `keep`, `reject`), or `{status: "pending_approval", tenant_id,
+batch_id, approved_count, pending_count}` when generated examples await
+review. Every decision exits 0.
+
+**File:** `libs/runtime/cogniverse_runtime/optimization_cli.py::run_router_adapter_training`
+
+---
+
 ## Usage Examples
 
 ### Example 1: On-Demand Gateway Threshold Optimization
@@ -1164,9 +1343,9 @@ curl -X POST http://localhost:8000/admin/tenant/acme:production/optimize \
 curl http://localhost:8000/admin/tenant/acme:production/optimize/runs/opt-gateway-acme-...
 # Returns: {"phase": "Succeeded", "started_at": "...", "finished_at": "...", "message": ""}
 
-# Terminate a running Workflow:
+# Stop a running Workflow (Argo's stop: its exit handler, e.g. a teacher run's restore, still runs):
 curl -X POST http://localhost:8000/admin/tenant/acme:production/optimize/runs/opt-gateway-acme-.../cancel
-# Returns the run as Argo holds it right after the terminate, e.g. {"phase": "Running", ...};
+# Returns the run as Argo holds it right after the stop, e.g. {"phase": "Running", ...};
 # once Argo finishes it, status and the run list report it as {"phase": "Cancelled", ...}
 
 # Retry a failed Workflow (restarts only the failed nodes, reuses successful ones):
@@ -1181,7 +1360,7 @@ ends a run cancelled while it waited on the tenant mutex `Succeeded` (its step
 retried; start a new one.
 
 The status, cancel, and retry endpoints scope each action to the path
-tenant. Before returning status or issuing the terminate/retry, the runtime
+tenant. Before returning status or issuing the stop/retry, the runtime
 reads the Workflow's `tenant-id` argument (falling back to the
 `cogniverse.ai/tenant` label) and compares its canonical form to the path
 tenant. A Workflow owned by another tenant — or carrying no tenant tag —
@@ -1203,8 +1382,10 @@ On-demand runs take the modes in `_MANUAL_OPTIMIZE_MODES`
 (`libs/runtime/cogniverse_runtime/routers/tenant.py`): `gateway-thresholds`,
 `simba`, `workflow`, `profile`, `entity-extraction`, `llm-annotate` and
 `synthetic` (with the optimizer types to generate data for, passed as
-`--agents`). `triggered` and `cleanup` aren't meant for interactive use and
-are CLI/cron-only.
+`--agents`), plus the deployment's GPU modes (`router-adapter` where the
+chart renders `argo.optimization.gpuRun`), which run in the GPU trainer image
+under the teacher run's mutex as the weekly schedule does. `triggered` and
+`cleanup` aren't meant for interactive use and are CLI/cron-only.
 
 ```python
 # The Argo Workflow runs optimization_cli internally:
@@ -1391,7 +1572,7 @@ LOG_DIR=/logs TEMP_DIR=/tmp/cogniverse-cleanup \
 
 **Available Options (subset — see `build_parser()` for the full set):**
 
-- `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | entity-extraction | synthetic | rollback | ab-compare | egress-netpol | monthly-reports`
+- `--mode`: `cleanup | triggered | simba | workflow | gateway-thresholds | online-routing-eval | llm-annotate | online-eval | profile | profile-ground-truth-check | entity-extraction | synthetic | routing | unified | rollback | ab-compare | egress-netpol | monthly-reports | pause-serving | resume-serving | serving-pause-check | hold-quality-triggers | release-quality-triggers | router-adapter`
 
 - `--tenant-id`: required for every mode except `cleanup`, `egress-netpol`, and `monthly-reports`
 
@@ -1461,6 +1642,7 @@ enabled/scheduled via `values.yaml`'s `argo.optimization.*`):
 | `{fullname}-daily-gateway` | `0 4 * * *` (daily 4 AM UTC) | `gateway-thresholds` only — warm runtime pods pick up the recalibration via the dispatcher's gateway reload interval, no restart |
 | `{fullname}-daily-cleanup` | `0 4 * * *` (daily 4 AM UTC) | `cleanup` |
 | `{fullname}-synthetic-generation` | `0 1 * * 6` (Saturday 1 AM UTC) | `synthetic` |
+| `{fullname}-question-bank` | `30 6 * * *` (daily 6:30 AM UTC, off by default) | `question_bank_cli`: sends the day's slice of the tenant's question bank through the gateway |
 | `{fullname}-scheduled-distillation` | daily | `quality_monitor_cli --once` (forces a distillation pass even when quality is stable, so learning doesn't stall during long healthy periods) |
 | `{fullname}-monthly-reports` | `0 5 1 * *` (1st of month 5 AM UTC) | `monthly-reports`, then uploads output to MinIO via `mc` (`minio.mcImage`) |
 
@@ -1482,11 +1664,15 @@ argo cron resume cogniverse-daily-gateway -n cogniverse
 The e2e stack guard annotates suspended CronWorkflows with
 `cogniverse.io/e2e-suspended=<uuid>`. If a session stops before teardown, run
 `uv run python -m tests.e2e.cron_guard restore-stale` to clear those stale
-annotations and re-enable the affected CronWorkflows.
+annotations and re-enable the affected CronWorkflows. The guard also holds the
+quality monitor's triggers for the session (holder `e2e-session-<uuid>`, 12h)
+and releases them at teardown; `uv run python -m tests.e2e.cron_guard
+release-quality-triggers --holder <name>` releases a hold a stopped session
+left, which otherwise lapses at its expiry.
 
-**Quality-triggered optimization**: `QualityMonitor` submits its own ad-hoc `Workflow` (not the shared
-`WorkflowTemplate`) running `--mode triggered` whenever golden/live evaluation detects a quality drop for
-one or more agents — see [Triggered Optimization](#8-triggered-optimization-quality-monitor-driven) above.
+**Quality-triggered optimization**: `QualityMonitor` submits a `Workflow` referencing the shared
+`WorkflowTemplate` running `--mode triggered` whenever golden/live evaluation detects a quality drop for
+one or more agents and no trigger hold stands — see [Triggered Optimization](#8-triggered-optimization-quality-monitor-driven) above.
 
 #### Web Client Integration
 
@@ -1772,7 +1958,7 @@ validate_training_data(training_data, required)
 
 ## DSPy Agent Optimization Infrastructure
 
-The `libs/agents/cogniverse_agents/optimizer/` package provides infrastructure for running DSPy optimization with configurable model providers (Modal GPU, local Ollama, cloud APIs).
+The `libs/agents/cogniverse_agents/optimizer/` package provides infrastructure for running DSPy optimization with configurable model providers (Modal GPU, in-cluster vLLM, cloud APIs).
 
 **Location:** `libs/agents/cogniverse_agents/optimizer/`
 
@@ -1790,7 +1976,7 @@ flowchart TB
     subgraph "LLM Factory"
         Factory["<span style='color:#000'>create_dspy_lm()</span>"]
         Modal["<span style='color:#000'>Modal (OpenAI-compatible)</span>"]
-        Local["<span style='color:#000'>Ollama / Local</span>"]
+        Local["<span style='color:#000'>vLLM (in-cluster)</span>"]
         API["<span style='color:#000'>Anthropic / OpenAI</span>"]
     end
 
@@ -1834,16 +2020,16 @@ flowchart TB
 
 **Location:** `libs/foundation/cogniverse_foundation/config/llm_factory.py`
 
-All DSPy LM creation goes through the centralized `create_dspy_lm()` factory. Provider is encoded in the model string (LiteLLM convention). The Cogniverse chart always emits `openai/<bare-model>` for every in-cluster backend (vLLM or Ollama); the actual destination is selected by `api_base`. External SaaS providers use their own litellm prefix (`anthropic/`, `together/`, etc.).
+All DSPy LM creation goes through the centralized `create_dspy_lm()` factory. Provider is encoded in the model string (LiteLLM convention). The Cogniverse chart emits `openai/<bare-model>` for the vLLM-served primary LLM; the actual destination is selected by `api_base`. External SaaS providers use their own litellm prefix (`anthropic/`, `together/`, etc.).
 
 ```python
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.config.llm_factory import create_dspy_lm
 
-# Local Ollama (modern Ollama exposes /v1/chat/completions; use openai/ prefix)
+# vLLM student (OpenAI-compatible, so the openai/ prefix)
 local_lm = create_dspy_lm(LLMEndpointConfig(
-    model="openai/llama3:8b",
-    api_base="http://localhost:11434/v1",
+    model="openai/google/gemma-4-e4b-it",
+    api_base="http://localhost:29010/v1",
 ))
 
 # Modal (OpenAI-compatible endpoint)
@@ -1873,7 +2059,7 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
   "llm_config": {
     "primary": {
       "model": "openai/google/gemma-4-e4b-it",
-      "api_base": "http://localhost:11434/v1",
+      "api_base": "http://localhost:29010/v1",
       "api_key": "placeholder-no-auth-needed"
     },
     "teacher": {
@@ -1882,8 +2068,8 @@ LLM configuration is centralized in the `llm_config` section of `config.json`:
     },
     "overrides": {
       "orchestrator_agent": {
-        "model": "openai/qwen3:8b",
-        "api_base": "http://localhost:11434/v1",
+        "model": "openai/Qwen/Qwen3-14B-AWQ",
+        "api_base": "http://localhost:29011/v1",
         "api_key": "placeholder-no-auth-needed"
       }
     }
@@ -1919,8 +2105,8 @@ optimizer = DSPyAgentPromptOptimizer(config={
 from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 
 endpoint_config = LLMEndpointConfig(
-    model="openai/llama3:8b",
-    api_base="http://localhost:11434/v1",
+    model="openai/google/gemma-4-e4b-it",
+    api_base="http://localhost:29010/v1",
 )
 optimizer.initialize_language_model(endpoint_config=endpoint_config)
 
@@ -1987,7 +2173,8 @@ After optimization, artifacts are persisted to the telemetry store via `Artifact
 - `dspy-experiments-{tenant_id}-{agent_type}` — Optimization run metrics as typed `ExperimentMetrics` rows (one per run via `save_experiment`; read the latest with `load_latest_experiment`)
 - `("model", <key>)` blobs — compiled DSPy module state for `profile_selection`, `entity_extraction`, `simba_query_enhancement` (triggered mode publishes compiled instructions as versioned prompts instead of a module-state blob); each version ledger stores `consumed_example_ids`, `decision`, `scored`, `score`, `metric_id`, `base_score`, `candidate_score`, and `created_at`; rows written before a field existed omit it and read back as `None`. A version that records a score must name its metric.
 - `("config", "gateway_thresholds")` blob — calibrated gateway thresholds
-- `("config", "golden_set_ground_truth")` blob — tenant-uploaded retrieval golden set, validated as rows with `query` plus normalized `expected_videos`; the quality-monitor Deployment seeds it once from its mounted JSON file, then reads it through `ArtifactManager` for golden evals
+- `("config", "golden_set_ground_truth")` blob — tenant-uploaded retrieval golden set, validated as rows with `query`, normalized `expected_videos`, a `modality` from `GOLDEN_SET_MODALITIES` and a non-empty `set`; the quality-monitor Deployment seeds it once from its mounted JSON file, then reads it through `ArtifactManager` for golden evals
+- `("config", "question_bank")` blob — tenant-uploaded question bank, validated as rows with a non-empty `question` and `set` and no question twice (`optimizer/question_bank.py`); read by `question_bank_cli`
 - `("config", "profile_selection_ground_truth")` blob — tenant-uploaded profile-selection labels, validated as rows with `query` plus normalized `expected_videos`
 - `("config", "entity_extraction_ground_truth")` blob — tenant-uploaded entity-extraction labels, validated as rows with `query` plus normalized `entities[{text, type}]`
 

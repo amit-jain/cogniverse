@@ -31,6 +31,7 @@ from tests.utils.vespa_test_helpers import shipped_profile
 # so we patch at the source module.
 _PATCH_CONFIG = "cogniverse_foundation.config.utils.create_default_config_manager"
 _PATCH_TELEMETRY = "cogniverse_foundation.telemetry.manager.get_telemetry_manager"
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 def _selection_block(
@@ -285,6 +286,41 @@ class FakeTelemetryManager:
         return self._provider
 
 
+_PROFILE_RUN = "profile-run-1"
+
+
+async def _labeled_then_trained(
+    tenant_id: str, *, run: str = _PROFILE_RUN, **training_kwargs
+) -> tuple[dict, dict]:
+    """A profile run's label stage, then its training stage, as the workflow
+    runs them; returns both stage results."""
+    from cogniverse_runtime.optimization_cli import (
+        run_profile_labels,
+        run_profile_optimization,
+    )
+
+    labeled = await run_profile_labels(
+        tenant_id=tenant_id, run=run, schemas_dir=SCHEMAS_DIR
+    )
+    trained = await run_profile_optimization(
+        tenant_id=tenant_id, run=run, **training_kwargs
+    )
+    return labeled, trained
+
+
+async def _saved_profile_labels(
+    provider, tenant_id: str = "test:unit", run: str = _PROFILE_RUN
+) -> str | None:
+    """The profile labels document saved under ``run``, read back through the
+    real artifact store over ``provider``."""
+    from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+    from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
+
+    return await ArtifactManager(provider, tenant_id).load_blob(
+        PROFILE_LABELS_BLOB_KIND, run
+    )
+
+
 class FakeWorkflowStore:
     """Canonical in-memory workflow-state boundary for CLI unit tests."""
 
@@ -429,9 +465,7 @@ def _synthetic_runtime_sections(*, marker: str = "fixture") -> dict[str, Any]:
                     "schema_config": {"embedding_dim": 320},
                 }
             },
-            "default_profiles": {
-                "video": {"profile": "video_fixture", "strategy": "segmentation"}
-            },
+            "default_profiles": {"video": {"profile": "video_fixture"}},
             "metadata": {"marker": marker},
         },
         "synthetic": {
@@ -492,6 +526,16 @@ def _synthetic_runtime_sections(*, marker: str = "fixture") -> dict[str, Any]:
                             "condition": {"field": "type", "equals": "video"},
                             "score_adjustment": 1.0,
                             "reason": "video query source",
+                        }
+                    ],
+                },
+                "router_queries": {
+                    "optimizer_type": "router_queries",
+                    "profile_scoring_rules": [
+                        {
+                            "condition": {"field": "type", "equals": "video"},
+                            "score_adjustment": 1.0,
+                            "reason": "video index",
                         }
                     ],
                 },
@@ -678,6 +722,7 @@ class TestSyntheticRuntimeConfig:
             "modality",
             "profile",
             "query_enhancement",
+            "router_queries",
             "routing",
             "unified",
             "workflow",
@@ -692,7 +737,7 @@ class TestSyntheticRuntimeConfig:
         }
         assert parsed.agents_config is not sections["agents"]
         assert parsed.backend_default_profiles == {
-            "video": {"profile": "video_fixture", "strategy": "segmentation"}
+            "video": {"profile": "video_fixture"}
         }
 
     @pytest.mark.parametrize(
@@ -767,6 +812,21 @@ class TestSyntheticRuntimeConfig:
             "Invalid synthetic runtime configuration for tenant='acme:invalid': "
             "agents.search_agent has invalid keys: missing=[] "
             "unknown=['silent_agent_typo']"
+        )
+
+    @pytest.mark.parametrize("description", ["", "   ", 7, None])
+    def test_rejects_an_agent_description_that_is_not_text(self, description):
+        from cogniverse_runtime.synthetic_config import parse_synthetic_runtime_config
+
+        sections = _synthetic_runtime_sections()
+        sections["agents"]["search_agent"]["description"] = description
+
+        with pytest.raises(ValueError) as error:
+            parse_synthetic_runtime_config(sections, tenant_id="acme:invalid")
+
+        assert str(error.value) == (
+            "Invalid synthetic runtime configuration for tenant='acme:invalid': "
+            "agents.search_agent.description must be a non-empty string"
         )
 
     @pytest.mark.parametrize("field_name", ["type", "schema_name"])
@@ -856,6 +916,13 @@ class TestSyntheticRuntimeConfig:
                 ].update({"legacy_profile": "video_fixture"}),
                 "backend.default_profiles.video has invalid keys: "
                 "missing=[] unknown=['legacy_profile']",
+            ),
+            (
+                lambda sections: sections["backend"]["default_profiles"][
+                    "video"
+                ].update({"strategy": "hybrid"}),
+                "backend.default_profiles.video has invalid keys: "
+                "missing=[] unknown=['strategy']",
             ),
             (
                 lambda sections: sections["backend"]["default_profiles"][
@@ -1401,10 +1468,7 @@ class TestEmptySpanHandling:
 
     @pytest.mark.asyncio
     async def test_profile_no_data(self, fake_telemetry_manager):
-        from cogniverse_runtime.optimization_cli import (
-            ProfileLabelDerivationResult,
-            run_profile_optimization,
-        )
+        from cogniverse_runtime.optimization_cli import ProfileLabelDerivationResult
 
         empty_label_source = ProfileLabelDerivationResult({}, [], [])
 
@@ -1413,7 +1477,7 @@ class TestEmptySpanHandling:
             p1,
             p2,
             patch(
-                "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+                "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
                 return_value=["video_colpali_smol500_mv_frame"],
             ),
             patch(
@@ -1421,23 +1485,25 @@ class TestEmptySpanHandling:
                 return_value=empty_label_source,
             ),
         ):
-            result = await run_profile_optimization(
-                tenant_id="test:unit", lookback_hours=1
-            )
-        assert result == {
+            labeled, result = await _labeled_then_trained("test:unit", lookback_hours=1)
+        skipped = {
             "status": "skipped",
             "reason": "profile_selection_ground_truth_missing",
             "retryable": False,
             "error": "profile_selection_ground_truth is not configured for tenant test:unit",
         }
+        assert (labeled, result) == (skipped, skipped)
+        assert (
+            await _saved_profile_labels(
+                fake_telemetry_manager.get_provider(tenant_id="test:unit")
+            )
+            is None
+        )
 
 
 class TestProfileSelectionTrainingExamples:
     @pytest.mark.asyncio
     async def test_profile_pairs_use_recorded_pool_and_live_fallback(self):
-        from cogniverse_agents.profile_selection_agent import (
-            tenant_usable_profile_names,
-        )
         from cogniverse_foundation.config.manager import ConfigManager
         from cogniverse_foundation.config.unified_config import (
             BackendProfileConfig,
@@ -1445,6 +1511,9 @@ class TestProfileSelectionTrainingExamples:
             profile_embedding_service,
         )
         from cogniverse_runtime.optimization_cli import _profile_selection_pairs
+        from cogniverse_synthetic.utils.profile_servability import (
+            tenant_usable_profile_names,
+        )
         from tests.utils.memory_store import (
             InMemoryConfigStore,
             register_deployed_schema,
@@ -1464,6 +1533,7 @@ class TestProfileSelectionTrainingExamples:
                 profile_type="video",
                 embedding_type="single_vector",
                 model_loader="embeddinggemma2",
+                modalities=("video", "audio"),
             ).to_dict(),
         )
         config_manager = ConfigManager(store=InMemoryConfigStore())
@@ -1726,10 +1796,7 @@ class TestSpansWithNoExamples:
         provider = FakeTelemetryProvider(spans_df)
         mgr = FakeTelemetryManager(provider)
 
-        from cogniverse_runtime.optimization_cli import (
-            ProfileLabelDerivationResult,
-            run_profile_optimization,
-        )
+        from cogniverse_runtime.optimization_cli import ProfileLabelDerivationResult
 
         empty_label_source = ProfileLabelDerivationResult({}, [], [])
 
@@ -1738,7 +1805,7 @@ class TestSpansWithNoExamples:
             p1,
             p2,
             patch(
-                "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+                "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
                 return_value=["video_colpali_smol500_mv_frame"],
             ),
             patch(
@@ -1746,15 +1813,15 @@ class TestSpansWithNoExamples:
                 return_value=empty_label_source,
             ),
         ):
-            result = await run_profile_optimization(
-                tenant_id="test:unit", lookback_hours=1
-            )
-        assert result == {
+            labeled, result = await _labeled_then_trained("test:unit", lookback_hours=1)
+        skipped = {
             "status": "skipped",
             "reason": "profile_selection_ground_truth_missing",
             "retryable": False,
             "error": "profile_selection_ground_truth is not configured for tenant test:unit",
         }
+        assert (labeled, result) == (skipped, skipped)
+        assert provider.traces.calls == []
 
 
 def _qe_span_row(
@@ -4540,13 +4607,22 @@ class TestProfileSelectionOptimization:
         search_service_factory=None,
         label_exclusions: list[dict[str, Any]] | None = None,
         run_kwargs: dict[str, Any] | None = None,
+        train: bool = True,
     ):
+        """Run the label stage, then (with ``train``) the training stage, of
+        run ``_PROFILE_RUN``. Returns the state and the last stage's result;
+        ``state["labels_result"]`` holds the label stage's result and
+        ``state["labels_after"]`` the labels left saved under the run."""
+        from cogniverse_agents.optimizer.artifact_manager import (
+            ArtifactManager as RealArtifactManager,
+        )
         from cogniverse_agents.optimizer.profile_selection_ground_truth import (
             canonicalize_profile_selection_ground_truth_rows,
         )
         from cogniverse_runtime.optimization_cli import (
+            PROFILE_LABELS_BLOB_KIND,
             ProfileLabelDerivationResult,
-            run_profile_optimization,
+            run_profile_labels,
         )
 
         if ground_truth_blob is None:
@@ -4658,9 +4734,22 @@ class TestProfileSelectionOptimization:
                 assert received_provider is provider
                 assert tenant_id == "test:unit"
                 self._tenant_id = tenant_id
+                # The run's labels travel through the real store over the
+                # fake provider, as they do between the two stage processes.
+                self._labels_store = RealArtifactManager(received_provider, tenant_id)
+
+            async def save_blob(self, kind, key, content):
+                assert kind == PROFILE_LABELS_BLOB_KIND
+                return await self._labels_store.save_blob(kind, key, content)
+
+            async def delete_blob(self, kind, key):
+                assert kind == PROFILE_LABELS_BLOB_KIND
+                await self._labels_store.delete_blob(kind, key)
 
             async def load_blob(self, kind, key):
                 state["load_blob_calls"].append((kind, key))
+                if kind == PROFILE_LABELS_BLOB_KIND:
+                    return await self._labels_store.load_blob(kind, key)
                 if (kind, key) == ("config", "profile_selection_ground_truth"):
                     error = state["ground_truth_error"]
                     if error is not None:
@@ -4771,7 +4860,7 @@ class TestProfileSelectionOptimization:
             p1,
             p2,
             patch(
-                "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+                "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
                 return_value=candidate_profiles,
             ),
             patch(
@@ -4819,9 +4908,16 @@ class TestProfileSelectionOptimization:
             ),
             patch("dspy.configure", lambda **kwargs: None),
         ):
-            result = await run_profile_optimization(
-                tenant_id="test:unit", lookback_hours=1, **(run_kwargs or {})
-            )
+            if train:
+                state["labels_result"], result = await _labeled_then_trained(
+                    "test:unit", lookback_hours=1, **(run_kwargs or {})
+                )
+            else:
+                result = await run_profile_labels(
+                    tenant_id="test:unit", run=_PROFILE_RUN, schemas_dir=SCHEMAS_DIR
+                )
+                state["labels_result"] = result
+        state["labels_after"] = await _saved_profile_labels(provider)
         return state, result
 
     @pytest.mark.asyncio
@@ -5791,13 +5887,16 @@ class TestProfileSelectionOptimization:
         assert title_fields == {
             "video_colpali_smol500_mv_frame": "video_title",
             "image_colpali_mv": "image_title",
+            "image_embeddinggemma2_sv": "image_title",
             "audio_clap_semantic": "audio_title",
             "audio_embeddinggemma2": "audio_title",
             "document_text_semantic": "document_title",
             "document_visual_colpali": "document_title",
             "lateon_mv": "title",
+            "document_text_pplx": "document_title",
             "video_colqwen_omni_mv_chunk_30s": "video_title",
             "video_embeddinggemma2_sv_chunk_6s": "video_title",
+            "video_embeddinggemma2_sv_chunk_30s": "video_title",
             "code_lateon_mv": "chunk_name",
             "wiki_semantic": "title",
         }
@@ -5993,6 +6092,8 @@ class TestProfileSelectionOptimization:
         import collections
         import io
 
+        from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
+
         shipped_data_root = Path(__file__).resolve().parents[3] / "data"
 
         profiles = [
@@ -6062,8 +6163,21 @@ class TestProfileSelectionOptimization:
             "exclusions_by_reason": {"no_profile_recovered_expected_videos": 1},
         }
         assert state["load_blob_calls"] == [
-            ("config", "profile_selection_ground_truth")
+            ("config", "profile_selection_ground_truth"),
+            (PROFILE_LABELS_BLOB_KIND, _PROFILE_RUN),
         ]
+        assert state["labels_result"] == {
+            "status": "labeled",
+            "run": _PROFILE_RUN,
+            "labeled_rows": 3,
+            "labels_by_profile": {profiles[0]: 3},
+            "label_exclusions": {
+                "count": 1,
+                "queries": ["tenant clip nobody can recover"],
+                "incomplete_comparison_rate": 0.0,
+            },
+        }
+        assert state["labels_after"] is None
         assert state["versioned_saves"] == []
         assert state["activate_calls"] == []
         assert state["score_calls"] == []
@@ -6085,6 +6199,7 @@ class TestProfileSelectionOptimization:
         from cogniverse_agents.optimizer.profile_selection_ground_truth import (
             canonicalize_profile_selection_ground_truth_rows,
         )
+        from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
 
         profiles = [
             "video_colpali_smol500_mv_frame",
@@ -6175,8 +6290,10 @@ class TestProfileSelectionOptimization:
             "exclusions_by_reason": {"no_profile_recovered_expected_videos": 1},
         }
         assert _state["load_blob_calls"] == [
-            ("config", "profile_selection_ground_truth")
+            ("config", "profile_selection_ground_truth"),
+            (PROFILE_LABELS_BLOB_KIND, _PROFILE_RUN),
         ]
+        assert _state["labels_result"]["labels_by_profile"] == {profiles[0]: 3}
         assert _state["versioned_saves"] == []
         assert _state["activate_calls"] == []
         assert _state["score_calls"] == []
@@ -7263,6 +7380,7 @@ class TestProfileSelectionOptimization:
                 }
                 for i in range(2)
             ],
+            train=False,
         )
 
         assert result == {
@@ -7273,7 +7391,6 @@ class TestProfileSelectionOptimization:
                 "2 of 6 ground-truth rows could not be compared across their "
                 "candidate profiles"
             ),
-            "spans_found": 4,
             "label_exclusions": {
                 "count": 2,
                 "queries": ["unreachable 0", "unreachable 1"],
@@ -7281,6 +7398,8 @@ class TestProfileSelectionOptimization:
             },
             "max_incomplete_share": PROFILE_SELECTION_MAX_INCOMPLETE_SHARE,
         }
+        assert state["labels_after"] is None
+        assert state["query_spans_calls"] == []
         assert state["score_calls"] == []
         assert state["versioned_saves"] == []
         assert state["activate_calls"] == []
@@ -7325,6 +7444,8 @@ class TestProfileSelectionOptimization:
 
     @pytest.mark.asyncio
     async def test_profile_ground_truth_missing_stops_before_scoring_or_compile(self):
+        from cogniverse_runtime.optimization_cli import PROFILE_LABELS_BLOB_KIND
+
         rows = [
             _profile_span_row(
                 f"find clip {i}",
@@ -7355,8 +7476,11 @@ class TestProfileSelectionOptimization:
             "retryable": False,
             "error": "profile_selection_ground_truth is not configured for tenant test:unit",
         }
+        assert state["labels_result"] == result
+        assert state["labels_after"] is None
         assert state["load_blob_calls"] == [
-            ("config", "profile_selection_ground_truth")
+            ("config", "profile_selection_ground_truth"),
+            (PROFILE_LABELS_BLOB_KIND, _PROFILE_RUN),
         ]
         assert state["query_spans_calls"] == []
         assert state["score_calls"] == []
@@ -7388,8 +7512,10 @@ class TestProfileSelectionOptimization:
             current_blob=served_state,
             floor=(1, 1),
             ground_truth_error=ConnectionError("blob store down"),
+            train=False,
         )
 
+        assert state["labels_after"] is None
         assert result == {
             "status": "failed",
             "reason": "profile_selection_ground_truth_store_unavailable",
@@ -10659,6 +10785,7 @@ class TestSyntheticGeneration:
             await run_synthetic_generation(
                 tenant_id="acme:production",
                 optimizer_types=["profile", "workflow"],
+                schemas_dir=SCHEMAS_DIR,
             )
 
     @pytest.mark.parametrize(
@@ -10760,6 +10887,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:invalid",
                 optimizer_types=["query_enhancement"],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         error = (
@@ -10882,6 +11010,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:science",
                 optimizer_types=["routing"],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -10970,6 +11099,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:science",
                 optimizer_types=["entity_extraction", "profile"],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11213,6 +11343,7 @@ class TestSyntheticGeneration:
                 tenant_id="acme:production",
                 optimizer_types=[optimizer_type],
                 options=SyntheticRunOptions(count=1),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11437,6 +11568,7 @@ class TestSyntheticGeneration:
                     max_profiles=4,
                     human_review=human_review,
                 ),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert [
@@ -11531,6 +11663,7 @@ class TestSyntheticGeneration:
                 tenant_id="test:unit",
                 optimizer_types=["profile"],
                 options=SyntheticRunOptions(count=5),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11585,12 +11718,13 @@ class TestSyntheticGeneration:
                 "cogniverse_core.registries.backend_registry."
                 "BackendRegistry.get_search_backend",
                 side_effect=RuntimeError("synthetic backend unavailable"),
-            ),
+            ) as get_search_backend,
         ):
             result = await run_synthetic_generation(
                 tenant_id="test:unit",
                 optimizer_types=["profile"],
                 options=SyntheticRunOptions(count=5),
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert result == {
@@ -11605,6 +11739,10 @@ class TestSyntheticGeneration:
                 }
             },
         }
+        assert [
+            call.kwargs["schema_loader"].base_path
+            for call in get_search_backend.call_args_list
+        ] == [SCHEMAS_DIR]
 
     @pytest.mark.asyncio
     async def test_concurrent_synthetic_failures_keep_context_and_result_names(
@@ -11696,6 +11834,7 @@ class TestSyntheticGeneration:
                         tenant_id=tenant,
                         optimizer_types=[optimizer_by_tenant[tenant]],
                         options=SyntheticRunOptions(count=1),
+                        schemas_dir=SCHEMAS_DIR,
                     )
                     for tenant in tenants
                 )
@@ -12620,6 +12759,7 @@ class TestModuleOptimization:
         result = await run_module_optimization(
             module="unified",
             tenant_id="acme:prod",
+            run="unified-run-9",
             lookback_hours=6.0,
             options=ModuleRunOptions(
                 max_iterations=9,
@@ -12653,7 +12793,7 @@ class TestModuleOptimization:
                     "embedder_url": "http://denseon.test",
                     "use_synthetic_data": False,
                     "max_rounds": 9,
-                    "ground_truth_dataset": "golden-acme:prod",
+                    "run": "unified-run-9",
                 },
             ),
             ("workflow", {**common, "max_batches": 9}),
@@ -12675,7 +12815,9 @@ class TestModuleOptimization:
             "profile": {"status": "success"},
         }
         calls = self._recorders(monkeypatch, results)
-        result = await run_module_optimization(module="routing", tenant_id="acme:prod")
+        result = await run_module_optimization(
+            module="routing", tenant_id="acme:prod", run="routing-run-3"
+        )
 
         assert [step for step, _ in calls] == [
             "gateway-thresholds",
@@ -12684,6 +12826,7 @@ class TestModuleOptimization:
         ]
         assert calls[1][1]["use_synthetic_data"] is True
         assert calls[1][1]["max_rounds"] is None
+        assert calls[2][1]["run"] == "routing-run-3"
         assert result == {
             "status": "failed",
             "module": "routing",
@@ -12699,7 +12842,9 @@ class TestModuleOptimization:
             ValueError,
             match=r"Unknown module 'search'; known: \['routing', 'unified', 'workflow'\]",
         ):
-            await run_module_optimization(module="search", tenant_id="acme:prod")
+            await run_module_optimization(
+                module="search", tenant_id="acme:prod", run="search-run-1"
+            )
 
     @pytest.mark.asyncio
     async def test_a_dataset_of_another_tenant_is_refused_before_reading(self):
@@ -12720,3 +12865,35 @@ class TestModuleOptimization:
                 "acme:prod",
                 "golden-other:prod",
             )
+
+
+class TestStrategyDistillationResult:
+    @pytest.mark.asyncio
+    async def test_failed_distillation_is_recorded_as_an_error_not_a_count(self):
+        from cogniverse_foundation.config.unified_config import (
+            LLMEndpointConfig,
+            SystemConfig,
+        )
+        from cogniverse_runtime.optimization_cli import _distill_strategies, _run_failed
+
+        result = await _distill_strategies(
+            tenant_id="acme:alice",
+            trigger_df=pd.DataFrame(),
+            system_config=SystemConfig(backend_url="", backend_port=8080),
+            llm_endpoint=LLMEndpointConfig(
+                model="openai/m", api_base="http://127.0.0.1:1/v1"
+            ),
+            config_manager=None,
+            schemas_dir=SCHEMAS_DIR,
+        )
+
+        assert result == {
+            "strategy_distillation": {
+                "status": "failed",
+                "error": (
+                    "ValueError: SystemConfig.backend_url is required for strategy "
+                    "distillation"
+                ),
+            }
+        }
+        assert _run_failed({"search": {"status": "success"}, **result}) is True

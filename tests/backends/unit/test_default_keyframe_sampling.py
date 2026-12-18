@@ -39,18 +39,35 @@ def test_top_level_pipeline_default_is_half_fps():
     assert pipeline["keyframe_fps"] == 0.5
 
 
-def test_default_video_profile_samples_at_half_fps():
+def _fps_sampling(config: dict) -> dict:
+    """Each profile that samples keyframes at a fixed rate: its cache-key
+    rate (pipeline_config.keyframe_fps) and its extraction rate
+    (strategies.segmentation.params.fps, which FrameSegmentationStrategy hands
+    KeyframeProcessor). The two must agree, or the cache key describes a
+    different rate than what was extracted."""
+    return {
+        name: (
+            profile["pipeline_config"]["keyframe_fps"],
+            profile["strategies"]["segmentation"]["params"]["fps"],
+        )
+        for name, profile in config["backend"]["profiles"].items()
+        if (profile.get("pipeline_config") or {}).get("keyframe_strategy") == "fps"
+    }
+
+
+def test_every_fps_sampling_profile_samples_at_half_fps():
+    assert _fps_sampling(_config()) == {"video_colpali_smol500_mv_frame": (0.5, 0.5)}
+
+
+def test_the_default_video_profile_extracts_no_keyframes():
+    """The default embeds 30-second chunks; it pays for no keyframe pass."""
     cfg = _config()
-    backend = cfg["backend"]
-    default_video_profile = backend["default_profiles"]["video"]["profile"]
-    profile = backend["profiles"][default_video_profile]
-    # pipeline_config.keyframe_fps feeds the keyframe CACHE KEY...
-    assert profile["pipeline_config"]["keyframe_fps"] == 0.5
-    # ...while strategies.segmentation.params.fps is what actually drives
-    # extraction (FrameSegmentationStrategy -> KeyframeProcessor). Both must
-    # agree, or the cache key describes a different rate than what was extracted.
-    seg_params = profile["strategies"]["segmentation"]["params"]
-    assert seg_params["fps"] == 0.5
+    default = cfg["backend"]["default_profiles"]["video"]["profile"]
+    assert (
+        cfg["backend"]["profiles"][default]["pipeline_config"]["extract_keyframes"]
+        is False
+    )
+    assert default not in _fps_sampling(cfg)
 
 
 def test_example_config_matches_the_shipped_default():
@@ -69,10 +86,4 @@ def test_chart_config_matches_the_shipped_default():
         REPO_ROOT / "charts" / "cogniverse" / "files" / "config.json"
     )
     assert chart["pipeline_config"]["keyframe_fps"] == 0.5
-
-    # The base chart selects no video profile; a device overlay selects the
-    # shipped default, so the chart's copy of that profile is what is pinned.
-    default_video_profile = _config()["backend"]["default_profiles"]["video"]["profile"]
-    profile = chart["backend"]["profiles"][default_video_profile]
-    assert profile["pipeline_config"]["keyframe_fps"] == 0.5
-    assert profile["strategies"]["segmentation"]["params"]["fps"] == 0.5
+    assert _fps_sampling(chart) == _fps_sampling(_config())

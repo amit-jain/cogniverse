@@ -10,6 +10,7 @@ model-warm init container's fetch of a revision the cache does not hold yet.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -30,9 +31,11 @@ pytestmark = pytest.mark.skipif(
 _ALL_SERVICES_ON = (
     "inference.clap_embed.enabled=true",
     "inference.face_embed.enabled=true",
+    "inference.gliclass.enabled=true",
     "inference.code_colbert_pylate.enabled=true",
     "inference.vllm_llm_student.enabled=true",
     "inference.vllm_llm_teacher.enabled=true",
+    "inference.vllm_llm_pro.enabled=true",
     "inference.vllm_colpali.enabled=true",
     "inference.vllm_omni_embed.enabled=true",
 )
@@ -94,9 +97,11 @@ def test_every_inference_pod_starts_without_network(scenario: str) -> None:
         "colbert_pylate",
         "denseon",
         "face_embed",
+        "gliclass",
         "gliner",
         "vllm_asr",
         "vllm_colpali",
+        "vllm_llm_pro",
         "vllm_llm_student",
         "vllm_llm_teacher",
         "vllm_omni_embed",
@@ -133,6 +138,14 @@ def test_hub_weights_are_warmed_at_the_revision_the_server_loads() -> None:
             prefix = {"clap_embed": "CLAP_EMBED"}[svc]
             loaded = (env[f"{prefix}_MODEL"], env[f"{prefix}_MODEL_REVISION"])
         assert (warm_env["MODEL"], warm_env["REVISION"]) == loaded, svc
+        draft = (
+            json.loads(args[args.index("--speculative-config") + 1])
+            if "--speculative-config" in args
+            else None
+        )
+        assert (warm_env.get("DRAFT_MODEL"), warm_env.get("DRAFT_REVISION")) == (
+            (draft["model"], draft["revision"]) if draft else (None, None)
+        ), svc
 
 
 class TestDetector:

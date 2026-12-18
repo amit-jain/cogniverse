@@ -25,6 +25,8 @@ from cogniverse_core.query.encoders import (
     EncoderNotConfiguredError,
     EncoderUnavailableError,
 )
+from cogniverse_core.query.serving_pause import ServingPausedError
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,29 @@ def failure_response(
     )
 
 
+SEARCH_TIMED_OUT = "search_timed_out"
+
+
+def search_timed_out_failure(exc: SearchTimedOut, **fields: Any) -> Dict[str, Any]:
+    """Record a query that ran out of its time budget and return the body of
+    its 504: the ranking that ran out, and its budget (``None`` for Vespa's
+    default)."""
+    record_failure(exc, SEARCH_TIMED_OUT, level=logging.WARNING)
+    budget = (
+        "Vespa's default time budget"
+        if exc.timeout_s is None
+        else f"its {exc.timeout_s:g} s budget"
+    )
+    return failure_body(
+        SEARCH_TIMED_OUT,
+        f"Ranking '{exc.ranking}' ran out of {budget} for this query.",
+        exc,
+        **fields,
+        strategy=exc.ranking,
+        timeout_s=exc.timeout_s,
+    )
+
+
 INVALID_TENANT_ID = "invalid_tenant_id"
 
 
@@ -101,8 +126,26 @@ def canonical_tenant_or_400(tenant_id: str) -> str:
 
 QUERY_ENCODER_NOT_CONFIGURED = "query_encoder_not_configured"
 QUERY_ENCODER_UNAVAILABLE = "query_encoder_unavailable"
+QUERY_ENCODER_PAUSED = "query_encoder_paused"
 # A tripped inference-endpoint breaker admits a trial call after this long.
 QUERY_ENCODER_RETRY_AFTER_S = math.ceil(INFERENCE_BREAKER_RESET_TIMEOUT_S)
+
+
+def serving_paused_failure(
+    exc: ServingPausedError, **fields: Any
+) -> tuple[int, Dict[str, Any]]:
+    """Status and body for a search whose query encoder an optimization run
+    stopped: a 503 naming the run and service. It has no ``Retry-After``; the
+    encoder returns when the run ends, which no request can predict."""
+    return 503, {
+        "error": QUERY_ENCODER_PAUSED,
+        "dependency": "query_encoder",
+        "profile": exc.profile,
+        "service": exc.service,
+        "run": exc.run,
+        "message": str(exc),
+        **fields,
+    }
 
 
 def query_encoder_failure(

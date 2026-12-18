@@ -13,16 +13,23 @@ from __future__ import annotations
 import inspect
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
 from cogniverse_runtime import optimization_cli as oc
 from cogniverse_runtime.optimization_options import (
     ModuleRunOptions,
+    RouterAdapterRunOptions,
     SyntheticRunOptions,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_schemas_dir(monkeypatch):
+    monkeypatch.delenv("COGNIVERSE_SCHEMAS_DIR", raising=False)
 
 
 class _Recorder:
@@ -108,6 +115,14 @@ _EMBEDDER_URL_WORKERS = frozenset(
 )
 
 
+_RUN = "run-7"
+
+
+def _run_args(mode: str) -> list[str]:
+    """The ``--run`` a mode whose training reads its run's saved labels needs."""
+    return ["--run", _RUN] if mode in oc.LABELED_MODES else []
+
+
 def _expected_lookback_kwargs(worker_attr: str, embedder_url: str | None):
     expected = {
         "tenant_id": "acme:acme",
@@ -116,6 +131,8 @@ def _expected_lookback_kwargs(worker_attr: str, embedder_url: str | None):
     }
     if worker_attr in _EMBEDDER_URL_WORKERS:
         expected["embedder_url"] = embedder_url
+    if worker_attr == "run_profile_optimization":
+        expected["run"] = _RUN
     if worker_attr == "run_workflow_optimization":
         expected["max_batches"] = None
     return expected
@@ -126,7 +143,16 @@ def test_lookback_mode_success_dispatch(monkeypatch, mode, worker_attr):
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "2.5"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "2.5",
+            *_run_args(mode),
+        ],
     )
     assert code == 0
     assert rec.calls == 1
@@ -151,6 +177,7 @@ def test_lookback_mode_forwards_embedder_url(monkeypatch, mode, worker_attr):
             "2.5",
             "--embedder-url",
             "http://denseon.test:8000",
+            *_run_args(mode),
         ],
     )
     assert code == 0
@@ -166,7 +193,16 @@ def test_lookback_mode_failure_result_exits_1(monkeypatch, mode, worker_attr):
     rec = _Recorder(_FAIL)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "1.0"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "1.0",
+            *_run_args(mode),
+        ],
     )
     assert code == 1
     assert rec.calls == 1
@@ -203,7 +239,7 @@ def test_cleanup_success_dispatch(monkeypatch, tmp_path):
         "log_dir": str(tmp_path / "logs"),
         "temp_dir": str(tmp_path / "temp"),
         "temp_retention_days": 2,
-        "schemas_dir": "configs/schemas",
+        "schemas_dir": Path("configs/schemas"),
         "config_keep_versions": 8,
     }
 
@@ -248,6 +284,7 @@ def test_monthly_reports_success_dispatch(monkeypatch):
         "output_dir": "/tmp/reports_x",
         "lookback_hours": 3.0,
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -282,6 +319,7 @@ def test_triggered_success_dispatch(monkeypatch):
         "agents": ["search_agent", "routing_agent"],
         "trigger_dataset": "trig_ds",
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -327,9 +365,11 @@ def test_synthetic_default_optimizers_dispatch(monkeypatch):
             "profile",
             "routing",
             "entity_extraction",
+            "router_queries",
         ],
         "options": SyntheticRunOptions(),
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -353,6 +393,7 @@ def test_synthetic_agents_override_optimizers(monkeypatch):
         "optimizer_types": ["profile", "routing"],
         "options": SyntheticRunOptions(),
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -392,6 +433,7 @@ def test_synthetic_options_reach_the_generator(monkeypatch):
             human_review=False,
         ),
         "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
     }
 
 
@@ -433,6 +475,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
             "3",
             "--embedder-url",
             "http://denseon.test",
+            *_run_args(mode),
             "--options",
             json.dumps(
                 {
@@ -447,6 +490,7 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
     assert rec.kwargs == {
         "module": mode,
         "tenant_id": "acme:acme",
+        "run": _RUN,
         "lookback_hours": 3.0,
         "options": ModuleRunOptions(
             max_iterations=12,
@@ -466,6 +510,9 @@ def test_module_modes_dispatch_with_their_options(monkeypatch, mode):
         ("routing", '{"dataset_name": "golden-acme:acme"}', "use_synthetic_data"),
         ("simba", '{"count": 3}', "Mode 'simba' takes no options"),
         ("workflow", "not json", "Expecting value"),
+        ("router-adapter", '{"epochs": 0}', "epochs"),
+        ("router-adapter", '{"lora_rank": 8}', "lora_rank"),
+        ("router-adapter", '{"question": "both"}', "question"),
     ],
 )
 def test_invalid_options_exit_2_before_dispatch(
@@ -477,10 +524,12 @@ def test_invalid_options_exit_2_before_dispatch(
         "run_module_optimization",
         "run_simba_optimization",
         "run_workflow_optimization",
+        "run_router_adapter_training",
     ):
         monkeypatch.setattr(oc, attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--options", options]
+        monkeypatch,
+        ["--mode", mode, "--tenant-id", "acme", *_run_args(mode), "--options", options],
     )
     assert code == 2
     assert rec.calls == 0
@@ -575,9 +624,19 @@ def test_batch_shaped_failure_result_exits_1(monkeypatch):
     monkeypatch.setattr(oc, "run_profile_optimization", rec)
     code = _run_main(
         monkeypatch,
-        ["--mode", "profile", "--tenant-id", "acme", "--lookback-hours", "1"],
+        [
+            "--mode",
+            "profile",
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "1",
+            "--run",
+            _RUN,
+        ],
     )
     assert code == 1
+    assert rec.kwargs["run"] == _RUN
 
 
 def test_non_dict_result_exits_0(monkeypatch):
@@ -603,7 +662,7 @@ def test_non_dict_result_exits_0(monkeypatch):
         (
             "profile",
             "run_profile_optimization",
-            ["--mode", "profile", "--tenant-id", "acme"],
+            ["--mode", "profile", "--tenant-id", "acme", "--run", _RUN],
             _NoisyRecorder,
         ),
         (
@@ -719,7 +778,16 @@ def test_lookback_mode_derives_embedder_url_from_inference_service_urls(
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "2.5"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "2.5",
+            *_run_args(mode),
+        ],
     )
     assert code == 0
     assert rec.calls == 1
@@ -744,6 +812,7 @@ def test_explicit_embedder_url_overrides_inference_service_urls(
             "2.5",
             "--embedder-url",
             "http://denseon.test:8000",
+            *_run_args(mode),
         ],
     )
     assert code == 0
@@ -764,7 +833,16 @@ def test_inference_service_urls_without_denseon_leaves_embedder_url_unset(
     rec = _Recorder(_OK)
     monkeypatch.setattr(oc, worker_attr, rec)
     code = _run_main(
-        monkeypatch, ["--mode", mode, "--tenant-id", "acme", "--lookback-hours", "2.5"]
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--tenant-id",
+            "acme",
+            "--lookback-hours",
+            "2.5",
+            *_run_args(mode),
+        ],
     )
     assert code == 0
     assert rec.calls == 1
@@ -803,7 +881,7 @@ def test_cleanup_resolves_environment_once(monkeypatch, tmp_path):
         "log_dir": values["LOG_DIR"],
         "temp_dir": values["TEMP_DIR"],
         "temp_retention_days": 3,
-        "schemas_dir": "configs/schemas",
+        "schemas_dir": Path("configs/schemas"),
         "config_keep_versions": 6,
     }
     assert reads == dict.fromkeys(values, 1)
@@ -871,9 +949,404 @@ def test_a_run_that_raises_records_why_in_the_outcome_file(monkeypatch, tmp_path
     }
 
 
+_ROUTER_STORAGE = "s3://cogniverse-adapters"
+_ROUTER_CACHE = "/data/adapter-cache"
+_OPEN_CORPUS = "s3://cogniverse-adapters/open-router-corpus"
+_ROUTER_BASE = "/models/gliclass-v4-edge"
+
+
+@pytest.fixture
+def router_env(monkeypatch):
+    """The adapter storage a router-adapter pod is given, and its base model
+    resolved without touching a model cache."""
+    monkeypatch.setenv("COGNIVERSE_ADAPTER_STORAGE_URI", _ROUTER_STORAGE)
+    monkeypatch.setenv("COGNIVERSE_ADAPTER_CACHE", _ROUTER_CACHE)
+    monkeypatch.setenv("COGNIVERSE_OPEN_CORPUS_URI", _OPEN_CORPUS)
+    monkeypatch.setenv("COGNIVERSE_TRAINER_DEVICE", "cuda")
+    resolved = []
+
+    def pinned():
+        resolved.append(_ROUTER_BASE)
+        return _ROUTER_BASE
+
+    monkeypatch.setattr(oc, "_pinned_router_base_model", pinned)
+    return resolved
+
+
+def test_router_adapter_dispatches_with_its_storage_base_and_options(
+    monkeypatch, router_env
+):
+    rec = _Recorder({"status": "promote"})
+    monkeypatch.setattr(oc, "run_router_adapter_training", rec)
+
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "router-adapter",
+            "--tenant-id",
+            "acme",
+            "--options",
+            json.dumps({"epochs": 3, "min_router_examples": 80}),
+        ],
+    )
+
+    assert (code, rec.calls, router_env) == (0, 1, [_ROUTER_BASE])
+    assert rec.kwargs == {
+        "tenant_id": "acme:acme",
+        "adapter_storage_uri": _ROUTER_STORAGE,
+        "adapter_cache_dir": _ROUTER_CACHE,
+        "open_corpus_uri": _OPEN_CORPUS,
+        "device": "cuda",
+        "base_model": _ROUTER_BASE,
+        "schemas_dir": Path("configs/schemas"),
+        "options": RouterAdapterRunOptions(epochs=3, min_router_examples=80),
+        "telemetry_otlp_endpoint": None,
+    }
+
+
+def test_a_steps_run_reaches_the_trainer_with_its_question(monkeypatch, router_env):
+    rec = _Recorder({"status": "keep"})
+    monkeypatch.setattr(oc, "run_router_adapter_training", rec)
+
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "router-adapter",
+            "--tenant-id",
+            "__system__",
+            "--options",
+            json.dumps({"question": "steps"}),
+        ],
+    )
+
+    assert (code, rec.calls) == (0, 1)
+    assert (rec.kwargs["tenant_id"], rec.kwargs["options"]) == (
+        "__system__",
+        RouterAdapterRunOptions(question="steps"),
+    )
+
+
+def test_a_router_run_that_names_no_rate_trains_at_the_measured_one():
+    from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_LEARNING_RATE
+
+    assert ROUTER_ADAPTER_LEARNING_RATE == 5e-5
+    assert RouterAdapterRunOptions().model_dump(exclude_none=True) == {
+        "question": "source",
+        "learning_rate": 5e-5,
+    }
+    assert RouterAdapterRunOptions(
+        question="steps", learning_rate=2e-4, epochs=2
+    ).model_dump(exclude_none=True, exclude={"question"}) == {
+        "learning_rate": 2e-4,
+        "epochs": 2,
+    }
+
+
+@pytest.mark.parametrize("status", ["promote", "keep", "reject", "pending_approval"])
+def test_every_router_adapter_decision_exits_0(monkeypatch, router_env, status):
+    monkeypatch.setattr(
+        oc, "run_router_adapter_training", _Recorder({"status": status})
+    )
+
+    code = _run_main(monkeypatch, ["--mode", "router-adapter", "--tenant-id", "acme"])
+
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "COGNIVERSE_ADAPTER_STORAGE_URI",
+        "COGNIVERSE_ADAPTER_CACHE",
+        "COGNIVERSE_OPEN_CORPUS_URI",
+        "COGNIVERSE_TRAINER_DEVICE",
+    ],
+)
+def test_router_adapter_without_its_storage_records_why_before_any_work(
+    monkeypatch, router_env, tmp_path, missing
+):
+    outcome = tmp_path / "outcome.json"
+    rec = _Recorder({"status": "promote"})
+    monkeypatch.setattr(oc, "run_router_adapter_training", rec)
+    monkeypatch.delenv(missing)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "optimization_cli.py",
+            "--mode",
+            "router-adapter",
+            "--tenant-id",
+            "acme",
+            "--outcome-file",
+            str(outcome),
+        ],
+    )
+
+    with pytest.raises(ValueError) as raised:
+        oc.main()
+
+    assert str(raised.value) == f"--mode router-adapter requires {missing}"
+    assert json.loads(outcome.read_text()) == {
+        "status": "failed",
+        "error": f"ValueError: --mode router-adapter requires {missing}",
+    }
+    assert (rec.calls, router_env) == (0, [])
+
+
 def test_a_run_refused_by_its_arguments_writes_no_outcome(monkeypatch, tmp_path):
     """An argument error exits 2 before any run; the step's outcome reads
     empty and the runtime names the step's exit instead."""
     outcome = tmp_path / "outcome.json"
     code = _run_main(monkeypatch, ["--mode", "simba", "--outcome-file", str(outcome)])
     assert (code, outcome.exists()) == (2, False)
+
+
+def _argparse_error(capsys) -> str:
+    return capsys.readouterr().err.splitlines()[-1]
+
+
+def test_a_label_stage_for_a_mode_without_labels_exits_2(monkeypatch, capsys):
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_simba_optimization", rec)
+    monkeypatch.setattr(oc, "run_profile_labels", rec)
+    code = _run_main(
+        monkeypatch,
+        ["--mode", "simba", "--tenant-id", "acme", "--stage", "labels", "--run", _RUN],
+    )
+    assert (code, rec.calls) == (2, 0)
+    assert _argparse_error(capsys) == (
+        "optimization_cli.py: error: --stage labels runs for modes "
+        "['profile', 'routing', 'unified'], not 'simba'"
+    )
+
+
+def test_profile_training_without_a_run_exits_2(monkeypatch, capsys):
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_profile_optimization", rec)
+    code = _run_main(monkeypatch, ["--mode", "profile", "--tenant-id", "acme"])
+    assert (code, rec.calls) == (2, 0)
+    assert _argparse_error(capsys) == (
+        "optimization_cli.py: error: --run is required for mode='profile'"
+    )
+
+
+def test_triggered_eval_stage_runs_the_golden_evaluation_only(monkeypatch):
+    evaluation = _Recorder(_OK)
+    training = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_triggered_evaluation", evaluation)
+    monkeypatch.setattr(oc, "run_triggered_optimization", training)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "triggered",
+            "--stage",
+            "eval",
+            "--tenant-id",
+            "acme",
+            "--agents",
+            "search_agent",
+            "--trigger-dataset",
+            "trig_ds",
+        ],
+    )
+    assert (code, evaluation.calls, training.calls) == (0, 1, 0)
+    assert evaluation.args == ()
+    assert evaluation.kwargs == {"tenant_id": "acme:acme", "trigger_dataset": "trig_ds"}
+
+
+def test_profile_label_stage_labels_the_named_run(monkeypatch):
+    labels = _Recorder({"status": "labeled", "run": _RUN})
+    training = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_profile_labels", labels)
+    monkeypatch.setattr(oc, "run_profile_optimization", training)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "profile",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    )
+    assert (code, labels.calls, training.calls) == (0, 1, 0)
+    assert labels.args == ()
+    assert labels.kwargs == {
+        "tenant_id": "acme:acme",
+        "run": _RUN,
+        "telemetry_otlp_endpoint": None,
+        "schemas_dir": Path("configs/schemas"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "options", "ground_truth_dataset"),
+    [
+        (
+            "routing",
+            '{"dataset_name": "golden-acme:acme", "use_synthetic_data": false}',
+            "golden-acme:acme",
+        ),
+        ("unified", "", None),
+    ],
+)
+def test_module_label_stage_labels_from_the_named_dataset(
+    monkeypatch, mode, options, ground_truth_dataset
+):
+    labels = _Recorder({"status": "labeled", "run": _RUN})
+    training = _Recorder(_OK)
+    monkeypatch.setattr(oc, "run_profile_labels", labels)
+    monkeypatch.setattr(oc, "run_module_optimization", training)
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            mode,
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+            "--options",
+            options,
+        ],
+    )
+    assert (code, labels.calls, training.calls) == (0, 1, 0)
+    assert labels.kwargs == {
+        "tenant_id": "acme:acme",
+        "run": _RUN,
+        "telemetry_otlp_endpoint": None,
+        "ground_truth_dataset": ground_truth_dataset,
+        "schemas_dir": Path("configs/schemas"),
+    }
+
+
+def test_a_failed_label_stage_exits_1(monkeypatch):
+    failed = {
+        "status": "failed",
+        "reason": "retrieval_exclusion_rate_exceeded",
+        "retryable": True,
+    }
+    monkeypatch.setattr(oc, "run_profile_labels", _Recorder(failed))
+    code = _run_main(
+        monkeypatch,
+        [
+            "--mode",
+            "profile",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    )
+    assert code == 1
+
+
+_SCHEMAS_DIR_DISPATCH = [
+    (
+        "run_triggered_optimization",
+        [
+            "--mode",
+            "triggered",
+            "--tenant-id",
+            "acme",
+            "--agents",
+            "search_agent",
+            "--trigger-dataset",
+            "trig_ds",
+        ],
+    ),
+    ("run_monthly_reports", ["--mode", "monthly-reports"]),
+    (
+        "run_profile_labels",
+        [
+            "--mode",
+            "profile",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    ),
+    (
+        "run_profile_labels",
+        [
+            "--mode",
+            "routing",
+            "--stage",
+            "labels",
+            "--tenant-id",
+            "acme",
+            "--run",
+            _RUN,
+        ],
+    ),
+    ("run_synthetic_generation", ["--mode", "synthetic", "--tenant-id", "acme"]),
+    ("run_cleanup", ["--mode", "cleanup"]),
+]
+_SCHEMAS_DIR_DISPATCH_IDS = [
+    "triggered",
+    "monthly-reports",
+    "profile-labels",
+    "routing-labels",
+    "synthetic",
+    "cleanup",
+]
+
+
+@pytest.mark.parametrize(
+    ("worker_attr", "argv"), _SCHEMAS_DIR_DISPATCH, ids=_SCHEMAS_DIR_DISPATCH_IDS
+)
+def test_schemas_dir_from_environment_reaches_the_run(monkeypatch, worker_attr, argv):
+    monkeypatch.setenv("COGNIVERSE_SCHEMAS_DIR", "/srv/cogniverse/schemas")
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, worker_attr, rec)
+    assert _run_main(monkeypatch, argv) == 0
+    assert (rec.calls, rec.kwargs["schemas_dir"]) == (
+        1,
+        Path("/srv/cogniverse/schemas"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("worker_attr", "argv"), _SCHEMAS_DIR_DISPATCH, ids=_SCHEMAS_DIR_DISPATCH_IDS
+)
+def test_schemas_dir_defaults_to_the_repository_schemas(monkeypatch, worker_attr, argv):
+    rec = _Recorder(_OK)
+    monkeypatch.setattr(oc, worker_attr, rec)
+    assert _run_main(monkeypatch, argv) == 0
+    assert (rec.calls, rec.kwargs["schemas_dir"]) == (1, Path("configs/schemas"))
+
+
+def test_router_adapter_training_names_the_extra_it_needs(monkeypatch, tmp_path):
+    import asyncio
+
+    monkeypatch.setitem(sys.modules, "cogniverse_finetuning.orchestrator", None)
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(
+            oc.run_router_adapter_training(
+                "acme:acme",
+                base_model="knowledgator/gliclass-edge-v4.0",
+                adapter_storage_uri="s3://adapters",
+                adapter_cache_dir=str(tmp_path),
+                schemas_dir=tmp_path,
+            )
+        )
+
+    assert str(raised.value) == (
+        "router adapter training needs cogniverse-runtime[finetuning]"
+    )
+    assert isinstance(raised.value.__cause__, ImportError)

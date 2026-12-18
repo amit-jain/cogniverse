@@ -20,6 +20,7 @@ from cogniverse_core.query.encoders import ColPaliQueryEncoder
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
 from cogniverse_runtime.ingestion.processors.embedding_generator.embedding_generator_impl import (
+    FEED_BATCH_SIZE,
     EmbeddingGeneratorImpl,
 )
 from cogniverse_runtime.ingestion.strategies import (
@@ -29,7 +30,13 @@ from cogniverse_runtime.ingestion.strategies import (
     NoTranscriptionStrategy,
 )
 from cogniverse_vespa.ingestion_client import VespaPyClient
-from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
+from tests.fixtures.shipped_config import shipped_profiles_config
+from tests.utils.vespa_test_helpers import (
+    RecordingFeeds,
+    deploy_tenant_schema,
+    schema_full_name,
+    stored_document_ids,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -170,11 +177,122 @@ def test_all_pages_embedded_and_fed(ingested):
     assert result.documents_fed == 2
 
 
+FEED_TENANT = "docvis_feed_batches"
+BOOK_PAGES = 2 * FEED_BATCH_SIZE + 3
+
+
+def test_a_book_feeds_fifty_pages_at_a_time_and_names_a_refused_feed(
+    shared_vespa, tmp_path, tomoro_url
+):
+    """A refused feed names exactly its pages while the other feeds land; a
+    repeat stores every page once."""
+    from PIL import Image
+
+    full = deploy_tenant_schema(
+        shared_vespa, tenant_id=FEED_TENANT, base_schema_name="document_visual"
+    )
+    http_port = shared_vespa["http_port"]
+    book = tmp_path / "book.pdf"
+    shades = [
+        Image.new("RGB", (320, 440), color=(i, 255 - i, 128)) for i in range(BOOK_PAGES)
+    ]
+    shades[0].save(book, format="PDF", save_all=True, append_images=shades[1:])
+
+    seg = DocumentVisualSegmentationStrategy(max_files=10, dpi=72)
+    strategy_set = ProcessingStrategySet(
+        segmentation=seg,
+        transcription=NoTranscriptionStrategy(),
+        description=NoDescriptionStrategy(),
+        embedding=DocumentVisualEmbeddingStrategy(),
+    )
+
+    class Ctx:
+        profile_output_dir = tmp_path / "out"
+        logger = type(
+            "L",
+            (),
+            {
+                "info": staticmethod(lambda m: None),
+                "warning": staticmethod(lambda m: None),
+                "error": staticmethod(lambda m: None),
+            },
+        )()
+
+    pages = asyncio.run(strategy_set._process_segmentation(seg, book, None, Ctx()))[
+        "document_pages"
+    ]
+
+    def client(schema: str) -> VespaPyClient:
+        feeder = VespaPyClient(
+            config={
+                "schema_name": schema,
+                "base_schema_name": "document_visual",
+                "url": "http://localhost",
+                "port": http_port,
+                "schema_loader": FilesystemSchemaLoader(SCHEMAS_DIR),
+            }
+        )
+        feeder.connect()
+        return feeder
+
+    live = client(full)
+    unknown = client(schema_full_name("document_visual", "nosuch_feed_tenant"))
+
+    def generator(feeds: RecordingFeeds) -> EmbeddingGeneratorImpl:
+        return EmbeddingGeneratorImpl(
+            config={
+                "embedding_model": COLPALI_MODEL,
+                "embedding_type": "multi_vector",
+                "model_loader": "colpali",
+                "schema_name": full,
+                "remote_inference_url": tomoro_url,
+            },
+            backend_client=feeds,
+        )
+
+    page_ids = [f"book_book_p{n}" for n in range(1, BOOK_PAGES + 1)]
+    second_feed = page_ids[FEED_BATCH_SIZE : 2 * FEED_BATCH_SIZE]
+
+    feeds = [
+        page_ids[:FEED_BATCH_SIZE],
+        second_feed,
+        page_ids[2 * FEED_BATCH_SIZE :],
+    ]
+
+    refusing = RecordingFeeds(live, unknown, refused=2)
+    result = generator(refusing).generate_embeddings(
+        {"video_id": "book", "document_pages": pages}, output_dir=tmp_path
+    )
+    assert refusing.batches == feeds
+    assert [(e["segment_id"], e["error_type"]) for e in result.errors] == [
+        (page_id, "FeedRejected") for page_id in second_feed
+    ]
+    assert (result.documents_processed, result.documents_fed) == (
+        BOOK_PAGES,
+        BOOK_PAGES - FEED_BATCH_SIZE,
+    )
+    assert stored_document_ids(http_port, full) == set(page_ids) - set(second_feed)
+
+    healthy = RecordingFeeds(live, unknown)
+    result = generator(healthy).generate_embeddings(
+        {"video_id": "book", "document_pages": pages}, output_dir=tmp_path
+    )
+    assert healthy.batches == feeds
+    assert (result.errors, result.documents_processed, result.documents_fed) == (
+        [],
+        BOOK_PAGES,
+        BOOK_PAGES,
+    )
+    assert stored_document_ids(http_port, full) == set(page_ids)
+
+
 @pytest.mark.asyncio
 async def test_search_visual_retrieves_ingested_pages(ingested, tomoro_url):
     agent = DocumentAgent.__new__(DocumentAgent)
     agent._vespa_endpoint = f"http://localhost:{ingested['http_port']}"
     agent._tenant_id = TENANT
+    agent._encoder_config = shipped_profiles_config()
+    agent._visual_profile = "document_visual_colpali"
     agent._query_encoder = ColPaliQueryEncoder(
         model_name=COLPALI_MODEL, inference_service_url=tomoro_url
     )

@@ -1,14 +1,26 @@
 """
 Unit tests for SFT trainer.
 
-Tests initialization, delegation, LoRA fallback, and validation split logic.
+Tests initialization, delegation, LoRA application, and validation split logic.
 """
 
+import math
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from trl import SFTConfig as TRLSFTConfig
 
+from cogniverse_finetuning.training.errors import LoRAApplicationError
 from cogniverse_finetuning.training.sft_trainer import SFTFinetuner
+
+_SFT_TRAINER_KWARGS = [
+    "args",
+    "callbacks",
+    "eval_dataset",
+    "model",
+    "processing_class",
+    "train_dataset",
+]
 
 
 @pytest.mark.unit
@@ -98,10 +110,18 @@ class TestValidationSplit:
             assert mock_from_list.call_count == 1
             mock_from_list.assert_called_once_with(dataset)
 
-            # SFTTrainer must have been constructed with eval_dataset=None.
+            # SFTTrainer is built with the trl 1.1.0 signature: the tokenizer
+            # goes in processing_class, text field and length live on SFTConfig.
             assert mock_sft_trainer.called
             trainer_call_kwargs = mock_sft_trainer.call_args[1]
-            assert trainer_call_kwargs.get("eval_dataset") is None
+            assert sorted(trainer_call_kwargs) == _SFT_TRAINER_KWARGS
+            assert trainer_call_kwargs["processing_class"] is mock_tokenizer
+            assert trainer_call_kwargs["train_dataset"] is mock_dataset
+            assert trainer_call_kwargs["eval_dataset"] is None
+            args = trainer_call_kwargs["args"]
+            assert type(args) is TRLSFTConfig
+            assert (args.dataset_text_field, args.max_length) == ("text", 512)
+            assert (args.eval_strategy, args.load_best_model_at_end) == ("no", False)
 
     @pytest.mark.asyncio
     async def test_validation_split_for_large_dataset(self):
@@ -163,15 +183,21 @@ class TestValidationSplit:
             assert len(train_call_args) == split_idx  # 135
             assert len(val_call_args) == 150 - split_idx  # 15
 
-            # SFTTrainer must have been constructed with a real eval_dataset.
+            # SFTTrainer must have been constructed with the validation split.
             assert mock_sft_trainer.called
             trainer_call_kwargs = mock_sft_trainer.call_args[1]
-            assert trainer_call_kwargs.get("eval_dataset") is not None
+            assert sorted(trainer_call_kwargs) == _SFT_TRAINER_KWARGS
+            assert trainer_call_kwargs["train_dataset"] is mock_train_dataset
+            assert trainer_call_kwargs["eval_dataset"] is mock_val_dataset
+            args = trainer_call_kwargs["args"]
+            assert type(args) is TRLSFTConfig
+            assert (args.eval_strategy, args.load_best_model_at_end) == ("steps", True)
+            assert args.metric_for_best_model == "eval_loss"
 
 
 @pytest.mark.unit
-class TestLoRAFallback:
-    """Test LoRA fallback logic for SFT trainer"""
+class TestLoRAApplication:
+    """LoRA application for the SFT trainer"""
 
     @pytest.mark.asyncio
     async def test_lora_success_path(self):
@@ -232,65 +258,57 @@ class TestLoRAFallback:
             mock_peft_model.print_trainable_parameters.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_lora_fallback_on_error(self, caplog):
-        """Test that when LoRA fails, it logs a warning and continues with full fine-tuning"""
+    async def test_lora_failure_raises_instead_of_full_finetuning(
+        self, tiny_causal_lm_dir, tmp_path
+    ):
+        """A model PEFT cannot attach to fails the run; it never trains in full."""
+        output_dir = tmp_path / "adapter"
         finetuner = SFTFinetuner(
-            base_model="HuggingFaceTB/SmolLM-135M", output_dir="/tmp/output"
+            base_model=str(tiny_causal_lm_dir), output_dir=str(output_dir)
         )
+        dataset = [{"text": f"hello world {i}"} for i in range(4)]
+        config = {
+            "use_lora": True,
+            "target_modules": ["gate_attn_proj"],
+            "fp16": False,
+            "epochs": 1,
+        }
 
-        dataset = [{"text": f"Example {i}"} for i in range(50)]
-        config = {"use_lora": True, "epochs": 1, "learning_rate": 2e-4}
-
-        # Mock all dependencies
-        mock_model = MagicMock()
-        mock_model.config.eos_token_id = 0
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.eos_token = "<eos>"
-        mock_tokenizer.pad_token = None
-        mock_dataset = MagicMock()
-        mock_trainer = MagicMock()
-        mock_train_result = MagicMock()
-        mock_train_result.metrics = {"train_loss": 0.5}
-        mock_trainer.train.return_value = mock_train_result
-
-        with (
-            patch("transformers.AutoModelForCausalLM") as mock_model_cls,
-            patch("transformers.AutoTokenizer") as mock_tokenizer_cls,
-            patch("datasets.Dataset.from_list") as mock_from_list,
-            patch("peft.LoraConfig"),
-            patch(
-                "peft.get_peft_model", side_effect=Exception("LoRA not supported")
-            ) as mock_get_peft_model_func,
-            patch("trl.SFTTrainer", return_value=mock_trainer) as mock_sft_trainer,
-            patch("pathlib.Path.mkdir"),
-            caplog.at_level("WARNING"),
-        ):
-            mock_model_cls.from_pretrained.return_value = mock_model
-            mock_tokenizer_cls.from_pretrained.return_value = mock_tokenizer
-            mock_from_list.return_value = mock_dataset
-
-            # No try/except: _train_local must run to completion against these
-            # mocks. A swallowed exception here hid the evaluation_strategy
-            # TypeError (transformers renamed it) for the whole local-train path.
+        with pytest.raises(LoRAApplicationError) as exc_info:
             await finetuner._train_local(dataset, config)
 
-            # Verify get_peft_model was called (and raised exception)
-            mock_get_peft_model_func.assert_called_once()
+        assert str(exc_info.value) == (
+            f"LoRA could not be applied to {tiny_causal_lm_dir} with "
+            "target_modules=['gate_attn_proj']; set use_lora=False to "
+            "fine-tune the full model"
+        )
+        assert type(exc_info.value.__cause__) is ValueError
+        assert str(exc_info.value.__cause__) == (
+            "Target modules {'gate_attn_proj'} not found in the base model. "
+            "Please check the target modules and try again."
+        )
+        assert not output_dir.exists()
 
-            # Verify warning was logged
-            assert any(
-                "Failed to apply LoRA" in record.message for record in caplog.records
-            )
-            assert any(
-                "continuing with full fine-tuning" in record.message
-                for record in caplog.records
-            )
+    @pytest.mark.asyncio
+    async def test_default_targets_on_fused_attention_model_raise(
+        self, tiny_gpt2_dir, tmp_path
+    ):
+        """GPT-2 has no q/k/v/o projections, so the default targets cannot attach."""
+        output_dir = tmp_path / "adapter"
+        finetuner = SFTFinetuner(
+            base_model=str(tiny_gpt2_dir), output_dir=str(output_dir)
+        )
 
-            # SFTTrainer must have been constructed with the base model (LoRA
-            # failed, so training continues without the PEFT wrapper).
-            assert mock_sft_trainer.called
-            trainer_call_kwargs = mock_sft_trainer.call_args[1]
-            assert trainer_call_kwargs.get("model") == mock_model
+        with pytest.raises(LoRAApplicationError) as exc_info:
+            await finetuner._train_local([{"text": "hello world"}], {"fp16": False})
+
+        assert str(exc_info.value) == (
+            f"LoRA could not be applied to {tiny_gpt2_dir} with "
+            "target_modules=['q_proj', 'v_proj', 'k_proj', 'o_proj']; "
+            "set use_lora=False to fine-tune the full model"
+        )
+        assert type(exc_info.value.__cause__) is ValueError
+        assert not output_dir.exists()
 
     @pytest.mark.asyncio
     async def test_lora_disabled_via_config(self):
@@ -342,3 +360,87 @@ class TestLoRAFallback:
             assert mock_sft_trainer.called
             trainer_call_kwargs = mock_sft_trainer.call_args[1]
             assert trainer_call_kwargs.get("model") == mock_model
+
+
+@pytest.mark.unit
+class TestRealTraining:
+    """The local path builds the real trl SFTTrainer and trains a LoRA adapter."""
+
+    @pytest.mark.asyncio
+    async def test_one_step_trains_and_saves_lora_adapter(
+        self, tiny_causal_lm_dir, tmp_path, one_step_lora_run
+    ):
+        output_dir = tmp_path / "adapter"
+        finetuner = SFTFinetuner(
+            base_model=str(tiny_causal_lm_dir), output_dir=str(output_dir)
+        )
+        dataset = [{"text": "hello world"}, {"text": "world hello"}]
+        config = {
+            "use_lora": True,
+            "fp16": False,
+            "epochs": 1,
+            "batch_size": 2,
+            "gradient_accumulation_steps": 1,
+            "warmup_steps": 0,
+            "logging_steps": 1,
+            "max_seq_length": 8,
+        }
+
+        result = await finetuner._train_local(dataset, config)
+
+        assert result["adapter_path"] == str(output_dir)
+        args = one_step_lora_run(output_dir, tiny_causal_lm_dir)
+        assert type(args).__module__ == "trl.trainer.sft_config"
+        assert type(args).__name__ == "SFTConfig"
+        assert (args.dataset_text_field, args.max_length) == ("text", 8)
+        assert (args.fp16, args.bf16) == (False, False)
+        train_loss = result["metrics"].pop("train_loss")
+        assert math.isfinite(train_loss)
+        assert result["metrics"] == {
+            "train_samples": 2,
+            "total_examples": 2,
+            "train_examples": 2,
+            "epochs": 1,
+            "batch_size": 2,
+            "learning_rate": 2e-4,
+            "max_seq_length": 8,
+            "used_validation_split": False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_validation_split_reports_the_rows_each_side_used(
+        self, tiny_causal_lm_dir, tmp_path
+    ):
+        """110 rows split 99/11; one step covers all 99 training rows."""
+        finetuner = SFTFinetuner(
+            base_model=str(tiny_causal_lm_dir), output_dir=str(tmp_path / "adapter")
+        )
+        dataset = [{"text": "hello world"} for _ in range(110)]
+        config = {
+            "use_lora": True,
+            "fp16": False,
+            "epochs": 1,
+            "batch_size": 99,
+            "gradient_accumulation_steps": 1,
+            "warmup_steps": 0,
+            "logging_steps": 1,
+            "max_seq_length": 8,
+        }
+
+        result = await finetuner._train_local(dataset, config)
+
+        metrics = result["metrics"]
+        assert math.isfinite(metrics.pop("train_loss"))
+        assert math.isfinite(metrics.pop("eval_loss"))
+        assert metrics == {
+            "train_samples": 99,
+            "total_examples": 110,
+            "train_examples": 99,
+            "epochs": 1,
+            "batch_size": 99,
+            "learning_rate": 2e-4,
+            "max_seq_length": 8,
+            "eval_samples": 11,
+            "val_examples": 11,
+            "used_validation_split": True,
+        }

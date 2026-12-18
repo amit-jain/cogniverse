@@ -17,21 +17,22 @@
 5. [RLM Options](#rlm-options)
 6. [Agent Mixins](#agent-mixins)
 7. [Registries](#registries)
-8. [Memory Management](#memory-management)
-9. [Query Encoding](#query-encoding)
-10. [Event System](#event-system)
-11. [Durable Execution](#durable-execution)
-12. [Approval Interfaces](#approval-interfaces)
-13. [Media Access](#media-access)
-14. [Configuration](#configuration)
-15. [Usage Examples](#usage-examples)
-16. [Architecture Position](#architecture-position)
-17. [Testing](#testing)
-18. [Cache Subsystem](#cache-subsystem)
-19. [Utility Modules](#utility-modules)
-20. [VLM Interface](#vlm-interface)
-21. [Model Loaders](#model-loaders)
-22. [Backend Factory & Profile Validation](#backend-factory-profile-validation)
+8. [Adapters](#adapters-adapters)
+9. [Memory Management](#memory-management)
+10. [Query Encoding](#query-encoding)
+11. [Event System](#event-system)
+12. [Durable Execution](#durable-execution)
+13. [Approval Interfaces](#approval-interfaces)
+14. [Media Access](#media-access)
+15. [Configuration](#configuration)
+16. [Usage Examples](#usage-examples)
+17. [Architecture Position](#architecture-position)
+18. [Testing](#testing)
+19. [Cache Subsystem](#cache-subsystem)
+20. [Utility Modules](#utility-modules)
+21. [VLM Interface](#vlm-interface)
+22. [Model Loaders](#model-loaders)
+23. [Backend Factory & Profile Validation](#backend-factory-profile-validation)
 
 ---
 
@@ -70,6 +71,11 @@ cogniverse_core/
 │   ├── interfaces.py            # ApprovalStatus, ReviewItem, ReviewDecision, ApprovalBatch,
 │   │                             # ConfidenceExtractor, FeedbackHandler, ApprovalStorage
 │   └── training_schema.py       # Exact approved synthetic supervision contracts
+├── adapters/                    # Trained adapter registry, storage, inference lookup
+│   ├── adapter_registry.py      # AdapterRegistry, generate_adapter_id
+│   ├── inference.py             # AdapterInfo, active-adapter lookup, resolve_adapter_path
+│   ├── models.py                # AdapterMetadata
+│   └── storage.py               # Local / Hugging Face / S3 / Modal adapter storage
 ├── registries/                  # Component registries
 │   ├── agent_registry.py        # Agent class registration
 │   ├── backend_registry.py      # Backend provider registration
@@ -77,8 +83,8 @@ cogniverse_core/
 │   ├── schema_deploy_lease.py   # Cross-process lease on the application package
 │   ├── adapter_store_registry.py # AdapterStoreRegistry (entry-point auto-discovery)
 │   ├── workflow_store_registry.py # WorkflowStoreRegistry (entry-point auto-discovery)
-│   ├── exceptions.py            # Registry exceptions
-│   └── registry.py              # Base registry class
+│   ├── ingestion_strategy_registry.py # IngestionStrategyRegistry (entry-point auto-discovery)
+│   └── exceptions.py            # Registry exceptions
 ├── memory/                      # Memory system
 │   ├── manager.py               # Mem0MemoryManager (add_memory, search_memory, drop_session, lifecycle tick)
 │   ├── schema.py                # KnowledgeSchema, KnowledgeRegistry, Retention, Sensitivity, Pinnable, ContradictionPolicy
@@ -98,11 +104,12 @@ cogniverse_core/
 │   ├── models/                  # Model loaders (see Model Loaders section)
 │   ├── media/                   # Media access abstraction (see Media Access section)
 │   ├── utils/                   # Utility functions (see Utility Modules section)
-│   ├── tenant_utils.py          # Re-exports foundation tenant helpers; hosts assert_tenant_exists and tenant deletion markers
+│   ├── tenant_utils.py          # Re-exports foundation tenant helpers; hosts tenant deletion markers
 │   ├── dspy_module_registry.py  # Re-exports foundation DSPyModuleRegistry / DSPyOptimizerRegistry
 │   ├── dynamic_dspy_mixin.py    # Dynamic DSPy mixin
 │   ├── health_mixin.py          # Health check mixin
 │   ├── agent_models.py          # AgentEndpoint and shared agent models
+│   ├── router_vocabulary.py     # Router sources, query kinds and query_style()
 │   └── vlm_interface.py         # Vision Language Model interface
 ├── events/                      # Real-time event notification system (see Event System section)
 │   ├── types.py                 # Event type definitions (StatusEvent, ProgressEvent, etc.)
@@ -112,8 +119,14 @@ cogniverse_core/
 ├── durable/                     # Durable execution for long-running workflows (see Durable Execution section)
 │   ├── pipeline_checkpoint.py   # PipelineCheckpoint / PipelineCheckpointStatus / PipelineCheckpointConfig
 │   └── pipeline_checkpoint_storage.py # PipelineCheckpointStorage (span persist + resume lookup)
+├── messaging.py                 # In-pod inbound session queues + outbound delivery queue
+├── messaging_redis.py           # Redis-backed cross-pod variants + resolve_inbound_queue_registry
+├── redis_client.py              # Process-wide redis.asyncio pool (get_redis / close_redis)
+├── ingestion/                   # Ingestion failure contract (see Ingestion Exceptions section)
+│   └── exceptions.py            # PipelineException hierarchy, segment failure records, is_transient_failure
 ├── query/                       # Query encoding utilities (see Query Encoding section)
-│   └── encoders.py              # QueryEncoder implementations + QueryEncoderFactory
+│   ├── encoders.py              # QueryEncoder implementations + QueryEncoderFactory
+│   └── serving_pause.py         # Services an optimization run has stopped
 ├── factories/                   # Factory classes
 │   └── backend_factory.py       # BackendFactory for creating backend instances
 ├── interfaces/                  # Protocol interfaces (re-exports, no local classes)
@@ -409,10 +422,10 @@ def initialize_memory(
     embedder_base_url: str,          # Required — DenseOn /v1/embeddings endpoint
     *,
     llm_model: str,                  # Required — no fallback default
+    llm_base_url: str,               # Required — the chat model's api_base
     backend_host: str = "localhost",
     backend_port: int = 8080,
     embedding_model: str = "lightonai/DenseOn",
-    llm_base_url: str = "http://localhost:11434",
     llm_api_key: Optional[str] = None,
     config_manager=None,             # Required for schema deployment
     schema_loader=None,              # Required for schema templates
@@ -914,7 +927,7 @@ by tenant and schema name. `refusal` is the recorded refusal when it was
 recorded for the definition shipped now, else `None`: the migration has not
 reached the schema yet. A registry or refusal read failure raises.
 
-### AdapterStoreRegistry / WorkflowStoreRegistry
+### AdapterStoreRegistry / WorkflowStoreRegistry / IngestionStrategyRegistry
 
 Thin subclasses of `cogniverse_foundation.registry.EntryPointRegistry` that
 auto-discover implementations registered via Python entry points, so
@@ -929,12 +942,160 @@ from cogniverse_core.registries import AdapterStoreRegistry, WorkflowStoreRegist
 #
 #   [project.entry-points."cogniverse.workflow.stores"]
 #   telemetry = "cogniverse_agents.workflow.telemetry_workflow_store:TelemetryWorkflowStore"
+#
+#   [project.entry-points."cogniverse.ingestion.strategies"]
+#   FrameSegmentationStrategy = "cogniverse_runtime.ingestion.strategies:FrameSegmentationStrategy"
 
 adapter_store = AdapterStoreRegistry.get(
     name="vespa", config={"backend_url": "http://localhost", "backend_port": 8080}
 )
 workflow_store = WorkflowStoreRegistry.get(
     name="telemetry", config={"telemetry_provider": telemetry_provider}
+)
+```
+
+`IngestionStrategyRegistry` (`registries/ingestion_strategy_registry.py`)
+holds classes, not instances: the runtime registers each ingestion strategy
+class under its class name, and `ProfileValidator` checks a profile's
+`strategies.<kind>.class` with `IngestionStrategyRegistry.is_available(name)`.
+
+---
+
+## Adapters (`adapters/`)
+
+`cogniverse_core.adapters` records trained LoRA adapters, stores their
+weights, and resolves the active adapter for inference. The finetuning
+orchestrator registers and uploads adapters through it; agents read the
+tenant's active adapter through it (`cogniverse_agents.adapter_loader`,
+`TextAnalysisAgent`). Metadata persists in the `AdapterStore` that
+`AdapterStoreRegistry` resolves from the bootstrap backend. Every
+third-party client a storage scheme needs (`huggingface_hub`, `boto3`,
+`modal`) is imported when that scheme is used, not at module import.
+
+### Registry model
+
+`AdapterMetadata` fields are:
+
+```text
+adapter_id: str
+tenant_id: str
+name: str
+version: str
+base_model: str
+model_type: Literal["llm", "embedding", "classifier"]
+agent_type: Optional[str]
+training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn", "classifier_lora"]
+adapter_path: str
+adapter_uri: Optional[str] = None
+status: Literal["active", "inactive", "deprecated"] = "inactive"
+is_active: bool = False
+metrics: Dict[str, Any] = {}
+training_config: Dict[str, Any] = {}
+experiment_run_id: Optional[str] = None
+created_at: datetime = current UTC time
+updated_at: datetime = current UTC time
+```
+
+Any other `model_type` or `training_method` raises `ValueError`, and
+`from_vespa_doc` raises `KeyError` for a stored document missing either. It
+exposes `to_vespa_doc()`, `from_vespa_doc(doc)`, and `get_effective_uri()`.
+`generate_adapter_id()` creates registry identifiers.
+
+`AdapterRegistry(store: Optional[Any] = None)` exposes:
+
+```text
+register_adapter(tenant_id, name, version, base_model, model_type,
+                 training_method, adapter_path, agent_type=None,
+                 adapter_uri=None, metrics=None, training_config=None,
+                 experiment_run_id=None) -> str
+get_adapter(adapter_id) -> Optional[AdapterMetadata]
+list_adapters(tenant_id, agent_type=None, status=None, model_type=None)
+get_active_adapter(tenant_id, agent_type)
+activate_adapter(adapter_id)
+deactivate_adapter(adapter_id)
+deprecate_adapter(adapter_id)
+delete_adapter(adapter_id)
+get_latest_version(tenant_id, name, agent_type=None)
+get_stats()
+health_check()
+```
+
+```python
+from cogniverse_core.adapters import AdapterRegistry
+
+
+def register_routing_adapter(
+    registry: AdapterRegistry,
+    adapter_path: str,
+) -> str:
+    return registry.register_adapter(
+        tenant_id="acme",
+        name="sft_routing",
+        version="1.0.0",
+        base_model="HuggingFaceTB/SmolLM-135M",
+        model_type="llm",
+        training_method="sft",
+        adapter_path=adapter_path,
+        agent_type="routing",
+        metrics={"train_loss": 0.42},
+    )
+```
+
+### Storage
+
+`AdapterStorage` defines `upload(local_path, destination_uri)`,
+`download(source_uri, local_path)`, and `exists(uri)`. Implementations are
+`LocalStorage`, `HuggingFaceStorage(token=None)`, `S3Storage` (configured via
+`S3StorageConfig`), and `ModalVolumeStorage`.
+
+```text
+get_storage_backend(uri: str, **kwargs) -> AdapterStorage
+upload_adapter(local_path: str, destination_uri: str,
+               token: Optional[str] = None) -> str
+download_adapter(source_uri: str, local_path: str) -> str
+adapter_exists(uri: str) -> bool
+```
+
+The adapter storage factory implements plain paths/`file://`, `hf://`,
+`s3://`, and `modal://`; other schemes raise `ValueError`.
+`get_storage_backend()` builds an `s3://` backend from its `endpoint_url`,
+`access_key`, `secret_key` and `region` kwargs, each falling back to the
+connection set by `configure_adapter_storage_defaults(S3StorageConfig)`
+(read back with `configured_adapter_storage_defaults()`). Process entrypoints
+set it from `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`
+through `configure_runtime_library_defaults`; the module reads no
+environment.
+
+### Inference helpers
+
+`AdapterInfo` contains `adapter_id`, `name`, `version`, `base_model`,
+`adapter_uri`, and `adapter_path`.
+
+```text
+get_active_adapter_for_inference(tenant_id, agent_type)
+    -> Optional[AdapterInfo]
+list_available_adapters(tenant_id, agent_type=None, model_type=None)
+    -> list[AdapterInfo]
+resolve_adapter_path(adapter_uri, cache_dir) -> str
+```
+
+Only genuine absence returns `None` or an empty list; registry failures
+propagate. `resolve_adapter_path` returns plain paths and `file://` paths
+directly, and downloads `hf://`, `s3://`, and `modal://` URIs under
+`cache_dir`. `gs://` raises `ValueError`.
+
+vLLM is an external runtime dependency, not a dependency of this package. Its
+LoRA call shape is illustrated here rather than presented as an in-package
+executable example:
+
+```text
+from vllm import LLM
+from vllm.lora.request import LoRARequest
+
+llm = LLM(model=adapter.base_model, enable_lora=True)
+outputs = llm.generate(
+    prompts,
+    lora_request=LoRARequest("routing-adapter", 1, local_adapter_path),
 )
 ```
 
@@ -969,7 +1130,7 @@ QueryEncoderFactory.get_supported_profiles(config=system_config)
 | `ColPaliFamilyQueryEncoder` | ColPali, ColQwen, ColSmol | 320-d patch multi-vector; local or remote (`inference_service_url`) |
 | `ColPaliQueryEncoder(...)` / `ColQwenQueryEncoder(...)` | — | Thin factory functions over `ColPaliFamilyQueryEncoder` with `model_loader="colpali"`/`"colqwen"` |
 | `ClapTextQueryEncoder` | CLAP | Single-vector 512-d; remote via the `clap_embed` sidecar's `/embed/text`; text in the space of the stored acoustic embeddings |
-| `EmbeddingGemma2QueryEncoder` | EmbeddingGemma 2 | Single-vector 768-d; remote via `vllm_omni_embed` with the `task: search result | query: ` prompt; built for `model_loader: embeddinggemma2` profiles and as the service text encoder for fields `vllm_omni_embed` embeds |
+| `EmbeddingGemma2QueryEncoder` | EmbeddingGemma 2 | Single-vector 768-d; remote via `vllm_omni_embed` with the `task: search result | query: ` prompt; built for `model_loader: embeddinggemma2` profiles and as the service text encoder for fields `vllm_omni_embed` embeds; `encode_image(image)` embeds a query photo (sent as PNG) for photo-to-photo search |
 
 `QueryEncoderFactory.create_for_profile(profile, profile_config, config)` is
 the one place a profile becomes a query encoder; `create_encoder` looks the
@@ -1011,6 +1172,17 @@ as the `/search` path does.
   its inference service did not serve the request. Carries `profile`,
   `service` (the name the profile configures) and `endpoint` (the resolved
   sidecar URL), and chains the underlying failure.
+
+`query/serving_pause.py` records which inference services an optimization run
+has stopped to make room for the on-demand teacher, in the config store
+(system tenant, scope `SYSTEM`, service `serving_pause`, key `optimization`):
+`record_serving_pause(store, run, services)` and `clear_serving_pause(store)`
+are called by `optimization_cli --mode pause-serving | resume-serving`;
+`current_serving_pause(store)` returns a `ServingPause(run, services)` or
+`None` and raises when the store cannot be read. The search agent turns an
+`EncoderUnavailableError` whose service is paused into `ServingPausedError`
+(`profile`, `service`, `run`), whose message says the profile is paused for
+that run.
 
 `VespaSearchBackend.search` raises these when it builds or calls the encoder a
 profile declares, so a sidecar outage is never reported as a missing
@@ -1136,7 +1308,19 @@ examples consumed by optimization and finetuning. It accepts only the canonical
 agent types, rejects surrounding whitespace rather than normalizing labels, and
 checks semantic supervision: entity relationships reference exact entity text,
 profile selections belong to the offered profile set with known modality and
-complexity labels, and query enhancements contain the complete observed output.
+complexity labels, query enhancements contain the complete observed output, and
+`gateway_router` labels are one of `ROUTER_SOURCES`.
+
+`common/router_vocabulary.py` is the router's vocabulary, shared by the
+gateway, the synthetic generator and the trainer: `RouterSource`/`ROUTER_SOURCES`
+(`video`, `image`, `audio`, `document`, `code`, `wiki`: the profile types a
+tenant's sources are), `QueryKind`/`QUERY_KINDS` (`question`,
+`short_phrase`, `request`, `description`) and `QueryStyle`/`QUERY_STYLES` with
+`query_style(query)`: `question` when the query ends with "?" or opens with an
+interrogative, `phrase` when it is at most four words, else `description`.
+`ROUTER_INSTRUCTION`, `ROUTER_CRITERIA` and `ROUTER_QUERY_PREFIX` (`"search: "`,
+put before every query the router's adapters see, in training and serving)
+are the router's prompt.
 
 ```python
 from cogniverse_core.approval import (
@@ -1223,7 +1407,7 @@ memory.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -1286,7 +1470,8 @@ sentence-transformers prompt prefix (`query: ` / `document: `) and
 `normalize_embeddings=True` that the model ships with are restored
 client-side over `/v1/embeddings`. Mem0's `memory_action` selects the
 prompt: `search` embeds a query, `add`/`update` (and any unspecified
-action) embed a document. Without this adapter, stored memory vectors
+action) embed a document. A document embed is bounded by
+`MEM0_EMBED_TIMEOUT_S` (60 s); a query embed by the shared query-encode bound. Without this adapter, stored memory vectors
 would silently change value and drift Mem0's `closeness` ranking against
 existing `agent_memories` rows.
 
@@ -2145,6 +2330,39 @@ result = await vlm.analyze_visual_content(
 
 ---
 
+## Session Messaging
+
+`cogniverse_core/messaging.py` holds the per-session inbound queues
+(`InboundMessage`, `InboundQueue`, `InboundQueueRegistry`,
+`get_inbound_queue_registry()`) and the outbound delivery queue
+(`OutboundMessage`, `OutboundQueue`, `get_outbound_queue()`);
+`cogniverse_core/messaging_redis.py` holds their Redis-backed cross-pod
+variants. `await resolve_inbound_queue_registry(redis_url)` returns the
+Redis-backed registry singleton for a non-empty URL and the in-pod singleton
+for an empty one; the runtime's `POST /agents/{name}/message` route and
+`OrchestratorAgent` both resolve through it, so a session the orchestrator
+registers is the one the route enqueues into. Both Redis singletons use the
+process-wide pool from `cogniverse_core/redis_client.py` (`get_redis(url)`,
+`close_redis()`), which the ingestion queue shares. The runtime guide
+(`docs/modules/runtime.md`, "Inbound messaging") describes the Redis state.
+
+---
+
+## Ingestion Exceptions
+
+`cogniverse_core/ingestion/exceptions.py` holds the failure contract the
+runtime's ingestion pipeline and core's model clients share. `PipelineException(message,
+context)` appends its context to `str()`; `ContentProcessingError`,
+`EmbeddingGenerationError` (whose `segment_id` names the failed segment),
+`BackendError` and `ProcessorError` subclass it, and the `wrap_*_error`
+helpers build each from a caught exception. `failure_record`,
+`segment_failure` and `describe_segment_failures` build and render the
+per-segment failures a run reports. `is_transient_failure(error)` is true when
+a transport error, a timeout or an HTTP 5xx sits in the error's cause chain;
+an HTTP 4xx and everything else are permanent.
+
+---
+
 ## Model Loaders
 
 **Location:** `common/models/`
@@ -2201,38 +2419,101 @@ is_remote_only_model("TomoroAI/tomoro-colqwen3-embed-4b")  # True
 | `colpali` | `ColPaliModelLoader` | `RemoteColPaliLoader` |
 | `colqwen` | `ColQwenModelLoader` | `RemoteColPaliLoader` |
 | `embeddinggemma2` | — (remote only) | `RemoteEmbeddingGemma2Loader` |
+| `pplx_embed` | — (remote only) | `RemotePplxEmbedLoader` |
 | `colbert` | `ColBERTModelLoader` | `RemoteColBERTLoader` |
 | `whisper` | — | `RemoteWhisperLoader` |
 
 Remote loaders are selected when `remote_inference_url` is set in config.
-`RemoteWhisperLoader`'s wrapper transcribes through the chunked client below and
-returns `text`, `language`, `duration` and `segments`.
+`RemoteWhisperLoader` also requires `voice_detection_url` in its config. Its
+wrapper transcribes through the chunked client below and returns `text`,
+`language`, `duration`, `segments`, `voice_chunks` and `dropped_chunks`.
 Remote loader cache keys
 include a one-way fingerprint of the exact credential snapshot used to
 construct the client. A custom endpoint key or rotated Modal environment key
 therefore cannot reuse a client authenticated with another key. A config's
-`modalities` are part of the key too, so the EmbeddingGemma 2 audio and video
-profiles on one service keep separate wrappers.
+`modalities` are part of the key too, so the EmbeddingGemma 2 audio, video and
+image profiles on one service keep separate wrappers.
 
 **ColQwen3/Tomoro is remote-only.** `TomoroAI/tomoro-colqwen3-embed-4b`
-(architecture `qwen3_vl`) has no in-process loader: the pinned
-`transformers` (4.56.2, capped by pylate) lacks `qwen3_vl` support and
-`colpali_engine` mis-maps it to `idefics3`. Constructing the local
+(architecture `qwen3_vl`) is served by vLLM only and has no in-process
+loader. Constructing the local
 `ColPaliModelLoader`/`ColQwenModelLoader` (or the corresponding query
 encoder) for such a model without `remote_inference_url` raises a clear
 `RuntimeError` directing the operator to serve via vLLM and set
 `inference_service_url` (profile `inference_services.embedding`).
 
+### In-process transcription (audio_transcriber.py)
+
+`AudioTranscriber(model_size="base", device=None)` transcribes a file with
+faster-whisper (installed by the `cogniverse-runtime[whisper-local]` extra),
+loading the model on first use. `transcribe_audio(video_path, output_dir=None)`
+returns `video_id`, `video_path`, `language`, `language_probability`,
+`duration`, `segments`, `full_text`, `processing_time_seconds` and
+`created_at`, and writes the same JSON to `transcripts/<video_id>.json` under
+`output_dir` (the OutputManager's processing dir when unset). A failed
+transcription returns `video_id`, `video_path`, `error` and `created_at`.
+`AudioAnalysisAgent` uses it when no `whisper_endpoint` is configured.
+
+### Audio embeddings (audio_embedding_generator.py)
+
+`AudioEmbeddingGenerator(clap_model="laion/clap-htsat-unfused",
+semantic_model=None, clap_endpoint_url=None, clap_headers=None)` produces the
+512-dimension CLAP acoustic embedding (`generate_acoustic_embedding`) through
+the `clap_embed` service when `clap_endpoint_url` is set, otherwise in process
+with `transformers` (loaded on first use), and the 768-dimension semantic
+embedding of a transcript (`generate_semantic_embedding`) through the shared
+semantic embedder. A failed or blank-text semantic embedding raises
+`cogniverse_core.ingestion.exceptions.EmbeddingGenerationError`, never a zero
+vector. The runtime's `EmbeddingGeneratorImpl` uses it for audio segments and
+`AudioAnalysisAgent` for audio search.
+
 ### Chunked Whisper transcription (whisper_transcription.py)
 
-`transcribe_in_chunks(samples, transcribe_chunk, *, language, source, logger)`
-sends 16 kHz mono PCM16 audio to an OpenAI-compatible Whisper endpoint chunk by
-chunk and merges the answers into `full_text`, `language`, `duration` and
-`segments` (times from the start of the audio). Every remote Whisper client
-goes through it: `AudioProcessor`, `AudioAnalysisAgent` and
-`RemoteWhisperLoader`. `transcribe_chunk(chunk, language, timestamps,
-temperature)` sends one request with `response_format(timestamps)` and
-`sampling_fields(temperature)` (`temperature`, and `seed` = `SAMPLING_SEED`).
+`transcribe_in_chunks(samples, transcribe_chunk, detect_voice, *, language,
+source, logger, drop_garbled=False)` sends 16 kHz mono PCM16 audio to an
+OpenAI-compatible Whisper endpoint chunk by chunk and merges the answers into
+`full_text`, `language`, `duration` and `segments` (times from the start of the
+audio). Every remote Whisper client goes through it: `AudioProcessor`,
+`AudioAnalysisAgent` and `RemoteWhisperLoader`. `transcribe_chunk(chunk,
+language, timestamps, temperature)` sends one request with
+`response_format(timestamps)` and `sampling_fields(temperature)`
+(`temperature`, and `seed` = `SAMPLING_SEED`).
+
+`detect_voice(chunk)` returns a `VoiceHeard(heard, voiced_s, clear_s,
+event_share)` and decides what happens to the chunk:
+
+| `heard` | The chunk |
+|---|---|
+| `none` | is never sent to Whisper |
+| `voice` | is transcribed; with no usable answer it is left out and listed |
+| `speech` | is transcribed; an empty answer raises `EmptyTranscriptError`, a looping one `GarbledTranscriptError` |
+
+The result lists every chunk under `voice_chunks` (`chunk_index`, `start_s`,
+`end_s`, `heard`) and every chunk sent that has no text under `dropped_chunks`
+(the same fields with `reason` and the `compression_ratios` of its loops).
+`reason` is `garbled` or `empty` for a chunk with no usable answer and
+`not_speech` for one whose answers were judged not speech. `language` comes from the chunks kept; it
+is `unknown` when none is and no language was named.
+
+### Voice detection client (voice_detection.py)
+
+`remote_voice_detector(endpoint, headers, *, post=None, timeout_s=None)` returns
+a `RemoteVoiceDetector`, the `detect_voice` callable for an endpoint serving
+`POST /detect/voice`
+([models-and-inference.md](../operations/models-and-inference.md)). It asks
+once per chunk and waits `VOICE_DETECTION_TIMEOUT_S` (60 s) unless `timeout_s`
+is given; its `rules` holds the `rule` of every answer so far. A transport
+error, a status other than 200 or an answer that is not a level with its
+three measures and a 16-hex-digit `rule` raises `VoiceDetectionError`, naming
+the URL, the chunk and its time range; no answer is never read as `none`. The
+cause is the transport error or a `requests.HTTPError` holding the response,
+so `is_transient_failure` reads a 5xx, a refused connection and a timeout as
+an outage and a 4xx or a malformed answer as permanent.
+
+`voice_detection_rule(endpoint, headers, *, get=None, timeout_s=None)` returns
+the `rule` of `GET /detect/voice/rule`, waiting `VOICE_RULE_TIMEOUT_S` (60 s)
+unless `timeout_s` is given. A request that fails or is answered with anything
+else raises `VoiceRuleError` with the same causes.
 
 - `split_for_whisper(samples)` cuts where vLLM's Whisper server cuts a long
   file: audio of at most 30 s is one chunk; longer audio is cut every 30 s at
@@ -2323,10 +2604,10 @@ temperature)` sends one request with `response_format(timestamps)` and
   with it, fewer than all of them, is that loop cut short and counts as a
   loop.
 - `transcribe_in_chunks(..., drop_garbled=True)` (the ingest path) leaves a
-  chunk raising `GarbledTranscriptError` out of the transcript, logs it at
-  WARNING and lists it under `dropped_chunks` (`chunk_index`, `start_s`,
-  `end_s`, `compression_ratios`); the error is raised only when every chunk
-  raises it. Without it, the error propagates.
+  `speech` chunk raising `GarbledTranscriptError` out of the transcript, logs
+  it at WARNING and lists it under `dropped_chunks`; the error is raised only
+  when every chunk sent came back unusable (a chunk judged not speech was
+  answered). Without it, the error propagates.
 - With no language named, the first chunk's timed answer names it and every
   later request is sent in it, as the server does for a whole file. Chunk texts
   join with a space, or with nothing for `ja` and `zh`.
@@ -2397,11 +2678,15 @@ client = RemoteInferenceClient(
     api_key="..."
 )
 
-# Process images with retry logic
+# Process images; a transport failure or 5xx is retried twice more
 result = client.process_images(
     images=["image1.jpg", pil_image]
 )
 ```
+
+`process_images(images, *, retried=True, **kwargs)` and `process_images_vllm`
+make three attempts; `retried=False` makes one, for ingestion's chunk and
+time-segment embeds, which the ingestion pipeline retries itself.
 
 **Supported providers:**
 
@@ -2409,21 +2694,47 @@ result = client.process_images(
 - Modal (custom deployed models)
 - Custom REST APIs
 
-`RemoteInferenceClient.embed_messages(content, timeout=...)` posts one chat
-message to `vllm_omni_embed`'s `/v1/embeddings` (with `add_special_tokens`)
-and returns the L2-normalized 768-d vector. A 4xx raises `ValueError` at once;
-an unreachable, hung or failing server is retried behind the endpoint breaker
-and then raises `InferenceServiceUnavailableError` naming the service.
+`RemoteInferenceClient.embed_messages(content, timeout=..., retried=True)`
+posts one chat message to `vllm_omni_embed`'s `/v1/embeddings` (with
+`add_special_tokens`) and returns the L2-normalized 768-d vector. A 4xx raises
+`ValueError` at once; an unreachable, hung or failing server raises
+`InferenceServiceUnavailableError` naming the service, behind the endpoint
+breaker — after two more attempts when `retried`, at once with
+`retried=False`.
+
+`RemoteInferenceClient.embed_texts(texts, service=..., timeout=..., retried=True)`
+posts `{"model", "input": texts}` to the service's `/v1/embeddings` and returns
+one float32 row per text in input order, as served (not normalized). Rows are
+matched by `index`, and a reply with a missing row, the wrong width or a
+non-finite value raises `ValueError`. Failures follow `embed_messages`.
+
+### RemotePplxEmbedLoader (model_loaders.py)
+
+Selected by `model_loader: pplx_embed`; remote only, on the `pplx_embed`
+service. `encode(texts, is_query=False)` returns one int8 row per text, the
+model's 8-bit form `pplx_int8(x) = round(tanh(x) * 127)`, sending
+`PPLX_BATCH` (16) texts per request with no prompt; a query is one attempt
+with the query timeout, a document batch is retried with
+`DOCUMENT_ENCODE_TIMEOUT_S`.
+`text_windows(texts)` returns `char_windows(text, PPLX_WINDOW_CHARS)` for each:
+spans of at most 6,000 characters that tile the text, each ending after the
+last whitespace in its final fifth when there is one. `INT8_VECTOR_LOADERS`
+names the loaders whose encoders return 8-bit values.
 
 ### RemoteEmbeddingGemma2Loader (model_loaders.py)
 
 Selected by `model_loader: embeddinggemma2`. The profile's `modalities`
 (`video`, `audio`, or both) decide what `process_video_segment` sends for a
-chunk: the chunk cut to mp4 and/or its audio as 16 kHz mono WAV, with no
-prompt (the model takes task prefixes on text only). `embed_audio_window(path, start, end)` embeds one audio span,
-`embed_audio_clip(path)` a whole clip as the normalized mean of its
+chunk: its frames at one per second (`OMNI_VIDEO_FPS`) as an mp4 without
+audio, and/or its audio as 16 kHz mono WAV, with no prompt (the model takes
+task prefixes on text only). The server reads at most 32 frames of a video
+(`OMNI_MAX_VIDEO_FRAMES`) and drops the rest without an error. `process_video_segment` and `embed_audio_window(path, start, end, retried=False)`, which embeds one audio span, make one attempt: the ingestion pipeline retries a failed segment itself.
+`embed_audio_clip(path)` embeds a whole clip as the normalized mean of its
 `audio_windows` (consecutive spans of at most 10 s), and `embed_text(query)` a
-query with the retrieval prompt.
+query with the retrieval prompt, in one attempt. `embed_image(path)` sends one image's bytes
+as stored, and `embed_image_bytes(data, mime)` encoded bytes it is given, each in
+one attempt; both raise `ValueError` for a profile whose `modalities` lack
+`image`.
 
 ### RemoteGlinerClient (model_loaders.py)
 
@@ -2432,6 +2743,25 @@ threshold)` contract over `/predict_entities`. Modal endpoints use
 `COGNIVERSE_INFERENCE_API_KEY`; non-Modal endpoints use `api_key`.
 Cache keys include a one-way fingerprint of the credential snapshot used to
 construct the client.
+
+### RemoteGliclassClient (model_loaders.py)
+
+`RemoteGliclassClient.classify_questions(texts, questions)` posts every
+`GliclassQuestion(instruction, labels, adapter=None)` about the texts to the
+GLiClass router service's `/classify` in one request and returns one answer
+per question, in order: per text, each label's probability in label order.
+`adapter` is `(adapter_id, adapter_uri)`; None scores with the base model.
+`classify(texts, instruction, labels, adapter=None)` asks one question and
+returns its answer. A reply naming another model or adapter, not holding one
+answer per question, or an answer not holding exactly one
+prediction per text over exactly the labels sent, raises `ValueError`; a 424
+raises `GliclassAdapterUnavailable` (`adapter_id`, `adapter_uri`, `reason`); a
+transport or HTTP failure raises as itself. Texts go in requests of at most
+`GLICLASS_MAX_QUERIES_PER_REQUEST` (16) texts holding at most
+`GLICLASS_MAX_CHARS_PER_REQUEST` (4000) characters, the service's limits, in
+order; a longer text goes alone and the service refuses it. A failed request
+raises rather than returning part of the list.
+`GLICLASS_REQUEST_TIMEOUT_S` bounds each request.
 
 ### RemoteClapClient (model_loaders.py)
 
@@ -2504,7 +2834,7 @@ Sequence: construct the backend (without a registry) -> build or reuse a
 ### ProfileValidator (validation/profile_validator.py)
 
 Validates a `BackendProfileConfig` before it is created or updated — schema
-template existence, importable strategy classes, and consistent profile
+template existence, registered strategy classes, and consistent profile
 settings — so a broken profile fails at admin-API time, not at first search.
 
 ```python
@@ -2514,15 +2844,29 @@ validator = ProfileValidator(config_manager, schema_templates_dir=Path("configs/
 errors = validator.validate_profile(profile, tenant_id="acme", is_update=False)
 ```
 
+A strategy's `class` must be a bare class name registered in the
+`cogniverse.ingestion.strategies` entry-point group; any other value fails
+with `Strategy class '<class>' is not a registered ingestion strategy.
+Registered: [<sorted names>]`.
+
 `VALID_EMBEDDING_TYPES = ["multi_vector", "single_vector"]` are the accepted
 embedding types. Profile types are the types of the shipped profiles in
 `configs/config.json` `backend.profiles`. `model_loader` must be one of
 `model_loaders.EMBEDDING_MODEL_LOADERS` (`colbert`, `colpali`, `colqwen`,
-`embeddinggemma2`), and is required for every type whose shipped profiles all name one,
+`embeddinggemma2`, `pplx_embed`), and is required for every type whose shipped profiles all name one,
 so a profile ingestion cannot embed with is refused at creation.
 `process_type`, when set, must be one of `unified_config.PROCESS_TYPES`
 (`direct_video`, `frame_based`, `video_chunks`), and `extra_config` keys may
-not name a profile field.
+not name a profile field. `default_ranking` must name a rank profile of the
+profile's schema template and is required when the template has several, and
+`search_strategies` must list two or more
+distinct ones (the legs an ensemble search runs for the profile).
+An `embeddinggemma2` profile that embeds video is refused when its
+segmentation can cut a chunk longer than 32 s
+(`model_loaders.longest_segment_seconds`: `segment_duration`, or
+`segment_duration - segment_overlap + 2` when a short remainder joins the
+last chunk) or uses the `global` strategy, since the embedder reads at most
+32 frames of a chunk at 1 fps.
 
 ### FilesystemSchemaLoader (schemas/filesystem_loader.py)
 

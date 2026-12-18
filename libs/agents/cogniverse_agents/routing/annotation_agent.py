@@ -164,6 +164,7 @@ class AnnotationAgent:
         # The runtime writes spans under the canonical tenant project; scope
         # every read the same way regardless of how the caller spelled it.
         tenant_id = canonical_tenant_id(tenant_id)
+        self.tenant_id = tenant_id
 
         if automation_rules is not None:
             thresholds = automation_rules.annotation_thresholds
@@ -358,6 +359,7 @@ class AnnotationAgent:
                 "latency_ms": span_row.get("latency_ms", 0),
             },
             agent_type=agent_type,
+            tenant_id=self.tenant_id,
         )
 
     def _needs_annotation(

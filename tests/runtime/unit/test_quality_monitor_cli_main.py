@@ -19,7 +19,12 @@ from unittest.mock import AsyncMock
 import httpr
 import pytest
 
+from cogniverse_agents.routing.config import (
+    AutomationRulesConfig,
+    OptimizationTriggersConfig,
+)
 from cogniverse_runtime import quality_monitor_cli as qm
+from cogniverse_runtime.quality_monitor import QualityThresholds
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -65,7 +70,14 @@ class _BreakLoop(BaseException):
 
 # The tenant's golden rows the readiness probe uses when main() is not given a
 # seed file; the fixture's readiness stub returns them.
-READINESS_ROWS = ({"query": "ready probe", "expected_videos": ["v1"]},)
+READINESS_ROWS = (
+    {
+        "query": "ready probe",
+        "expected_videos": ["v1"],
+        "modality": "video",
+        "set": "clips",
+    },
+)
 
 # The chart's shared optimization WorkflowTemplate, which every submitted
 # optimization Workflow references.
@@ -73,6 +85,21 @@ TEMPLATE = "cogniverse-optimization-runner"
 
 # The default video profile the fixture's tenant selected.
 SELECTED_PROFILE = "tenant_selected_frames"
+SELECTED_PROFILES = {"video": SELECTED_PROFILE}
+
+PROBE_ROW = {
+    "query": "probe",
+    "expected_videos": ["v1"],
+    "modality": "video",
+    "set": "clips",
+}
+
+
+class _StubConfigManager:
+    """The deployment's config manager main() builds once: its store is where
+    the monitor reads trigger holds."""
+
+    store = object()
 
 
 @pytest.fixture
@@ -96,13 +123,22 @@ def patched(monkeypatch):
         lambda *a, **k: _StubTelemetry(),
     )
     monkeypatch.setattr(
-        "cogniverse_evaluation.quality_monitor.QualityMonitor", _StubMonitor
+        "cogniverse_runtime.quality_monitor.QualityMonitor", _StubMonitor
     )
     monkeypatch.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: None, raising=False
     )
+    monkeypatch.setattr(qm, "_wait_for_runtime_ready", lambda **kwargs: None)
+    monkeypatch.setattr(qm, "_deployment_config_manager", _StubConfigManager)
     monkeypatch.setattr(
-        qm, "_tenant_search_profile", lambda tenant_id: SELECTED_PROFILE
+        qm,
+        "_load_automation_rules",
+        lambda tenant_id, config_manager=None: AutomationRulesConfig(),
+    )
+    monkeypatch.setattr(
+        qm,
+        "_tenant_search_profiles",
+        lambda tenant_id, config_manager: SELECTED_PROFILES,
     )
     _StubMonitor.force_result = {"status": "ok"}
     _StubMonitor.run_exc = None
@@ -112,7 +148,8 @@ def patched(monkeypatch):
     return monkeypatch
 
 
-_BASE = ["--tenant-id", "acme", "--llm-model", "gemma"]
+JUDGE_URL = "http://cogniverse-vllm-llm-student:8000/v1"
+_BASE = ["--tenant-id", "acme", "--llm-model", "gemma", "--llm-base-url", JUDGE_URL]
 
 
 def _main_exit(monkeypatch, argv):
@@ -180,6 +217,25 @@ def test_annotation_feedback_errored_agents_exits_1(patched):
     assert code == 1
 
 
+def test_the_judge_endpoint_reaches_the_monitor(patched):
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    kwargs = _StubMonitor.instances[-1].kwargs
+    assert (kwargs["llm_base_url"], kwargs["llm_model"]) == (JUDGE_URL, "gemma")
+
+
+def test_a_run_without_the_judge_endpoint_exits_2_naming_the_flag(patched, capsys):
+    code = _main_exit(
+        patched, ["--tenant-id", "acme", "--llm-model", "gemma", "--once"]
+    )
+
+    assert code == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "quality_monitor_cli.py: error: the following arguments are required: "
+        "--llm-base-url"
+    )
+    assert _StubMonitor.instances == []
+
+
 def test_once_status_ok_exits_0_and_closes(patched):
     _StubMonitor.force_result = {"status": "ok"}
     code = _main_exit(patched, [*_BASE, "--once"])
@@ -201,22 +257,59 @@ def test_main_waits_for_runtime_search_before_constructing_monitor(patched):
         {
             "runtime_url": "http://localhost:28000",
             "tenant_id": "acme:acme",
-            "search_profile": SELECTED_PROFILE,
+            "search_profiles": SELECTED_PROFILES,
             "golden_queries": expected_queries,
             "timeout_seconds": 300.0,
             "poll_interval_seconds": 2.0,
         }
     ]
-    assert _StubMonitor.instances[-1].kwargs["search_profile"] == SELECTED_PROFILE
+    assert _StubMonitor.instances[-1].kwargs["search_profiles"] == SELECTED_PROFILES
+    assert (
+        _StubMonitor.instances[-1].kwargs["trigger_hold_store"]
+        is _StubConfigManager.store
+    )
+    assert _StubMonitor.instances[-1].kwargs["thresholds"] == QualityThresholds()
 
 
-def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eval(
-    patched, caplog
+def test_the_monitor_runs_on_the_tenants_written_answer_floor(patched):
+    """The floor comes from the tenant's ``automation_rules``, read through
+    the config manager main() built."""
+    read = []
+
+    def rules(tenant_id, config_manager=None):
+        read.append((tenant_id, config_manager))
+        return AutomationRulesConfig(
+            optimization_triggers=OptimizationTriggersConfig(
+                cited_answer_accept_floor=0.8
+            )
+        )
+
+    patched.setattr(qm, "_load_automation_rules", rules)
+
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    [(tenant_id, config_manager)] = read
+    assert tenant_id == "acme:acme"
+    assert isinstance(config_manager, _StubConfigManager)
+    assert _StubMonitor.instances[-1].kwargs["thresholds"] == QualityThresholds(
+        cited_answer_accept_floor=0.8
+    )
+
+
+@pytest.mark.parametrize(
+    "selected,unprofiled",
+    [({}, "['video']"), ({"image": "acme_photos"}, "['video']")],
+    ids=["no-profiles", "image-only"],
+)
+def test_a_tenant_without_a_profile_for_a_golden_modality_skips_the_probe(
+    patched, caplog, selected, unprofiled
 ):
-    """A CPU-only composition selects no video profile; the sidecar must not
-    wait on a search that can never succeed, nor search a profile it guessed."""
+    """A golden row on a modality the tenant selected no profile for must not
+    be waited on (that search can never succeed) nor searched on a profile
+    of another modality."""
     calls = []
-    patched.setattr(qm, "_tenant_search_profile", lambda tenant_id: None)
+    patched.setattr(
+        qm, "_tenant_search_profiles", lambda tenant_id, config_manager: selected
+    )
     patched.setattr(
         qm, "_wait_for_runtime_search", lambda **kwargs: calls.append(kwargs)
     )
@@ -225,14 +318,15 @@ def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eva
         assert _main_exit(patched, [*_BASE, "--once"]) == 0
 
     assert calls == []
-    assert _StubMonitor.instances[-1].kwargs["search_profile"] is None
+    assert _StubMonitor.instances[-1].kwargs["search_profiles"] == selected
     assert [
         record.getMessage()
         for record in caplog.records
         if record.name == qm.logger.name and record.levelname == "WARNING"
     ] == [
-        "Tenant acme:acme has no default video profile selected; skipping the "
-        "search readiness probe and golden-set evaluation."
+        "Tenant acme:acme has no default profile selected for golden-set "
+        f"modalities {unprofiled}; skipping the search readiness probe and "
+        "golden-set evaluation."
     ]
 
 
@@ -240,13 +334,20 @@ def test_a_tenant_without_a_default_video_profile_skips_the_probe_and_golden_eva
     "backend,expected",
     [
         (
-            {"profiles": {}, "default_profiles": {"video": {"profile": "acme_frames"}}},
-            "acme_frames",
+            {
+                "profiles": {},
+                "default_profiles": {
+                    "video": {"profile": "acme_frames"},
+                    "image": {"profile": "acme_photos"},
+                    "audio": {"profile": "acme_sounds"},
+                },
+            },
+            {"audio": "acme_sounds", "image": "acme_photos", "video": "acme_frames"},
         ),
-        ({"profiles": {}}, None),
+        ({"profiles": {}}, {}),
     ],
 )
-def test_the_tenant_search_profile_is_the_shared_resolvers_answer(
+def test_the_tenant_search_profiles_are_the_shared_resolvers_answers(
     tmp_path, monkeypatch, backend, expected
 ):
     from cogniverse_foundation.config.manager import ConfigManager
@@ -259,7 +360,7 @@ def test_the_tenant_search_profile_is_the_shared_resolvers_answer(
     store.initialize()
 
     assert (
-        qm._tenant_search_profile("acme:acme", ConfigManager(store=store)) == expected
+        qm._tenant_search_profiles("acme:acme", ConfigManager(store=store)) == expected
     )
 
 
@@ -297,7 +398,6 @@ def _silence_annotation_loop(monkeypatch):
         return {}
 
     monkeypatch.setattr(qm, "run_annotation_cycle", _noop_cycle)
-    monkeypatch.setattr(qm, "_load_automation_rules", lambda tenant_id: None)
 
 
 def test_default_monitor_run_error_retries_and_logs(patched, caplog):
@@ -451,7 +551,10 @@ def test_startup_dependency_retries_past_timeout_and_logs_exact_failure_once(
 def test_runtime_search_readiness_uses_real_request_and_exact_payload(tmp_path):
     golden = tmp_path / "golden.json"
     golden.write_text(
-        '[{"query":"man lifting a barbell","expected_videos":["video-7"]}]',
+        '[{"query":"man lifting a barbell","expected_videos":["photo-7"],'
+        '"modality":"image","set":"photos"},'
+        '{"query":"second row","expected_videos":["video-7"],'
+        '"modality":"video","set":"clips"}]',
         encoding="utf-8",
     )
     requests_seen = []
@@ -488,7 +591,7 @@ def test_runtime_search_readiness_uses_real_request_and_exact_payload(tmp_path):
         result = qm._wait_for_runtime_search(
             runtime_url=f"http://127.0.0.1:{server.server_port}",
             tenant_id="acme:production",
-            search_profile=SELECTED_PROFILE,
+            search_profiles={"video": SELECTED_PROFILE, "image": "tenant_photos"},
             golden_dataset_path=str(golden),
             timeout_seconds=2,
             poll_interval_seconds=0.001,
@@ -502,7 +605,7 @@ def test_runtime_search_readiness_uses_real_request_and_exact_payload(tmp_path):
         "path": "/search/",
         "body": {
             "query": "man lifting a barbell",
-            "profile": SELECTED_PROFILE,
+            "profile": "tenant_photos",
             "top_k": 1,
             "tenant_id": "acme:production",
         },
@@ -539,8 +642,8 @@ def test_runtime_search_waiters_keep_independent_attempt_counts():
         return qm._wait_for_runtime_search(
             runtime_url="http://runtime",
             tenant_id="acme:production",
-            search_profile=SELECTED_PROFILE,
-            golden_queries=[{"query": "probe"}],
+            search_profiles={"video": SELECTED_PROFILE},
+            golden_queries=[PROBE_ROW],
             timeout_seconds=2,
             poll_interval_seconds=0,
             post=post,
@@ -575,8 +678,8 @@ def test_runtime_search_keeps_retrying_past_startup_timeout():
         observed["result"] = qm._wait_for_runtime_search(
             runtime_url="http://runtime",
             tenant_id="acme:production",
-            search_profile=SELECTED_PROFILE,
-            golden_queries=[{"query": "probe"}],
+            search_profiles={"video": SELECTED_PROFILE},
+            golden_queries=[PROBE_ROW],
             timeout_seconds=0,
             poll_interval_seconds=0,
             post=post,
@@ -616,6 +719,8 @@ class TestConfigErrorExitsCleanly:
                 "acme:acme",
                 "--llm-model",
                 "test-model",
+                "--llm-base-url",
+                JUDGE_URL,
                 "--once",
             ],
             capture_output=True,
@@ -669,6 +774,8 @@ async def test_seed_golden_set_blob_promotes_the_cli_dataset_once(monkeypatch):
             "ground_truth": "basketball",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": "video",
+            "set": "highlights",
         }
     ]
 
@@ -758,7 +865,14 @@ async def test_seed_golden_set_blob_promotes_the_cli_dataset_once(monkeypatch):
 def test_golden_dataset_path_seeds_the_blob_and_probes_with_the_file_rows(
     patched, tmp_path
 ):
-    rows = [{"query": "man lifting barbell", "expected_videos": ["v_-HpCLXdtcas"]}]
+    rows = [
+        {
+            "query": "man lifting barbell",
+            "expected_videos": ["v_-HpCLXdtcas"],
+            "modality": "video",
+            "set": "clips",
+        }
+    ]
     golden = tmp_path / "golden.json"
     golden.write_text(json.dumps(rows))
     seed = AsyncMock(return_value=True)
@@ -779,10 +893,49 @@ def test_golden_dataset_path_seeds_the_blob_and_probes_with_the_file_rows(
     assert [p["golden_queries"] for p in probes] == [rows]
 
 
+def test_a_seed_file_row_without_a_modality_stops_startup_naming_the_row(
+    patched, tmp_path
+):
+    """With a golden set already stored the seed file is not uploaded, yet
+    its rows still drive the readiness probe: an invalid row must stop
+    startup with its index named, before any probe or monitor."""
+    rows = [
+        {
+            "query": "harbour photo",
+            "expected_videos": ["p1"],
+            "modality": "image",
+            "set": "photos",
+        },
+        {"query": "no modality", "expected_videos": ["v1"], "set": "clips"},
+    ]
+    golden = tmp_path / "golden.json"
+    golden.write_text(json.dumps(rows))
+    patched.setattr(qm, "_seed_golden_set_blob", AsyncMock(return_value=False))
+    probes: list[dict] = []
+    patched.setattr(
+        qm, "_wait_for_runtime_search", lambda **kwargs: probes.append(kwargs)
+    )
+
+    with pytest.raises(ValueError) as caught:
+        _main_run(patched, [*_BASE, "--golden-dataset-path", str(golden), "--once"])
+
+    assert str(caught.value) == (
+        "golden_set_ground_truth row 2 needs a non-empty 'modality' string, got None"
+    )
+    assert (probes, _StubMonitor.instances) == ([], [])
+
+
 def test_without_a_seed_path_readiness_uses_the_tenant_blob_rows(patched):
     seed = AsyncMock(return_value=True)
     patched.setattr(qm, "_seed_golden_set_blob", seed)
-    blob_rows = [{"query": "blob query", "expected_videos": ["v9"]}]
+    blob_rows = [
+        {
+            "query": "blob query",
+            "expected_videos": ["v9"],
+            "modality": "video",
+            "set": "clips",
+        }
+    ]
     patched.setattr(qm, "_golden_rows_for_readiness", AsyncMock(return_value=blob_rows))
     probes: list[dict] = []
     patched.setattr(
@@ -815,3 +968,220 @@ def test_without_a_seed_path_or_a_golden_set_the_probe_is_skipped_with_a_warning
         "No golden set for tenant acme:acme; skipping the search readiness probe. "
         "Upload one via PUT /admin/tenants/{tenant_id}/golden_set_ground_truth."
     ]
+
+
+def _startup_waits(patched) -> list:
+    """Record each startup wait main() makes on the runtime, with how many
+    monitors had been built when it was made."""
+    waits: list = []
+    for name in ("ready", "search"):
+        patched.setattr(
+            qm,
+            f"_wait_for_runtime_{name}",
+            lambda name=name, **kwargs: waits.append(
+                (name, len(_StubMonitor.instances), kwargs)
+            ),
+        )
+    return waits
+
+
+def test_the_monitor_waits_for_the_runtime_to_be_ready_before_it_searches(patched):
+    waits = _startup_waits(patched)
+    built = len(_StubMonitor.instances)
+
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+
+    assert waits == [
+        (
+            "ready",
+            built,
+            {
+                "runtime_url": "http://localhost:28000",
+                "timeout_seconds": 300.0,
+                "poll_interval_seconds": 2.0,
+            },
+        ),
+        (
+            "search",
+            built,
+            {
+                "runtime_url": "http://localhost:28000",
+                "tenant_id": "acme:acme",
+                "search_profiles": SELECTED_PROFILES,
+                "golden_queries": list(READINESS_ROWS),
+                "timeout_seconds": 300.0,
+                "poll_interval_seconds": 2.0,
+            },
+        ),
+    ]
+    assert len(_StubMonitor.instances) == built + 1
+
+
+def test_without_a_golden_set_the_monitor_still_waits_for_the_runtime(patched):
+    patched.setattr(qm, "_golden_rows_for_readiness", AsyncMock(return_value=None))
+    waits = _startup_waits(patched)
+    built = len(_StubMonitor.instances)
+
+    assert (
+        _main_exit(
+            patched,
+            [
+                *_BASE,
+                "--once",
+                "--runtime-url",
+                "http://runtime:8000",
+                "--startup-timeout",
+                "45",
+                "--startup-poll-interval",
+                "0.5",
+            ],
+        )
+        == 0
+    )
+
+    assert waits == [
+        (
+            "ready",
+            built,
+            {
+                "runtime_url": "http://runtime:8000",
+                "timeout_seconds": 45.0,
+                "poll_interval_seconds": 0.5,
+            },
+        )
+    ]
+    assert len(_StubMonitor.instances) == built + 1
+
+
+def test_a_one_shot_annotation_run_does_not_wait_for_the_runtime(patched):
+    waits = _startup_waits(patched)
+
+    assert _main_exit(patched, [*_BASE, "--annotation-feedback"]) == 2
+
+    assert waits == []
+
+
+def test_the_teacher_comparison_is_off_unless_asked_for(patched):
+    assert _main_exit(patched, [*_BASE, "--once"]) == 0
+    assert _StubMonitor.instances[-1].kwargs["answer_teacher"] is None
+
+
+def test_asked_for_the_monitor_gets_the_tenants_teacher(patched):
+    asked = []
+
+    def teacher(tenant_id, config_manager):
+        asked.append((tenant_id, type(config_manager)))
+        return "the tenant's teacher"
+
+    patched.setattr(qm, "_answer_teacher", teacher)
+
+    assert (
+        _main_exit(patched, [*_BASE, "--once", "--compare-answers-with-teacher"]) == 0
+    )
+    assert asked == [("acme:acme", _StubConfigManager)]
+    assert _StubMonitor.instances[-1].kwargs["answer_teacher"] == "the tenant's teacher"
+
+
+class TestTheTenantsTeacher:
+    """``_answer_teacher`` against a served teacher endpoint."""
+
+    @staticmethod
+    def _published(tmp_path, monkeypatch, api_base: str):
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.llm_config import _load_config
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        config = _load_config()
+        config["llm_config"]["teacher"] = {
+            **config["llm_config"]["teacher"],
+            "model": "openai/stub-teacher",
+            "api_base": api_base,
+            "max_tokens": 64,
+            "num_retries": 0,
+        }
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(config))
+        monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
+        return ConfigManager(store=InMemoryConfigStore())
+
+    def test_it_builds_the_lm_of_the_teacher_endpoint_the_tenant_configures(
+        self, tmp_path, monkeypatch
+    ):
+        from tests.utils.llm_endpoint_stub import serve_llm_endpoint
+
+        stub = serve_llm_endpoint(
+            model="stub-teacher", context_window=8192, reply=lambda body: "pong"
+        )
+        try:
+            build = qm._answer_teacher(
+                "acme:acme", self._published(tmp_path, monkeypatch, stub.api_base)
+            )
+            replies = build()(messages=[{"role": "user", "content": "ping"}])
+        finally:
+            stub.close()
+
+        assert replies == ["pong"]
+        assert [
+            (body["model"], body["messages"])
+            for body in stub.posted("/v1/chat/completions")
+        ] == [("stub-teacher", [{"role": "user", "content": "ping"}])]
+
+    def test_a_teacher_that_is_not_serving_is_refused_when_it_is_built(
+        self, tmp_path, monkeypatch
+    ):
+        api_base = "http://127.0.0.1:9/v1"
+        build = qm._answer_teacher(
+            "acme:acme", self._published(tmp_path, monkeypatch, api_base)
+        )
+
+        with pytest.raises(RuntimeError) as raised:
+            build()
+
+        assert str(raised.value) == (
+            f"LLM teacher endpoint {api_base} is unreachable; DSPy bootstrap "
+            "requires it to generate demonstrations. Enable "
+            "inference.vllm_llm_teacher and wait for the pod to report ready."
+        )
+
+
+class TestTheWrittenAnswerFloorFromConfig:
+    @staticmethod
+    def _published(tmp_path, monkeypatch, triggers: dict):
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        path = tmp_path / "config.json"
+        path.write_text(
+            json.dumps({"automation_rules": {"optimization_triggers": triggers}})
+        )
+        monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
+        return ConfigManager(store=InMemoryConfigStore())
+
+    def test_the_published_floor_reaches_the_thresholds(self, tmp_path, monkeypatch):
+        manager = self._published(
+            tmp_path, monkeypatch, {"cited_answer_accept_floor": 0.8}
+        )
+
+        assert qm._quality_thresholds("acme:acme", manager) == QualityThresholds(
+            cited_answer_accept_floor=0.8
+        )
+
+    def test_a_config_that_names_no_floor_runs_on_the_default(
+        self, tmp_path, monkeypatch
+    ):
+        manager = self._published(tmp_path, monkeypatch, {})
+
+        assert qm._quality_thresholds("acme:acme", manager) == QualityThresholds(
+            cited_answer_accept_floor=0.95
+        )
+
+    @pytest.mark.parametrize("floor", [0.0, -0.1, 1.01])
+    def test_a_floor_outside_its_range_is_refused(self, floor):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as raised:
+            OptimizationTriggersConfig(cited_answer_accept_floor=floor)
+
+        assert [error["loc"] for error in raised.value.errors()] == [
+            ("cited_answer_accept_floor",)
+        ]

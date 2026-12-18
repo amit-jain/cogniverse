@@ -693,6 +693,19 @@ class SearchResult:
 ALLOWED_RESULT_GRANULARITIES = ("source", "segment")
 
 
+# Every text field a shipped schema returns on a hit, in the order an answer
+# reads them: a video frame's description before its transcript; a wiki
+# page's content.
+HIT_TEXT_FIELDS = (
+    "segment_description",
+    "audio_transcript",
+    "full_text",
+    "image_description",
+    "source_code",
+    "content",
+)
+
+
 def source_title_key(title: str) -> str:
     """The key golden evaluation sets name a source by.
 
@@ -767,9 +780,12 @@ class SearchResultBatch(list):
         num_collapsed_documents: int = 0,
         total_count: Optional[int] = None,
         source_search_incomplete: bool = False,
+        ranking_strategy: Optional[str] = None,
     ):
         super().__init__(results or [])
         self.result_granularity = result_granularity
         self.num_collapsed_documents = num_collapsed_documents
         self.total_count = total_count
         self.source_search_incomplete = source_search_incomplete
+        # The rank profile the backend searched with, named or resolved.
+        self.ranking_strategy = ranking_strategy

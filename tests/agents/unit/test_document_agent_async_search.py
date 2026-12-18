@@ -11,21 +11,39 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from cogniverse_agents.document_agent import DocumentAgent
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 
 class _FakeResp:
+    """Vespa's answer to a document-grouped query that matched nothing."""
+
     status_code = 200
 
     def json(self):
-        return {"root": {"children": []}}
+        return {
+            "root": {
+                "id": "toplevel",
+                "relevance": 1.0,
+                "fields": {"totalCount": 0},
+                "children": [
+                    {
+                        "id": "group:root:0",
+                        "relevance": 1.0,
+                        "continuation": {"this": ""},
+                    }
+                ],
+            }
+        }
 
 
 def _bare_agent() -> DocumentAgent:
@@ -33,6 +51,10 @@ def _bare_agent() -> DocumentAgent:
     agent = DocumentAgent.__new__(DocumentAgent)
     agent._vespa_endpoint = "http://fake-vespa:8080"
     agent._tenant_id = "test:test"
+    agent._encoder_config = shipped_profiles_config()
+    agent._text_profile = "document_text_semantic"
+    agent._visual_profile = "document_visual_colpali"
+    agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     # query_encoder / text_query_encoder are lazy properties; set the backing
     # attrs so the real (heavy) encoders are never constructed.
     agent._query_encoder = SimpleNamespace(encode=lambda q: np.zeros((2, 3)))
@@ -102,7 +124,7 @@ async def test_search_hybrid_runs_both_concurrently(monkeypatch):
 def _patch_vespa_seam(monkeypatch):
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda endpoint, params, timeout: _FakeResp(),
+        lambda endpoint, params, *, timeout_s, correlation_id: _FakeResp(),
     )
 
 

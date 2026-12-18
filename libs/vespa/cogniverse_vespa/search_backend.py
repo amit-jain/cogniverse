@@ -21,8 +21,10 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Deque, Dict, List, Optional, Union
+from typing import Any, Deque, Dict, Iterator, List, Optional, Sequence, Union
 
+import httpr
+import ijson
 import numpy as np
 import requests
 from vespa.exceptions import VespaError
@@ -47,20 +49,34 @@ from cogniverse_sdk.interfaces.backend import (
 from cogniverse_vespa._vespa_factory import apply_failfast_timeouts, make_vespa_app
 from cogniverse_vespa._yql import nearest_neighbor as yql_nearest_neighbor
 from cogniverse_vespa._yql import yql_quote
+from cogniverse_vespa.search_timeout import SearchTimedOut, vespa_timed_out
 
 logger = logging.getLogger(__name__)
 
 # Transient search failures: retried and counted by the circuit breaker.
-# VespaError is a bare Exception (not a requests.RequestException) — pyvespa
-# raises it for 4xx/5xx error bodies, and _process_results raises it for
-# HTTP-200 soft timeouts (root.errors); excluding it left the most common
-# Vespa error shape unretried and invisible to the breaker.
+# pyvespa's sync client raises httpr transport errors for a refused, reset or
+# hung connection, and VespaError (a bare Exception) for 4xx/5xx error bodies;
+# _healthy_response_root raises VespaError for degraded answers. A query that
+# ran out of its time budget is raised as SearchTimedOut instead, which is
+# neither.
 _TRANSIENT_SEARCH_ERRORS = (
+    httpr.TransportError,
     requests.RequestException,
     ConnectionError,
     TimeoutError,
     VespaError,
 )
+
+
+def _answer_root(response: Any) -> Mapping:
+    """The ``root`` of a Vespa answer, or ``{}`` when the answer has none;
+    ``_healthy_response_root`` names a malformed answer."""
+    try:
+        body = response.get_json()
+    except AttributeError:
+        return {}
+    root = body.get("root") if isinstance(body, Mapping) else None
+    return root if isinstance(root, Mapping) else {}
 
 
 _SEARCH_CONTENT_TYPES = {
@@ -80,6 +96,10 @@ _SOURCE_COLLAPSE_FETCH_LIMIT_CEILING = 256
 _SOURCE_COLLAPSE_OVERSAMPLE_MAX = 64
 # Vespa's default grouping.globalMaxGroups: groups plus summaries per query.
 _SOURCE_GROUPING_MAX_ROWS = 10000
+# Documents asked of each document/v1 visit response.
+VISIT_PAGE_DOCUMENTS = 16
+# Bytes of a visit response read off the stream at a time.
+_VISIT_READ_BYTES = 64 * 1024
 
 
 def _schema_source_identity_field(
@@ -182,7 +202,7 @@ def _source_collapse_oversample(profile_config: Mapping[str, Any]) -> int:
     return oversample
 
 
-def _source_grouping_rows(top_k: int, window: int) -> int:
+def source_grouping_rows(top_k: int, window: int) -> int:
     """Groups plus summaries a source grouping may return, within the limit."""
     rows = top_k * (1 + window)
     if rows > _SOURCE_GROUPING_MAX_ROWS:
@@ -192,6 +212,13 @@ def _source_grouping_rows(top_k: int, window: int) -> int:
             f"{_SOURCE_GROUPING_MAX_ROWS}"
         )
     return rows
+
+
+def nearest_neighbor_candidates(limit: int, rank_config: Mapping[str, Any]) -> int:
+    """Nearest neighbours a query retrieves: ``limit``, or the rank profile's
+    second-phase rerank count when that is larger, so the rerank orders the
+    candidates it is declared over and not only as many as were asked for."""
+    return max(limit, rank_config.get("rerank_count") or 0)
 
 
 def _source_collapse_fetch_limit(top_k: int, oversample: int) -> int:
@@ -205,7 +232,7 @@ def _source_collapse_fetch_limit(top_k: int, oversample: int) -> int:
     )
 
 
-def _source_grouping(field_name: str, top_k: int, window: int) -> str:
+def source_grouping(field_name: str, top_k: int, window: int) -> str:
     """Grouping clause keeping the best ``top_k`` sources by best segment.
 
     Equal best scores order by source id, so the ``top_k`` cut-off is
@@ -217,6 +244,94 @@ def _source_grouping(field_name: str, top_k: int, window: int) -> str:
         f"order(-max(relevance()), max({field_name})) "
         f"each(output(count()) max({window}) each(output(summary()))))"
     )
+
+
+def grouped_value_count(
+    root: Mapping[str, Any], field_name: str, schema_name: str
+) -> int:
+    """The number of ``field_name`` groups in an
+    ``all(group(field) output(count()))`` response root: the grouping root's
+    ``count()``."""
+    total_count = (root.get("fields") or {}).get("totalCount")
+    if type(total_count) is not int:
+        raise VespaError(f"Vespa count of {schema_name} has no totalCount")
+    group_roots = [
+        child
+        for child in root.get("children") or ()
+        if isinstance(child, Mapping)
+        and str(child.get("id", "")).startswith("group:root")
+    ]
+    if not group_roots and not total_count:
+        return 0
+    if len(group_roots) != 1:
+        raise VespaError(f"Vespa count of {schema_name} has no grouping root")
+    count = (group_roots[0].get("fields") or {}).get("count()")
+    if type(count) is not int or count < 0:
+        raise VespaError(
+            f"Vespa count of {schema_name} reports {count!r} {field_name} groups"
+        )
+    if total_count and not count:
+        raise VespaError(
+            f"Vespa counted {total_count} segments of {schema_name} into no "
+            f"{field_name} groups"
+        )
+    return count
+
+
+def source_group_hits(
+    root: Mapping[str, Any], field_name: str, correlation_id: str
+) -> tuple[int, List[tuple[List[Mapping[str, Any]], int]]]:
+    """Walk a ``source_grouping`` response root into its source groups.
+
+    Returns the matched-segment ``totalCount`` and, per source in Vespa's
+    group order, its raw segment hits and matched-segment count. The caller
+    has already rejected ``root.errors``.
+
+    Raises:
+        VespaError: If the grouping is missing or inconsistent with the
+            matched segment count.
+    """
+    total_count = (root.get("fields") or {}).get("totalCount")
+    if type(total_count) is not int:
+        raise VespaError(f"[{correlation_id}] Vespa grouped response has no totalCount")
+    group_roots = [
+        child
+        for child in root.get("children") or ()
+        if isinstance(child, Mapping)
+        and str(child.get("id", "")).startswith("group:root")
+    ]
+    if len(group_roots) != 1:
+        raise VespaError(f"[{correlation_id}] Vespa response has no grouping root")
+    groups: List[Any] = []
+    for group_list in group_roots[0].get("children") or ():
+        if isinstance(group_list, Mapping) and group_list.get("label") == field_name:
+            groups = group_list.get("children") or []
+    if total_count and not groups:
+        raise VespaError(
+            f"[{correlation_id}] Vespa grouped {total_count} matched segments "
+            "into no source groups"
+        )
+
+    sources: List[tuple[List[Mapping[str, Any]], int]] = []
+    for group in groups:
+        if not isinstance(group, Mapping):
+            raise VespaError(f"[{correlation_id}] Vespa source group is malformed")
+        hits: List[Mapping[str, Any]] = []
+        for hit_list in group.get("children") or ():
+            if isinstance(hit_list, Mapping) and hit_list.get("label") == "hits":
+                hits = list(hit_list.get("children") or ())
+        if not hits:
+            raise VespaError(
+                f"[{correlation_id}] Vespa source group {group.get('id')!r} has no hits"
+            )
+        count = (group.get("fields") or {}).get("count()")
+        if type(count) is not int or count < len(hits):
+            raise VespaError(
+                f"[{correlation_id}] Vespa source group {group.get('id')!r} "
+                f"reports segment count {count!r} for {len(hits)} hits"
+            )
+        sources.append((hits, count))
+    return total_count, sources
 
 
 def _result_source_key(result: SearchResult) -> str:
@@ -382,6 +497,72 @@ def _validate_filter_field_name(field_name: object) -> str:
             "Vespa field identifiers ([A-Za-z_][A-Za-z0-9_]*)"
         )
     return field_name
+
+
+def _with_profile_filters(
+    profile_name: str,
+    profile_config: Mapping[str, Any],
+    filters: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """``filters`` under the profile's ``search_filters``: a field the profile
+    restricts is restricted on every search through it, whatever the request
+    asks of that field."""
+    fixed = profile_config.get("search_filters")
+    if fixed is None:
+        return dict(filters or {})
+    if not isinstance(fixed, Mapping):
+        raise ValueError(
+            f"Profile '{profile_name}' search_filters must map a field to the "
+            f"value it holds, got {type(fixed).__name__}"
+        )
+    return {**(filters or {}), **fixed}
+
+
+def _visit_page(
+    visit_url: str, params: Dict[str, Any], continuation: List[str]
+) -> Iterator[Dict[str, Any]]:
+    """Yield each document of one document/v1 visit response as it is
+    parsed off the stream, as its ``id`` and fields; the page's continuation
+    token, when it has one, is appended to ``continuation``. Raises
+    RuntimeError naming the page when it cannot be read in full."""
+    documents: List[Dict[str, Any]] = ijson.sendable_list()
+    tokens: List[str] = ijson.sendable_list()
+    parse_documents = ijson.items_coro(documents, "documents.item", use_float=True)
+    parse_continuation = ijson.items_coro(tokens, "continuation", use_float=True)
+    try:
+        with requests.get(
+            visit_url, params=params, timeout=30, stream=True
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    "Vespa embedding export returned "
+                    f"HTTP {response.status_code} from {visit_url}"
+                )
+            for chunk in response.iter_content(_VISIT_READ_BYTES):
+                parse_documents.send(chunk)
+                parse_continuation.send(chunk)
+                while documents:
+                    yield _visited(documents.pop(0))
+            parse_documents.close()
+            parse_continuation.close()
+    except (requests.RequestException, ijson.JSONError) as exc:
+        raise RuntimeError(
+            f"Vespa embedding export could not read the page of {visit_url} "
+            f"after continuation {params.get('continuation')!r}: {exc}"
+        ) from exc
+    while documents:
+        yield _visited(documents.pop(0))
+    continuation.extend(tokens)
+
+
+def _visited(document: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": document.get("id", ""), **document.get("fields", {})}
+
+
+def _is_tensor(value: Any) -> bool:
+    """Whether a document/v1 field value is a tensor, which Vespa renders
+    as an object naming its tensor type."""
+    return isinstance(value, dict) and str(value.get("type", "")).startswith("tensor")
 
 
 def _yql_scalar(value: object, field: str) -> str:
@@ -961,6 +1142,67 @@ class VespaSearchBackend(SearchBackend):
             logger.error(f"Batch document retrieval failed: {e}")
             raise
 
+    def _send_query(self, body: Dict[str, Any]) -> Any:
+        if self.pool:
+            with self.pool.get_connection() as conn:
+                return conn.query(body=body)
+        return self.vespa.query(body=body)
+
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources ``tenant_id`` holds in ``profile``'s schema: the
+        distinct values of the schema's source identity attribute.
+
+        Raises:
+            ValueError: The profile is unknown, or its schema declares no
+                source identity attribute.
+            SchemaNotDeployedError: The tenant has not deployed the schema.
+            VespaError: The count failed or came back degraded (after the
+                backend's retries).
+        """
+        from cogniverse_core.common.tenant_utils import canonical_tenant_id
+
+        with self._profiles_lock:
+            profiles = dict(self.profiles)
+        tenant_profiles, _, _ = self._load_tenant_profiles(tenant_id)
+        profiles.update(tenant_profiles)
+        if profile not in profiles:
+            raise ValueError(
+                f"Profile {profile!r} not found for tenant {tenant_id!r}. "
+                f"Available profiles: {sorted(profiles)}"
+            )
+        if self._schema_loader is None:
+            raise ValueError("Counting sources requires a schema_loader")
+        base_schema_name = profiles[profile].get("schema_name", profile)
+        field_name = _source_identity_attribute(
+            self._schema_loader.load_schema(base_schema_name),
+            schema_name=base_schema_name,
+        )
+        schema_name = (
+            f"{base_schema_name}_{canonical_tenant_id(tenant_id).replace(':', '_')}"
+        )
+        if not self._tenant_schema_exists(base_schema_name, tenant_id):
+            raise SchemaNotDeployedError(
+                f"Tenant {tenant_id!r} has no deployed schema '{schema_name}' "
+                f"(base schema '{base_schema_name}', profile '{profile}'); "
+                "deploy it before counting its sources"
+            )
+        body = {
+            "yql": (
+                f"select * from {schema_name} where true limit 0 | "
+                f"all(group({field_name}) output(count()))"
+            ),
+            "hits": 0,
+            "model.restrict": schema_name,
+        }
+
+        def count_once() -> int:
+            root = self._healthy_response_root(
+                self._send_query(body), f"count:{schema_name}"
+            )
+            return grouped_value_count(root, field_name, schema_name)
+
+        return retry_with_backoff(config=self.retry_config)(count_once)()
+
     def get_statistics(self) -> Dict[str, Any]:
         """
         Get search backend statistics.
@@ -1001,7 +1243,9 @@ class VespaSearchBackend(SearchBackend):
         """Search, guarding the retried path with the per-endpoint breaker.
 
         Vespa is load-bearing, so an open breaker propagates ``CircuitOpenError``
-        (the caller surfaces it) rather than degrading to empty results.
+        (the caller surfaces it) rather than degrading to empty results. A
+        query that ran out of its time budget raises ``SearchTimedOut`` after
+        one attempt and does not count against the breaker.
         """
         if self._closed:
             raise BackendClosedError(
@@ -1370,6 +1614,7 @@ class VespaSearchBackend(SearchBackend):
                 f"Profile '{profile_name}' declares no 'type'; cannot type its hits"
             )
         content_type = declared_type
+        filters = _with_profile_filters(profile_name, profile_config, filters)
         requested_result_granularity = query_dict.get("result_granularity")
         result_granularity = resolve_result_granularity(
             profile_config, requested_result_granularity
@@ -1378,7 +1623,7 @@ class VespaSearchBackend(SearchBackend):
         if result_granularity == "source":
             source_window = _source_collapse_oversample(profile_config)
             fetch_limit = _source_collapse_fetch_limit(top_k, source_window)
-            source_grouping_rows = _source_grouping_rows(top_k, source_window)
+            grouping_rows = source_grouping_rows(top_k, source_window)
         if result_granularity == "source" and self._schema_loader is None:
             raise ValueError(
                 f"Profile '{profile_name}' (schema "
@@ -1453,51 +1698,14 @@ class VespaSearchBackend(SearchBackend):
                 f"Available schemas: {list(cache.keys())}"
             )
 
-        # Strategy resolution
-        requested_strategy = query_dict.get("strategy")
+        from cogniverse_foundation.config.utils import rank_profile_for
 
-        if requested_strategy:
-            # 1. Use explicitly requested strategy
-            if requested_strategy not in available_strategies:
-                raise ValueError(
-                    f"Requested strategy '{requested_strategy}' not found in profile '{profile_name}'. "
-                    f"Available strategies: {list(available_strategies.keys())}"
-                )
-            strategy_name = requested_strategy
-            logger.debug(
-                f"[{correlation_id}] Using requested strategy: {strategy_name}"
-            )
-        else:
-            # 2. Auto-select based on profile
-            if len(available_strategies) == 1:
-                # Only one strategy - auto-select
-                strategy_name = list(available_strategies.keys())[0]
-                logger.debug(
-                    f"[{correlation_id}] Auto-selected single strategy: {strategy_name}"
-                )
-            elif len(available_strategies) > 1:
-                # 3. Check default_profiles for strategy
-                default_config = default_profiles_snapshot.get(content_type, {})
-                strategy_name = default_config.get("strategy")
-
-                if not strategy_name:
-                    # Fall back to profile's default_ranking
-                    strategy_name = profile_config.get("default_ranking")
-
-                if not strategy_name or strategy_name not in available_strategies:
-                    # Fall back to the schema's conventional default profile,
-                    # mirroring how the profile registry derives a default
-                    # (default → hybrid → first available).
-                    strategy_name = next(
-                        (s for s in ("default", "hybrid") if s in available_strategies),
-                        next(iter(available_strategies)),
-                    )
-
-                logger.debug(
-                    f"[{correlation_id}] Using default strategy: {strategy_name}"
-                )
-            else:
-                raise ValueError(f"No strategies found in profile '{profile_name}'")
+        strategy_name = rank_profile_for(
+            profile_name,
+            profile_config,
+            available_strategies,
+            query_dict.get("strategy"),
+        )
 
         self.schema_name = schema_name
 
@@ -1605,20 +1813,34 @@ class VespaSearchBackend(SearchBackend):
                     f"[{correlation_id}] Query has embeddings: {'input.query(q)' in body or 'input.query(qt)' in body}"
                 )
 
-                if self.pool:
-                    with self.pool.get_connection() as conn:
-                        return conn.query(body=body)
-                return self.vespa.query(body=body)
+                def out_of_time() -> SearchTimedOut:
+                    return SearchTimedOut(
+                        schema=schema_name,
+                        ranking=strategy_name,
+                        timeout_s=rank_config.get("timeout"),
+                        correlation_id=correlation_id,
+                    )
+
+                try:
+                    response = self._send_query(body)
+                except VespaError as exc:
+                    if exc.args and vespa_timed_out(exc.args[0]):
+                        raise out_of_time() from exc
+                    raise
+                root = _answer_root(response)
+                if vespa_timed_out(root.get("errors"), root.get("coverage")):
+                    raise out_of_time()
+                return response
 
             if result_granularity == "source":
                 # Vespa groups every match by source; nearestNeighbor still
-                # caps the matches at targetHits == fetch_limit.
+                # caps the matches at nearest_neighbor_candidates.
                 grouped_query_params = dict(query_params, hits=0)
                 grouped_query_params["yql"] = (
                     f"{query_params['yql']} | "
-                    f"{_source_grouping(source_identity_field, top_k, source_window)}"
+                    f"{source_grouping(source_identity_field, top_k, source_window)}"
                 )
-                grouped_query_params["grouping.globalMaxGroups"] = source_grouping_rows
+                grouped_query_params["grouping.globalMaxGroups"] = grouping_rows
                 response = _execute_query(grouped_query_params)
                 window_results, total_count, segment_counts = (
                     self._process_grouped_results(
@@ -1638,7 +1860,8 @@ class VespaSearchBackend(SearchBackend):
                     source_search_incomplete=bool(
                         rank_config.get("use_nearestneighbor")
                         and len(segment_counts) < top_k
-                        and total_count >= fetch_limit
+                        and total_count
+                        >= nearest_neighbor_candidates(fetch_limit, rank_config)
                     ),
                     segment_counts=segment_counts,
                 )
@@ -1672,6 +1895,7 @@ class VespaSearchBackend(SearchBackend):
                 f"query={query_text!r}"
             )
 
+            results.ranking_strategy = strategy_name
             return results
 
         except Exception as e:
@@ -1807,7 +2031,7 @@ class VespaSearchBackend(SearchBackend):
             nearest_neighbor = yql_nearest_neighbor(
                 nn_field,
                 nn_tensor,
-                limit,
+                nearest_neighbor_candidates(limit, rank_config),
                 approximate=nearest_neighbor_approximate,
             )
 
@@ -2098,46 +2322,13 @@ class VespaSearchBackend(SearchBackend):
         if response is None:
             raise VespaError(f"[{correlation_id}] Vespa response is missing")
         root = self._healthy_response_root(response, correlation_id)
-        total_count = (root.get("fields") or {}).get("totalCount")
-        if type(total_count) is not int:
-            raise VespaError(
-                f"[{correlation_id}] Vespa grouped response has no totalCount"
-            )
-        group_roots = [
-            child
-            for child in root.get("children") or ()
-            if isinstance(child, Mapping)
-            and str(child.get("id", "")).startswith("group:root")
-        ]
-        if len(group_roots) != 1:
-            raise VespaError(f"[{correlation_id}] Vespa response has no grouping root")
-        groups: List[Any] = []
-        for group_list in group_roots[0].get("children") or ():
-            if (
-                isinstance(group_list, Mapping)
-                and group_list.get("label") == source_identity_field
-            ):
-                groups = group_list.get("children") or []
-        if total_count and not groups:
-            raise VespaError(
-                f"[{correlation_id}] Vespa grouped {total_count} matched segments "
-                "into no source groups"
-            )
+        total_count, groups = source_group_hits(
+            root, source_identity_field, correlation_id
+        )
 
         sources: List[List[SearchResult]] = []
         segment_counts: Dict[str, int] = {}
-        for group in groups:
-            if not isinstance(group, Mapping):
-                raise VespaError(f"[{correlation_id}] Vespa source group is malformed")
-            hits = []
-            for hit_list in group.get("children") or ():
-                if isinstance(hit_list, Mapping) and hit_list.get("label") == "hits":
-                    hits = hit_list.get("children") or []
-            if not hits:
-                raise VespaError(
-                    f"[{correlation_id}] Vespa source group {group.get('id')!r} "
-                    "has no hits"
-                )
+        for hits, count in groups:
             segments = [
                 self._hit_to_result(
                     hit, content_type, source_identity_field, source_title_field
@@ -2145,12 +2336,6 @@ class VespaSearchBackend(SearchBackend):
                 for hit in hits
             ]
             segments.sort(key=lambda result: (-result.score, result.document.id))
-            count = (group.get("fields") or {}).get("count()")
-            if type(count) is not int or count < len(segments):
-                raise VespaError(
-                    f"[{correlation_id}] Vespa source group {group.get('id')!r} "
-                    f"reports segment count {count!r} for {len(segments)} hits"
-                )
             segment_counts[_result_source_key(segments[0])] = count
             sources.append(segments)
         sources.sort(
@@ -2326,6 +2511,100 @@ class VespaSearchBackend(SearchBackend):
         )
         return results[0] if results else None
 
+    def iter_documents(
+        self,
+        schema: Optional[str] = None,
+        fields: Optional[Sequence[str]] = None,
+        filters: Optional[Dict[str, Any]] = None,
+        max_documents: Optional[int] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """
+        Yield the documents of a schema one at a time, in visit order.
+
+        The schema is visited in pages of ``VISIT_PAGE_DOCUMENTS`` documents
+        and each page is parsed as it streams in, so the reader holds the
+        document being parsed and the one last yielded, however many
+        documents Vespa puts in a page.
+
+        Args:
+            schema: Schema to read; defaults to the backend schema
+            fields: The only fields to read; every field when None
+            filters: Field equality filters, e.g. {'video_id': 'xyz'}
+            max_documents: Most documents to yield
+
+        Yields:
+            One dict per document: its ``id`` and its fields
+
+        Raises:
+            RuntimeError: A page could not be read in full
+        """
+        target_schema = schema or self.schema_name
+        # Each filter value is escaped via _yql_scalar (yql_quote for strings,
+        # a finite-checked literal for numbers), so a value with an embedded
+        # quote can't break the selection expression or inject into it.
+        params = {
+            "selection": " and ".join(
+                f"{target_schema}.{key} == {_yql_scalar(value, key)}"
+                for key, value in filters.items()
+            )
+            if filters
+            else "true"
+        }
+        if fields:
+            params["fieldSet"] = f"{target_schema}:{','.join(fields)}"
+        yield from self._visit_documents(target_schema, params, max_documents)
+
+    def iter_document_ids(self, schema: str, id_prefix: str) -> Iterator[str]:
+        """Yield the id of every document of ``schema`` whose id is
+        ``id_prefix`` or starts with ``id_prefix`` and an underscore: the
+        documents one ingested item is stored as.
+
+        Raises:
+            RuntimeError: A page could not be read in full
+        """
+        if not id_prefix:
+            raise ValueError("iter_document_ids requires a non-empty id_prefix")
+        pattern = f"^{re.escape(id_prefix)}(_|$)"
+        params = {
+            "selection": f"id.specific =~ {yql_quote(pattern)}",
+            "fieldSet": "[id]",
+        }
+        for document in self._visit_documents(schema, params, None):
+            yield document["id"].rsplit("::", 1)[-1]
+
+    def _visit_documents(
+        self,
+        target_schema: str,
+        params: Dict[str, Any],
+        max_documents: Optional[int],
+    ) -> Iterator[Dict[str, Any]]:
+        """Page through a Document v1 visit of ``target_schema``."""
+        visit_url = (
+            f"{self.backend_url}:{self.backend_port}"
+            f"/document/v1/content/{target_schema}/docid"
+        )
+        remaining = max_documents
+        continuation = None
+        while remaining is None or remaining > 0:
+            page = {
+                **params,
+                "wantedDocumentCount": min(
+                    VISIT_PAGE_DOCUMENTS, remaining or VISIT_PAGE_DOCUMENTS
+                ),
+            }
+            if continuation:
+                page["continuation"] = continuation
+            tokens: List[str] = []
+            for document in _visit_page(visit_url, page, tokens):
+                yield document
+                if remaining is not None:
+                    remaining -= 1
+                    if remaining == 0:
+                        return
+            if not tokens:
+                return
+            continuation = tokens[0]
+
     def export_embeddings(
         self,
         schema: Optional[str] = None,
@@ -2334,115 +2613,26 @@ class VespaSearchBackend(SearchBackend):
         include_embeddings: bool = True,
     ) -> List[Dict[str, Any]]:
         """
-        Export documents with embeddings from Vespa.
+        Read the documents of a schema with their stored fields.
 
         Args:
             schema: Schema to export from; defaults to the backend schema
             max_documents: Maximum number of documents to export
             filters: Optional filters (e.g., {'source_id': 'xyz'})
-            include_embeddings: Whether to include embedding vectors
+            include_embeddings: Whether tensor fields are returned
 
         Returns:
-            List of document dictionaries with embeddings and metadata
+            One dict per document: its ``id`` and its fields
         """
-        documents = []
-
-        # Use visit API for bulk export
-        namespace = "content"
-        target_schema = schema or self.schema_name
-        visit_url = f"{self.backend_url}:{self.backend_port}/document/v1/{namespace}/{target_schema}/docid"
-
-        def require_success(response) -> None:
-            if response.status_code != 200:
-                raise RuntimeError(
-                    "Vespa embedding export returned "
-                    f"HTTP {response.status_code} from {visit_url}"
-                )
-
-        # Document v1 visit selection. Each value is escaped via _yql_scalar
-        # (yql_quote for strings, finite-checked literal for numbers) so a
-        # value with an embedded quote can't break the expression or inject.
-        if filters:
-            selection = " and ".join(
-                f"{target_schema}.{key} == {_yql_scalar(value, key)}"
-                for key, value in filters.items()
-            )
-        else:
-            selection = "true"
-
-        try:
-            response = requests.get(
-                visit_url,
-                params={
-                    "selection": selection,
-                    "continuation": None,
-                    "wantedDocumentCount": max_documents or 1000,
-                },
-                timeout=30,
-            )
-            require_success(response)
-
-            data = response.json()
-
-            for doc in data.get("documents", []):
-                fields = doc.get("fields", {})
-                doc_data = {"id": doc.get("id", ""), **fields}
-
-                if include_embeddings:
-                    for emb_field in [
-                        "embedding",
-                        "frame_embedding",
-                        "video_embedding",
-                        "text_embedding",
-                        "colpali_embedding",
-                    ]:
-                        if emb_field in fields:
-                            doc_data[emb_field] = fields[emb_field]
-
-                documents.append(doc_data)
-
-            continuation = data.get("continuation")
-            while continuation and len(documents) < (max_documents or float("inf")):
-                response = requests.get(
-                    visit_url,
-                    params={
-                        "selection": selection,
-                        "continuation": continuation,
-                        "wantedDocumentCount": min(
-                            1000, (max_documents or 1000) - len(documents)
-                        ),
-                    },
-                    timeout=30,
-                )
-                require_success(response)
-
-                data = response.json()
-                for doc in data.get("documents", []):
-                    fields = doc.get("fields", {})
-                    doc_data = {"id": doc.get("id", ""), **fields}
-
-                    if include_embeddings:
-                        for emb_field in [
-                            "embedding",
-                            "frame_embedding",
-                            "video_embedding",
-                            "text_embedding",
-                            "colpali_embedding",
-                        ]:
-                            if emb_field in fields:
-                                doc_data[emb_field] = fields[emb_field]
-
-                    documents.append(doc_data)
-
-                continuation = data.get("continuation")
-                if not data.get("documents"):
-                    break
-
-        except Exception as e:
-            logger.error(f"Failed to export embeddings: {e}")
-            raise
-
-        return documents[:max_documents] if max_documents else documents
+        documents = self.iter_documents(
+            schema=schema, filters=filters, max_documents=max_documents
+        )
+        if include_embeddings:
+            return list(documents)
+        return [
+            {name: value for name, value in document.items() if not _is_tensor(value)}
+            for document in documents
+        ]
 
     def close(self):
         """Release the connection pool and refuse further searches."""
@@ -2575,6 +2765,7 @@ class VespaSearchBackend(SearchBackend):
                             strategy_info.first_phase_embedding_field
                         ),
                         "text_candidates_only": strategy_info.text_candidates_only,
+                        "rerank_count": strategy_info.rerank_count,
                         "embedding_field": strategy_info.embedding_field,
                         "query_tensor_name": strategy_info.query_tensor_name,
                         "timeout": strategy_info.timeout,

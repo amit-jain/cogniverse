@@ -159,7 +159,7 @@ class TestBackendDefaultProfiles:
 def test_llm_fields_resolve_from_primary():
     primary = LLMEndpointConfig(
         model="openai/gemma3:4b",
-        api_base="http://cogniverse-llm:11434/v1",
+        api_base="http://cogniverse-vllm-llm-student:8000/v1",
         api_key="placeholder-no-auth-needed",
     )
     cu = _utils(SystemConfig(llm_model="bare:model", base_url=""))
@@ -167,7 +167,7 @@ def test_llm_fields_resolve_from_primary():
         cu, "get_llm_config", return_value=LLMConfig(primary=primary, teacher=primary)
     ):
         assert cu.get("llm_model") == "openai/gemma3:4b"
-        assert cu.get("llm_base_url") == "http://cogniverse-llm:11434/v1"
+        assert cu.get("llm_base_url") == "http://cogniverse-vllm-llm-student:8000/v1"
         assert cu.get("llm_api_key") == "placeholder-no-auth-needed"
 
 
@@ -508,3 +508,82 @@ class TestSelectTypeProfile:
         assert str(caught.value) == (
             "No profiles found for type 'image'. Available types: ['audio', 'video']"
         )
+
+
+class TestRankProfileFor:
+    """One rule picks the rank profile of every search: the requested one,
+    else the profile's default_ranking, else the only one there is."""
+
+    RANKINGS = ["default", "bm25_only", "float_float"]
+
+    def test_the_requested_ranking_wins_over_the_default(self):
+        from cogniverse_foundation.config.utils import rank_profile_for
+
+        assert (
+            rank_profile_for(
+                "notes", {"default_ranking": "float_float"}, self.RANKINGS, "bm25_only"
+            )
+            == "bm25_only"
+        )
+
+    def test_no_request_takes_the_profile_default(self):
+        from cogniverse_foundation.config.utils import rank_profile_for
+
+        assert (
+            rank_profile_for("notes", {"default_ranking": "float_float"}, self.RANKINGS)
+            == "float_float"
+        )
+
+    def test_a_schema_with_one_ranking_needs_no_default(self):
+        from cogniverse_foundation.config.utils import rank_profile_for
+
+        assert rank_profile_for("notes", {}, {"only": {}}) == "only"
+
+    def test_an_unknown_requested_ranking_is_refused(self):
+        from cogniverse_foundation.config.utils import (
+            RankingUnavailableError,
+            rank_profile_for,
+        )
+
+        with pytest.raises(RankingUnavailableError) as caught:
+            rank_profile_for(
+                "notes", {"default_ranking": "float_float"}, self.RANKINGS, "phased"
+            )
+
+        assert str(caught.value) == (
+            "Requested strategy 'phased' not found in profile 'notes'. "
+            "Available strategies: ['default', 'bm25_only', 'float_float']"
+        )
+
+    def test_a_default_the_schema_lacks_is_refused(self):
+        from cogniverse_foundation.config.utils import (
+            RankingUnavailableError,
+            rank_profile_for,
+        )
+
+        with pytest.raises(RankingUnavailableError) as caught:
+            rank_profile_for("notes", {"default_ranking": "phased"}, self.RANKINGS)
+
+        assert str(caught.value) == (
+            "default_ranking 'phased' of profile 'notes' is not one of its "
+            "strategies. Available strategies: ['default', 'bm25_only', 'float_float']"
+        )
+
+    def test_several_rankings_and_no_default_is_refused_not_guessed(self):
+        from cogniverse_foundation.config.utils import (
+            RankingUnavailableError,
+            rank_profile_for,
+        )
+
+        with pytest.raises(RankingUnavailableError) as caught:
+            rank_profile_for("notes", {}, self.RANKINGS)
+
+        assert str(caught.value) == (
+            "Profile 'notes' declares no default_ranking; name a strategy. "
+            "Available strategies: ['default', 'bm25_only', 'float_float']"
+        )
+
+    def test_the_refusal_is_a_value_error(self):
+        from cogniverse_foundation.config.utils import RankingUnavailableError
+
+        assert RankingUnavailableError.__mro__[1] is ValueError

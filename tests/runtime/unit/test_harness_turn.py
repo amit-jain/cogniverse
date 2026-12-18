@@ -23,6 +23,14 @@ from cogniverse_runtime.harness_turn import (
     extract_answer_text,
     to_openai_tool_calls,
 )
+from tests.fixtures.gateway_replies import (
+    CODE_FAILED,
+    WIKI_FOUND,
+    WIKI_FOUND_NOTHING,
+    WIKI_TIMED_OUT,
+    gateway_notes_and_code_reply,
+    gateway_search_reply,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -74,6 +82,7 @@ class TestShippedOutputCoverage:
             ("citation_tracing_agent", "CitationTracingOutput"): (),
             ("coding_agent", "CodingOutput"): ("summary",),
             ("coding_agent", "ExecutionResult"): (),
+            ("code_search_agent", "SearchOutput"): (),
             (
                 "contradiction_reconciliation_agent",
                 "ContradictionReconciliationOutput",
@@ -107,6 +116,7 @@ class TestShippedOutputCoverage:
             ("search_agent", "SearchOutput"): (),
             ("summarizer_agent", "SummarizerOutput"): ("summary",),
             ("summarizer_agent", "SummaryResult"): ("summary",),
+            ("wiki_search_agent", "SearchOutput"): (),
             ("temporal_reasoning_agent", "TemporalReasoningOutput"): ("summary",),
         }
 
@@ -521,6 +531,191 @@ class TestAnswerGoldens:
         envelope["downstream_result"] = downstream
         envelope["gateway"] = {"complexity": "simple", "routed_to": "summarizer_agent"}
         assert extract_answer_text(envelope) == "A cyclist crosses a bridge at dusk."
+
+
+VIDEO_ANSWER = (
+    "Found 2 results for 'how do pods talk to each other'\n"
+    "- cluster_networking_talk.mp4 (1:15–1:21): A speaker points at a diagram "
+    "of pods joined by a virtual bridge.\n"
+    "- cni_plugins_demo.mp4 (0:00–0:06): A terminal lists the Calico pods in "
+    "the kube-system namespace."
+)
+
+
+class TestWikiBesideTheResults:
+    """A search routed to another source carries the tenant's wiki pages
+    beside its own hits; the answer lists them after the hits."""
+
+    def test_wiki_pages_follow_the_hits(self):
+        assert extract_answer_text(gateway_search_reply(WIKI_FOUND)) == (
+            "Found 2 results for 'how do pods talk to each other'\n"
+            "- cluster_networking_talk.mp4 (1:15–1:21): A speaker points at a "
+            "diagram of pods joined by a virtual bridge.\n"
+            "- cni_plugins_demo.mp4 (0:00–0:06): A terminal lists the Calico "
+            "pods in the kube-system namespace.\n"
+            "\n"
+            "From the wiki:\n"
+            "- Pod networking: Every pod gets its own IP address, and pods "
+            "reach each other without NAT.\n"
+            "- Session — which CNI plugin do we run: We run Calico rather than "
+            "Flannel because it enforces network policies."
+        )
+
+    def test_a_degraded_wiki_search_names_its_reason(self):
+        assert extract_answer_text(gateway_search_reply(WIKI_TIMED_OUT)) == (
+            f"{VIDEO_ANSWER}\n\nFrom the wiki: unavailable "
+            "(wiki search timed out after 4 s)"
+        )
+
+    def test_a_reply_without_a_wiki_block_reads_as_its_hits(self):
+        assert extract_answer_text(gateway_search_reply()) == VIDEO_ANSWER
+
+    def test_a_wiki_search_that_found_nothing_adds_nothing(self):
+        reply = gateway_search_reply(WIKI_FOUND_NOTHING)
+        assert extract_answer_text(reply) == VIDEO_ANSWER
+
+    def test_the_stamped_answer_reads_back_with_one_wiki_section(self):
+        """The dispatcher stamps the answer onto the reply and every later
+        consumer reads it back from there: the wiki section appears once."""
+        reply = gateway_search_reply({"degraded": "wiki search failed: HTTP 503"})
+        reply["answer"] = extract_answer_text(reply)
+        assert extract_answer_text(reply) == (
+            f"{VIDEO_ANSWER}\n\nFrom the wiki: unavailable "
+            "(wiki search failed: HTTP 503)"
+        )
+
+
+NOTES_ANSWER = (
+    "Found 2 documents for 'what port does the web client's server listen on'\n"
+    "- Web Client Notes: Web Client Notes. The web client's server listens on "
+    "port 8090 behind the ingress.\n"
+    "- Vespa Sizing Notes: Vespa Sizing Notes. The Vespa config server is given "
+    "a two gigabyte heap."
+)
+
+
+class TestNotesAndCodeMerged:
+    """A notes search of a tenant that also serves code reads as one list
+    whose hits alternate between the two searches, each named by its
+    source."""
+
+    def test_the_merged_hits_read_in_order_after_their_source(self):
+        assert extract_answer_text(gateway_notes_and_code_reply()) == (
+            "Found 4 results for 'what port does the web client's server "
+            "listen on'\n"
+            "- [document] Web Client Notes: Web Client Notes. The web client's "
+            "server listens on port 8090 behind the ingress.\n"
+            "- [code] serve_web_client\n"
+            "- [document] Vespa Sizing Notes: Vespa Sizing Notes. The Vespa "
+            "config server is given a two gigabyte heap.\n"
+            "- [code] config_server_jvm_args"
+        )
+
+    def test_a_failed_code_search_names_its_reason_after_the_notes(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nPartial results: {CODE_FAILED}."
+        )
+
+    def test_the_notice_comes_before_the_wiki_section(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["wiki"] = WIKI_TIMED_OUT
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nPartial results: {CODE_FAILED}.\n\n"
+            "From the wiki: unavailable (wiki search timed out after 4 s)"
+        )
+
+    def test_the_stamped_answer_reads_back_unchanged(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["answer"] = extract_answer_text(reply)
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nPartial results: {CODE_FAILED}."
+        )
+
+
+WRITTEN = {
+    "status": "written",
+    "text": "The notes give port 8090. [1] The code binds the same port. [1][2]",
+    "sentences": [
+        {"text": "The notes give port 8090.", "cites": [1]},
+        {"text": "The code binds the same port.", "cites": [1, 2]},
+    ],
+    "sources": [
+        {"n": 1, "source": "document", "id": "port_notes", "title": "Web Client Notes"},
+        {"n": 2, "source": "code", "id": "serve_1", "title": ""},
+    ],
+    "missing": "",
+}
+WRITTEN_ANSWER = (
+    "The notes give port 8090. [1] The code binds the same port. [1][2]\n"
+    "\n"
+    "Sources:\n"
+    "[1] [document] Web Client Notes\n"
+    "[2] [code] Result 2"
+)
+
+
+class TestAWrittenAnswer:
+    """A reply whose request wanted an answer written from its hits reads as
+    that answer and the items it cites, not as the hit list."""
+
+    def test_the_answer_reads_with_its_cited_items(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = WRITTEN
+        assert extract_answer_text(reply) == WRITTEN_ANSWER
+
+    def test_the_unanswered_part_is_named_after_the_sources(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = {**WRITTEN, "missing": "who chose the port"}
+        assert extract_answer_text(reply) == (
+            f"{WRITTEN_ANSWER}\n\nNot answered: who chose the port"
+        )
+
+    def test_the_wiki_section_follows_the_answer(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = WRITTEN
+        reply["wiki"] = WIKI_TIMED_OUT
+        assert extract_answer_text(reply) == (
+            f"{WRITTEN_ANSWER}\n\n"
+            "From the wiki: unavailable (wiki search timed out after 4 s)"
+        )
+
+    def test_an_answer_that_was_not_written_is_named_after_the_hits(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["written"] = {
+            "status": "unavailable",
+            "reason": "no answer within 30 s",
+        }
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\n"
+            "Written answer: unavailable (no answer within 30 s)\n\n"
+            f"Partial results: {CODE_FAILED}."
+        )
+
+    def test_hits_that_answered_nothing_name_what_is_missing(self):
+        reply = gateway_notes_and_code_reply(code_degraded=CODE_FAILED)
+        reply["written"] = {"status": "unanswered", "missing": "who chose the port"}
+        assert extract_answer_text(reply) == (
+            f"{NOTES_ANSWER}\n\nNot answered: who chose the port\n\n"
+            f"Partial results: {CODE_FAILED}."
+        )
+
+    def test_nothing_found_reads_as_the_message(self):
+        reply = gateway_notes_and_code_reply()
+        reply.update(
+            results=[],
+            results_count=0,
+            message="No results found for 'the port'",
+            written={"status": "not_found"},
+        )
+        reply.pop("downstream_result")
+        assert extract_answer_text(reply) == "No results found for 'the port'"
+
+    def test_the_stamped_answer_reads_back_unchanged(self):
+        reply = gateway_notes_and_code_reply()
+        reply["written"] = WRITTEN
+        reply["answer"] = extract_answer_text(reply)
+        assert extract_answer_text(reply) == WRITTEN_ANSWER
 
 
 class TestErrorEnvelopesAreNotAnswers:

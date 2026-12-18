@@ -619,12 +619,14 @@ exit 0
     )
 
     lock_file = tmp_path / "e2e.lock"
+    steps = tmp_path / "steps.log"
     script = (
         "set -euo pipefail\n"
         f'export PATH="{bin_dir}:$PATH"\n'
         "export NS=cogniverse\n"
         f"export KUBECTL_CONTEXT={KUBECTL_CONTEXT!r}\n"
         f'_e2e_release_lock() {{ printf "LOCK_RELEASED\\n" > {str(lock_file)!r}; }}\n'
+        f'_e2e_release_quality_triggers() {{ printf "TRIGGERS_RELEASED\\n" >> {str(steps)!r}; }}\n'
         + _e2e_inference_teardown_block()
         + "\n"
         + "exit 17\n"
@@ -643,6 +645,7 @@ exit 0
     assert done.returncode == 17, done.stderr
     assert scaled.read_text().splitlines() == ["cogniverse-alpha"], scaled.read_text()
     assert lock_file.read_text() == "LOCK_RELEASED\n"
+    assert steps.read_text() == "TRIGGERS_RELEASED\n"
     assert "teardown rc=17" in done.stdout, done.stdout
     assert "scaled=1" in done.stdout, done.stdout
 
@@ -666,10 +669,131 @@ def test_run_e2e_batched_script_exit_cleanup_releases_the_lock():
     assert "_e2e_teardown_inference_deployments" in cleanup
     assert "_e2e_release_lock" in cleanup
     assert (
-        cleanup.index("_e2e_teardown_inference_deployments")
+        cleanup.index("set +e")
+        < cleanup.index("_e2e_release_quality_triggers")
+        < cleanup.index("_e2e_teardown_inference_deployments")
         < cleanup.index("_e2e_release_lock")
         < cleanup.index('exit "$rc"')
     )
+
+
+_TRIGGER_HOLD_START = "# >>> e2e-quality-trigger-hold"
+_TRIGGER_HOLD_END = "# <<< e2e-quality-trigger-hold"
+
+
+def _e2e_trigger_hold_block() -> str:
+    text = _run_e2e_batched_script()
+    assert _TRIGGER_HOLD_START in text and _TRIGGER_HOLD_END in text, (
+        "run_e2e_batched.sh carries no quality-trigger hold block: the quality "
+        "monitor can start a teacher run between the sweep's sessions"
+    )
+    return text[text.index(_TRIGGER_HOLD_START) : text.index(_TRIGGER_HOLD_END)]
+
+
+def _run_trigger_hold(tmp_path, uv_rc: int, steps: str) -> tuple:
+    """The hold block with a ``uv`` that records its argv and exits
+    ``uv_rc``; ``steps`` runs after it in the same shell."""
+    calls = tmp_path / "uv.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    _write_executable(
+        bin_dir / "uv",
+        f"""#!/usr/bin/env bash
+printf '%s|%s\\n' "$PWD" "$*" >> {str(calls)!r}
+exit {uv_rc}
+""",
+    )
+    script = (
+        "set -euo pipefail\n"
+        f'export PATH="{bin_dir}:$PATH"\n'
+        f"REPO_ROOT={str(tmp_path)!r}\n"
+        + _e2e_trigger_hold_block()
+        + "\n"
+        + steps
+        + "\n"
+    )
+    done = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, cwd="/"
+    )
+    recorded = calls.read_text().splitlines() if calls.exists() else []
+    return done, recorded
+
+
+def test_the_sweep_holds_the_quality_triggers_and_releases_its_own_hold(tmp_path):
+    done, recorded = _run_trigger_hold(
+        tmp_path,
+        0,
+        'echo "HOLDER=$E2E_QUALITY_TRIGGER_HOLDER"\n'
+        "_e2e_hold_quality_triggers\n"
+        'echo "HELD=$E2E_QUALITY_TRIGGERS_HELD"\n'
+        "_e2e_release_quality_triggers",
+    )
+
+    assert done.returncode == 0, done.stderr
+    holder = re.fullmatch(r"HOLDER=(e2e-sweep-\d+-\d+)\nHELD=1\n", done.stdout).group(1)
+    assert recorded == [
+        f"{tmp_path}|run python -m tests.e2e.cron_guard hold-quality-triggers "
+        f"--holder {holder} --seconds 86400",
+        f"{tmp_path}|run python -m tests.e2e.cron_guard release-quality-triggers "
+        f"--holder {holder}",
+    ]
+
+
+def test_the_sweep_refuses_to_run_when_the_hold_fails_and_releases_nothing(
+    tmp_path,
+):
+    done, recorded = _run_trigger_hold(
+        tmp_path,
+        1,
+        "trap _e2e_release_quality_triggers EXIT\n"
+        "_e2e_hold_quality_triggers\n"
+        'echo "UNREACHABLE"',
+    )
+
+    assert done.returncode == 4
+    assert done.stdout == ""
+    assert done.stderr.splitlines() == [
+        "REFUSING: could not hold the quality monitor's triggers for the sweep."
+    ]
+    assert [line.split("|")[1].split(" --holder ")[0] for line in recorded] == [
+        "run python -m tests.e2e.cron_guard hold-quality-triggers"
+    ]
+
+
+def test_a_failed_release_leaves_the_hold_to_lapse_and_says_so(tmp_path):
+    done, recorded = _run_trigger_hold(
+        tmp_path,
+        1,
+        "E2E_QUALITY_TRIGGERS_HELD=1\n"
+        'E2E_QUALITY_TRIGGER_HOLDER="e2e-sweep-7-1"\n'
+        "_e2e_release_quality_triggers\n"
+        'echo "CONTINUED"',
+    )
+
+    assert (done.returncode, done.stdout) == (0, "CONTINUED\n")
+    assert done.stderr.splitlines() == [
+        "WARNING: the sweep's hold e2e-sweep-7-1 lapses at its expiry."
+    ]
+    assert recorded == [
+        f"{tmp_path}|run python -m tests.e2e.cron_guard release-quality-triggers "
+        "--holder e2e-sweep-7-1"
+    ]
+
+
+def test_every_sweep_target_holds_the_quality_triggers_before_its_first_batch():
+    script = _run_e2e_batched_script()
+    cases = script[script.index('case "$target" in') :]
+    branches = dict(
+        re.findall(r"^  (batch1|batch2|all)\)\n(.*?)^    ;;$", cases, re.S | re.M)
+    )
+
+    assert sorted(branches) == ["all", "batch1", "batch2"]
+    for name, body in branches.items():
+        lines = [line.strip() for line in body.strip().splitlines()]
+        first_batch = next(
+            i for i, line in enumerate(lines) if line.startswith("run_batch")
+        )
+        assert lines[first_batch - 1] == "_e2e_hold_quality_triggers", (name, lines)
 
 
 _E2E_BATCH_EXCLUSIONS_START = "# >>> e2e-batch-exclusions"
@@ -706,6 +830,38 @@ def _run_e2e_batched_script() -> str:
     return (
         Path(__file__).resolve().parents[3] / "scripts" / "run_e2e_batched.sh"
     ).read_text()
+
+
+def test_runtime_readiness_names_running_pods_with_every_container_ready():
+    match = re.search(
+        r"^ready_running_pods\(\) \{\n.*?^\}\n", _run_e2e_batched_script(), re.S | re.M
+    )
+    assert match, "run_e2e_batched.sh defines no ready_running_pods function"
+    pods = "\n".join(
+        (
+            "runtime-one 1/1 Running 0 2m",
+            "runtime-starting 0/1 Running 0 10s",
+            "runtime-old 1/1 Terminating 0 1h",
+            "runtime-two 2/2 Running 0 3m",
+            "runtime-half 1/2 Running 0 3m",
+            "runtime-empty 0/0 Running 0 3m",
+            "runtime-pending 0/1 Pending 0 1s",
+        )
+    )
+
+    done = subprocess.run(
+        ["bash", "-c", match.group(0) + "ready_running_pods"],
+        input=pods + "\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0,
+        "runtime-one\nruntime-two\n",
+        "",
+    )
 
 
 def _script_array_entries(script_text: str, array_name: str) -> set[str]:

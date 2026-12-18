@@ -13,14 +13,14 @@ from datetime import datetime
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_foundation.telemetry.config import TelemetryConfig
+from cogniverse_foundation.telemetry.manager import TelemetryManager
+from cogniverse_runtime.quality_monitor import (
     AgentType,
     GoldenEvalResult,
     QualityMonitor,
     Verdict,
 )
-from cogniverse_foundation.telemetry.config import TelemetryConfig
-from cogniverse_foundation.telemetry.manager import TelemetryManager
 
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
@@ -65,7 +65,7 @@ def monitor(phoenix_container):
     )
     m = QualityMonitor(
         tenant_id=tenant_id,
-        search_profile="video_colpali_smol500_mv_frame",
+        search_profiles={"video": "video_colpali_smol500_mv_frame"},
         runtime_url="http://unused",
         phoenix_http_endpoint=phoenix_container["http_endpoint"],
         llm_base_url="http://unused",
@@ -74,7 +74,9 @@ def monitor(phoenix_container):
         telemetry_provider=manager.get_provider(tenant_id=tenant_id),
     )
     # Pre-populate the loader's cache slot; evaluate_golden_set reads it first.
-    m._golden_queries = [{"query": "q", "expected_videos": ["vidA"]}]
+    m._golden_queries = [
+        {"query": "q", "expected_videos": ["vidA"], "modality": "video", "set": "clips"}
+    ]
     # vidA at rank 2 -> reciprocal rank 0.5
     m._http_client = _FakeSearchClient(
         [

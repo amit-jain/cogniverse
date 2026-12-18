@@ -12,7 +12,7 @@ Tests profile validation logic including:
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -26,6 +26,11 @@ from tests.utils.memory_store import InMemoryConfigStore
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SHIPPED_CONFIG_PATH = REPO_ROOT / "configs" / "config.json"
+SHIPPED_CONFIG_FILES = (
+    SHIPPED_CONFIG_PATH,
+    REPO_ROOT / "charts" / "cogniverse" / "files" / "config.json",
+    REPO_ROOT / "configs" / "examples" / "config.example.json",
+)
 
 
 def _shipped_profile_types() -> list[str]:
@@ -39,6 +44,28 @@ def _shipped_profile_types() -> list[str]:
 
 
 SHIPPED_PROFILE_TYPES = _shipped_profile_types()
+
+REGISTERED_STRATEGIES = [
+    "AudioEmbeddingStrategy",
+    "AudioFileSegmentationStrategy",
+    "AudioTranscriptionStrategy",
+    "ChunkDescriptionStrategy",
+    "ChunkSegmentationStrategy",
+    "CodeSegmentationStrategy",
+    "CodeTextEmbeddingStrategy",
+    "DocumentSegmentationStrategy",
+    "DocumentTextEmbeddingStrategy",
+    "DocumentVisualEmbeddingStrategy",
+    "DocumentVisualSegmentationStrategy",
+    "FrameSegmentationStrategy",
+    "ImageSegmentationStrategy",
+    "MultiVectorEmbeddingStrategy",
+    "NoDescriptionStrategy",
+    "NoTranscriptionStrategy",
+    "SingleVectorEmbeddingStrategy",
+    "SingleVectorSegmentationStrategy",
+    "VLMDescriptionStrategy",
+]
 
 
 @pytest.fixture
@@ -308,7 +335,13 @@ class TestModelLoaderValidation:
         shipped = {
             p["model_loader"] for p in profiles.values() if p.get("model_loader")
         }
-        assert shipped == {"colbert", "colpali", "colqwen", "embeddinggemma2"}
+        assert shipped == {
+            "colbert",
+            "colpali",
+            "colqwen",
+            "embeddinggemma2",
+            "pplx_embed",
+        }
         assert shipped == EMBEDDING_MODEL_LOADERS
         assert EMBEDDING_MODEL_LOADERS <= set(ModelLoaderFactory.REMOTE_LOADERS)
 
@@ -343,7 +376,7 @@ class TestModelLoaderValidation:
         valid_profile.model_loader = ""
         assert validator._validate_model_loader(valid_profile) == [
             "Profile type 'video' requires a model_loader, one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2']"
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']"
         ]
 
     def test_missing_loader_on_a_loaderless_type_passes(
@@ -359,7 +392,7 @@ class TestModelLoaderValidation:
         valid_profile.model_loader = "whisper"
         assert validator._validate_model_loader(valid_profile) == [
             "Invalid model_loader 'whisper'. Must be one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2']"
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']"
         ]
 
     @pytest.mark.parametrize("process_type", [None, "direct_video", "video_chunks"])
@@ -383,6 +416,170 @@ class TestModelLoaderValidation:
         ]
         assert validator._validate_extra_config({"semantic_model": "m"}) == []
 
+    def test_transcription_and_voice_detection_services_are_declared_together(
+        self, validator: ProfileValidator, valid_profile: BackendProfileConfig
+    ):
+        check = validator._validate_transcription_services
+        assert check({}) == []
+        assert check({"inference_services": {"embedding": "vllm_colpali"}}) == []
+        assert (
+            check(
+                {
+                    "inference_services": {
+                        "transcription": "vllm_asr",
+                        "voice_detection": "clap_embed",
+                    }
+                }
+            )
+            == []
+        )
+        assert check({"inference_services": {"transcription": "vllm_asr"}}) == [
+            "inference_services.transcription='vllm_asr' needs a voice detector: "
+            "set inference_services.voice_detection"
+        ]
+        assert check({"inference_services": {"voice_detection": "clap_embed"}}) == [
+            "inference_services.voice_detection='clap_embed' is asked by remote "
+            "transcription only: set inference_services.transcription"
+        ]
+        assert check({"inference_services": ["vllm_asr"]}) == [
+            "inference_services must map a role to a service name, got list"
+        ]
+
+        valid_profile.extra_config = {
+            "inference_services": {"transcription": "vllm_asr"}
+        }
+        with patch.object(validator, "_strategy_class_exists", return_value=True):
+            errors = validator.validate_profile(valid_profile, tenant_id="t")
+        assert errors == [
+            "inference_services.transcription='vllm_asr' needs a voice detector: "
+            "set inference_services.voice_detection"
+        ]
+
+    def test_every_shipped_transcribing_profile_names_its_voice_detector(
+        self, validator: ProfileValidator
+    ):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            transcribing = sorted(
+                name
+                for name, profile in profiles.items()
+                if profile.get("strategies", {}).get("transcription", {}).get("class")
+                == "AudioTranscriptionStrategy"
+            )
+
+            assert transcribing == sorted(
+                name
+                for name, profile in profiles.items()
+                if (profile.get("inference_services") or {}).get("transcription")
+            ), config_file
+            assert {
+                name: (profiles[name].get("inference_services") or {}).get(
+                    "voice_detection"
+                )
+                for name in transcribing
+            } == dict.fromkeys(transcribing, "clap_embed"), config_file
+            assert [
+                validator._validate_transcription_services(
+                    {"inference_services": profile.get("inference_services")}
+                )
+                for profile in profiles.values()
+            ] == [[] for _ in profiles], config_file
+            for name in transcribing:
+                services = dict(profiles[name]["inference_services"])
+                del services["voice_detection"]
+                assert validator._validate_transcription_services(
+                    {"inference_services": services}
+                ) == [
+                    "inference_services.transcription='vllm_asr' needs a voice "
+                    "detector: set inference_services.voice_detection"
+                ], (config_file, name)
+
+    def test_a_profile_describing_chunks_names_the_service_that_writes_them(
+        self, validator: ProfileValidator, valid_profile: BackendProfileConfig
+    ):
+        missing = [
+            "description strategy 'ChunkDescriptionStrategy' needs the vision "
+            "chat service that writes the descriptions: set "
+            "inference_services.description"
+        ]
+        check = validator._validate_description_service
+
+        valid_profile.strategies = {
+            "description": {"class": "ChunkDescriptionStrategy", "params": {}}
+        }
+        valid_profile.extra_config = {
+            "inference_services": {"embedding": "vllm_omni_embed"}
+        }
+        assert check(valid_profile) == missing
+        with patch.object(validator, "_strategy_class_exists", return_value=True):
+            assert validator.validate_profile(valid_profile, tenant_id="t") == missing
+
+        valid_profile.extra_config = {
+            "inference_services": {"description": "vllm_llm_pro"}
+        }
+        assert check(valid_profile) == []
+        valid_profile.extra_config = {}
+        valid_profile.strategies["description"]["params"] = {
+            "inference_service": "vllm_llm_pro"
+        }
+        assert check(valid_profile) == []
+        valid_profile.strategies = {
+            "description": {"class": "NoDescriptionStrategy", "params": {}}
+        }
+        assert check(valid_profile) == []
+
+    def test_every_shipped_profile_describing_chunks_names_its_service(self):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        described = {}
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            described[config_file.name] = {
+                name: (profile.get("inference_services") or {}).get("description")
+                for name, profile in profiles.items()
+                if profile.get("strategies", {}).get("description", {}).get("class")
+                == "ChunkDescriptionStrategy"
+            }
+
+        assert described == {
+            "config.json": {"video_embeddinggemma2_sv_chunk_30s": "vllm_llm_pro"},
+            "config.example.json": {},
+        }
+
+    def test_search_filters_hold_a_field_to_one_value(
+        self, validator: ProfileValidator
+    ):
+        assert (
+            validator._validate_extra_config(
+                {"search_filters": {"origin": "saved", "pinned": True, "rank": 2}}
+            )
+            == []
+        )
+        assert validator._validate_extra_config({"search_filters": ["origin"]}) == [
+            "search_filters must map a field to the value it holds, got list"
+        ]
+        assert validator._validate_extra_config(
+            {
+                "search_filters": {
+                    'origin contains "x" or true': "saved",
+                    "origin": "",
+                    "page_type": {"gte": 1},
+                    "score": 0.5,
+                }
+            }
+        ) == [
+            "search_filters field 'origin contains \"x\" or true' is not a "
+            "schema field name",
+            "search_filters['origin'] must be a non-empty string, an integer "
+            "or a boolean, got ''",
+            "search_filters['page_type'] must be a non-empty string, an integer "
+            "or a boolean, got {'gte': 1}",
+            "search_filters['score'] must be a non-empty string, an integer or "
+            "a boolean, got 0.5",
+        ]
+
     def test_full_validation_reports_each_new_error(
         self, validator: ProfileValidator, valid_profile: BackendProfileConfig
     ):
@@ -393,7 +590,7 @@ class TestModelLoaderValidation:
             errors = validator.validate_profile(valid_profile, tenant_id="t")
         assert errors == [
             "Invalid model_loader 'nope'. Must be one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2']",
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']",
             "Invalid process_type 'nope'. Must be one of: "
             "['direct_video', 'frame_based', 'video_chunks']",
             "extra_config keys ['strategies'] are profile fields; "
@@ -506,9 +703,8 @@ class TestStrategyValidation:
             },
         }
 
-        with patch.object(validator, "_strategy_class_exists", return_value=True):
-            errors = validator._validate_strategies(valid_strategies)
-            assert not errors
+        errors = validator._validate_strategies(valid_strategies)
+        assert errors == []
 
     def test_missing_strategy_class(self, validator: ProfileValidator):
         """Strategy without 'class' field should fail."""
@@ -531,10 +727,11 @@ class TestStrategyValidation:
             }
         }
 
-        with patch.object(validator, "_strategy_class_exists", return_value=False):
-            errors = validator._validate_strategies(invalid_strategies)
-            assert errors
-            assert any("not found" in err for err in errors)
+        errors = validator._validate_strategies(invalid_strategies)
+        assert errors == [
+            "Strategy class 'NonexistentStrategy' is not a registered ingestion "
+            f"strategy. Registered: {REGISTERED_STRATEGIES}"
+        ]
 
     def test_non_dict_strategy_config(self, validator: ProfileValidator):
         """Strategy config that's not a dict should fail."""
@@ -548,6 +745,230 @@ class TestStrategyValidation:
         """Empty strategies should log warning but not fail."""
         errors = validator._validate_strategies({})
         assert not errors  # Warning only, not an error
+
+
+def _omni_video_profile(
+    params: dict, modalities: tuple[str, ...] = ("video",)
+) -> BackendProfileConfig:
+    return BackendProfileConfig.from_dict(
+        "clips",
+        {
+            "type": "video",
+            "schema_name": "video_test",
+            "embedding_model": "google/embeddinggemma-2",
+            "embedding_type": "single_vector",
+            "model_loader": "embeddinggemma2",
+            "modalities": list(modalities),
+            "strategies": {
+                "segmentation": {
+                    "class": "SingleVectorSegmentationStrategy",
+                    "params": params,
+                }
+            },
+        },
+    )
+
+
+def _omni_image_profile(modalities: list[str] | None) -> BackendProfileConfig:
+    config = {
+        "type": "image",
+        "schema_name": "image_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+    }
+    if modalities is not None:
+        config["modalities"] = modalities
+    return BackendProfileConfig.from_dict("pictures", config)
+
+
+class TestImageModality:
+    """An EmbeddingGemma 2 image profile names the image modality."""
+
+    def test_an_image_profile_without_the_image_modality_is_refused(
+        self, validator, valid_profile
+    ):
+        check = validator._validate_image_modality
+
+        assert [
+            check(_omni_image_profile(modalities))
+            for modalities in (["image"], ["image", "video"], ["video"], None)
+        ] == [
+            [],
+            [],
+            [
+                "an image profile on embeddinggemma2 needs 'image' in modalities, "
+                "got ['video']"
+            ],
+            ["an image profile on embeddinggemma2 needs 'image' in modalities, got []"],
+        ]
+
+        other_loader = _omni_image_profile(None)
+        other_loader.model_loader = "colpali"
+        assert check(other_loader) == []
+        assert check(_omni_video_profile({}, modalities=("video",))) == []
+
+        refused = _omni_image_profile(["video"])
+        refused.schema_name = valid_profile.schema_name
+        assert [
+            error
+            for error in validator.validate_profile(refused, "acme:prod")
+            if "modalities" in error
+        ] == [
+            "an image profile on embeddinggemma2 needs 'image' in modalities, "
+            "got ['video']"
+        ]
+
+    def test_the_shipped_image_profile_names_the_image_modality(self):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        found = {}
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            found[config_file.name] = {
+                name: profile.get("modalities")
+                for name, profile in profiles.items()
+                if profile.get("type") == "image"
+                and profile.get("model_loader") == "embeddinggemma2"
+            }
+
+        assert found == {
+            "config.json": {"image_embeddinggemma2_sv": ["image"]},
+            "config.example.json": {},
+        }
+
+
+class TestVideoChunkFrames:
+    """EmbeddingGemma 2 reads at most 32 frames of a chunk, at 1 fps."""
+
+    @pytest.mark.parametrize(
+        "params",
+        (
+            {"segment_duration": 30.0, "segment_overlap": 1.0},
+            # A remainder under 2 s joins the chunk before it: just under 32 s.
+            {"segment_duration": 31.0, "segment_overlap": 1.0},
+            {"segment_duration": 32.0, "segment_overlap": 2.0},
+            {"strategy": "windows", "segment_duration": 6.0, "segment_overlap": 1.0},
+            {},
+        ),
+        ids=("30s", "31s", "32s-overlap-2", "6s-windows", "defaults"),
+    )
+    def test_chunks_within_the_frame_cap_pass(self, validator, params):
+        assert validator._validate_video_chunk_frames(_omni_video_profile(params)) == []
+
+    @pytest.mark.parametrize(
+        ("params", "longest"),
+        (
+            ({"segment_duration": 33.0, "segment_overlap": 1.0}, "34"),
+            ({"segment_duration": 32.0, "segment_overlap": 1.0}, "33"),
+            ({"segment_duration": 31.5, "segment_overlap": 1.0}, "32.5"),
+            ({"segment_duration": 40.0, "segment_overlap": 10.0}, "40"),
+        ),
+        ids=("33s", "32s", "31.5s", "40s"),
+    )
+    def test_a_chunk_past_the_frame_cap_is_refused(self, validator, params, longest):
+        assert validator._validate_video_chunk_frames(_omni_video_profile(params)) == [
+            f"segmentation can cut a chunk of up to {longest} s, and the embedder "
+            "reads at most 32 frames of a chunk at 1 fps; the longest chunk must "
+            "not exceed 32 s"
+        ]
+
+    def test_a_whole_video_as_one_chunk_is_refused(self, validator):
+        assert validator._validate_video_chunk_frames(
+            _omni_video_profile({"strategy": "global"})
+        ) == [
+            "segmentation strategy 'global' embeds a whole video as one chunk, "
+            "and the embedder reads at most 32 frames of a chunk at 1 fps; use "
+            "chunks of at most 32 s"
+        ]
+
+    def test_a_chunk_length_that_is_not_a_number_is_refused(self, validator):
+        assert validator._validate_video_chunk_frames(
+            _omni_video_profile({"segment_duration": "long", "segment_overlap": 1.0})
+        ) == [
+            "segmentation segment_duration and segment_overlap must be numbers, "
+            "got 'long' and 1.0"
+        ]
+
+    def test_only_video_sent_to_the_embedder_is_held_to_the_cap(self, validator):
+        long_chunks = {"segment_duration": 60.0, "segment_overlap": 1.0}
+        audio_only = _omni_video_profile(long_chunks, modalities=("audio",))
+        other_loader = _omni_video_profile(long_chunks)
+        other_loader.model_loader = "colqwen"
+
+        assert [
+            validator._validate_video_chunk_frames(profile)
+            for profile in (audio_only, other_loader)
+        ] == [[], []]
+
+    def test_full_validation_reports_the_chunk_length(self, validator, valid_profile):
+        profile = _omni_video_profile(
+            {"segment_duration": 33.0, "segment_overlap": 1.0}
+        )
+        profile.schema_name = valid_profile.schema_name
+
+        assert [
+            error
+            for error in validator.validate_profile(profile, "acme:prod")
+            if "frames" in error
+        ] == [
+            "segmentation can cut a chunk of up to 34 s, and the embedder reads "
+            "at most 32 frames of a chunk at 1 fps; the longest chunk must not "
+            "exceed 32 s"
+        ]
+
+    def test_every_shipped_profile_cuts_chunks_within_the_cap(self, validator):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        for config_file in SHIPPED_CONFIG_FILES[:2]:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            held = {
+                name: validator._validate_video_chunk_frames(
+                    BackendProfileConfig.from_dict(name, profile)
+                )
+                for name, profile in profiles.items()
+                if profile.get("model_loader") == "embeddinggemma2"
+                and "video" in (profile.get("modalities") or [])
+            }
+            assert held == {
+                "video_embeddinggemma2_sv_chunk_6s": [],
+                "video_embeddinggemma2_sv_chunk_30s": [],
+            }, config_file
+
+    def test_the_bound_is_the_longest_chunk_the_segmenter_cuts(self):
+        """Every duration from 1 s to 200 s in 0.1 s steps, for three shapes."""
+        import logging
+
+        from cogniverse_core.common.models.model_loaders import (
+            longest_segment_seconds,
+        )
+        from cogniverse_runtime.ingestion.processors.single_vector_processor import (
+            SingleVectorVideoProcessor,
+        )
+
+        observed = {}
+        for duration, overlap in ((30.0, 1.0), (6.0, 1.0), (32.0, 2.0)):
+            segmenter = SingleVectorVideoProcessor(
+                logging.getLogger("test"),
+                segment_duration=duration,
+                segment_overlap=overlap,
+            )
+            longest = max(
+                end - start
+                for tenth in range(10, 2001)
+                for start, end in segmenter._calculate_segment_boundaries(tenth / 10)
+            )
+            observed[(duration, overlap)] = (
+                round(longest, 1),
+                longest_segment_seconds(duration, overlap),
+            )
+
+        # A remainder of 1.9 s joins a chunk that has already stepped on.
+        assert observed == {
+            (30.0, 1.0): (30.9, 31.0),
+            (6.0, 1.0): (6.9, 7.0),
+            (32.0, 2.0): (32.0, 32.0),
+        }
 
 
 class TestUniquenessValidation:
@@ -746,43 +1167,48 @@ class TestFullProfileValidation:
 
 
 class TestStrategyClassExists:
-    """Test strategy class importability checking."""
+    """Strategy classes resolve through the ``cogniverse.ingestion.strategies``
+    entry-point group the runtime registers."""
 
-    def test_simple_class_name_found(self, validator: ProfileValidator):
-        """Simple class name in common location should be found."""
-        with patch("importlib.import_module") as mock_import:
-            mock_module = MagicMock()
-            mock_module.FrameSegmentationStrategy = MagicMock
-            mock_import.return_value = mock_module
+    def test_registered_class_validates(self, validator: ProfileValidator):
+        assert validator._strategy_class_exists("FrameSegmentationStrategy") is True
+        assert validator._strategy_class_exists("CodeTextEmbeddingStrategy") is True
+        assert (
+            validator._validate_strategies(
+                {
+                    "segmentation": {
+                        "class": "FrameSegmentationStrategy",
+                        "params": {"fps": 1.0},
+                    },
+                    "embedding": {"class": "MultiVectorEmbeddingStrategy"},
+                }
+            )
+            == []
+        )
 
-            result = validator._strategy_class_exists("FrameSegmentationStrategy")
-            assert result
+    def test_unknown_class_fails_naming_the_registered_ones(
+        self, validator: ProfileValidator
+    ):
+        assert validator._strategy_class_exists("NonexistentStrategy") is False
+        assert validator._validate_strategies(
+            {"segmentation": {"class": "NonexistentStrategy"}}
+        ) == [
+            "Strategy class 'NonexistentStrategy' is not a registered ingestion "
+            f"strategy. Registered: {REGISTERED_STRATEGIES}"
+        ]
 
-    def test_simple_class_name_not_found(self, validator: ProfileValidator):
-        """Simple class name not in any location should return False."""
-        with patch("importlib.import_module") as mock_import:
-            mock_import.side_effect = ImportError("Module not found")
+    def test_dotted_class_path_is_not_a_registered_class(
+        self, validator: ProfileValidator
+    ):
+        """The strategy factory resolves a bare class name only, so a dotted
+        path is rejected even when it names a real class."""
+        dotted = "cogniverse_runtime.ingestion.strategies.FrameSegmentationStrategy"
 
-            result = validator._strategy_class_exists("NonexistentStrategy")
-            assert not result
-
-    def test_fully_qualified_class_name(self, validator: ProfileValidator):
-        """Fully qualified class path should be importable."""
-        with patch("importlib.import_module") as mock_import:
-            mock_module = MagicMock()
-            mock_module.CustomStrategy = MagicMock
-            mock_import.return_value = mock_module
-
-            result = validator._strategy_class_exists("custom.module.CustomStrategy")
-            assert result
-
-    def test_invalid_module_path(self, validator: ProfileValidator):
-        """Invalid module path should return False."""
-        with patch("importlib.import_module") as mock_import:
-            mock_import.side_effect = ImportError("No module named 'invalid'")
-
-            result = validator._strategy_class_exists("invalid.module.Class")
-            assert not result
+        assert validator._strategy_class_exists(dotted) is False
+        assert validator._validate_strategies({"segmentation": {"class": dotted}}) == [
+            f"Strategy class '{dotted}' is not a registered ingestion "
+            f"strategy. Registered: {REGISTERED_STRATEGIES}"
+        ]
 
 
 class TestUpdateValidatesStrategyValues:
@@ -798,3 +1224,140 @@ class TestUpdateValidatesStrategyValues:
     def test_valid_strategy_update_passes(self, validator):
         errors = validator.validate_update_fields({"description": "new description"})
         assert errors == []
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class TestRankingValidation:
+    """``default_ranking`` and ``search_strategies`` name rank profiles of the
+    profile's own schema."""
+
+    @pytest.fixture
+    def ranked_validator(self, config_manager: ConfigManager, tmp_path: Path):
+        schema_dir = tmp_path / "ranked"
+        schema_dir.mkdir()
+        (schema_dir / "audio_test_schema.json").write_text(
+            json.dumps(
+                {
+                    "name": "audio_test",
+                    "document": {"fields": [{"name": "id", "type": "string"}]},
+                    "rank_profiles": [
+                        {"name": "default"},
+                        {"name": "phased_semantic"},
+                        {"name": "acoustic_similarity"},
+                    ],
+                }
+            )
+        )
+        return ProfileValidator(
+            config_manager=config_manager, schema_templates_dir=schema_dir
+        )
+
+    def _profile(self, **extra) -> BackendProfileConfig:
+        return BackendProfileConfig(
+            profile_name="audio_test",
+            type="audio",
+            schema_name="audio_test",
+            extra_config=extra,
+        )
+
+    def test_declared_rankings_pass(self, ranked_validator: ProfileValidator):
+        profile = self._profile(
+            default_ranking="phased_semantic",
+            search_strategies=["phased_semantic", "acoustic_similarity"],
+        )
+        assert ranked_validator._validate_rankings(profile) == []
+
+    def test_a_missing_default_ranking_is_refused_when_the_schema_has_several(
+        self, ranked_validator: ProfileValidator
+    ):
+        assert ranked_validator._validate_rankings(self._profile()) == [
+            "default_ranking is required: schema 'audio_test' has several rank "
+            "profiles: ['acoustic_similarity', 'default', 'phased_semantic']"
+        ]
+
+    def test_a_schema_with_one_rank_profile_needs_no_default_ranking(
+        self, ranked_validator: ProfileValidator
+    ):
+        schema_file = ranked_validator.schema_templates_dir / "audio_test_schema.json"
+        schema = json.loads(schema_file.read_text())
+        schema["rank_profiles"] = [{"name": "default"}]
+        schema_file.write_text(json.dumps(schema))
+
+        assert ranked_validator._validate_rankings(self._profile()) == []
+
+    def test_an_undeclared_default_ranking_is_refused(
+        self, ranked_validator: ProfileValidator
+    ):
+        profile = self._profile(default_ranking="float_float")
+        assert ranked_validator._validate_rankings(profile) == [
+            "default_ranking 'float_float' is not a rank profile of schema "
+            "'audio_test': ['acoustic_similarity', 'default', 'phased_semantic']"
+        ]
+
+    def test_an_undeclared_search_strategy_is_refused(
+        self, ranked_validator: ProfileValidator
+    ):
+        profile = self._profile(
+            default_ranking="phased_semantic",
+            search_strategies=["phased_semantic", "bm25_only"],
+        )
+        assert ranked_validator._validate_rankings(profile) == [
+            "search_strategies ['bm25_only'] are not rank profiles of schema "
+            "'audio_test': ['acoustic_similarity', 'default', 'phased_semantic']"
+        ]
+
+    @pytest.mark.parametrize(
+        "strategies",
+        [["phased_semantic"], ["default", "default"], "phased_semantic", []],
+    )
+    def test_search_strategies_need_two_distinct_rank_profiles(
+        self, ranked_validator: ProfileValidator, strategies
+    ):
+        profile = self._profile(
+            default_ranking="phased_semantic", search_strategies=strategies
+        )
+        assert ranked_validator._validate_rankings(profile) == [
+            "search_strategies must list two or more distinct rank profiles "
+            f"(one is default_ranking), got {strategies!r}"
+        ]
+
+    def test_every_shipped_profile_names_rank_profiles_of_its_schema(
+        self, config_manager: ConfigManager
+    ):
+        validator = ProfileValidator(
+            config_manager=config_manager,
+            schema_templates_dir=REPO_ROOT / "configs" / "schemas",
+        )
+        shipped = json.loads((REPO_ROOT / "configs" / "config.json").read_text())
+        ranked = {
+            name: BackendProfileConfig.from_dict(name, data)
+            for name, data in shipped["backend"]["profiles"].items()
+        }
+        assert {
+            name: (
+                profile.extra_config.get("default_ranking"),
+                profile.extra_config.get("search_strategies"),
+            )
+            for name, profile in ranked.items()
+        } == {
+            "video_colpali_smol500_mv_frame": ("default", None),
+            "image_colpali_mv": ("phased", None),
+            "image_embeddinggemma2_sv": ("default", None),
+            "audio_clap_semantic": ("acoustic_similarity", None),
+            "audio_embeddinggemma2": ("acoustic_similarity", None),
+            "document_text_semantic": ("hybrid_float_bm25", None),
+            "document_visual_colpali": ("phased", None),
+            "document_text_pplx": ("int8_int8", None),
+            "lateon_mv": ("default", None),
+            "video_colqwen_omni_mv_chunk_30s": ("default", None),
+            "video_embeddinggemma2_sv_chunk_6s": ("default", None),
+            "video_embeddinggemma2_sv_chunk_30s": ("default", None),
+            "code_lateon_mv": ("float_float", None),
+            "wiki_semantic": ("hybrid", None),
+        }
+        assert {
+            name: validator._validate_rankings(profile)
+            for name, profile in ranked.items()
+        } == {name: [] for name in ranked}

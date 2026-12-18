@@ -31,7 +31,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
@@ -101,8 +101,10 @@ def _cli_config_manager():
     inference endpoints in this process, as the runtime API and ingestion
     worker serve it; absent, the persisted discovery answers.
     """
+    from cogniverse_foundation.config.inference_service import (
+        parse_inference_service_urls,
+    )
     from cogniverse_foundation.config.utils import create_default_config_manager
-    from cogniverse_runtime.inference_services import parse_inference_service_urls
 
     manager = create_default_config_manager()
     service_urls = parse_inference_service_urls(
@@ -575,11 +577,17 @@ def _student_demo_budget(endpoint):
 
 
 def _bound_candidate_demos(
-    program, *, budget, count_tokens, inputs: List[Dict[str, Any]]
+    program,
+    *,
+    budget,
+    count_tokens,
+    inputs: List[Dict[str, Any]],
+    adapters: Optional[list] = None,
 ) -> Dict[str, tuple[int, int]]:
     """Cut each predictor's demonstrations to the longest prefix whose
-    request fits ``budget`` with every one of ``inputs``, under the adapter
-    the optimizer scores with and the one the runtime serves with.
+    request fits ``budget`` with every one of ``inputs``, under each of
+    ``adapters``: by default the adapter the optimizer scores with and the
+    one the runtime serves with.
 
     BootstrapFewShot fills up to ``max_labeled_demos`` demonstrations
     whatever they cost, and served inputs carry whole source texts, so an
@@ -591,7 +599,8 @@ def _bound_candidate_demos(
     from cogniverse_foundation.config.token_budget import fitting_demonstrations
     from cogniverse_foundation.dspy import LenientJSONAdapter
 
-    adapters = [dspy.settings.adapter or dspy.ChatAdapter(), LenientJSONAdapter()]
+    if adapters is None:
+        adapters = [dspy.settings.adapter or dspy.ChatAdapter(), LenientJSONAdapter()]
     bounded: Dict[str, tuple[int, int]] = {}
     for name, predictor in program.named_predictors():
         compiled = list(predictor.demos)
@@ -1656,7 +1665,9 @@ def _profile_selection_pairs(
     ``available_profiles`` comes from the span attribute when present; legacy
     spans derive it from the tenant's live usable profile set.
     """
-    from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
+    from cogniverse_synthetic.utils.profile_servability import (
+        tenant_usable_profile_names,
+    )
 
     pairs: List[Dict[str, Any]] = []
     for position, (_, row) in enumerate(spans_df.iterrows()):
@@ -1690,6 +1701,92 @@ def _profile_selection_pairs(
     return pairs
 
 
+async def _distill_strategies(
+    *,
+    tenant_id: str,
+    trigger_df,
+    system_config,
+    llm_endpoint,
+    config_manager,
+    schemas_dir: Path,
+) -> Dict[str, Any]:
+    """Distill and store strategies from the trigger dataset.
+
+    Returns the run-result entry ``{"strategy_distillation": {...}}``: status
+    success with ``strategies_distilled``, or status failed with the error,
+    which fails the run once its agents have compiled.
+    """
+    try:
+        from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
+        from cogniverse_core.memory.manager import Mem0MemoryManager
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+        if not system_config.backend_url:
+            raise ValueError(
+                "SystemConfig.backend_url is required for strategy distillation"
+            )
+        if not system_config.backend_port:
+            raise ValueError(
+                "SystemConfig.backend_port is required for strategy distillation"
+            )
+        if not llm_endpoint.api_base:
+            raise ValueError(
+                "LLMEndpointConfig.api_base is required for strategy distillation"
+            )
+        denseon_url = system_config.inference_service_urls.get("denseon")
+        if not denseon_url:
+            raise ValueError(
+                "Mem0 strategy distillation requires the denseon inference "
+                "service. Available: "
+                f"{sorted(system_config.inference_service_urls)}"
+            )
+
+        mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
+        if mem_manager.memory is None:
+            mem_manager.initialize(
+                backend_host=system_config.backend_url,
+                backend_port=system_config.backend_port,
+                llm_model=llm_endpoint.model,
+                embedding_model="lightonai/DenseOn",
+                llm_base_url=llm_endpoint.api_base,
+                embedder_base_url=denseon_url,
+                config_manager=config_manager,
+                schema_loader=FilesystemSchemaLoader(schemas_dir),
+            )
+
+        learner = StrategyLearner(
+            memory_manager=mem_manager,
+            tenant_id=tenant_id,
+            llm_config=llm_endpoint,
+            config_manager=config_manager,
+        )
+        strategies = await learner.learn_from_trigger_dataset(trigger_df)
+        logger.info(f"Distilled {len(strategies)} strategies from trigger dataset")
+        distillation = {"status": "success", "strategies_distilled": len(strategies)}
+    except Exception as e:
+        logger.error("Strategy distillation failed: %r", e)
+        distillation = {"status": "failed", "error": f"{type(e).__name__}: {e}"}
+    return {"strategy_distillation": distillation}
+
+
+def _trigger_frame(sync_client, trigger_dataset: str):
+    """The trigger dataset's rows, flattened out of Phoenix's input/output
+    columns."""
+    import pandas as pd
+
+    trigger_df = sync_client.datasets.get_dataset(
+        dataset=trigger_dataset
+    ).to_dataframe()
+    if "input" in trigger_df.columns and "agent" not in trigger_df.columns:
+        trigger_df = pd.DataFrame(
+            [
+                {**(row.get("input", {}) or {}), **(row.get("output", {}) or {})}
+                for _, row in trigger_df.iterrows()
+            ]
+        )
+    return trigger_df
+
+
 async def run_triggered_optimization(
     tenant_id: str,
     agents: list[str],
@@ -1697,6 +1794,8 @@ async def run_triggered_optimization(
     config_manager=None,
     phoenix_endpoint: str = None,
     telemetry_otlp_endpoint: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Run optimization triggered by quality monitor.
 
@@ -1711,6 +1810,7 @@ async def run_triggered_optimization(
             creates default from config.json.
         phoenix_endpoint: Optional Phoenix HTTP URL (for testing). If None,
             reads from SystemConfig.telemetry_url.
+        schemas_dir: Schema directory for the strategy memory's backend.
     """
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
@@ -1729,19 +1829,7 @@ async def run_triggered_optimization(
     sync_client = PhoenixSyncClient(base_url=phoenix_endpoint)
 
     try:
-        dataset = sync_client.datasets.get_dataset(dataset=trigger_dataset)
-        trigger_df = dataset.to_dataframe()
-
-        # Phoenix wraps columns under input/output dicts — flatten
-        if "input" in trigger_df.columns and "agent" not in trigger_df.columns:
-            import pandas as _pd
-
-            flat = []
-            for _, row in trigger_df.iterrows():
-                inp = row.get("input", {}) or {}
-                out = row.get("output", {}) or {}
-                flat.append({**inp, **out})
-            trigger_df = _pd.DataFrame(flat)
+        trigger_df = _trigger_frame(sync_client, trigger_dataset)
     except Exception as e:
         logger.error(f"Failed to load trigger dataset '{trigger_dataset}': {e}")
         return {"status": "failed", "error": str(e)}
@@ -1786,18 +1874,29 @@ async def run_triggered_optimization(
         )
 
         try:
-            teacher_endpoint = resolve_teacher_endpoint(llm_config)
-            probe_teacher_endpoint(teacher_endpoint)
-            result = await _optimize_agent(
-                agent_name=agent_name,
-                low_scoring_df=low_scoring,
-                high_scoring_df=high_scoring,
-                llm_endpoint=llm_endpoint,
-                config_manager=config_manager,
-                telemetry_provider=telemetry_provider,
-                tenant_id=tenant_id,
-                teacher_endpoint=teacher_endpoint,
-            )
+            if agent_name == CITED_ANSWER:
+                # The writer is scored and rewritten on the LM that serves
+                # it; no bootstrap teacher takes part.
+                result = await _optimize_cited_answer(
+                    low_scoring_df=low_scoring,
+                    high_scoring_df=high_scoring,
+                    config_manager=config_manager,
+                    telemetry_provider=telemetry_provider,
+                    tenant_id=tenant_id,
+                )
+            else:
+                teacher_endpoint = resolve_teacher_endpoint(llm_config)
+                probe_teacher_endpoint(teacher_endpoint)
+                result = await _optimize_agent(
+                    agent_name=agent_name,
+                    low_scoring_df=low_scoring,
+                    high_scoring_df=high_scoring,
+                    llm_endpoint=llm_endpoint,
+                    config_manager=config_manager,
+                    telemetry_provider=telemetry_provider,
+                    tenant_id=tenant_id,
+                    teacher_endpoint=teacher_endpoint,
+                )
             results[agent_name] = result
             if checkpointer is not None:
                 await checkpointer.record(agent_name, result)
@@ -1805,94 +1904,14 @@ async def run_triggered_optimization(
             logger.error(f"Optimization failed for {agent_name}: {e}")
             results[agent_name] = {"status": "failed", "error": str(e)}
 
-    # Strategy distillation: learn reusable strategies from the trigger dataset
-    try:
-        from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
-        from cogniverse_core.memory.manager import Mem0MemoryManager
-
-        if not system_config.backend_url:
-            raise ValueError(
-                "SystemConfig.backend_url is required for strategy distillation"
-            )
-        if not system_config.backend_port:
-            raise ValueError(
-                "SystemConfig.backend_port is required for strategy distillation"
-            )
-        if not llm_endpoint.api_base:
-            raise ValueError(
-                "LLMEndpointConfig.api_base is required for strategy distillation"
-            )
-        denseon_url = system_config.inference_service_urls.get("denseon")
-        if not denseon_url:
-            raise ValueError(
-                "Mem0 strategy distillation requires the denseon inference "
-                "service. Available: "
-                f"{sorted(system_config.inference_service_urls)}"
-            )
-
-        mem_manager = Mem0MemoryManager(tenant_id=tenant_id)
-        if mem_manager.memory is None:
-            mem_manager.initialize(
-                backend_host=system_config.backend_url,
-                backend_port=system_config.backend_port,
-                llm_model=llm_endpoint.model,
-                embedding_model="lightonai/DenseOn",
-                llm_base_url=llm_endpoint.api_base,
-                embedder_base_url=denseon_url,
-                config_manager=config_manager,
-                schema_loader=None,
-            )
-
-        learner = StrategyLearner(
-            memory_manager=mem_manager,
-            tenant_id=tenant_id,
-            llm_config=llm_endpoint,
-        )
-        strategies = await learner.learn_from_trigger_dataset(trigger_df)
-        results["strategies_distilled"] = len(strategies)
-        logger.info(f"Distilled {len(strategies)} strategies from trigger dataset")
-    except Exception as e:
-        logger.warning(f"Strategy distillation failed (non-fatal): {e}")
-        results["strategies_distilled"] = 0
-
-    # Post-optimization: run golden eval to verify improvement (best-effort)
-    try:
-        from cogniverse_evaluation.quality_monitor import QualityMonitor
-
-        if not llm_endpoint.api_base:
-            raise ValueError("LLMEndpointConfig.api_base required for post-eval")
-
-        monitor = QualityMonitor(
-            tenant_id=tenant_id,
-            runtime_url=system_config.agent_registry_url,
-            phoenix_http_endpoint=phoenix_endpoint,
-            llm_base_url=llm_endpoint.api_base,
-            llm_model=llm_endpoint.model,
-            golden_dataset_path="data/testset/evaluation/sample_videos_retrieval_queries.json",
-        )
-        post_eval = await monitor.evaluate_golden_set()
-        results["post_optimization_eval"] = {
-            "mrr": post_eval.mean_mrr,
-            "ndcg": post_eval.mean_ndcg,
-            "precision_at_5": post_eval.mean_precision_at_5,
-        }
-
-        # baseline_mrr is the prior baseline snapshotted BEFORE the run was
-        # stored — reading the store here would compare the run to itself.
-        if post_eval.mean_mrr > (post_eval.baseline_mrr or 0):
-            await monitor.update_baseline(golden_result=post_eval)
-            results["baseline_updated"] = True
-
-        # Grow golden set with high-scoring live queries
-        new_golden_candidates = _golden_set_candidates(trigger_df)
-        if new_golden_candidates:
-            await monitor.grow_golden_set(new_golden_candidates)
-            results["golden_set_growth"] = len(new_golden_candidates)
-
-        await monitor.close()
-    except Exception as e:
-        logger.warning(f"Post-optimization eval failed (non-fatal): {e}")
-        results["post_optimization_eval"] = {"error": str(e)}
+    results |= await _distill_strategies(
+        tenant_id=tenant_id,
+        trigger_df=trigger_df,
+        system_config=system_config,
+        llm_endpoint=llm_endpoint,
+        config_manager=config_manager,
+        schemas_dir=schemas_dir,
+    )
 
     if checkpointer is not None:
         had_failure = any(
@@ -1902,6 +1921,80 @@ async def run_triggered_optimization(
         await checkpointer.finalize(had_failure)
 
     return results
+
+
+async def run_triggered_evaluation(
+    tenant_id: str,
+    trigger_dataset: str,
+    config_manager=None,
+    phoenix_endpoint: str | None = None,
+) -> dict:
+    """Score the tenant's golden set after a triggered run's training.
+
+    Runs once serving is restored, since each golden row is searched through
+    the runtime on the tenant's default profile for its modality; a tenant
+    missing one of those profiles, or that never uploaded a golden set, is
+    skipped. Moves the baseline when the golden MRR beat it, and grows the
+    golden set with the trigger dataset's high-scoring live queries.
+    """
+    from phoenix.client import Client as PhoenixSyncClient
+
+    from cogniverse_agents.optimizer.golden_set_ground_truth import (
+        GoldenSetGroundTruthMissingError,
+    )
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_runtime.quality_monitor import (
+        QualityMonitor,
+        SearchProfileNotSelectedError,
+        golden_search_profiles,
+    )
+
+    if config_manager is None:
+        config_manager = _cli_config_manager()
+    system_config = config_manager.get_system_config()
+    if phoenix_endpoint is None:
+        phoenix_endpoint = system_config.telemetry_url
+    trigger_df = _trigger_frame(
+        PhoenixSyncClient(base_url=phoenix_endpoint), trigger_dataset
+    )
+    tenant_config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    llm_endpoint = tenant_config.get_llm_config().resolve("optimization")
+    if not llm_endpoint.api_base:
+        raise ValueError("LLMEndpointConfig.api_base required for the golden eval")
+
+    monitor = QualityMonitor(
+        tenant_id=tenant_id,
+        runtime_url=system_config.agent_registry_url,
+        phoenix_http_endpoint=phoenix_endpoint,
+        llm_base_url=llm_endpoint.api_base,
+        llm_model=llm_endpoint.model,
+        golden_dataset_path="data/testset/evaluation/sample_videos_retrieval_queries.json",
+        search_profiles=golden_search_profiles(tenant_config),
+    )
+    try:
+        try:
+            golden = await monitor.evaluate_golden_set()
+        except (GoldenSetGroundTruthMissingError, SearchProfileNotSelectedError) as exc:
+            return exc.to_result()
+        # baseline_mrr is the prior baseline snapshotted BEFORE this result
+        # was stored — reading the store here would compare the run to itself.
+        baseline_updated = golden.mean_mrr > (golden.baseline_mrr or 0)
+        if baseline_updated:
+            await monitor.update_baseline(golden_result=golden)
+        candidates = _golden_set_candidates(trigger_df)
+        if candidates:
+            await monitor.grow_golden_set(candidates)
+    finally:
+        await monitor.close()
+    return {
+        "status": "success",
+        "mrr": golden.mean_mrr,
+        "ndcg": golden.mean_ndcg,
+        "precision_at_5": golden.mean_precision_at_5,
+        "baseline_mrr": golden.baseline_mrr,
+        "baseline_updated": baseline_updated,
+        "golden_set_growth": len(candidates),
+    }
 
 
 def _golden_set_candidates(trigger_df) -> list:
@@ -2058,6 +2151,324 @@ async def _optimize_agent(
         return {"status": "failed", "error": str(e)}
 
 
+# What the teacher's reply to the request of an answer the citation check
+# rejected must score (``_written_answer_score``) to become an example: at most
+# half the words of any of its sentences shared with a sentence that answer
+# left uncited.
+TEACHER_EXAMPLE_MIN_SCORE = 0.5
+WORKED_EXAMPLES_OPTIMIZER = "WorkedExamples"
+
+
+@dataclass(frozen=True)
+class AnswerProbe:
+    """A recorded answer a writer is scored on. ``judge(reply, teacher)``
+    gives the request's parts as the teacher judges ``reply`` beside the
+    teacher's reply recorded with the answer."""
+
+    recorded: Any
+    judge: Callable[[Any, Any], tuple]
+
+
+def _written_answer_score(reply, recorded, judge=None) -> float:
+    """What a writer's ``reply`` to a recorded request earns, 0.0 or more.
+
+    A reply the citation check rejects earns nothing. Against an accepted
+    answer recorded with the teacher's reply, ``judge`` reads the reply
+    beside the teacher's and it earns 1.0 only when it states every part the
+    items hold and no other. Against an accepted answer recorded alone it
+    earns 1.0 unless it has no sentence where the recorded answer had one.
+    Against a rejected answer it earns one less the closest token overlap
+    between one of its sentences and a sentence the recorded answer left
+    uncited, so repeating the rejected sentence with a citation attached
+    earns nothing.
+
+    Raises:
+        ValueError: the answer was recorded with the teacher's reply and no
+            ``judge`` was given.
+    """
+    from cogniverse_agents.optimizer.cited_answer_examples import (
+        answers_what_items_hold,
+    )
+
+    if not reply.accepted:
+        return 0.0
+    if recorded.accepted:
+        if recorded.teacher is None:
+            return 1.0 if reply.sentences or not recorded.sentences else 0.0
+        if judge is None:
+            raise ValueError(
+                f"the reply to {recorded.request!r} can only be scored by the "
+                "teacher's judge: the answer was recorded with the teacher's reply"
+            )
+        parts = judge(reply, recorded.teacher)
+        return 1.0 if answers_what_items_hold(parts) else 0.0
+    repeated = max(
+        (
+            _token_f1(sentence.text, uncited)
+            for sentence in reply.sentences
+            for uncited in recorded.uncited
+        ),
+        default=0.0,
+    )
+    return 1.0 - repeated
+
+
+def _recorded_answers(scored_df) -> list:
+    """The written answers a trigger dataset's rows hold, in row order."""
+    from cogniverse_agents.optimizer.cited_answer_examples import recorded_answer
+
+    return [
+        recorded_answer(str(row.get("query", "")), json.loads(row.get("output")))
+        for _, row in scored_df.iterrows()
+    ]
+
+
+def _cited_answer_lm(config_manager, tenant_id: str):
+    """The LM the tenant's answer writer is served by."""
+    import dspy
+
+    from cogniverse_agents.cited_answer_agent import CITED_ANSWER_AGENT
+    from cogniverse_foundation.config.semantic_router import routed_lm_context_for
+    from cogniverse_foundation.config.utils import get_config
+
+    llm_config = get_config(
+        tenant_id=tenant_id, config_manager=config_manager
+    ).get_llm_config()
+    with routed_lm_context_for(
+        config_manager,
+        tenant_id,
+        CITED_ANSWER_AGENT,
+        endpoint=llm_config.resolve(CITED_ANSWER_AGENT),
+    ):
+        return dspy.settings.lm
+
+
+def _writer_with_examples(accepted: list, rejected: list, teacher_lm):
+    """A writer carrying worked examples, and the examples it carries.
+
+    Examples are picked from ``accepted``. While a shape is short of
+    examples the teacher's reply to each of the ``rejected`` requests in turn
+    is offered. The reply recorded with an answer is offered when the judged
+    parts say it states every part the items hold and no other. An answer
+    recorded alone has the stock writer answer on the LM ``teacher_lm()``
+    builds, which is called at most once, and that reply is offered when it
+    scores ``TEACHER_EXAMPLE_MIN_SCORE`` or more against the rejected answer.
+    """
+    import dspy
+
+    from cogniverse_agents.optimizer.cited_answer_examples import (
+        pick_examples,
+        teacher_answers_what_items_hold,
+        written_reply,
+    )
+
+    picked = pick_examples(accepted)
+    lm = None
+    for recorded in rejected:
+        if not picked.has_room():
+            break
+        reply = recorded.teacher
+        if reply is not None:
+            usable = teacher_answers_what_items_hold(recorded.parts)
+        else:
+            if lm is None:
+                lm = teacher_lm()
+            with dspy.context(lm=lm):
+                reply = written_reply(
+                    _served_module(CITED_ANSWER), recorded.request, recorded.items
+                )
+            usable = _written_answer_score(reply, recorded) >= TEACHER_EXAMPLE_MIN_SCORE
+        if usable:
+            picked.offer(reply)
+    module = _served_module(CITED_ANSWER)
+    module.writer.demos = picked.in_order()
+    return module, picked
+
+
+def _fit_writer_examples(module, writer_lm, answers: list) -> tuple[int, int]:
+    """Cut ``module``'s examples to the leading ones with which every one of
+    the recorded requests in ``answers`` still fits the window serving
+    ``writer_lm``. Returns ``(kept, picked)``.
+
+    Raises:
+        ContextWindowUnavailableError: ``writer_lm`` does not know the window
+            of the endpoint serving it.
+    """
+    from cogniverse_foundation.config.body_bounded_lm import BodyBoundedLM
+    from cogniverse_foundation.config.token_budget import (
+        ContextWindowUnavailableError,
+        TokenBudget,
+    )
+
+    allowance = (
+        writer_lm.prompt_allowance() if isinstance(writer_lm, BodyBoundedLM) else None
+    )
+    if allowance is None:
+        raise ContextWindowUnavailableError(
+            f"{getattr(writer_lm, 'model', writer_lm)!r} does not know the "
+            "context window of the endpoint serving the answer writer, so its "
+            "examples cannot be sized"
+        )
+    bounded = _bound_candidate_demos(
+        module,
+        budget=TokenBudget(
+            model=allowance.budget.model,
+            context_window=allowance.budget.context_window,
+            reserved_output=allowance.budget.reserved_output + allowance.margin,
+        ),
+        count_tokens=allowance.count_tokens,
+        inputs=[
+            {"request": answer.request, "items": "\n".join(answer.items)}
+            for answer in answers
+        ],
+        adapters=[module.dspy_adapter],
+    )
+    return bounded["writer"]
+
+
+async def _optimize_cited_answer(
+    *,
+    low_scoring_df,
+    high_scoring_df,
+    config_manager,
+    telemetry_provider,
+    tenant_id: str,
+) -> dict:
+    """Give the answer writer worked examples: its own accepted answers and
+    the teacher's replies to the requests it answered badly.
+
+    The high-scoring rows are answers the citation check accepted, the
+    low-scoring rows answers it rejected or answers the teacher judged to
+    leave out a part the items hold or to state one they do not. Examples
+    are picked from the older three quarters of the high rows and the
+    teacher's replies to the earlier half of the low ones
+    (``_writer_with_examples``). Every high row whose request is not one of
+    those picked answers, and the later half of the low rows, are probes;
+    what is served is scored on them first and nothing more is done when it
+    is at the tenant's ceiling. Otherwise the examples are cut to what fits
+    the served window,
+    and the writer carrying them is promoted only when the tenant's gate
+    finds it enough above the served score on the same probes. Replies are
+    written on the LM that serves the writer; the tenant's teacher endpoint
+    writes the examples it is asked for and judges every reply to a probe
+    recorded with the teacher's reply.
+    """
+
+    from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+
+    accepted = _recorded_answers(high_scoring_df)
+    rejected = _recorded_answers(low_scoring_df)
+    if not accepted:
+        return {
+            "status": "skipped",
+            "reason": "no_positive_examples",
+            "negative_examples": len(rejected),
+        }
+    from cogniverse_agents.optimizer.cited_answer_examples import pick_examples
+
+    train, _ = _split_train_holdout(accepted)
+    picked_requests = {
+        example["request"] for example in pick_examples(train).in_order()
+    }
+    holdout = [
+        recorded for recorded in accepted if recorded.request not in picked_requests
+    ]
+    to_rewrite, rejected_probes = (
+        rejected[: len(rejected) // 2],
+        rejected[len(rejected) // 2 :],
+    )
+    gate = _promotion_gate_from_config(tenant_id, config_manager)
+    writer_lm = _cited_answer_lm(config_manager, tenant_id)
+    built_teacher: list = []
+
+    def teacher_lm():
+        from cogniverse_foundation.config.utils import get_config
+
+        if not built_teacher:
+            built_teacher.append(
+                teacher_lm_or_raise(
+                    get_config(
+                        tenant_id=tenant_id, config_manager=config_manager
+                    ).get_llm_config()
+                )
+            )
+        return built_teacher[0]
+
+    def judge(reply, teacher_reply) -> tuple:
+        import dspy
+
+        from cogniverse_agents.optimizer.cited_answer_examples import (
+            AnswerPartsModule,
+            judged_parts,
+        )
+
+        with dspy.context(lm=teacher_lm()):
+            return judged_parts(AnswerPartsModule(), reply, teacher_reply)
+
+    holdout = [AnswerProbe(recorded, judge) for recorded in holdout]
+    rejected_probes = [AnswerProbe(recorded, judge) for recorded in rejected_probes]
+
+    try:
+        artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
+        baseline_score, skipped = await _score_served_or_skip(
+            artifact_manager,
+            CITED_ANSWER,
+            holdout,
+            rejected_probes,
+            writer_lm,
+            gate,
+            tenant_id,
+            len(train),
+        )
+        if skipped is not None:
+            return skipped
+
+        candidate, picked = _writer_with_examples(train, to_rewrite, teacher_lm)
+        kept, offered = _fit_writer_examples(
+            candidate, writer_lm, [*accepted, *rejected]
+        )
+        examples = {"picked": picked.counts(), "kept": kept}
+        if not kept:
+            return {
+                "status": "skipped",
+                "reason": "no_example_fits",
+                "examples": examples,
+                "training_examples": len(train),
+                "holdout_examples": len(holdout),
+                "negative_probes": len(rejected_probes),
+            }
+        if kept < offered:
+            logger.warning(
+                "Kept %d of %d examples for the answer writer of %s to fit its "
+                "served window",
+                kept,
+                offered,
+                tenant_id,
+            )
+        return await _score_and_serve(
+            artifact_manager,
+            CITED_ANSWER,
+            candidate,
+            holdout,
+            rejected_probes,
+            writer_lm,
+            gate,
+            baseline_score,
+            len(train),
+            extra_result={"examples": examples},
+            optimizer=WORKED_EXAMPLES_OPTIMIZER,
+        )
+    except BaselineNotReconstructableError as exc:
+        return {
+            "status": "failed",
+            "reason": "baseline_not_reconstructable",
+            "error": str(exc),
+        }
+    except Exception as e:
+        logger.error(f"Worked examples for the answer writer failed: {e}")
+        return {"status": "failed", "error": f"{type(e).__name__}: {e}"}
+
+
 class BaselineNotReconstructableError(RuntimeError):
     """The active artifact is not a compiled module state the baseline can load."""
 
@@ -2100,6 +2511,10 @@ def _served_module(agent_name: str):
         from cogniverse_agents.detailed_report_agent import ReportGenerationModule
 
         return ReportGenerationModule()
+    if agent_name == CITED_ANSWER:
+        from cogniverse_agents.cited_answer_agent import CitedAnswerModule
+
+        return CitedAnswerModule()
     raise KeyError(f"no served module for agent {agent_name!r}")
 
 
@@ -2117,6 +2532,10 @@ def _signature_for_agent(agent_name: str):
         from cogniverse_agents.detailed_report_agent import ReportGenerationSignature
 
         return ReportGenerationSignature
+    if agent_name == CITED_ANSWER:
+        from cogniverse_agents.cited_answer_agent import CitedAnswerSignature
+
+        return CitedAnswerSignature
     raise KeyError(f"no served signature for agent {agent_name!r}")
 
 
@@ -2242,6 +2661,7 @@ async def _score_and_serve(
     baseline_score: Optional[float],
     train_examples: int,
     extra_result: Optional[dict] = None,
+    optimizer: str = "BootstrapFewShot",
 ) -> dict:
     """Score a compiled candidate and serve it when it beats the baseline.
 
@@ -2267,6 +2687,7 @@ async def _score_and_serve(
         candidate_score=candidate_score,
         gate=gate,
         train_examples=train_examples,
+        optimizer=optimizer,
     )
 
     result = {
@@ -2815,10 +3236,12 @@ def _reflective_compile(
 # Where a triggered-mode compile is served from: the DISPATCH agent name the
 # overlay resolves artefacts under, and the predictor attribute on that
 # agent's DSPy module whose instructions the overlay swaps.
+CITED_ANSWER = "cited_answer"
 _SERVE_TARGET = {
     "search": ("search_agent", "search_optimizer"),
     "summary": ("summarizer_agent", "summarizer"),
     "report": ("detailed_report_agent", "report_generator"),
+    CITED_ANSWER: ("cited_answer_agent", "writer"),
 }
 
 # Held-out eval wiring per agent, matching the signatures the runtime SERVES:
@@ -3071,9 +3494,33 @@ def _probe_set_score(module, holdout, negatives, agent_name: str) -> float:
 
     Held-out positives contribute ``_probe_score`` against the labeled output;
     negatives contribute ``1 - F1`` against the recorded failing output, so a
-    module is rewarded for not reproducing it. The baseline and the candidate
-    are each scored by one call over the same probes.
+    module is rewarded for not reproducing it. The answer writer's probes are
+    ``AnswerProbe`` recorded answers, each scored by ``_written_answer_score``
+    on a reply written within the budget serving gives an answer.
+    The baseline and the candidate are each scored by one call over the same
+    probes.
     """
+    if agent_name == CITED_ANSWER:
+        from cogniverse_agents.cited_answer_agent import CITED_ANSWER_BUDGET_S
+        from cogniverse_agents.optimizer.cited_answer_examples import written_reply
+
+        scores = [
+            _written_answer_score(
+                written_reply(
+                    module,
+                    probe.recorded.request,
+                    probe.recorded.items,
+                    CITED_ANSWER_BUDGET_S,
+                ),
+                probe.recorded,
+                probe.judge,
+            )
+            for probe in (*holdout, *negatives)
+        ]
+        if not scores:
+            raise ValueError(f"no probes to score the {agent_name} module on")
+        return sum(scores) / len(scores)
+
     input_keys = _EVAL_INPUTS[agent_name]
     label_field = _EVAL_FIELD[agent_name]
 
@@ -3099,6 +3546,7 @@ async def _serve_compiled_prompts(
     candidate_score: Optional[float] = None,
     gate: PromotionGate,
     train_examples: Optional[int] = None,
+    optimizer: str = "BootstrapFewShot",
 ):
     """Publish a compiled module's whole state IF it beats the active baseline.
 
@@ -3157,7 +3605,7 @@ async def _serve_compiled_prompts(
         gate=gate,
         max_score=PROBE_SET_MAX_SCORE,
         serve_versioned=True,
-        optimizer="BootstrapFewShot",
+        optimizer=optimizer,
         train_examples=train_examples,
     )
     promoted = bool(record.promoted)
@@ -3998,6 +4446,8 @@ async def run_monthly_reports(
     output_dir: str,
     lookback_hours: float = 24.0 * 30,
     telemetry_otlp_endpoint: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Generate the monthly usage + performance report.
 
@@ -4022,7 +4472,6 @@ async def run_monthly_reports(
     from cogniverse_runtime.admin import tenant_manager
 
     _cli_config_manager()  # warm config singletons
-    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
     tenant_manager.set_schema_loader(FilesystemSchemaLoader(schemas_dir))
@@ -4851,6 +5300,167 @@ def _compute_gateway_thresholds(spans_df) -> dict:
     }
 
 
+def _required_env(name: str, mode: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise ValueError(f"--mode {mode} requires {name}")
+    return value
+
+
+def _pinned_router_base_model() -> str:
+    """The local directory of the GLiClass revision the router sidecar
+    serves, from the process's Hugging Face cache."""
+    from huggingface_hub import snapshot_download
+
+    from cogniverse_foundation.inference_specs import get_inference_service_spec
+
+    spec = get_inference_service_spec("gliclass")
+    return snapshot_download(spec.model_id, revision=spec.model_revision)
+
+
+async def run_router_adapter_training(
+    tenant_id: str,
+    *,
+    base_model: str,
+    adapter_storage_uri: str,
+    adapter_cache_dir: str,
+    schemas_dir: Path,
+    open_corpus_uri: str | None = None,
+    device: str | None = None,
+    options=None,
+    telemetry_otlp_endpoint: str | None = None,
+    config_manager=None,
+    telemetry_manager=None,
+    registry=None,
+) -> dict:
+    """Train a GLiClass router adapter, publish it under
+    ``adapter_storage_uri`` and activate it when it is promoted.
+
+    With ``options.question == "source"`` it is the tenant's source adapter,
+    trained from its reviewed routing decisions and promoted when it beats
+    the base, the shared adapter and the active one on the holdout.
+    Generated router queries make up a shortfall below
+    ``min_router_examples``, through approval. A tenant run starts from the
+    active ``__system__`` adapter when one is registered. With ``"steps"`` or
+    ``"wants"`` it is the steps or wants adapter, trained for ``__system__``
+    from the recorded requests and promoted when it also passes that
+    question's gate. The outcome's
+    ``status`` is the promotion decision (``promote``, ``keep``, ``reject``),
+    or ``pending_approval`` when generated examples await review.
+    """
+    import dspy
+
+    from cogniverse_agents.approval import HumanApprovalAgent
+    from cogniverse_agents.gateway_agent import served_sources
+    from cogniverse_core.adapters import AdapterRegistry
+
+    try:
+        from cogniverse_finetuning.orchestrator import (
+            FinetuningOrchestrator,
+            OrchestrationConfig,
+            SyntheticApprovalPending,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "router adapter training needs cogniverse-runtime[finetuning]"
+        ) from exc
+    from cogniverse_foundation.common.tenant_utils import SYSTEM_TENANT_ID
+    from cogniverse_foundation.config.llm_factory import create_dspy_lm
+    from cogniverse_foundation.config.unified_config import ApprovalConfig
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_runtime.optimization_options import RouterAdapterRunOptions
+    from cogniverse_runtime.synthetic_config import parse_synthetic_runtime_config
+    from cogniverse_synthetic.approval.confidence_extractor import (
+        SyntheticDataConfidenceExtractor,
+    )
+
+    options = options or RouterAdapterRunOptions()
+    config_manager = config_manager or _cli_config_manager()
+    telemetry_manager = telemetry_manager or get_telemetry_manager(
+        otlp_endpoint=telemetry_otlp_endpoint
+    )
+    registry = registry or AdapterRegistry()
+    config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    confidence_extractor = SyntheticDataConfidenceExtractor()
+    orchestrator = FinetuningOrchestrator(
+        telemetry_provider=telemetry_manager.get_provider(tenant_id=tenant_id),
+        telemetry_manager=telemetry_manager,
+        synthetic_service=_synthetic_service(
+            config_manager,
+            parse_synthetic_runtime_config(config, tenant_id=tenant_id),
+            tenant_id=tenant_id,
+            schemas_dir=schemas_dir,
+        ),
+        approval_agent=HumanApprovalAgent(
+            confidence_extractor=confidence_extractor,
+            confidence_threshold=ApprovalConfig().confidence_threshold,
+            storage=_approval_storage(config_manager, telemetry_manager, tenant_id),
+        ),
+        registry=registry,
+    )
+    question = options.question
+    if question != "source" and tenant_id != SYSTEM_TENANT_ID:
+        raise ValueError(
+            f"the {question} adapter is trained for {SYSTEM_TENANT_ID}, which "
+            f"every tenant is served by, not for {tenant_id}"
+        )
+    shared = (
+        None
+        if tenant_id == SYSTEM_TENANT_ID
+        else await asyncio.to_thread(
+            registry.get_active_adapter, SYSTEM_TENANT_ID, "gateway_router"
+        )
+    )
+    router_sources = (
+        None
+        if tenant_id == SYSTEM_TENANT_ID
+        else list(await asyncio.to_thread(served_sources, config_manager, tenant_id))
+    )
+    run_config = OrchestrationConfig(
+        tenant_id=tenant_id,
+        project=telemetry_manager.config.get_project_name(tenant_id),
+        model_type="classifier",
+        agent_type="gateway_router" if question == "source" else f"gateway_{question}",
+        base_model=base_model,
+        adapter_storage_uri=adapter_storage_uri,
+        adapter_cache_dir=adapter_cache_dir,
+        open_corpus_uri=open_corpus_uri,
+        device=device,
+        shared_adapter_id=shared.adapter_id if shared is not None else None,
+        router_sources=router_sources,
+        **options.model_dump(exclude_none=True, exclude={"question"}),
+    )
+    try:
+        with dspy.context(lm=create_dspy_lm(config.get_llm_config().primary)):
+            result = await orchestrator.run(run_config)
+    except SyntheticApprovalPending as pending:
+        return {
+            "status": "pending_approval",
+            "tenant_id": tenant_id,
+            "batch_id": pending.batch_id,
+            "approved_count": pending.approved_count,
+            "pending_count": pending.pending_count,
+        }
+    outcome = {
+        "status": result.promotion.decision,
+        "tenant_id": tenant_id,
+        "adapter_id": result.adapter_id,
+        "adapter_uri": result.adapter_uri,
+        "promotion": asdict(result.promotion),
+        "counts": result.metrics["counts"],
+    }
+    if question != "source":
+        gate = f"{question}_gate"
+        return {**outcome, gate: result.metrics[gate]}
+    return {
+        **outcome,
+        "shared_adapter_id": run_config.shared_adapter_id,
+        "router_gate": result.metrics["router_gate"],
+        "router_thresholds": result.metrics["router_thresholds"],
+    }
+
+
 async def run_gateway_thresholds_optimization(
     tenant_id: str,
     lookback_hours: float = 24.0,
@@ -4936,12 +5546,12 @@ async def run_online_routing_evaluation(
     and persistence are driven by automation_rules.online_evaluation in config.
     """
     from cogniverse_agents.routing.config import OnlineEvaluationConfig
-    from cogniverse_evaluation.online_evaluator import OnlineEvaluator
     from cogniverse_foundation.config.utils import (
         get_config,
     )
     from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_runtime.online_evaluator import OnlineEvaluator
 
     config_manager = _cli_config_manager()
     cfg = get_config(tenant_id=tenant_id, config_manager=config_manager)
@@ -5119,11 +5729,11 @@ async def run_online_evaluation(
         OptimizationTriggersConfig,
     )
     from cogniverse_evaluation.evaluators.agent_evaluators import get_agent_evaluator
-    from cogniverse_evaluation.online_evaluator import OnlineEvaluator
     from cogniverse_foundation.config.utils import (
         get_config,
     )
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_runtime.online_evaluator import OnlineEvaluator
 
     config_manager = _cli_config_manager()
     cfg = get_config(tenant_id=tenant_id, config_manager=config_manager)
@@ -5293,6 +5903,7 @@ async def _dataset_profile_ground_truth_rows(
 async def run_module_optimization(
     module: str,
     tenant_id: str,
+    run: str,
     lookback_hours: float = 24.0,
     options=None,
     telemetry_otlp_endpoint: str | None = None,
@@ -5302,7 +5913,8 @@ async def run_module_optimization(
 
     Runs the module's steps in order (``optimization_options.MODULE_STEPS``)
     with ``options`` (a ``ModuleRunOptions``) and returns each step's result
-    under its mode name; the run failed when any step did.
+    under its mode name; the run failed when any step did. The profile step
+    trains on the labels the run's label stage saved under ``run``.
     """
     from cogniverse_runtime.optimization_options import (
         MODULE_STEPS,
@@ -5331,10 +5943,10 @@ async def run_module_optimization(
         elif step == "profile":
             results[step] = await run_profile_optimization(
                 **common,
+                run=run,
                 embedder_url=embedder_url,
                 use_synthetic_data=options.use_synthetic_data,
                 max_rounds=options.max_iterations,
-                ground_truth_dataset=options.dataset_name,
             )
         else:
             results[step] = await run_workflow_optimization(
@@ -5349,50 +5961,77 @@ async def run_module_optimization(
     }
 
 
-async def run_profile_optimization(
+PROFILE_LABELS_BLOB_KIND = "profile_labels"
+
+
+class ProfileLabelsMissingError(RuntimeError):
+    """A profile training stage found no labels saved under its run."""
+
+
+def _profile_labels_document(label_source: ProfileLabelDerivationResult) -> str:
+    return json.dumps(
+        {
+            "labels": dict(label_source),
+            "records": list(label_source.records),
+            "exclusions": list(label_source.exclusions),
+        },
+        default=str,
+    )
+
+
+def _profile_labels_from_document(document: str) -> ProfileLabelDerivationResult | dict:
+    """The saved labels, or the refusal the label stage saved in their place."""
+    saved = json.loads(document)
+    if "refused" in saved:
+        return saved["refused"]
+    return ProfileLabelDerivationResult(
+        saved["labels"], saved["records"], saved["exclusions"]
+    )
+
+
+def _label_exclusions(label_source: ProfileLabelDerivationResult) -> dict:
+    return {
+        "count": label_source.excluded_count,
+        "queries": list(label_source.excluded_queries),
+        "incomplete_comparison_rate": label_source.incomplete_comparison_rate,
+    }
+
+
+async def run_profile_labels(
     tenant_id: str,
-    lookback_hours: float = 24.0,
+    run: str,
     telemetry_otlp_endpoint: str | None = None,
-    embedder_url: Optional[str] = None,
-    use_synthetic_data: bool = True,
-    max_rounds: int | None = None,
     ground_truth_dataset: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
-    """Profile selection optimization.
+    """Derive run ``run``'s profile labels and save them for its training stage.
 
-    Loads the tenant's ground-truth rows, derives one profile label per
-    recoverable row by running the tenant's real search backend against each
-    candidate profile, compiles the ProfileSelectionAgent's DSPy module, and
-    saves the optimized module as an artifact. ``ground_truth_dataset`` names
-    a telemetry dataset of the tenant whose query/expected_videos rows are
-    the ground truth in place of the uploaded one; approved synthetic
-    examples train it too unless ``use_synthetic_data`` is false;
-    ``max_rounds`` sets the compile's bootstrap rounds.
+    Each ground-truth row is searched on every candidate profile through the
+    tenant's SearchService, so this stage runs while the query encoders serve,
+    before the run stops them to make room for the teacher.
+    ``ground_truth_dataset`` names a telemetry dataset of the tenant whose
+    query/expected_videos rows are the ground truth in place of the uploaded
+    one. A tenant with no ground truth saves that refusal, which the training
+    stage reports as its own result.
     """
-    from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
-    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-    from cogniverse_foundation.config.utils import (
-        get_config,
-    )
-    from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
-    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-
-    logger.info(
-        "Starting profile selection optimization for tenant=%s lookback=%dh",
-        tenant_id,
-        lookback_hours,
-    )
-
-    config_manager = _cli_config_manager()
-    telemetry_manager = get_telemetry_manager(otlp_endpoint=telemetry_otlp_endpoint)
-    telemetry_provider = telemetry_manager.get_provider(tenant_id=tenant_id)
-
     from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
     from cogniverse_agents.optimizer.profile_selection_ground_truth import (
         ProfileSelectionGroundTruthError,
         load_profile_selection_ground_truth_rows,
     )
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+    from cogniverse_synthetic.utils.profile_servability import (
+        tenant_usable_profile_names,
+    )
 
+    if not run:
+        raise ValueError("the profile label stage names the run it labels for")
+    config_manager = _cli_config_manager()
+    telemetry_manager = get_telemetry_manager(otlp_endpoint=telemetry_otlp_endpoint)
+    telemetry_provider = telemetry_manager.get_provider(tenant_id=tenant_id)
     artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
     try:
         if ground_truth_dataset is None:
@@ -5404,27 +6043,20 @@ async def run_profile_optimization(
                 telemetry_provider, tenant_id, ground_truth_dataset
             )
     except ProfileSelectionGroundTruthError as exc:
-        return exc.to_result()
+        refused = exc.to_result()
+        if not _run_failed(refused):
+            await artifact_manager.save_blob(
+                PROFILE_LABELS_BLOB_KIND, run, json.dumps({"refused": refused})
+            )
+        return refused
 
     logger.info(
         "Loaded %d profile_selection ground-truth rows for tenant=%s",
         len(ground_truth_rows),
         tenant_id,
     )
-
-    spans_df = await _query_spans_by_name(
-        telemetry_manager,
-        telemetry_provider,
-        tenant_id,
-        SPAN_NAME_PROFILE_SELECTION,
-        lookback_hours,
-    )
-
-    logger.info("Found %d profile_selection spans", len(spans_df))
-
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
     candidate_profiles = tenant_usable_profile_names(config_manager, tenant_id)
-    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     label_source = await asyncio.to_thread(
         _profile_selection_label_source,
         config=config,
@@ -5434,20 +6066,7 @@ async def run_profile_optimization(
         schema_loader=FilesystemSchemaLoader(schemas_dir),
         ground_truth_rows=ground_truth_rows,
     )
-
-    profile_pairs = list(label_source.records)
-    synthetic_demos = (
-        await _load_approved_synthetic_data(telemetry_provider, tenant_id, "profile")
-        if use_synthetic_data
-        else []
-    )
-    consumed_example_ids = [pair["example_id"] for pair in profile_pairs]
-    records = list(profile_pairs)
-    label_exclusions = {
-        "count": label_source.excluded_count,
-        "queries": list(label_source.excluded_queries),
-        "incomplete_comparison_rate": label_source.incomplete_comparison_rate,
-    }
+    label_exclusions = _label_exclusions(label_source)
     if label_source.incomplete_comparison_rate > PROFILE_SELECTION_MAX_INCOMPLETE_SHARE:
         logger.warning(
             "Profile label derivation lost %.1f%% of %d ground-truth rows to "
@@ -5465,10 +6084,112 @@ async def run_profile_optimization(
                 f"of {label_source.considered_rows} ground-truth rows could not be "
                 "compared across their candidate profiles"
             ),
-            "spans_found": len(spans_df),
             "label_exclusions": label_exclusions,
             "max_incomplete_share": PROFILE_SELECTION_MAX_INCOMPLETE_SHARE,
         }
+    await artifact_manager.save_blob(
+        PROFILE_LABELS_BLOB_KIND, run, _profile_labels_document(label_source)
+    )
+    return {
+        "status": "labeled",
+        "run": run,
+        "labeled_rows": len(label_source.records),
+        "labels_by_profile": label_source.labels_by_profile,
+        "label_exclusions": label_exclusions,
+    }
+
+
+async def run_profile_optimization(
+    tenant_id: str,
+    run: str,
+    lookback_hours: float = 24.0,
+    telemetry_otlp_endpoint: str | None = None,
+    embedder_url: Optional[str] = None,
+    use_synthetic_data: bool = True,
+    max_rounds: int | None = None,
+) -> dict:
+    """Profile selection optimization.
+
+    Trains the ProfileSelectionAgent's DSPy module on the labels
+    ``run_profile_labels`` saved under ``run`` plus the tenant's approved
+    synthetic examples (unless ``use_synthetic_data`` is false), and saves the
+    optimized module as an artifact; ``max_rounds`` sets the compile's
+    bootstrap rounds. The saved labels are deleted once training reports a
+    result that is not a failure, so a retried run still finds them.
+    """
+    from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
+    from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+
+    telemetry_manager = get_telemetry_manager(otlp_endpoint=telemetry_otlp_endpoint)
+    telemetry_provider = telemetry_manager.get_provider(tenant_id=tenant_id)
+    artifact_manager = ArtifactManager(telemetry_provider, tenant_id)
+    document = await artifact_manager.load_blob(PROFILE_LABELS_BLOB_KIND, run)
+    if document is None:
+        raise ProfileLabelsMissingError(
+            f"No profile labels are saved for run {run!r} of tenant {tenant_id!r}; "
+            "its label stage (--stage labels --run "
+            f"{run}) runs before training."
+        )
+    saved = _profile_labels_from_document(document)
+    if not isinstance(saved, ProfileLabelDerivationResult):
+        result = saved
+    else:
+        result = await _train_profile_selection(
+            tenant_id=tenant_id,
+            label_source=saved,
+            artifact_manager=artifact_manager,
+            telemetry_manager=telemetry_manager,
+            telemetry_provider=telemetry_provider,
+            lookback_hours=lookback_hours,
+            embedder_url=embedder_url,
+            use_synthetic_data=use_synthetic_data,
+            max_rounds=max_rounds,
+        )
+    if not _run_failed(result):
+        await artifact_manager.delete_blob(PROFILE_LABELS_BLOB_KIND, run)
+    return result
+
+
+async def _train_profile_selection(
+    *,
+    tenant_id: str,
+    label_source: ProfileLabelDerivationResult,
+    artifact_manager,
+    telemetry_manager,
+    telemetry_provider,
+    lookback_hours: float,
+    embedder_url: Optional[str],
+    use_synthetic_data: bool,
+    max_rounds: int | None,
+) -> dict:
+    from cogniverse_foundation.config.utils import get_config
+    from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
+
+    logger.info(
+        "Starting profile selection optimization for tenant=%s lookback=%dh",
+        tenant_id,
+        lookback_hours,
+    )
+    config_manager = _cli_config_manager()
+    config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    spans_df = await _query_spans_by_name(
+        telemetry_manager,
+        telemetry_provider,
+        tenant_id,
+        SPAN_NAME_PROFILE_SELECTION,
+        lookback_hours,
+    )
+    logger.info("Found %d profile_selection spans", len(spans_df))
+
+    profile_pairs = list(label_source.records)
+    synthetic_demos = (
+        await _load_approved_synthetic_data(telemetry_provider, tenant_id, "profile")
+        if use_synthetic_data
+        else []
+    )
+    consumed_example_ids = [pair["example_id"] for pair in profile_pairs]
+    records = list(profile_pairs)
+    label_exclusions = _label_exclusions(label_source)
     for demo in synthetic_demos:
         projected = _project_approved_optimizer_example("profile", demo)
         consumed_example_ids.append(demo["example_id"])
@@ -6449,11 +7170,64 @@ async def submit_synthetic_outcome(
     }
 
 
+def _synthetic_service(
+    config_manager,
+    synthetic_runtime_config,
+    *,
+    tenant_id: str,
+    schemas_dir: Path,
+    entity_extractor=None,
+    routing_decider=None,
+    query_enhancer=None,
+    profile_labeler=None,
+):
+    """A ``SyntheticDataService`` over the tenant's search backend, after
+    checking the backend can be reached, labeling with the production calls
+    given (entity extractor, routing decider, query enhancer, profile
+    labeler)."""
+    from cogniverse_core.registries.backend_registry import BackendRegistry
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from cogniverse_synthetic.service import SyntheticDataService
+
+    # Tenant isolation is per query (tenant_id in the query), so the backend
+    # is resolved without one; the schema loader is required for its init.
+    def resolve_synthetic_backend():
+        return BackendRegistry().get_search_backend(
+            name=synthetic_runtime_config.backend_config.backend_type,
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(schemas_dir),
+        )
+
+    try:
+        resolve_synthetic_backend()
+    except Exception as exc:
+        raise RuntimeError(
+            "Synthetic backend access failed for "
+            f"tenant={tenant_id!r} "
+            "backend="
+            f"{synthetic_runtime_config.backend_config.backend_type!r}: {exc}"
+        ) from exc
+
+    return SyntheticDataService(
+        backend_resolver=resolve_synthetic_backend,
+        config_manager=config_manager,
+        backend_config=synthetic_runtime_config.backend_config,
+        generator_config=synthetic_runtime_config.generator_config,
+        agents_config=synthetic_runtime_config.agents_config,
+        entity_extractor=entity_extractor,
+        routing_decider=routing_decider,
+        query_enhancer=query_enhancer,
+        profile_labeler=profile_labeler,
+    )
+
+
 async def run_synthetic_generation(
     tenant_id: str,
     optimizer_types: list[str] | None = None,
     options=None,
     telemetry_otlp_endpoint: str | None = None,
+    *,
+    schemas_dir: Path,
 ) -> dict:
     """Generate synthetic training data for optimizer types.
 
@@ -6592,49 +7366,13 @@ async def run_synthetic_generation(
         if opt_type in results:
             continue
         try:
-            from pathlib import Path
-
-            from cogniverse_core.registries.backend_registry import BackendRegistry
-            from cogniverse_core.schemas.filesystem_loader import (
-                FilesystemSchemaLoader,
-            )
             from cogniverse_synthetic.schemas import SyntheticDataRequest
-            from cogniverse_synthetic.service import SyntheticDataService
 
-            # BackendRegistry is a singleton — its __new__ takes no args.
-            # get_search_backend is the public accessor; tenant isolation
-            # is per-query via tenant_id in query_dict, so we don't pass
-            # tenant_id here. Backend name comes from the resolved
-            # backend config (defaults to "vespa"). schema_loader is
-            # required for backend init — match what the ingestion v2
-            # worker does (see ingestion_worker/worker.py).
-            schemas_dir = Path(
-                os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas")
-            )
-
-            def resolve_synthetic_backend():
-                return BackendRegistry().get_search_backend(
-                    name=synthetic_runtime_config.backend_config.backend_type,
-                    config_manager=config_manager,
-                    schema_loader=FilesystemSchemaLoader(schemas_dir),
-                )
-
-            try:
-                resolve_synthetic_backend()
-            except Exception as exc:
-                raise RuntimeError(
-                    "Synthetic backend access failed for "
-                    f"tenant={tenant_id!r} "
-                    "backend="
-                    f"{synthetic_runtime_config.backend_config.backend_type!r}: {exc}"
-                ) from exc
-
-            service = SyntheticDataService(
-                backend_resolver=resolve_synthetic_backend,
-                config_manager=config_manager,
-                backend_config=synthetic_runtime_config.backend_config,
-                generator_config=synthetic_runtime_config.generator_config,
-                agents_config=synthetic_runtime_config.agents_config,
+            service = _synthetic_service(
+                config_manager,
+                synthetic_runtime_config,
+                tenant_id=tenant_id,
+                schemas_dir=schemas_dir,
                 entity_extractor=entity_extractor,
                 routing_decider=routing_decider,
                 query_enhancer=query_enhancer,
@@ -6892,9 +7630,10 @@ def run_egress_netpol(
             ``templates/agent-egress/`` so helm applies them at
             deploy time.
         service_map: Logical service name → ``namespace/service-name:port``
-            mapping (e.g. ``vespa=cogniverse/vespa-service:8080``). The
-            policy YAML's ``localhost:N`` entries are matched by port
-            against this map's values; the resulting NetworkPolicy uses
+            mapping (e.g. ``vespa=cogniverse/vespa-service:8080``). A policy
+            rule whose host:port is a mapped service's name and port reaches
+            that service; a ``localhost:N`` rule reaches the mapped services
+            on port N that no rule names. The resulting NetworkPolicy uses
             podSelectors that target those services.
         namespace: k8s namespace the NetworkPolicy lives in.
         pod_app_label: ``app=`` label that selects cogniverse pods in
@@ -6915,10 +7654,7 @@ def run_egress_netpol(
     out = _Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    # Build a port → (svc-namespace, svc-name, svc-port) lookup so the
-    # localhost:N entries in the YAMLs can be resolved to the right
-    # in-cluster service.
-    port_to_service: Dict[int, Dict[str, Any]] = {}
+    services: List[Dict[str, Any]] = []
     for logical, target in service_map.items():
         # Format: "namespace/service-name:port"
         try:
@@ -6930,18 +7666,19 @@ def run_egress_netpol(
                 f"--service-map {logical}={target!r} is malformed; expected "
                 "'namespace/service:port'"
             ) from exc
-        port_to_service[port] = {
-            "logical": logical,
-            "namespace": svc_namespace,
-            "service": svc_name,
-            "port": port,
-        }
+        services.append(
+            {
+                "logical": logical,
+                "namespace": svc_namespace,
+                "service": svc_name,
+                "port": port,
+            }
+        )
 
     written: List[str] = []
     skipped: List[Dict[str, str]] = []
 
-    # First pass: read every eligible policy + collect (agent, [egress_rules]).
-    per_agent_rules: List[tuple] = []  # (agent_name, [egress_rules])
+    eligible: List[tuple] = []  # (agent_name, [policy egress rules])
     for yaml_path in sorted(_Path(policy_dir).glob("*.yaml")):
         agent_name = yaml_path.stem
         with open(yaml_path) as f:
@@ -6951,16 +7688,42 @@ def run_egress_netpol(
         if not netpols.get("deny_all_other"):
             skipped.append({"agent": agent_name, "reason": "deny_all_other not set"})
             continue
+        eligible.append((agent_name, netpols.get("egress") or []))
 
+    def _address(rule: Dict[str, Any]) -> tuple:
+        return rule.get("host"), int(rule.get("port", 0))
+
+    # A service some rule names by its own address is reached only by that name.
+    named = {
+        _address(rule)
+        for _agent, rules in eligible
+        for rule in rules
+        if any(_address(rule) == (s["service"], s["port"]) for s in services)
+    }
+
+    def _targets(rule: Dict[str, Any]) -> List[Dict[str, Any]]:
+        host, port = _address(rule)
+        if (host, port) in named:
+            return [s for s in services if (s["service"], s["port"]) == (host, port)]
+        if host != "localhost":
+            return []
+        return [
+            s
+            for s in services
+            if s["port"] == port and (s["service"], s["port"]) not in named
+        ]
+
+    per_agent_rules: List[tuple] = []  # (agent_name, [egress_rules])
+    for agent_name, policy_rules in eligible:
         egress_rules: List[Dict[str, Any]] = []
-        unmapped_ports: List[int] = []
-        for rule in netpols.get("egress") or []:
-            port = int(rule.get("port", 0))
-            svc = port_to_service.get(port)
-            if svc is None:
-                unmapped_ports.append(port)
+        unmapped: List[str] = []
+        for rule in policy_rules:
+            targets = _targets(rule)
+            if not targets:
+                host, port = _address(rule)
+                unmapped.append(f"{host}:{port}")
                 continue
-            egress_rules.append(
+            egress_rules.extend(
                 {
                     "to": [
                         {
@@ -6979,15 +7742,15 @@ def run_egress_netpol(
                         }
                     ],
                 }
+                for svc in targets
             )
 
-        if unmapped_ports:
+        if unmapped:
             skipped.append(
                 {
                     "agent": agent_name,
                     "reason": (
-                        f"egress ports {sorted(set(unmapped_ports))} not in "
-                        "--service-map"
+                        f"egress rules {sorted(set(unmapped))} not in --service-map"
                     ),
                 }
             )
@@ -7209,6 +7972,12 @@ def build_parser() -> argparse.ArgumentParser:
             "ab-compare",
             "egress-netpol",
             "monthly-reports",
+            "pause-serving",
+            "resume-serving",
+            "serving-pause-check",
+            "hold-quality-triggers",
+            "release-quality-triggers",
+            "router-adapter",
         ],
         required=True,
     )
@@ -7304,7 +8073,7 @@ def build_parser() -> argparse.ArgumentParser:
     #       --policy-dir configs/agent_policies/ \
     #       --output-dir charts/cogniverse/templates/networkpolicies/ \
     #       --service-map vespa=cogniverse/vespa-service:8080 \
-    #       --service-map llm=cogniverse/llm-service:11434
+    #       --service-map llm=cogniverse/cogniverse-vllm-llm-student:8000
     parser.add_argument(
         "--policy-dir",
         default="configs/agent_policies",
@@ -7371,7 +8140,119 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="DenseOn embeddings endpoint for training selection.",
     )
+    # pause-serving records that --run stops --services (comma-separated
+    # inference service keys); resume-serving clears the record. The label
+    # and training stages of a profile, routing or unified run key the saved
+    # profile labels by --run.
+    parser.add_argument("--run", default="")
+    parser.add_argument("--services", default="")
+    # hold-quality-triggers holds the quality monitor's triggers for --holder
+    # over the next --hold-seconds; release-quality-triggers releases it.
+    parser.add_argument("--holder", default="")
+    parser.add_argument("--hold-seconds", type=int, default=0)
+    parser.add_argument(
+        "--stage",
+        choices=["labels", "train", "eval"],
+        default="train",
+        help=(
+            "labels: search the ground truth and save the profile labels "
+            "(profile, routing, unified), before the teacher starts; train: "
+            "the mode's training; eval: the golden-set score after a "
+            "triggered run, once serving is restored"
+        ),
+    )
     return parser
+
+
+# Modes that run each stage other than ``train``.
+STAGE_MODES = {
+    "labels": frozenset({"profile", "routing", "unified"}),
+    "eval": frozenset({"triggered"}),
+}
+# Modes whose training stage reads the profile labels saved under --run.
+LABELED_MODES = STAGE_MODES["labels"]
+
+
+def run_pause_serving(run: str, services: list[str]) -> dict:
+    """Record that optimization run ``run`` stops ``services``."""
+    from cogniverse_core.query.serving_pause import record_serving_pause
+
+    paused = sorted({service for service in services if service})
+    record_serving_pause(_cli_config_manager().store, run, paused)
+    return {"status": "success", "run": run, "paused": paused}
+
+
+def run_serving_pause_check() -> str:
+    """``paused`` while a pause is recorded, else ``clear``; a store that
+    cannot answer raises."""
+    from cogniverse_core.query.serving_pause import current_serving_pause
+
+    if current_serving_pause(_cli_config_manager().store) is None:
+        return "clear"
+    return "paused"
+
+
+def run_resume_serving() -> dict:
+    """Record that no optimization run stops any service."""
+    from cogniverse_core.query.serving_pause import clear_serving_pause
+
+    clear_serving_pause(_cli_config_manager().store)
+    return {"status": "success", "paused": []}
+
+
+def _trigger_hold_documents(holds) -> list[dict]:
+    return [{"holder": h.holder, "until": h.until.isoformat()} for h in holds]
+
+
+def run_hold_quality_triggers(holder: str, hold_seconds: int) -> dict:
+    """Hold the quality monitor's triggers for ``holder`` over the next
+    ``hold_seconds``; the holds standing once it is written."""
+    from cogniverse_runtime.quality_trigger_hold import (
+        active_trigger_holds,
+        hold_triggers,
+    )
+
+    if hold_seconds <= 0:
+        raise ValueError(f"--hold-seconds must be positive, not {hold_seconds}")
+    store = _cli_config_manager().store
+    now = datetime.now(timezone.utc)
+    hold = hold_triggers(store, holder, now + timedelta(seconds=hold_seconds))
+    holds = active_trigger_holds(store, now)
+    if hold not in holds:
+        raise RuntimeError(
+            f"trigger hold of {holder} until {hold.until.isoformat()} was "
+            f"written but the store reads back {_trigger_hold_documents(holds)}"
+        )
+    return {
+        "status": "success",
+        "holder": holder,
+        "until": hold.until.isoformat(),
+        "holds": _trigger_hold_documents(holds),
+    }
+
+
+def run_release_quality_triggers(holder: str) -> dict:
+    """Release ``holder``'s hold on the quality monitor's triggers; the holds
+    still standing."""
+    from cogniverse_runtime.quality_trigger_hold import (
+        active_trigger_holds,
+        release_triggers,
+    )
+
+    store = _cli_config_manager().store
+    released = release_triggers(store, holder)
+    holds = active_trigger_holds(store, datetime.now(timezone.utc))
+    if any(hold.holder == holder for hold in holds):
+        raise RuntimeError(
+            f"trigger hold of {holder} was released but the store reads back "
+            f"{_trigger_hold_documents(holds)}"
+        )
+    return {
+        "status": "success",
+        "holder": holder,
+        "released": released,
+        "holds": _trigger_hold_documents(holds),
+    }
 
 
 def _run_failed(result: Any) -> bool:
@@ -7411,15 +8292,25 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
 
-    from cogniverse_runtime.entrypoint_env import (
-        configure_runtime_library_defaults,
+    from cogniverse_foundation.config.entrypoint_env import (
         resolve_library_env_defaults,
     )
-    from cogniverse_runtime.inference_services import parse_inference_service_urls
+    from cogniverse_foundation.config.inference_service import (
+        parse_inference_service_urls,
+    )
+    from cogniverse_foundation.telemetry.manager import configure_telemetry_endpoints
+    from cogniverse_runtime.entrypoint_env import (
+        configure_runtime_library_defaults,
+    )
 
     runtime_env = resolve_library_env_defaults()
+    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     configure_runtime_library_defaults(runtime_env)
     telemetry_otlp_endpoint = runtime_env["telemetry_otlp_endpoint"]
+    configure_telemetry_endpoints(
+        otlp_endpoint=telemetry_otlp_endpoint,
+        http_endpoint=runtime_env["telemetry_http_endpoint"],
+    )
     inference_service_urls = parse_inference_service_urls(
         os.environ.get("INFERENCE_SERVICE_URLS")
     )
@@ -7428,7 +8319,17 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         embedder_url = inference_service_urls.get("denseon")
 
     if (
-        args.mode not in ("cleanup", "egress-netpol", "monthly-reports")
+        args.mode
+        not in (
+            "cleanup",
+            "egress-netpol",
+            "monthly-reports",
+            "pause-serving",
+            "resume-serving",
+            "serving-pause-check",
+            "hold-quality-triggers",
+            "release-quality-triggers",
+        )
         and not args.tenant_id
     ):
         parser.error(f"--tenant-id is required for mode={args.mode!r}")
@@ -7439,6 +8340,14 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         from cogniverse_core.common.tenant_utils import canonical_tenant_id
 
         args.tenant_id = canonical_tenant_id(args.tenant_id)
+
+    if args.stage != "train" and args.mode not in STAGE_MODES[args.stage]:
+        parser.error(
+            f"--stage {args.stage} runs for modes {sorted(STAGE_MODES[args.stage])}, "
+            f"not {args.mode!r}"
+        )
+    if args.mode in LABELED_MODES and args.stage != "eval" and not args.run:
+        parser.error(f"--run is required for mode={args.mode!r}")
 
     from cogniverse_runtime.optimization_options import parse_run_options
 
@@ -7456,7 +8365,6 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
             log_retention_days = int(os.environ.get("LOG_RETENTION_DAYS", "7"))
             memory_retention_days = int(os.environ.get("MEMORY_RETENTION_DAYS", "30"))
             temp_retention_days = float(os.environ.get("TEMP_RETENTION_DAYS", "1"))
-            schemas_dir = os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas")
             config_keep_versions = int(os.environ.get("CONFIG_KEEP_VERSIONS", "10"))
             result = asyncio.run(
                 run_cleanup(
@@ -7480,6 +8388,7 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     output_dir=args.reports_output_dir,
                     lookback_hours=args.lookback_hours,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    schemas_dir=schemas_dir,
                 )
             )
         elif args.mode == "triggered":
@@ -7488,14 +8397,23 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     "--agents and --trigger-dataset are required for triggered mode"
                 )
             agents = [a.strip() for a in args.agents.split(",")]
-            result = asyncio.run(
-                run_triggered_optimization(
-                    tenant_id=args.tenant_id,
-                    agents=agents,
-                    trigger_dataset=args.trigger_dataset,
-                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+            if args.stage == "eval":
+                result = asyncio.run(
+                    run_triggered_evaluation(
+                        tenant_id=args.tenant_id,
+                        trigger_dataset=args.trigger_dataset,
+                    )
                 )
-            )
+            else:
+                result = asyncio.run(
+                    run_triggered_optimization(
+                        tenant_id=args.tenant_id,
+                        agents=agents,
+                        trigger_dataset=args.trigger_dataset,
+                        telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                        schemas_dir=schemas_dir,
+                    )
+                )
         elif args.mode == "simba":
             result = asyncio.run(
                 run_simba_optimization(
@@ -7514,15 +8432,48 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     max_batches=run_options.max_iterations,
                 )
             )
+        elif args.mode in ("routing", "unified") and args.stage == "labels":
+            result = asyncio.run(
+                run_profile_labels(
+                    tenant_id=args.tenant_id,
+                    run=args.run,
+                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    ground_truth_dataset=(
+                        run_options.dataset_name if run_options is not None else None
+                    ),
+                    schemas_dir=schemas_dir,
+                )
+            )
         elif args.mode in ("routing", "unified"):
             result = asyncio.run(
                 run_module_optimization(
                     module=args.mode,
                     tenant_id=args.tenant_id,
+                    run=args.run,
                     lookback_hours=args.lookback_hours,
                     options=run_options,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                     embedder_url=embedder_url,
+                )
+            )
+        elif args.mode == "router-adapter":
+            result = asyncio.run(
+                run_router_adapter_training(
+                    tenant_id=args.tenant_id,
+                    adapter_storage_uri=_required_env(
+                        "COGNIVERSE_ADAPTER_STORAGE_URI", args.mode
+                    ),
+                    adapter_cache_dir=_required_env(
+                        "COGNIVERSE_ADAPTER_CACHE", args.mode
+                    ),
+                    open_corpus_uri=_required_env(
+                        "COGNIVERSE_OPEN_CORPUS_URI", args.mode
+                    ),
+                    device=_required_env("COGNIVERSE_TRAINER_DEVICE", args.mode),
+                    base_model=_pinned_router_base_model(),
+                    schemas_dir=schemas_dir,
+                    options=run_options,
+                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                 )
             )
         elif args.mode == "gateway-thresholds":
@@ -7576,10 +8527,20 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                 )
                 sys.exit(1)
             result = None
+        elif args.mode == "profile" and args.stage == "labels":
+            result = asyncio.run(
+                run_profile_labels(
+                    tenant_id=args.tenant_id,
+                    run=args.run,
+                    telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    schemas_dir=schemas_dir,
+                )
+            )
         elif args.mode == "profile":
             result = asyncio.run(
                 run_profile_optimization(
                     tenant_id=args.tenant_id,
+                    run=args.run,
                     lookback_hours=args.lookback_hours,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
                     embedder_url=embedder_url,
@@ -7670,13 +8631,24 @@ def _run_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
                     optimizer_types=optimizer_types,
                     options=run_options,
                     telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+                    schemas_dir=schemas_dir,
                 )
             )
+        elif args.mode == "pause-serving":
+            result = run_pause_serving(args.run, args.services.split(","))
+        elif args.mode == "resume-serving":
+            result = run_resume_serving()
+        elif args.mode == "serving-pause-check":
+            presence = run_serving_pause_check()
+        elif args.mode == "hold-quality-triggers":
+            result = run_hold_quality_triggers(args.holder, args.hold_seconds)
+        elif args.mode == "release-quality-triggers":
+            result = run_release_quality_triggers(args.holder)
         else:
             raise ValueError(f"Unknown mode: {args.mode}")
 
-    if args.mode == "profile-ground-truth-check":
-        # Argo captures a step's stdout as ``outputs.result``, which the weekly
+    if args.mode in ("profile-ground-truth-check", "serving-pause-check"):
+        # Argo captures a step's stdout as ``outputs.result``, which a
         # workflow's ``when`` compares; the token is the whole document.
         print(presence)
         sys.exit(0)

@@ -46,6 +46,7 @@ graph TD
     Root --> Health["<span style='color:#000'>health.py<br/>Service health polling</span>"]
     Root --> Secrets["<span style='color:#000'>secrets.py<br/>HuggingFace + Telegram + inference-key Secret sync</span>"]
     Root --> Sandbox["<span style='color:#000'>sandbox.py<br/>OpenShell sandbox gateway</span>"]
+    Root --> Bridge["<span style='color:#000'>teacher_bridge.py<br/>Chat endpoint answered by the Claude Code CLI</span>"]
     Root --> Admin["<span style='color:#000'>admin.py<br/>Orphan reconciliation + messaging invites</span>"]
     Root --> Graph["<span style='color:#000'>graph.py<br/>Knowledge graph CLI commands</span>"]
     Root --> Code["<span style='color:#000'>code.py<br/>Interactive coding agent REPL</span>"]
@@ -78,6 +79,14 @@ and drive the Modal lifecycle. Each service's contract (immutable model
 revision, GPU candidates, secret requirements such as `requires_hf_token`)
 comes from `cogniverse_foundation.inference_specs`, including the
 `context_window` a vLLM service launches with and publishes.
+
+The GLiClass server (`modal_inference/servers/gliclass.py`) serves
+`POST /classify` for the gateway's router: the pinned
+`knowledgator/gliclass-v4-edge` answering every question of a request, each
+under the LoRA adapter the question names, on the device `DEVICE` names (see
+`docs/operations/models-and-inference.md`). Its image is a
+`DEVICE_IMAGE_BUILDS` entry: the service's `device` picks
+`cogniverse/gliclass{,-cuda,-rocm}` and the `TORCH_BACKEND` it is built with.
 
 The PyLate server (`modal_inference/servers/pylate.py`) serves `POST /pooling`
 for per-token embeddings and `POST /windows`, which returns the character spans
@@ -133,7 +142,7 @@ cogniverse status
 cogniverse logs runtime --follow
 ```
 
-`up` accepts `--llm {auto,builtin,external}` (default `auto`, which probes `localhost:11434` for a host LLM before falling back to the chart's builtin model) and `--image-source` to override the workspace directory used for image builds. `logs` targets one of `runtime`, `web`, `vespa`, `phoenix`, `llm`, `argo`; `logs llm` checks for the `cogniverse-llm` statefulset first and prints a notice instead of erroring when the stack is running in external-LLM mode (no builtin pod).
+`up` accepts `--llm {builtin,external}` and `--image-source` to override the workspace directory used for image builds. `builtin` (the default) serves the chat model from the in-cluster vLLM student pod; `external` requires `--llm-url`, which becomes `runtime.primaryLLM.apiBase`, and disables the student. `logs` targets one of `runtime`, `web`, `vespa`, `phoenix`, `llm`, `argo`.
 
 Services with no NodePort — currently the Argo server (it runs in its own namespace) reachable at `localhost:2746` — are bridged by detached, self-restarting `kubectl port-forward` daemons recorded in `/tmp/cogniverse-port-forwards.pids`. `up` and `start` establish them when the resolved cluster is the canonical dev cluster; each first reaps the daemons a prior run recorded, so repeated runs never orphan an earlier restart-loop still retrying its bind. `down` and `stop` reap them for that same cluster.
 
@@ -178,13 +187,14 @@ cogniverse index ./my-repo --type code --tenant acme --profile code_lateon_mv
 cogniverse index ./docs --type docs --tenant acme --gliner-url http://localhost:29007
 ```
 
-`--type code` and `--type docs` are implemented (`docs` maps each extension to its ingestion profile and runs markdown/text graph extraction); `video` is accepted but prints a not-yet-implemented notice. Each file is uploaded to `/ingestion/upload` and polled (`libs/cli/cogniverse_cli/index.py`) to a terminal state — `complete`, `failed` or `cancelled` — then a knowledge-graph extraction pass runs locally (tree-sitter for code, GLiNER for text) and POSTs the resulting nodes/edges to `/graph/upsert`. Per-file graph-extraction failures are counted and listed in the run summary as graph errors rather than silently producing zero nodes.
+`--type code` and `--type docs` are implemented (`docs` maps each extension to its ingestion profile and runs markdown/text graph extraction); `video` is accepted but prints a not-yet-implemented notice. Each file is uploaded to `/ingestion/upload` and polled (`libs/cli/cogniverse_cli/index.py`) to a terminal state — `complete`, `partial`, `failed` or `cancelled` — then a knowledge-graph extraction pass runs locally (tree-sitter for code, GLiNER for text) and POSTs the resulting nodes/edges to `/graph/upsert`. Per-file graph-extraction failures are counted and listed in the run summary as graph errors rather than silently producing zero nodes.
 
 An ingestion job is counted as indexed only when its terminal result reports a
 positive integer `documents_fed`. A terminal `complete` result with zero,
 missing, boolean, or otherwise invalid `documents_fed` is a per-file indexing
 error, not success; it appears in the error list and does not increment
-`files_indexed`. Graph extraction remains a separate best-effort pass, so its
+`files_indexed`. A `partial` ingest is an error naming its failed segments
+(`<segment_id> (<error_type>)`) and is not counted as indexed. Graph extraction remains a separate best-effort pass, so its
 failure is reported under `graph_errors` without rewriting the ingestion
 result.
 
@@ -276,6 +286,43 @@ cogniverse sandbox sync     # re-sync OpenShell gateway certs after rotation
 cogniverse sandbox status   # show gateway install/running/cluster-sync state
 ```
 
+### Teacher bridge
+
+```bash
+cogniverse teacher-bridge serve --token-file ~/.cogniverse/teacher-bridge.token \
+    --host 172.21.0.1 --port 28450 --model sonnet --effort medium
+```
+
+Serves an OpenAI-compatible chat endpoint on this host whose every request is
+answered by one `claude --print` call (`teacher_bridge.py`), so a development
+cluster can name the Claude Code CLI signed in here as its training teacher.
+The CLI's own sign-in pays for each call: the endpoint is for the person
+signed in on this host and is not a deployment option.
+
+| Route | Token | Answer |
+|---|---|---|
+| `GET /health` | no | `{"status": "ok"}` |
+| `GET /v1/models` | no | the one id (`--model`) with `max_model_len` (`--context-window`) |
+| `POST /tokenize` | no | `count`: the messages' bytes plus 8 per message, a bound no tokenizer exceeds |
+| `POST /v1/chat/completions` | bearer from `--token-file` | one CLI call's reply |
+
+Each CLI call runs in an empty directory with `CLI_FLAGS`: no tools, no user
+or project settings, hooks, skills or MCP servers, no stored session. System
+messages become the system prompt; earlier turns are written out above the
+last user message; a `json_schema` response format becomes the CLI's
+`--json-schema` and the reply is its structured output. `temperature`,
+`max_tokens` and `seed` have no CLI counterpart and are ignored; `stream` and
+`n` above 1 are refused.
+
+At most `--max-concurrent` (2) calls run at once and at most `--daily-calls`
+(500) start per UTC day of the process; past the cap a request gets 429. A CLI
+error is a 502 carrying the CLI's message and its name for the failure
+(`no_credential` when it is not signed in), a 429 from the model API is a 429,
+and a call still running after `--call-timeout` (180 s) is killed and answered
+504. `serve` refuses to start when `claude` is not on `PATH` or when
+`ANTHROPIC_API_KEY` is set, since print mode would bill that key instead of
+the sign-in.
+
 ---
 
 ## Configuration
@@ -309,6 +356,10 @@ One test module per source module: `test_main.py` (`up`/`down`/`status`/`logs`/`
 
 `tests/cli/integration/test_installed_assets.py` builds the wheel from the checkout and from an unpacked sdist, installs it into a clean Python 3.12 environment, resolves every path helper from an unrelated directory against the tracked source files' hashes, and renders the packaged chart with `helm template`.
 
+`tests/cli/integration/test_gateway_reboot_survival.py` starts its own OpenShell gateway through `ensure_host_gateway()` (`cogniverse_cli/sandbox.py`) in a private config root, terminates the container's init, and asserts Docker restarts the same container with the same certs, the same certificate served on the same port, and that the next bootstrap reuses it.
+
+`tests/cli/unit/test_teacher_bridge.py` drives the bridge with a stand-in `claude` executable (`tests/utils/claude_cli_stand_in.py`) that replays replies recorded from the real CLI (`tests/cli/data/claude_cli/`) and logs how it was called; `tests/cli/integration/test_teacher_bridge_live.py` (`local_only`) makes real calls with the CLI signed in on the host and fails when the CLI's result fields differ from the recordings. `tests/runtime/integration/test_teacher_through_bridge.py` builds training's teacher LM on the served bridge and reads the request back from what the CLI was handed.
+
 `tests/e2e/test_coding_cli_e2e.py` and `tests/e2e/test_graph_cli_e2e.py` exercise the `index`, `code`, and `graph` commands against a real running runtime (upload → ingest → graph upsert round-trip).
 
 ---
@@ -330,10 +381,13 @@ flowchart TB
     style Runtime fill:#64b5f6,stroke:#1565c0,color:#000
 ```
 
-`cogniverse-cli` imports shared inference contracts from `cogniverse-foundation`.
-It drives deployed services over `kubectl`/`helm` and the runtime's HTTP API.
+`cogniverse-cli` imports shared inference contracts from `cogniverse-foundation`,
+and `cogniverse index` extracts each file's knowledge graph in the CLI process
+with `cogniverse-agents`' code and document extractors before posting it to
+`/graph/upsert`. It drives deployed services over `kubectl`/`helm` and the
+runtime's HTTP API.
 
-**Dependencies:** `click`, `cogniverse-foundation`, `fastapi`, `rich`, `httpx`, `httpx-sse`, `modal`, `pathspec`, `pyyaml`, `setuptools-scm`
+**Dependencies:** `click`, `cogniverse-foundation`, `cogniverse-agents`, `fastapi`, `rich`, `httpx`, `httpx-sse`, `modal`, `pathspec`, `pyyaml`, `setuptools-scm`
 
 **Dependents:** none (standalone entry point)
 

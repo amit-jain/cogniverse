@@ -45,7 +45,7 @@ from tests.utils.vespa_test_helpers import schema_full_name
 
 
 @pytest.fixture(scope="function", autouse=True)
-def _configure_dspy_lm(ensure_host_ollama):
+def _configure_dspy_lm(ensure_served_llms):
     """Per-test DSPy LM configuration.
 
     The session-wide ``cleanup_dspy_state`` autouse fixture (see
@@ -55,7 +55,7 @@ def _configure_dspy_lm(ensure_host_ollama):
     re-configures DSPy before each test in this file so the production
     ``ClaimExtractor`` invocations inside ``_extract_graph_per_segment``
     have a real LM to talk to. The LM itself is provisioned by the
-    ``requires_lm`` marker (``ensure_host_ollama``) and verified by the
+    ``requires_lm`` marker (``ensure_served_llms``) and verified by the
     canonical post-setup gate in ``tests/conftest.py``.
     """
     import dspy
@@ -120,7 +120,7 @@ def assert_golden(actual: Any, name: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The requires_lm marker makes the session-scoped ``ensure_host_ollama``      #
+# The requires_lm marker makes the session-scoped ``ensure_served_llms``      #
 # fixture provision the exact test LM these extractors call; the canonical   #
 # post-setup gate in tests/conftest.py fails (never skips) if the            #
 # provisioned endpoint is unreachable.                                        #

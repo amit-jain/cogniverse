@@ -308,7 +308,7 @@ class TestRerankingOAICompat:
                 config_manager=mock_config_manager,
                 tenant_id="test:unit",
             )
-            reranker.api_base = "http://localhost:11434/v1"
+            reranker.api_base = "http://cogniverse-vllm-llm-student:8000/v1"
 
             query = "machine learning tutorial"
             reranked = await reranker.rerank(query, sample_results, top_n=2)
@@ -317,7 +317,9 @@ class TestRerankingOAICompat:
             mock_arerank.assert_called_once()
             call_kwargs = mock_arerank.call_args.kwargs
             assert call_kwargs["model"] == "openai/bge-reranker-v2-m3"
-            assert call_kwargs["api_base"] == "http://localhost:11434/v1"
+            assert (
+                call_kwargs["api_base"] == "http://cogniverse-vllm-llm-student:8000/v1"
+            )
             assert call_kwargs["query"] == query
 
             # Verify reranking

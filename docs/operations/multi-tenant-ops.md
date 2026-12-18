@@ -71,8 +71,8 @@ curl -sfX POST "$RUNTIME_URL/admin/organizations" \
   -H 'Content-Type: application/json' \
   -d '{"org_id": "acme", "org_name": "Acme Corp", "created_by": "admin"}'
 
-# Create the tenant — deploys base_schemas (defaults to
-# ["video_colpali_smol500_mv_frame"] when the field is omitted)
+# Create the tenant — deploys base_schemas (when the field is omitted: the
+# schema of the default video profile, then agent_memories and provenance)
 curl -sfX POST "$RUNTIME_URL/admin/tenants" \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id": "acme:production", "created_by": "admin",
@@ -120,7 +120,7 @@ tenant_id = "acme_corp"
 # SystemConfig is NOT per-tenant — it holds deployment-wide infrastructure settings.
 system_config = SystemConfig(
     llm_model="openai/google/gemma-4-e4b-it",
-    base_url="http://localhost:11434",
+    base_url="http://localhost:29010/v1",
     backend_url="http://localhost",
     backend_port=8080,
     telemetry_url="http://localhost:6006",
@@ -140,7 +140,7 @@ memory_manager.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -778,7 +778,7 @@ memory_acme.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -790,7 +790,7 @@ memory_globex.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8000",  # Required: DenseOn /v1 endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -1026,7 +1026,7 @@ Cogniverse defends agent egress at three layers. The right layer for
 each agent depends on whether it executes code, makes direct HTTP
 calls, or only goes through hookable libraries.
 
-Of the 23 agents in `configs/config.json` `agents.*`, only 5 have a
+Of the 25 agents in `configs/config.json` `agents.*`, only 5 have a
 dedicated `configs/agent_policies/<name>.yaml`: `coding_agent`,
 `orchestrator_agent`, `search_agent`, `summarizer_agent`, and
 `routing_agent` — the last is `GatewayAgent`'s policy file (the
@@ -1039,7 +1039,7 @@ falls through with no dedicated policy and no dispatch-time check.
 | **CodingAgent** | ✅ ``task_session`` | n/a | ✅ | ✅ |
 | **OrchestratorAgent** (A2A subagent dispatch) | n/a | ✅ ``PolicyEnforcingTransport`` | ✅ | ✅ |
 | **SearchAgent / SummarizerAgent / GatewayAgent** (policy file: `routing_agent.yaml`) | n/a | ◯ deliberately not wired (see "Why no app-layer enforcement on Vespa egress" below) | ✅ | ✅ |
-| **All other 18 agents** — `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ `agent_dispatcher.py` has no `validate_dispatch_endpoints` call for these agent names |
+| **All other 20 agents** — `code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`, `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`, `detailed_report_agent`, `profile_selection_agent`, `query_enhancement_agent`, `entity_extraction_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`, and the 7 Knowledge-Graph & Reasoning agents (`CitationTracingAgent`, `ContradictionReconciliationAgent`, `MultiDocumentSynthesisAgent`, `KnowledgeGraphTraversalAgent`, `TemporalReasoningAgent`, `KnowledgeSummarizationAgent`, `AuditExplanationAgent`) | n/a | ◯ no policy registered | ✅ only via the shared runtime pod's unified egress union (no agent-specific rule) | ◯ `agent_dispatcher.py` has no `validate_dispatch_endpoints` call for these agent names |
 
 **What "wired" means**:
 
@@ -1110,8 +1110,8 @@ choice is**. CodingAgent (anything) and OrchestratorAgent (registry)
 need it; Search/Summarizer/Gateway (one fixed config value) get
 nothing useful from it on top of dispatch-time validation + CNI.
 
-The same "one fixed config value" reasoning applies to the other 18
-agents in the matrix above (`image_search_agent`, `document_agent`,
+The same "one fixed config value" reasoning applies to the other 20
+agents in the matrix above (`code_search_agent`, `wiki_search_agent`, `image_search_agent`, `document_agent`,
 `text_analysis_agent`, `audio_analysis_agent`, `deep_research_agent`,
 `detailed_report_agent`, `profile_selection_agent`,
 `query_enhancement_agent`, `entity_extraction_agent`, the federation

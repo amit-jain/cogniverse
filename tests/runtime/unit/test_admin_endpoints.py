@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
 from cogniverse_runtime.routers import admin as admin_router
 
 
@@ -66,6 +67,31 @@ def _make_stub_manager_class(delete_results=None):
     return _StubMemoryManager
 
 
+def _configure_agents(tenant_id, agent_names):
+    from cogniverse_foundation.config.agent_config import (
+        AgentConfig,
+        DSPyModuleType,
+        ModuleConfig,
+    )
+
+    for name in agent_names:
+        admin_router._config_manager.set_agent_config(
+            tenant_id,
+            name,
+            AgentConfig(
+                agent_name=name,
+                agent_version="1.0.0",
+                agent_description=name,
+                agent_url=f"http://localhost:8000/agents/{name}",
+                capabilities=[],
+                skills=[],
+                module_config=ModuleConfig(
+                    module_type=DSPyModuleType.PREDICT, signature="q -> a"
+                ),
+            ),
+        )
+
+
 @pytest.fixture
 def client():
     app = FastAPI()
@@ -77,10 +103,21 @@ def client():
 @pytest.mark.unit
 @pytest.mark.ci_fast
 class TestAdminDeleteMemory:
-    def test_namespace_iteration_order_is_pinned(self):
-        assert admin_router._ADMIN_ALL_NAMESPACES == [
+    def test_clear_namespaces_cover_every_configured_agent(self):
+        _configure_agents("acme:prod", ["summarizer_agent", "search_agent"])
+        cm = admin_router._config_manager
+
+        assert admin_router._admin_clear_namespaces("all", cm, "acme:prod") == [
             "_user_memories",
-            "_strategy_store",
+            "_strategy_store_search_agent",
+            "_strategy_store_summarizer_agent",
+        ]
+        assert admin_router._admin_clear_namespaces("strategy", cm, "acme:prod") == [
+            "_strategy_store_search_agent",
+            "_strategy_store_summarizer_agent",
+        ]
+        assert admin_router._admin_clear_namespaces("preference", cm, "acme:prod") == [
+            "_user_memories"
         ]
 
     def test_delete_calls_manager_exactly_once(self, client, monkeypatch):
@@ -88,7 +125,10 @@ class TestAdminDeleteMemory:
         argument is signature compatibility), so the route makes exactly one
         manager call."""
         stub_cls = _make_stub_manager_class(
-            delete_results={"_user_memories": True, "_strategy_store": True}
+            delete_results={
+                "_user_memories": True,
+                strategy_namespace("search_agent"): True,
+            }
         )
         monkeypatch.setattr(
             "cogniverse_core.memory.manager.Mem0MemoryManager", stub_cls
@@ -174,7 +214,10 @@ class TestAdminDeleteMemory:
         delete would probe a partition the canonical-form writers never
         touched and 404 on a memory that exists."""
         stub_cls = _make_stub_manager_class(
-            delete_results={"_user_memories": True, "_strategy_store": True}
+            delete_results={
+                "_user_memories": True,
+                strategy_namespace("search_agent"): True,
+            }
         )
         monkeypatch.setattr(
             "cogniverse_core.memory.manager.Mem0MemoryManager", stub_cls
@@ -192,6 +235,7 @@ class TestAdminDeleteMemory:
 @pytest.mark.ci_fast
 class TestAdminClearMemories:
     def test_clear_all_iterates_every_namespace(self, client, monkeypatch):
+        _configure_agents("acme:prod", ["search_agent", "summarizer_agent"])
         stub_cls = _make_stub_manager_class()
         monkeypatch.setattr(
             "cogniverse_core.memory.manager.Mem0MemoryManager", stub_cls
@@ -204,7 +248,11 @@ class TestAdminClearMemories:
         assert mgr.tenant_id == "acme:prod"
         assert mgr.clear_calls == [
             {"tenant_id": "acme:prod", "agent_name": "_user_memories"},
-            {"tenant_id": "acme:prod", "agent_name": "_strategy_store"},
+            {"tenant_id": "acme:prod", "agent_name": "_strategy_store_search_agent"},
+            {
+                "tenant_id": "acme:prod",
+                "agent_name": "_strategy_store_summarizer_agent",
+            },
         ]
 
     def test_clear_preference_targets_only_user_memories(self, client, monkeypatch):
@@ -221,7 +269,10 @@ class TestAdminClearMemories:
             {"tenant_id": "acme:prod", "agent_name": "_user_memories"}
         ]
 
-    def test_clear_strategy_targets_only_strategy_store(self, client, monkeypatch):
+    def test_clear_strategy_targets_every_agent_strategy_namespace(
+        self, client, monkeypatch
+    ):
+        _configure_agents("acme:prod", ["search_agent", "summarizer_agent"])
         stub_cls = _make_stub_manager_class()
         monkeypatch.setattr(
             "cogniverse_core.memory.manager.Mem0MemoryManager", stub_cls
@@ -232,7 +283,11 @@ class TestAdminClearMemories:
         assert resp.json() == {"status": "cleared", "type": "strategy"}
         (mgr,) = stub_cls.instances
         assert mgr.clear_calls == [
-            {"tenant_id": "acme:prod", "agent_name": "_strategy_store"}
+            {"tenant_id": "acme:prod", "agent_name": "_strategy_store_search_agent"},
+            {
+                "tenant_id": "acme:prod",
+                "agent_name": "_strategy_store_summarizer_agent",
+            },
         ]
 
     def test_clear_unknown_type_returns_400_without_clearing(self, client, monkeypatch):

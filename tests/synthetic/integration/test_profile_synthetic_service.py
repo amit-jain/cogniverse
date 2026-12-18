@@ -33,7 +33,11 @@ from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
 from tests.utils.synthetic_config import video_synthetic_generator_config
 from tests.utils.vespa_test_helpers import make_config_manager
 
-pytestmark = [pytest.mark.integration, pytest.mark.local_only]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.local_only,
+    pytest.mark.usefixtures("vespa_adapter_registry"),
+]
 
 
 @pytest.fixture(scope="module")
@@ -281,10 +285,10 @@ async def test_service_rejects_profile_count_above_unique_indexed_topics(
 @pytest.mark.asyncio
 async def test_real_lm_profile_agent_labels_indexed_source_without_module_patch(
     profile_service,
-    ensure_host_ollama,
+    ensure_served_llms,
     dspy_test_lm,
 ):
-    _ = ensure_host_ollama
+    _ = ensure_served_llms
     agent = ProfileSelectionAgent(
         deps=ProfileSelectionDeps(available_profiles=[profile_service.profile_name])
     )

@@ -20,13 +20,16 @@ from typing import Any, Dict, Mapping, Optional
 class QueryInputEncoding:
     """The encoder of one query input and the shape it produces.
 
-    ``service`` is None for the profile's query encoder. ``dim`` is the float
-    width of each vector, None when the profile declares none.
+    ``service`` is None for the profile's query encoder. ``dim`` is the width
+    of each vector, None when the profile declares none. ``cell`` is what the
+    encoder returns per dimension: ``float``, or ``int8`` for a model whose
+    encoder returns its own 8-bit values.
     """
 
     service: Optional[str]
     multi_vector: bool
     dim: Optional[int]
+    cell: str = "float"
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,7 @@ def profile_encoder_encoding(profile_config: Mapping[str, Any]) -> QueryInputEnc
     """The shape of the query encoder the search backend builds for the
     profile: DenseOn for a dense profile, else the profile's model with the
     width its ``schema_config.embedding_dim`` declares."""
+    from cogniverse_core.common.models.model_loaders import INT8_VECTOR_LOADERS
     from cogniverse_foundation.inference_specs import get_inference_service_spec
 
     embedding_type = str(profile_config.get("embedding_type") or "").lower()
@@ -72,6 +76,11 @@ def profile_encoder_encoding(profile_config: Mapping[str, Any]) -> QueryInputEnc
         service=None,
         multi_vector=embedding_type == "multi_vector",
         dim=schema_config.get("embedding_dim"),
+        cell=(
+            "int8"
+            if profile_config.get("model_loader") in INT8_VECTOR_LOADERS
+            else "float"
+        ),
     )
 
 
@@ -103,12 +112,15 @@ def query_input_encodings(
 def encoding_fits(encoding: QueryInputEncoding, input_type: str) -> bool:
     """Whether the encoder's output binds to a tensor of ``input_type``:
     per-token vectors to a mapped dimension, one vector to none, and the
-    vector width equal to the indexed dimension (an int8 input packs eight
-    float dimensions per cell)."""
+    vector width equal to the indexed dimension. An int8 input packs eight
+    float dimensions per cell, or holds one 8-bit value per dimension from an
+    encoder that returns them (which binds to nothing else)."""
     shape = tensor_shape(input_type)
     if encoding.dim is None or shape.dim is None:
         return False
     if shape.mapped != encoding.multi_vector:
         return False
+    if encoding.cell == "int8":
+        return shape.cell == "int8" and encoding.dim == shape.dim
     width = encoding.dim // 8 if shape.cell == "int8" else encoding.dim
     return width == shape.dim

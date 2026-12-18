@@ -81,14 +81,8 @@ def _expression(marker_expr: str) -> Expression:
 
 
 def selects(selection: Selection, test_path: str, markers: Sequence[str]) -> bool:
-    """Whether ``selection`` names ``test_path``, does not ``--ignore`` it, and
-    keeps ``markers``."""
+    """Whether ``selection`` collects ``test_path`` and keeps ``markers``."""
     if not selection.names(test_path):
-        return False
-    if any(
-        test_path == ignored or test_path.startswith(ignored + "/")
-        for ignored in selection.ignores
-    ):
         return False
     if selection.marker_expr is None:
         return True
@@ -496,7 +490,8 @@ def test_parser_ignores_echoed_command_hints(workflows) -> None:
 
 def test_parser_reads_the_environment_each_selection_runs_under(workflows) -> None:
     """runtime-tests.yml's first integration shard and its admin and platform
-    job: the workflow env on every step and a step env on two."""
+    job run under the workflow env alone; agents-tests.yml's integration step
+    adds a step env to it."""
     runtime = _workflow(workflows, "runtime-tests.yml")
     workflow_env = {"CARGO_NET_RETRY": "10", "CARGO_HTTP_MULTIPLEXING": "false"}
     assert [
@@ -504,27 +499,25 @@ def test_parser_reads_the_environment_each_selection_runs_under(workflows) -> No
         for s in runtime.selections
         if s.job in ("integration-tests-a", "admin-platform-integration-tests")
     ] == [
-        (
-            "integration-tests-a",
-            ("tests/runtime/integration",),
-            {
-                **workflow_env,
-                "TEST_LLM_MODEL": "qwen2.5:0.5b",
-            },
-        ),
-        (
-            "admin-platform-integration-tests",
-            ("tests/admin",),
-            {
-                **workflow_env,
-                "TEST_LLM_MODEL": "qwen2.5:0.5b",
-            },
-        ),
+        ("integration-tests-a", ("tests/runtime/integration",), workflow_env),
+        ("admin-platform-integration-tests", ("tests/admin",), workflow_env),
         (
             "admin-platform-integration-tests",
             ("tests/events/integration", "tests/foundation/integration"),
             workflow_env,
         ),
+    ]
+    agents = _workflow(workflows, "agents-tests.yml")
+    assert [
+        (s.job, s.paths, dict(s.env))
+        for s in agents.selections
+        if s.job == "integration-tests"
+    ] == [
+        (
+            "integration-tests",
+            ("tests/agents/integration",),
+            {**workflow_env, "COVERAGE_FILE": ".coverage"},
+        )
     ]
 
 
@@ -892,6 +885,33 @@ def test_scan_detector_reports_a_narrow_filter() -> None:
 
 def test_scan_detector_accepts_a_filter_that_covers_every_scanned_tree() -> None:
     assert unwatched_scans([_BROAD_WORKFLOW], {_OFFENDER: _REPO_WIDE_SOURCE}) == []
+
+
+def test_scan_detector_skips_a_module_its_only_selection_ignores() -> None:
+    """``--ignore`` keeps the module out of that run, so the workflow's filter
+    is not what guards it; without the ignore the same scan is a finding."""
+    ignoring = Workflow(
+        "narrow.yml",
+        commit_gating=True,
+        trigger_filters=(("libs/vespa/**", "tests/backends/**"),),
+        selections=(
+            Selection(
+                "narrow.yml", "unit", ("tests/backends/unit",), None, (_OFFENDER,)
+            ),
+        ),
+    )
+    assert (
+        unwatched_scans([ignoring], {_OFFENDER: _REPO_WIDE_SOURCE}),
+        unwatched_scans([_NARROW_WORKFLOW], {_OFFENDER: _REPO_WIDE_SOURCE}),
+    ) == (
+        [],
+        [
+            f"{_OFFENDER}: reads libs/ but ['narrow.yml'] does not fire on "
+            "changes there",
+            f"{_OFFENDER}: reads scripts/ but ['narrow.yml'] does not fire on "
+            "changes there",
+        ],
+    )
 
 
 def test_scan_detector_leaves_an_unrun_module_to_reachability() -> None:

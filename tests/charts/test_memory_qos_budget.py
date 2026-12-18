@@ -21,6 +21,10 @@ import pytest
 import yaml
 
 from tests.charts.test_gpu_memory_budget import RESERVED_GIB, SYSTEM_RAM_GIB
+from tests.utils.release_memory import quantity_cores as _quantity_cores
+from tests.utils.release_memory import quantity_gib as _quantity_gib
+from tests.utils.release_memory import scheduled_cores as _scheduled_cores
+from tests.utils.release_memory import scheduled_memory_gib as _scheduled_memory_gib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
@@ -53,23 +57,6 @@ def _render(*extra: str) -> list[dict]:
         f"helm template failed (exit {result.returncode}):\n{result.stderr}"
     )
     return [d for d in yaml.safe_load_all(result.stdout) if d]
-
-
-def _quantity_gib(value: str | None) -> float:
-    """Parse a Kubernetes memory quantity into GiB."""
-    if value is None:
-        return 0.0
-    text = str(value)
-    for suffix, scale in (
-        ("Gi", 1.0),
-        ("Mi", 1 / 1024),
-        ("Ki", 1 / 1024**2),
-        ("G", 1e9 / 1024**3),
-        ("M", 1e6 / 1024**3),
-    ):
-        if text.endswith(suffix):
-            return float(text[: -len(suffix)]) * scale
-    return float(text) / 1024**3
 
 
 def _resident_containers(documents: list[dict]) -> list[tuple[str, str, dict]]:
@@ -249,38 +236,71 @@ def _render_as_deployed(*extra: str) -> list[dict]:
     return [d for d in yaml.safe_load_all(result.stdout) if d]
 
 
-def _scheduled_memory_gib(documents: list[dict]) -> float:
-    """Memory the scheduler must find for one copy of the release.
+def _rollouts(documents: list[dict]) -> dict[str, dict | None]:
+    return {
+        document["metadata"]["name"]: document["spec"].get("strategy")
+        for document in documents
+        if document.get("kind") == "Deployment"
+    }
 
-    A pod's request is ``max(largest init container, sum of the run
-    containers)`` -- init containers run before the others, so their
-    reservations do not add. Summing all containers flat overstates any
-    workload with a heavy init container and understates nothing, so the
-    distinction has to be kept or the budget is measuring the wrong number.
+
+def _surging(rollouts: dict[str, dict | None]) -> list[str]:
+    """Deployments whose rollout starts a new pod before stopping an old one.
+
+    Kubernetes defaults an absent strategy to RollingUpdate with a 25% surge,
+    which rounds up to one extra pod at any replica count.
     """
-    total = 0.0
-    for document in documents:
-        if document.get("kind") not in RESIDENT_KINDS:
+    offenders = []
+    for name, strategy in rollouts.items():
+        if strategy is not None and strategy.get("type") == "Recreate":
             continue
-        spec = document["spec"]["template"]["spec"]
-        replicas = document["spec"].get("replicas", 1) or 1
-        running = sum(
-            _quantity_gib(
-                ((c.get("resources") or {}).get("requests") or {}).get("memory")
-            )
-            for c in spec.get("containers", [])
-        )
-        init = max(
-            [
-                _quantity_gib(
-                    ((c.get("resources") or {}).get("requests") or {}).get("memory")
-                )
-                for c in spec.get("initContainers", [])
-            ]
-            or [0.0]
-        )
-        total += max(running, init) * replicas
-    return total
+        surge = ((strategy or {}).get("rollingUpdate") or {}).get("maxSurge", "25%")
+        if surge != 0:
+            offenders.append(f"{name}: maxSurge={surge!r}")
+    return sorted(offenders)
+
+
+def test_single_node_rollouts_need_no_room_beyond_the_release():
+    """On the single-node overlay every Deployment rolls without a surge pod.
+
+    The overlay reserves the node to within a few GiB, so a surge pod sits
+    Pending and the rollout never completes while the old pod keeps serving
+    the previous image. Derived from the render, so a new Deployment that
+    keeps the Kubernetes default fails here.
+    """
+    rollouts = _rollouts(_render_as_deployed())
+
+    assert _surging(rollouts) == []
+    assert {name: s for name, s in rollouts.items() if s["type"] != "Recreate"} == {
+        "cogniverse-ingestor": {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+        },
+        "cogniverse-web": {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+        },
+    }
+
+
+def test_surging_rollouts_are_caught():
+    """The detector fires on the Kubernetes default and on an explicit surge."""
+    assert _surging(
+        {
+            "a": None,
+            "b": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1}},
+            "c": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 1}},
+            "d": {"type": "Recreate"},
+            "e": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0}},
+        }
+    ) == ["a: maxSurge='25%'", "b: maxSurge=1", "c: maxSurge='25%'"]
+
+
+def test_multi_node_rollouts_keep_the_kubernetes_default():
+    """Without the single-node overlay, web and the ingestor surge as usual."""
+    rollouts = _rollouts(_render())
+
+    assert (rollouts["cogniverse-web"], rollouts["cogniverse-ingestor"]) == (None, None)
 
 
 def test_modal_llm_serving_fits_the_host_the_overlay_targets():
@@ -294,9 +314,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(total, 2) == 108.00, (
+    assert total == 89.375, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 108.00Gi"
+        "not the pinned 89.375Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -304,28 +324,24 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     )
 
 
-def test_local_chat_serving_overcommits_this_host_by_the_overlay_delta():
-    """Serving both chat models locally exceeds this host by the overlay's 44Gi.
-
-    values.modal-llm.yaml states that figure in prose; this checks it against
-    the render.
+def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
+    """Serving the chat models locally fits this host; the Modal overlay
+    returns the student's 24Gi (the teacher is on demand and holds nothing
+    while idle). values.modal-llm.yaml states that figure in prose; this
+    checks it against the render.
     """
     local = _scheduled_memory_gib(_render_as_deployed())
     modal = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert round(local - modal, 2) == 44.00, (
-        f"the Modal overlay returns {local - modal:.2f}Gi, not the 44Gi its "
+    assert round(local - modal, 2) == 24.00, (
+        f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert round(local, 2) == 152.00, (
+    assert local == 113.375, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 152.00Gi"
+        "not the pinned 113.375Gi"
     )
-    assert local > SYSTEM_RAM_GIB, (
-        f"local chat serving now fits in {SYSTEM_RAM_GIB}Gi ({local:.2f}Gi); "
-        "the Modal overlay is no longer required on this host and the deploy "
-        "path's serving default should be revisited"
-    )
+    assert local <= SYSTEM_RAM_GIB
 
 
 # One runtime process at its measured peak: the dev cluster runtime pod's
@@ -366,7 +382,7 @@ def _runtime_memory_needed_gib(workers: int) -> float:
     "stack, render, expected",
     [
         ("base", lambda: _render(), (1, 3.0)),
-        ("k3s", lambda: _render_as_deployed(), (4, 12.0)),
+        ("k3s", lambda: _render_as_deployed(), (4, 8.0)),
         (
             "prod",
             lambda: _render("-f", str(CHART_PATH / "values.prod.yaml"), *PROD_SECRETS),
@@ -393,3 +409,253 @@ def test_more_workers_than_the_limit_holds_are_caught():
     assert (workers, limit) == (2, 3.0)
     assert round(_runtime_memory_needed_gib(workers), 2) == 3.78
     assert _runtime_memory_needed_gib(workers) > limit
+
+
+# The e2e cluster's own additions on top of the shipped k3s + rocm values:
+# the face service its corpus needs (2Gi under values.rocm.yaml).
+E2E_ADDED_GIB = 2.0
+E2E_ADDED_VALUES = {"inference": {"face_embed": {"enabled": True}}}
+# What the k3s system pods request on the e2e node: coredns and
+# metrics-server, 70Mi and 100m each (k3s v1.30.6).
+K3S_SYSTEM_GIB = 140 / 1024
+K3S_SYSTEM_CORES = 0.2
+# The e2e node's allocatable CPU.
+NODE_CORES = 32.0
+# What a teacher run stops for room (argo.optimization.teacherRun.pauses at
+# their rocm requests: vllm_llm_pro 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
+# code_colbert_pylate 2Gi, two 2Gi ingestors; vllm_colpali is off) and what
+# it starts (the teacher, 20Gi).
+TEACHER_RUN_FREES_GIB = 40.0
+TEACHER_GIB = 20.0
+
+
+def _render_overlays(*files: str, set_args: tuple[str, ...] = ()) -> list[dict]:
+    command = ["helm", "template", "cogniverse", str(CHART_PATH)]
+    for name in files:
+        command += ["-f", str(name)]
+    command += set_args
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    return [d for d in yaml.safe_load_all(result.stdout) if d]
+
+
+def _trainer_gib(documents: list[dict]) -> float:
+    """The GPU run trainer's memory request, as the WorkflowTemplate renders
+    it; it runs in place of a workflow step while the paused services are
+    stopped."""
+    (runner,) = [
+        d
+        for d in documents
+        if d["kind"] == "WorkflowTemplate"
+        and d["metadata"]["name"] == "cogniverse-optimization-runner"
+    ]
+    (trainer,) = [t for t in runner["spec"]["templates"] if t["name"] == "run-trainer"]
+    return _quantity_gib(trainer["container"]["resources"]["requests"]["memory"])
+
+
+def _step(documents: list[dict]) -> tuple[float, float]:
+    """One optimization workflow step's (GiB, cores) request, as the
+    WorkflowTemplate renders run-optimizer."""
+    (runner,) = [
+        d
+        for d in documents
+        if d["kind"] == "WorkflowTemplate"
+        and d["metadata"]["name"] == "cogniverse-optimization-runner"
+    ]
+    (step,) = [t for t in runner["spec"]["templates"] if t["name"] == "run-optimizer"]
+    requests = step["container"]["resources"]["requests"]
+    return _quantity_gib(requests["memory"]), _quantity_cores(requests["cpu"])
+
+
+def _host_budget(total: float, trainer: float, step: float) -> dict:
+    resident = total + E2E_ADDED_GIB + K3S_SYSTEM_GIB
+    return {
+        "serving": resident + step,
+        "teacher run": resident - TEACHER_RUN_FREES_GIB + TEACHER_GIB + step,
+        "router run": resident - TEACHER_RUN_FREES_GIB + trainer,
+    }
+
+
+def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml"
+    )
+    total = _scheduled_memory_gib(documents)
+    step_gib, _ = _step(documents)
+    budget = _host_budget(total, _trainer_gib(documents), step_gib)
+
+    assert (total, _trainer_gib(documents), step_gib) == (113.375, 5813 / 1024, 0.75)
+    assert {name: round(gib, 3) for name, gib in budget.items()} == {
+        "serving": 116.262,
+        "teacher run": 96.262,
+        "router run": 81.188,
+    }
+    assert max(budget.values()) <= SYSTEM_RAM_GIB
+
+
+def test_this_host_has_the_cpu_for_serving_and_a_workflow_step(tmp_path):
+    """The scheduler places on CPU requests too: serving plus one optimizer
+    step must fit the node's cores, or every step waits Pending."""
+    added = tmp_path / "e2e.yaml"
+    added.write_text(yaml.safe_dump(E2E_ADDED_VALUES))
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", added
+    )
+    serving = _scheduled_cores(documents) + K3S_SYSTEM_CORES
+    _, step_cores = _step(documents)
+
+    assert (round(serving, 2), step_cores) == (30.2, 1.0)
+    assert serving + step_cores <= NODE_CORES
+
+
+def test_a_trainer_past_the_host_is_caught(tmp_path):
+    grown = tmp_path / "trainer.yaml"
+    grown.write_text(
+        yaml.safe_dump(
+            {
+                "argo": {
+                    "optimization": {
+                        "gpuRun": {
+                            "resources": {
+                                "limits": {"memory": "160Gi"},
+                                "requests": {"memory": "160Gi"},
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    )
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
+    )
+
+    budget = _host_budget(
+        _scheduled_memory_gib(documents), _trainer_gib(documents), _step(documents)[0]
+    )
+
+    assert round(budget["router run"], 3) == 235.512
+    assert budget["router run"] > SYSTEM_RAM_GIB
+
+
+def test_an_overlay_past_the_host_is_caught(tmp_path):
+    grown = tmp_path / "grown.yaml"
+    grown.write_text(
+        yaml.safe_dump(
+            {
+                "vespa": {
+                    "resources": {
+                        "limits": {"memory": "24Gi"},
+                        "requests": {"memory": "24Gi"},
+                    }
+                }
+            }
+        )
+    )
+    documents = _render_overlays(
+        CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", grown
+    )
+    total = _scheduled_memory_gib(documents)
+    budget = _host_budget(total, 12.0, _step(documents)[0])
+
+    assert total == 123.875
+    assert {name: round(gib, 3) for name, gib in budget.items()} == {
+        "serving": 126.762,
+        "teacher run": 106.762,
+        "router run": 98.012,
+    }
+    assert max(budget.values()) > SYSTEM_RAM_GIB
+
+
+# Memory the Vespa pod's services other than the search process hold
+# (container JVM 2.01, config server 0.59, config proxy, cluster controller,
+# metrics, logserver and distributor 1.05), measured on cogniverse-vespa-0
+# 2026-11-24; the search process's feed-block limit counts only itself
+# against the whole pod.
+VESPA_OTHER_SERVICES_GIB = 3.65
+# Room above the block for feed-time spikes and config-server heap growth.
+VESPA_FEED_BLOCK_MARGIN_GIB = 1.0
+
+
+def _vespa_memory_limit_gib(documents: list[dict]) -> float:
+    (vespa,) = [
+        d
+        for d in documents
+        if d["kind"] == "StatefulSet" and d["metadata"]["name"] == "cogniverse-vespa"
+    ]
+    (container,) = vespa["spec"]["template"]["spec"]["containers"]
+    return _quantity_gib(container["resources"]["limits"]["memory"])
+
+
+def _room_above_the_feed_block_gib(limit_gib: float) -> float:
+    from cogniverse_vespa.vespa_schema_manager import FEED_BLOCK_MEMORY_LIMIT
+
+    return limit_gib * (1 - FEED_BLOCK_MEMORY_LIMIT) - (
+        VESPA_OTHER_SERVICES_GIB + VESPA_FEED_BLOCK_MARGIN_GIB
+    )
+
+
+# Every values stack a deployment ships with, the Vespa pod limit it renders
+# and the room that leaves above the feed block. The CUDA overlay deploys no
+# chat student, so it ships with the Modal LLM overlay.
+VESPA_STACKS = {
+    "base": ((), 13.5, 0.075),
+    "prod": (("values.prod.yaml",), 13.5, 0.075),
+    "cpu": (("values.cpu.yaml",), 13.5, 0.075),
+    "cuda+modal-llm": (("values.cuda.yaml", "values.modal-llm.yaml"), 13.5, 0.075),
+    "rocm": (("values.rocm.yaml",), 13.5, 0.075),
+    "k3s": (("values.k3s.yaml",), 16.0, 0.95),
+    "k3s+cpu": (("values.k3s.yaml", "values.cpu.yaml"), 16.0, 0.95),
+    "k3s+cuda+modal-llm": (
+        ("values.k3s.yaml", "values.cuda.yaml", "values.modal-llm.yaml"),
+        16.0,
+        0.95,
+    ),
+    "k3s+rocm": (("values.k3s.yaml", "values.rocm.yaml"), 13.5, 0.075),
+    "k3s+rocm+modal-llm": (
+        ("values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"),
+        13.5,
+        0.075,
+    ),
+}
+
+
+@pytest.mark.parametrize("stack", sorted(VESPA_STACKS))
+def test_the_index_refuses_feeds_before_its_pod_runs_out_of_memory(stack):
+    """Vespa blocks feeding when its search process reaches
+    FEED_BLOCK_MEMORY_LIMIT of the pod limit; the rest of the pod must hold
+    every other Vespa service plus the margin, or the pod is killed first."""
+    overlays, expected_limit, expected_room = VESPA_STACKS[stack]
+    documents = _render_overlays(
+        *(CHART_PATH / name for name in overlays),
+        set_args=("--set", "runtime.qualityMonitor.tenantId=test-tenant")
+        + PROD_SECRETS,
+    )
+    limit = _vespa_memory_limit_gib(documents)
+
+    assert limit == expected_limit
+    assert round(_room_above_the_feed_block_gib(limit), 3) == expected_room
+
+
+def test_a_vespa_pod_too_small_for_the_feed_block_is_caught(tmp_path):
+    override = tmp_path / "vespa-12gi.yaml"
+    override.write_text(
+        yaml.safe_dump(
+            {
+                "vespa": {
+                    "resources": {
+                        "limits": {"memory": "12Gi"},
+                        "requests": {"memory": "12Gi"},
+                    }
+                }
+            }
+        )
+    )
+    limit = _vespa_memory_limit_gib(
+        _render_overlays(
+            CHART_PATH / "values.k3s.yaml", CHART_PATH / "values.rocm.yaml", override
+        )
+    )
+
+    assert limit == 12.0
+    assert round(_room_above_the_feed_block_gib(limit), 3) == -0.45

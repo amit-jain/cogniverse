@@ -24,7 +24,7 @@ EXPECTED_INFERENCE_SERVICE_URLS = {
     "denseon": "http://cogniverse-denseon:8000",
     "gliner": "http://cogniverse-gliner:8080",
     "vllm_asr": "http://cogniverse-vllm-asr:8000",
-    "vllm_llm_teacher": "http://cogniverse-vllm-llm-teacher:8000",
+    "vllm_llm_student": "http://cogniverse-vllm-llm-student:8000",
 }
 
 pytestmark = pytest.mark.skipif(
@@ -139,15 +139,40 @@ def _find_cron_workflow(docs: list, name_suffix: str) -> dict:
     raise AssertionError(f"No CronWorkflow ending in {name_suffix!r} rendered")
 
 
-def _container_env(workload: dict) -> dict[str, str]:
-    """Env of the workload's entrypoint pod, by name — a WorkflowTemplate can
-    carry helper templates alongside the one its entrypoint runs."""
+def _entrypoint_container(templates: list[dict], entrypoint: str) -> dict:
+    """The one container template the entrypoint runs, following its steps'
+    own ``template`` references; ``templateRef`` calls into helper templates
+    are not the entrypoint's pod."""
+    by_name = {template["name"]: template for template in templates}
+    reached: list[str] = []
+    pending, seen = [entrypoint], set()
+    while pending:
+        name = pending.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        template = by_name[name]
+        if "container" in template:
+            reached.append(name)
+        for group in template.get("steps", []):
+            pending.extend(step["template"] for step in group if "template" in step)
+    if len(reached) != 1:
+        raise AssertionError(
+            f"entrypoint {entrypoint!r} runs containers {reached}, expected one"
+        )
+    return by_name[reached[0]]["container"]
+
+
+def _container_env(workload: dict, template: str | None = None) -> dict[str, str]:
+    """Env of the workload's entrypoint pod (or of the named container
+    template), by name — a WorkflowTemplate can carry helper templates
+    alongside the one its entrypoint runs."""
     if workload.get("kind") == "WorkflowTemplate":
-        entrypoint = workload["spec"]["entrypoint"]
-        container = next(
-            template["container"]
-            for template in workload["spec"]["templates"]
-            if template["name"] == entrypoint
+        templates = workload["spec"]["templates"]
+        container = (
+            _entrypoint_container(templates, workload["spec"]["entrypoint"])
+            if template is None
+            else next(t["container"] for t in templates if t["name"] == template)
         )
     elif workload.get("kind") == "CronWorkflow":
         templates = workload["spec"]["workflowSpec"]["templates"]
@@ -303,6 +328,33 @@ def test_optimizer_workloads_carry_inference_service_urls(kind: str, name_suffix
     assert json.loads(env["INFERENCE_SERVICE_URLS"]) == EXPECTED_INFERENCE_SERVICE_URLS
 
 
+@pytest.mark.parametrize("template", ["serving-pause", "check-serving-pause"])
+def test_a_serving_pause_pod_carries_the_optimizers_backend_and_inference_env(
+    template,
+):
+    """serving-pause records the pause through the same stores and inference
+    map the optimizer pod uses; it calls no LLM."""
+    runner = _find_workflow_template(_render(), "-optimization-runner")
+    optimizer = _container_env(runner)
+    pause = _container_env(runner, template=template)
+
+    assert (
+        json.loads(pause["INFERENCE_SERVICE_URLS"]) == EXPECTED_INFERENCE_SERVICE_URLS
+    )
+    assert pause == {
+        name: optimizer[name]
+        for name in (
+            "BACKEND_URL",
+            "BACKEND_PORT",
+            "TELEMETRY_HTTP_ENDPOINT",
+            "TELEMETRY_OTLP_ENDPOINT",
+            "INFERENCE_SERVICE_URLS",
+            "COGNIVERSE_INFERENCE_API_KEY",
+        )
+    }
+    assert set(optimizer) - set(pause) == {"LLM_ENDPOINT", "LLM_MODEL"}
+
+
 def test_job_workflow_template_carries_inference_service_urls():
     """job_executor routes post-actions through denseon using the same map."""
     docs = _render()
@@ -406,24 +458,107 @@ class TestProfileStepIsGatedOnUploadedGroundTruth:
     def test_profile_step_runs_only_when_the_precheck_says_present(self):
         docs = _render()
         cron = _find_cron_workflow(docs, "agent-optimization")
-        steps_template = next(
-            t
-            for t in cron["spec"]["workflowSpec"]["templates"]
-            if t["name"] == "optimize-all-agents"
-        )
-        by_name = {
-            step["name"]: step for group in steps_template["steps"] for step in group
+        templates = {t["name"]: t for t in cron["spec"]["workflowSpec"]["templates"]}
+        outer = templates["optimize-all-agents"]
+        outer_by_name = {
+            step["name"]: step for group in outer["steps"] for step in group
         }
-        assert by_name["profile-ground-truth"]["templateRef"]["template"] == (
+        assert outer_by_name["profile-ground-truth"]["templateRef"]["template"] == (
             "check-profile-ground-truth"
         )
-        assert by_name["profile"]["when"] == (
+        assert outer_by_name["profile-labels"]["when"] == (
             "{{steps.profile-ground-truth.outputs.result}} == present"
         )
-        # The precheck must complete before the gate is evaluated.
-        groups = [[step["name"] for step in group] for group in steps_template["steps"]]
+        assert outer_by_name["train-agents"]["arguments"]["parameters"] == [
+            {
+                "name": "profile-ground-truth",
+                "value": "{{steps.profile-ground-truth.outputs.result}}",
+            }
+        ]
+
+        train = templates["train-agents"]
+        assert train["inputs"]["parameters"] == [{"name": "profile-ground-truth"}]
+        train_by_name = {
+            step["name"]: step for group in train["steps"] for step in group
+        }
+        assert train_by_name["profile"]["when"] == (
+            "{{inputs.parameters.profile-ground-truth}} == present"
+        )
+
+        # The precheck must complete before either gate is evaluated.
+        groups = [[step["name"] for step in group] for group in outer["steps"]]
         precheck_group = next(
             i for i, names in enumerate(groups) if "profile-ground-truth" in names
         )
-        profile_group = next(i for i, names in enumerate(groups) if "profile" in names)
-        assert precheck_group < profile_group
+        labels_group = next(
+            i for i, names in enumerate(groups) if "profile-labels" in names
+        )
+        train_group = next(
+            i for i, names in enumerate(groups) if "train-agents" in names
+        )
+        assert precheck_group < labels_group < train_group
+
+
+class TestQuestionBankCronWorkflow:
+    """The daily question bank runs only when enabled, for the tenant the
+    quality monitor watches, against the runtime and Phoenix the monitor's
+    own scheduled run uses."""
+
+    ENABLED = "argo.optimization.questionBank.enabled=true"
+
+    def test_it_is_rendered_only_when_enabled(self):
+        def names(docs):
+            return sorted(
+                d["metadata"]["name"]
+                for d in docs
+                if d.get("kind") == "CronWorkflow"
+                and d["metadata"]["name"].endswith("-question-bank")
+            )
+
+        assert names(_render()) == []
+        assert names(_render(self.ENABLED)) == ["cogniverse-question-bank"]
+
+    def test_it_sends_the_monitored_tenants_slice_with_the_configured_values(self):
+        docs = _render(
+            self.ENABLED,
+            "argo.optimization.questionBank.questionsPerDay=25",
+            "argo.optimization.questionBank.timeoutSeconds=300",
+            "argo.optimization.questionBank.schedule=15 7 * * *",
+        )
+        cron = _find_cron_workflow(docs, "-question-bank")
+        distill = _find_cron_workflow(docs, "-scheduled-distillation")
+        monitor = _entrypoint_container(
+            distill["spec"]["workflowSpec"]["templates"], "scheduled-distillation"
+        )
+        container = _entrypoint_container(
+            cron["spec"]["workflowSpec"]["templates"], "question-bank"
+        )
+
+        def flag(args, name):
+            return args[args.index(name) + 1]
+
+        assert (
+            cron["spec"]["schedule"],
+            cron["spec"]["timezone"],
+            cron["spec"]["concurrencyPolicy"],
+        ) == ("15 7 * * *", "UTC", "Forbid")
+        assert container["command"] == [
+            "python",
+            "-m",
+            "cogniverse_runtime.question_bank_cli",
+        ]
+        assert container["args"] == [
+            "--tenant-id",
+            flag(monitor["args"], "--tenant-id"),
+            "--runtime-url",
+            flag(monitor["args"], "--runtime-url"),
+            "--phoenix-url",
+            flag(monitor["args"], "--phoenix-url"),
+            "--phoenix-grpc",
+            _container_env(distill)["TELEMETRY_OTLP_ENDPOINT"],
+            "--count",
+            "25",
+            "--timeout",
+            "300",
+        ]
+        assert flag(container["args"], "--tenant-id") == "test-tenant"

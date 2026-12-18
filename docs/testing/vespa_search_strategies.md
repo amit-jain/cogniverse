@@ -118,7 +118,10 @@ The 14 strategy names above are not implemented identically by every schema — 
 | ColPali/ColQwen patch, video | `video_colpali_smol500_mv_frame`, `video_colqwen_omni_mv_chunk_30s` | All 14 strategies + `default` (15 rank profiles) |
 | ColPali/ColQwen patch, image and page | `image_colpali_mv`, `document_visual_colpali` | 7 of the 14 (`bm25_only`, `float_float`, `binary_binary`, `float_binary`, `phased`, `hybrid_float_bm25`, `hybrid_binary_bm25`) + `default`, which ranks by binary MaxSim alone |
 | EmbeddingGemma 2 sv_chunk (no description field) | `video_embeddinggemma2_sv_chunk_6s` | 9 of the 14 (`bm25_only`, `float_float`, `binary_binary`, `float_binary`, `phased`, `hybrid_float_bm25`, `hybrid_binary_bm25`, `hybrid_bm25_binary`, `hybrid_bm25_float`) + `default`; `bm25_no_description` and all `*_no_description` hybrids are absent because there is no description field to exclude |
+| EmbeddingGemma 2 image, sign bits only | `image_embeddinggemma2_sv` | 5 of the 14 (`bm25_only`, `binary_binary`, `float_binary`, `phased`, `hybrid_binary_bm25`) + `default`; the schema stores no float vector, so every strategy that scores one is absent |
+| EmbeddingGemma 2 sv_chunk, sign bits only | `video_embeddinggemma2_sv_chunk_30s` | 6 of the 14 (`bm25_only`, `binary_binary`, `float_binary`, `phased`, `hybrid_binary_bm25`, `hybrid_bm25_binary`) + `default`; the schema stores no float vector, so every strategy that scores one is absent |
 | LateOn text (`document_text` schema) | `document_text_semantic` | 7 of the 14 (`bm25_only`, `float_float`, `binary_binary`, `float_binary`, `phased`, `hybrid_float_bm25`, `hybrid_binary_bm25`) + `default`; no `hybrid_bm25_binary`/`hybrid_bm25_float` or `*_no_description` variants |
+| pplx-embed text, 8-bit values (`document_text_pplx` schema) | `document_text_pplx` | `bm25_only` and two of its own: `int8_int8` (nearest windows by cosine of the 8-bit query and stored vectors) and `hybrid_int8_bm25` (that closeness plus `nativeRank` of title, text and headings); no `default` |
 | LateOn document (`lateon_mv` schema) | `lateon_mv` | `bm25_only`, `float_float`, `float_binary`, `hybrid_binary_bm25`, `hybrid_float_bm25` + `default`; the visual-search-only strategy is named `binary_only`, **not** `binary_binary` |
 | LateOn code (`code_lateon_mv` schema) | `code_lateon_mv` | Only 3: `float_float`, `bm25_only`, `hybrid_float_bm25` — no `default`, no binary/phased/no-description variants |
 | Knowledge graph (`knowledge_graph` schema) | used internally by `GraphManager`, not exposed as a `backend.profiles` entry | `bm25_only`, `float_float`, `hybrid_binary_bm25`, `hybrid_float_bm25` + `default`; like `lateon_mv`, the binary-only strategy is named `binary_only` |
@@ -243,9 +246,9 @@ results = backend.search({
 
 - AUDIO: Transcript search (`transcript_search`, BM25) plus CLAP acoustic and ColBERT-style semantic embedding strategies — named differently from the 14-strategy set
 
-- IMAGE: Visual embedding search via ColPali/ColQwen (`image_colpali_mv`, 7 of the 14 strategies)
+- IMAGE: Visual embedding search via ColPali/ColQwen (`image_colpali_mv`, 7 of the 14 strategies) or EmbeddingGemma 2 sign bits (`image_embeddinggemma2_sv`, 5 of the 14)
 
-- DOCUMENT: Visual (ColPali page-as-image, `document_visual_colpali`) or text (LateOn, `document_text_semantic`/`lateon_mv`, reduced strategy set) search, or hybrid of both
+- DOCUMENT: Visual (ColPali page-as-image, `document_visual_colpali`) or text (LateOn, `document_text_semantic`/`lateon_mv`, reduced strategy set; pplx-embed 8-bit, `document_text_pplx`) search, or hybrid of both
 
 - CODE: LateOn-Code-edge token embeddings (`code_lateon_mv`) — only `float_float`, `bm25_only`, `hybrid_float_bm25`
 

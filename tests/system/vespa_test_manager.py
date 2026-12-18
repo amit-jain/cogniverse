@@ -242,10 +242,10 @@ class VespaTestManager:
             # both lookups empty, and the pipeline refuses to build. The
             # requires_inference marker publishes the resolved endpoints in the
             # environment; carry them through.
-            from cogniverse_foundation.config.unified_config import SystemConfig
-            from cogniverse_runtime.inference_services import (
+            from cogniverse_foundation.config.inference_service import (
                 parse_inference_service_urls,
             )
+            from cogniverse_foundation.config.unified_config import SystemConfig
 
             inference_service_urls = (
                 parse_inference_service_urls(os.environ.get("INFERENCE_SERVICE_URLS"))
@@ -566,64 +566,33 @@ class VespaTestManager:
     def search_videos(
         self, query: str, hits: int = 10, ranking: str = "binary_binary"
     ) -> Optional[Dict]:
-        """Search using backend abstraction"""
+        """Search the test tenant through SearchService, the service the
+        search route and the agent dispatcher search with."""
         if not self.is_deployed:
             print("❌ Cannot search - Vespa not deployed")
             return None
 
         try:
-            # Use backend abstraction instead of direct HTTP calls
             from pathlib import Path
 
-            from cogniverse_core.registries.backend_registry import get_backend_registry
+            from cogniverse_agents.search.service import SearchService
             from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
             from cogniverse_foundation.config.utils import get_config
 
-            registry = get_backend_registry()
-
-            # Use fixture's config_manager with correct ports
-            config_manager = self.config_manager
-
-            # Load full config with backend section
-            full_config = get_config(
-                tenant_id="test:unit", config_manager=config_manager
+            service = SearchService(
+                config=get_config(
+                    tenant_id="test_tenant", config_manager=self.config_manager
+                ),
+                config_manager=self.config_manager,
+                schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
             )
-
-            # Local instantiation in test utility (acceptable pattern)
-            schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-
-            # Get backend for test tenant with search configuration
-            # Explicitly pass profile to avoid relying on dynamic loading
-            backend_config = {
-                "url": "http://localhost",  # Backend expects "url"
-                "port": self.http_port,  # Use test instance port
-                "config_port": self.config_port,  # Use test instance config port
-                "tenant_id": "test_tenant",
-                "profile": self.default_test_schema,  # Explicit profile selection (best practice)
-                "backend": full_config.get(
-                    "backend", {}
-                ),  # Pass entire backend section
-            }
-
-            backend = registry.get_search_backend(
-                "vespa",
-                backend_config,
-                config_manager=config_manager,
-                schema_loader=schema_loader,
+            results = service.search(
+                query=query,
+                profile=self.default_test_schema,
+                tenant_id="test_tenant",
+                top_k=hits,
+                ranking_strategy=ranking,
             )
-
-            # Use backend's search method with query_dict format
-            query_dict = {
-                "query": query,
-                "type": "video",
-                "query_embeddings": None,
-                "top_k": hits,
-                "filters": None,
-                "strategy": ranking,
-                "tenant_id": "test_tenant",
-            }
-
-            results = backend.search(query_dict)
 
             # Convert SearchResult objects to dict format for compatibility
             if results:

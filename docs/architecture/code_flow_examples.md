@@ -76,13 +76,15 @@ from cogniverse_foundation.config.utils import create_default_config_manager
 config_manager = create_default_config_manager()
 pipeline_config = PipelineConfig.from_config(
     tenant_id="customer_a",
-    config_manager=config_manager
+    config_manager=config_manager,
+    profile_name="video_colpali_smol500_mv_frame",
 )
 
 pipeline = VideoIngestionPipeline(
     tenant_id="customer_a",
     config=pipeline_config,
-    config_manager=config_manager
+    config_manager=config_manager,
+    schema_name="video_colpali_smol500_mv_frame",
 )
 
 # 2. Process videos using the unified pipeline
@@ -324,17 +326,28 @@ thresholds = result["thresholds"]
 # and "profile" CLI modes always compile through the scaled
 # BootstrapFewShot path above, regardless of trainset size.
 
+from pathlib import Path
+
 from cogniverse_runtime.optimization_cli import (
-    run_simba_optimization,
+    run_profile_labels,
     run_profile_optimization,
+    run_simba_optimization,
 )
 
 # Compile QueryEnhancementAgent's DSPy module from query_enhancement spans
 simba_result = await run_simba_optimization(tenant_id="customer_a", lookback_hours=24.0)
 
-# Compile ProfileSelectionAgent's DSPy module from the tenant's
-# profile_selection_ground_truth blob
-profile_result = await run_profile_optimization(tenant_id="customer_a", lookback_hours=24.0)
+# Label the tenant's profile_selection_ground_truth rows by searching each
+# profile (while the query encoders serve), then compile ProfileSelectionAgent's
+# DSPy module from the labels saved under the run
+await run_profile_labels(
+    tenant_id="customer_a",
+    run="profile-2026-11-09",
+    schemas_dir=Path("configs/schemas"),
+)
+profile_result = await run_profile_optimization(
+    tenant_id="customer_a", run="profile-2026-11-09", lookback_hours=24.0
+)
 ```
 
 ## 5. Memory-Augmented Search Flow

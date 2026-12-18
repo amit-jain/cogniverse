@@ -4,7 +4,11 @@
 `ClaimExtractor` after entity extraction for each segment.
 
 `ClaimExtractionSignature` returns at most four claims, with `claims` as the
-final output field.
+final output field. Each claim's `confidence` is a level: `high` when the
+segment states the claim outright, `medium` when it implies it, `low` when the
+claim goes beyond it. The edge stores the level's value, 0.9, 0.5 or 0.1; a
+level written as a number is the level whose band holds it (0.7 and above
+high, 0.3 and above medium), and a missing one is high.
 
 `ClaimExtractor` raises on malformed or length-capped completions and includes
 the source document and segment ID in the error text.

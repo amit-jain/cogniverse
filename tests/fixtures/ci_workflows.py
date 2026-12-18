@@ -43,7 +43,15 @@ class Selection:
     env: tuple[tuple[str, str], ...] = ()
 
     def names(self, test_path: str) -> bool:
-        return any(test_path == p or test_path.startswith(p + "/") for p in self.paths)
+        """Whether this invocation collects ``test_path``: a path it names
+        contains it and no ``--ignore`` path does."""
+        return any(_under(test_path, p) for p in self.paths) and not any(
+            _under(test_path, ignored) for ignored in self.ignores
+        )
+
+
+def _under(test_path: str, root: str) -> bool:
+    return test_path == root or test_path.startswith(root + "/")
 
 
 @dataclasses.dataclass(frozen=True)

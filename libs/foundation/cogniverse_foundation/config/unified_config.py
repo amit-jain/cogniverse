@@ -30,12 +30,21 @@ PROFILE_SCORING_OPTIMIZERS = frozenset(
         "entity_extraction",
         "profile",
         "query_enhancement",
+        "router_queries",
         "routing",
         "unified",
         "workflow",
     }
 )
 SYNTHETIC_GENERATOR_CONFIG_TYPES = PROFILE_SCORING_OPTIMIZERS | {"modality"}
+SYNTHETIC_OPTIMIZER_CONFIG_FIELDS: Dict[str, frozenset] = {
+    "modality": frozenset({"optimizer_type", "agent_mappings"}),
+    "routing": frozenset({"optimizer_type", "dspy_modules", "profile_scoring_rules"}),
+    **{
+        name: frozenset({"optimizer_type", "profile_scoring_rules"})
+        for name in PROFILE_SCORING_OPTIMIZERS - {"routing"}
+    },
+}
 
 
 def _serialize_nested_entries(
@@ -154,12 +163,15 @@ class LLMConfig:
     - teacher: Optional bootstrap-teacher endpoint for DSPy optimization.
       resolve_teacher() feeds BootstrapFewShot(teacher_settings={"lm": ...})
       and fails explicitly when no verified teacher was configured.
+    - pro: Optional endpoint of the pod that serves the semantic router's
+      pro model (the pro tier's free-form calls and every written answer).
     - overrides: Per-component partial dicts merged with primary.
       None = use primary unchanged. Only differing fields need to be specified.
     """
 
     primary: LLMEndpointConfig
     teacher: Optional[LLMEndpointConfig] = None
+    pro: Optional[LLMEndpointConfig] = None
     overrides: Dict[str, Optional[Dict[str, Any]]] = field(default_factory=dict)
 
     def resolve(self, component: str) -> LLMEndpointConfig:
@@ -214,6 +226,8 @@ class LLMConfig:
         }
         if self.teacher is not None:
             result["teacher"] = self.teacher.to_dict()
+        if self.pro is not None:
+            result["pro"] = self.pro.to_dict()
         return result
 
     @classmethod
@@ -226,13 +240,15 @@ class LLMConfig:
             if teacher_data is not None
             else None
         )
+        pro_data = data.get("pro")
+        pro = LLMEndpointConfig.from_dict(pro_data) if pro_data is not None else None
 
         # Store overrides as raw dicts — they are partial and may lack "model"
         overrides: Dict[str, Optional[Dict[str, Any]]] = {}
         for key, val in data.get("overrides", {}).items():
             overrides[key] = val
 
-        return cls(primary=primary, teacher=teacher, overrides=overrides)
+        return cls(primary=primary, teacher=teacher, pro=pro, overrides=overrides)
 
 
 @dataclass
@@ -268,9 +284,9 @@ class SemanticRouterConfig:
     from the tenant's stored attribute
     (``cogniverse_foundation.config.tenant_tiers``). The router's authz signal requires the
     identity header and refuses to evaluate role bindings without it (no silent
-    bypass), then gates the tenant's allowed model set by tier and classifies
-    the request content itself (domain/complexity) to pick the model +
-    reasoning mode. The application helper lives in
+    bypass), then picks the model + reasoning mode from the tier and the
+    router entry the call names; it never reads the request content. The
+    application helper lives in
     ``cogniverse_foundation.config.semantic_router``.
 
     Disabled by default: with ``enabled=False`` the endpoint config is
@@ -284,15 +300,16 @@ class SemanticRouterConfig:
     # Model name sent on a free-form call (litellm provider prefix + the
     # router's auto alias). The router resolves models by its own catalog
     # names and rejects raw provider model ids, so the endpoint's model is
-    # replaced, not forwarded. On this alias the router runs its domain
-    # classifier before it picks a decision.
+    # replaced, not forwarded. On this alias the router serves the pro tier
+    # the reasoning model with thinking allowed and the other tiers the
+    # basic model with reasoning off.
     routed_model: str = "openai/auto"
     # Bounds of the tenant-scoped LM response cache in shipped config.json.
     response_cache_ttl_seconds: int = 3600
     response_cache_max_entries: int = 1024
     # Model name sent on a bounded-output call. It names the router's
-    # `cogniverse-classification` entrypoint, whose recipe tests the tenant
-    # tier only, so the decision costs no classification.
+    # `cogniverse-classification` entrypoint, whose recipe serves the basic
+    # model with reasoning off to every tier.
     classification_model: str = "openai/cogniverse-classification"
     # Model name sent on a call that carries image parts, whatever its call
     # site. It names the router's `cogniverse-vision` entrypoint, whose recipe
@@ -300,10 +317,13 @@ class SemanticRouterConfig:
     # pro-reasoning is a text-only model.
     vision_model: str = "openai/cogniverse-vision"
     # Model name sent on a short free-form call. It names the router's
-    # `cogniverse-short-reasoning` entrypoint, whose recipe tests the tenant
-    # tier only and serves each tier the model and reasoning mode the auto
-    # alias chose for those calls, so the decision costs no classification.
+    # `cogniverse-short-reasoning` entrypoint, whose recipe serves each tier
+    # the model and reasoning mode the auto alias serves it.
     short_reasoning_model: str = "openai/cogniverse-short-reasoning"
+    # Model name sent on a written answer. It names the router's
+    # `cogniverse-answer` entrypoint, whose recipe serves the reasoning model
+    # with reasoning off to every tier.
+    answer_model: str = "openai/cogniverse-answer"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -317,6 +337,7 @@ class SemanticRouterConfig:
             "classification_model": self.classification_model,
             "vision_model": self.vision_model,
             "short_reasoning_model": self.short_reasoning_model,
+            "answer_model": self.answer_model,
         }
 
     @classmethod
@@ -340,6 +361,7 @@ class SemanticRouterConfig:
             short_reasoning_model=data.get(
                 "short_reasoning_model", "openai/cogniverse-short-reasoning"
             ),
+            answer_model=data.get("answer_model", "openai/cogniverse-answer"),
         )
 
 
@@ -364,12 +386,9 @@ class SystemConfig:
     application_name: str = "cogniverse"  # Vespa application package name
 
     # LLM configuration
-    # ``llm_model`` is the bare model id (e.g. "google/gemma-4-e4b-it" or
-    # "Qwen/Qwen2.5-7B-Instruct"); ``llm_engine`` picks the DSPy/litellm
-    # prefix at call time via ``cogniverse_foundation.llm.dspy_format``.
-    # Both are populated from chart env (LLM_MODEL / LLM_ENGINE).
+    # The runtime sets ``llm_model`` from chart env LLM_MODEL with its litellm
+    # provider prefix, and ``base_url`` from LLM_ENDPOINT.
     llm_model: str = "google/gemma-4-e4b-it"
-    llm_engine: str = "vllm"
     base_url: str = "http://localhost:8101/v1"
     llm_api_key: Optional[str] = None
 
@@ -451,7 +470,6 @@ class SystemConfig:
             "backend_port": self.backend_port,
             "application_name": self.application_name,
             "llm_model": self.llm_model,
-            "llm_engine": self.llm_engine,
             "base_url": self.base_url,
             "llm_api_key": ("***" if redact and self.llm_api_key else self.llm_api_key),
             "semantic_router": self.semantic_router.to_dict(),
@@ -485,7 +503,6 @@ class SystemConfig:
             backend_port=data.get("backend_port", 8080),
             application_name=data.get("application_name", "cogniverse"),
             llm_model=data.get("llm_model", "google/gemma-4-e4b-it"),
-            llm_engine=data.get("llm_engine", "vllm"),
             base_url=data.get("base_url", "http://localhost:8101/v1"),
             llm_api_key=data.get("llm_api_key"),
             semantic_router=SemanticRouterConfig.from_dict(
@@ -543,6 +560,15 @@ class RoutingConfigUnified:
     gliner_model: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
+    # Route this tenant's queries with the router (the gliclass inference
+    # service) when the deployment runs it; False leaves the source decision
+    # to GLiNER over the tenant's sources.
+    router_enabled: bool = True
+    # Rewrite each search's query with the search agent's optimizer before
+    # searching it. Off: the search agent searches the query as asked; a
+    # rewrite an earlier step made (the planner, query enhancement) is used
+    # either way.
+    search_query_rewrite: bool = False
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -602,6 +628,8 @@ class RoutingConfigUnified:
             "gliner_model": self.gliner_model,
             "gliner_threshold": self.gliner_threshold,
             "gliner_device": self.gliner_device,
+            "router_enabled": self.router_enabled,
+            "search_query_rewrite": self.search_query_rewrite,
             "enable_auto_optimization": self.enable_auto_optimization,
             "optimization_interval_seconds": self.optimization_interval_seconds,
             "min_samples_for_optimization": self.min_samples_for_optimization,
@@ -639,6 +667,8 @@ class RoutingConfigUnified:
             gliner_model=data.get("gliner_model", "urchade/gliner_large-v2.1"),
             gliner_threshold=data.get("gliner_threshold", 0.3),
             gliner_device=data.get("gliner_device", "cpu"),
+            router_enabled=data.get("router_enabled", True),
+            search_query_rewrite=data.get("search_query_rewrite", False),
             enable_auto_optimization=data.get("enable_auto_optimization", True),
             optimization_interval_seconds=data.get(
                 "optimization_interval_seconds", 3600
@@ -721,6 +751,27 @@ def profile_embedding_service(profile: Dict[str, Any]) -> str:
         return ""
     service = inference_services.get("embedding")
     return service.strip() if isinstance(service, str) else ""
+
+
+def transcription_services_error(
+    transcription_service: Optional[str], voice_detection_service: Optional[str]
+) -> Optional[str]:
+    """Why a profile's ``inference_services.transcription`` and
+    ``inference_services.voice_detection`` do not go together, or ``None``
+    when they do: remote transcription asks a voice detector what every chunk
+    carries, and nothing else asks one."""
+    if transcription_service and not voice_detection_service:
+        return (
+            f"inference_services.transcription={transcription_service!r} needs a "
+            "voice detector: set inference_services.voice_detection"
+        )
+    if voice_detection_service and not transcription_service:
+        return (
+            f"inference_services.voice_detection={voice_detection_service!r} is "
+            "asked by remote transcription only: set "
+            "inference_services.transcription"
+        )
+    return None
 
 
 def profile_base_schema_name(profile_name: str, profile: Dict[str, Any]) -> str:
@@ -1221,20 +1272,7 @@ class OptimizerGenerationConfig:
     def from_dict(cls, data: Dict[str, Any]) -> "OptimizerGenerationConfig":
         """Create from a strict per-optimizer configuration dictionary."""
         optimizer_type = data["optimizer_type"]
-        expected_fields = {
-            "modality": {"optimizer_type", "agent_mappings"},
-            "routing": {
-                "optimizer_type",
-                "dspy_modules",
-                "profile_scoring_rules",
-            },
-            "profile": {"optimizer_type", "profile_scoring_rules"},
-            "entity_extraction": {"optimizer_type", "profile_scoring_rules"},
-            "cross_modal": {"optimizer_type", "profile_scoring_rules"},
-            "query_enhancement": {"optimizer_type", "profile_scoring_rules"},
-            "unified": {"optimizer_type", "profile_scoring_rules"},
-            "workflow": {"optimizer_type", "profile_scoring_rules"},
-        }.get(optimizer_type)
+        expected_fields = SYNTHETIC_OPTIMIZER_CONFIG_FIELDS.get(optimizer_type)
         if expected_fields is None:
             raise ValueError(
                 f"unsupported synthetic optimizer config: {optimizer_type}"

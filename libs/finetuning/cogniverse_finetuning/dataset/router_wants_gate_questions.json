@@ -1,0 +1,244 @@
+{
+ "questions": [
+  {
+   "wants": "answer",
+   "query": "what does the invoice from March say the total is"
+  },
+  {
+   "wants": "items",
+   "query": "the clip where a kid blows out birthday candles"
+  },
+  {
+   "wants": "answer",
+   "query": "why did we move the release date to October"
+  },
+  {
+   "wants": "items",
+   "query": "photo of a red tractor in a wheat field"
+  },
+  {
+   "wants": "answer",
+   "query": "how many people are on stage when the band starts playing"
+  },
+  {
+   "wants": "items",
+   "query": "podcast episode about sourdough starters"
+  },
+  {
+   "wants": "answer",
+   "query": "who signed the lease and when does it end"
+  },
+  {
+   "wants": "items",
+   "query": "recording of rain on a tin roof"
+  },
+  {
+   "wants": "answer",
+   "query": "what colour is the car in the snow clip and who is driving it"
+  },
+  {
+   "wants": "items",
+   "query": "the scanned form with the tax number on it"
+  },
+  {
+   "wants": "answer",
+   "query": "explain what the retry limit for uploads does"
+  },
+  {
+   "wants": "items",
+   "query": "wiki page summarising the onboarding plan"
+  },
+  {
+   "wants": "answer",
+   "query": "tell me how the speaker says to hold the chisel"
+  },
+  {
+   "wants": "items",
+   "query": "function that builds the list of profiles a tenant can search"
+  },
+  {
+   "wants": "answer",
+   "query": "does the onboarding plan mention a security review"
+  },
+  {
+   "wants": "items",
+   "query": "class that decides when a cached model is evicted"
+  },
+  {
+   "wants": "answer",
+   "query": "when was the backup drill last run and what did it find"
+  },
+  {
+   "wants": "items",
+   "query": "find the lecture on tides and the page of notes about it"
+  },
+  {
+   "wants": "answer",
+   "query": "how does the code decide which profile a tenant searches"
+  },
+  {
+   "wants": "items",
+   "query": "show me the dog on the beach video and the photo of the same dog"
+  },
+  {
+   "wants": "answer",
+   "query": "summarise what the podcasts say about remote work"
+  },
+  {
+   "wants": "items",
+   "query": "a man in a yellow jacket shovelling snow off a driveway"
+  },
+  {
+   "wants": "answer",
+   "query": "compare the two cooking clips and tell me which technique is safer"
+  },
+  {
+   "wants": "items",
+   "query": "two children playing kickball on a dusty field"
+  },
+  {
+   "wants": "answer",
+   "query": "find the lecture on tides and tell me what it says about spring tides"
+  },
+  {
+   "wants": "items",
+   "query": "sunset over a harbour with fishing boats"
+  },
+  {
+   "wants": "answer",
+   "query": "show me the contract scan and explain the termination clause"
+  },
+  {
+   "wants": "items",
+   "query": "voice memo of someone reading a grocery list"
+  },
+  {
+   "wants": "answer",
+   "query": "pull up the dog on the beach video and tell me what breed it is"
+  },
+  {
+   "wants": "items",
+   "query": "invoice from March"
+  },
+  {
+   "wants": "answer",
+   "query": "what is the difference between the two annual reports on revenue"
+  },
+  {
+   "wants": "items",
+   "query": "budget spreadsheet printout with handwritten notes"
+  },
+  {
+   "wants": "answer",
+   "query": "reason the upload job fails for files over two gigabytes"
+  },
+  {
+   "wants": "items",
+   "query": "upload retry limit setting"
+  },
+  {
+   "wants": "answer",
+   "query": "how long does the interview with the nurse run"
+  },
+  {
+   "wants": "items",
+   "query": "pull up the surfing videos"
+  },
+  {
+   "wants": "answer",
+   "query": "which function raises when the adapter is outside the run directory, and why"
+  },
+  {
+   "wants": "items",
+   "query": "give me the photos from the wedding"
+  },
+  {
+   "wants": "answer",
+   "query": "describe what happens in the meeting recording after the budget is announced"
+  },
+  {
+   "wants": "items",
+   "query": "find the page about the release checklist"
+  },
+  {
+   "wants": "answer",
+   "query": "what did the customer complain about on the support call"
+  },
+  {
+   "wants": "items",
+   "query": "woman explaining how to sharpen a chisel at a workbench"
+  },
+  {
+   "wants": "answer",
+   "query": "is the tax number on the scanned form the same as on the invoice"
+  },
+  {
+   "wants": "items",
+   "query": "drone footage of a river in autumn"
+  },
+  {
+   "wants": "answer",
+   "query": "whether the wiki says who owns the search service"
+  },
+  {
+   "wants": "items",
+   "query": "crowd cheering at a football match"
+  },
+  {
+   "wants": "answer",
+   "query": "tell me the three risks the merger memo lists"
+  },
+  {
+   "wants": "items",
+   "query": "the letter from the landlord about the rent increase"
+  },
+  {
+   "wants": "answer",
+   "query": "what was decided about the pilot tenant and who decided it"
+  },
+  {
+   "wants": "items",
+   "query": "test that covers merging two ranked lists"
+  },
+  {
+   "wants": "answer",
+   "query": "give me the mountain bike crash clip and say what caused the fall"
+  },
+  {
+   "wants": "items",
+   "query": "close-up of a label on a wine bottle"
+  },
+  {
+   "wants": "answer",
+   "query": "how many times is the word deadline said in the kickoff recording"
+  },
+  {
+   "wants": "items",
+   "query": "meeting recording where the budget is announced"
+  },
+  {
+   "wants": "answer",
+   "query": "what does the error message in the screenshot mean"
+  },
+  {
+   "wants": "items",
+   "query": "find the contract scan and the email it was attached to"
+  },
+  {
+   "wants": "answer",
+   "query": "where does the manual say to store the encryption keys, and how often to rotate them"
+  },
+  {
+   "wants": "items",
+   "query": "onboarding plan"
+  },
+  {
+   "wants": "answer",
+   "query": "what the diagram on page four is showing"
+  },
+  {
+   "wants": "items",
+   "query": "a dog running along the beach at low tide"
+  }
+ ]
+}

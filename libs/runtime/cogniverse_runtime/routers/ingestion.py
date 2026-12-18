@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -29,13 +30,14 @@ from cogniverse_agents.graph.graph_schema import (
     Mention,
 )
 from cogniverse_core.common.tenant_utils import (
-    assert_tenant_exists,
     canonical_tenant_id,
     require_tenant_id,
 )
+from cogniverse_core.ingestion.exceptions import describe_segment_failures
 from cogniverse_core.registries.backend_registry import BackendRegistry, leased_backend
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.utils import get_config, resolve_default_profile
+from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 from cogniverse_runtime.http_errors import failure_response
 from cogniverse_runtime.ingestion_jobs import (
     IngestionJobStore,
@@ -97,7 +99,8 @@ class _UploadProfileConfigurationError(RuntimeError):
 
 
 class _NoDefaultUploadProfile(ValueError):
-    """No profile was named and the tenant selected no default video profile."""
+    """No profile was named and the tenant selected no default profile for
+    the upload's content type."""
 
 
 class _UnreadableUpload(ValueError):
@@ -175,13 +178,23 @@ def _resolve_upload_profile(
     if explicit:
         profile_name = requested_profile
     else:
+        from cogniverse_runtime.ingestion.strategies import upload_content_type
+
+        content_type = upload_content_type(filename)
+        if content_type is None:
+            suffix = Path(filename or "").suffix.lower()
+            what = f"is a {suffix} file" if suffix else "has no file extension"
+            raise _UnreadableUpload(
+                f"{filename or 'The upload'} {what}, which no content type "
+                "reads; name a profile that ingests it."
+            )
         # The one resolver search and the dispatcher also call, so a tenant
         # that named no profile ingests into the corpus it queries.
-        profile_name = resolve_default_profile(config)
+        profile_name = resolve_default_profile(config, content_type)
         if profile_name is None:
             raise _NoDefaultUploadProfile(
                 f"No profile specified on the request and tenant {tenant_id!r} "
-                "has no configured default video profile."
+                f"has no configured default {content_type} profile."
             )
 
     profile_config = profiles.get(profile_name)
@@ -199,12 +212,10 @@ def _resolve_upload_profile(
             raise _InvalidUploadProfile(
                 "profile must name a configured profile with usable strategies"
             )
-    elif not (usable and profile_config.get("type") == "video"):
-        # resolve_default_profile returns the tenant's default *video* profile,
-        # so requiring video content here is what the selection means.
+    elif not (usable and profile_config.get("type") == content_type):
         raise _UploadProfileConfigurationError(
-            f"tenant {tenant_id!r} default video profile {profile_name!r} "
-            "is missing or has no usable strategies"
+            f"tenant {tenant_id!r} default {content_type} profile "
+            f"{profile_name!r} is missing or has no usable strategies"
         )
 
     try:
@@ -330,8 +341,10 @@ def _upload_profile_unavailable(exc: Exception, tenant_id: str):
 
 def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
     """The tenant's profiles that ingest an uploaded file, each with the
-    kind of file it reads and the suffixes it accepts, and the profile an
-    upload naming none goes to."""
+    kind of file it reads and the suffixes it accepts, and per content type
+    the profile an upload naming none goes to."""
+    from cogniverse_runtime.ingestion.strategies import UPLOAD_TYPE_EXTENSIONS
+
     config = get_config(tenant_id=tenant_id, config_manager=config_manager)
     backend = config.get("backend", {})
     profiles = backend.get("profiles", {}) if isinstance(backend, dict) else {}
@@ -360,13 +373,13 @@ def _uploadable_profiles(tenant_id: str, config_manager: ConfigManager) -> dict:
                 "extensions": sorted(suffixes),
             }
         )
-    default = resolve_default_profile(config)
-    return {
-        "profiles": listed,
-        "default_profile": default
-        if any(entry["name"] == default for entry in listed)
-        else None,
-    }
+    listed_types = {entry["name"]: entry["type"] for entry in listed}
+    defaults = {}
+    for content_type in UPLOAD_TYPE_EXTENSIONS:
+        default = resolve_default_profile(config, content_type)
+        if listed_types.get(default) == content_type:
+            defaults[content_type] = default
+    return {"profiles": listed, "default_profiles": defaults}
 
 
 @router.get("/profiles")
@@ -376,8 +389,9 @@ async def list_upload_profiles(
 ) -> Dict[str, Any]:
     """What ``/ingestion/upload`` accepts for ``tenant_id``: the backend it
     ingests to, the profiles that ingest an uploaded file (name, type, the
-    kind of file and its suffixes) and the default profile, which an upload
-    naming no profile goes to (null when the tenant has none usable)."""
+    kind of file and its suffixes) and, per content type, the default profile
+    an upload naming none goes to (a type whose default cannot take uploads
+    is left out)."""
     try:
         resolved = require_tenant_id(tenant_id, source="/ingestion/profiles")
     except ValueError as exc:
@@ -538,7 +552,10 @@ async def upload_video(
     ),
     force: bool = Query(
         default=False,
-        description="Bypass idempotency and re-enqueue even on a cache hit.",
+        description=(
+            "Bypass idempotency: re-enqueue even on a cache hit and store the "
+            "file under the name of this upload."
+        ),
     ),
     config_manager: ConfigManager = Depends(get_config_manager_dependency),
 ) -> Dict[str, Any]:
@@ -548,7 +565,8 @@ async def upload_video(
     long-polls the status stream: a terminal event returns the synchronous
     result (200); a wait that lapses first returns 202 with
     ``status: wait_timeout`` and the state the stream last showed.
-    ``force=true`` bypasses idempotency.
+    ``force=true`` bypasses idempotency: the file is indexed again, under the
+    name of this upload.
     """
     # A client may send org_id separately with a simple tenant_id; combine them
     # into the canonical org:tenant form (matching the admin tenant route).
@@ -646,8 +664,9 @@ async def upload_video(
     from botocore.exceptions import BotoCoreError, ClientError
     from redis.exceptions import RedisError
 
+    from cogniverse_core.redis_client import get_redis
     from cogniverse_runtime.ingestion_worker import minio_client
-    from cogniverse_runtime.ingestion_worker.redis_client import get_redis
+    from cogniverse_runtime.ingestion_worker.queue import IngestTenantDeletedError
     from cogniverse_runtime.ingestion_worker.submit_api import (
         BackpressureError,
         StatusStreamUnavailable,
@@ -655,6 +674,11 @@ async def upload_video(
     )
 
     content = await _read_capped(file, MAX_UPLOAD_BYTES)
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Upload {file.filename} is empty; there is nothing to index.",
+        )
     try:
         # Sync boto3 put_object (up to 5 GiB) — run off the event loop so the
         # whole MinIO transfer doesn't freeze the runtime.
@@ -664,6 +688,7 @@ async def upload_video(
             tenant_id=upload_tenant_id,
             filename=file.filename,
             content_type=file.content_type,
+            replace=force,
         )
     except RuntimeError as exc:
         # SystemConfig advertises MinIO but the process env lacks its bucket
@@ -713,6 +738,15 @@ async def upload_video(
                 "message": exc.rejection.message,
             },
         )
+    except IngestTenantDeletedError as exc:
+        raise failure_response(
+            410,
+            "tenant_deleted",
+            f"Tenant {upload_tenant_id} has been deleted; its uploads are not "
+            "ingested until it is created again.",
+            exc,
+            tenant_id=upload_tenant_id,
+        ) from exc
     except RedisError as exc:
         # Redis unreachable while enqueueing — the object is already uploaded;
         # a retry re-enqueues idempotently (content-addressed key). 503, not 500.
@@ -772,13 +806,213 @@ async def upload_video(
         response["transcript_dropped_chunks"] = pipeline_result.get(
             "transcript_dropped_chunks", []
         )
-        if result.final_event.get("state") == "failed":
+        if result.final_event.get("state") in ("failed", "partial"):
             response["error"] = result.final_event["error"]
             response["error_type"] = result.final_event["error_type"]
+        if result.final_event.get("state") == "partial":
+            response["segment_errors"] = pipeline_result.get("segment_errors", [])
     else:
         response["status"] = "queued"
         response["wait_timed_out"] = False
     return response
+
+
+_ITEM_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def _tenant_content_schemas(tenant_id: str, config_manager: ConfigManager) -> tuple:
+    """The tenant's profile names and the base schemas they store into."""
+    config = get_config(tenant_id=tenant_id, config_manager=config_manager)
+    backend = config.get("backend", {})
+    profiles = backend.get("profiles", {}) if isinstance(backend, dict) else {}
+    if not isinstance(profiles, dict):
+        raise _UploadProfileConfigurationError(
+            f"tenant {tenant_id!r} has no usable backend profile catalog"
+        )
+    schemas = sorted(
+        {
+            profile["schema_name"]
+            for profile in profiles.values()
+            if isinstance(profile, dict) and profile.get("schema_name")
+        }
+    )
+    return sorted(profiles), schemas
+
+
+def _delete_item_documents(
+    tenant_id: str,
+    item_id: str,
+    backend_name: str,
+    schemas: list,
+    config_manager: ConfigManager,
+    schema_loader: SchemaLoader,
+) -> Dict[str, int]:
+    """Delete the item's documents from each deployed schema of the tenant;
+    the count per schema that held any."""
+    backend = BackendRegistry.get_instance().get_ingestion_backend(
+        backend_name,
+        tenant_id=tenant_id,
+        config_manager=config_manager,
+        schema_loader=schema_loader,
+    )
+    removed: Dict[str, int] = {}
+    for schema in schemas:
+        if not backend.schema_exists(schema_name=schema, tenant_id=tenant_id):
+            continue
+        count = backend.delete_item_documents(schema, item_id)
+        if count:
+            removed[schema] = count
+    return removed
+
+
+@router.delete("/items/{item_id}")
+async def delete_item(
+    item_id: str,
+    tenant_id: str = Query(..., description="Tenant that stores the item."),
+    config_manager: ConfigManager = Depends(get_config_manager_dependency),
+    schema_loader: SchemaLoader = Depends(get_schema_loader_dependency),
+) -> Dict[str, Any]:
+    """Delete one uploaded item of ``tenant_id``: its documents in every
+    profile's schema, the graph edges extracted from it, its idempotency
+    markers and its stored file and keyframes. ``item_id`` is the sha256 of
+    the uploaded bytes, the source id its search results carry.
+
+    409 while an ingest of the item is in flight. 404 when the tenant stores
+    nothing under the id. A store that fails mid-way answers 503 naming the
+    step and what was already removed; a repeat of the call removes the rest.
+    Afterwards the same file uploads as new. Graph nodes are kept: a node is
+    shared by every item naming its entity.
+    """
+    try:
+        tenant = require_tenant_id(tenant_id, source="/ingestion/items")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not _ITEM_ID.fullmatch(item_id):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Item id {item_id!r} is not the sha256 of an upload "
+            "(64 lowercase hex characters).",
+        )
+    await assert_tenant_exists(tenant)
+
+    from botocore.exceptions import BotoCoreError, ClientError
+    from redis.exceptions import RedisError
+
+    from cogniverse_core.redis_client import get_redis
+    from cogniverse_runtime.ingestion_worker import idempotency, minio_client
+    from cogniverse_runtime.routers.graph import get_graph_manager
+
+    removed: Dict[str, Any] = {
+        "documents": {},
+        "graph_edges": 0,
+        "markers": 0,
+        "objects": 0,
+    }
+
+    def incomplete(step: str, exc: BaseException) -> HTTPException:
+        return failure_response(
+            503,
+            "item_delete_incomplete",
+            f"Deleting item {item_id} of tenant {tenant} stopped at step "
+            f"'{step}'; repeat the call to remove the rest.",
+            exc,
+            tenant_id=tenant,
+            item_id=item_id,
+            step=step,
+            removed=removed,
+        )
+
+    try:
+        sys_cfg = await asyncio.to_thread(config_manager.get_system_config)
+        profiles, schemas = await asyncio.to_thread(
+            _tenant_content_schemas, tenant, config_manager
+        )
+    except Exception as exc:
+        raise _upload_profile_unavailable(exc, tenant) from exc
+    if not sys_cfg.redis_url or not sys_cfg.minio_endpoint:
+        raise HTTPException(
+            status_code=503,
+            detail="/ingestion/items requires the redis queue and MinIO "
+            "object store to be deployed.",
+        )
+
+    try:
+        upload_urls = await asyncio.to_thread(
+            minio_client.item_upload_urls, tenant, item_id
+        )
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
+        raise incomplete("list_objects", exc) from exc
+    marker_keys = [
+        idempotency.compute_sha(url, profile, tenant)
+        for url in upload_urls
+        for profile in profiles
+    ]
+    try:
+        redis = await get_redis(sys_cfg.redis_url)
+        in_flight = await idempotency.inflight_ingest_ids(redis, marker_keys)
+    except RedisError as exc:
+        raise incomplete("check_in_flight", exc) from exc
+    if in_flight:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "item_ingest_in_flight",
+                "message": f"Item {item_id} of tenant {tenant} is being "
+                "ingested; delete it once the ingest has finished.",
+                "ingest_ids": in_flight,
+            },
+        )
+
+    try:
+        removed["documents"] = await asyncio.to_thread(
+            _delete_item_documents,
+            tenant,
+            item_id,
+            sys_cfg.search_backend or "vespa",
+            schemas,
+            config_manager,
+            schema_loader,
+        )
+    except Exception as exc:
+        raise incomplete("documents", exc) from exc
+
+    try:
+        graph = await asyncio.to_thread(get_graph_manager, tenant, deploy=False)
+        removed["graph_edges"] = await asyncio.to_thread(
+            graph.delete_edges_from, item_id
+        )
+    except Exception as exc:
+        raise incomplete("graph_edges", exc) from exc
+
+    try:
+        removed["markers"] = await idempotency.clear_markers(redis, marker_keys)
+    except RedisError as exc:
+        raise incomplete("markers", exc) from exc
+
+    try:
+        removed["objects"], refused = await asyncio.to_thread(
+            minio_client.delete_item_objects, tenant, item_id
+        )
+    except (BotoCoreError, ClientError, RuntimeError) as exc:
+        raise incomplete("objects", exc) from exc
+    if refused:
+        raise incomplete(
+            "objects",
+            RuntimeError(f"object store refused {len(refused)} deletes: {refused}"),
+        )
+
+    if not (
+        removed["documents"]
+        or removed["graph_edges"]
+        or removed["markers"]
+        or removed["objects"]
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Tenant {tenant} stores no item {item_id}.",
+        )
+    logger.info("Deleted item %s of tenant %s: %s", item_id, tenant, removed)
+    return {"tenant_id": tenant, "item_id": item_id, **removed}
 
 
 # Hard cap on the verbatim evidence_span captured per SegmentRecord.
@@ -1753,10 +1987,10 @@ async def run_ingestion(
 async def _end_task(
     events: RedisTaskEventQueue, outcome: Dict[str, Any], failure_type: Optional[str]
 ) -> None:
-    """End the job's task with its terminal status: ``cancelled``, ``failed``
-    or ``complete``, carrying the outcome. A store that cannot take it is
-    logged: the outcome is recorded, and the task reads as stopped reporting
-    once its lease lapses."""
+    """End the job's task with its terminal status: ``cancelled``, ``failed``,
+    ``partial`` or ``complete``, carrying the outcome. A store that cannot take
+    it is logged: the outcome is recorded, and the task reads as stopped
+    reporting once its lease lapses."""
     status = outcome["status"]
     fields: Dict[str, Any] = {"result": outcome}
     if status == "cancelled":
@@ -1768,6 +2002,10 @@ async def _end_task(
         fields["error"] = "; ".join(outcome.get("errors") or []) or (
             f"ingestion failed with {failure_type}"
         )
+    elif status == "partial":
+        state = "partial"
+        fields["error_type"] = "PartialIngestion"
+        fields["error"] = "; ".join(outcome["errors"])
     else:
         state = "complete"
     try:
@@ -1865,19 +2103,21 @@ async def _ingest(
     )
 
     # The job's outcome from the pipeline's per-video results — the
-    # pipeline reports failures as {"video_path", "error", "status":
-    # "failed"} rows plus a completed/completed_with_errors/cancelled
-    # status, not a top-level "errors" list.
+    # pipeline reports a video it did not fully index as a {"video_path",
+    # "error", "status": "failed" | "partial"} row, and the batch as
+    # completed/partial/failed/cancelled, not a top-level "errors" list.
     errors: List[str] = []
     for video_result in result.get("results", []):
         if not isinstance(video_result, dict):
             continue
-        if video_result.get("status") == "failed" or video_result.get("error"):
+        if video_result.get("status") in ("failed", "partial") or video_result.get(
+            "error"
+        ):
             detail = video_result.get("error", "unknown error")
             reasons = video_result.get("errors") or []
             message = f"{video_result.get('video_path', '<unknown>')}: {detail}"
             if reasons:
-                message += " [" + "; ".join(str(r) for r in reasons) + "]"
+                message += f" [{describe_segment_failures(reasons)}]"
             errors.append(message)
     return {
         "status": result.get("status", "completed"),

@@ -6,6 +6,9 @@ requires-python = ">=3.12"
 dependencies = [
     "click==8.1.8",
     "cogniverse-foundation",
+    # `cogniverse index` extracts each file's knowledge graph locally with
+    # the agents package's code and document extractors.
+    "cogniverse-agents",
     "fastapi==0.141.1",
     "rich==14.3.4",
     "httpx==0.28.1",
@@ -14,10 +17,12 @@ dependencies = [
     "pathspec==1.0.4",
     "pyyaml==6.0.3",
     "setuptools-scm>=8",
+    "uvicorn==0.44.0",
 ]
 
 [tool.uv.sources]
 cogniverse-foundation = { workspace = true }
+cogniverse-agents = { workspace = true }
 
 [project.scripts]
 cogniverse = "cogniverse_cli.main:cli"

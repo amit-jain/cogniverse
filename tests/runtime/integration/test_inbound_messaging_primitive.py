@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from cogniverse_runtime.messaging import (
+from cogniverse_core.messaging import (
     InboundMessage,
     InboundQueue,
     InboundQueueRegistry,

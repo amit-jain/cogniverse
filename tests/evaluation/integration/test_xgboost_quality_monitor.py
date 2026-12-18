@@ -12,7 +12,7 @@ from datetime import datetime
 
 import pytest
 
-from cogniverse_evaluation.quality_monitor import (
+from cogniverse_runtime.quality_monitor import (
     AgentEvalResult,
     AgentType,
     GoldenEvalResult,
@@ -73,7 +73,7 @@ def monitor_with_xgboost(phoenix_container, tmp_path):
         tenant_id="xgboost_test",
         runtime_url="http://testserver",
         phoenix_http_endpoint=phoenix_url,
-        llm_base_url="http://localhost:11434",
+        llm_base_url="http://cogniverse-vllm-llm-student:8000",
         llm_model=get_llm_model(),
         golden_dataset_path=str(golden_path),
         telemetry_provider=provider,
@@ -146,9 +146,7 @@ class TestXGBoostQualityMonitorIntegration:
             },
         )
 
-        with caplog.at_level(
-            logging.INFO, logger="cogniverse_evaluation.quality_monitor"
-        ):
+        with caplog.at_level(logging.INFO, logger="cogniverse_runtime.quality_monitor"):
             verdicts = monitor_with_xgboost.check_thresholds(golden, live)
 
         assert verdicts == {
@@ -160,7 +158,7 @@ class TestXGBoostQualityMonitorIntegration:
         assert [
             record.message
             for record in caplog.records
-            if record.name == "cogniverse_evaluation.quality_monitor"
+            if record.name == "cogniverse_runtime.quality_monitor"
         ] == [
             "Golden MRR dropped 37.5% (0.800 → 0.500)",
             "summary live score 0.300 < floor 0.5",

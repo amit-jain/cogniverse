@@ -414,7 +414,6 @@ async def test_coding_sandbox_exec_offloaded():
         lambda: agent._execute_in_sandbox(
             file_path="/workspace/solution.py",
             code="print('hi')",
-            test_command="python solution.py",
             language="python",
             session=session,
         )
@@ -446,7 +445,7 @@ async def test_graph_read_route_offloads_factory_resolution(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "cogniverse_core.common.tenant_utils.assert_tenant_exists", _noop
+        "cogniverse_runtime.admin.tenant_manager.assert_tenant_exists", _noop
     )
     try:
         ticks = await _ticks_during(
@@ -675,8 +674,14 @@ async def test_admin_clear_memories_offloaded(monkeypatch):
     from cogniverse_runtime.routers import admin
 
     _stub_admin_memory_manager(monkeypatch, clear_agent_memory=_blocking(0.3))
+    from cogniverse_foundation.config.manager import ConfigManager
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    config_manager = ConfigManager(store=InMemoryConfigStore())
     ticks = await _ticks_during(
-        lambda: admin.admin_clear_memories("acme:acme", type=None)
+        lambda: admin.admin_clear_memories(
+            "acme:acme", type=None, config_manager=config_manager
+        )
     )
     assert ticks >= 10, f"only {ticks} ticks — clear_agent_memory ran on the loop"
 
@@ -881,7 +886,13 @@ async def test_image_search_backend_resolution_offloaded(monkeypatch):
     from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 
     backend = _media_backend(monkeypatch)
+    shipped_backend = json.loads(Path("configs/config.json").read_text())["backend"]
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.get_config",
+        lambda **kwargs: {"backend": shipped_backend},
+    )
     d = object.__new__(AgentDispatcher)
+    d._config_manager = MagicMock()
     result = {}
 
     async def _run():
@@ -889,7 +900,10 @@ async def test_image_search_backend_resolution_offloaded(monkeypatch):
 
     ticks = await _ticks_during(_run)
     assert ticks >= 10, f"only {ticks} ticks — get_backend ran on the event loop"
-    assert backend.schema_exists.call_args.args == ("image_colpali_mv", "acme:acme")
+    assert [c.args for c in backend.schema_exists.call_args_list] == [
+        ("image_colpali_mv", "acme:acme"),
+        ("image_embeddinggemma2_sv", "acme:acme"),
+    ]
     assert result == {
         "status": "success",
         "agent": "image_search_agent",
@@ -940,7 +954,10 @@ async def test_audio_search_backend_resolution_offloaded(monkeypatch):
 async def test_orchestrator_modality_agents_config_offloaded(monkeypatch):
     """The orchestrator reads the tenant's agents config off the loop before
     fanning out to the detected modalities' retrieval agents."""
-    from cogniverse_agents.orchestrator_agent import OrchestratorAgent
+    from cogniverse_agents.orchestrator_agent import (
+        ModalityCoverage,
+        OrchestratorAgent,
+    )
 
     def _slow_get_config(**kwargs):
         time.sleep(0.3)  # cold ConfigUtils ensure-chain read
@@ -953,10 +970,10 @@ async def test_orchestrator_modality_agents_config_offloaded(monkeypatch):
     )
     agent = object.__new__(OrchestratorAgent)
     agent._config_manager = MagicMock()
-    evidence = []
+    collected = []
 
     async def _run():
-        evidence.extend(
+        collected.append(
             await agent._collect_detected_modality_evidence(
                 query="q", tenant_id="acme:acme", detected_modalities=[]
             )
@@ -964,4 +981,4 @@ async def test_orchestrator_modality_agents_config_offloaded(monkeypatch):
 
     ticks = await _ticks_during(_run)
     assert ticks >= 10, f"only {ticks} ticks — the agents-config read ran on the loop"
-    assert evidence == []
+    assert collected == [ModalityCoverage()]

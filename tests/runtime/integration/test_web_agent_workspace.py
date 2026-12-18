@@ -687,7 +687,8 @@ class TestResults:
             ]
         )
         expect(results.locator(".result-score")).to_have_text(["0.033", "0.820"])
-        expect(results.locator(".result-time")).to_have_text([" 1:05–1:11"])
+        expect(results.locator(".result-meta")).to_have_text(["1:05–1:11"])
+        expect(results.locator(".result-ids button")).to_have_text(["Ids", "Ids"])
         expect(results.get_by_role("group")).to_have_count(2)
         expect(results.get_by_role("group", name="Relevance of doc_7")).to_be_visible()
 

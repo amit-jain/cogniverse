@@ -11,6 +11,7 @@ from vespa.configuration.services import (
     document_api,
     document_processing,
     documents,
+    memory,
     node,
     nodes,
     redundancy,
@@ -23,6 +24,7 @@ from vespa.package import ApplicationPackage, Document, Schema, ServicesConfigur
 
 from cogniverse_vespa.vespa_schema_manager import (
     FEED_BLOCK_DISK_LIMIT,
+    FEED_BLOCK_MEMORY_LIMIT,
     FLUSH_COMPONENT_MAXAGE_S,
     build_services_config,
     services_tuning_current,
@@ -47,6 +49,7 @@ EXPECTED_SERVICES_XML = """<?xml version="1.0" encoding="UTF-8" ?>
     <tuning>
       <resource-limits>
         <disk>0.90</disk>
+        <memory>0.65</memory>
       </resource-limits>
     </tuning>
     <engine>
@@ -86,6 +89,7 @@ EXPECTED_SERVICES_XML_WITH_CALLER_DISK_LIMIT = """<?xml version="1.0" encoding="
     <tuning>
       <resource-limits>
         <disk>0.95</disk>
+        <memory>0.65</memory>
       </resource-limits>
     </tuning>
     <engine>
@@ -127,6 +131,10 @@ def test_feed_block_disk_limit_constant_is_0_90():
     assert FEED_BLOCK_DISK_LIMIT == 0.90
 
 
+def test_feed_block_memory_limit_constant_is_0_65():
+    assert FEED_BLOCK_MEMORY_LIMIT == 0.65
+
+
 def test_services_xml_renders_documents_disk_limit_and_flush_tuning():
     app_package = _package()
     app_package.services_config = build_services_config(app_package)
@@ -166,11 +174,46 @@ def test_caller_services_config_keeps_its_disk_limit_and_gains_flush_maxage():
     assert app_package.services_to_text == EXPECTED_SERVICES_XML_WITH_CALLER_DISK_LIMIT
 
 
+def test_caller_services_config_keeps_its_memory_limit_and_gains_the_disk_limit():
+    app_package = _package()
+    app_package.services_config = ServicesConfiguration(
+        application_name="cogniverse",
+        services_config=services(
+            container(id="cogniverse_container", version="1.0")(
+                search(), document_api(), document_processing()
+            ),
+            content(id="cogniverse_content", version="1.0")(
+                redundancy("1"),
+                documents(
+                    *[
+                        document(type=schema.name, mode="index")
+                        for schema in app_package.schemas
+                    ]
+                ),
+                nodes(node(distribution_key="0", hostalias="node1")),
+                tuning(resource_limits(memory("0.01"))),
+            ),
+            version="1.0",
+        ),
+    )
+    app_package.services_config = build_services_config(app_package)
+    assert app_package.services_to_text == EXPECTED_SERVICES_XML.replace(
+        "        <disk>0.90</disk>\n        <memory>0.65</memory>\n",
+        "        <memory>0.01</memory>\n        <disk>0.90</disk>\n",
+    )
+
+
 def test_services_tuning_current_only_for_the_tuning_this_build_sets():
     without_tuning = EXPECTED_SERVICES_XML.replace(
         "    <tuning>\n      <resource-limits>\n        <disk>0.90</disk>\n"
-        "      </resource-limits>\n    </tuning>\n",
+        "        <memory>0.65</memory>\n      </resource-limits>\n    </tuning>\n",
         "",
+    )
+    without_memory = EXPECTED_SERVICES_XML.replace(
+        "        <memory>0.65</memory>\n", ""
+    )
+    vespa_default_memory = EXPECTED_SERVICES_XML.replace(
+        "<memory>0.65</memory>", "<memory>0.80</memory>"
     )
     other_maxage = EXPECTED_SERVICES_XML.replace(
         "<maxage>1800</maxage>", "<maxage>111600</maxage>"
@@ -185,8 +228,12 @@ def test_services_tuning_current_only_for_the_tuning_this_build_sets():
             EXPECTED_SERVICES_XML,
             EXPECTED_SERVICES_XML_WITH_CALLER_DISK_LIMIT,
             without_tuning,
+            without_memory,
+            vespa_default_memory,
             other_maxage,
             no_content,
         )
-    ] == [True, False, False, False, False]
+    ] == [True, False, False, False, False, False, False]
     assert "<disk>" not in without_tuning
+    assert "<memory>" not in without_memory
+    assert "<disk>0.90</disk>" in without_memory

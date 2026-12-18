@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import timezone
 
-from cogniverse_finetuning.registry.models import AdapterMetadata
+from cogniverse_core.adapters.models import AdapterMetadata
 
 
 def test_default_created_at_is_tz_aware():
@@ -48,6 +48,8 @@ def test_fresh_and_loaded_records_are_comparable():
             "name": "n2",
             "version": "2",
             "base_model": "b",
+            "model_type": "llm",
+            "training_method": "sft",
             "created_at": "2026-01-01T00:00:00+00:00",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }

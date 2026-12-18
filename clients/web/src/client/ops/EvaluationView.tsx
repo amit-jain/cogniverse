@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Alert, Panel } from './common';
+import { Alert, Panel, useAction } from './common';
 import {
   EVALUATION_MAX_HOURS,
   createdDate,
   datasetOption,
+  goldenSetRows,
+  goldenSetSaved,
   markRetrieved,
   pairName,
   phoenixDatasetUrl,
+  saveGoldenSet,
   scoreTone,
   strategiesByProfile,
   successMatrix,
@@ -55,13 +58,72 @@ function GoldenSet({ tenant }: { tenant: string }) {
     `/admin/tenant/${seg(tenant)}/evaluation/golden?lookback_hours=${lookback}`,
   );
   return (
-    <Evaluation
-      title={`Golden set evaluation of ${tenant}`}
-      loaded={evaluation}
-      lookback={lookback}
-      onLookback={setLookback}
-      none={`No searches of the golden queries were recorded for tenant ${tenant} in the last ${lookback} hours.`}
-    />
+    <>
+      <Evaluation
+        title={`Golden set evaluation of ${tenant}`}
+        loaded={evaluation}
+        lookback={lookback}
+        onLookback={setLookback}
+        none={`No searches of the golden queries were recorded for tenant ${tenant} in the last ${lookback} hours.`}
+      />
+      <GoldenSetUpload tenant={tenant} onSaved={evaluation.refresh} />
+    </>
+  );
+}
+
+function GoldenSetUpload({ tenant, onSaved }: { tenant: string; onSaved: () => void }) {
+  const [chosen, setChosen] = useState<{ name: string; rows: unknown[] }>();
+  const [notice, setNotice] = useState('');
+  const reading = useAction();
+  const saving = useAction();
+  return (
+    <Panel title="Upload golden set">
+      <form
+        className="stacked-form"
+        aria-label="Upload golden set"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!chosen) return;
+          setNotice('');
+          saving.run(async () => {
+            setNotice(goldenSetSaved(await saveGoldenSet(tenant, chosen.rows)));
+            onSaved();
+          });
+        }}
+      >
+        <p className="muted">
+          A JSON array of rows, each a query, its expected_videos, the modality it is searched on and the set it is
+          scored in. Saving replaces the golden set the evaluation scores searches against.
+        </p>
+        <label>
+          Golden set file
+          <input
+            type="file"
+            accept="application/json,.json"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              setChosen(undefined);
+              setNotice('');
+              saving.clear();
+              if (file) reading.run(async () => setChosen({ name: file.name, rows: goldenSetRows(file.name, await file.text()) }));
+            }}
+          />
+        </label>
+        {chosen && (
+          <p className="muted">
+            {chosen.name} holds {chosen.rows.length} rows; saving makes them the golden set of {tenant}.
+          </p>
+        )}
+        <div className="inline-form">
+          <button type="submit" disabled={!chosen || saving.pending}>
+            {saving.pending ? 'Saving…' : 'Save golden set'}
+          </button>
+        </div>
+        {reading.error && <Alert>{reading.error}</Alert>}
+        {saving.error && <Alert>{saving.error}</Alert>}
+        {notice && <Alert tone="ok">{notice}</Alert>}
+      </form>
+    </Panel>
   );
 }
 

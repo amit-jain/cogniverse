@@ -45,8 +45,8 @@ class AgentInferrer:
         "DOCUMENT": "document_analysis",
         "IMAGE": "image_search",
         "AUDIO": "audio_analysis",
-        "CODE": "coding",
-        "WIKI": "document_analysis",
+        "CODE": "search",
+        "WIKI": "search",
     }
     SUPPORTED_MODALITIES = frozenset(REQUIRED_CAPABILITY_BY_MODALITY)
     WORKFLOW_COMPLEXITIES = frozenset({"simple", "moderate", "complex"})

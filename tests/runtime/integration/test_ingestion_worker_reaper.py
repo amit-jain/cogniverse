@@ -22,8 +22,8 @@ import time
 
 import pytest
 
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker import idempotency, queue, reaper, worker
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 
 pytestmark = [
     pytest.mark.integration,
@@ -135,7 +135,13 @@ async def _orphan_job(redis, config, *, ingest_id: str, sha: str, tenant: str):
         tenant_id=tenant,
         sha=sha,
     )
-    jobs = await queue.claim(redis, config.consumer_group, "dead-1", block_ms=1000)
+    jobs = await queue.claim(
+        redis,
+        config.consumer_group,
+        "dead-1",
+        terminal_ttl_seconds=config.idempotency_ttl,
+        block_ms=1000,
+    )
     assert [j.ingest_id for j in jobs] == [ingest_id]
     return jobs[0]
 
@@ -185,6 +191,36 @@ class TestReaperRecovery:
         events = [e for _, e in await queue.read_status_since(redis, ingest_id)]
         assert events[-1]["state"] == "complete"
         assert "cleanup_error" not in events[-1]
+
+    @pytest.mark.asyncio
+    async def test_a_sweep_without_a_processor_claims_nothing(self, redis):
+        """Orphans are re-driven only through the processor the caller passes;
+        a sweep without one is refused before any entry changes owner."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-1"
+        job = await _orphan_job(
+            redis,
+            config,
+            ingest_id="ing_noproc",
+            sha="sha_noproc",
+            tenant="acme:acme",
+        )
+
+        with pytest.raises(
+            TypeError,
+            match=r"^run_reaper_once\(\) missing 1 required keyword-only "
+            r"argument: 'processor'$",
+        ):
+            await reaper.run_reaper_once(redis, config, min_idle_ms=0)
+
+        pending = await redis.xpending_range(
+            queue.QUEUE_STREAM, config.consumer_group, "-", "+", 10
+        )
+        assert [
+            (entry["message_id"], entry["consumer"], entry["times_delivered"])
+            for entry in pending
+        ] == [(job.message_id, "dead-1", 1)]
+        assert await queue.get_active(redis, "acme:acme") == 1
 
     @pytest.mark.asyncio
     async def test_orphans_are_claimed_one_at_a_time(self, redis):
@@ -251,7 +287,9 @@ class TestReaperRecovery:
         await _orphan_job(redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant)
         # Dead worker's completed run: mark_done + clear_inflight +
         # decrement ran; only the ack failed.
-        await idempotency.mark_done(redis, sha, ingest_id, ttl_seconds=600)
+        await idempotency.mark_done(
+            redis, sha, ingest_id, ttl_seconds=600, tenant_id=tenant
+        )
         await idempotency.clear_inflight(redis, sha)
         await queue.decrement_active(redis, tenant)
         # A DIFFERENT job of the same tenant is still running and holds
@@ -275,6 +313,180 @@ class TestReaperRecovery:
         pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
         assert pending["pending"] == 0
         assert await queue.queue_depth(redis) == 0
+        # No run kept a terminal record, so the counts are unknown: the
+        # terminal says complete and carries no result.
+        unknown_result = {"state": "complete", "ingest_id": ingest_id}
+        assert [e for _, e in await queue.read_status_since(redis, ingest_id)] == [
+            unknown_result
+        ]
+        assert await queue.read_terminal_record(redis, ingest_id) == unknown_result
+
+    @pytest.mark.asyncio
+    async def test_reaper_settles_a_duplicate_with_the_completed_runs_result(
+        self, redis
+    ):
+        """A pending entry whose content another run already ingested settles
+        as complete with that run's recorded result and names the run, without
+        re-running or releasing a slot."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-1"
+        tenant, sha = "acme:acme", "sha_dup"
+        job = await _orphan_job(
+            redis, config, ingest_id="ing_dup", sha=sha, tenant=tenant
+        )
+        completed = {
+            "state": "complete",
+            "ingest_id": "ing_first",
+            "result": {
+                "video_id": "v",
+                "keyframes": 3,
+                "documents_fed": 7,
+                "chunks": 7,
+            },
+        }
+        await queue.publish_terminal_status(
+            redis,
+            "ing_first",
+            completed,
+            tenant_id=tenant,
+            record_ttl_seconds=600,
+        )
+        await idempotency.mark_done(
+            redis, sha, "ing_first", ttl_seconds=600, tenant_id=tenant
+        )
+
+        processed: list = []
+
+        async def _proc(j):
+            processed.append(j.ingest_id)
+            return {}
+
+        recovered = await reaper.run_reaper_once(
+            redis, config, min_idle_ms=0, processor=_proc
+        )
+
+        settled = {
+            "state": "complete",
+            "ingest_id": "ing_dup",
+            "completed_as": "ing_first",
+            "result": completed["result"],
+        }
+        assert (recovered, processed) == (1, [])
+        assert [e for _, e in await queue.read_status_since(redis, "ing_dup")] == [
+            settled
+        ]
+        assert await queue.read_terminal_record(redis, "ing_dup") == settled
+        assert await idempotency.get_done_ingest_id(redis, sha) == "ing_first"
+        assert await queue.get_active(redis, tenant) == 1
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+        assert job.ingest_id == "ing_dup"
+
+    @pytest.mark.asyncio
+    async def test_worker_killed_after_mark_done_is_settled_with_its_result(
+        self, redis, monkeypatch
+    ):
+        """The worker marked the run done and died before its terminal
+        published. The reaper publishes the run's own terminal event and
+        record from its stored settlement, with the exact result, releasing
+        the slot once and without re-running the pipeline."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-1"
+        tenant, sha, ingest_id = "acme:acme", "sha_killed", "ing_killed"
+        job = await _orphan_job(
+            redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant
+        )
+        # A DIFFERENT job of the same tenant holds one slot throughout.
+        await queue.increment_active(redis, tenant)
+        runs: list = []
+
+        async def _proc(j):
+            runs.append(j.ingest_id)
+            return {
+                "video_id": "v_killed",
+                "results": {
+                    "keyframes": {"keyframes": [{"id": 0}, {"id": 1}]},
+                    "embeddings": {"documents_fed": 5},
+                },
+            }
+
+        async def _killed(*args, **kwargs):
+            raise ConnectionError("pod killed before terminal publish")
+
+        with monkeypatch.context() as m:
+            m.setattr(queue, "settle_terminal_status", _killed)
+            with pytest.raises(ConnectionError, match="pod killed"):
+                await worker._process_job(redis, job, config, processor=_proc)
+
+        terminal = {
+            "state": "complete",
+            "ingest_id": ingest_id,
+            "result": {
+                "video_id": "v_killed",
+                "keyframes": 2,
+                "documents_fed": 5,
+                "chunks": 5,
+            },
+        }
+        assert await idempotency.get_done_ingest_id(redis, sha) == ingest_id
+        assert await queue.read_terminal_record(redis, ingest_id) is None
+        assert await queue.get_active(redis, tenant) == 2
+
+        recovered = await reaper.run_reaper_once(
+            redis, config, min_idle_ms=0, processor=_proc
+        )
+
+        assert (recovered, runs) == (1, [ingest_id])
+        events = [e for _, e in await queue.read_status_since(redis, ingest_id)]
+        assert [e["state"] for e in events] == ["running", "complete"]
+        assert events[-1] == terminal
+        assert await queue.read_terminal_record(redis, ingest_id) == terminal
+        assert await queue.read_settlement(redis, job.message_id) is None
+        assert await queue.get_active(redis, tenant) == 1
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+        assert await queue.queue_depth(redis) == 0
+
+    @pytest.mark.asyncio
+    async def test_concurrent_settles_of_one_job_publish_once_and_release_once(
+        self, redis
+    ):
+        """Concurrency invariant: the worker and reapers finishing the same
+        stored settlement at once publish one terminal event and release one
+        tenant slot between them."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-1"
+        tenant, sha, ingest_id = "acme:acme", "sha_race", "ing_race"
+        job = await _orphan_job(
+            redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant
+        )
+        await queue.increment_active(redis, tenant)
+        terminal = {
+            "state": "failed",
+            "ingest_id": ingest_id,
+            "error": "decode failed",
+            "error_type": "RuntimeError",
+        }
+        await queue.record_settlement(redis, job, terminal, ttl_seconds=600)
+
+        racers = 8
+        rendezvous = asyncio.Barrier(racers)
+
+        async def _settle():
+            await rendezvous.wait()
+            return await worker._finish_settlement(redis, job, config, terminal)
+
+        outcomes = await asyncio.gather(*(_settle() for _ in range(racers)))
+
+        assert sorted(outcomes) == [False] * (racers - 1) + [True]
+        assert [e for _, e in await queue.read_status_since(redis, ingest_id)] == [
+            terminal
+        ]
+        assert await queue.read_terminal_record(redis, ingest_id) == terminal
+        assert await queue.get_active(redis, tenant) == 1
+        assert await idempotency.get_done_ingest_id(redis, sha) is None
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
 
     @pytest.mark.asyncio
     async def test_reaper_leaves_live_recent_claims_alone(self, redis):
@@ -325,7 +537,11 @@ class TestReaperRecovery:
             sha=sha,
         )
         jobs = await queue.claim(
-            redis, config.consumer_group, config.consumer_id, block_ms=1000
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1000,
         )
         assert [j.ingest_id for j in jobs] == [ingest_id]
 
@@ -423,6 +639,123 @@ class TestReaperRecovery:
         assert events[-1]["state"] == "failed"
         assert events[-1]["error_type"] == "MaxDeliveriesExceeded"
         assert "abandoned after 4 deliveries" in events[-1]["error"]
+        assert await queue.read_terminal_record(redis, ingest_id) == {
+            "state": "failed",
+            "ingest_id": ingest_id,
+            "error": "abandoned after 4 deliveries without completing",
+            "error_type": "MaxDeliveriesExceeded",
+        }
+        record_pttl = await redis.pttl(f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}")
+        ttl_ms = config.idempotency_ttl * 1000
+        assert ttl_ms - 2_000 <= record_pttl <= ttl_ms, record_pttl
+
+    @pytest.mark.asyncio
+    async def test_concurrent_transient_failures_each_stay_pending_with_their_own_error(
+        self, redis
+    ):
+        """Four jobs whose pipelines fail on an outage at the same moment
+        each publish ``retrying`` with their own error and keep their own
+        PEL entry, tenant slot and in-flight marker; none is settled."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-transient"
+        await queue.ensure_consumer_group(redis, config.consumer_group)
+        ids = [f"ing_transient_{i}" for i in range(4)]
+        for i, ingest_id in enumerate(ids):
+            await idempotency.mark_inflight(
+                redis, f"sha_transient_{i}", ingest_id, ttl_seconds=600
+            )
+            await queue.increment_active(redis, f"acme:t{i}")
+            await queue.submit(
+                redis,
+                ingest_id=ingest_id,
+                source_url=f"s3://b/{ingest_id}.mp4",
+                profile="video",
+                tenant_id=f"acme:t{i}",
+                sha=f"sha_transient_{i}",
+            )
+        jobs = await queue.claim(
+            redis,
+            config.consumer_group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            count=4,
+            block_ms=1000,
+        )
+        assert sorted(j.ingest_id for j in jobs) == ids
+        all_running = asyncio.Barrier(4)
+
+        async def _asr_down(j):
+            await all_running.wait()
+            return {
+                "status": "failed",
+                "error": f"503 from ASR for {j.ingest_id}",
+                "transient": True,
+            }
+
+        await asyncio.gather(
+            *(worker._process_job(redis, j, config, processor=_asr_down) for j in jobs)
+        )
+
+        for i, ingest_id in enumerate(ids):
+            events = [e for _, e in await queue.read_status_since(redis, ingest_id)]
+            assert events[-1] == {
+                "state": "retrying",
+                "ingest_id": ingest_id,
+                "error": f"503 from ASR for {ingest_id}",
+                "error_type": "TransientIngestFailure",
+            }
+            assert await queue.get_active(redis, f"acme:t{i}") == 1
+            assert (
+                await redis.get(f"{idempotency.INFLIGHT_KEY_PREFIX}sha_transient_{i}")
+                == ingest_id
+            )
+            assert (
+                await idempotency.get_done_ingest_id(redis, f"sha_transient_{i}")
+                is None
+            )
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 4
+        assert await redis.keys(f"{worker.GRAPH_PENDING_KEY_PREFIX}*") == []
+
+    @pytest.mark.asyncio
+    async def test_a_transient_failure_is_dead_lettered_past_the_delivery_cap(
+        self, redis
+    ):
+        """An outage that never ends is retried, not looped forever: each
+        re-drive inside the cap runs the pipeline and lands ``retrying``, and
+        the sweep past the cap abandons the job to the dead stream with a
+        ``failed`` terminal and the tenant slot freed."""
+        config = worker.WorkerConfig()
+        config.consumer_id = "live-transient-cap"
+        config.reaper_max_deliveries = 3
+        tenant, sha, ingest_id = "acme:outage", "sha_outage", "ing_outage"
+        await _orphan_job(redis, config, ingest_id=ingest_id, sha=sha, tenant=tenant)
+        processed: list[str] = []
+
+        async def _asr_down(j):
+            processed.append(j.ingest_id)
+            return {"status": "failed", "error": "503 from ASR", "transient": True}
+
+        for _ in range(3):
+            assert (
+                await reaper.run_reaper_once(
+                    redis, config, min_idle_ms=0, processor=_asr_down
+                )
+                == 1
+            )
+
+        assert processed == [ingest_id, ingest_id]
+        states = [
+            e["state"] for _, e in await queue.read_status_since(redis, ingest_id)
+        ]
+        assert states == ["running", "retrying", "running", "retrying", "failed"]
+        dead = await redis.xrange(reaper.DEAD_STREAM)
+        assert [(f["ingest_id"], f["times_delivered"]) for _, f in dead] == [
+            (ingest_id, "4")
+        ]
+        assert await queue.get_active(redis, tenant) == 0
+        pending = await redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
 
     @pytest.mark.asyncio
     async def test_reaper_redrives_marked_graph_stage_past_delivery_cap(
@@ -927,15 +1260,15 @@ class TestReaperRecovery:
                 message_ids=[job.message_id],
             )
 
-        real_publish = queue.publish_status
+        real_publish = queue.publish_terminal_status
 
         async def _crash(*args, **kwargs):
             raise ConnectionError("pod killed before terminal publish")
 
-        monkeypatch.setattr(queue, "publish_status", _crash)
+        monkeypatch.setattr(queue, "publish_terminal_status", _crash)
         with pytest.raises(ConnectionError):
             await reaper._dead_letter(redis, config, job, 4)
-        monkeypatch.setattr(queue, "publish_status", real_publish)
+        monkeypatch.setattr(queue, "publish_terminal_status", real_publish)
 
         # Settle committed exactly once; entry still pending (no ack ran).
         assert len(await redis.xrange(reaper.DEAD_STREAM)) == 1
@@ -947,8 +1280,17 @@ class TestReaperRecovery:
 
         # Next sweep redelivers (bumping to 4 > cap): it must skip the settle
         # and only re-publish the terminal + ack.
-        recovered = await reaper.run_reaper_once(redis, config, min_idle_ms=0)
+        processed: list = []
+
+        async def _proc(job):
+            processed.append(job.ingest_id)
+            return {"status": "success", "video_id": job.ingest_id, "results": {}}
+
+        recovered = await reaper.run_reaper_once(
+            redis, config, min_idle_ms=0, processor=_proc
+        )
         assert recovered == 1
+        assert processed == []
         dead = await redis.xrange(reaper.DEAD_STREAM)
         assert len(dead) == 1, "crash-redelivery duplicated the dead entry"
         assert dead[0][1]["times_delivered"] == "4"
@@ -1111,7 +1453,7 @@ async def _dead_pods(redis, group: str, count: int) -> list[str]:
     incarnation: the group remembers every one of them forever."""
     names = [f"cogniverse-ingestor-{i:02d}" for i in range(count)]
     for name in names:
-        await queue.claim(redis, group, name, block_ms=1)
+        await queue.claim(redis, group, name, terminal_ttl_seconds=3600, block_ms=1)
     return names
 
 
@@ -1126,7 +1468,13 @@ class TestConsumerGroupHygiene:
         await _orphan_job(
             redis, config, ingest_id="ing_held", sha="sha_held", tenant="acme"
         )
-        await queue.claim(redis, group, config.consumer_id, block_ms=1)
+        await queue.claim(
+            redis,
+            group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1,
+        )
         assert len(await _consumer_names(redis, group)) == 67
         await asyncio.sleep(0.3)
 
@@ -1150,7 +1498,13 @@ class TestConsumerGroupHygiene:
         group = config.consumer_group
         await queue.ensure_consumer_group(redis, group)
         await _dead_pods(redis, group, 3)
-        await queue.claim(redis, group, config.consumer_id, block_ms=1)
+        await queue.claim(
+            redis,
+            group,
+            config.consumer_id,
+            terminal_ttl_seconds=config.idempotency_ttl,
+            block_ms=1,
+        )
 
         removed = await queue.prune_consumers(
             redis, group, keep=config.consumer_id, min_idle_ms=60_000
@@ -1211,7 +1565,7 @@ class TestConsumerGroupHygiene:
         async def prune(keep: str) -> list[str]:
             # Each replica's own name was seen just now: idle well under the
             # threshold, so neither replica drops the other.
-            await queue.claim(redis, group, keep, block_ms=1)
+            await queue.claim(redis, group, keep, terminal_ttl_seconds=3600, block_ms=1)
             await barrier.wait()
             return await queue.prune_consumers(redis, group, keep=keep, min_idle_ms=200)
 
@@ -1248,13 +1602,20 @@ class TestConsumerGroupHygiene:
         group = config.consumer_group
         await queue.ensure_consumer_group(redis, group)
         await _dead_pods(redis, group, 65)
-        await queue.claim(redis, group, "live-self", block_ms=1)
+        await queue.claim(
+            redis, group, "live-self", terminal_ttl_seconds=3600, block_ms=1
+        )
 
         async def measure(iterations: int) -> float:
             started = time.perf_counter()
             for _ in range(iterations):
                 await queue.autoclaim(
-                    redis, group, "live-self", min_idle_ms=60_000, count=10
+                    redis,
+                    group,
+                    "live-self",
+                    min_idle_ms=60_000,
+                    terminal_ttl_seconds=3600,
+                    count=10,
                 )
             return (time.perf_counter() - started) * 1000 / iterations
 

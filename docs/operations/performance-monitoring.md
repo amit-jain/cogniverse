@@ -102,6 +102,8 @@ flowchart TB
 | **video_colpali_smol500_mv_frame** | `TomoroAI/tomoro-colqwen3-embed-4b` | up to 1024 patches × 320-dim (float) / 40-dim (binary) | Variable | 4GB |
 | **video_colqwen_omni_mv_chunk_30s** | `TomoroAI/tomoro-colqwen3-embed-4b` | up to 1024 patches × 320-dim (float) / 40-dim (binary) | Variable | 4GB |
 | **video_embeddinggemma2_sv_chunk_6s** | `google/embeddinggemma-2` | 768 (single-vector) / 96-byte binary | Variable | 8Gi (pod limit) |
+| **video_embeddinggemma2_sv_chunk_30s** | `google/embeddinggemma-2` | 96-byte binary (single-vector) | Variable | 8Gi (pod limit) |
+| **image_embeddinggemma2_sv** | `google/embeddinggemma-2` | 96-byte binary (single-vector) | Variable | 8Gi (pod limit) |
 
 > **Note**: Inference times are hardware-dependent and vary based on input size. Both ColPali/ColQwen profiles share the same `TomoroAI/tomoro-colqwen3-embed-4b` model (patch-based multi-vector embeddings, `tensor<bfloat16>(patch{}, v[320])` float / `tensor<int8>(patch{}, v[40])` binary in the Vespa schema); they differ in keyframe-extraction vs 30-second-chunk sampling, not in model architecture. EmbeddingGemma 2 (`google/embeddinggemma-2`, served by `vllm_omni_embed`) produces one 768-dim vector per 6-second chunk from the chunk's frames (1 fps) and audio, in the same space as text, so a text query retrieves clips directly.
 
@@ -300,8 +302,8 @@ selection.
 
 ### Container Resources
 
-Values below are the `charts/cogniverse/values.yaml` defaults. All 23 agents
-(routing, search, image search, document, KG/reasoning, federation, research,
+Values below are the `charts/cogniverse/values.yaml` defaults. All 25 agents
+(routing, search, code and wiki search, image search, document, KG/reasoning, federation, research,
 coding, etc.) run inside the single `runtime` deployment via the unified
 agent dispatcher — there is no per-agent container or replica count.
 

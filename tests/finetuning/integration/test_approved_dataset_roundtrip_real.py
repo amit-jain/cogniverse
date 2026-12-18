@@ -10,8 +10,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
-import socket
 import subprocess
 import time
 from collections import Counter
@@ -189,12 +187,6 @@ def test_formatter_rejects_examples_that_cannot_produce_training_records(
         format_synthetic_sft([example], agent_type)
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def _signed_approved_record(item_id: str, record: dict) -> dict:
     reviewed_at = "2026-08-05T00:00:00+00:00"
     signed = {
@@ -234,49 +226,6 @@ def _signed_approved_record(item_id: str, record: dict) -> dict:
         canonical_json.encode("utf-8")
     ).hexdigest()
     return signed
-
-
-@pytest.fixture(scope="module")
-def approval_redis_url():
-    port = _free_port()
-    container_name = f"cogniverse-finetuning-approved-redis-{os.getpid()}-{port}"
-    result = subprocess.run(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--name",
-            container_name,
-            "--label",
-            f"cogniverse-test-owner-pid={os.getpid()}",
-            "-p",
-            f"{port}:6379",
-            "redis:7.4-alpine",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        pytest.fail(f"Failed to start Redis: {result.stderr}")
-
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        ping = subprocess.run(
-            ["docker", "exec", container_name, "redis-cli", "ping"],
-            capture_output=True,
-            text=True,
-        )
-        if ping.stdout.strip() == "PONG":
-            break
-        time.sleep(0.25)
-    else:
-        subprocess.run(["docker", "rm", "-f", container_name], capture_output=True)
-        pytest.fail("Redis did not become ready within 30 seconds")
-
-    try:
-        yield f"redis://127.0.0.1:{port}/0"
-    finally:
-        subprocess.run(["docker", "rm", "-f", container_name], capture_output=True)
 
 
 @pytest.fixture

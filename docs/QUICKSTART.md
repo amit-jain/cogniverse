@@ -33,8 +33,7 @@ export UV_NO_SYNC=1
 
 ```bash
 # Deploy the full stack (Vespa, Phoenix, LLM, Runtime, Web client) via k3d.
-# By default the LLM is vLLM gemma-4-e4b-it on ROCm hosts, Ollama gemma3:4b on
-# CPU and CUDA hosts.
+# The LLM is google/gemma-4-e4b-it served by the vLLM student pod.
 cogniverse up
 
 # Wait for services to be ready (~30 seconds). k3d's loadbalancer publishes
@@ -246,7 +245,7 @@ Via Telegram (after connecting the messaging gateway):
 /wiki lint            — Check wiki for orphan, stale, empty, or malformed pages
 ```
 
-Auto-filing triggers automatically when an interaction has 3+ extracted entities, comes from `detailed_report_agent` or `deep_research_agent`, or spans 4+ conversation turns. An orchestrated run is one interaction: it is filed once, after it finishes, and only when it succeeded.
+Auto-filing: A reply is filed in the wiki when it carries an answer written from cited items that leaves no part of the request unanswered and whose every sentence is supported by an item it cites, as judged by the router service. The page holds the answer and the ids of the items it cites; a question has one page, replaced when the question is answered again.
 
 ---
 
@@ -261,7 +260,8 @@ python -m cogniverse_runtime.quality_monitor_cli \
   --tenant-id quickstart \
   --runtime-url http://localhost:28000 \
   --phoenix-url http://localhost:26006 \
-  --llm-model qwen3:4b
+  --llm-base-url http://localhost:29010/v1 \
+  --llm-model google/gemma-4-e4b-it
 
 # Enabled by default in Helm (runtime.qualityMonitor.enabled: true)
 ```

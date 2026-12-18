@@ -31,7 +31,6 @@ from cogniverse_foundation.telemetry.config import (
     TelemetryConfig,
 )
 from cogniverse_foundation.telemetry.span_contract import RESULT_RELEVANCE
-from cogniverse_runtime.routers import tenant as tenant_router
 from cogniverse_sdk.interfaces.config_store import ConfigScope
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.e2e.batch_optimization import argo_phases_between
@@ -1075,7 +1074,9 @@ class TestIngestionView:
 
 
 class TestOptimizationRunsView:
-    def test_a_started_run_is_listed_with_argos_phase(self, page):
+    def test_a_started_run_is_listed_with_argos_phase(
+        self, page, deployed_optimize_modes
+    ):
         tenant_id = minted_tenant("webopt")
         mode = "gateway-thresholds"
         open_view(page, "optimization")
@@ -1086,7 +1087,7 @@ class TestOptimizationRunsView:
         ).to_be_visible(timeout=VIEW_TIMEOUT_MS)
         form = page.get_by_role("form", name="Start optimization")
         expect(form.get_by_label("Mode").locator("option")).to_have_text(
-            sorted(tenant_router._MANUAL_OPTIMIZE_MODES)
+            deployed_optimize_modes
         )
         form.get_by_label("Mode").select_option(mode)
         form.get_by_role("button", name="Start run").click()

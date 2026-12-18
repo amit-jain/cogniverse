@@ -169,7 +169,7 @@ class TestDSPyAgentIntegration:
         mock_llm_config = Mock()
         mock_endpoint = Mock()
         mock_endpoint.model = "test-model"
-        mock_endpoint.api_base = "http://localhost:11434"
+        mock_endpoint.api_base = "http://cogniverse-vllm-llm-student:8000"
         mock_llm_config.resolve.return_value = mock_endpoint
         mock_sys_config.get_llm_config.return_value = mock_llm_config
         mock_config.return_value = mock_sys_config
@@ -202,7 +202,7 @@ class TestDSPyAgentIntegration:
         mock_llm_config = Mock()
         mock_endpoint = Mock()
         mock_endpoint.model = "test-model"
-        mock_endpoint.api_base = "http://localhost:11434"
+        mock_endpoint.api_base = "http://cogniverse-vllm-llm-student:8000"
         mock_llm_config.resolve.return_value = mock_endpoint
         mock_sys_config.get_llm_config.return_value = mock_llm_config
         mock_config.return_value = mock_sys_config
@@ -259,7 +259,7 @@ class TestDSPyAgentOptimizer:
 
         endpoint_config = LLMEndpointConfig(
             model="smollm3:8b",
-            api_base="http://localhost:11434/v1",
+            api_base="http://cogniverse-vllm-llm-student:8000/v1",
         )
         result = optimizer.initialize_language_model(endpoint_config=endpoint_config)
 

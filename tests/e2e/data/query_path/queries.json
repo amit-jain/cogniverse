@@ -1,0 +1,7255 @@
+[
+ {
+  "id": "V01",
+  "kind": "single",
+  "query": "athlete spinning inside a netted cage before letting a discus go",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-6dz6tBH77I"
+   }
+  ]
+ },
+ {
+  "id": "V02",
+  "kind": "single",
+  "query": "track and field throw with a crowd on bleachers and dry hills behind",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-6dz6tBH77I"
+   }
+  ]
+ },
+ {
+  "id": "V03",
+  "kind": "single",
+  "query": "thrower in a white vest turning in a concrete circle",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-6dz6tBH77I"
+   }
+  ]
+ },
+ {
+  "id": "V04",
+  "kind": "single",
+  "query": "starting a campfire with sparks from a knife",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "V05",
+  "kind": "single",
+  "query": "guy in a yellow shirt says he will make fire the survival-show way",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "V06",
+  "kind": "single",
+  "query": "small flame catching in logs stacked on something blue",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "V07",
+  "kind": "single",
+  "query": "heavy barbell lifted overhead in a garage gym",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "V08",
+  "kind": "single",
+  "query": "lifter in knee sleeves lets the bar fall after holding it up",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "V09",
+  "kind": "single",
+  "query": "weightlifting next to a red door and a roller shutter",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "V10",
+  "kind": "single",
+  "query": "news report on injuries people get clearing snow",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "V11",
+  "kind": "single",
+  "query": "hospital doctor in a white coat warning about slipping on ice",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "V12",
+  "kind": "single",
+  "query": "someone digging out a car parked in a snowed-in driveway",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "V13",
+  "kind": "single",
+  "query": "advert for a product that cleans wood",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "V14",
+  "kind": "single",
+  "query": "hand rubbing a wooden table with a white cloth until it shines",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "V15",
+  "kind": "single",
+  "query": "white jug of polish held up by someone in a lab coat",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "V16",
+  "kind": "single",
+  "query": "motorbike rider wipes out on a small jump",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "V17",
+  "kind": "single",
+  "query": "yellow dirt bike going over in a sandy lot while boys watch",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "V18",
+  "kind": "single",
+  "query": "failed motocross jump filmed from behind a kid",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "V19",
+  "kind": "single",
+  "query": "man with no shirt rinsing something at a kitchen sink",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "V20",
+  "kind": "single",
+  "query": "who walks in on the man doing the washing-up",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "V21",
+  "kind": "single",
+  "query": "dim home video of someone at the kitchen tap",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "V22",
+  "kind": "single",
+  "query": "a guy teaching the right way to shovel a deep snowfall",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "V23",
+  "kind": "single",
+  "query": "chiropractor explains why you should not twist when you throw snow",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "V24",
+  "kind": "single",
+  "query": "man in a green cap leaning on a yellow-handled shovel talking to the camera",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "V25",
+  "kind": "single",
+  "query": "people playing kickball at night under floodlights",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "V26",
+  "kind": "single",
+  "query": "evening game on a baseball diamond with a red ball being kicked",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "V27",
+  "kind": "single",
+  "query": "amateur match in the dark with a song playing over it",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "V28",
+  "kind": "single",
+  "query": "high dive into an indoor pool from a platform",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "V29",
+  "kind": "single",
+  "query": "diver's showreel that ends with his contact details",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "V30",
+  "kind": "single",
+  "query": "someone jumping off a tall board filmed from the water's edge",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "V31",
+  "kind": "single",
+  "query": "man showing different ways to bounce a basketball in an empty gym",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_basketball_dribbling"
+   }
+  ]
+ },
+ {
+  "id": "V32",
+  "kind": "single",
+  "query": "dribbling drill with numbered style captions on screen",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_basketball_dribbling"
+   }
+  ]
+ },
+ {
+  "id": "V33",
+  "kind": "single",
+  "query": "fire burning in a ring of stones after dark",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_campfire_night"
+   }
+  ]
+ },
+ {
+  "id": "V34",
+  "kind": "single",
+  "query": "close view of flames in a round stone fire pit with nobody in shot",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_campfire_night"
+   }
+  ]
+ },
+ {
+  "id": "V35",
+  "kind": "single",
+  "query": "toddler in a blue woolly hat standing on a chair at the sink",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_child_dishes"
+   }
+  ]
+ },
+ {
+  "id": "V36",
+  "kind": "single",
+  "query": "small child scrubbing a pan with a sponge",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_child_dishes"
+   }
+  ]
+ },
+ {
+  "id": "V37",
+  "kind": "single",
+  "query": "players sweeping the ice in front of a sliding stone",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_curling"
+   }
+  ]
+ },
+ {
+  "id": "V38",
+  "kind": "single",
+  "query": "team in blue tops crouched around stones on a curling sheet",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_curling"
+   }
+  ]
+ },
+ {
+  "id": "V39",
+  "kind": "single",
+  "query": "grey computer-generated figure lifting a barbell from the floor",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_deadlift_animation"
+   }
+  ]
+ },
+ {
+  "id": "V40",
+  "kind": "single",
+  "query": "animated mannequin showing how a deadlift is done",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_deadlift_animation"
+   }
+  ]
+ },
+ {
+  "id": "V41",
+  "kind": "single",
+  "query": "cyclists riding over earth mounds on a wooded trail",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_dirt_jump_bikes"
+   }
+  ]
+ },
+ {
+  "id": "V42",
+  "kind": "single",
+  "query": "mountain bike getting air off a dirt ramp among trees",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_dirt_jump_bikes"
+   }
+  ]
+ },
+ {
+  "id": "V43",
+  "kind": "single",
+  "query": "dog running an obstacle course with its handler jogging alongside",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_dog_agility"
+   }
+  ]
+ },
+ {
+  "id": "V44",
+  "kind": "single",
+  "query": "dog clearing hurdles and a blue and yellow ramp on a grass field with tents",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_dog_agility"
+   }
+  ]
+ },
+ {
+  "id": "V45",
+  "kind": "single",
+  "query": "man in a blue shirt and cap shooting a bow in the bush",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_field_archery"
+   }
+  ]
+ },
+ {
+  "id": "V46",
+  "kind": "single",
+  "query": "archer drawing an arrow among gum trees",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_field_archery"
+   }
+  ]
+ },
+ {
+  "id": "V47",
+  "kind": "single",
+  "query": "glowing hot metal bar hammered on an anvil",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_forging"
+   }
+  ]
+ },
+ {
+  "id": "V48",
+  "kind": "single",
+  "query": "blacksmith bending an orange-hot rod with a hammer",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_forging"
+   }
+  ]
+ },
+ {
+  "id": "V49",
+  "kind": "single",
+  "query": "rowing boats racing on choppy open sea",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_gig_rowing"
+   }
+  ]
+ },
+ {
+  "id": "V50",
+  "kind": "single",
+  "query": "crews in long boats pulling oars through a swell",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_gig_rowing"
+   }
+  ]
+ },
+ {
+  "id": "V51",
+  "kind": "single",
+  "query": "rider in an orange jacket taking a grey horse over fences",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_horse_jumping"
+   }
+  ]
+ },
+ {
+  "id": "V52",
+  "kind": "single",
+  "query": "show jumping round on grass with striped poles",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_horse_jumping"
+   }
+  ]
+ },
+ {
+  "id": "V53",
+  "kind": "single",
+  "query": "someone who fell over at the ice rink being pulled back up",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_ice_rink_fall"
+   }
+  ]
+ },
+ {
+  "id": "V54",
+  "kind": "single",
+  "query": "friends helping a skater sitting on the ice get to their feet",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_ice_rink_fall"
+   }
+  ]
+ },
+ {
+  "id": "V55",
+  "kind": "single",
+  "query": "woman throwing a javelin at a stadium with trees behind",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_javelin"
+   }
+  ]
+ },
+ {
+  "id": "V56",
+  "kind": "single",
+  "query": "javelin run-up beside a red track during an athletics meet",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_javelin"
+   }
+  ]
+ },
+ {
+  "id": "V57",
+  "kind": "single",
+  "query": "single paddler in a kayak crossing a calm river",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kayaks"
+   }
+  ]
+ },
+ {
+  "id": "V58",
+  "kind": "single",
+  "query": "canoeist on flat green water with trees along the far bank",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kayaks"
+   }
+  ]
+ },
+ {
+  "id": "V59",
+  "kind": "single",
+  "query": "man lifting two kettlebells overhead in a gym with rings hanging from the ceiling",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kettlebell_jerk"
+   }
+  ]
+ },
+ {
+  "id": "V60",
+  "kind": "single",
+  "query": "double kettlebell clean and jerk demonstration by a window",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kettlebell_jerk"
+   }
+  ]
+ },
+ {
+  "id": "V61",
+  "kind": "single",
+  "query": "floured hands working a ball of dough on a wooden table",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kneading_dough"
+   }
+  ]
+ },
+ {
+  "id": "V62",
+  "kind": "single",
+  "query": "how to knead bread dough, close up on the hands",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kneading_dough"
+   }
+  ]
+ },
+ {
+  "id": "V63",
+  "kind": "single",
+  "query": "two workers shovelling deep snow on a city pavement seen from an upstairs window",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_montreal_snow_shovels"
+   }
+  ]
+ },
+ {
+  "id": "V64",
+  "kind": "single",
+  "query": "looking down on men clearing a snowed-in street by hand",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_montreal_snow_shovels"
+   }
+  ]
+ },
+ {
+  "id": "V65",
+  "kind": "single",
+  "query": "old black-and-white film of divers leaping from a tall tower into open water",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_platform_diving_newsreel"
+   }
+  ]
+ },
+ {
+  "id": "V66",
+  "kind": "single",
+  "query": "vintage newsreel of a diving contest with a crowd watching",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_platform_diving_newsreel"
+   }
+  ]
+ },
+ {
+  "id": "V67",
+  "kind": "single",
+  "query": "pole vaulter clearing the bar and landing on a blue mat at a packed stadium",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_pole_vault"
+   }
+  ]
+ },
+ {
+  "id": "V68",
+  "kind": "single",
+  "query": "pole vault attempt at a big athletics meeting with sponsor boards",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_pole_vault"
+   }
+  ]
+ },
+ {
+  "id": "V69",
+  "kind": "single",
+  "query": "potter shaping a clay bowl on a wheel he spins with his foot",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_pottery_wheel"
+   }
+  ]
+ },
+ {
+  "id": "V70",
+  "kind": "single",
+  "query": "wet clay pot being formed outdoors on a kick wheel",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_pottery_wheel"
+   }
+  ]
+ },
+ {
+  "id": "V71",
+  "kind": "single",
+  "query": "woman sanding a small pale carved figure by hand",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_sculpture_polish"
+   }
+  ]
+ },
+ {
+  "id": "V72",
+  "kind": "single",
+  "query": "carved statue being smoothed in a workshop full of carvings",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_sculpture_polish"
+   }
+  ]
+ },
+ {
+  "id": "V73",
+  "kind": "single",
+  "query": "female athlete in a blue and yellow kit putting the shot from a white circle",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_shot_put"
+   }
+  ]
+ },
+ {
+  "id": "V74",
+  "kind": "single",
+  "query": "shot put throw at a stadium with palm trees",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_shot_put"
+   }
+  ]
+ },
+ {
+  "id": "V75",
+  "kind": "single",
+  "query": "black-and-white skateboard clip under a bridge",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_skateboard_rail"
+   }
+  ]
+ },
+ {
+  "id": "V76",
+  "kind": "single",
+  "query": "skater jumping over a metal rail beneath an overpass",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_skateboard_rail"
+   }
+  ]
+ },
+ {
+  "id": "V77",
+  "kind": "single",
+  "query": "kids sliding down a snowy hill in a city park",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_sledding"
+   }
+  ]
+ },
+ {
+  "id": "V78",
+  "kind": "single",
+  "query": "children on sleds with apartment buildings behind bare trees",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_sledding"
+   }
+  ]
+ },
+ {
+  "id": "V79",
+  "kind": "single",
+  "query": "plough truck clearing a snowy road past a parked pickup",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_snow_plow"
+   }
+  ]
+ },
+ {
+  "id": "V80",
+  "kind": "single",
+  "query": "snow plow driving through a forest in winter",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_snow_plow"
+   }
+  ]
+ },
+ {
+  "id": "V81",
+  "kind": "single",
+  "query": "batter and umpire at the plate in a softball game on a red infield",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_softball"
+   }
+  ]
+ },
+ {
+  "id": "V82",
+  "kind": "single",
+  "query": "softball match with a team in red and white by the dugout",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_softball"
+   }
+  ]
+ },
+ {
+  "id": "V83",
+  "kind": "single",
+  "query": "street performer juggling clubs in front of a crowd",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_street_juggling"
+   }
+  ]
+ },
+ {
+  "id": "V84",
+  "kind": "single",
+  "query": "slow-motion juggler raised above onlookers in a city square",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_street_juggling"
+   }
+  ]
+ },
+ {
+  "id": "V85",
+  "kind": "single",
+  "query": "surfer riding a breaking wave filmed from the beach",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_surfing"
+   }
+  ]
+ },
+ {
+  "id": "V86",
+  "kind": "single",
+  "query": "people surfing small waves on a hazy sea",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_surfing"
+   }
+  ]
+ },
+ {
+  "id": "V87",
+  "kind": "single",
+  "query": "swimmer giving an interview poolside after his race",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_swimmer_interview"
+   }
+  ]
+ },
+ {
+  "id": "V88",
+  "kind": "single",
+  "query": "shirtless athlete talking into a microphone in front of sponsor logos",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_swimmer_interview"
+   }
+  ]
+ },
+ {
+  "id": "V89",
+  "kind": "single",
+  "query": "man pressing a white shirt with a steam iron on a worktable",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_tailor_ironing"
+   }
+  ]
+ },
+ {
+  "id": "V90",
+  "kind": "single",
+  "query": "tailor ironing cloth on a patterned table cover",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_tailor_ironing"
+   }
+  ]
+ },
+ {
+  "id": "V91",
+  "kind": "single",
+  "query": "gymnasts somersaulting off a mini trampoline in a sports hall",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_trampette"
+   }
+  ]
+ },
+ {
+  "id": "V92",
+  "kind": "single",
+  "query": "tumbling display where performers flip one after another onto a mat",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_trampette"
+   }
+  ]
+ },
+ {
+  "id": "L01",
+  "kind": "look_alike",
+  "query": "doctor indoors in a white coat talks about shovelling injuries",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   },
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "L02",
+  "kind": "look_alike",
+  "query": "doctor standing in the snow shows how to lift with the knees",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   },
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "L03",
+  "kind": "look_alike",
+  "query": "snow being cleared around parked cars, several different people",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   },
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "L04",
+  "kind": "look_alike",
+  "query": "one man alone with a shovel by a stone wall",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   },
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "M01",
+  "kind": "multi_part",
+  "query": "what is the weightlifter wearing, and what does he do with the bar",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ],
+  "answer_contains": [
+   "black polo",
+   "drops"
+  ]
+ },
+ {
+  "id": "M02",
+  "kind": "multi_part",
+  "query": "in the snow clips, which one has a car and which one has a man talking to the camera",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   },
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ],
+  "answer_contains": []
+ },
+ {
+  "id": "M03",
+  "kind": "multi_part",
+  "query": "what does the man use to start the fire and what colour is his shirt",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ],
+  "answer_contains": [
+   "knife",
+   "yellow"
+  ]
+ },
+ {
+  "id": "M04",
+  "kind": "multi_part",
+  "query": "what product is being advertised and what is it used on",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ],
+  "answer_contains": [
+   "furniture polish",
+   "table"
+  ]
+ },
+ {
+  "id": "M05",
+  "kind": "multi_part",
+  "query": "what does the chiropractor say to do with your knees, and what should you never do",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ],
+  "answer_contains": [
+   "bend",
+   "twist"
+  ]
+ },
+ {
+  "id": "M06",
+  "kind": "multi_part",
+  "query": "what game is being played at night and what colour is the ball",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-uJnucdW6DY"
+   }
+  ],
+  "answer_contains": [
+   "kickball",
+   "red"
+  ]
+ },
+ {
+  "id": "M07",
+  "kind": "multi_part",
+  "query": "what is the diver's name and where is he diving",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ],
+  "answer_contains": [
+   "Navratil",
+   "pool"
+  ]
+ },
+ {
+  "id": "M08",
+  "kind": "multi_part",
+  "query": "where do most shovelling injuries happen and what kind of doctor is interviewed",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ],
+  "answer_contains": [
+   "home",
+   "emergency"
+  ]
+ },
+ {
+  "id": "G01",
+  "kind": "vague",
+  "query": "man",
+  "source": "video",
+  "expected": []
+ },
+ {
+  "id": "G02",
+  "kind": "vague",
+  "query": "outside",
+  "source": "video",
+  "expected": []
+ },
+ {
+  "id": "G03",
+  "kind": "vague",
+  "query": "sports",
+  "source": "video",
+  "expected": []
+ },
+ {
+  "id": "G04",
+  "kind": "vague",
+  "query": "snow",
+  "source": "video",
+  "expected": []
+ },
+ {
+  "id": "G05",
+  "kind": "vague",
+  "query": "someone using their hands",
+  "source": "video",
+  "expected": []
+ },
+ {
+  "id": "N01",
+  "kind": "single",
+  "query": "what memory limit does the router sidecar get",
+  "source": "document",
+  "expected": [
+   {
+    "item": "models-and-inference",
+    "must_contain": "4224Mi"
+   }
+  ]
+ },
+ {
+  "id": "N02",
+  "kind": "single",
+  "query": "how do I check whether serving is paused",
+  "source": "document",
+  "expected": [
+   {
+    "item": "argo-workflows",
+    "must_contain": "serving-pause-check"
+   }
+  ]
+ },
+ {
+  "id": "N03",
+  "kind": "single",
+  "query": "why shouldn't backups sit in the same place as the live data",
+  "source": "document",
+  "expected": [
+   {
+    "item": "persistence-and-backup",
+    "must_contain": "same failure domain"
+   }
+  ]
+ },
+ {
+  "id": "N04",
+  "kind": "single",
+  "query": "where does the object store's data end up on my laptop",
+  "source": "document",
+  "expected": [
+   {
+    "item": "persistence-and-backup",
+    "must_contain": "~/.local/share/cogniverse/minio"
+   }
+  ]
+ },
+ {
+  "id": "N05",
+  "kind": "single",
+  "query": "how often should we practise restoring a backup",
+  "source": "document",
+  "expected": [
+   {
+    "item": "persistence-and-backup",
+    "must_contain": "recommended quarterly"
+   }
+  ]
+ },
+ {
+  "id": "N06",
+  "kind": "single",
+  "query": "how much heap does the Vespa config server get",
+  "source": "document",
+  "expected": [
+   {
+    "item": "troubleshooting",
+    "must_contain": "-Xms128m -Xmx2g"
+   }
+  ]
+ },
+ {
+  "id": "N07",
+  "kind": "single",
+  "query": "Vespa says ready after a restart but queries keep failing",
+  "source": "document",
+  "expected": [
+   {
+    "item": "troubleshooting",
+    "must_contain": "transactionlog.replay.start"
+   }
+  ]
+ },
+ {
+  "id": "N08",
+  "kind": "single",
+  "query": "runtime pod has been 0/1 for ten minutes, should I delete it",
+  "source": "document",
+  "expected": [
+   {
+    "item": "troubleshooting",
+    "must_contain": "restarts schema convergence from zero"
+   }
+  ]
+ },
+ {
+  "id": "N09",
+  "kind": "single",
+  "query": "when does an ingestion job get moved to the dead queue",
+  "source": "document",
+  "expected": [
+   {
+    "item": "troubleshooting",
+    "must_contain": "INGEST_REAPER_MAX_DELIVERIES"
+   }
+  ]
+ },
+ {
+  "id": "N10",
+  "kind": "single",
+  "query": "what happens to a tenant id with no colon when schema names are built",
+  "source": "document",
+  "expected": [
+   {
+    "item": "multi-tenant-ops",
+    "must_contain": "`\"acme\"` → `\"acme:acme\"`"
+   }
+  ]
+ },
+ {
+  "id": "N11",
+  "kind": "single",
+  "query": "a schema is deployed and registered but its tenant is gone, what is that called",
+  "source": "document",
+  "expected": [
+   {
+    "item": "multi-tenant-ops",
+    "must_contain": "tenant-orphan"
+   }
+  ]
+ },
+ {
+  "id": "N12",
+  "kind": "single",
+  "query": "how many queries can one classify request carry",
+  "source": "document",
+  "expected": [
+   {
+    "item": "models-and-inference",
+    "must_contain": "CLASSIFY_MAX_QUERIES"
+   }
+  ]
+ },
+ {
+  "id": "N13",
+  "kind": "single",
+  "query": "how often is the approval dataset lock renewed",
+  "source": "document",
+  "expected": [
+   {
+    "item": "approval-workflow",
+    "must_contain": "one third of its duration"
+   }
+  ]
+ },
+ {
+  "id": "N14",
+  "kind": "single",
+  "query": "how are the heuristic and learned reranker scores combined",
+  "source": "document",
+  "expected": [
+   {
+    "item": "search-reranking",
+    "must_contain": "Weighted Ensemble"
+   }
+  ]
+ },
+ {
+  "id": "N15",
+  "kind": "single",
+  "query": "is sending each agent's LLM calls to a different endpoint switched on out of the box",
+  "source": "document",
+  "expected": [
+   {
+    "item": "configuration",
+    "must_contain": "SemanticRouterConfig.enabled = False"
+   }
+  ]
+ },
+ {
+  "id": "N16",
+  "kind": "single",
+  "query": "how many tenants' telemetry providers stay in memory at once",
+  "source": "document",
+  "expected": [
+   {
+    "item": "configuration",
+    "must_contain": "max_cached_tenants"
+   }
+  ]
+ },
+ {
+  "id": "N17",
+  "kind": "single",
+  "query": "which of the knowledge-graph and reasoning agents is on without me enabling it",
+  "source": "document",
+  "expected": [
+   {
+    "item": "configuration",
+    "must_contain": "one exception in that group"
+   }
+  ]
+ },
+ {
+  "id": "N18",
+  "kind": "single",
+  "query": "how do tests get spans exported straight away instead of in batches",
+  "source": "document",
+  "expected": [
+   {
+    "item": "configuration",
+    "must_contain": "use_sync_export"
+   }
+  ]
+ },
+ {
+  "id": "N19",
+  "kind": "single",
+  "query": "when I list cache keys, do I see what is in the second tier too",
+  "source": "document",
+  "expected": [
+   {
+    "item": "cache",
+    "must_contain": "does not merge keys across tiers"
+   }
+  ]
+ },
+ {
+  "id": "N20",
+  "kind": "single",
+  "query": "what file name does a cached keyframe entry get on disk",
+  "source": "document",
+  "expected": [
+   {
+    "item": "cache",
+    "must_contain": "k<base64url-full-key>.pkl"
+   }
+  ]
+ },
+ {
+  "id": "N21",
+  "kind": "single",
+  "query": "example call that asks for five batches of generated profile data",
+  "source": "document",
+  "expected": [
+   {
+    "item": "synthetic",
+    "must_contain": "num_batches=5"
+   }
+  ]
+ },
+ {
+  "id": "N22",
+  "kind": "single",
+  "query": "are Paris and paris kept as two entities when routing examples are generated",
+  "source": "document",
+  "expected": [
+   {
+    "item": "synthetic",
+    "must_contain": "deduplicated case-insensitively"
+   }
+  ]
+ },
+ {
+  "id": "N23",
+  "kind": "single",
+  "query": "my adapter is not under the training output folder, what does the upload do",
+  "source": "document",
+  "expected": [
+   {
+    "item": "finetuning",
+    "must_contain": "outside a run directory"
+   }
+  ]
+ },
+ {
+  "id": "N24",
+  "kind": "single",
+  "query": "where is the open router corpus cached when I load it",
+  "source": "document",
+  "expected": [
+   {
+    "item": "finetuning",
+    "must_contain": "outputs/open_router_corpus"
+   }
+  ]
+ },
+ {
+  "id": "N25",
+  "kind": "single",
+  "query": "what does the gateway do with a query that shows no sign of any modality",
+  "source": "document",
+  "expected": [
+   {
+    "item": "routing",
+    "must_contain": "never guessed"
+   }
+  ]
+ },
+ {
+  "id": "N26",
+  "kind": "single",
+  "query": "does the gateway spend an LLM call to judge how complex a query is",
+  "source": "document",
+  "expected": [
+   {
+    "item": "routing",
+    "must_contain": "never calls an LLM"
+   }
+  ]
+ },
+ {
+  "id": "N27",
+  "kind": "single",
+  "query": "how many spans does the annotation agent take in one run",
+  "source": "document",
+  "expected": [
+   {
+    "item": "routing",
+    "must_contain": "max_annotations_per_run=50"
+   }
+  ]
+ },
+ {
+  "id": "N28",
+  "kind": "single",
+  "query": "how long are maintenance logs kept before the cleanup job removes them",
+  "source": "document",
+  "expected": [
+   {
+    "item": "argo-workflows",
+    "must_contain": "logRetentionDays"
+   }
+  ]
+ },
+ {
+  "id": "N29",
+  "kind": "single",
+  "query": "how do I count how many distinct videos a tenant holds in one profile",
+  "source": "document",
+  "expected": [
+   {
+    "item": "search-reranking",
+    "must_contain": "count_sources("
+   }
+  ]
+ },
+ {
+  "id": "N30",
+  "kind": "single",
+  "query": "how long can the topic be before routing generation cuts it",
+  "source": "document",
+  "expected": [
+   {
+    "item": "synthetic",
+    "must_contain": "truncates the extracted topic to 20 words"
+   }
+  ]
+ },
+ {
+  "id": "C01",
+  "kind": "single",
+  "query": "where is the search rewrite time budget defined",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "QUERY_REWRITE_BUDGET_S ="
+   }
+  ]
+ },
+ {
+  "id": "C02",
+  "kind": "single",
+  "query": "function that decides which field search results are merged on",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "def result_fusion_field"
+   }
+  ]
+ },
+ {
+  "id": "C03",
+  "kind": "single",
+  "query": "where is the cap on queries per classify request set",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gliclass.py",
+    "unit": "CLASSIFY_MAX_QUERIES = 16"
+   }
+  ]
+ },
+ {
+  "id": "C04",
+  "kind": "single",
+  "query": "function that decides whether a newly trained adapter replaces the served one",
+  "source": "code",
+  "expected": [
+   {
+    "item": "promotion.py",
+    "unit": "def decide_promotion"
+   }
+  ]
+ },
+ {
+  "id": "C05",
+  "kind": "single",
+  "query": "how is a query sorted into phrase, question or description",
+  "source": "code",
+  "expected": [
+   {
+    "item": "router_vocabulary.py",
+    "unit": "def query_style"
+   }
+  ]
+ },
+ {
+  "id": "C06",
+  "kind": "single",
+  "query": "what text is put in front of every query before the router sees it",
+  "source": "code",
+  "expected": [
+   {
+    "item": "router_vocabulary.py",
+    "unit": "ROUTER_QUERY_PREFIX ="
+   }
+  ]
+ },
+ {
+  "id": "C07",
+  "kind": "single",
+  "query": "table that maps a simple image search to its agent",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gateway_agent.py",
+    "unit": "SIMPLE_ROUTE_MAP: Dict"
+   }
+  ]
+ },
+ {
+  "id": "C08",
+  "kind": "single",
+  "query": "which kinds of YAML documents are kept when workflows are deployed",
+  "source": "code",
+  "expected": [
+   {
+    "item": "argo.py",
+    "unit": "def filter_workflow_templates"
+   }
+  ]
+ },
+ {
+  "id": "C09",
+  "kind": "single",
+  "query": "where is the Argo install manifest downloaded from",
+  "source": "code",
+  "expected": [
+   {
+    "item": "argo.py",
+    "unit": "ARGO_INSTALL_URL ="
+   }
+  ]
+ },
+ {
+  "id": "C10",
+  "kind": "single",
+  "query": "lookup order for a secret that can go by two variable names",
+  "source": "code",
+  "expected": [
+   {
+    "item": "secrets.py",
+    "unit": "def read_secret"
+   }
+  ]
+ },
+ {
+  "id": "C11",
+  "kind": "single",
+  "query": "parse one line of a .env file for a given variable",
+  "source": "code",
+  "expected": [
+   {
+    "item": "secrets.py",
+    "unit": "def _value_from_env_line"
+   }
+  ]
+ },
+ {
+  "id": "C12",
+  "kind": "single",
+  "query": "create the Hugging Face token secret in the cluster",
+  "source": "code",
+  "expected": [
+   {
+    "item": "secrets.py",
+    "unit": "def sync_hf_token_to_cluster"
+   }
+  ]
+ },
+ {
+  "id": "C13",
+  "kind": "single",
+  "query": "reshape a backend hit so clients do not depend on Vespa field names",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "def _format_public_result"
+   }
+  ]
+ },
+ {
+  "id": "C14",
+  "kind": "single",
+  "query": "what reason is reported when one leg of a search times out",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "def _degraded_reason"
+   }
+  ]
+ },
+ {
+  "id": "C15",
+  "kind": "single",
+  "query": "merge results from several profiles by reciprocal rank",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "def _fuse_results_rrf"
+   }
+  ]
+ },
+ {
+  "id": "C16",
+  "kind": "single",
+  "query": "turn a start and end date into a timestamp range filter",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "def _build_date_filter"
+   }
+  ]
+ },
+ {
+  "id": "C17",
+  "kind": "single",
+  "query": "what the search does when the rewrite model is not serving",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "def _rewrite_skipped"
+   }
+  ]
+ },
+ {
+  "id": "C18",
+  "kind": "single",
+  "query": "error for a query encoder that cannot handle video",
+  "source": "code",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "class EncoderCapabilityError"
+   }
+  ]
+ },
+ {
+  "id": "C19",
+  "kind": "single",
+  "query": "work out which modalities a tenant can be searched in",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gateway_agent.py",
+    "unit": "def served_modalities"
+   }
+  ]
+ },
+ {
+  "id": "C20",
+  "kind": "single",
+  "query": "when does the router answer with its top two indexes instead of one",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gateway_agent.py",
+    "unit": "def decide_index"
+   }
+  ]
+ },
+ {
+  "id": "C21",
+  "kind": "single",
+  "query": "reject a threshold that is NaN, a bool or out of range",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gateway_agent.py",
+    "unit": "def _validate_threshold"
+   }
+  ]
+ },
+ {
+  "id": "C22",
+  "kind": "single",
+  "query": "name of the directory a training run creates",
+  "source": "code",
+  "expected": [
+   {
+    "item": "orchestrator.py",
+    "unit": "def _run_directory_name"
+   }
+  ]
+ },
+ {
+  "id": "C23",
+  "kind": "single",
+  "query": "exception for generated training data still waiting for a person to approve it",
+  "source": "code",
+  "expected": [
+   {
+    "item": "orchestrator.py",
+    "unit": "class SyntheticApprovalPending"
+   }
+  ]
+ },
+ {
+  "id": "C24",
+  "kind": "single",
+  "query": "check that an approved entity record has a query",
+  "source": "code",
+  "expected": [
+   {
+    "item": "orchestrator.py",
+    "unit": "def _validate_entity_record"
+   }
+  ]
+ },
+ {
+  "id": "C25",
+  "kind": "single",
+  "query": "refuse to start a tenant's router training from another tenant's adapter",
+  "source": "code",
+  "expected": [
+   {
+    "item": "orchestrator.py",
+    "unit": "def _shared_router_adapter"
+   }
+  ]
+ },
+ {
+  "id": "C26",
+  "kind": "single",
+  "query": "how many CPUs does the container quota give the classifier",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gliclass.py",
+    "unit": "def cpu_quota_threads"
+   }
+  ]
+ },
+ {
+  "id": "C27",
+  "kind": "single",
+  "query": "download an adapter from object storage and check its files before loading",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gliclass.py",
+    "unit": "def fetch_adapter"
+   }
+  ]
+ },
+ {
+  "id": "C28",
+  "kind": "single",
+  "query": "error raised when the adapter a request names cannot be loaded",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gliclass.py",
+    "unit": "class AdapterUnavailable"
+   }
+  ]
+ },
+ {
+  "id": "C29",
+  "kind": "single",
+  "query": "p-value of a sign test from wins and losses",
+  "source": "code",
+  "expected": [
+   {
+    "item": "promotion.py",
+    "unit": "def _one_sided_sign_p"
+   }
+  ]
+ },
+ {
+  "id": "C30",
+  "kind": "single",
+  "query": "compute the router's thresholds from holdout predictions",
+  "source": "code",
+  "expected": [
+   {
+    "item": "promotion.py",
+    "unit": "def router_thresholds"
+   }
+  ]
+ },
+ {
+  "id": "W01",
+  "kind": "single",
+  "query": "which snow video did we choose for the safety reel",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_safety_reel",
+    "must_contain": "chosen over the news report"
+   }
+  ]
+ },
+ {
+  "id": "W02",
+  "kind": "single",
+  "query": "how much of the shovelling demonstration are we keeping",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_safety_reel",
+    "must_contain": "first 40 seconds"
+   }
+  ]
+ },
+ {
+  "id": "W03",
+  "kind": "single",
+  "query": "agreed caption for the discus throw",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_discus_caption",
+    "must_contain": "Eight seconds in the cage"
+   }
+  ]
+ },
+ {
+  "id": "W04",
+  "kind": "single",
+  "query": "why can't we say where the discus clip was filmed",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_discus_caption",
+    "must_contain": "location is unconfirmed"
+   }
+  ]
+ },
+ {
+  "id": "W05",
+  "kind": "single",
+  "query": "are we allowed to show the campfire clip outside the company",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_fire_clip_rights",
+    "must_contain": "internal training only"
+   }
+  ]
+ },
+ {
+  "id": "W06",
+  "kind": "single",
+  "query": "what did legal want cut from the fire clip",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_fire_clip_rights",
+    "must_contain": "first four seconds"
+   }
+  ]
+ },
+ {
+  "id": "W07",
+  "kind": "single",
+  "query": "why does the kickball clip play without sound",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_kickball_music",
+    "must_contain": "commercial music with no licence"
+   }
+  ]
+ },
+ {
+  "id": "W08",
+  "kind": "single",
+  "query": "what caption goes on the night kickball video",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_kickball_music",
+    "must_contain": "Thursday league, under the lights"
+   }
+  ]
+ },
+ {
+  "id": "W09",
+  "kind": "single",
+  "query": "who did we write to about the diving reel",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_diver_contact",
+    "must_contain": "diver's agent"
+   }
+  ]
+ },
+ {
+  "id": "W10",
+  "kind": "single",
+  "query": "when should we hear back about the diver's showreel",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_diver_contact",
+    "must_contain": "ten working days"
+   }
+  ]
+ },
+ {
+  "id": "W11",
+  "kind": "single",
+  "query": "what tags did the polish advert end up with",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_polish_advert_tags",
+    "must_contain": "'product demo' and 'household'"
+   }
+  ]
+ },
+ {
+  "id": "W12",
+  "kind": "single",
+  "query": "is the person in the lab coat treated as an expert",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_polish_advert_tags",
+    "must_contain": "counts as an actor"
+   }
+  ]
+ },
+ {
+  "id": "W13",
+  "kind": "single",
+  "query": "what lift did the coach say the barbell clip shows",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_barbell_coach_note",
+    "must_contain": "clean and jerk with a soft lockout"
+   }
+  ]
+ },
+ {
+  "id": "W14",
+  "kind": "single",
+  "query": "can the barbell clip be used to teach good technique",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_barbell_coach_note",
+    "must_contain": "dropping the bar safely"
+   }
+  ]
+ },
+ {
+  "id": "W15",
+  "kind": "single",
+  "query": "what age rating did the dirt-bike crash get",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_dirtbike_rating",
+    "must_contain": "rated 12+"
+   }
+  ]
+ },
+ {
+  "id": "W16",
+  "kind": "single",
+  "query": "can the motorbike fall go on the children's channel",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_dirtbike_rating",
+    "must_contain": "nobody is shown checking on him"
+   }
+  ]
+ },
+ {
+  "id": "W17",
+  "kind": "single",
+  "query": "why don't customers see the kitchen sink clip",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_kitchen_clip_hidden",
+    "must_contain": "could not be asked for consent"
+   }
+  ]
+ },
+ {
+  "id": "W18",
+  "kind": "single",
+  "query": "is the kitchen clip still in the test corpus",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_kitchen_clip_hidden",
+    "must_contain": "hidden from customer demos"
+   }
+  ]
+ },
+ {
+  "id": "W19",
+  "kind": "single",
+  "query": "how long did the object store take to restore in the last drill",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_restore_drill",
+    "must_contain": "41 minutes"
+   }
+  ]
+ },
+ {
+  "id": "W20",
+  "kind": "single",
+  "query": "when is the next restore drill",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_restore_drill",
+    "must_contain": "booked for December"
+   }
+  ]
+ },
+ {
+  "id": "W21",
+  "kind": "single",
+  "query": "since when has the pilot tenant had the index router on",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_pilot_router_rollout",
+    "must_contain": "from 2 June"
+   }
+  ]
+ },
+ {
+  "id": "W22",
+  "kind": "single",
+  "query": "when does the pilot tenant get its own adapter",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_pilot_router_rollout",
+    "must_contain": "500 approved examples"
+   }
+  ]
+ },
+ {
+  "id": "W23",
+  "kind": "single",
+  "query": "how much slower was search with the reranker in the handbook trial",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "about 180 ms"
+   }
+  ]
+ },
+ {
+  "id": "W24",
+  "kind": "single",
+  "query": "did we leave reranking on for images after the trial",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "off for images"
+   }
+  ]
+ },
+ {
+  "id": "W25",
+  "kind": "single",
+  "query": "why did eleven jobs end up dead last week",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_dead_queue_cause",
+    "must_contain": "one corrupt MP4"
+   }
+  ]
+ },
+ {
+  "id": "W26",
+  "kind": "single",
+  "query": "what did we do about the jobs that kept crashing the worker",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_dead_queue_cause",
+    "must_contain": "jobs were resubmitted"
+   }
+  ]
+ },
+ {
+  "id": "W27",
+  "kind": "single",
+  "query": "what is the legal team's tenant called",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_legal_tenant",
+    "must_contain": "northwind:legal"
+   }
+  ]
+ },
+ {
+  "id": "W28",
+  "kind": "single",
+  "query": "does the legal team have video search",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_legal_tenant",
+    "must_contain": "No video profile was enabled"
+   }
+  ]
+ },
+ {
+  "id": "W29",
+  "kind": "single",
+  "query": "who produced the snow shovelling injuries report",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_snow_report_origin",
+    "must_contain": "hospital press office"
+   }
+  ]
+ },
+ {
+  "id": "W30",
+  "kind": "single",
+  "query": "what kind of doctor is in the snow report, according to our notes on its origin",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_snow_report_origin",
+    "must_contain": "emergency physician"
+   }
+  ]
+ },
+ {
+  "id": "A01",
+  "kind": "single",
+  "query": "voice explaining how to shovel snow without hurting your back",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shovel_advice"
+   }
+  ]
+ },
+ {
+  "id": "A02",
+  "kind": "single",
+  "query": "recording of a chiropractor saying to bend your knees and never twist",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shovel_advice"
+   }
+  ]
+ },
+ {
+  "id": "A03",
+  "kind": "single",
+  "query": "spoken report about people getting hurt clearing snow",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_snow_injuries_report"
+   }
+  ]
+ },
+ {
+  "id": "A04",
+  "kind": "single",
+  "query": "doctor's voice on slips and heart strain while shovelling",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_snow_injuries_report"
+   }
+  ]
+ },
+ {
+  "id": "A05",
+  "kind": "single",
+  "query": "man announcing he will light a fire the survival-show way",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fire_start"
+   }
+  ]
+ },
+ {
+  "id": "A06",
+  "kind": "single",
+  "query": "someone shouting that they have fire",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fire_start"
+   }
+  ]
+ },
+ {
+  "id": "A07",
+  "kind": "single",
+  "query": "church bell ringing in a narrow street",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_church_bell"
+   }
+  ]
+ },
+ {
+  "id": "A08",
+  "kind": "single",
+  "query": "a single bell tolling",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_church_bell"
+   }
+  ]
+ },
+ {
+  "id": "A09",
+  "kind": "single",
+  "query": "steam train whistling as it passes in the distance",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_steam_train"
+   }
+  ]
+ },
+ {
+  "id": "A10",
+  "kind": "single",
+  "query": "old locomotive going by at speed",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_steam_train"
+   }
+  ]
+ },
+ {
+  "id": "A11",
+  "kind": "single",
+  "query": "audience clapping at the end of a small classical concert",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "A12",
+  "kind": "single",
+  "query": "applause in a recital hall",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "A13",
+  "kind": "single",
+  "query": "thunder rumbling in early summer",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_june_thunder"
+   }
+  ]
+ },
+ {
+  "id": "A14",
+  "kind": "single",
+  "query": "a storm heard from far off",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_june_thunder"
+   }
+  ]
+ },
+ {
+  "id": "A15",
+  "kind": "single",
+  "query": "dog running around a garden barking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dog_barking"
+   }
+  ]
+ },
+ {
+  "id": "A16",
+  "kind": "single",
+  "query": "medium-sized dog barking outdoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dog_barking"
+   }
+  ]
+ },
+ {
+  "id": "A17",
+  "kind": "single",
+  "query": "rooster crowing in the early morning",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rooster"
+   }
+  ]
+ },
+ {
+  "id": "A18",
+  "kind": "single",
+  "query": "a cockerel's call, only a couple of seconds long",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rooster"
+   }
+  ]
+ },
+ {
+  "id": "A19",
+  "kind": "single",
+  "query": "typing on a clicky mechanical keyboard",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_keyboard_typing"
+   }
+  ]
+ },
+ {
+  "id": "A20",
+  "kind": "single",
+  "query": "fast key presses on a computer keyboard",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_keyboard_typing"
+   }
+  ]
+ },
+ {
+  "id": "A21",
+  "kind": "single",
+  "query": "someone knocking five times on a door",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_door_knock"
+   }
+  ]
+ },
+ {
+  "id": "A22",
+  "kind": "single",
+  "query": "knocks heard from inside a room",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_door_knock"
+   }
+  ]
+ },
+ {
+  "id": "A23",
+  "kind": "single",
+  "query": "ambulance siren in a city street",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_ambulance"
+   }
+  ]
+ },
+ {
+  "id": "A24",
+  "kind": "single",
+  "query": "emergency vehicle passing with its siren on",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_ambulance"
+   }
+  ]
+ },
+ {
+  "id": "A25",
+  "kind": "single",
+  "query": "rain falling on concrete heard from inside a garage",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rain_garage"
+   }
+  ]
+ },
+ {
+  "id": "A26",
+  "kind": "single",
+  "query": "steady rain with a door open",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rain_garage"
+   }
+  ]
+ },
+ {
+  "id": "A27",
+  "kind": "single",
+  "query": "cat meowing and then starting to purr",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_purr"
+   }
+  ]
+ },
+ {
+  "id": "A28",
+  "kind": "single",
+  "query": "close recording of a purring cat",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_purr"
+   }
+  ]
+ },
+ {
+  "id": "A29",
+  "kind": "single",
+  "query": "small waves breaking on a pebble beach in a strong wind",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_beach_waves"
+   }
+  ]
+ },
+ {
+  "id": "A30",
+  "kind": "single",
+  "query": "sea washing over shingle",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_beach_waves"
+   }
+  ]
+ },
+ {
+  "id": "A31",
+  "kind": "single",
+  "query": "poolside interview with a swimmer who has just qualified for the world championships",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_swimmer_interview"
+   }
+  ]
+ },
+ {
+  "id": "A32",
+  "kind": "single",
+  "query": "swimmer talking about training in Auckland and getting aerobically fit",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_swimmer_interview"
+   }
+  ]
+ },
+ {
+  "id": "A33",
+  "kind": "single",
+  "query": "spoken instructions for kneading dough on a floured table",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dough_instructions"
+   }
+  ]
+ },
+ {
+  "id": "A34",
+  "kind": "single",
+  "query": "voice saying to push with the heels of your hands and fold the dough back",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dough_instructions"
+   }
+  ]
+ },
+ {
+  "id": "A35",
+  "kind": "single",
+  "query": "archer remarking that the arrow went low, exactly where he aimed",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_archery_remark"
+   }
+  ]
+ },
+ {
+  "id": "A36",
+  "kind": "single",
+  "query": "man saying he found a flat spot to stand on between some trees",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_archery_remark"
+   }
+  ]
+ },
+ {
+  "id": "A37",
+  "kind": "single",
+  "query": "Spanish narration explaining the starting position for putting the shot",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shot_put_lesson"
+   }
+  ]
+ },
+ {
+  "id": "A38",
+  "kind": "single",
+  "query": "narrator in Spanish describing a thrower standing with his back to the landing area",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shot_put_lesson"
+   }
+  ]
+ },
+ {
+  "id": "A39",
+  "kind": "single",
+  "query": "bicycle bell rung a few times",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bicycle_bell"
+   }
+  ]
+ },
+ {
+  "id": "A40",
+  "kind": "single",
+  "query": "short ding of a bell on a bike's handlebar",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bicycle_bell"
+   }
+  ]
+ },
+ {
+  "id": "A41",
+  "kind": "single",
+  "query": "mechanical doorbell of a flat being rung again and again",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_apartment_doorbell"
+   }
+  ]
+ },
+ {
+  "id": "A42",
+  "kind": "single",
+  "query": "old-fashioned door bell ringing several times",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_apartment_doorbell"
+   }
+  ]
+ },
+ {
+  "id": "A43",
+  "kind": "single",
+  "query": "wind chimes being shaken indoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wind_chimes"
+   }
+  ]
+ },
+ {
+  "id": "A44",
+  "kind": "single",
+  "query": "tinkling of hanging chimes",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wind_chimes"
+   }
+  ]
+ },
+ {
+  "id": "A45",
+  "kind": "single",
+  "query": "several small church bells rung fast and close by",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_small_church_bells"
+   }
+  ]
+ },
+ {
+  "id": "A46",
+  "kind": "single",
+  "query": "lively peal of little bells at a church",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_small_church_bells"
+   }
+  ]
+ },
+ {
+  "id": "A47",
+  "kind": "single",
+  "query": "large gong struck once with a long fading ring",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tam_tam"
+   }
+  ]
+ },
+ {
+  "id": "A48",
+  "kind": "single",
+  "query": "deep tam-tam hit that slowly dies away",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tam_tam"
+   }
+  ]
+ },
+ {
+  "id": "A49",
+  "kind": "single",
+  "query": "town warning siren being tested",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_warning_siren_test"
+   }
+  ]
+ },
+ {
+  "id": "A50",
+  "kind": "single",
+  "query": "rising and falling civil defence siren",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_warning_siren_test"
+   }
+  ]
+ },
+ {
+  "id": "A51",
+  "kind": "single",
+  "query": "car horn sounded in three short bursts",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_horn"
+   }
+  ]
+ },
+ {
+  "id": "A52",
+  "kind": "single",
+  "query": "driver beeping a horn up close",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_horn"
+   }
+  ]
+ },
+ {
+  "id": "A53",
+  "kind": "single",
+  "query": "picking up an old telephone and dialling on its rotary dial",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rotary_phone"
+   }
+  ]
+ },
+ {
+  "id": "A54",
+  "kind": "single",
+  "query": "1970s phone handset lifted, dialled and hung up",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rotary_phone"
+   }
+  ]
+ },
+ {
+  "id": "A55",
+  "kind": "single",
+  "query": "train going past on the tracks",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_train_passing"
+   }
+  ]
+ },
+ {
+  "id": "A56",
+  "kind": "single",
+  "query": "rumble of a passing modern train with no whistle",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_train_passing"
+   }
+  ]
+ },
+ {
+  "id": "A57",
+  "kind": "single",
+  "query": "metro operator announcing departure as the doors close",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_subway_doors"
+   }
+  ]
+ },
+ {
+  "id": "A58",
+  "kind": "single",
+  "query": "inside an underground train during the door-closing announcement",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_subway_doors"
+   }
+  ]
+ },
+ {
+  "id": "A59",
+  "kind": "single",
+  "query": "small stream rippling through the woods",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_woodland_stream"
+   }
+  ]
+ },
+ {
+  "id": "A60",
+  "kind": "single",
+  "query": "brook babbling over rocks",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_woodland_stream"
+   }
+  ]
+ },
+ {
+  "id": "A61",
+  "kind": "single",
+  "query": "toilet being flushed in a bathroom",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_toilet_flush"
+   }
+  ]
+ },
+ {
+  "id": "A62",
+  "kind": "single",
+  "query": "a flush and the cistern refilling",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_toilet_flush"
+   }
+  ]
+ },
+ {
+  "id": "A63",
+  "kind": "single",
+  "query": "tap running steadily into a ceramic sink",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tap_running"
+   }
+  ]
+ },
+ {
+  "id": "A64",
+  "kind": "single",
+  "query": "constant flow of water from a faucet onto a hard basin",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tap_running"
+   }
+  ]
+ },
+ {
+  "id": "A65",
+  "kind": "single",
+  "query": "tap dripping slowly into a pool of water",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dripping_faucet"
+   }
+  ]
+ },
+ {
+  "id": "A66",
+  "kind": "single",
+  "query": "single drops of water plinking one after another",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dripping_faucet"
+   }
+  ]
+ },
+ {
+  "id": "A67",
+  "kind": "single",
+  "query": "kettle coming to the boil and clicking off",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_kettle_boiling"
+   }
+  ]
+ },
+ {
+  "id": "A68",
+  "kind": "single",
+  "query": "water bubbling in an electric kettle in a kitchen",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_kettle_boiling"
+   }
+  ]
+ },
+ {
+  "id": "A69",
+  "kind": "single",
+  "query": "thunder heard from indoors beside a window",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_thunder_window"
+   }
+  ]
+ },
+ {
+  "id": "A70",
+  "kind": "single",
+  "query": "a clap of thunder recorded inside a room",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_thunder_window"
+   }
+  ]
+ },
+ {
+  "id": "A71",
+  "kind": "single",
+  "query": "dog barking over and over with a high whimper in the middle",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dog_whimper"
+   }
+  ]
+ },
+ {
+  "id": "A72",
+  "kind": "single",
+  "query": "barking dog that whines partway through",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dog_whimper"
+   }
+  ]
+ },
+ {
+  "id": "A73",
+  "kind": "single",
+  "query": "small puppies growling and play fighting",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_puppies_growling"
+   }
+  ]
+ },
+ {
+  "id": "A74",
+  "kind": "single",
+  "query": "chihuahua pups snarling at each other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_puppies_growling"
+   }
+  ]
+ },
+ {
+  "id": "A75",
+  "kind": "single",
+  "query": "cat meowing loudly and insistently for its food",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_angry_meow"
+   }
+  ]
+ },
+ {
+  "id": "A76",
+  "kind": "single",
+  "query": "angry meows from an adult cat with no purring",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_angry_meow"
+   }
+  ]
+ },
+ {
+  "id": "A77",
+  "kind": "single",
+  "query": "crow cawing with other birdsong behind it",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_crow"
+   }
+  ]
+ },
+ {
+  "id": "A78",
+  "kind": "single",
+  "query": "a crow calling on a summer walk with a wood pigeon in the background",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_crow"
+   }
+  ]
+ },
+ {
+  "id": "A79",
+  "kind": "single",
+  "query": "seagulls crying at a seaside town with children talking nearby",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_seagulls"
+   }
+  ]
+ },
+ {
+  "id": "A80",
+  "kind": "single",
+  "query": "gulls screeching by a harbour",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_seagulls"
+   }
+  ]
+ },
+ {
+  "id": "A81",
+  "kind": "single",
+  "query": "one frog croaking by itself",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frog"
+   }
+  ]
+ },
+ {
+  "id": "A82",
+  "kind": "single",
+  "query": "solo frog calling at night",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frog"
+   }
+  ]
+ },
+ {
+  "id": "A83",
+  "kind": "single",
+  "query": "single cricket chirping in the evening",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cricket"
+   }
+  ]
+ },
+ {
+  "id": "A84",
+  "kind": "single",
+  "query": "lone insect chirping steadily in a yard at dusk",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cricket"
+   }
+  ]
+ },
+ {
+  "id": "A85",
+  "kind": "single",
+  "query": "hens clucking and chattering to each other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hens"
+   }
+  ]
+ },
+ {
+  "id": "A86",
+  "kind": "single",
+  "query": "chickens murmuring with no crowing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hens"
+   }
+  ]
+ },
+ {
+  "id": "A87",
+  "kind": "single",
+  "query": "someone pounding away on a manual typewriter",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_typewriter"
+   }
+  ]
+ },
+ {
+  "id": "A88",
+  "kind": "single",
+  "query": "clacking of typewriter keys",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_typewriter"
+   }
+  ]
+ },
+ {
+  "id": "A89",
+  "kind": "single",
+  "query": "pencil scratching quickly across rough paper",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_pencil_sketch"
+   }
+  ]
+ },
+ {
+  "id": "A90",
+  "kind": "single",
+  "query": "fast sketching with a hard pencil on a board",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_pencil_sketch"
+   }
+  ]
+ },
+ {
+  "id": "A91",
+  "kind": "single",
+  "query": "office laser printer printing two pages",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_printer"
+   }
+  ]
+ },
+ {
+  "id": "A92",
+  "kind": "single",
+  "query": "fax printer whirring over ventilation noise",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_printer"
+   }
+  ]
+ },
+ {
+  "id": "A93",
+  "kind": "single",
+  "query": "wooden door being closed in a small room",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_door_close"
+   }
+  ]
+ },
+ {
+  "id": "A94",
+  "kind": "single",
+  "query": "a door shutting with a clunk",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_door_close"
+   }
+  ]
+ },
+ {
+  "id": "A95",
+  "kind": "single",
+  "query": "slow hammering on wood outdoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hammering"
+   }
+  ]
+ },
+ {
+  "id": "A96",
+  "kind": "single",
+  "query": "metal hammer hitting a wooden surface at a steady pace",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hammering"
+   }
+  ]
+ },
+ {
+  "id": "A97",
+  "kind": "single",
+  "query": "footsteps crossing from a wooden floor onto carpet",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_footsteps"
+   }
+  ]
+ },
+ {
+  "id": "A98",
+  "kind": "single",
+  "query": "someone walking indoors, the steps going from hard to soft",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_footsteps"
+   }
+  ]
+ },
+ {
+  "id": "A99",
+  "kind": "single",
+  "query": "about two dozen people cheering with a little clapping",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cheering"
+   }
+  ]
+ },
+ {
+  "id": "A100",
+  "kind": "single",
+  "query": "small indoor crowd whooping",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cheering"
+   }
+  ]
+ },
+ {
+  "id": "A101",
+  "kind": "single",
+  "query": "one person starts clapping and others join in at different rhythms",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_clapping_rhythm"
+   }
+  ]
+ },
+ {
+  "id": "A102",
+  "kind": "single",
+  "query": "a few people clapping out of time with each other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_clapping_rhythm"
+   }
+  ]
+ },
+ {
+  "id": "A103",
+  "kind": "single",
+  "query": "a boy and a girl suddenly bursting out laughing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_laughter"
+   }
+  ]
+ },
+ {
+  "id": "A104",
+  "kind": "single",
+  "query": "two young people laughing during an interview",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_laughter"
+   }
+  ]
+ },
+ {
+  "id": "A105",
+  "kind": "single",
+  "query": "bacon sizzling in a frying pan",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bacon_sizzling"
+   }
+  ]
+ },
+ {
+  "id": "A106",
+  "kind": "single",
+  "query": "close-up of food frying and spitting in a pan",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bacon_sizzling"
+   }
+  ]
+ },
+ {
+  "id": "A107",
+  "kind": "single",
+  "query": "two firework bangs with an orchestra playing far away",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fireworks"
+   }
+  ]
+ },
+ {
+  "id": "A108",
+  "kind": "single",
+  "query": "double explosion of fireworks at an outdoor concert",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fireworks"
+   }
+  ]
+ },
+ {
+  "id": "A109",
+  "kind": "single",
+  "query": "motorcycle riding past",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_motorcycle_pass"
+   }
+  ]
+ },
+ {
+  "id": "A110",
+  "kind": "single",
+  "query": "single motorbike approaching and fading away",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_motorcycle_pass"
+   }
+  ]
+ },
+ {
+  "id": "A111",
+  "kind": "single",
+  "query": "car engine being started and left idling",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_starting"
+   }
+  ]
+ },
+ {
+  "id": "A112",
+  "kind": "single",
+  "query": "ignition turning over and a small car's engine running",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_car_starting"
+   }
+  ]
+ },
+ {
+  "id": "A113",
+  "kind": "single",
+  "query": "helicopter hovering very close overhead",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_helicopter"
+   }
+  ]
+ },
+ {
+  "id": "A114",
+  "kind": "single",
+  "query": "police helicopter's rotor blades beating above",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_helicopter"
+   }
+  ]
+ },
+ {
+  "id": "A115",
+  "kind": "single",
+  "query": "C major scale played on a piano ending in a big chord",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_piano_scale"
+   }
+  ]
+ },
+ {
+  "id": "A116",
+  "kind": "single",
+  "query": "piano notes going up step by step and then a chord",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_piano_scale"
+   }
+  ]
+ },
+ {
+  "id": "A117",
+  "kind": "single",
+  "query": "short harmonica phrase recorded in a stairwell",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_harmonica"
+   }
+  ]
+ },
+ {
+  "id": "A118",
+  "kind": "single",
+  "query": "a mouth organ playing a few notes",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_harmonica"
+   }
+  ]
+ },
+ {
+  "id": "A119",
+  "kind": "single",
+  "query": "man coughing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cough"
+   }
+  ]
+ },
+ {
+  "id": "A120",
+  "kind": "single",
+  "query": "a few dry coughs from an adult male",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cough"
+   }
+  ]
+ },
+ {
+  "id": "A121",
+  "kind": "single",
+  "query": "young woman sneezing twice",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_sneeze"
+   }
+  ]
+ },
+ {
+  "id": "A122",
+  "kind": "single",
+  "query": "two sneezes one after the other",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_sneeze"
+   }
+  ]
+ },
+ {
+  "id": "A123",
+  "kind": "single",
+  "query": "baby fussing and slowly calming down",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_baby_fussing"
+   }
+  ]
+ },
+ {
+  "id": "A124",
+  "kind": "single",
+  "query": "infant whimpering as it settles",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_baby_fussing"
+   }
+  ]
+ },
+ {
+  "id": "A125",
+  "kind": "single",
+  "query": "old wall clock ticking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wall_clock"
+   }
+  ]
+ },
+ {
+  "id": "A126",
+  "kind": "single",
+  "query": "steady tick-tock of a pendulum clock",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_wall_clock"
+   }
+  ]
+ },
+ {
+  "id": "A127",
+  "kind": "single",
+  "query": "backpack zipper opened and then closed again",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_backpack_zipper"
+   }
+  ]
+ },
+ {
+  "id": "A128",
+  "kind": "single",
+  "query": "bag being unzipped and zipped up",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_backpack_zipper"
+   }
+  ]
+ },
+ {
+  "id": "A129",
+  "kind": "single",
+  "query": "picture frame falling and its glass shattering",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frame_shatter"
+   }
+  ]
+ },
+ {
+  "id": "A130",
+  "kind": "single",
+  "query": "something dropped on the floor and glass breaking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frame_shatter"
+   }
+  ]
+ },
+ {
+  "id": "A131",
+  "kind": "single",
+  "query": "circular saw cutting through wood",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_circular_saw"
+   }
+  ]
+ },
+ {
+  "id": "A132",
+  "kind": "single",
+  "query": "power saw whining as it cuts a plank in a yard",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_circular_saw"
+   }
+  ]
+ },
+ {
+  "id": "I01",
+  "kind": "single",
+  "query": "tree on a grassy mound with a burrow under its roots",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_burrow"
+   }
+  ]
+ },
+ {
+  "id": "I02",
+  "kind": "single",
+  "query": "sunlit cartoon meadow with a dark hole in a hillock",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_burrow"
+   }
+  ]
+ },
+ {
+  "id": "I03",
+  "kind": "single",
+  "query": "big grey rabbit smelling pale blue flowers",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_flowers"
+   }
+  ]
+ },
+ {
+  "id": "I04",
+  "kind": "single",
+  "query": "close-up of a cartoon rabbit's face behind flower stems",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_flowers"
+   }
+  ]
+ },
+ {
+  "id": "I05",
+  "kind": "single",
+  "query": "fat rabbit holding a red apple in a meadow",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_apples"
+   }
+  ]
+ },
+ {
+  "id": "I06",
+  "kind": "single",
+  "query": "white cartoon rabbit standing in a field with a piece of fruit in its hand",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_apples"
+   }
+  ]
+ },
+ {
+  "id": "I07",
+  "kind": "single",
+  "query": "rabbit gripping a hanging vine in a forest",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_vine"
+   }
+  ]
+ },
+ {
+  "id": "I08",
+  "kind": "single",
+  "query": "scowling grey cartoon rabbit holding a green vine under big trees",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_vine"
+   }
+  ]
+ },
+ {
+  "id": "I09",
+  "kind": "single",
+  "query": "close-up of an old man with wide frightened eyes",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_old_man"
+   }
+  ]
+ },
+ {
+  "id": "I10",
+  "kind": "single",
+  "query": "wrinkled animated face looking up in a dark room",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_old_man"
+   }
+  ]
+ },
+ {
+  "id": "I11",
+  "kind": "single",
+  "query": "two men walking along a narrow platform surrounded by black cables",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_walkway"
+   }
+  ]
+ },
+ {
+  "id": "I12",
+  "kind": "single",
+  "query": "black and white scene of two figures on a walkway among wires",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_walkway"
+   }
+  ]
+ },
+ {
+  "id": "I13",
+  "kind": "single",
+  "query": "two animated figures in front of a lit doorway, a bald old man leaning forward",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_doorway"
+   }
+  ]
+ },
+ {
+  "id": "I14",
+  "kind": "single",
+  "query": "bald man in a dark coat with a thin man behind him at a bright door in a dark hall",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_doorway"
+   }
+  ]
+ },
+ {
+  "id": "I15",
+  "kind": "single",
+  "query": "two men in a green tiled room beside a round fan in the wall",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_green_room"
+   }
+  ]
+ },
+ {
+  "id": "I16",
+  "kind": "single",
+  "query": "wide shot of a dim green room, an old man bowing toward a thin man",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_dream_green_room"
+   }
+  ]
+ },
+ {
+  "id": "I17",
+  "kind": "single",
+  "query": "tablet lying on a wooden table next to a mug of coffee",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_tablet"
+   }
+  ]
+ },
+ {
+  "id": "I18",
+  "kind": "single",
+  "query": "top-down view of a small screen playing a show beside a coffee cup",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_tablet"
+   }
+  ]
+ },
+ {
+  "id": "I19",
+  "kind": "single",
+  "query": "fire sweeping across a sandstone courtyard, shown on a television",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_dragon"
+   }
+  ]
+ },
+ {
+  "id": "I20",
+  "kind": "single",
+  "query": "TV showing flames near sandstone walls and a red awning",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_dragon"
+   }
+  ]
+ },
+ {
+  "id": "I21",
+  "kind": "single",
+  "query": "big blue words FOR BIGGER BLAZES next to a blonde woman",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_title"
+   }
+  ]
+ },
+ {
+  "id": "I22",
+  "kind": "single",
+  "query": "television screen with bold blue text and flames behind a woman's face",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_title"
+   }
+  ]
+ },
+ {
+  "id": "I23",
+  "kind": "single",
+  "query": "plain white card that says For $35. For everyone.",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_price"
+   }
+  ]
+ },
+ {
+  "id": "I24",
+  "kind": "single",
+  "query": "advert end card with a price in grey text",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_price"
+   }
+  ]
+ },
+ {
+  "id": "P01",
+  "kind": "single",
+  "query": "how do I move old serving blobs into the ring slots",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_serving_blob_ring_migration",
+    "must_contain": "migrate_blob_ring_slots.py"
+   }
+  ]
+ },
+ {
+  "id": "P02",
+  "kind": "single",
+  "query": "what does the migration print for a blob that belongs to none of the tenants I named",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_serving_blob_ring_migration",
+    "must_contain": "UNATTRIBUTED"
+   }
+  ]
+ },
+ {
+  "id": "P03",
+  "kind": "single",
+  "query": "what port does the Telegram webhook listen on",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_messaging",
+    "must_contain": "webhook_port: int = 8443"
+   }
+  ]
+ },
+ {
+  "id": "P04",
+  "kind": "single",
+  "query": "how many chat updates does the messaging gateway handle at once",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_messaging",
+    "must_contain": "up to 32 in parallel"
+   }
+  ]
+ },
+ {
+  "id": "P05",
+  "kind": "single",
+  "query": "what does the agent process route answer when the workflow id is already in use",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_events",
+    "must_contain": "with 409"
+   }
+  ]
+ },
+ {
+  "id": "P06",
+  "kind": "single",
+  "query": "which event is sent when a workflow stops because it was cancelled",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_events",
+    "must_contain": "StatusEvent(state=cancelled, message=reason)"
+   }
+  ]
+ },
+ {
+  "id": "P07",
+  "kind": "single",
+  "query": "what port does the web client's server listen on unless told otherwise",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_web_client",
+    "must_contain": "default `4000`"
+   }
+  ]
+ },
+ {
+  "id": "P08",
+  "kind": "single",
+  "query": "how long does a harness key minted by the web server live",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_web_client",
+    "must_contain": "COGNIVERSE_WEB_HARNESS_KEY_TTL_S"
+   }
+  ]
+ },
+ {
+  "id": "X01",
+  "kind": "cross_source",
+  "query": "does the documented limit on queries per classify request match what the router server code sets",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "models-and-inference",
+    "must_contain": "CLASSIFY_MAX_QUERIES"
+   },
+   {
+    "source": "code",
+    "item": "gliclass.py",
+    "unit": "CLASSIFY_MAX_QUERIES = 16"
+   }
+  ]
+ },
+ {
+  "id": "X02",
+  "kind": "cross_source",
+  "query": "is there footage of the man whose voice explains turning instead of twisting with the snow",
+  "sources": [
+   "audio",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_shovel_advice"
+   },
+   {
+    "source": "video",
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "X03",
+  "kind": "cross_source",
+  "query": "show me the clip we picked for the winter safety reel",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_safety_reel",
+    "must_contain": "chosen over the news report"
+   },
+   {
+    "source": "video",
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "X04",
+  "kind": "cross_source",
+  "query": "find the lifting clip the coach said not to show as good technique",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_barbell_coach_note",
+    "must_contain": "soft lockout"
+   },
+   {
+    "source": "video",
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "X05",
+  "kind": "cross_source",
+  "query": "play the video we rated 12+",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_dirtbike_rating",
+    "must_contain": "rated 12+"
+   },
+   {
+    "source": "video",
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "X06",
+  "kind": "cross_source",
+  "query": "which video is muted in the showcase, and show it",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_kickball_music",
+    "must_contain": "plays the clip silent"
+   },
+   {
+    "source": "video",
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "X07",
+  "kind": "cross_source",
+  "query": "the reel whose owner we are still waiting to hear from",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_diver_contact",
+    "must_contain": "ten working days"
+   },
+   {
+    "source": "video",
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "X08",
+  "kind": "cross_source",
+  "query": "did our last restore drill keep to how often the manual says to practise",
+  "sources": [
+   "wiki",
+   "document"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_restore_drill",
+    "must_contain": "booked for December"
+   },
+   {
+    "source": "document",
+    "item": "persistence-and-backup",
+    "must_contain": "recommended quarterly"
+   }
+  ]
+ },
+ {
+  "id": "X09",
+  "kind": "cross_source",
+  "query": "why did jobs die last week, and which setting decides when a job is moved to the dead queue",
+  "sources": [
+   "wiki",
+   "document"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_dead_queue_cause",
+    "must_contain": "one corrupt MP4"
+   },
+   {
+    "source": "document",
+    "item": "troubleshooting",
+    "must_contain": "INGEST_REAPER_MAX_DELIVERIES"
+   }
+  ]
+ },
+ {
+  "id": "X10",
+  "kind": "cross_source",
+  "query": "what is the legal team's tenant, and what would happen if its id had no colon",
+  "sources": [
+   "wiki",
+   "document"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_legal_tenant",
+    "must_contain": "northwind:legal"
+   },
+   {
+    "source": "document",
+    "item": "multi-tenant-ops",
+    "must_contain": "`\"acme\"` → `\"acme:acme\"`"
+   }
+  ]
+ },
+ {
+  "id": "X11",
+  "kind": "cross_source",
+  "query": "what did our reranker trial find, and how does the manual say the two scores are combined",
+  "sources": [
+   "wiki",
+   "document"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "7 of 9"
+   },
+   {
+    "source": "document",
+    "item": "search-reranking",
+    "must_contain": "Weighted Ensemble"
+   }
+  ]
+ },
+ {
+  "id": "X12",
+  "kind": "cross_source",
+  "query": "the manual says the gateway never calls an LLM; where is its table of simple routes in the code",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "routing",
+    "must_contain": "never calls an LLM"
+   },
+   {
+    "source": "code",
+    "item": "gateway_agent.py",
+    "unit": "SIMPLE_ROUTE_MAP: Dict"
+   }
+  ]
+ },
+ {
+  "id": "X13",
+  "kind": "cross_source",
+  "query": "what the manual says about an adapter outside the run directory, and the function that raises it",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "finetuning",
+    "must_contain": "outside a run directory"
+   },
+   {
+    "source": "code",
+    "item": "orchestrator.py",
+    "unit": "def _run_directory_name"
+   }
+  ]
+ },
+ {
+  "id": "X14",
+  "kind": "cross_source",
+  "query": "how the manual says a query with no modality signal is handled, and the function that picks the index",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "routing",
+    "must_contain": "never guessed"
+   },
+   {
+    "source": "code",
+    "item": "gateway_agent.py",
+    "unit": "def decide_index"
+   }
+  ]
+ },
+ {
+  "id": "X15",
+  "kind": "cross_source",
+  "query": "how do I check serving is paused, and what reason does the search code report when it is",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "argo-workflows",
+    "must_contain": "serving-pause-check"
+   },
+   {
+    "source": "code",
+    "item": "search_agent.py",
+    "unit": "def _degraded_reason"
+   }
+  ]
+ },
+ {
+  "id": "X16",
+  "kind": "cross_source",
+  "query": "the snow injuries news report, both the sound-only recording and the video",
+  "sources": [
+   "audio",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_snow_injuries_report"
+   },
+   {
+    "source": "video",
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "X17",
+  "kind": "cross_source",
+  "query": "the recording and the footage of the man shouting that he has fire",
+  "sources": [
+   "audio",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_fire_start"
+   },
+   {
+    "source": "video",
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "X18",
+  "kind": "cross_source",
+  "query": "how long a web harness key lives, and where the CLI names the inference key secret",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "p_web_client",
+    "must_contain": "COGNIVERSE_WEB_HARNESS_KEY_TTL_S"
+   },
+   {
+    "source": "code",
+    "item": "secrets.py",
+    "unit": "INFERENCE_API_KEY_SECRET ="
+   }
+  ]
+ },
+ {
+  "id": "X19",
+  "kind": "cross_source",
+  "query": "show the advert we tagged household",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_polish_advert_tags",
+    "must_contain": "'product demo' and 'household'"
+   },
+   {
+    "source": "video",
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "X20",
+  "kind": "cross_source",
+  "query": "which clip did legal ask us to trim, and show it",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_fire_clip_rights",
+    "must_contain": "first four seconds"
+   },
+   {
+    "source": "video",
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "X21",
+  "kind": "cross_source",
+  "query": "show the clip that is hidden from customer demos",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_kitchen_clip_hidden",
+    "must_contain": "hidden from customer demos"
+   },
+   {
+    "source": "video",
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "X22",
+  "kind": "cross_source",
+  "query": "the clip we captioned Eight seconds in the cage",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_discus_caption",
+    "must_contain": "Eight seconds in the cage"
+   },
+   {
+    "source": "video",
+    "item": "v_-6dz6tBH77I"
+   }
+  ]
+ },
+ {
+  "id": "X23",
+  "kind": "cross_source",
+  "query": "where did the snow news report come from, and show the report",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_snow_report_origin",
+    "must_contain": "hospital press office"
+   },
+   {
+    "source": "video",
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "X24",
+  "kind": "cross_source",
+  "query": "since when is the pilot tenant on the index router, and how much memory does the router sidecar get",
+  "sources": [
+   "wiki",
+   "document"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_pilot_router_rollout",
+    "must_contain": "from 2 June"
+   },
+   {
+    "source": "document",
+    "item": "models-and-inference",
+    "must_contain": "4224Mi"
+   }
+  ]
+ },
+ {
+  "id": "X25",
+  "kind": "cross_source",
+  "query": "the recording of the chiropractor's advice, and which part of his clip we keep for the reel",
+  "sources": [
+   "audio",
+   "wiki"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_shovel_advice"
+   },
+   {
+    "source": "wiki",
+    "item": "w_safety_reel",
+    "must_contain": "first 40 seconds"
+   }
+  ]
+ },
+ {
+  "id": "X26",
+  "kind": "cross_source",
+  "query": "the sound of the snow report and who produced it",
+  "sources": [
+   "audio",
+   "wiki"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_snow_injuries_report"
+   },
+   {
+    "source": "wiki",
+    "item": "w_snow_report_origin",
+    "must_contain": "hospital press office"
+   }
+  ]
+ },
+ {
+  "id": "X27",
+  "kind": "cross_source",
+  "query": "how many approved examples before the pilot gets its own adapter, and the function that decides promotion",
+  "sources": [
+   "wiki",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_pilot_router_rollout",
+    "must_contain": "500 approved examples"
+   },
+   {
+    "source": "code",
+    "item": "promotion.py",
+    "unit": "def decide_promotion"
+   }
+  ]
+ },
+ {
+  "id": "X28",
+  "kind": "cross_source",
+  "query": "did we leave reranking off for images, and where does the code decide the field results are merged on",
+  "sources": [
+   "wiki",
+   "code"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "off for images"
+   },
+   {
+    "source": "code",
+    "item": "search_agent.py",
+    "unit": "def result_fusion_field"
+   }
+  ]
+ },
+ {
+  "id": "X29",
+  "kind": "cross_source",
+  "query": "what we decided about the pilot's own adapter, and what the manual says about an adapter outside the run directory",
+  "sources": [
+   "wiki",
+   "document"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_pilot_router_rollout",
+    "must_contain": "500 approved examples"
+   },
+   {
+    "source": "document",
+    "item": "finetuning",
+    "must_contain": "outside a run directory"
+   }
+  ]
+ },
+ {
+  "id": "X30",
+  "kind": "cross_source",
+  "query": "is the presenter in the polish advert treated as an expert, and what does she hold up in the video",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_polish_advert_tags",
+    "must_contain": "counts as an actor"
+   },
+   {
+    "source": "video",
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "M09",
+  "kind": "multi_part",
+  "query": "what memory does the router sidecar get and how many queries fit in one classify request",
+  "source": "document",
+  "expected": [
+   {
+    "item": "models-and-inference",
+    "must_contain": "4224Mi"
+   },
+   {
+    "item": "models-and-inference",
+    "must_contain": "CLASSIFY_MAX_QUERIES"
+   }
+  ]
+ },
+ {
+  "id": "M10",
+  "kind": "multi_part",
+  "query": "where does the object store keep its data on my laptop and how often should restores be practised",
+  "source": "document",
+  "expected": [
+   {
+    "item": "persistence-and-backup",
+    "must_contain": "~/.local/share/cogniverse/minio"
+   },
+   {
+    "item": "persistence-and-backup",
+    "must_contain": "recommended quarterly"
+   }
+  ]
+ },
+ {
+  "id": "M11",
+  "kind": "multi_part",
+  "query": "how much heap does the Vespa config server get, and should I delete a runtime pod stuck at 0/1",
+  "source": "document",
+  "expected": [
+   {
+    "item": "troubleshooting",
+    "must_contain": "-Xms128m -Xmx2g"
+   },
+   {
+    "item": "troubleshooting",
+    "must_contain": "restarts schema convergence from zero"
+   }
+  ]
+ },
+ {
+  "id": "M12",
+  "kind": "multi_part",
+  "query": "what is a tenant-orphan and what happens to a tenant id with no colon",
+  "source": "document",
+  "expected": [
+   {
+    "item": "multi-tenant-ops",
+    "must_contain": "tenant-orphan"
+   },
+   {
+    "item": "multi-tenant-ops",
+    "must_contain": "`\"acme\"` → `\"acme:acme\"`"
+   }
+  ]
+ },
+ {
+  "id": "M13",
+  "kind": "multi_part",
+  "query": "is per-agent LLM endpoint routing on by default, and how many tenants' providers are cached",
+  "source": "document",
+  "expected": [
+   {
+    "item": "configuration",
+    "must_contain": "SemanticRouterConfig.enabled = False"
+   },
+   {
+    "item": "configuration",
+    "must_contain": "max_cached_tenants"
+   }
+  ]
+ },
+ {
+  "id": "M14",
+  "kind": "multi_part",
+  "query": "does listing cache keys cover every tier, and what is a cached keyframe file called",
+  "source": "document",
+  "expected": [
+   {
+    "item": "cache",
+    "must_contain": "does not merge keys across tiers"
+   },
+   {
+    "item": "cache",
+    "must_contain": "k<base64url-full-key>.pkl"
+   }
+  ]
+ },
+ {
+  "id": "M15",
+  "kind": "multi_part",
+  "query": "are entities deduplicated regardless of case, and how long can the topic be",
+  "source": "document",
+  "expected": [
+   {
+    "item": "synthetic",
+    "must_contain": "deduplicated case-insensitively"
+   },
+   {
+    "item": "synthetic",
+    "must_contain": "truncates the extracted topic to 20 words"
+   }
+  ]
+ },
+ {
+  "id": "M16",
+  "kind": "multi_part",
+  "query": "where is the open router corpus cached, and what happens to an adapter outside the run directory",
+  "source": "document",
+  "expected": [
+   {
+    "item": "finetuning",
+    "must_contain": "outputs/open_router_corpus"
+   },
+   {
+    "item": "finetuning",
+    "must_contain": "outside a run directory"
+   }
+  ]
+ },
+ {
+  "id": "M17",
+  "kind": "multi_part",
+  "query": "does the gateway call an LLM, and what does it do with a query that has no modality signal",
+  "source": "document",
+  "expected": [
+   {
+    "item": "routing",
+    "must_contain": "never calls an LLM"
+   },
+   {
+    "item": "routing",
+    "must_contain": "never guessed"
+   }
+  ]
+ },
+ {
+  "id": "M18",
+  "kind": "multi_part",
+  "query": "how do I check serving is paused, and how long are maintenance logs kept",
+  "source": "document",
+  "expected": [
+   {
+    "item": "argo-workflows",
+    "must_contain": "serving-pause-check"
+   },
+   {
+    "item": "argo-workflows",
+    "must_contain": "logRetentionDays"
+   }
+  ]
+ },
+ {
+  "id": "M19",
+  "kind": "multi_part",
+  "query": "what prefix goes in front of router queries and how is a query's style decided",
+  "source": "code",
+  "expected": [
+   {
+    "item": "router_vocabulary.py",
+    "unit": "ROUTER_QUERY_PREFIX ="
+   },
+   {
+    "item": "router_vocabulary.py",
+    "unit": "def query_style"
+   }
+  ]
+ },
+ {
+  "id": "M20",
+  "kind": "multi_part",
+  "query": "the sign test p-value function and the one that computes router thresholds",
+  "source": "code",
+  "expected": [
+   {
+    "item": "promotion.py",
+    "unit": "def _one_sided_sign_p"
+   },
+   {
+    "item": "promotion.py",
+    "unit": "def router_thresholds"
+   }
+  ]
+ },
+ {
+  "id": "M21",
+  "kind": "multi_part",
+  "query": "where is the classify cap set and how are CPU threads derived from the container quota",
+  "source": "code",
+  "expected": [
+   {
+    "item": "gliclass.py",
+    "unit": "CLASSIFY_MAX_QUERIES = 16"
+   },
+   {
+    "item": "gliclass.py",
+    "unit": "def cpu_quota_threads"
+   }
+  ]
+ },
+ {
+  "id": "M22",
+  "kind": "multi_part",
+  "query": "which YAML kinds are kept and where does the Argo install manifest come from",
+  "source": "code",
+  "expected": [
+   {
+    "item": "argo.py",
+    "unit": "def filter_workflow_templates"
+   },
+   {
+    "item": "argo.py",
+    "unit": "ARGO_INSTALL_URL ="
+   }
+  ]
+ },
+ {
+  "id": "M23",
+  "kind": "multi_part",
+  "query": "how is a secret looked up and how is one .env line parsed",
+  "source": "code",
+  "expected": [
+   {
+    "item": "secrets.py",
+    "unit": "def read_secret"
+   },
+   {
+    "item": "secrets.py",
+    "unit": "def _value_from_env_line"
+   }
+  ]
+ },
+ {
+  "id": "M24",
+  "kind": "multi_part",
+  "query": "which snow clip did we pick for the reel and how much of it do we keep",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_safety_reel",
+    "must_contain": "chosen over the news report"
+   },
+   {
+    "item": "w_safety_reel",
+    "must_contain": "first 40 seconds"
+   }
+  ]
+ },
+ {
+  "id": "M25",
+  "kind": "multi_part",
+  "query": "how long did the object store and the search index each take to restore in the drill",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_restore_drill",
+    "must_contain": "41 minutes"
+   },
+   {
+    "item": "w_restore_drill",
+    "must_contain": "2 hours 10 minutes"
+   }
+  ]
+ },
+ {
+  "id": "M26",
+  "kind": "multi_part",
+  "query": "when was the legal tenant created and what was enabled for it",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_legal_tenant",
+    "must_contain": "9 April"
+   },
+   {
+    "item": "w_legal_tenant",
+    "must_contain": "documents and wiki only"
+   }
+  ]
+ },
+ {
+  "id": "M27",
+  "kind": "multi_part",
+  "query": "what did the reranker trial gain and what did it cost",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "7 of 9"
+   },
+   {
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "about 180 ms"
+   }
+  ]
+ },
+ {
+  "id": "M28",
+  "kind": "multi_part",
+  "query": "what does the voice say about your knees and about twisting",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shovel_advice"
+   }
+  ]
+ },
+ {
+  "id": "M29",
+  "kind": "multi_part",
+  "query": "which clip has a red ball and which has a yellow dirt bike",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-uJnucdW6DY"
+   },
+   {
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "M30",
+  "kind": "multi_part",
+  "query": "which clip shows a discus throw and which shows a high dive",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-6dz6tBH77I"
+   },
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "M31",
+  "kind": "multi_part",
+  "query": "what port does the Telegram webhook use and how many updates run at once",
+  "source": "document",
+  "expected": [
+   {
+    "item": "p_messaging",
+    "must_contain": "webhook_port: int = 8443"
+   },
+   {
+    "item": "p_messaging",
+    "must_contain": "up to 32 in parallel"
+   }
+  ]
+ },
+ {
+  "id": "G06",
+  "kind": "vague",
+  "query": "that function",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G07",
+  "kind": "vague",
+  "query": "error",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G08",
+  "kind": "vague",
+  "query": "config",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G09",
+  "kind": "vague",
+  "query": "what did we decide",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G10",
+  "kind": "vague",
+  "query": "the doctor",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G11",
+  "kind": "vague",
+  "query": "music",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G12",
+  "kind": "vague",
+  "query": "animals",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G13",
+  "kind": "vague",
+  "query": "a sound",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G14",
+  "kind": "vague",
+  "query": "the report",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G15",
+  "kind": "vague",
+  "query": "tenant",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G16",
+  "kind": "vague",
+  "query": "how long does it take",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G17",
+  "kind": "vague",
+  "query": "the one with the fire",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G18",
+  "kind": "vague",
+  "query": "rabbit",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G19",
+  "kind": "vague",
+  "query": "timeout",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "G20",
+  "kind": "vague",
+  "query": "the clip from last week",
+  "source": null,
+  "expected": []
+ },
+ {
+  "id": "L05",
+  "kind": "look_alike",
+  "query": "just the audio of the chiropractor's shovelling advice, no picture",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_shovel_advice"
+   }
+  ]
+ },
+ {
+  "id": "L06",
+  "kind": "look_alike",
+  "query": "footage of the chiropractor demonstrating with the shovel",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "L07",
+  "kind": "look_alike",
+  "query": "sound-only copy of the snow injuries news report",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_snow_injuries_report"
+   }
+  ]
+ },
+ {
+  "id": "L08",
+  "kind": "look_alike",
+  "query": "the snow injuries report with the pictures of people shovelling",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "L09",
+  "kind": "look_alike",
+  "query": "audio track of the man lighting the fire",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fire_start"
+   }
+  ]
+ },
+ {
+  "id": "L10",
+  "kind": "look_alike",
+  "query": "video of the man lighting the fire with a knife",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "L11",
+  "kind": "look_alike",
+  "query": "still picture of the fire in the courtyard on a television",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_dragon"
+   }
+  ]
+ },
+ {
+  "id": "L12",
+  "kind": "look_alike",
+  "query": "single frame of the cartoon rabbit holding the vine",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_bunny_vine"
+   }
+  ]
+ },
+ {
+  "id": "L13",
+  "kind": "look_alike",
+  "query": "screenshot of the advert card with the price on it",
+  "source": "image",
+  "expected": [
+   {
+    "item": "i_blazes_price"
+   }
+  ]
+ },
+ {
+  "id": "L14",
+  "kind": "look_alike",
+  "query": "water hitting concrete in a downpour",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_rain_garage"
+   },
+   {
+    "item": "a_beach_waves"
+   }
+  ]
+ },
+ {
+  "id": "L15",
+  "kind": "look_alike",
+  "query": "water washing over stones on a shore",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_beach_waves"
+   },
+   {
+    "item": "a_rain_garage"
+   }
+  ]
+ },
+ {
+  "id": "L16",
+  "kind": "look_alike",
+  "query": "what we wrote down about the chiropractor clip",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_safety_reel"
+   }
+  ]
+ },
+ {
+  "id": "L17",
+  "kind": "look_alike",
+  "query": "what our own drill found about restoring, not what the manual recommends",
+  "source": "wiki",
+  "expected": [
+   {
+    "item": "w_restore_drill"
+   }
+  ]
+ },
+ {
+  "id": "L18",
+  "kind": "look_alike",
+  "query": "campfire already burning at night, nobody lighting it",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_campfire_night"
+   },
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "L19",
+  "kind": "look_alike",
+  "query": "man getting a fire going by hand in daylight",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   },
+   {
+    "item": "v_campfire_night"
+   }
+  ]
+ },
+ {
+  "id": "L20",
+  "kind": "look_alike",
+  "query": "computer model doing a barbell lift, not a real person",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_deadlift_animation"
+   },
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "L21",
+  "kind": "look_alike",
+  "query": "weights pushed overhead, one in each hand",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_kettlebell_jerk"
+   },
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "L22",
+  "kind": "look_alike",
+  "query": "dive from a tower in old outdoor footage",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_platform_diving_newsreel"
+   },
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "L23",
+  "kind": "look_alike",
+  "query": "colour footage of a diver at an indoor pool",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_-vnSFKJNB94"
+   },
+   {
+    "item": "v_platform_diving_newsreel"
+   }
+  ]
+ },
+ {
+  "id": "L24",
+  "kind": "look_alike",
+  "query": "a child, not an adult, washing up at the kitchen sink",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_child_dishes"
+   },
+   {
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "L25",
+  "kind": "look_alike",
+  "query": "pedal bikes on dirt jumps, no engine",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_dirt_jump_bikes"
+   },
+   {
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "L26",
+  "kind": "look_alike",
+  "query": "bat-and-ball game played in daylight",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_softball"
+   },
+   {
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "L27",
+  "kind": "look_alike",
+  "query": "snow cleared by a vehicle rather than by hand",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_snow_plow"
+   },
+   {
+    "item": "v_montreal_snow_shovels"
+   }
+  ]
+ },
+ {
+  "id": "L28",
+  "kind": "look_alike",
+  "query": "athlete throwing a heavy metal ball, not a spear",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_shot_put"
+   },
+   {
+    "item": "v_javelin"
+   }
+  ]
+ },
+ {
+  "id": "L29",
+  "kind": "look_alike",
+  "query": "people out in the snow for fun, not clearing it",
+  "source": "video",
+  "expected": [
+   {
+    "item": "v_sledding"
+   },
+   {
+    "item": "v_montreal_snow_shovels"
+   }
+  ]
+ },
+ {
+  "id": "L30",
+  "kind": "look_alike",
+  "query": "one big bell tolling slowly, not a peal of small ones",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_church_bell"
+   },
+   {
+    "item": "a_small_church_bells"
+   }
+  ]
+ },
+ {
+  "id": "L31",
+  "kind": "look_alike",
+  "query": "several small bells rung quickly, not a single slow toll",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_small_church_bells"
+   },
+   {
+    "item": "a_church_bell"
+   }
+  ]
+ },
+ {
+  "id": "L32",
+  "kind": "look_alike",
+  "query": "bell on a bicycle, not at a front door",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bicycle_bell"
+   },
+   {
+    "item": "a_apartment_doorbell"
+   }
+  ]
+ },
+ {
+  "id": "L33",
+  "kind": "look_alike",
+  "query": "steam engine whistling as it passes, not an electric train",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_steam_train"
+   },
+   {
+    "item": "a_train_passing"
+   }
+  ]
+ },
+ {
+  "id": "L34",
+  "kind": "look_alike",
+  "query": "siren fixed in one place being tested, not a vehicle driving by",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_warning_siren_test"
+   },
+   {
+    "item": "a_ambulance"
+   }
+  ]
+ },
+ {
+  "id": "L35",
+  "kind": "look_alike",
+  "query": "bangs from fireworks, not from a storm",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_fireworks"
+   },
+   {
+    "item": "a_june_thunder"
+   }
+  ]
+ },
+ {
+  "id": "L36",
+  "kind": "look_alike",
+  "query": "sizzling in a pan that could be mistaken for rain",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_bacon_sizzling"
+   },
+   {
+    "item": "a_rain_garage"
+   }
+  ]
+ },
+ {
+  "id": "L37",
+  "kind": "look_alike",
+  "query": "water falling drop by drop, not a running tap",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_dripping_faucet"
+   },
+   {
+    "item": "a_tap_running"
+   }
+  ]
+ },
+ {
+  "id": "L38",
+  "kind": "look_alike",
+  "query": "running water from a tap, not a stream outdoors",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_tap_running"
+   },
+   {
+    "item": "a_woodland_stream"
+   }
+  ]
+ },
+ {
+  "id": "L39",
+  "kind": "look_alike",
+  "query": "cat meowing angrily rather than purring",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cat_angry_meow"
+   },
+   {
+    "item": "a_cat_purr"
+   }
+  ]
+ },
+ {
+  "id": "L40",
+  "kind": "look_alike",
+  "query": "hens clucking, not a rooster crowing",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hens"
+   },
+   {
+    "item": "a_rooster"
+   }
+  ]
+ },
+ {
+  "id": "L41",
+  "kind": "look_alike",
+  "query": "typing on an old typewriter, not a computer keyboard",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_typewriter"
+   },
+   {
+    "item": "a_keyboard_typing"
+   }
+  ]
+ },
+ {
+  "id": "L42",
+  "kind": "look_alike",
+  "query": "hammer blows on wood, not knuckles on a door",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_hammering"
+   },
+   {
+    "item": "a_door_knock"
+   }
+  ]
+ },
+ {
+  "id": "L43",
+  "kind": "look_alike",
+  "query": "crowd cheering loudly rather than polite applause",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_cheering"
+   },
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "L44",
+  "kind": "look_alike",
+  "query": "handful of people clapping raggedly, not a full audience",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_clapping_rhythm"
+   },
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "L45",
+  "kind": "look_alike",
+  "query": "puppies growling at each other, not a grown dog barking",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_puppies_growling"
+   },
+   {
+    "item": "a_dog_barking"
+   }
+  ]
+ },
+ {
+  "id": "L46",
+  "kind": "look_alike",
+  "query": "motorbike passing, not a car being started",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_motorcycle_pass"
+   },
+   {
+    "item": "a_car_starting"
+   }
+  ]
+ },
+ {
+  "id": "L47",
+  "kind": "look_alike",
+  "query": "gulls by the sea rather than a crow inland",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_seagulls"
+   },
+   {
+    "item": "a_crow"
+   }
+  ]
+ },
+ {
+  "id": "L48",
+  "kind": "look_alike",
+  "query": "frog croaking, not a cricket chirping",
+  "source": "audio",
+  "expected": [
+   {
+    "item": "a_frog"
+   },
+   {
+    "item": "a_cricket"
+   }
+  ]
+ },
+ {
+  "id": "K01",
+  "kind": "keyword",
+  "query": "discus throw cage",
+  "source": "video",
+  "of": "V01",
+  "expected": [
+   {
+    "item": "v_-6dz6tBH77I"
+   }
+  ]
+ },
+ {
+  "id": "K02",
+  "kind": "keyword",
+  "query": "knife spark campfire",
+  "source": "video",
+  "of": "V04",
+  "expected": [
+   {
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "K03",
+  "kind": "keyword",
+  "query": "garage barbell lift",
+  "source": "video",
+  "of": "V07",
+  "expected": [
+   {
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "K04",
+  "kind": "keyword",
+  "query": "motorbike jump crash",
+  "source": "video",
+  "of": "V16",
+  "expected": [
+   {
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "K05",
+  "kind": "keyword",
+  "query": "night kickball",
+  "source": "video",
+  "of": "V25",
+  "expected": [
+   {
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "K06",
+  "kind": "keyword",
+  "query": "curling sweeping",
+  "source": "video",
+  "of": "V37",
+  "expected": [
+   {
+    "item": "v_curling"
+   }
+  ]
+ },
+ {
+  "id": "K07",
+  "kind": "keyword",
+  "query": "snow shovelling advice",
+  "source": "audio",
+  "of": "A01",
+  "expected": [
+   {
+    "item": "a_shovel_advice"
+   }
+  ]
+ },
+ {
+  "id": "K08",
+  "kind": "keyword",
+  "query": "church bell",
+  "source": "audio",
+  "of": "A07",
+  "expected": [
+   {
+    "item": "a_church_bell"
+   }
+  ]
+ },
+ {
+  "id": "K09",
+  "kind": "keyword",
+  "query": "steam train whistle",
+  "source": "audio",
+  "of": "A09",
+  "expected": [
+   {
+    "item": "a_steam_train"
+   }
+  ]
+ },
+ {
+  "id": "K10",
+  "kind": "keyword",
+  "query": "rooster crowing",
+  "source": "audio",
+  "of": "A17",
+  "expected": [
+   {
+    "item": "a_rooster"
+   }
+  ]
+ },
+ {
+  "id": "K11",
+  "kind": "keyword",
+  "query": "ambulance siren",
+  "source": "audio",
+  "of": "A23",
+  "expected": [
+   {
+    "item": "a_ambulance"
+   }
+  ]
+ },
+ {
+  "id": "K12",
+  "kind": "keyword",
+  "query": "rabbit blue flowers",
+  "source": "image",
+  "of": "I03",
+  "expected": [
+   {
+    "item": "i_bunny_flowers"
+   }
+  ]
+ },
+ {
+  "id": "K13",
+  "kind": "keyword",
+  "query": "frightened old man",
+  "source": "image",
+  "of": "I09",
+  "expected": [
+   {
+    "item": "i_dream_old_man"
+   }
+  ]
+ },
+ {
+  "id": "K14",
+  "kind": "keyword",
+  "query": "tablet coffee mug",
+  "source": "image",
+  "of": "I17",
+  "expected": [
+   {
+    "item": "i_blazes_tablet"
+   }
+  ]
+ },
+ {
+  "id": "K15",
+  "kind": "keyword",
+  "query": "$35 price card",
+  "source": "image",
+  "of": "I23",
+  "expected": [
+   {
+    "item": "i_blazes_price"
+   }
+  ]
+ },
+ {
+  "id": "K16",
+  "kind": "keyword",
+  "query": "router sidecar memory",
+  "source": "document",
+  "of": "N01",
+  "expected": [
+   {
+    "item": "models-and-inference",
+    "must_contain": "4224Mi"
+   }
+  ]
+ },
+ {
+  "id": "K17",
+  "kind": "keyword",
+  "query": "Vespa config heap",
+  "source": "document",
+  "of": "N06",
+  "expected": [
+   {
+    "item": "troubleshooting",
+    "must_contain": "-Xms128m -Xmx2g"
+   }
+  ]
+ },
+ {
+  "id": "K18",
+  "kind": "keyword",
+  "query": "reranker score ensemble",
+  "source": "document",
+  "of": "N14",
+  "expected": [
+   {
+    "item": "search-reranking",
+    "must_contain": "Weighted Ensemble"
+   }
+  ]
+ },
+ {
+  "id": "K19",
+  "kind": "keyword",
+  "query": "Telegram webhook port",
+  "source": "document",
+  "of": "P03",
+  "expected": [
+   {
+    "item": "p_messaging",
+    "must_contain": "webhook_port: int = 8443"
+   }
+  ]
+ },
+ {
+  "id": "K20",
+  "kind": "keyword",
+  "query": "cache tier keys",
+  "source": "document",
+  "of": "N19",
+  "expected": [
+   {
+    "item": "cache",
+    "must_contain": "does not merge keys across tiers"
+   }
+  ]
+ },
+ {
+  "id": "K21",
+  "kind": "keyword",
+  "query": "rewrite time budget",
+  "source": "code",
+  "of": "C01",
+  "expected": [
+   {
+    "item": "search_agent.py",
+    "unit": "QUERY_REWRITE_BUDGET_S ="
+   }
+  ]
+ },
+ {
+  "id": "K22",
+  "kind": "keyword",
+  "query": "classify query cap",
+  "source": "code",
+  "of": "C03",
+  "expected": [
+   {
+    "item": "gliclass.py",
+    "unit": "CLASSIFY_MAX_QUERIES = 16"
+   }
+  ]
+ },
+ {
+  "id": "K23",
+  "kind": "keyword",
+  "query": "adapter promotion decision",
+  "source": "code",
+  "of": "C04",
+  "expected": [
+   {
+    "item": "promotion.py",
+    "unit": "def decide_promotion"
+   }
+  ]
+ },
+ {
+  "id": "K24",
+  "kind": "keyword",
+  "query": "secret lookup order",
+  "source": "code",
+  "of": "C10",
+  "expected": [
+   {
+    "item": "secrets.py",
+    "unit": "def read_secret"
+   }
+  ]
+ },
+ {
+  "id": "K25",
+  "kind": "keyword",
+  "query": "training run directory",
+  "source": "code",
+  "of": "C22",
+  "expected": [
+   {
+    "item": "orchestrator.py",
+    "unit": "def _run_directory_name"
+   }
+  ]
+ },
+ {
+  "id": "K26",
+  "kind": "keyword",
+  "query": "safety reel clip",
+  "source": "wiki",
+  "of": "W01",
+  "expected": [
+   {
+    "item": "w_safety_reel",
+    "must_contain": "chosen over the news report"
+   }
+  ]
+ },
+ {
+  "id": "K27",
+  "kind": "keyword",
+  "query": "discus caption",
+  "source": "wiki",
+  "of": "W03",
+  "expected": [
+   {
+    "item": "w_discus_caption",
+    "must_contain": "Eight seconds in the cage"
+   }
+  ]
+ },
+ {
+  "id": "K28",
+  "kind": "keyword",
+  "query": "dirt-bike rating",
+  "source": "wiki",
+  "of": "W15",
+  "expected": [
+   {
+    "item": "w_dirtbike_rating",
+    "must_contain": "rated 12+"
+   }
+  ]
+ },
+ {
+  "id": "K29",
+  "kind": "keyword",
+  "query": "restore drill",
+  "source": "wiki",
+  "of": "W19",
+  "expected": [
+   {
+    "item": "w_restore_drill",
+    "must_contain": "41 minutes"
+   }
+  ]
+ },
+ {
+  "id": "K30",
+  "kind": "keyword",
+  "query": "legal tenant",
+  "source": "wiki",
+  "of": "W27",
+  "expected": [
+   {
+    "item": "w_legal_tenant",
+    "must_contain": "northwind:legal"
+   }
+  ]
+ },
+ {
+  "id": "R01",
+  "kind": "reworded",
+  "query": "that TV piece about people hurting themselves while shovelling snow",
+  "source": "video",
+  "of": "V10",
+  "expected": [
+   {
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "R02",
+  "kind": "reworded",
+  "query": "the commercial where someone polishes wooden furniture",
+  "source": "video",
+  "of": "V13",
+  "expected": [
+   {
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "R03",
+  "kind": "reworded",
+  "query": "shirtless guy washing up at the sink",
+  "source": "video",
+  "of": "V19",
+  "expected": [
+   {
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "R04",
+  "kind": "reworded",
+  "query": "tutorial on shovelling heavy snow properly",
+  "source": "video",
+  "of": "V22",
+  "expected": [
+   {
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "R05",
+  "kind": "reworded",
+  "query": "someone jumping off the high board into an indoor pool",
+  "source": "video",
+  "of": "V28",
+  "expected": [
+   {
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "R06",
+  "kind": "reworded",
+  "query": "basketball dribbling drills shown by one man in a gym",
+  "source": "video",
+  "of": "V31",
+  "expected": [
+   {
+    "item": "v_basketball_dribbling"
+   }
+  ]
+ },
+ {
+  "id": "R07",
+  "kind": "reworded",
+  "query": "the news voice-over about snow clearing injuries",
+  "source": "audio",
+  "of": "A03",
+  "expected": [
+   {
+    "item": "a_snow_injuries_report"
+   }
+  ]
+ },
+ {
+  "id": "R08",
+  "kind": "reworded",
+  "query": "recording where a man says he'll start a fire like on a survival programme",
+  "source": "audio",
+  "of": "A05",
+  "expected": [
+   {
+    "item": "a_fire_start"
+   }
+  ]
+ },
+ {
+  "id": "R09",
+  "kind": "reworded",
+  "query": "applause after a small classical recital",
+  "source": "audio",
+  "of": "A11",
+  "expected": [
+   {
+    "item": "a_recital_applause"
+   }
+  ]
+ },
+ {
+  "id": "R10",
+  "kind": "reworded",
+  "query": "early summer thunderstorm rumble",
+  "source": "audio",
+  "of": "A13",
+  "expected": [
+   {
+    "item": "a_june_thunder"
+   }
+  ]
+ },
+ {
+  "id": "R11",
+  "kind": "reworded",
+  "query": "sound of someone typing on a loud keyboard",
+  "source": "audio",
+  "of": "A19",
+  "expected": [
+   {
+    "item": "a_keyboard_typing"
+   }
+  ]
+ },
+ {
+  "id": "R12",
+  "kind": "reworded",
+  "query": "picture of a tree with a rabbit hole under it on a little hill",
+  "source": "image",
+  "of": "I01",
+  "expected": [
+   {
+    "item": "i_bunny_burrow"
+   }
+  ]
+ },
+ {
+  "id": "R13",
+  "kind": "reworded",
+  "query": "cartoon rabbit hanging on to a vine in the woods",
+  "source": "image",
+  "of": "I07",
+  "expected": [
+   {
+    "item": "i_bunny_vine"
+   }
+  ]
+ },
+ {
+  "id": "R14",
+  "kind": "reworded",
+  "query": "two figures on a thin walkway with black cables all around",
+  "source": "image",
+  "of": "I11",
+  "expected": [
+   {
+    "item": "i_dream_walkway"
+   }
+  ]
+ },
+ {
+  "id": "R15",
+  "kind": "reworded",
+  "query": "frame with FOR BIGGER BLAZES in large blue letters and a blonde woman",
+  "source": "image",
+  "of": "I21",
+  "expected": [
+   {
+    "item": "i_blazes_title"
+   }
+  ]
+ },
+ {
+  "id": "R16",
+  "kind": "reworded",
+  "query": "is there a way to tell if serving has been paused",
+  "source": "document",
+  "of": "N02",
+  "expected": [
+   {
+    "item": "argo-workflows",
+    "must_contain": "serving-pause-check"
+   }
+  ]
+ },
+ {
+  "id": "R17",
+  "kind": "reworded",
+  "query": "what's wrong with keeping backups next to the live data",
+  "source": "document",
+  "of": "N03",
+  "expected": [
+   {
+    "item": "persistence-and-backup",
+    "must_contain": "same failure domain"
+   }
+  ]
+ },
+ {
+  "id": "R18",
+  "kind": "reworded",
+  "query": "how is a tenant id without a colon expanded for schema names",
+  "source": "document",
+  "of": "N10",
+  "expected": [
+   {
+    "item": "multi-tenant-ops",
+    "must_contain": "`\"acme\"` → `\"acme:acme\"`"
+   }
+  ]
+ },
+ {
+  "id": "R19",
+  "kind": "reworded",
+  "query": "what does the gateway do when a query has no modality signal at all",
+  "source": "document",
+  "of": "N25",
+  "expected": [
+   {
+    "item": "routing",
+    "must_contain": "never guessed"
+   }
+  ]
+ },
+ {
+  "id": "R20",
+  "kind": "reworded",
+  "query": "default port of the web client server",
+  "source": "document",
+  "of": "P07",
+  "expected": [
+   {
+    "item": "p_web_client",
+    "must_contain": "default `4000`"
+   }
+  ]
+ },
+ {
+  "id": "R21",
+  "kind": "reworded",
+  "query": "where is it decided that a new adapter replaces the one being served",
+  "source": "code",
+  "of": "C04",
+  "expected": [
+   {
+    "item": "promotion.py",
+    "unit": "def decide_promotion"
+   }
+  ]
+ },
+ {
+  "id": "R22",
+  "kind": "reworded",
+  "query": "where does the code classify a query as phrase, question or description",
+  "source": "code",
+  "of": "C05",
+  "expected": [
+   {
+    "item": "router_vocabulary.py",
+    "unit": "def query_style"
+   }
+  ]
+ },
+ {
+  "id": "R23",
+  "kind": "reworded",
+  "query": "mapping from a simple image search to the agent that handles it",
+  "source": "code",
+  "of": "C07",
+  "expected": [
+   {
+    "item": "gateway_agent.py",
+    "unit": "SIMPLE_ROUTE_MAP: Dict"
+   }
+  ]
+ },
+ {
+  "id": "R24",
+  "kind": "reworded",
+  "query": "which YAML document kinds survive when workflows get deployed",
+  "source": "code",
+  "of": "C08",
+  "expected": [
+   {
+    "item": "argo.py",
+    "unit": "def filter_workflow_templates"
+   }
+  ]
+ },
+ {
+  "id": "R25",
+  "kind": "reworded",
+  "query": "can the campfire clip be shown to people outside the company",
+  "source": "wiki",
+  "of": "W05",
+  "expected": [
+   {
+    "item": "w_fire_clip_rights",
+    "must_contain": "internal training only"
+   }
+  ]
+ },
+ {
+  "id": "R26",
+  "kind": "reworded",
+  "query": "reason the kickball video has no sound in the showcase",
+  "source": "wiki",
+  "of": "W07",
+  "expected": [
+   {
+    "item": "w_kickball_music",
+    "must_contain": "commercial music with no licence"
+   }
+  ]
+ },
+ {
+  "id": "R27",
+  "kind": "reworded",
+  "query": "who was contacted regarding the diving showreel",
+  "source": "wiki",
+  "of": "W09",
+  "expected": [
+   {
+    "item": "w_diver_contact",
+    "must_contain": "diver's agent"
+   }
+  ]
+ },
+ {
+  "id": "R28",
+  "kind": "reworded",
+  "query": "what did the coach think the barbell clip shows",
+  "source": "wiki",
+  "of": "W13",
+  "expected": [
+   {
+    "item": "w_barbell_coach_note",
+    "must_contain": "clean and jerk with a soft lockout"
+   }
+  ]
+ },
+ {
+  "id": "R29",
+  "kind": "reworded",
+  "query": "how much latency did the reranker add in the handbook trial",
+  "source": "wiki",
+  "of": "W23",
+  "expected": [
+   {
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "about 180 ms"
+   }
+  ]
+ },
+ {
+  "id": "R30",
+  "kind": "reworded",
+  "query": "what made eleven jobs go to the dead queue",
+  "source": "wiki",
+  "of": "W25",
+  "expected": [
+   {
+    "item": "w_dead_queue_cause",
+    "must_contain": "one corrupt MP4"
+   }
+  ]
+ },
+ {
+  "id": "Q01",
+  "kind": "complex",
+  "query": "compare the news report on snow injuries with the shovelling tutorial and say which one shows the technique",
+  "sources": [
+   "video",
+   "video"
+  ],
+  "of": [
+   "V10",
+   "V22"
+  ],
+  "expected": [
+   {
+    "source": "video",
+    "item": "v_-IMXSEIabMM"
+   },
+   {
+    "source": "video",
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "Q02",
+  "kind": "complex",
+  "query": "summarise why the shovelling demonstration was picked for the safety reel and find that clip",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W01",
+   "V22"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_safety_reel",
+    "must_contain": "chosen over the news report"
+   },
+   {
+    "source": "video",
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "Q03",
+  "kind": "complex",
+  "query": "explain where the snow injuries report came from and show the report itself",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W29",
+   "V10"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_snow_report_origin",
+    "must_contain": "hospital press office"
+   },
+   {
+    "source": "video",
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "Q04",
+  "kind": "complex",
+  "query": "what did the coach conclude about the barbell lift, and show me the lift he was talking about",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W13",
+   "V07"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_barbell_coach_note",
+    "must_contain": "clean and jerk with a soft lockout"
+   },
+   {
+    "source": "video",
+    "item": "v_-HpCLXdtcas"
+   }
+  ]
+ },
+ {
+  "id": "Q05",
+  "kind": "complex",
+  "query": "give me the dirt-bike crash clip together with the reason it got its age rating",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W15",
+   "V16"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_dirtbike_rating",
+    "must_contain": "rated 12+"
+   },
+   {
+    "source": "video",
+    "item": "v_-cAcA8dO7kA"
+   }
+  ]
+ },
+ {
+  "id": "Q06",
+  "kind": "complex",
+  "query": "find the night kickball game and explain why it is shown without sound",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W07",
+   "V25"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_kickball_music",
+    "must_contain": "commercial music with no licence"
+   },
+   {
+    "source": "video",
+    "item": "v_-uJnucdW6DY"
+   }
+  ]
+ },
+ {
+  "id": "Q07",
+  "kind": "complex",
+  "query": "show the furniture polish advert and summarise how it ended up being tagged",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W11",
+   "V13"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_polish_advert_tags",
+    "must_contain": "'product demo' and 'household'"
+   },
+   {
+    "source": "video",
+    "item": "v_-MbZ-W0AbN0"
+   }
+  ]
+ },
+ {
+  "id": "Q08",
+  "kind": "complex",
+  "query": "find the kitchen sink clip and explain why customers are not shown it",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W17",
+   "V19"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_kitchen_clip_hidden",
+    "must_contain": "could not be asked for consent"
+   },
+   {
+    "source": "video",
+    "item": "v_-nl4G-00PtA"
+   }
+  ]
+ },
+ {
+  "id": "Q09",
+  "kind": "complex",
+  "query": "pull up the discus throw and tell me the caption that was approved for it",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W03",
+   "V01"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_discus_caption",
+    "must_contain": "Eight seconds in the cage"
+   },
+   {
+    "source": "video",
+    "item": "v_-6dz6tBH77I"
+   }
+  ]
+ },
+ {
+  "id": "Q10",
+  "kind": "complex",
+  "query": "show the fire-starting clip and summarise what legal asked to be cut from it",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W05",
+   "V04"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_fire_clip_rights",
+    "must_contain": "internal training only"
+   },
+   {
+    "source": "video",
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "Q11",
+  "kind": "complex",
+  "query": "find the platform dive and tell me who we contacted about it and when",
+  "sources": [
+   "wiki",
+   "video"
+  ],
+  "of": [
+   "W09",
+   "V28"
+  ],
+  "expected": [
+   {
+    "source": "wiki",
+    "item": "w_diver_contact",
+    "must_contain": "diver's agent"
+   },
+   {
+    "source": "video",
+    "item": "v_-vnSFKJNB94"
+   }
+  ]
+ },
+ {
+  "id": "Q12",
+  "kind": "complex",
+  "query": "compare how the reranker combines its scores with what the handbook trial measured",
+  "sources": [
+   "document",
+   "wiki"
+  ],
+  "of": [
+   "N14",
+   "W23"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "search-reranking",
+    "must_contain": "Weighted Ensemble"
+   },
+   {
+    "source": "wiki",
+    "item": "w_handbook_reranker_trial",
+    "must_contain": "about 180 ms"
+   }
+  ]
+ },
+ {
+  "id": "Q13",
+  "kind": "complex",
+  "query": "summarise the backup placement rule and how long the last restore drill took",
+  "sources": [
+   "document",
+   "wiki"
+  ],
+  "of": [
+   "N03",
+   "W19"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "persistence-and-backup",
+    "must_contain": "same failure domain"
+   },
+   {
+    "source": "wiki",
+    "item": "w_restore_drill",
+    "must_contain": "41 minutes"
+   }
+  ]
+ },
+ {
+  "id": "Q14",
+  "kind": "complex",
+  "query": "explain how tenant ids are normalised and what the legal team's tenant is called",
+  "sources": [
+   "document",
+   "wiki"
+  ],
+  "of": [
+   "N10",
+   "W27"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "multi-tenant-ops",
+    "must_contain": "`\"acme\"` → `\"acme:acme\"`"
+   },
+   {
+    "source": "wiki",
+    "item": "w_legal_tenant",
+    "must_contain": "northwind:legal"
+   }
+  ]
+ },
+ {
+  "id": "Q15",
+  "kind": "complex",
+  "query": "describe what the gateway does with a query of no clear modality and when the pilot tenant got the index router",
+  "sources": [
+   "document",
+   "wiki"
+  ],
+  "of": [
+   "N25",
+   "W21"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "routing",
+    "must_contain": "never guessed"
+   },
+   {
+    "source": "wiki",
+    "item": "w_pilot_router_rollout",
+    "must_contain": "from 2 June"
+   }
+  ]
+ },
+ {
+  "id": "Q16",
+  "kind": "complex",
+  "query": "compare the router sidecar's memory limit with the classify query cap in the server code",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "of": [
+   "N01",
+   "C03"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "models-and-inference",
+    "must_contain": "4224Mi"
+   },
+   {
+    "source": "code",
+    "item": "gliclass.py",
+    "unit": "CLASSIFY_MAX_QUERIES = 16"
+   }
+  ]
+ },
+ {
+  "id": "Q17",
+  "kind": "complex",
+  "query": "explain how to check that serving is paused and which workflow documents get deployed",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "of": [
+   "N02",
+   "C08"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "argo-workflows",
+    "must_contain": "serving-pause-check"
+   },
+   {
+    "source": "code",
+    "item": "argo.py",
+    "unit": "def filter_workflow_templates"
+   }
+  ]
+ },
+ {
+  "id": "Q18",
+  "kind": "complex",
+  "query": "summarise what the upload does with an adapter outside a run directory and how the run directory is named",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "of": [
+   "N23",
+   "C22"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "finetuning",
+    "must_contain": "outside a run directory"
+   },
+   {
+    "source": "code",
+    "item": "orchestrator.py",
+    "unit": "def _run_directory_name"
+   }
+  ]
+ },
+ {
+  "id": "Q19",
+  "kind": "complex",
+  "query": "explain whether per-agent LLM endpoints are on by default and how a secret with two names is looked up",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "of": [
+   "N15",
+   "C10"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "configuration",
+    "must_contain": "SemanticRouterConfig.enabled = False"
+   },
+   {
+    "source": "code",
+    "item": "secrets.py",
+    "unit": "def read_secret"
+   }
+  ]
+ },
+ {
+  "id": "Q20",
+  "kind": "complex",
+  "query": "compare how reranker scores are combined with where the search rewrite time budget is set",
+  "sources": [
+   "document",
+   "code"
+  ],
+  "of": [
+   "N14",
+   "C01"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "search-reranking",
+    "must_contain": "Weighted Ensemble"
+   },
+   {
+    "source": "code",
+    "item": "search_agent.py",
+    "unit": "QUERY_REWRITE_BUDGET_S ="
+   }
+  ]
+ },
+ {
+  "id": "Q21",
+  "kind": "complex",
+  "query": "walk me through how a trained adapter gets promoted and how its run directory is named",
+  "sources": [
+   "code",
+   "code"
+  ],
+  "of": [
+   "C04",
+   "C22"
+  ],
+  "expected": [
+   {
+    "source": "code",
+    "item": "promotion.py",
+    "unit": "def decide_promotion"
+   },
+   {
+    "source": "code",
+    "item": "orchestrator.py",
+    "unit": "def _run_directory_name"
+   }
+  ]
+ },
+ {
+  "id": "Q22",
+  "kind": "complex",
+  "query": "explain how a query's style is worked out and how a simple image search is mapped to an agent",
+  "sources": [
+   "code",
+   "code"
+  ],
+  "of": [
+   "C05",
+   "C07"
+  ],
+  "expected": [
+   {
+    "source": "code",
+    "item": "router_vocabulary.py",
+    "unit": "def query_style"
+   },
+   {
+    "source": "code",
+    "item": "gateway_agent.py",
+    "unit": "SIMPLE_ROUTE_MAP: Dict"
+   }
+  ]
+ },
+ {
+  "id": "Q23",
+  "kind": "complex",
+  "query": "summarise the Vespa config server heap setting and how cache key listing treats the second tier",
+  "sources": [
+   "document",
+   "document"
+  ],
+  "of": [
+   "N06",
+   "N19"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "troubleshooting",
+    "must_contain": "-Xms128m -Xmx2g"
+   },
+   {
+    "source": "document",
+    "item": "cache",
+    "must_contain": "does not merge keys across tiers"
+   }
+  ]
+ },
+ {
+  "id": "Q24",
+  "kind": "complex",
+  "query": "compare the port the Telegram webhook uses with the web client's default port",
+  "sources": [
+   "document",
+   "document"
+  ],
+  "of": [
+   "P03",
+   "P07"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "p_messaging",
+    "must_contain": "webhook_port: int = 8443"
+   },
+   {
+    "source": "document",
+    "item": "p_web_client",
+    "must_contain": "default `4000`"
+   }
+  ]
+ },
+ {
+  "id": "Q25",
+  "kind": "complex",
+  "query": "explain how old serving blobs are moved into ring slots and what happens when a workflow id is reused",
+  "sources": [
+   "document",
+   "document"
+  ],
+  "of": [
+   "P01",
+   "P05"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "p_serving_blob_ring_migration",
+    "must_contain": "migrate_blob_ring_slots.py"
+   },
+   {
+    "source": "document",
+    "item": "p_events",
+    "must_contain": "with 409"
+   }
+  ]
+ },
+ {
+  "id": "Q26",
+  "kind": "complex",
+  "query": "summarise how the approval dataset lock is renewed and how to ask for five batches of synthetic profile data",
+  "sources": [
+   "document",
+   "document"
+  ],
+  "of": [
+   "N13",
+   "N21"
+  ],
+  "expected": [
+   {
+    "source": "document",
+    "item": "approval-workflow",
+    "must_contain": "one third of its duration"
+   },
+   {
+    "source": "document",
+    "item": "synthetic",
+    "must_contain": "num_batches=5"
+   }
+  ]
+ },
+ {
+  "id": "Q27",
+  "kind": "complex",
+  "query": "compare the spoken shovelling advice with the video of the man demonstrating it",
+  "sources": [
+   "audio",
+   "video"
+  ],
+  "of": [
+   "A01",
+   "V22"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_shovel_advice"
+   },
+   {
+    "source": "video",
+    "item": "v_-pkfcMUIEMo"
+   }
+  ]
+ },
+ {
+  "id": "Q28",
+  "kind": "complex",
+  "query": "find both the spoken snow injuries report and the footage it belongs to",
+  "sources": [
+   "audio",
+   "video"
+  ],
+  "of": [
+   "A03",
+   "V10"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_snow_injuries_report"
+   },
+   {
+    "source": "video",
+    "item": "v_-IMXSEIabMM"
+   }
+  ]
+ },
+ {
+  "id": "Q29",
+  "kind": "complex",
+  "query": "match the recording of the man announcing his fire with the clip of the fire being started",
+  "sources": [
+   "audio",
+   "video"
+  ],
+  "of": [
+   "A05",
+   "V04"
+  ],
+  "expected": [
+   {
+    "source": "audio",
+    "item": "a_fire_start"
+   },
+   {
+    "source": "video",
+    "item": "v_-D1gdv_gQyw"
+   }
+  ]
+ },
+ {
+  "id": "Q30",
+  "kind": "complex",
+  "query": "compare the picture of fire in the courtyard on a television with the one showing the FOR BIGGER BLAZES title",
+  "sources": [
+   "image",
+   "image"
+  ],
+  "of": [
+   "I19",
+   "I21"
+  ],
+  "expected": [
+   {
+    "source": "image",
+    "item": "i_blazes_dragon"
+   },
+   {
+    "source": "image",
+    "item": "i_blazes_title"
+   }
+  ]
+ }
+]

@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-07-26
 **Layer:** Implementation
-**Dependencies:** cogniverse-sdk, cogniverse-core, cogniverse-synthetic, cogniverse-vespa
+**Dependencies:** cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation
 
 Agent implementations for routing, multi-modal search, and orchestration.
 
@@ -208,16 +208,18 @@ pip install cogniverse-agents
 
 **Internal:**
 - `cogniverse-sdk`: Backend interfaces
+- `cogniverse-foundation`: Configuration and telemetry
 - `cogniverse-core`: Base classes and registries
 - `cogniverse-synthetic`: Synthetic data generation
 - `cogniverse-vespa`: Vespa backends, schemas, and query encoders
+- `cogniverse-evaluation`: Evaluation metrics and experiment tracking
 
 **Optional local inference (`torch-local`):**
 - `torch==2.8.0`
-- `transformers==4.56.2`
-- `colpali-engine==0.3.13`
-- `sentence-transformers==5.1.1`
-- `gliner==0.2.26`
+- `transformers==5.3.0`
+- `colpali-engine==0.3.18`
+- `sentence-transformers==5.3.0`
+- `gliner==0.2.30`
 
 **External (Optimization):**
 - `xgboost==3.2.0`
@@ -317,20 +319,14 @@ result = await orchestrator.process(
 from cogniverse_agents.orchestrator_agent import OrchestratorAgent, OrchestratorDeps, OrchestratorInput
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_foundation.config.utils import create_default_config_manager
-from cogniverse_foundation.config.unified_config import LLMEndpointConfig
 from cogniverse_foundation.telemetry.config import TelemetryConfig
 
 config_manager = create_default_config_manager()
 registry = AgentRegistry(tenant_id="acme:production", config_manager=config_manager)
 
-# Initialize orchestrator with A2A registry
-deps = OrchestratorDeps(
-    telemetry_config=TelemetryConfig(),
-    llm_config=LLMEndpointConfig(
-        model="ollama/qwen3:4b",
-        api_base="http://localhost:11434",
-    ),
-)
+# Initialize orchestrator with A2A registry. Its LM resolves from config.json
+# llm_config (the orchestrator_agent override, else primary).
+deps = OrchestratorDeps(telemetry_config=TelemetryConfig())
 orchestrator = OrchestratorAgent(deps=deps, registry=registry)
 
 # Orchestrator routes and delegates via A2A protocol

@@ -99,7 +99,7 @@ Search content from 2024-01-15, both, 2024-01-15
 Configure available models in `config.json`:
 ```json
 {
-  "local_llm_model": "qwen3:4b",
+  "llm_config": {"primary": {"model": "openai/google/gemma-4-e4b-it"}},
   "query_inference_engine": {
     "available_gliner_models": [
       "urchade/gliner_multi-v2.1",
@@ -203,14 +203,13 @@ results = pd.read_csv('tests/comprehensive_test_results.csv')
 
 ### Common Issues
 - **No GLiNER models**: Configure models in `config.json`
-- **Model not found**: Ensure Ollama models are installed
+- **Model not found**: The LM is served by the `cogniverse-e2e` cluster; see "Model endpoints" in `docs/testing/TESTING_GUIDE.md`
 - **Permission denied**: Run `chmod +x tests/test_comprehensive_routing.py`
 - **Import errors**: Check Python path and dependencies
 
 ### Getting Help
 1. Run with `help` argument for usage information
 2. Check generated error messages in CSV output
-3. Verify model availability with Ollama
 
 ---
 

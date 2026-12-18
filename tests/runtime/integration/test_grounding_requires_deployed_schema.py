@@ -20,10 +20,6 @@ from pathlib import Path
 import dspy
 import pytest
 
-from cogniverse_agents.profile_selection_agent import (
-    servable_tenant_profiles,
-    tenant_profile_servability,
-)
 from cogniverse_agents.search_agent import QUERY_REWRITE_FAILED
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -32,6 +28,7 @@ from cogniverse_foundation.config.unified_config import (
     PROFILE_SCHEMA_NOT_DEPLOYED,
     PROFILE_SERVABLE,
     BackendProfileConfig,
+    RoutingConfigUnified,
     SystemConfig,
 )
 from cogniverse_runtime.agent_dispatcher import (
@@ -42,6 +39,10 @@ from cogniverse_runtime.agent_dispatcher import (
     GroundingPlan,
 )
 from cogniverse_sdk.interfaces.backend import SchemaNotDeployedError
+from cogniverse_synthetic.utils.profile_servability import (
+    servable_tenant_profiles,
+    tenant_profile_servability,
+)
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.vespa_docker import VespaDockerManager
 from tests.utils.vespa_test_helpers import feed_text_documents
@@ -155,6 +156,10 @@ def _config_manager(info, pylate_url: str) -> ConfigManager:
                 BackendProfileConfig.from_dict(name, _SHIPPED_PROFILE_DATA[name]),
                 tenant_id=tenant_id,
             )
+    config_manager.set_routing_config(
+        RoutingConfigUnified(tenant_id=TENANT_REWRITE, search_query_rewrite=True),
+        tenant_id=TENANT_REWRITE,
+    )
     return config_manager
 
 

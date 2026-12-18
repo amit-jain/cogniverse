@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import cogniverse_vespa  # noqa: F401 - trigger Vespa backend self-registration
+from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_runtime.cluster_events import ClusterEvents
 from cogniverse_runtime.shared_state import connect_shared_state_redis
 from cogniverse_runtime.task_events import TaskEventStore
@@ -173,8 +174,9 @@ class TestTenantManagerAPI:
         with TestClient(tenant_manager.app) as client:
             client.portal.call(events.start)
             tenant_manager.set_cluster_events(events)
-            # Tenant deletes cancel the tenant's tasks through a store whose
-            # client lives on the client's event loop, under keys of its own.
+            # Tenant deletes cancel the tenant's tasks and remove its queued
+            # annotation requests through stores whose client lives on the
+            # client's event loop, under keys of their own.
             redis = client.portal.call(
                 connect_shared_state_redis, workflow_state_redis_url
             )
@@ -186,11 +188,17 @@ class TestTenantManagerAPI:
                     ingestion_stream_prefix=f"{prefix}:ingest:",
                 )
             )
+            tenant_manager.set_annotation_queue(
+                AnnotationQueue(redis, key_prefix=f"{prefix}:annotations")
+            )
+            tenant_manager.set_ingestion_redis(redis)
             try:
                 yield client
             finally:
                 tenant_manager.set_cluster_events(None)
                 tenant_manager.set_task_event_store(None)
+                tenant_manager.set_annotation_queue(None)
+                tenant_manager.set_ingestion_redis(None)
                 client.portal.call(events.close)
                 client.portal.call(redis.aclose)
 

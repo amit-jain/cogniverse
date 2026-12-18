@@ -71,6 +71,14 @@ class _ChatCompletionsServer:
 
 
 class TestLLMJudgeCore:
+    def test_the_judge_endpoint_is_required(self):
+        with pytest.raises(TypeError) as excinfo:
+            LLMJudgeCore(model_name="m")
+
+        assert str(excinfo.value) == (
+            "LLMJudgeCore.__init__() missing 1 required positional argument: 'base_url'"
+        )
+
     def test_modal_endpoint_gets_the_environment_bearer(self, monkeypatch):
         monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", "real-bearer")
 

@@ -82,7 +82,7 @@ cogniverse/
 │   │       ├── __init__.py
 │   │       ├── provider.py     # PhoenixProvider (telemetry entry point)
 │   │       └── evaluation/     # PhoenixEvaluationProvider
-│   ├── agents/            # cogniverse_agents (23 A2A agents; see docs/modules/agents.md)
+│   ├── agents/            # cogniverse_agents (25 A2A agents; see docs/modules/agents.md)
 │   │   ├── pyproject.toml
 │   │   ├── README.md
 │   │   └── cogniverse_agents/
@@ -139,7 +139,7 @@ cogniverse/
 │   │       ├── ingestion/      # Data ingestion
 │   │       ├── ingestion_worker/ # Redis-Streams ingestion worker
 │   │       └── routers/        # API routers
-│   ├── cli/               # cogniverse_cli (standalone, no cogniverse deps)
+│   ├── cli/               # cogniverse_cli (depends on foundation, agents)
 │   │   ├── pyproject.toml
 │   │   └── cogniverse_cli/
 │   │       ├── main.py         # `cogniverse` Click entry point
@@ -274,15 +274,15 @@ flowchart TB
 
 - `cogniverse_vespa`: Depends on `sdk`, `core`
 
-- `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`
+- `cogniverse_synthetic`: Depends on `sdk`, `foundation`, `core`, `vespa`
 
 - `cogniverse_finetuning`: Depends on `sdk`, `core`, `agents`, `synthetic`, `foundation`
 
 **Application Layer** (depends on lower layers as needed):
 
-- `cogniverse_runtime`: Depends on `sdk`, `core`, `synthetic` (optional: `agents`, `vespa`)
+- `cogniverse_runtime`: Depends on `sdk`, `foundation`, `core`, `synthetic`, `vespa`, `agents`, `telemetry-phoenix`, `evaluation`
 
-- `cogniverse_cli`: Standalone Click CLI — no dependencies on other Cogniverse packages (talks to the runtime over HTTP)
+- `cogniverse_cli`: Click CLI — depends on `foundation` and `agents` (graph extraction in `cogniverse index`); talks to the runtime over HTTP
 
 - `cogniverse_messaging`: Standalone Telegram gateway — no dependencies on other Cogniverse packages (talks to the runtime over HTTP)
 
@@ -1080,7 +1080,7 @@ deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
         model='openai/google/gemma-4-e4b-it',
-        api_base='http://localhost:11434/v1',
+        api_base='http://localhost:29010/v1',
     ),
 )
 config_manager = create_default_config_manager()
@@ -1115,18 +1115,18 @@ cd ../runtime && uv publish
 |-----------------|---------|--------------|---------------------|---------------|---------------------|-------------------|----------------|------------------|
 | cogniverse-sdk | 0.2.0   | -            | -                   | -             | -                   | -                 | -              | -                |
 | cogniverse-foundation | 0.2.0 | >=0.2.0    | -                   | -             | -                   | -                 | -              | -                |
-| cogniverse-evaluation | 0.2.0 | >=0.2.0    | >=0.2.0             | -             | -                   | -                 | -              | -                |
-| cogniverse-core | 0.2.0   | >=0.2.0      | >=0.2.0             | -             | >=0.2.0             | -                 | -              | -                |
-| cogniverse-telemetry-phoenix | 0.2.0 | -  | -                   | >=0.2.0       | >=0.2.0             | -                 | -              | -                |
-| cogniverse-agents | 0.2.0   | >=0.2.0    | -                   | >=0.2.0       | -                   | >=0.2.0           | -              | -                |
+| cogniverse-evaluation | 0.2.0 | >=0.2.0    | >=0.2.0             | >=0.2.0       | -                   | -                 | -              | -                |
+| cogniverse-core | 0.2.0   | >=0.2.0      | >=0.2.0             | -             | -                   | -                 | -              | -                |
+| cogniverse-telemetry-phoenix | 0.2.0 | -  | >=0.2.0             | >=0.2.0       | >=0.2.0             | -                 | -              | -                |
+| cogniverse-agents | 0.2.0   | >=0.2.0    | >=0.2.0             | >=0.2.0       | >=0.2.0             | >=0.2.0           | -              | -                |
 | cogniverse-vespa | 0.2.0   | >=0.2.0     | -                   | >=0.2.0       | -                   | -                 | -              | -                |
 | cogniverse-synthetic | 0.2.0 | >=0.2.0    | >=0.2.0             | >=0.2.0       | -                   | -                 | -              | -                |
 | cogniverse-finetuning | 0.2.0 | >=0.2.0   | >=0.2.0             | >=0.2.0       | -                   | >=0.2.0           | >=0.2.0        | -                |
-| cogniverse-runtime | 0.2.0 | >=0.2.0     | -                   | >=0.2.0       | -                   | >=0.2.0           | -              | -                |
+| cogniverse-runtime | 0.2.0 | >=0.2.0     | >=0.2.0             | >=0.2.0       | >=0.2.0             | >=0.2.0           | -              | -                |
 
 Note: This shows required dependencies only (columns cover the packages most
-often bumped together; cli and messaging are omitted because they carry no
-cogniverse-* dependencies at any version). Runtime has optional dependencies
+often bumped together; cli is omitted because it carries no cogniverse-*
+dependencies; messaging is omitted because it requires only foundation). Runtime has optional dependencies
 on agents and vespa.
 
 ---

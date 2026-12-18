@@ -24,6 +24,7 @@ from cogniverse_finetuning.orchestrator import (
     FinetuningOrchestrator,
     OrchestrationConfig,
     OrchestrationResult,
+    _run_directory_name,
     finetune,
     get_experiment_details,
     list_experiments,
@@ -997,6 +998,7 @@ class TestOrchestrationFlows:
             evaluate_after_training=False,
             enable_registry=True,
             adapter_storage_uri="hf://myorg/adapters",
+            output_dir="/tmp/adapters",
         )
         analysis = MagicMock(
             recommended_method="sft",
@@ -1022,7 +1024,7 @@ class TestOrchestrationFlows:
             ),
             patch.object(orchestrator, "_create_backend") as create_backend,
             patch(
-                "cogniverse_finetuning.registry.upload_adapter",
+                "cogniverse_core.adapters.upload_adapter",
                 side_effect=ConnectionError("storage offline"),
             ),
         ):
@@ -1045,6 +1047,10 @@ class TestOrchestrationFlows:
         assert isinstance(error.value.__cause__, RuntimeError)
         assert str(error.value.__cause__) == (
             "Failed to register adapter for tenant tenant1"
+        )
+        assert str(error.value.__cause__.__cause__) == (
+            "Failed to upload adapter for tenant tenant1 to "
+            "hf://myorg/adapters/tenant1/sft-routing"
         )
         registry.register_adapter.assert_not_called()
 
@@ -1809,6 +1815,56 @@ class TestPhoenixLoggingUsesTelemetryManager:
 
 
 @pytest.mark.unit
+class TestRunDirectoryName:
+    """An upload is named by the run directory the training path created."""
+
+    @staticmethod
+    def _config(output_dir):
+        return OrchestrationConfig(
+            tenant_id="acme", project="p", model_type="llm", output_dir=output_dir
+        )
+
+    def test_the_run_directory_names_an_adapter_saved_inside_it(self):
+        result = MagicMock(
+            adapter_path="/tmp/out/classifier_gateway_router_20261113_080000_000001/adapter"
+        )
+
+        assert (
+            _run_directory_name(self._config("/tmp/out"), result)
+            == "classifier_gateway_router_20261113_080000_000001"
+        )
+
+    def test_an_adapter_that_is_the_run_directory_is_named_by_it(self):
+        result = MagicMock(adapter_path="/tmp/out/sft_routing_20261113_080000")
+
+        assert (
+            _run_directory_name(self._config("/tmp/out/"), result)
+            == "sft_routing_20261113_080000"
+        )
+
+    def test_an_adapter_outside_output_dir_is_refused(self):
+        result = MagicMock(adapter_path="/elsewhere/sft_routing_1")
+
+        with pytest.raises(ValueError) as raised:
+            _run_directory_name(self._config("/tmp/out"), result)
+
+        assert str(raised.value) == (
+            "adapter /elsewhere/sft_routing_1 is not inside a run directory "
+            "under output_dir /tmp/out"
+        )
+
+    def test_output_dir_itself_is_not_a_run_directory(self):
+        with pytest.raises(ValueError) as raised:
+            _run_directory_name(
+                self._config("/tmp/out"), MagicMock(adapter_path="/tmp/out")
+            )
+
+        assert str(raised.value) == (
+            "adapter /tmp/out is not inside a run directory under output_dir /tmp/out"
+        )
+
+
+@pytest.mark.unit
 class TestAdapterStorageUpload:
     """``config.hf_token`` must reach the storage backend on hf:// uploads."""
 
@@ -1825,8 +1881,11 @@ class TestAdapterStorageUpload:
             adapter_version="2.1.0",
             adapter_storage_uri="hf://myorg/adapters",
             hf_token="hf_secret_abc",
+            output_dir="/tmp/out",
         )
-        result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
+        result = MagicMock(
+            adapter_path="/tmp/out/sft_routing_20261113_080000", training_method="sft"
+        )
 
         captured = {}
 
@@ -1836,12 +1895,16 @@ class TestAdapterStorageUpload:
             captured["token"] = token
             return destination_uri
 
-        with patch("cogniverse_finetuning.registry.upload_adapter", _fake_upload):
+        with patch("cogniverse_core.adapters.upload_adapter", _fake_upload):
             final_uri = orch._upload_adapter_to_storage(config, result)
 
         assert captured["token"] == "hf_secret_abc"
-        assert captured["destination_uri"] == "hf://myorg/adapters/sft_routing_v2.1.0"
-        assert final_uri == "hf://myorg/adapters/sft_routing_v2.1.0"
+        assert captured["local_path"] == "/tmp/out/sft_routing_20261113_080000"
+        assert (
+            captured["destination_uri"]
+            == "hf://myorg/adapters/acme/sft_routing_20261113_080000"
+        )
+        assert final_uri == "hf://myorg/adapters/acme/sft_routing_20261113_080000"
 
     def test_configured_upload_failure_raises_and_prevents_registration(self):
         registry = MagicMock()
@@ -1857,11 +1920,12 @@ class TestAdapterStorageUpload:
             agent_type="routing",
             enable_registry=True,
             adapter_storage_uri="hf://myorg/adapters",
+            output_dir="/tmp",
         )
         result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
 
         with patch(
-            "cogniverse_finetuning.registry.upload_adapter",
+            "cogniverse_core.adapters.upload_adapter",
             side_effect=ConnectionError("storage offline"),
         ):
             with pytest.raises(
@@ -1873,7 +1937,7 @@ class TestAdapterStorageUpload:
         assert isinstance(error.value.__cause__, RuntimeError)
         assert str(error.value.__cause__) == (
             "Failed to upload adapter for tenant acme to "
-            "hf://myorg/adapters/sft_routing_v1.0.0"
+            "hf://myorg/adapters/acme/adapter"
         )
         registry.register_adapter.assert_not_called()
 
@@ -1888,18 +1952,19 @@ class TestAdapterStorageUpload:
             model_type="llm",
             agent_type="routing",
             adapter_storage_uri="hf://myorg/adapters",
+            output_dir="/tmp",
         )
         result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
 
         with patch(
-            "cogniverse_finetuning.registry.upload_adapter",
+            "cogniverse_core.adapters.upload_adapter",
             return_value="",
         ):
             with pytest.raises(
                 RuntimeError,
                 match=(
                     "Adapter upload returned an empty URI for tenant acme at "
-                    "hf://myorg/adapters/sft_routing_v1.0.0"
+                    "hf://myorg/adapters/acme/adapter"
                 ),
             ):
                 orch._upload_adapter_to_storage(config, result)
@@ -1947,7 +2012,7 @@ class TestAdapterStorageUpload:
         result = MagicMock(adapter_path="/tmp/adapter", training_method="sft")
 
         with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry",
+            "cogniverse_core.adapters.AdapterRegistry",
             side_effect=ConnectionError("Vespa registry offline"),
         ):
             with pytest.raises(
@@ -2145,7 +2210,7 @@ async def test_concurrent_finalization_initializes_registry_once_and_keeps_run_c
     results = [_finished_result("sft") for _ in configs]
 
     with patch(
-        "cogniverse_finetuning.registry.AdapterRegistry", return_value=registry
+        "cogniverse_core.adapters.AdapterRegistry", return_value=registry
     ) as registry_class:
         finalized = await asyncio.gather(
             *(

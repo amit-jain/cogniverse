@@ -7,7 +7,6 @@ feeds documents, searches, and verifies semantic results.
 """
 
 import logging
-import time
 from pathlib import Path
 
 import pytest
@@ -62,7 +61,7 @@ class TestCodeSegmentationRoundTrip:
             meta = seg["metadata"]
             assert "file" in meta
             assert "type" in meta
-            assert meta["type"] in ("function", "class", "module")
+            assert meta["type"] in ("function", "class", "variable", "module")
             assert "name" in meta
             assert "signature" in meta
             assert "line_start" in meta
@@ -228,194 +227,150 @@ class TestCodeSearchVespaEndToEnd:
     def test_code_search_vespa_round_trip(
         self, vespa_with_schema, strategy, colbert_model
     ):
-        """Full round-trip: parse → encode with LateOn-Code-edge → feed Vespa → search → verify.
+        """Full round-trip: parse → encode with LateOn-Code-edge → feed the
+        tenant's code_lateon_mv schema → search through SearchService with
+        the code_lateon_mv profile → verify.
 
-        LateOn-Code-edge emits 48-dim vectors; the vespa_with_schema fixture's
-        schema declares a wider patch tensor, so each vector is zero-padded to
-        the width the schema declares. MaxSim ranking works correctly — the
-        padded zeros contribute nothing to the score, so search results are
-        ordered by the real 48 dimensions.
-
-        In production, the code_lateon_mv schema uses native 48-dim tensors.
+        SearchService is what the coding agent's code search (the agent
+        dispatcher's ``_code_search``) and POST /search/ run; its query
+        encoder is the profile's served LateOn-Code-edge.
         """
         import numpy as np
         import requests
 
-        from tests.utils.vespa_test_helpers import schema_full_name, schema_tensor_dim
+        from cogniverse_agents.search.service import SearchService
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from cogniverse_foundation.config.utils import get_config
+        from tests.utils.async_polling import wait_for_vespa_indexing
+        from tests.utils.vespa_test_helpers import schema_full_name
 
+        tenant_id = "test_tenant"
         base_url = vespa_with_schema["base_url"]
-        base_schema = vespa_with_schema["default_schema"]
-        # deploy_schema canonicalizes test_tenant → test_tenant:test_tenant, so
-        # the deployed doc type is double-suffixed; build the same name here.
-        schema_name = schema_full_name(base_schema, "test_tenant")
-        schema_embedding_dim = schema_tensor_dim(base_schema, "embedding")
-        schema_binary_dim = schema_tensor_dim(base_schema, "embedding_binary")
+        manager = vespa_with_schema["manager"]
+        config_manager = manager.config_manager
+        backend = manager.get_backend_via_registry(
+            tenant_id=tenant_id, config_manager=config_manager
+        )
+        schema_name = backend.schema_registry.deploy_schema(
+            tenant_id=tenant_id, base_schema_name="code_lateon_mv", force=True
+        )
+        assert schema_name == schema_full_name("code_lateon_mv", tenant_id)
 
         # 1. Parse real agent files
         repo_root = Path(__file__).resolve().parents[3]
-        agent_files = [
-            repo_root
-            / "libs"
-            / "agents"
-            / "cogniverse_agents"
-            / "deep_research_agent.py",
-            repo_root / "libs" / "agents" / "cogniverse_agents" / "coding_agent.py",
+        agent_dir = repo_root / "libs" / "agents" / "cogniverse_agents"
+        # Five segments from each file, so the deep-research query has to
+        # rank one file's code above the other's.
+        segments_to_ingest = []
+        for name in ("deep_research_agent.py", "coding_agent.py"):
+            segments_to_ingest.extend(strategy.parse_file(agent_dir / name)[:5])
+        assert sorted({seg["metadata"]["file"] for seg in segments_to_ingest}) == [
+            str(agent_dir / "coding_agent.py"),
+            str(agent_dir / "deep_research_agent.py"),
         ]
-        all_segments = []
-        for f in agent_files:
-            if f.exists():
-                all_segments.extend(strategy.parse_file(f))
+        assert len(segments_to_ingest) == 10
 
-        assert len(all_segments) > 0, "No segments parsed from agent files"
-        segments_to_ingest = all_segments[:10]
-
-        # 2. Encode with LateOn-Code-edge (48-dim)
+        # 2. Encode with LateOn-Code-edge (native 48-dim)
         texts = [seg["content"][:8192] for seg in segments_to_ingest]
         doc_embeddings = colbert_model.encode(texts, is_query=False)
 
-        # 3. Feed to Vespa (pad 48→schema width for test schema compatibility)
+        # 3. Feed the tenant's code schema
         for idx, (seg, emb) in enumerate(zip(segments_to_ingest, doc_embeddings)):
-            emb_np = np.array(emb, dtype=np.float32)
-
-            if emb_np.shape[1] < schema_embedding_dim:
-                pad = np.zeros(
-                    (emb_np.shape[0], schema_embedding_dim - emb_np.shape[1]),
-                    dtype=np.float32,
-                )
-                emb_np = np.hstack([emb_np, pad])
-
-            if emb_np.shape[0] > 2048:
-                emb_np = emb_np[:2048]
-
-            assert emb_np.shape[1] == schema_embedding_dim
-
-            float_dict = {}
-            for patch_idx in range(emb_np.shape[0]):
-                float_dict[str(patch_idx)] = emb_np[patch_idx].tolist()
-
+            emb_np = np.array(emb, dtype=np.float32)[:2048]
+            assert emb_np.shape[1] == 48
             binary = np.packbits(
                 np.where(emb_np > 0, 1, 0).astype(np.uint8), axis=1
             ).astype(np.int8)
-            assert binary.shape[1] == schema_binary_dim
-            binary_dict = {}
-            for patch_idx in range(binary.shape[0]):
-                binary_dict[str(patch_idx)] = binary[patch_idx].tolist()
-
-            doc_id = f"code_seg_{idx}"
             meta = seg["metadata"]
-            doc = {
-                "fields": {
-                    "video_id": meta.get("file", "unknown"),
-                    "video_title": meta.get("name", "unknown"),
-                    "segment_id": idx,
-                    "start_time": float(meta.get("line_start", 0)),
-                    "end_time": float(meta.get("line_end", 0)),
-                    "segment_description": meta.get("signature", ""),
-                    "audio_transcript": seg["content"][:4096],
-                    "embedding": float_dict,
-                    "embedding_binary": binary_dict,
-                }
-            }
-
             resp = requests.post(
-                f"{base_url}/document/v1/video/{schema_name}/docid/{doc_id}",
-                json=doc,
+                f"{base_url}/document/v1/{schema_name}/{schema_name}/docid/seg_{idx}",
+                json={
+                    "fields": {
+                        "code_id": f"seg_{idx}",
+                        "file_path": meta.get("file", ""),
+                        "chunk_name": meta.get("name", ""),
+                        "chunk_type": meta.get("type", ""),
+                        "language": meta.get("language", "python"),
+                        "signature": meta.get("signature", ""),
+                        "line_start": meta.get("line_start", 0),
+                        "line_end": meta.get("line_end", 0),
+                        "source_code": seg["content"][:4096],
+                        "embedding": {
+                            str(i): row.tolist() for i, row in enumerate(emb_np)
+                        },
+                        "embedding_binary": {
+                            str(i): row.tolist() for i, row in enumerate(binary)
+                        },
+                    }
+                },
                 timeout=10,
             )
             assert resp.status_code == 200, (
-                f"Feed failed for {doc_id}: {resp.status_code} - {resp.text}"
+                f"Feed failed for seg_{idx}: {resp.status_code} - {resp.text}"
             )
+        wait_for_vespa_indexing(delay=3)
 
-        logger.info(f"Fed {len(segments_to_ingest)} code segments to Vespa")
-
-        time.sleep(3)
-
-        # 4. Search with LateOn-Code-edge query encoding
+        # 4. Search through the application's search service
+        system = config_manager.get_system_config()
+        system.inference_service_urls = {
+            **system.inference_service_urls,
+            "code_colbert_pylate": colbert_model.endpoint_url,
+        }
+        config_manager.set_system_config(system)
+        service = SearchService(
+            config=get_config(tenant_id=tenant_id, config_manager=config_manager),
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
         query = "deep research agent with iterative evidence gathering"
-        query_emb = colbert_model.encode([query], is_query=True)[0]
-        query_np = np.array(query_emb, dtype=np.float32)
-
-        if query_np.shape[1] < schema_embedding_dim:
-            q_pad = np.zeros(
-                (query_np.shape[0], schema_embedding_dim - query_np.shape[1]),
-                dtype=np.float32,
-            )
-            query_np = np.hstack([query_np, q_pad])
-
-        assert query_np.shape[1] == schema_embedding_dim
-
-        qt_cells = []
-        for tok_idx in range(query_np.shape[0]):
-            for v_idx in range(query_np.shape[1]):
-                qt_cells.append(
-                    {
-                        "address": {"querytoken": str(tok_idx), "v": str(v_idx)},
-                        "value": float(query_np[tok_idx, v_idx]),
-                    }
-                )
-
-        search_resp = requests.post(
-            f"{base_url}/search/",
-            json={
-                "yql": f"select * from {schema_name} where true",
-                "hits": 5,
-                "ranking.profile": "float_float",
-                "model.restrict": schema_name,
-                "input.query(qt)": {"cells": qt_cells},
-            },
-            timeout=10,
-        )
-        assert search_resp.status_code == 200, (
-            f"Search failed: {search_resp.status_code} - {search_resp.text}"
+        hits = service.search(
+            query=query,
+            profile="code_lateon_mv",
+            tenant_id=tenant_id,
+            top_k=5,
+            ranking_strategy="float_float",
         )
 
-        results = search_resp.json()
-        hits = results.get("root", {}).get("children", [])
-
-        logger.info(f"Search returned {len(hits)} hits")
         for hit in hits:
-            fields = hit.get("fields", {})
             logger.info(
-                f"  score={hit.get('relevance', 0):.4f} "
-                f"title={fields.get('video_title', '?')} "
-                f"file={fields.get('video_id', '?')}"
+                f"  score={hit.score:.4f} name={hit.document.metadata['chunk_name']} "
+                f"file={hit.document.metadata['file_path']}"
             )
 
-        # 5. Verify: top result must be from deep_research_agent.py
-        assert len(hits) > 0, "Search returned zero results"
-        top_hit = hits[0]
-        assert top_hit.get("relevance", 0) > 0, "Top result has zero relevance"
+        # 5. Verify: top result is a deep_research_agent.py segment about
+        # research/evidence; every hit is an ingested segment, best first.
+        ingested = {
+            f"seg_{idx}": seg["metadata"].get("file", "")
+            for idx, seg in enumerate(segments_to_ingest)
+        }
+        hit_ids = [hit.document.id for hit in hits]
+        assert len(hit_ids) == 5
+        assert len(set(hit_ids)) == 5
+        assert set(hit_ids) <= set(ingested), hit_ids
+        assert [hit.document.metadata["file_path"] for hit in hits] == [
+            ingested[doc_id] for doc_id in hit_ids
+        ]
+        scores = [hit.score for hit in hits]
+        assert scores == sorted(scores, reverse=True)
 
-        top_fields = top_hit.get("fields", {})
-        top_file = top_fields.get("video_id", "")
-        top_name = top_fields.get("video_title", "")
-        top_content = top_fields.get("audio_transcript", "")
-
-        assert "deep_research_agent" in top_file, (
-            f"Top result should be from deep_research_agent.py, got file={top_file!r} "
-            f"name={top_name!r}. All hits: "
-            + str(
-                [
-                    (h["fields"].get("video_title"), h["fields"].get("video_id"))
-                    for h in hits
-                ]
-            )
+        top_meta = hits[0].document.metadata
+        assert top_meta["file_path"] == str(agent_dir / "deep_research_agent.py"), (
+            f"Top result should be from deep_research_agent.py, got "
+            f"{top_meta['file_path']!r} name={top_meta['chunk_name']!r}. "
+            f"All hits: {[(h.document.metadata['chunk_name'], h.document.id) for h in hits]}"
         )
-        assert "research" in top_content.lower() or "evidence" in top_content.lower(), (
+        top_content = top_meta["source_code"].lower()
+        assert "research" in top_content or "evidence" in top_content, (
             f"Top result content should mention 'research' or 'evidence', "
-            f"got: {top_content[:200]!r}"
+            f"got: {top_meta['source_code'][:200]!r}"
         )
 
-        # Verify both source files appear somewhere in results (both were ingested)
-        all_files = {h["fields"].get("video_id", "") for h in hits}
-        has_deep_research = any("deep_research_agent" in f for f in all_files)
-        has_coding_agent = any("coding_agent" in f for f in all_files)
-        assert has_deep_research or has_coding_agent, (
-            f"Expected results from ingested files, got files: {all_files}"
+        # Named no strategy, the search runs the profile's default: the code
+        # schema has no `default` or `hybrid` rank profile, so its first,
+        # float_float — the same ranking as asking for it by name.
+        auto = service.search(
+            query=query, profile="code_lateon_mv", tenant_id=tenant_id, top_k=5
         )
-
-        logger.info(
-            f"Top result: '{top_name}' from {top_file} "
-            f"(score={top_hit['relevance']:.4f})"
-        )
-        logger.info(f"All result files: {all_files}")
+        assert [(hit.document.id, hit.score) for hit in auto] == [
+            (hit.document.id, hit.score) for hit in hits
+        ]

@@ -43,6 +43,11 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping, TypeVar
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import (
+    get_redoc_html,
+    get_swagger_ui_html,
+    get_swagger_ui_oauth2_redirect_html,
+)
 from fastapi.responses import JSONResponse
 from fastapi.routing import iter_route_contexts
 
@@ -57,6 +62,10 @@ from cogniverse_core.registries.backend_registry import (
     BackendRegistry,
     leased_backend,
 )
+from cogniverse_foundation.config.entrypoint_env import (
+    resolve_library_env_defaults as _resolve_library_env_defaults_from_entrypoint,
+)
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 from cogniverse_foundation.config.utils import get_config
 from cogniverse_foundation.telemetry.manager import (
     configure_telemetry_endpoints,
@@ -70,11 +79,7 @@ from cogniverse_runtime.config_loader import get_config_loader
 from cogniverse_runtime.entrypoint_env import (
     configure_runtime_library_defaults as _configure_runtime_library_defaults_from_entrypoint,
 )
-from cogniverse_runtime.entrypoint_env import (
-    resolve_library_env_defaults as _resolve_library_env_defaults_from_entrypoint,
-)
 from cogniverse_runtime.harness_keys import HarnessKeyStore
-from cogniverse_runtime.inference_services import parse_inference_service_urls
 from cogniverse_runtime.routers import (
     admin,
     ag_ui,
@@ -789,7 +794,7 @@ def write_startup_config(
 
 
 def _resolve_library_env_defaults() -> dict[str, str | int | float | bool | None]:
-    """Read the library-module defaults from the shared runtime resolver."""
+    """Read the library-module defaults from foundation's entrypoint resolver."""
     return _resolve_library_env_defaults_from_entrypoint()
 
 
@@ -1354,15 +1359,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("LLM_ENDPOINT"):
         system_config.base_url = os.environ["LLM_ENDPOINT"]
         updated = True
-    # LLM_ENGINE / LLM_MODEL come from the chart's llm.engine / llm.model
-    # values (the chart passes the BARE model id). Agents that build a
+    # The chart passes LLM_MODEL as the BARE model id. Agents that build a
     # per-tenant DSPy LM off system_config.llm_model (e.g. TextAnalysisAgent
     # via DynamicDSPyMixin) hand it straight to litellm, which rejects a bare
     # id with "LLM Provider NOT provided" — so attach the provider prefix
     # here, matching the worker and the chart's config.json model helper.
-    if os.environ.get("LLM_ENGINE"):
-        system_config.llm_engine = os.environ["LLM_ENGINE"]
-        updated = True
     if os.environ.get("LLM_MODEL"):
         from cogniverse_foundation.dspy.model_format import ensure_provider_prefix
 
@@ -1421,6 +1422,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if library_env["minio_endpoint"]:
         system_config.minio_endpoint = library_env["minio_endpoint"]
         updated = True
+    # COGNIVERSE_ADAPTER_CACHE: where this pod downloads adapters published
+    # to object storage (resolve_adapter_path reads it from SystemConfig).
+    if os.environ.get("COGNIVERSE_ADAPTER_CACHE"):
+        system_config.adapter_cache_dir = os.environ["COGNIVERSE_ADAPTER_CACHE"]
+        updated = True
     # Semantic router: the chart turns routing on by default and points the
     # runtime at the in-cluster router Service. Absent env (local/dev), routing
     # stays disabled and agents call the backend directly.
@@ -1457,7 +1463,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_url, client_name=f"{SHARED_STATE_REDIS_CLIENT_NAME}:{replica_id}"
     )
     agent_registry.set_store(RedisAgentRegistryStore(shared_state_redis))
-    agents.set_annotation_queue(AnnotationQueue(shared_state_redis))
+    annotation_queue = AnnotationQueue(shared_state_redis)
+    agents.set_annotation_queue(annotation_queue)
     ingestion.set_job_store(IngestionJobStore(shared_state_redis, owner=replica_id))
     agents.set_conversation_ledger(
         ConversationLedger(
@@ -1884,6 +1891,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await cluster_events.start()
     tenant_manager.set_cluster_events(cluster_events)
     tenant_manager.set_task_event_store(task_events)
+    tenant_manager.set_annotation_queue(annotation_queue)
+    tenant_manager.set_ingestion_redis(shared_state_redis)
     admin.set_cluster_events(cluster_events)
     app.state.cluster_events = cluster_events
     logger.info("Cluster events subscribed as %s", replica_id)
@@ -1961,12 +1970,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await a2a_protocol.close()
     tenant_manager.set_cluster_events(None)
     tenant_manager.set_task_event_store(None)
+    tenant_manager.set_annotation_queue(None)
+    tenant_manager.set_ingestion_redis(None)
     admin.set_cluster_events(None)
     await cluster_events.close()
     config_entries.set_config_events(None)
     admin.set_config_events(None)
     await config_events.close()
     agents.set_conversation_ledger(None)
+    agents.set_annotation_queue(None)
     openai_compat.set_continuation_store(None)
     events.set_task_event_store(None)
     agents.set_task_event_store(None)
@@ -2030,13 +2042,51 @@ class PublicPrefix:
         await self.app(scope, receive, send)
 
 
+# Exact versions of the API pages' assets: swagger-ui-dist 5.33.0 onward
+# renders only the first two tags of this runtime's document.
+SWAGGER_UI_VERSION = "5.32.15"
+REDOC_VERSION = "2.5.4"
+
+_CDN = "https://cdn.jsdelivr.net/npm"
+_DOCS_OAUTH2_REDIRECT = "/docs/oauth2-redirect"
+
 # Create FastAPI app
 app = FastAPI(
     title="Cogniverse Runtime",
     description="Multi-agent AI platform for content intelligence",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
 )
+
+
+@app.get("/docs", include_in_schema=False)
+async def swagger_ui_page(request: Request):
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=root_path + app.openapi_url,
+        title=f"{app.title} - Swagger UI",
+        oauth2_redirect_url=root_path + _DOCS_OAUTH2_REDIRECT,
+        swagger_js_url=f"{_CDN}/swagger-ui-dist@{SWAGGER_UI_VERSION}/swagger-ui-bundle.js",
+        swagger_css_url=f"{_CDN}/swagger-ui-dist@{SWAGGER_UI_VERSION}/swagger-ui.css",
+    )
+
+
+@app.get(_DOCS_OAUTH2_REDIRECT, include_in_schema=False)
+async def swagger_ui_oauth2_redirect():
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+@app.get("/redoc", include_in_schema=False)
+async def redoc_page(request: Request):
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_redoc_html(
+        openapi_url=root_path + app.openapi_url,
+        title=f"{app.title} - ReDoc",
+        redoc_js_url=f"{_CDN}/redoc@{REDOC_VERSION}/bundles/redoc.standalone.js",
+    )
+
 
 # Add CORS middleware
 app.add_middleware(
@@ -2050,16 +2100,28 @@ app.add_middleware(
 app.add_middleware(PublicPrefix, prefix=ROOT_PATH)
 
 
-def register_degraded_search_handler(app: FastAPI) -> None:
-    """Map VespaSearchDegraded from any route to a typed 503.
+def register_search_failure_handlers(app: FastAPI) -> None:
+    """Map VespaSearchDegraded from any route to a typed 503 and
+    SearchTimedOut to a typed 504.
 
-    Search consumers (media agents, graph manager) raise it on a Vespa
-    soft-timeout; without this handler those raises surface as opaque 500s.
-    Its text carries Vespa's error list, which names internal hosts, so the
-    body is built from typed fields and the text goes to the log.
+    Search consumers (media agents, graph and wiki managers) raise them;
+    without these handlers those raises surface as opaque 500s. Their text
+    carries Vespa's error list, which names internal hosts, so the body is
+    built from typed fields and the text goes to the log.
     """
     from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-    from cogniverse_runtime.http_errors import failure_body, record_failure
+    from cogniverse_runtime.http_errors import (
+        failure_body,
+        record_failure,
+        search_timed_out_failure,
+    )
+    from cogniverse_vespa.search_timeout import SearchTimedOut
+
+    @app.exception_handler(SearchTimedOut)
+    async def _timed_out_search_to_504(request, exc: SearchTimedOut):
+        return JSONResponse(
+            status_code=504, content={"detail": search_timed_out_failure(exc)}
+        )
 
     @app.exception_handler(VespaSearchDegraded)
     async def _degraded_search_to_503(request, exc: VespaSearchDegraded):
@@ -2076,7 +2138,33 @@ def register_degraded_search_handler(app: FastAPI) -> None:
         )
 
 
-register_degraded_search_handler(app)
+def register_tenant_deleted_handler(app: FastAPI) -> None:
+    """Map TenantDeletedError from any route to the typed 410 the admin
+    routes answer: a request that reaches a deleted tenant's first schema
+    deploy (wiki, graph, memory) names the tenant instead of an opaque 500."""
+    from cogniverse_core.common.tenant_utils import TenantDeletedError
+    from cogniverse_runtime.http_errors import failure_body, record_failure
+
+    @app.exception_handler(TenantDeletedError)
+    async def _tenant_deleted_to_410(request, exc: TenantDeletedError):
+        record_failure(exc, "tenant_deleted", level=logging.WARNING)
+        return JSONResponse(
+            status_code=410,
+            content={
+                "detail": failure_body(
+                    "tenant_deleted",
+                    f"Tenant '{exc.tenant_id}' has been deleted; its schemas "
+                    "and memories are not written until the tenant is created "
+                    "again.",
+                    exc,
+                    tenant_id=exc.tenant_id,
+                )
+            },
+        )
+
+
+register_search_failure_handlers(app)
+register_tenant_deleted_handler(app)
 
 # Include routers
 app.include_router(health.router, tags=["health"])

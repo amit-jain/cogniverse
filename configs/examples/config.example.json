@@ -17,6 +17,30 @@
         "VIDEO"
       ]
     },
+    "code_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's code files for the functions, classes and settings the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "CODE"
+      ]
+    },
+    "wiki_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "WIKI"
+      ]
+    },
     "text_analysis_agent": {
       "url": "http://localhost:8003",
       "enabled": true,
@@ -85,8 +109,7 @@
         "pdf_processing"
       ],
       "modalities": [
-        "DOCUMENT",
-        "WIKI"
+        "DOCUMENT"
       ]
     },
     "deep_research_agent": {
@@ -313,8 +336,8 @@
       "cohere": "cohere/rerank-english-v3.0",
       "together_ai": "together_ai/Salesforce/Llama-Rank-V1",
       "jina": "jina/jina-reranker-v2-base-multilingual",
-      "ollama_bge": "openai/bge-reranker-v2-m3",
-      "ollama_mxbai": "openai/mxbai-rerank-large-v2",
+      "bge": "openai/bge-reranker-v2-m3",
+      "mxbai": "openai/mxbai-rerank-large-v2",
       "heuristic": "heuristic"
     }
   },
@@ -385,11 +408,11 @@
           },
           {
             "modality": "CODE",
-            "agent_name": "coding_agent"
+            "agent_name": "code_search_agent"
           },
           {
             "modality": "WIKI",
-            "agent_name": "document_agent"
+            "agent_name": "wiki_search_agent"
           }
         ]
       },
@@ -521,6 +544,7 @@
       "video_colpali_smol500_mv_frame": {
         "type": "video",
         "description": "Frame-based ColPali for patch-level visual search with multi-vector embeddings. Extracts keyframes and generates 320-dim patch embeddings for fine-grained matching.",
+        "default_ranking": "default",
         "schema_name": "video_colpali_smol500_mv_frame",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
         "model_config": {
@@ -573,12 +597,14 @@
         },
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         }
       },
       "image_colpali_mv": {
         "type": "image",
         "description": "ColPali multi-vector embeddings for image search. Loads images directly and generates 320-dim patch embeddings for fine-grained visual matching.",
+        "default_ranking": "phased",
         "schema_name": "image_colpali_mv",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
         "model_config": {
@@ -626,6 +652,7 @@
       "audio_clap_semantic": {
         "type": "audio",
         "description": "Audio ingestion with CLAP acoustic embeddings (512-dim) and Reason-ModernColBERT semantic embeddings (128-dim multi-vector) from transcripts.",
+        "default_ranking": "acoustic_similarity",
         "schema_name": "audio_content",
         "embedding_model": "laion/clap-htsat-unfused",
         "pipeline_config": {
@@ -663,12 +690,14 @@
           "schema_name": "audio_content"
         },
         "inference_services": {
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         }
       },
       "document_text_semantic": {
         "type": "document",
         "description": "Document text extraction with Reason-ModernColBERT multi-vector embeddings (128-dim per token). Supports PDF, TXT, and Markdown files.",
+        "default_ranking": "hybrid_float_bm25",
         "schema_name": "document_text",
         "embedding_model": "lightonai/Reason-ModernColBERT",
         "pipeline_config": {
@@ -708,6 +737,7 @@
       "video_colqwen_omni_mv_chunk_30s": {
         "type": "video",
         "description": "ColQwen3 visual document retrieval served by the Cogniverse ColPali service. 320-dim per-patch multi-vector embeddings.",
+        "default_ranking": "default",
         "schema_name": "video_colqwen_omni_mv_chunk_30s",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
         "process_type": "video_chunks",
@@ -759,12 +789,14 @@
         },
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         }
       },
       "code_lateon_mv": {
         "type": "code",
         "description": "Source code semantic search with LateOn-Code-edge multi-vector embeddings (48-dim). Tree-sitter AST chunking by function/class/method.",
+        "default_ranking": "float_float",
         "schema_name": "code_lateon_mv",
         "embedding_model": "lightonai/LateOn-Code-edge",
         "pipeline_config": {
@@ -812,8 +844,11 @@
     "default_profiles": {
       "video": {
         "profile": "video_colpali_smol500_mv_frame"
+      },
+      "code": {
+        "profile": "code_lateon_mv"
       }
     }
   },
-  "base_url": "http://localhost:11434"
+  "base_url": "http://localhost:8101/v1"
 }

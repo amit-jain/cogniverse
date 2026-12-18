@@ -5,7 +5,7 @@ model=<provider_uri>)``. The provider URI (e.g. ``openai/gpt-4o``,
 ``vllm/...``) is configuration, not test code: tests must not hard-code one.
 ``llm_endpoint`` resolves it from explicit env vars, the test JSON config, or
 ``configs/config.json``. Tests that need the local LM request the shared
-``ensure_host_ollama`` provisioner first, so this fixture reads the exported
+``ensure_served_llms`` provisioner first, so this fixture reads the exported
 ``TEST_LLM_*`` values instead of skipping.
 """
 
@@ -104,7 +104,7 @@ def _load_llm_config() -> dict[str, Any] | None:
 
 
 @pytest.fixture(scope="module")
-def llm_endpoint(monkeypatch_module, ensure_host_ollama):
+def llm_endpoint(monkeypatch_module, ensure_served_llms):
     """Provider-agnostic LLM endpoint for ``inspect_ai.eval(task, model=...)``.
 
     The session-scoped LM provisioner owns the local test endpoint before this
@@ -134,7 +134,7 @@ def llm_endpoint(monkeypatch_module, ensure_host_ollama):
         if env_var:
             monkeypatch_module.setenv(env_var, config["base_url"])
         # Inspect AI's provider client refuses to initialise without an API
-        # key even against a keyless local endpoint (vLLM/Ollama).
+        # key even against a keyless endpoint (the cluster's vLLM).
         key_var = env_var.replace("_BASE_URL", "_API_KEY") if env_var else None
         if key_var and not os.environ.get(key_var):
             monkeypatch_module.setenv(key_var, "not-required")

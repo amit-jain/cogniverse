@@ -2,12 +2,14 @@ import type { Server } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
+import { Agent, setGlobalDispatcher } from 'undici';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { TenantKeys } from './tenants.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig(process.env, path.resolve(here, '../client'));
+setGlobalDispatcher(new Agent({ bodyTimeout: config.runtimeBodyTimeoutS * 1000 }));
 const keys = new TenantKeys(config);
 const server = serve(
   {

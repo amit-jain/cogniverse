@@ -268,6 +268,27 @@ class TestFileCollector:
             assert "guide.txt" in names
             assert "main.py" not in names
 
+    def test_skips_empty_files(self):
+        """An empty file (an empty package __init__.py) has nothing to index;
+        uploading it only produced a refused or failed ingest."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg = root / "pkg"
+            pkg.mkdir()
+            (pkg / "__init__.py").write_text("")
+            (pkg / "core.py").write_text("x = 1")
+            (root / "notes.md").write_text("")
+            (root / "guide.md").write_text("guide")
+
+            code = sorted(
+                f.relative_to(root).as_posix() for f in collect_files(root, "code")
+            )
+            docs = sorted(
+                f.relative_to(root).as_posix() for f in collect_files(root, "docs")
+            )
+
+            assert (code, docs) == (["pkg/core.py"], ["guide.md"])
+
 
 class TestApplyFailureIsolation:
     def _session_with_changes(self, changes):

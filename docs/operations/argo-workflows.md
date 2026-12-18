@@ -35,6 +35,7 @@ flowchart LR
         BACKUP["<span style='color:#000'><b>{release}-backup-vespa/phoenix</b></span>"]
         CLEANUP["<span style='color:#000'><b>cogniverse-daily-cleanup</b></span>"]
         DISTILL["<span style='color:#000'><b>cogniverse-scheduled-distillation</b></span>"]
+        QBANK["<span style='color:#000'><b>cogniverse-question-bank</b></span>"]
         REPORTS["<span style='color:#000'><b>cogniverse-monthly-reports</b></span>"]
     end
 
@@ -51,6 +52,7 @@ flowchart LR
     BACKUP --> STORES
     CLEANUP --> STORES
     DISTILL --> STORES
+    QBANK --> STORES
     REPORTS --> STORES
 
     style triggers fill:#90caf9,stroke:#1565c0,color:#000
@@ -66,6 +68,7 @@ flowchart LR
     style BACKUP fill:#ffb74d,stroke:#ef6c00,color:#000
     style CLEANUP fill:#ffb74d,stroke:#ef6c00,color:#000
     style DISTILL fill:#ffb74d,stroke:#ef6c00,color:#000
+    style QBANK fill:#ffb74d,stroke:#ef6c00,color:#000
     style REPORTS fill:#ffb74d,stroke:#ef6c00,color:#000
     style STORES fill:#90caf9,stroke:#1565c0,color:#000
 ```
@@ -171,6 +174,7 @@ When `argo.enabled=true` the chart writes these env vars into every runtime pod:
 | `RUNTIME_SERVICE_ACCOUNT` | chart service account name |
 | `JOB_WORKFLOW_TEMPLATE` | `{release}-job-runner` |
 | `OPTIMIZATION_WORKFLOW_TEMPLATE` | `{release}-optimization-runner` |
+| `OPTIMIZATION_GPU_MODES` | `argo.optimization.gpuRun.modes`, comma-joined, where the GPU trainer renders; empty otherwise |
 
 The runtime reads them via `get_workflow_settings()` in `libs/runtime/cogniverse_runtime/config_loader.py`.
 
@@ -233,7 +237,13 @@ Run DSPy/optimizer modes (see [Optimization Modes Reference](#optimization-modes
 
 ### Workflow Steps
 
-The `{release}-optimization-runner` `WorkflowTemplate` is a single step, `run-optimizer`: it launches one runtime-image pod running `python -m cogniverse_runtime.optimization_cli --mode <mode> --tenant-id <tenant-id> --lookback-hours <lookback-hours>` under a per-tenant Argo mutex (`optimize-<tenant-id>`) so concurrent submits for the same tenant queue instead of racing. Multi-step pipelines (e.g. running several modes then restarting the runtime) are composed by CronWorkflows that call this template repeatedly with `templateRef` — see [Weekly Agent Optimization](#weekly-agent-optimization-release-agent-optimization-default-sunday-3-am-utc) for the concrete example.
+The `{release}-optimization-runner` `WorkflowTemplate`'s entrypoint `optimize` runs, under a per-tenant Argo mutex (`optimize-<tenant-id>`) so concurrent submits for the same tenant queue instead of racing:
+
+1. `profile-labels` (modes `profile`, `routing`, `unified`): `optimization_cli --mode <mode> --stage labels --run <workflow name>` searches the tenant's ground truth on every candidate profile and saves the derived labels under the workflow's name. Searching needs the query encoders, so this runs before a teacher run stops them.
+2. `run-optimizer`: one runtime-image pod running `python -m cogniverse_runtime.optimization_cli --mode <mode> --tenant-id <tenant-id> --lookback-hours <lookback-hours> --stage train --run <workflow name>`. The profile step trains on the labels saved under the run and deletes them once it reports a result that is not a failure.
+3. `golden-eval` (mode `triggered`): `--stage eval` scores the tenant's golden set through the runtime's search, each row on the tenant's default profile for the row's modality (skipped when it selected none for a modality the rows name, or has no golden set), moves the baseline when the MRR beat it, and grows the golden set from the trigger dataset's high-scoring queries.
+
+When the teacher is on demand (`inference.vllm_llm_teacher` enabled at `replicaCount: 0`, as `values.rocm.yaml` ships it), a mode in `argo.optimization.teacherRun.modes` (`entity-extraction`, `profile`, `routing`, `simba`, `triggered`, `unified`: the modes whose optimizer calls the teacher) trains as `teacher-run` instead, holding the `optimization-teacher` mutex: `make-room-for-teacher` records the pause (`optimization_cli --mode pause-serving`), scales the `ingestor` in `argo.optimization.teacherRun.pauses` to 0 and waits until its pods have exited (`kubectl wait --for=delete pod`) while the model services it calls still serve, so a job it is running finishes or stays queued, then does the same for the model services there (`vllm_colpali`, `vllm_llm_pro`, `vllm_omni_embed`, `vllm_asr`, `code_colbert_pylate`; one the stack does not run is left out), scales the teacher to 1 and waits until it is ready (`kubectl rollout status`), then `run-optimizer` runs. The `restore-serving` step follows: under the same mutex it scales the teacher to 0 and waits until its pod has exited, scales the model services back to their chart replica counts and waits until each is ready, then does the same for the ingestor, and clears the pause (`--mode resume-serving`); `golden-eval` runs after it. Every lease-mode run runs `restore-serving` again from its exit handler `restore-after-optimize`: a run stopped between its steps (the cancel route, a tenant deletion) skips its own restore and still ends `Succeeded`, and each restore step is idempotent. Holding the mutex for the restore means one run's restore never stops the teacher under another run. A run deleted before it ends never runs its exit handler, so the `serving-pause-reaper` CronWorkflow (`argo.optimization.servingPauseReaper.schedule`, every 10 minutes, rendered with any lease mode) runs `restore-recorded-pause`: `check-serving-pause` (`--mode serving-pause-check`), then `restore-serving` when it printed `paused`. Each wait fails its step after `argo.optimization.teacherRun.readyTimeout` (30m). The steps run `argo.kubectlImage`; the workflow service account may `get`/`patch` `deployments/scale` and `list`/`watch` `deployments` on exactly those deployments, and read pods. On the unified-memory ROCm host the teacher's GPU share must come out of those encoders: what stays resident during a run (student, teacher, denseon) sums to the pool cap `tests/charts/test_gpu_memory_budget.py` enforces. While a run holds the teacher, uploads queue until the ingestors return, and a search on a profile whose encoder is paused (the ColPali, EmbeddingGemma 2, transcription-backed and code-search profiles) answers that it is paused (see `degraded_profiles` in [runtime.md](../modules/runtime.md)). The weekly agent optimization derives the profile labels first, holds the same mutex from making room until its teacher-backed optimizers exit, restores serving, then runs the workflow optimizer and restarts the runtime; its exit handler restores serving after every run, for the same reason. A mode in `argo.optimization.gpuRun.modes` (`router-adapter`) trains on the node's GPU as `gpu-run`, rendered when `argo.optimization.gpuRun.enabled` (`values.rocm.yaml` enables it) and the `gliclass` router service runs in the cluster: under the same `optimization-teacher` mutex, `make-room` records the pause and stops the same paused services as `make-room-for-teacher` without starting the teacher, then `run-trainer` runs `optimization_cli` with the same arguments in the trainer image (`argo.optimization.gpuRun.image`, built by `cogniverse up`; see [models-and-inference.md](models-and-inference.md)) with `/dev/kfd` and `/dev/dri`, the `gpuRun.supplementalGroups`, `gpuRun.resources` (requests equal limits), the `gliclass` service's model cache mounted read-only as `HF_HOME` (`HF_HUB_OFFLINE=1`), and MinIO credentials: it publishes the adapter to `s3://<minio.adapterBucket>` (`COGNIVERSE_ADAPTER_STORAGE_URI`) and reads published adapters back through an emptyDir (`COGNIVERSE_ADAPTER_CACHE`). `restore-serving` follows as for a teacher run; with a resident teacher it only restarts the paused services. The chart refuses a GPU run without MinIO. Multi-step pipelines (e.g. running several modes then restarting the runtime) are composed by CronWorkflows that call this template repeatedly with `templateRef` — see [Weekly Agent Optimization](#weekly-agent-optimization-release-agent-optimization-default-sunday-3-am-utc) for the concrete example.
 
 ### Submit Workflow
 
@@ -250,8 +260,11 @@ argo submit -n cogniverse \
 # Full --mode choice list accepted by `cogniverse_runtime.optimization_cli`
 # (see libs/runtime/cogniverse_runtime/optimization_cli.py build_parser()):
 #   cleanup, triggered, simba, workflow, gateway-thresholds,
-#   online-routing-eval, profile, entity-extraction, synthetic, routing,
-#   unified, rollback, ab-compare, egress-netpol, monthly-reports
+#   online-routing-eval, llm-annotate, online-eval, profile,
+#   profile-ground-truth-check, entity-extraction, synthetic, routing,
+#   unified, rollback, ab-compare, egress-netpol, monthly-reports,
+#   pause-serving, resume-serving, serving-pause-check, hold-quality-triggers,
+#   release-quality-triggers, router-adapter
 #
 # The runtime's POST /admin/tenant/{id}/optimize endpoint only allows the
 # subset it considers safe for on-demand, per-tenant triggering:
@@ -441,11 +454,14 @@ A standalone `daily-backup` `CronWorkflow` (2 AM UTC, `find -mtime +30 -delete` 
 
 ### Weekly Agent Optimization (`{release}-agent-optimization`, default Sunday 3 AM UTC)
 
-Chart `CronWorkflow` (`argo.optimization.agentOptimization`, schedule `0 3 * * 0`, tenant `"default"`) that runs all DSPy-based per-agent optimizers in parallel, then the workflow optimizer, then restarts the runtime deployment to pick up the new artifacts:
+Chart `CronWorkflow` (`argo.optimization.agentOptimization`, schedule `0 3 * * 0`, tenant `"default"`) that runs the DSPy-based per-agent optimizers, then the workflow optimizer, then restarts the runtime deployment to pick up the new artifacts. Every optimizer step is a `templateRef` to `{release}-optimization-runner`'s `run-optimizer`:
 
-1. **Step 1 (parallel)** — `gateway-thresholds` (48h lookback), `entity-extraction` (48h), `simba` (168h — spans the full week between runs), `profile` (48h), each via `templateRef` to `{release}-optimization-runner`.
-2. **Step 2** — `workflow` optimization (depends on the agent artifacts from step 1).
-3. **Step 3** — `kubectl rollout restart deployment/{release}-runtime` so the runtime picks up the freshly compiled DSPy modules.
+1. **Profile ground truth** — `check-profile-ground-truth`; without an uploaded ground truth the profile steps are skipped.
+2. **Profile labels** — `profile --stage labels` (48h), while the query encoders serve.
+3. **Train agents** (`train-agents`, holding the `optimization-teacher` mutex when the teacher is on demand) — `make-room-for-teacher`, then `gateway-thresholds` (48h lookback), `entity-extraction` (48h) and `simba` (168h — spans the full week between runs) in parallel, then `profile` (48h).
+4. **Restore serving** — `restore-serving` (when the teacher is on demand).
+5. **Workflow** — `workflow` optimization (depends on the agent artifacts).
+6. **Restart** — `kubectl rollout restart deployment/{release}-runtime` so the runtime picks up the freshly compiled DSPy modules.
 
 ```bash
 # View schedule
@@ -471,6 +487,10 @@ argo submit --from cronwf/cogniverse-daily-gateway -n cogniverse
 argo cron suspend cogniverse-daily-gateway -n cogniverse
 ```
 
+### Router Adapter Training (`{release}-router-adapter`, default Saturday 2 AM UTC)
+
+Rendered with the GPU run. Each `argo.optimization.gpuRun.schedule` it submits the optimization runner (`workflowTemplateRef`) with `mode=router-adapter` for `runtime.qualityMonitor.tenantId` (`concurrencyPolicy: Forbid`): the GPU run above pauses serving for the length of the training. The run's outcome is `optimization_cli --mode router-adapter`'s (see [optimization.md](../modules/optimization.md)).
+
 ### Synthetic Data Generation (`{release}-synthetic-generation`, default Saturday 1 AM UTC)
 
 Chart `CronWorkflow` (`argo.optimization.syntheticGeneration`, schedule `0 1 * * 6`) runs `optimization_cli --mode synthetic --tenant-id default --agents query_enhancement,profile,routing,entity_extraction`. These are the optimizer outputs with active training-data consumers. `SyntheticDataService` generates tenant-grounded examples (50 per optimizer unless the run's `options` say otherwise) and submits each optimizer's batch for review: examples at or above the auto-approval threshold enter the tenant-qualified training dataset at once, the rest wait in the approval store until a reviewer approves them; the matching optimizer trains on the approved rows.
@@ -479,6 +499,10 @@ Chart `CronWorkflow` (`argo.optimization.syntheticGeneration`, schedule `0 1 * *
 kubectl get cronworkflow cogniverse-synthetic-generation -n cogniverse
 argo submit --from cronwf/cogniverse-synthetic-generation -n cogniverse
 ```
+
+### Question Bank (`{release}-question-bank`, default 6:30 AM UTC, off by default)
+
+Chart `CronWorkflow` (`argo.optimization.questionBank`: `enabled`, `schedule` `30 6 * * *`, `questionsPerDay` 40, `timeoutSeconds` 600) running `python -m cogniverse_runtime.question_bank_cli` for `runtime.qualityMonitor.tenantId` against the in-cluster runtime and Phoenix. Sends that day's slice of the tenant's question bank (`PUT /admin/tenants/{tenant_id}/question_bank`) through the gateway, so the quality monitor has answers to score on a tenant without user traffic. Fails when any question was not answered.
 
 ### Scheduled Distillation (`{release}-scheduled-distillation`, default 5 AM UTC)
 
@@ -530,10 +554,10 @@ argo submit --from cronwf/cogniverse-monthly-reports -n cogniverse
 
 The chart resolves the runtime's primary chat LLM into two helper templates in `templates/_helpers.tpl`:
 
-- **`cogniverse.primaryLLMModel`** — DSPy / litellm form, always prefixed with the provider (`openai/<bare-model>` for in-cluster vLLM or Ollama; `anthropic/<id>` for SaaS providers if overridden via `runtime.primaryLLM.model`). Used by DSPy LM construction (`create_dspy_lm`) where the prefix selects provider routing.
-- **`cogniverse.primaryLLMModelBare`** — same model id **without** the provider prefix. Use this when calling an OpenAI-compatible `/v1/chat/completions` endpoint directly (vLLM, llama.cpp server, Ollama) — those servers serve the bare model name and return 404 on the prefixed form. Used by the `quality-monitor` Deployment (`charts/.../all-resources.yaml`) and the scheduled-distillation cron (`charts/.../optimization-workflows.yaml`).
+- **`cogniverse.primaryLLMModel`** — DSPy / litellm form, prefixed with the provider (`openai/<bare-model>` for the vLLM student; `anthropic/<id>` for SaaS providers if overridden via `runtime.primaryLLM.model`). Used by DSPy LM construction (`create_dspy_lm`) where the prefix selects provider routing.
+- **`cogniverse.primaryLLMModelBare`** — same model id **without** the provider prefix. Use this when calling an OpenAI-compatible `/v1/chat/completions` endpoint directly — vLLM serves the bare model name and returns 404 on the prefixed form. Used by the `quality-monitor` Deployment (`charts/.../all-resources.yaml`) and the scheduled-distillation cron (`charts/.../optimization-workflows.yaml`).
 
-Resolution order for both: `runtime.primaryLLM.model` if set, else the engine-derived model (`inference.vllm_llm_student.model` when `llm.engine: vllm`, else `llm.model`).
+Resolution order for both: `runtime.primaryLLM.model` if set, else `inference.vllm_llm_student.model`.
 
 ---
 
@@ -547,15 +571,23 @@ All scheduled and on-demand optimization ultimately runs one `--mode` of `cogniv
 | `workflow` | Workflow templates + agent performance profiles | `cogniverse.orchestration` spans (via `OrchestrationEvaluator`) |
 | `gateway-thresholds` | GLiNER confidence thresholds for the routing gateway | `cogniverse.gateway` spans |
 | `online-routing-eval` | Persists per-span routing/confidence scores as telemetry annotations (no artifact) | `cogniverse.routing` spans (via `OnlineEvaluator`) |
+| `online-eval` | Scores each agent type's spans with its registry evaluators and persists them as `online_eval.<evaluator>` annotations (no artifact) | every domain span type |
+| `llm-annotate` | Labels the routing decisions `automation_rules.annotation_thresholds` flags for review with `LLMAutoAnnotator`, storing each label for a reviewer (no artifact) | `cogniverse.routing` spans |
+| `profile-ground-truth-check` | Prints `present` or `absent` for the tenant's profile-selection ground truth; the weekly workflow's `when` reads it | `ArtifactManager` ground truth |
 | `profile` | `ProfileSelectionAgent`'s DSPy module | `cogniverse.profile_selection` spans |
 | `entity-extraction` | `EntityExtractionModule`'s DSPy module | `cogniverse.entity_extraction` spans |
 | `synthetic` | Generates training examples for other modes via `SyntheticDataService` and submits them for review (auto-approving those at or above the threshold) | none (LLM-generated) |
 | `routing` | `gateway-thresholds`, `entity-extraction` and `profile` in one pod | their spans |
 | `unified` | `routing`, then `workflow` | their spans |
-| `triggered` | Strategy distillation from the trigger dataset (`strategies_distilled` output) | golden/trigger dataset |
+| `triggered` | Each flagged agent's DSPy module, then strategy distillation from the trigger dataset (`strategy_distillation`: status `success` with `strategies_distilled`, or `failed` with the error, which fails the run); `--stage eval` scores the golden set after serving is restored | golden/trigger dataset |
 | `rollback` | Restores a tenant's active prompts/demos artifacts to a prior snapshotted version (self-reversible — snapshots the current version first) | `ArtifactManager` version history |
 | `ab-compare` | Runs `RLMABRunner` over a Phoenix queries dataset to compare two RLM configurations ("arms"), emitting an `rlm.ab_compare` span per row | a saved Phoenix dataset (`query`/`context` columns) |
 | `egress-netpol` | Emits Kubernetes `NetworkPolicy` YAMLs from each agent's `network_policies.deny_all_other` policy config | policy YAMLs on disk, not spans |
+| `pause-serving` | Records that run `--run` stops the inference services `--services` (comma-separated), so a search on a stopped encoder answers that it is paused | config store (`serving_pause`) |
+| `resume-serving` | Clears that record | config store (`serving_pause`) |
+| `serving-pause-check` | Prints `paused` while a pause is recorded, else `clear`, as its whole stdout; a store that cannot answer exits 1 | config store (`serving_pause`) |
+| `hold-quality-triggers` | Holds the quality monitor's triggers for `--holder` over the next `--hold-seconds`: it keeps evaluating but submits no optimization run (see [Trigger holds](../modules/evaluation.md)) | config store (`quality_trigger_hold`) |
+| `release-quality-triggers` | Releases `--holder`'s hold | config store (`quality_trigger_hold`) |
 | `cleanup` | Memory/log/temp/config housekeeping (no tenant) — see [Daily Cleanup](#daily-cleanup-cogniverse-daily-cleanup-4-am-utc) | DB/filesystem state |
 | `monthly-reports` | Usage + performance JSON reports (no tenant) — see [Monthly Reports](#monthly-reports-cogniverse-monthly-reports-1st-of-month-5-am-utc) | Phoenix spans |
 

@@ -128,15 +128,15 @@ CONFIGURED_AGENTS = {
         "modalities": ["AUDIO"],
         "capabilities": ["audio_analysis"],
     },
-    "coding_agent": {
+    "code_search_agent": {
         "enabled": True,
         "modalities": ["CODE"],
-        "capabilities": ["coding"],
+        "capabilities": ["search", "retrieval"],
     },
-    "wiki_agent": {
+    "wiki_search_agent": {
         "enabled": True,
         "modalities": ["WIKI"],
-        "capabilities": ["document_analysis"],
+        "capabilities": ["search", "retrieval"],
     },
     "summarizer_agent": {
         "enabled": True,
@@ -159,8 +159,8 @@ def configured_agent_inferrer() -> AgentInferrer:
             AgentMappingRule(modality="DOCUMENT", agent_name="document_agent"),
             AgentMappingRule(modality="IMAGE", agent_name="image_search_agent"),
             AgentMappingRule(modality="AUDIO", agent_name="audio_analysis_agent"),
-            AgentMappingRule(modality="CODE", agent_name="coding_agent"),
-            AgentMappingRule(modality="WIKI", agent_name="wiki_agent"),
+            AgentMappingRule(modality="CODE", agent_name="code_search_agent"),
+            AgentMappingRule(modality="WIKI", agent_name="wiki_search_agent"),
         ],
     )
 
@@ -1138,8 +1138,8 @@ class TestWorkflowGeneratorIntegration:
             ("document", "DOCUMENT", "document_agent"),
             ("image", "IMAGE", "image_search_agent"),
             ("audio", "AUDIO", "audio_analysis_agent"),
-            ("code", "CODE", "coding_agent"),
-            ("wiki", "WIKI", "wiki_agent"),
+            ("code", "CODE", "code_search_agent"),
+            ("wiki", "WIKI", "wiki_search_agent"),
         ],
     )
     async def test_workflow_uses_canonical_sample_modality(

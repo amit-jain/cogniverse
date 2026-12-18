@@ -8,9 +8,22 @@ import pytest
 from fastapi import HTTPException
 from requests import exceptions as requests_exceptions
 
+from cogniverse_core.memory.manager import (
+    MEMORY_BASE_SCHEMA,
+    PROVENANCE_BASE_SCHEMA,
+)
+
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
 _MISSING = object()
+
+# What a tenant created with no base_schemas gets under the shipped config:
+# the schema of its default video profile, then memories and provenance.
+_SHIPPED_BASE_SCHEMAS = [
+    "video_embeddinggemma2_sv_chunk_30s",
+    MEMORY_BASE_SCHEMA,
+    PROVENANCE_BASE_SCHEMA,
+]
 
 
 class _RecordingSchemaRegistry:
@@ -65,14 +78,14 @@ class _RecordingBackend:
         return True
 
 
-def _prepare_create_tenant(monkeypatch, backend, *, org_exists=False):
+def _prepare_create_tenant(monkeypatch, backend, *, org_exists=False, store=None):
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_runtime.admin import tenant_manager as tm
     from tests.utils.memory_store import InMemoryConfigStore
 
     monkeypatch.setattr(tm, "get_backend", lambda: backend)
     monkeypatch.setattr(
-        tm, "_config_manager", ConfigManager(store=InMemoryConfigStore())
+        tm, "_config_manager", ConfigManager(store=store or InMemoryConfigStore())
     )
 
     async def _no_sleep(_seconds):
@@ -117,11 +130,11 @@ async def test_create_tenant_retries_transport_timeout_without_rollback(monkeypa
         created_at=1234567,
         created_by="admin",
         status="active",
-        schemas_deployed=list(tenant_manager_mod.TENANT_BASE_SCHEMAS),
+        schemas_deployed=_SHIPPED_BASE_SCHEMAS,
     )
     assert backend.schema_registry.calls == [
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
     ]
     assert backend.schema_manager.calls == []
     assert backend.create_metadata_calls == [
@@ -147,7 +160,7 @@ async def test_create_tenant_retries_transport_timeout_without_rollback(monkeypa
                 "created_at": 1234567,
                 "created_by": "admin",
                 "status": "active",
-                "schemas_deployed": list(tenant_manager_mod.TENANT_BASE_SCHEMAS),
+                "schemas_deployed": _SHIPPED_BASE_SCHEMAS,
             },
         ),
     ]
@@ -231,7 +244,7 @@ async def test_create_tenant_rolls_back_schema_and_org_after_metadata_failure(
     assert exc.value.status_code == 500
     assert exc.value.detail == "Failed to create tenant acme:prod in backend"
     assert backend.schema_registry.calls == [
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
     ]
     assert backend.schema_manager.calls == ["acme:prod"]
     assert backend.create_metadata_calls == [
@@ -257,7 +270,7 @@ async def test_create_tenant_rolls_back_schema_and_org_after_metadata_failure(
                 "created_at": 1234567,
                 "created_by": "admin",
                 "status": "active",
-                "schemas_deployed": list(tenant_manager_mod.TENANT_BASE_SCHEMAS),
+                "schemas_deployed": _SHIPPED_BASE_SCHEMAS,
             },
         ),
     ]
@@ -330,7 +343,7 @@ async def test_registration_deploys_every_schema_memory_init_would_ensure(monkey
     )
 
     assert backend.schema_registry.calls == [
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
     ]
     assert set(tenant.schemas_deployed) >= {MEMORY_BASE_SCHEMA, PROVENANCE_BASE_SCHEMA}
 
@@ -365,8 +378,8 @@ async def test_create_tenant_retries_a_registry_revision_conflict(monkeypatch):
 
     assert tenant.status == "active"
     assert backend.schema_registry.calls == [
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
     ]
     assert backend.schema_manager.calls == []
 
@@ -417,5 +430,143 @@ async def test_create_tenant_does_not_retry_a_peer_deletion(
     }
     assert caught.value.__context__ is conflict
     assert backend.schema_registry.calls == [
-        ("acme:prod", list(tenant_manager_mod.TENANT_BASE_SCHEMAS)),
+        ("acme:prod", _SHIPPED_BASE_SCHEMAS),
     ]
+
+
+def _store_with_default_video(profile: str):
+    """A config store whose system backend selects ``profile`` as the default
+    video profile."""
+    from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+    from cogniverse_foundation.config.manager import ConfigManager
+    from cogniverse_foundation.config.unified_config import BackendConfig
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    store = InMemoryConfigStore()
+    ConfigManager(store=store).set_backend_config(
+        BackendConfig(
+            tenant_id=SYSTEM_TENANT_ID,
+            default_profiles={"video": {"profile": profile}},
+        )
+    )
+    return store
+
+
+@pytest.mark.asyncio
+async def test_a_new_tenant_gets_the_schema_of_the_configured_default_video_profile(
+    monkeypatch,
+):
+    from cogniverse_runtime.admin import tenant_manager as tenant_manager_mod
+
+    backend = _RecordingBackend(deploy_outcomes=[None], create_outcomes=[True])
+    tenant_manager = _prepare_create_tenant(
+        monkeypatch,
+        backend,
+        org_exists=True,
+        store=_store_with_default_video("video_embeddinggemma2_sv_chunk_30s"),
+    )
+
+    tenant = await tenant_manager.create_tenant(
+        tenant_manager_mod.CreateTenantRequest(
+            tenant_id="acme:prod", created_by="admin"
+        )
+    )
+
+    expected = [
+        "video_embeddinggemma2_sv_chunk_30s",
+        MEMORY_BASE_SCHEMA,
+        PROVENANCE_BASE_SCHEMA,
+    ]
+    assert backend.schema_registry.calls == [("acme:prod", expected)]
+    assert tenant.schemas_deployed == expected
+    assert [call[2]["schemas_deployed"] for call in backend.create_metadata_calls] == [
+        expected
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_default_video_profile_that_names_no_profile_creates_nothing(
+    monkeypatch,
+):
+    from cogniverse_runtime.admin import tenant_manager as tenant_manager_mod
+
+    backend = _RecordingBackend(deploy_outcomes=[], create_outcomes=[])
+    tenant_manager = _prepare_create_tenant(
+        monkeypatch, backend, store=_store_with_default_video("video_no_such_profile")
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        await tenant_manager.create_tenant(
+            tenant_manager_mod.CreateTenantRequest(
+                tenant_id="acme:prod", created_by="admin"
+            )
+        )
+
+    assert caught.value.status_code == 500
+    assert caught.value.detail == {
+        "error": "tenant_create_failed",
+        "message": (
+            "Creating tenant acme:prod failed; the runtime log names the cause."
+        ),
+        "failure": "UnknownDefaultVideoProfileError",
+        "tenant_id": "acme:prod",
+    }
+    assert str(caught.value.__context__) == (
+        "The default video profile 'video_no_such_profile' is not a configured profile"
+    )
+    assert backend.schema_registry.calls == []
+    assert backend.create_metadata_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_config_store_that_does_not_answer_creates_nothing(monkeypatch):
+    from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
+    from cogniverse_runtime.admin import tenant_manager as tenant_manager_mod
+    from cogniverse_sdk.interfaces.config_store import (
+        ConfigScope,
+        ConfigStoreUnavailableError,
+    )
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    class _ReadsRefused(InMemoryConfigStore):
+        """Refuses reads of the system's backend config once ``refused``."""
+
+        refused = False
+
+        def get_config(self, tenant_id, scope, service, config_key, version=None):
+            if self.refused and (tenant_id, scope) == (
+                SYSTEM_TENANT_ID,
+                ConfigScope.BACKEND,
+            ):
+                raise ConfigStoreUnavailableError("config store read refused")
+            return super().get_config(tenant_id, scope, service, config_key, version)
+
+    store = _ReadsRefused()
+    backend = _RecordingBackend(deploy_outcomes=[], create_outcomes=[])
+    tenant_manager = _prepare_create_tenant(monkeypatch, backend, store=store)
+
+    async def _nothing_to_finish(_config_manager, _tenant_id):
+        return None
+
+    async def _nothing_to_free(_store, _tenant_id):
+        return None
+
+    monkeypatch.setattr(tenant_manager, "_finish_incomplete_delete", _nothing_to_finish)
+    monkeypatch.setattr(tenant_manager, "_free_deleted_tenant_id", _nothing_to_free)
+    store.refused = True
+
+    with pytest.raises(HTTPException) as caught:
+        await tenant_manager.create_tenant(
+            tenant_manager_mod.CreateTenantRequest(
+                tenant_id="acme:prod", created_by="admin"
+            )
+        )
+
+    assert caught.value.status_code == 503
+    assert caught.value.detail["error"] == "config_store_unavailable"
+    assert caught.value.detail["message"] == (
+        "Tenant acme:prod was not created: the config store did not answer "
+        "while reading the default video profile; retry."
+    )
+    assert backend.schema_registry.calls == []
+    assert backend.create_metadata_calls == []

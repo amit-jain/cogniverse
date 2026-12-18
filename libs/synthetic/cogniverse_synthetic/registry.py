@@ -15,6 +15,7 @@ from cogniverse_synthetic.schemas import (
     EntityExtractionExampleSchema,
     ProfileSelectionExampleSchema,
     QueryEnhancementExampleSchema,
+    RouterQuerySchema,
     RoutingExperienceSchema,
     WorkflowExecutionSchema,
 )
@@ -27,6 +28,7 @@ APPROVED_TRAINING_AGENT_BY_OPTIMIZER = {
     "profile": "profile_selection",
     "routing": "routing",
     "entity_extraction": "entity_extraction",
+    "router_queries": "gateway_router",
 }
 
 APPROVED_TRAINING_AGENT_BY_SCHEMA = {
@@ -34,6 +36,7 @@ APPROVED_TRAINING_AGENT_BY_SCHEMA = {
     ProfileSelectionExampleSchema: "profile_selection",
     RoutingExperienceSchema: "routing",
     EntityExtractionExampleSchema: "entity_extraction",
+    RouterQuerySchema: "gateway_router",
 }
 
 
@@ -74,6 +77,14 @@ OPTIMIZER_REGISTRY: Dict[str, OptimizerConfig] = {
         agent_mapping_required=False,
         default_sample_size=200,
         default_generation_count=100,
+    ),
+    "router_queries": OptimizerConfig(
+        name="router_queries",
+        description="Index router. Writes search queries from the tenant's own items, labelled with the index that holds each item.",
+        schema_class=RouterQuerySchema,
+        generator_class_name="RouterQueryGenerator",
+        backend_query_strategy="diverse",
+        agent_mapping_required=False,
     ),
     "query_enhancement": OptimizerConfig(
         name="query_enhancement",

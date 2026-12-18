@@ -1,18 +1,28 @@
 """
 Annotation queue with reviewer assignment and SLA tracking, kept in Redis.
 
-Every runtime process serves the same queue. Each request is a Redis hash;
-one sorted set per status indexes the requests, and every transition runs in
-one script that checks the current status before it moves the request:
+Every runtime process serves the same queue, and every request in it belongs
+to one tenant: :meth:`AnnotationQueue.for_tenant` gives a tenant's queue,
+which reads and moves only that tenant's requests. Each tenant's requests
+live under keys of their own: each request is a Redis hash, one sorted set
+per status indexes them, and every transition runs in one script that checks
+the current status before it moves the request:
 
   PENDING → ASSIGNED → COMPLETED
                     ↘ EXPIRED (past its SLA deadline)
 
 A completion that persists the reviewer's label elsewhere first claims the
-request (:meth:`AnnotationQueue.begin_completion`), so of several processes
-completing the same request at once exactly one writes the label.
+request (:meth:`TenantAnnotationQueue.begin_completion`), so of several
+processes completing the same request at once exactly one writes the label.
 Completed and expired requests are removed ``retention_seconds`` after they
-finished; open requests stay until they finish, at most ``max_open`` of them.
+finished; open requests stay until they finish, at most ``max_open`` of them
+per tenant.
+
+:meth:`AnnotationQueue.delete_tenant` marks the tenant deleted in the script
+that removes its first requests, and the enqueue script refuses a marked
+tenant, so no enqueue lands after a tenant's delete began clearing its queue.
+The mark stays until :meth:`AnnotationQueue.clear_tenant_deleted`, which a
+create of the tenant calls.
 """
 
 from __future__ import annotations
@@ -32,6 +42,10 @@ from cogniverse_agents.routing.annotation_agent import (
     AnnotationRequest,
     AnnotationStatus,
 )
+from cogniverse_foundation.common.tenant_utils import (
+    canonical_tenant_id,
+    validate_tenant_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +57,13 @@ DEFAULT_SLA_HOURS = {
 
 # How long a completed or expired request stays readable.
 ANNOTATION_RETENTION_SECONDS = 7 * 24 * 3600
-# Pending plus assigned requests the queue holds; a batch that would pass it
-# is refused whole.
+# Pending plus assigned requests the queue holds for one tenant; a batch that
+# would pass it is refused whole.
 ANNOTATION_QUEUE_MAX_OPEN = 10_000
 # How long a completion claim holds a request while its label is persisted;
 # a claim whose process died frees the request after this.
 ANNOTATION_COMPLETION_CLAIM_SECONDS = 300
-# Finished requests one bulk read removes at most.
+# Requests one bulk read removes at most.
 _SWEEP_BATCH = 500
 
 _PRIORITY_RANK = {
@@ -74,11 +88,23 @@ class AnnotationQueueUnavailableError(RuntimeError):
 
 
 class AnnotationQueueFullError(RuntimeError):
-    """Raised when a batch would take the open requests past the cap."""
+    """Raised when a batch would take a tenant's open requests past the cap."""
 
 
 class AnnotationCompletionInProgressError(RuntimeError):
     """Raised when another completion holds or took the request's claim."""
+
+
+class AnnotationTenantDeletedError(RuntimeError):
+    """Raised for an enqueue of a tenant whose delete has begun clearing its
+    queue; nothing of the batch is added."""
+
+    def __init__(self, tenant_id: str):
+        super().__init__(
+            f"Tenant '{tenant_id}' has been deleted; its annotation requests are "
+            "not queued until the tenant is created again"
+        )
+        self.tenant_id = tenant_id
 
 
 @dataclass(frozen=True)
@@ -106,7 +132,8 @@ class QueueSnapshot:
     expired: List[AnnotationRequest]
 
 
-# Shared by the scripts below. ARGV[1] of every script is the key prefix.
+# Shared by the scripts below. ARGV[1] of every script is the key prefix of
+# one tenant's requests.
 _LUA_HELPERS = (
     """
 local p = ARGV[1]
@@ -135,15 +162,18 @@ end
     % _SWEEP_BATCH
 )
 
-# ARGV: prefix, max_open, sweep cutoff ms, count, then per request: span id,
-# pending score, priority, field count, fields and values.
+# ARGV: prefix, deletion mark key, max_open, sweep cutoff ms, count, then per
+# request: span id, pending score, priority, field count, fields and values.
 _ENQUEUE_SCRIPT = (
     _LUA_HELPERS
     + """
-sweep(ARGV[3])
+if redis.call('EXISTS', ARGV[2]) == 1 then
+  return {-2, 0}
+end
+sweep(ARGV[4])
 local open = redis.call('ZCARD', p .. ':pending') + redis.call('ZCARD', p .. ':assigned')
-local fresh, seen, pos = {}, {}, 5
-for _ = 1, tonumber(ARGV[4]) do
+local fresh, seen, pos = {}, {}, 6
+for _ = 1, tonumber(ARGV[5]) do
   local span, count = ARGV[pos], tonumber(ARGV[pos + 3])
   if not seen[span] and redis.call('EXISTS', item(span)) == 0 then
     fresh[#fresh + 1] = pos
@@ -151,7 +181,7 @@ for _ = 1, tonumber(ARGV[4]) do
   seen[span] = true
   pos = pos + 4 + 2 * count
 end
-if open + #fresh > tonumber(ARGV[2]) then
+if open + #fresh > tonumber(ARGV[3]) then
   return {-1, open}
 end
 for _, at in ipairs(fresh) do
@@ -271,6 +301,31 @@ return {
     % _SWEEP_BATCH
 )
 
+# ARGV: prefix, deletion mark key. Marks the tenant deleted, then removes up
+# to one batch of requests of each status; returns how many it removed and
+# how many remain.
+_DELETE_SCRIPT = (
+    _LUA_HELPERS
+    + """
+redis.call('SET', ARGV[2], '1')
+local removed = 0
+for _, status in ipairs({'pending', 'assigned', 'completed', 'expired'}) do
+  local index = p .. ':' .. status
+  local spans = redis.call('ZRANGE', index, 0, %d)
+  for _, span in ipairs(spans) do
+    forget_priority(redis.call('HGET', item(span), 'priority'))
+    redis.call('DEL', item(span))
+  end
+  if #spans > 0 then
+    redis.call('ZREM', index, unpack(spans))
+    removed = removed + #spans
+  end
+end
+return {removed, total()}
+"""
+    % (_SWEEP_BATCH - 1)
+)
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -323,10 +378,10 @@ def _decode(fields: Dict[str, str]) -> AnnotationRequest:
 
 class AnnotationQueue:
     """
-    Annotation queue every runtime process shares, with assignment, SLA
-    tracking and status transitions.
+    Annotation queue every runtime process shares; each tenant's requests are
+    reached through :meth:`for_tenant` alone.
 
-    Every method raises :class:`AnnotationQueueUnavailableError` when Redis
+    Every operation raises :class:`AnnotationQueueUnavailableError` when Redis
     cannot complete it.
     """
 
@@ -357,6 +412,58 @@ class AnnotationQueue:
         self._finish_script = redis.register_script(_FINISH_COMPLETION_SCRIPT)
         self._abandon_script = redis.register_script(_ABANDON_COMPLETION_SCRIPT)
         self._snapshot_script = redis.register_script(_SNAPSHOT_SCRIPT)
+        self._delete_script = redis.register_script(_DELETE_SCRIPT)
+
+    def for_tenant(self, tenant_id: str) -> "TenantAnnotationQueue":
+        """The queue of ``tenant_id`` (simple or ``org:tenant`` form).
+
+        Raises:
+            ValueError: If ``tenant_id`` is empty or malformed.
+        """
+        tenant = canonical_tenant_id(tenant_id)
+        validate_tenant_id(tenant)
+        return TenantAnnotationQueue(self, tenant)
+
+    def _deletion_mark(self, tenant_id: str) -> str:
+        return f"{self._prefix}:deleted-tenant:{tenant_id}"
+
+    async def delete_tenant(self, tenant_id: str) -> int:
+        """Mark ``tenant_id`` deleted and remove every request of it;
+        returns how many. From its first batch on, every enqueue of the
+        tenant raises :class:`AnnotationTenantDeletedError`."""
+        queue = self.for_tenant(tenant_id)
+        removed = 0
+        while True:
+            batch, remaining = await queue._run(
+                self._delete_script,
+                f"delete the requests of tenant {queue.tenant_id}",
+                queue._deletion_mark,
+            )
+            removed += batch
+            if remaining == 0:
+                return removed
+
+    async def clear_tenant_deleted(self, tenant_id: str) -> bool:
+        """Remove the deletion mark of ``tenant_id`` so it enqueues again;
+        False when it was not marked."""
+        queue = self.for_tenant(tenant_id)
+        try:
+            return bool(await self._redis.delete(queue._deletion_mark))
+        except RedisError as exc:
+            raise AnnotationQueueUnavailableError(
+                f"{_UNAVAILABLE}: clear the deletion mark of tenant {queue.tenant_id}"
+            ) from exc
+
+
+class TenantAnnotationQueue:
+    """One tenant's requests in the shared queue, with assignment, SLA
+    tracking and status transitions. A span of another tenant is not found."""
+
+    def __init__(self, queue: AnnotationQueue, tenant_id: str):
+        self._queue = queue
+        self.tenant_id = tenant_id
+        self._prefix = f"{queue._prefix}:tenant:{tenant_id}"
+        self._deletion_mark = queue._deletion_mark(tenant_id)
 
     async def _run(self, script, operation: str, *args):
         try:
@@ -375,18 +482,26 @@ class AnnotationQueue:
         """Add the requests whose spans are not queued, all or none.
 
         Raises:
-            AnnotationQueueFullError: If the new requests would take the open
-                requests past ``max_open``; none of them is added.
+            ValueError: If a request names no tenant or another tenant; none
+                of the requests is added.
+            AnnotationQueueFullError: If the new requests would take the
+                tenant's open requests past ``max_open``; none is added.
+            AnnotationTenantDeletedError: If the tenant's delete has begun
+                clearing its queue; none is added.
         """
-        now = self._clock()
+        queue = self._queue
+        now = queue._clock()
         args: List[str] = [
-            str(self._max_open),
-            str(_ms(now) - self._retention_ms),
+            self._deletion_mark,
+            str(queue._max_open),
+            str(_ms(now) - queue._retention_ms),
             str(len(requests)),
         ]
-        for request in requests:
+        for index, request in enumerate(requests):
+            self._check_owner(index, request)
             # Rebuilt from its payload: a request enters PENDING, unassigned.
             pending = AnnotationRequest.from_dict(request.to_dict())
+            pending.tenant_id = self.tenant_id
             fields = _encode(pending)
             score = _PRIORITY_RANK[pending.priority] * _PRIORITY_SPAN + _ms(
                 pending.timestamp
@@ -400,19 +515,30 @@ class AnnotationQueue:
             for name, value in fields.items():
                 args += [name, value]
         enqueued, count = await self._run(
-            self._enqueue_script, "enqueue requests", *args
+            queue._enqueue_script, "enqueue requests", *args
         )
+        if enqueued == -2:
+            raise AnnotationTenantDeletedError(self.tenant_id)
         if enqueued < 0:
             raise AnnotationQueueFullError(
-                f"annotation queue holds {count} open requests; adding this "
-                f"batch would pass the limit of {self._max_open}"
+                f"annotation queue of tenant {self.tenant_id} holds {count} open "
+                f"requests; adding this batch would pass the limit of "
+                f"{queue._max_open}"
             )
         return EnqueueOutcome(enqueued=enqueued, total=count)
+
+    def _check_owner(self, index: int, request: AnnotationRequest) -> None:
+        named = f"requests[{index}] (span {request.span_id})"
+        if not request.tenant_id:
+            raise ValueError(f"{named} names no tenant_id")
+        owner = canonical_tenant_id(request.tenant_id)
+        if owner != self.tenant_id:
+            raise ValueError(f"{named} belongs to tenant {owner}, not {self.tenant_id}")
 
     async def get(self, span_id: str) -> Optional[AnnotationRequest]:
         """Get a request by span_id, or None."""
         try:
-            fields = await self._redis.hgetall(f"{self._prefix}:item:{span_id}")
+            fields = await self._queue._redis.hgetall(f"{self._prefix}:item:{span_id}")
         except RedisError as exc:
             raise AnnotationQueueUnavailableError(
                 f"{_UNAVAILABLE}: get span {span_id}"
@@ -429,21 +555,22 @@ class AnnotationQueue:
         Assign a pending request to a reviewer.
 
         Raises:
-            KeyError: If span_id not in queue
+            KeyError: If span_id not in the tenant's queue
             ValueError: If request is not in PENDING status
         """
         request = await self.get(span_id)
         if request is None:
             raise KeyError(f"Span {span_id} not found in annotation queue")
+        queue = self._queue
         hours = (
-            self._sla_hours.get(request.priority, 24)
+            queue._sla_hours.get(request.priority, 24)
             if sla_hours is None
             else sla_hours
         )
-        now = self._clock()
+        now = queue._clock()
         deadline = now + timedelta(hours=hours)
         reply = await self._run(
-            self._assign_script,
+            queue._assign_script,
             f"assign span {span_id}",
             span_id,
             reviewer,
@@ -451,24 +578,25 @@ class AnnotationQueue:
             deadline.isoformat(),
             str(_ms(deadline)),
         )
-        return self._transitioned(reply, span_id, "assign")
+        return _transitioned(reply, span_id, "assign")
 
     async def begin_completion(self, span_id: str) -> CompletionClaim:
         """Claim a pending or assigned request for completion.
 
         Raises:
-            KeyError: If span_id not in queue
+            KeyError: If span_id not in the tenant's queue
             ValueError: If the request is neither PENDING nor ASSIGNED
             AnnotationCompletionInProgressError: If another completion holds it
         """
+        queue = self._queue
         token = uuid.uuid4().hex
         reply = await self._run(
-            self._begin_script,
+            queue._begin_script,
             f"claim span {span_id}",
             span_id,
             token,
-            str(_ms(self._clock())),
-            str(self._claim_ms),
+            str(_ms(queue._clock())),
+            str(queue._claim_ms),
         )
         if reply[0] == "busy":
             raise AnnotationCompletionInProgressError(
@@ -477,7 +605,7 @@ class AnnotationQueue:
         return CompletionClaim(
             span_id=span_id,
             token=token,
-            request=self._transitioned(reply, span_id, "complete"),
+            request=_transitioned(reply, span_id, "complete"),
         )
 
     async def finish_completion(
@@ -489,9 +617,9 @@ class AnnotationQueue:
             AnnotationCompletionInProgressError: If the claim lapsed and another
                 completion took the request.
         """
-        now = self._clock()
+        now = self._queue._clock()
         reply = await self._run(
-            self._finish_script,
+            self._queue._finish_script,
             f"complete span {claim.span_id}",
             claim.span_id,
             claim.token,
@@ -509,7 +637,7 @@ class AnnotationQueue:
     async def abandon_completion(self, claim: CompletionClaim) -> None:
         """Release a claim whose completion could not be finished."""
         await self._run(
-            self._abandon_script,
+            self._queue._abandon_script,
             f"release span {claim.span_id}",
             claim.span_id,
             claim.token,
@@ -522,7 +650,7 @@ class AnnotationQueue:
         Mark a pending or assigned request as completed.
 
         Raises:
-            KeyError: If span_id not in queue
+            KeyError: If span_id not in the tenant's queue
             ValueError: If request is not ASSIGNED or PENDING
             AnnotationCompletionInProgressError: If another completion holds it
         """
@@ -530,19 +658,21 @@ class AnnotationQueue:
         return await self.finish_completion(claim, label)
 
     async def snapshot(self, limit: int = 50) -> QueueSnapshot:
-        """Statistics plus the first ``limit`` requests of each open list.
+        """The tenant's statistics plus the first ``limit`` requests of each
+        open list.
 
         Pending requests come by priority then timestamp, assigned ones by
         SLA deadline, expired ones most recently expired first. Assigned
         requests past their deadline turn EXPIRED first, and finished
         requests past retention are removed.
         """
-        now = _ms(self._clock())
+        queue = self._queue
+        now = _ms(queue._clock())
         counts, priorities, pending, assigned, expired = await self._run(
-            self._snapshot_script,
+            queue._snapshot_script,
             "read queue",
             str(now),
-            str(now - self._retention_ms),
+            str(now - queue._retention_ms),
             str(limit),
         )
         by_status = {
@@ -569,13 +699,13 @@ class AnnotationQueue:
         )
 
     async def statistics(self) -> Dict:
-        """Queue statistics by status and priority."""
+        """The tenant's queue statistics by status and priority."""
         return (await self.snapshot(limit=0)).statistics
 
-    @staticmethod
-    def _transitioned(reply, span_id: str, action: str) -> AnnotationRequest:
-        if reply[0] == "missing":
-            raise KeyError(f"Span {span_id} not found in annotation queue")
-        if reply[0] == "status":
-            raise ValueError(f"Cannot {action} span {span_id}: status is {reply[1]}")
-        return _decode(_pairs(reply[1]))
+
+def _transitioned(reply, span_id: str, action: str) -> AnnotationRequest:
+    if reply[0] == "missing":
+        raise KeyError(f"Span {span_id} not found in annotation queue")
+    if reply[0] == "status":
+        raise ValueError(f"Cannot {action} span {span_id}: status is {reply[1]}")
+    return _decode(_pairs(reply[1]))

@@ -322,7 +322,7 @@ class TestContentTypeVespaSchemas:
         import numpy as np
         import requests
 
-        from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
+        from cogniverse_core.common.models.audio_embedding_generator import (
             AudioEmbeddingGenerator,
         )
         from cogniverse_runtime.ingestion.processors.audio_processor import (
@@ -356,6 +356,7 @@ class TestContentTypeVespaSchemas:
             model=asr.model_id,
             language="auto",
             endpoint=asr.base_url,
+            voice_endpoint=remote_inference.resolve("clap_embed").base_url,
         )
 
         print("\n🔊 Transcribing audio...")

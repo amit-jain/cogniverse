@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
@@ -18,6 +19,7 @@ from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = REPO_ROOT / "configs" / "config.json"
 VLLM_ASR_URL = "http://cogniverse-vllm-asr:8000"
+CLAP_EMBED_URL = "http://cogniverse-clap-embed:8000"
 
 
 def _build_audio_processor(profile_config: dict, service_urls: dict) -> AudioProcessor:
@@ -38,13 +40,10 @@ def _build_audio_processor(profile_config: dict, service_urls: dict) -> AudioPro
 class TestRemoteTranscriptionRouting:
     """Round-trip wiring: profile config → REMOTE vs in-process AudioProcessor."""
 
-    def test_vllm_asr_profile_builds_remote_processor(self):
-        """``inference_services.transcription: vllm_asr`` + a resolved URL
-        constructs an AudioProcessor in REMOTE mode: its ``endpoint`` is the
-        resolved vLLM ASR URL, so the transcribe path POSTs to the pod
-        instead of loading Whisper locally."""
-        profile_config = {
-            "inference_services": {"transcription": "vllm_asr"},
+    @staticmethod
+    def _profile(services: dict) -> dict:
+        return {
+            "inference_services": services,
             "strategies": {
                 "transcription": {
                     "class": "AudioTranscriptionStrategy",
@@ -53,12 +52,75 @@ class TestRemoteTranscriptionRouting:
             },
         }
 
-        processor = _build_audio_processor(profile_config, {"vllm_asr": VLLM_ASR_URL})
+    def test_vllm_asr_profile_builds_remote_processor(self):
+        """``inference_services.transcription`` and ``voice_detection`` with
+        resolved URLs construct an AudioProcessor in REMOTE mode: its
+        ``endpoint`` is the vLLM ASR URL and its ``voice_endpoint`` the voice
+        detector's, so the transcribe path asks the detector and POSTs to the
+        pod instead of loading Whisper locally."""
+        processor = _build_audio_processor(
+            self._profile(
+                {"transcription": "vllm_asr", "voice_detection": "clap_embed"}
+            ),
+            {"vllm_asr": VLLM_ASR_URL, "clap_embed": CLAP_EMBED_URL},
+        )
 
-        assert isinstance(processor, AudioProcessor)
-        assert processor.endpoint == VLLM_ASR_URL, (
-            "vllm_asr routing must set endpoint = resolved URL (REMOTE mode); "
-            f"got {processor.endpoint!r}"
+        assert type(processor) is AudioProcessor
+        assert (processor.endpoint, processor.voice_endpoint) == (
+            VLLM_ASR_URL,
+            CLAP_EMBED_URL,
+        )
+
+    def test_a_transcription_service_without_a_voice_detector_is_refused(self):
+        with pytest.raises(ValueError) as refused:
+            _build_audio_processor(
+                self._profile({"transcription": "vllm_asr"}),
+                {"vllm_asr": VLLM_ASR_URL, "clap_embed": CLAP_EMBED_URL},
+            )
+
+        assert refused.value.args == (
+            "inference_services.transcription='vllm_asr' needs a voice detector: "
+            "set inference_services.voice_detection",
+        )
+
+    def test_a_voice_detector_without_a_transcription_service_is_refused(self):
+        with pytest.raises(ValueError) as refused:
+            _build_audio_processor(
+                self._profile({"voice_detection": "clap_embed"}),
+                {"vllm_asr": VLLM_ASR_URL, "clap_embed": CLAP_EMBED_URL},
+            )
+
+        assert refused.value.args == (
+            "inference_services.voice_detection='clap_embed' is asked by remote "
+            "transcription only: set inference_services.transcription",
+        )
+
+    def test_a_voice_detection_service_that_is_not_deployed_is_named(self):
+        with pytest.raises(ValueError) as refused:
+            _build_audio_processor(
+                self._profile(
+                    {"transcription": "vllm_asr", "voice_detection": "clap_embed"}
+                ),
+                {"vllm_asr": VLLM_ASR_URL},
+            )
+
+        assert refused.value.args == (
+            "Processor 'audio' requests voice_detection_service='clap_embed' but "
+            "no URL is configured. Deployed services: ['vllm_asr'].",
+        )
+
+    def test_a_transcription_service_that_is_not_deployed_is_named(self):
+        with pytest.raises(ValueError) as refused:
+            _build_audio_processor(
+                self._profile(
+                    {"transcription": "vllm_asr", "voice_detection": "clap_embed"}
+                ),
+                {"clap_embed": CLAP_EMBED_URL},
+            )
+
+        assert refused.value.args == (
+            "Processor 'audio' requests inference_service='vllm_asr' but no URL "
+            "is configured. Deployed services: ['clap_embed'].",
         )
 
     def test_no_transcription_service_builds_local_processor(self):
@@ -76,11 +138,8 @@ class TestRemoteTranscriptionRouting:
 
         processor = _build_audio_processor(profile_config, {})
 
-        assert isinstance(processor, AudioProcessor)
-        assert processor.endpoint is None, (
-            "no transcription service must leave endpoint unset (LOCAL mode); "
-            f"got {processor.endpoint!r}"
-        )
+        assert type(processor) is AudioProcessor
+        assert (processor.endpoint, processor.voice_endpoint) == (None, None)
 
 
 class TestConfigTranscriptionRouting:
@@ -114,6 +173,10 @@ class TestConfigTranscriptionRouting:
                 f"profile {name!r} must route transcription to vllm_asr; "
                 f"got {inf.get('transcription')!r}"
             )
+            assert inf.get("voice_detection") == "clap_embed", (
+                f"profile {name!r} must hear each chunk through clap_embed; "
+                f"got {inf.get('voice_detection')!r}"
+            )
             params = profile["strategies"]["transcription"].get("params", {})
             assert params.get("model") == "openai/whisper-large-v3-turbo", (
                 f"profile {name!r} transcription model must be "
@@ -136,9 +199,10 @@ class TestConfigTranscriptionRouting:
                 ):
                     strat["params"]["vlm_endpoint"] = "http://cogniverse-vlm:8000"
             processor = _build_audio_processor(profile, service_urls)
-            assert processor.endpoint == VLLM_ASR_URL, (
-                f"profile {name!r} must build a REMOTE audio processor"
-            )
+            assert (processor.endpoint, processor.voice_endpoint) == (
+                VLLM_ASR_URL,
+                CLAP_EMBED_URL,
+            ), f"profile {name!r} must build a REMOTE audio processor"
 
 
 @pytest.mark.requires_whisper
@@ -342,15 +406,21 @@ class TestAudioProcessor:
             mock_output_manager_instance.get_processing_dir.return_value = temp_dir
             mock_output_manager.return_value = mock_output_manager_instance
 
-            result = processor.transcribe_audio(nonexistent_file)
+            with pytest.raises(ContentProcessingError) as raised:
+                processor.transcribe_audio(nonexistent_file)
             # The container is opened before either transcription branch, so
             # a missing file is reported by that open and never reaches the
             # model.
-            assert result["error"] == (
-                f"[Errno 2] No such file or directory: '{nonexistent_file}'"
+            assert raised.value.args == (
+                f"[Errno 2] No such file or directory: '{nonexistent_file}'",
             )
-            assert result["full_text"] == ""
-            assert result["segments"] == []
+            assert raised.value.context == {
+                "original_type": "FileNotFoundError",
+                "content_path": str(nonexistent_file),
+                "stage": "transcription",
+                "profile": None,
+            }
+            assert (temp_dir / "nonexistent_transcript.json").exists() is False
             mock_model.transcribe.assert_not_called()
 
     @patch("whisper.load_model")
@@ -369,10 +439,10 @@ class TestAudioProcessor:
             mock_output_manager_instance.get_processing_dir.return_value = temp_dir
             mock_output_manager.return_value = mock_output_manager_instance
 
-            result = processor.transcribe_audio(sample_audio_bearing_path)
-            # Should return error result instead of raising
-            assert "error" in result
-            assert "Whisper error" in result["error"]
+            with pytest.raises(ContentProcessingError) as raised:
+                processor.transcribe_audio(sample_audio_bearing_path)
+            assert raised.value.args == ("Whisper error",)
+            assert raised.value.context["original_type"] == "Exception"
 
     def test_transcribe_audio_output_directory_structure(
         self, processor, temp_dir, sample_audio_bearing_path

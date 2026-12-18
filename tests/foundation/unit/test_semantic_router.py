@@ -26,6 +26,7 @@ from cogniverse_foundation.config.semantic_router import (
     apply_semantic_routing,
     create_routed_lm,
     ingest_lm_context_for,
+    pro_tier_endpoint,
     resolve_semantic_router_config,
     resolve_semantic_router_headers,
     routed_lm_context_for,
@@ -232,6 +233,7 @@ class TestSemanticRouterConfigSerialization:
             "classification_model": "openai/cogniverse-classification",
             "vision_model": "openai/cogniverse-vision",
             "short_reasoning_model": "openai/cogniverse-short-reasoning",
+            "answer_model": "openai/cogniverse-answer",
         }
 
     def test_response_cache_bounds_survive_a_round_trip(self):
@@ -265,6 +267,16 @@ class TestSemanticRouterConfigSerialization:
         )
         rt = SemanticRouterConfig.from_dict(cfg.to_dict())
         assert rt.short_reasoning_model == "openai/another-short-entrypoint"
+        assert rt == cfg
+
+    def test_a_configured_answer_model_round_trips(self):
+        cfg = SemanticRouterConfig(
+            enabled=True,
+            semantic_router_url=SR_URL,
+            answer_model="openai/another-answer-entrypoint",
+        )
+        rt = SemanticRouterConfig.from_dict(cfg.to_dict())
+        assert rt.answer_model == "openai/another-answer-entrypoint"
         assert rt == cfg
 
     def test_system_config_default_leaves_semantic_router_disabled(self):
@@ -423,6 +435,128 @@ class TestTheShortReasoningEntry:
         assert cfg.get_llm_config.return_value.resolve.call_args[0][0] == (
             "deep_research_agent"
         )
+
+
+class TestTheAnswerEntry:
+    """A written answer enters on the answer entrypoint on every tier. The
+    teacher alone serves it, so its window alone bounds the prompt and a
+    failure there is not answered by the student."""
+
+    STUDENT = LLMEndpointConfig(
+        model="openai/google/gemma-4-e4b-it", api_base=DIRECT, num_retries=1
+    )
+    TEACHER = LLMEndpointConfig(
+        model="openai/Qwen/Qwen3-14B-AWQ",
+        api_base="http://vllm-teacher:8102/v1",
+        context_window=16384,
+        request_timeout=210.0,
+    )
+
+    def _lm(self, tier, pro_endpoint=TEACHER):
+        return create_routed_lm(
+            endpoint=self.STUDENT,
+            config=_enabled_config(),
+            tenant_id="acme:prod",
+            tier=tier,
+            call_site="cited_answer_agent",
+            pro_endpoint=pro_endpoint,
+        )
+
+    @pytest.mark.parametrize("tier", ["pro", "free", "default"])
+    def test_the_call_sends_the_answer_model_and_tenant_headers(self, tier):
+        lm = self._lm(tier)
+        assert lm.model == "openai/cogniverse-answer"
+        assert lm.kwargs["api_base"] == SR_URL
+        assert lm.kwargs["extra_headers"] == {
+            "x-authz-user-id": "acme:prod",
+            "x-authz-user-groups": tier,
+        }
+
+    @pytest.mark.parametrize("tier", ["pro", "free", "default"])
+    def test_the_teacher_alone_serves_it_on_every_tier(self, tier):
+        assert self._lm(tier).served_by == (
+            ServingEndpoint(
+                api_base="http://vllm-teacher:8102/v1",
+                model="openai/Qwen/Qwen3-14B-AWQ",
+                context_window=16384,
+                num_retries=1,
+                request_timeout=210.0,
+            ),
+        )
+
+    @pytest.mark.parametrize("tier", ["pro", "free", "default"])
+    def test_no_tier_falls_back_to_the_student(self, tier):
+        assert self._lm(tier)._student is None
+
+    def test_without_a_teacher_deployed_the_student_serves_it(self):
+        student = pro_tier_endpoint(
+            LLMConfig(primary=self.STUDENT, teacher=self.TEACHER), {}, self.STUDENT
+        )
+        assert self._lm("default", pro_endpoint=student).served_by == (
+            ServingEndpoint(
+                api_base=DIRECT,
+                model="openai/google/gemma-4-e4b-it",
+                context_window=None,
+                num_retries=1,
+                request_timeout=120.0,
+            ),
+        )
+
+    def test_a_deployed_teacher_with_no_endpoint_leaves_what_serves_it_unknown(self):
+        assert self._lm("default", pro_endpoint=None).served_by == ()
+
+    def test_the_context_resolves_the_teacher_for_a_base_tier_tenant(self, monkeypatch):
+        cfg = TestRoutedLMContextFor._Accessor(
+            SystemConfig(
+                semantic_router=_enabled_config(),
+                inference_service_urls={"vllm_llm_teacher": "http://teacher"},
+            ),
+            LLMConfig(primary=self.STUDENT, teacher=self.TEACHER),
+        )
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config", lambda **kw: cfg
+        )
+        with routed_lm_context_for(object(), "other:tenant", "cited_answer_agent"):
+            lm = dspy.settings.lm
+        assert (lm.tier, lm.model) == ("default", "openai/cogniverse-answer")
+        assert [(e.api_base, e.model) for e in lm.served_by] == [
+            ("http://vllm-teacher:8102/v1", "openai/Qwen/Qwen3-14B-AWQ")
+        ]
+
+    def test_the_context_resolves_a_deployed_pro_pod_ahead_of_the_teacher(
+        self, monkeypatch
+    ):
+        pro = LLMEndpointConfig(
+            model="openai/cyankiwi/gemma-4-12B-it-AWQ-INT4",
+            api_base="http://vllm-pro:8103/v1",
+            request_timeout=210.0,
+        )
+        cfg = TestRoutedLMContextFor._Accessor(
+            SystemConfig(
+                semantic_router=_enabled_config(),
+                inference_service_urls={
+                    "vllm_llm_pro": "http://pro",
+                    "vllm_llm_teacher": "http://teacher",
+                },
+            ),
+            LLMConfig(primary=self.STUDENT, teacher=self.TEACHER, pro=pro),
+        )
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config", lambda **kw: cfg
+        )
+        with routed_lm_context_for(object(), "other:tenant", "cited_answer_agent"):
+            lm = dspy.settings.lm
+        assert (lm.tier, lm.model) == ("default", "openai/cogniverse-answer")
+        assert lm.served_by == (
+            ServingEndpoint(
+                api_base="http://vllm-pro:8103/v1",
+                model="openai/cyankiwi/gemma-4-12B-it-AWQ-INT4",
+                context_window=None,
+                num_retries=1,
+                request_timeout=210.0,
+            ),
+        )
+        assert lm._student is None
 
 
 class TestRoutedLMContextFor:

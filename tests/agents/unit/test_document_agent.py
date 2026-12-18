@@ -4,6 +4,8 @@ Unit tests for Document Agent
 Tests dual-strategy document search with ColPali and text embeddings.
 """
 
+import copy
+from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import numpy as np
@@ -14,6 +16,14 @@ from cogniverse_agents.document_agent import (
     DocumentAgentDeps,
     DocumentResult,
 )
+from cogniverse_agents.search.vespa_query import (
+    HTTP_TIMEOUT_MARGIN_S,
+    MAXSIM_RANKING_INPUTS,
+)
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import RankingUnavailableError
+from tests.fixtures.shipped_config import shipped_profiles_config
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -28,6 +38,46 @@ def _memory_config_manager():
     return ConfigManager(store=store)
 
 
+def _grouped_response(*hits: dict) -> dict:
+    """Vespa's answer to a document-grouped query: one group per document,
+    each carrying its best hit, in the shape real Vespa returns."""
+    groups = [
+        {
+            "id": f"group:string:{hit['fields']['document_id']}",
+            "relevance": 1.0,
+            "value": hit["fields"]["document_id"],
+            "fields": {"count()": 1},
+            "children": [
+                {
+                    "id": "hitlist:hits",
+                    "relevance": 1.0,
+                    "label": "hits",
+                    "children": [hit],
+                }
+            ],
+        }
+        for hit in hits
+    ]
+    group_root = {"id": "group:root:0", "relevance": 1.0, "continuation": {"this": ""}}
+    if groups:
+        group_root["children"] = [
+            {
+                "id": "grouplist:document_id",
+                "relevance": 1.0,
+                "label": "document_id",
+                "children": groups,
+            }
+        ]
+    return {
+        "root": {
+            "id": "toplevel",
+            "relevance": 1.0,
+            "fields": {"totalCount": len(hits)},
+            "children": [group_root],
+        }
+    }
+
+
 class TestDocumentAgent:
     """Unit tests for DocumentAgent"""
 
@@ -38,6 +88,8 @@ class TestDocumentAgent:
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
+                encoder_config=shipped_profiles_config(),
+                schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
             ),
             port=8007,
         )
@@ -110,23 +162,20 @@ class TestDocumentAgent:
         # Mock Vespa response
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "root": {
-                "children": [
-                    {
-                        "relevance": 0.95,
-                        "fields": {
-                            "document_id": "doc_001_p1",
-                            "document_path": "s3://example/doc1.pdf",
-                            "document_title": "Machine Learning Basics",
-                            "page_number": 1,
-                            "page_count": 10,
-                            "document_type": "pdf",
-                        },
-                    }
-                ]
+        mock_response.json.return_value = _grouped_response(
+            {
+                "id": "id:t:document_visual_t::c_doc_001_p1",
+                "relevance": 0.95,
+                "fields": {
+                    "document_id": "doc_001",
+                    "document_path": "s3://example/doc1.pdf",
+                    "document_title": "Machine Learning Basics",
+                    "page_number": 1,
+                    "page_count": 10,
+                    "document_type": "pdf",
+                },
             }
-        }
+        )
         mock_post.return_value = mock_response
 
         # Execute visual search
@@ -134,7 +183,7 @@ class TestDocumentAgent:
 
         # Verify results
         assert len(results) == 1
-        assert results[0].document_id == "doc_001_p1"
+        assert results[0].document_id == "doc_001"
         assert results[0].document_url == "s3://example/doc1.pdf"
         assert results[0].title == "Machine Learning Basics"
         assert results[0].page_number == 1
@@ -153,7 +202,129 @@ class TestDocumentAgent:
         # qtb is the packed binary form: 320 dimensions -> 40 bytes per token.
         assert all(len(v) == 40 for v in sent["input.query(qtb)"].values())
         assert "document_visual_" in sent["yql"]
+        # One group per document, carrying its best page, for the top 20.
+        assert sent["yql"] == (
+            "select * from document_visual_test_tenant_test_tenant where true | "
+            "all(group(document_id) max(20) "
+            "order(-max(relevance()), max(document_id)) "
+            "each(output(count()) max(1) each(output(summary()))))"
+        )
+        assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "str(" not in str(sent["input.query(qt)"])
+        # The shipped budget of document_visual's phased ranking, and the HTTP
+        # wait it bounds.
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            "5.0s",
+            10.0,
+        )
+
+    def _default_ranking(self, profile: str, ranking: str) -> None:
+        config = copy.deepcopy(shipped_profiles_config())
+        config["backend"]["profiles"][profile]["default_ranking"] = ranking
+        self.agent._encoder_config = config
+
+    def _distinct_budgets(self, tmp_path) -> dict:
+        """Give every ranking of both document schemas a budget no other
+        holds, and the agent the folder declaring them."""
+        budgets = {
+            schema: {
+                ranking: first + n / 4
+                for n, ranking in enumerate(MAXSIM_RANKING_INPUTS)
+            }
+            for schema, first in (("document_visual", 3.0), ("document_text", 6.0))
+        }
+        self.agent.schema_loader = FilesystemSchemaLoader(
+            schemas_with_budgets(tmp_path, budgets)
+        )
+        return budgets
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ranking", "inputs"),
+        [
+            ("binary_binary", ["input.query(qtb)"]),
+            ("float_float", ["input.query(qt)"]),
+            ("phased", ["input.query(qt)", "input.query(qtb)"]),
+        ],
+    )
+    @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_visual_ranks_with_the_visual_profiles_default(
+        self, mock_post, mock_query_encoder, ranking, inputs, tmp_path
+    ):
+        self._default_ranking("document_visual_colpali", ranking)
+        budget_s = self._distinct_budgets(tmp_path)["document_visual"][ranking]
+        mock_query_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=np.ones((2, 320), dtype=np.float32))
+        )
+        mock_post.return_value = MagicMock(
+            status_code=200, json=MagicMock(return_value=_grouped_response())
+        )
+
+        await self.agent._search_visual("q", limit=5)
+
+        sent = mock_post.call_args.kwargs["json"]
+        assert sent["ranking.profile"] == ranking
+        assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            f"{budget_s}s",
+            budget_s + HTTP_TIMEOUT_MARGIN_S,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ranking", "inputs"),
+        [
+            ("bm25_only", []),
+            ("hybrid_float_bm25", ["input.query(qt)"]),
+            ("hybrid_binary_bm25", ["input.query(qtb)"]),
+        ],
+    )
+    @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_text_ranks_with_the_text_profiles_default(
+        self, mock_post, mock_text_encoder, ranking, inputs, tmp_path
+    ):
+        self._default_ranking("document_text_semantic", ranking)
+        budget_s = self._distinct_budgets(tmp_path)["document_text"][ranking]
+        mock_text_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=np.ones((2, 128), dtype=np.float32))
+        )
+        mock_post.return_value = MagicMock(
+            status_code=200, json=MagicMock(return_value=_grouped_response())
+        )
+
+        await self.agent._search_text("q", limit=5)
+
+        sent = mock_post.call_args.kwargs["json"]
+        assert sent["ranking.profile"] == ranking
+        assert sorted(k for k in sent if k.startswith("input.query")) == inputs
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            f"{budget_s}s",
+            budget_s + HTTP_TIMEOUT_MARGIN_S,
+        )
+
+    @pytest.mark.asyncio
+    @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_text_refuses_a_default_the_schema_lacks(
+        self, mock_post, mock_text_encoder
+    ):
+        self._default_ranking("document_text_semantic", "acoustic_similarity")
+        mock_text_encoder.return_value = MagicMock(
+            encode=MagicMock(return_value=np.ones((2, 128), dtype=np.float32))
+        )
+
+        with pytest.raises(RankingUnavailableError) as refused:
+            await self.agent._search_text("q", limit=5)
+
+        assert str(refused.value) == (
+            "default_ranking 'acoustic_similarity' of profile "
+            "'document_text_semantic' is not one of its strategies. Available "
+            "strategies: ['default', 'bm25_only', 'float_float', 'binary_binary', "
+            "'float_binary', 'phased', 'hybrid_float_bm25', 'hybrid_binary_bm25']"
+        )
+        mock_post.assert_not_called()
 
     @pytest.mark.asyncio
     @patch.object(DocumentAgent, "query_encoder", new_callable=PropertyMock)
@@ -171,7 +342,7 @@ class TestDocumentAgent:
 
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"root": {"children": []}}
+        mock_response.json.return_value = _grouped_response()
         mock_post.return_value = mock_response
 
         await self.agent._search_visual("q", limit=5)
@@ -198,7 +369,7 @@ class TestDocumentAgent:
 
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"root": {"children": []}}
+        mock_response.json.return_value = _grouped_response()
         mock_post.return_value = mock_response
 
         await self.agent._search_visual("q", limit=5)
@@ -225,7 +396,7 @@ class TestDocumentAgent:
 
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {"root": {"children": []}}
+        mock_response.json.return_value = _grouped_response()
         mock_post.return_value = mock_response
 
         await self.agent._search_text("q", limit=5)
@@ -254,23 +425,20 @@ class TestDocumentAgent:
         # Mock Vespa response
         mock_response = MagicMock()
         mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "root": {
-                "children": [
-                    {
-                        "relevance": 0.88,
-                        "fields": {
-                            "document_id": "doc_002",
-                            "document_path": "s3://example/doc2.pdf",
-                            "document_title": "Deep Learning Theory",
-                            "page_count": 25,
-                            "document_type": "pdf",
-                            "full_text": "Deep learning is a subset of machine learning...",
-                        },
-                    }
-                ]
+        mock_response.json.return_value = _grouped_response(
+            {
+                "id": "id:t:document_text_t::c_doc_002_w0000",
+                "relevance": 0.88,
+                "fields": {
+                    "document_id": "doc_002",
+                    "document_path": "s3://example/doc2.pdf",
+                    "document_title": "Deep Learning Theory",
+                    "page_count": 25,
+                    "document_type": "pdf",
+                    "full_text": "Deep learning is a subset of machine learning...",
+                },
             }
-        }
+        )
         mock_post.return_value = mock_response
 
         # Execute text search
@@ -293,7 +461,48 @@ class TestDocumentAgent:
         assert "input.query(qt)" in sent
         assert isinstance(sent["input.query(qt)"], dict)
         assert "document_text_" in sent["yql"]
+        # One group per document, carrying its best window, for the top 20.
+        assert sent["yql"] == (
+            "select * from document_text_test_tenant_test_tenant where userQuery() | "
+            "all(group(document_id) max(20) "
+            "order(-max(relevance()), max(document_id)) "
+            "each(output(count()) max(1) each(output(summary()))))"
+        )
+        assert (sent["hits"], sent["grouping.globalMaxGroups"]) == (0, 40)
         assert "hybrid_bm25_semantic" not in str(mock_post.call_args)
+        # The shipped budget of document_text's hybrid_float_bm25 ranking, and
+        # the HTTP wait it bounds.
+        assert (sent["timeout"], mock_post.call_args.kwargs["timeout"]) == (
+            "2.0s",
+            7.0,
+        )
+
+    @pytest.mark.asyncio
+    @patch.object(DocumentAgent, "text_query_encoder", new_callable=PropertyMock)
+    @patch("requests.post")
+    async def test_search_text_raises_when_grouping_is_missing(
+        self, mock_post, mock_encoder
+    ):
+        """A 200 whose body lost its grouping is a broken answer, never an
+        empty result."""
+        from vespa.exceptions import VespaError
+
+        enc = MagicMock()
+        enc.encode.return_value = np.zeros((2, 128), dtype=np.float32)
+        mock_encoder.return_value = enc
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "root": {"id": "toplevel", "fields": {"totalCount": 3}, "children": []}
+        }
+        mock_post.return_value = mock_response
+
+        with pytest.raises(VespaError) as excinfo:
+            await self.agent._search_text("q", limit=5)
+
+        assert str(excinfo.value) == (
+            "[document_agent:test_tenant] Vespa response has no grouping root"
+        )
 
     @pytest.mark.asyncio
     async def test_search_hybrid(self):
@@ -427,6 +636,7 @@ class TestSearchDocumentsEventLoop:
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 deployed_document_schemas=("document_text", "document_visual"),
+                encoder_config=shipped_profiles_config(),
             ),
             port=8007,
         )
@@ -479,12 +689,18 @@ class TestModuleDemo:
             )
         ]
 
+        schema_folders = []
+
         async def _fake_search(self, query, strategy="auto", limit=20):
+            schema_folders.append(
+                (type(self.schema_loader), self.schema_loader.base_path)
+            )
             return hits
 
         with patch.object(mod.DocumentAgent, "search_documents", _fake_search):
             result = await mod._demo()
 
+        assert schema_folders == [(FilesystemSchemaLoader, Path("configs/schemas"))]
         assert result == hits
         assert result[0].title == "ML Paper"
         assert result[0].strategy_used == "text"
@@ -541,6 +757,35 @@ class TestDeployedStrategy:
 
         assert "document_visual" in str(excinfo.value)
         assert "test_tenant" in str(excinfo.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("deployed", "query", "searched"),
+        [
+            (("document_text",), "knowledge-graph agents enabled", ["text"]),
+            (("document_visual",), "explain the summary section", ["visual"]),
+            (
+                ("document_text", "document_visual"),
+                "knowledge-graph agents enabled",
+                ["visual"],
+            ),
+        ],
+    )
+    async def test_an_automatic_strategy_searches_only_what_is_deployed(
+        self, deployed, query, searched
+    ):
+        agent = self._agent(deployed)
+        calls = []
+
+        async def record(name, limit):
+            calls.append(name)
+            return []
+
+        agent._search_visual = lambda q, limit: record("visual", limit)
+        agent._search_text = lambda q, limit: record("text", limit)
+
+        assert await agent.search_documents(query, strategy="auto", limit=3) == []
+        assert calls == searched
 
     def test_a_tenant_with_no_document_schema_raises(self):
         agent = self._agent(())

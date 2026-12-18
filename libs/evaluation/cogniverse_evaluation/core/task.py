@@ -4,12 +4,15 @@ Evaluation task implementation using Inspect AI.
 
 import logging
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Provider import moved to function scope to avoid circular deps
 from inspect_ai import Task
 from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import GenerateConfig
+
+if TYPE_CHECKING:
+    from cogniverse_evaluation.core.solvers import TraceReranker
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,7 @@ def evaluation_task(
     strategies: list[str] | None = None,
     trace_ids: list[str] | None = None,
     config: dict[str, Any] | None = None,
+    reranker: "TraceReranker | None" = None,
 ) -> Task:
     """
     Unified evaluation task for all modes.
@@ -55,6 +59,8 @@ def evaluation_task(
         strategies: Ranking strategies (for experiment mode)
         trace_ids: Specific traces to evaluate (for batch mode)
         config: Additional configuration
+        reranker: Batch-mode trace reranker; required when
+            ``config["reranking_strategy"]`` names a strategy
 
     Returns:
         Configured Inspect AI Task that can be run with eval()
@@ -164,7 +170,7 @@ def evaluation_task(
     if mode == "experiment":
         solver = create_retrieval_solver(profiles, strategies, config)
     elif mode == "batch":
-        solver = create_batch_solver(trace_ids, config)
+        solver = create_batch_solver(trace_ids, config, reranker=reranker)
     elif mode == "live":
         solver = create_live_solver(config)
     else:

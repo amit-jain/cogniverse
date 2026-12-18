@@ -26,9 +26,11 @@ import uuid
 from pathlib import Path
 
 import dspy
+import httpx
 import pytest
 
 from cogniverse_agents.search_agent import (
+    ENSEMBLE_FUSION_RESERVE_S,
     QUERY_REWRITE_FAILED,
     QUERY_REWRITE_TIMED_OUT,
 )
@@ -37,6 +39,7 @@ from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
+    RoutingConfigUnified,
     SystemConfig,
 )
 from cogniverse_runtime.agent_dispatcher import (
@@ -58,9 +61,10 @@ from tests.utils.vespa_test_helpers import feed_text_documents
 pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SHIPPED_PROFILE_DATA = json.loads(
-    (_REPO_ROOT / "configs" / "config.json").read_text()
-)["backend"]["profiles"]
+_SHIPPED_BACKEND = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())[
+    "backend"
+]
+_SHIPPED_PROFILE_DATA = _SHIPPED_BACKEND["profiles"]
 
 DOCUMENT_QUERY = "summarize the documents about robotics"
 VIDEO_QUERY = "summarize the videos about robotics"
@@ -72,15 +76,15 @@ TENANT_BOTH = "grounding_both"
 
 def _shipped_names_of_type(*types: str) -> list[str]:
     """Shipped profile names of these declared types, in servable order."""
-    from cogniverse_agents.profile_selection_agent import _PROFILE_TYPE_ORDER
+    from cogniverse_synthetic.utils.profile_servability import PROFILE_TYPE_ORDER
 
     return [
         name
         for name, data in sorted(
             _SHIPPED_PROFILE_DATA.items(),
             key=lambda item: (
-                _PROFILE_TYPE_ORDER.get(
-                    str(item[1].get("type") or "").lower(), len(_PROFILE_TYPE_ORDER)
+                PROFILE_TYPE_ORDER.get(
+                    str(item[1].get("type") or "").lower(), len(PROFILE_TYPE_ORDER)
                 ),
                 item[0],
             ),
@@ -200,7 +204,7 @@ def _dispatcher(
 
 
 @pytest.fixture(scope="module")
-def _grounding_lm_instance(ensure_host_ollama):
+def _grounding_lm_instance(ensure_served_llms):
     """The provisioned test LM, built once for this module."""
     from tests.fixtures.llm import make_dspy_lm
 
@@ -284,17 +288,18 @@ class TestGroundingProfilesComeFromTheTenant:
         assert plan.undeployed_profiles == ()
 
 
-BUILT_IN_VIDEO_PROFILE = "video_colpali_smol500_mv_frame"
+# The shipped default video profile, whose schema registration deploys.
+BUILT_IN_VIDEO_PROFILE = _SHIPPED_BACKEND["default_profiles"]["video"]["profile"]
 AUDIO_QUERY = "summarize the audio recordings about robotics"
 
 
 def _registered_tenant(config_manager: ConfigManager, label: str) -> str:
     """A tenant as registration leaves it: no stored profile, the built-in
     video schema and the memory and provenance schemas deployed."""
-    from cogniverse_runtime.admin.tenant_manager import TENANT_BASE_SCHEMAS
+    from cogniverse_runtime.admin.tenant_manager import tenant_base_schemas
 
     tenant_id = f"grounding_{label}_{uuid.uuid4().hex[:8]}"
-    for base_schema_name in TENANT_BASE_SCHEMAS:
+    for base_schema_name in tenant_base_schemas(config_manager):
         register_deployed_schema(config_manager, tenant_id, base_schema_name)
     return tenant_id
 
@@ -372,7 +377,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
     ):
         """The memory schema is deployed too, but the memory profile is not a
         search profile."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -388,7 +393,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
         """The tenant's own profile wrote the schema's documents with its own
         encoder, so the built-in profile declaring the same schema is not
         offered beside it."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -409,7 +414,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
     ):
         """A stored override names only what it changes; the served profile
         is the shipped one with the override on top, as search resolves it."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             servable_tenant_profiles,
         )
 
@@ -447,7 +452,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
         """Twenty resolutions on worker threads, released together, for a
         registered tenant and one that also stored a document profile: each
         returns exactly its own tenant's profiles."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -486,7 +491,7 @@ class TestBuiltInProfilesTheTenantDeployedAreServed:
         """A tenant with no stored profile reads its catalog and its deployed
         schemas from the store; an outage raises instead of reading as a
         tenant with nothing to serve."""
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_synthetic.utils.profile_servability import (
             tenant_usable_profile_names,
         )
 
@@ -667,13 +672,24 @@ RETRIEVAL_PROFILES = [
     if _SHIPPED_PROFILE_DATA[name]["schema_name"] in ("document_text", "lateon_mv")
 ]
 FANOUT_PROFILES = DOCUMENT_PROFILES
-UNSERVED_ENCODER_PROFILE = next(
+FANOUT_SCHEMAS = tuple(
+    dict.fromkeys(
+        _SHIPPED_PROFILE_DATA[name]["schema_name"] for name in FANOUT_PROFILES
+    )
+)
+# The fan-out legs whose encoders this module does not serve, in fan-out order.
+UNSERVED_ENCODER_PROFILES = [
     name
-    for name in DOCUMENT_PROFILES
+    for name in FANOUT_PROFILES
     if (_SHIPPED_PROFILE_DATA[name].get("inference_services") or {}).get("embedding")
     != "colbert_pylate"
+]
+# The unserved leg the stall tests point at a test-owned endpoint.
+COLPALI_PROFILE = next(
+    name
+    for name in UNSERVED_ENCODER_PROFILES
+    if _SHIPPED_PROFILE_DATA[name]["inference_services"]["embedding"] == "vllm_colpali"
 )
-UNSERVED_ENCODER_SCHEMA = _SHIPPED_PROFILE_DATA[UNSERVED_ENCODER_PROFILE]["schema_name"]
 COLBERT_MODEL = _SHIPPED_PROFILE_DATA[RETRIEVAL_PROFILES[0]]["embedding_model"]
 
 # Two documents with no vocabulary in common, so every profile's ranking of
@@ -765,7 +781,15 @@ def _retrieval_config_manager(info, pylate_url: str) -> ConfigManager:
     ):
         for name in names:
             config_manager.add_backend_profile(_profile(name), tenant_id=tenant_id)
+        _set_search_rewrite(config_manager, tenant_id, True)
     return config_manager
+
+
+def _set_search_rewrite(config_manager: ConfigManager, tenant_id: str, on: bool):
+    config_manager.set_routing_config(
+        RoutingConfigUnified(tenant_id=tenant_id, search_query_rewrite=on),
+        tenant_id=tenant_id,
+    )
 
 
 CORPUS_SCHEMAS = ("document_text", "lateon_mv")
@@ -802,7 +826,7 @@ def seeded_corpus(retrieval_config_manager, pylate_server):
     """
     for tenant_id, schemas in (
         (TENANT_RETRIEVAL, CORPUS_SCHEMAS),
-        (TENANT_FANOUT, CORPUS_SCHEMAS + (UNSERVED_ENCODER_SCHEMA,)),
+        (TENANT_FANOUT, FANOUT_SCHEMAS),
     ):
         backend = _tenant_backend(retrieval_config_manager, tenant_id)
         backend.schema_registry.deploy_schemas(tenant_id, list(schemas))
@@ -830,7 +854,7 @@ def retrieval_dispatcher(retrieval_config_manager, seeded_corpus):
 
 
 @pytest.fixture
-def answering_lm(ensure_host_ollama, retrieval_config_manager):
+def answering_lm(ensure_served_llms, retrieval_config_manager):
     """The rewrite LM, answering, and its window read the way a runtime worker
     reads it at startup, before the test holds a rewrite to its budget.
 
@@ -882,7 +906,7 @@ class TestGroundingSearchReturnsTheTenantsDocuments:
         assert _hit_ids(grounding) == [BEEKEEPING_ID, HARBOUR_ID]
 
     async def test_summarizer_envelope_reports_the_grounding_it_searched(
-        self, retrieval_dispatcher, ensure_host_ollama
+        self, retrieval_dispatcher, ensure_served_llms
     ):
         result = await retrieval_dispatcher._execute_summarization_task(
             HARBOUR_QUERY, TENANT_RETRIEVAL
@@ -945,15 +969,74 @@ def _stub_encoder_service(delay_s: float):
         thread.join(timeout=5)
 
 
+class _DelayingProxy(http.server.BaseHTTPRequestHandler):
+    """Forwards every request to ``upstream`` after ``delay_s``."""
+
+    upstream = ""
+    delay_s = 0.0
+
+    def _forward(self, method: str):
+        time.sleep(type(self).delay_s)
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        reply = httpx.request(
+            method,
+            f"{type(self).upstream}{self.path}",
+            content=body,
+            headers={"Content-Type": self.headers.get("Content-Type", "")},
+            timeout=60,
+        )
+        self.send_response(reply.status_code)
+        self.send_header("Content-Type", reply.headers.get("content-type", ""))
+        self.send_header("Content-Length", str(len(reply.content)))
+        self.end_headers()
+        self.wfile.write(reply.content)
+
+    def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        self._forward("POST")
+
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        self._forward("GET")
+
+    def log_message(self, *args):
+        return
+
+
+@contextlib.contextmanager
+def _delaying_proxy(upstream: str, delay_s: float):
+    """An endpoint that answers as ``upstream`` does, ``delay_s`` later."""
+    handler = type(
+        "_Delayed", (_DelayingProxy,), {"upstream": upstream, "delay_s": delay_s}
+    )
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _restoring_retrieval_config(retrieval_vespa, pylate_url: str):
+    """Put the module's system config (LateOn at ``pylate_url``) back after a
+    test that points its services elsewhere."""
+    try:
+        yield
+    finally:
+        _retrieval_config_manager(retrieval_vespa, pylate_url)
+        _reset_query_encoder_cache()
+
+
 def _dispatcher_with_colpali_at(retrieval_vespa, pylate_url: str, colpali_url: str):
     """A dispatcher whose visual document profile encodes at ``colpali_url``."""
     config_manager = _retrieval_config_manager(retrieval_vespa, pylate_url)
     system_config = config_manager.get_system_config()
     service_urls = dict(system_config.inference_service_urls)
     service_urls[
-        (_SHIPPED_PROFILE_DATA[UNSERVED_ENCODER_PROFILE]["inference_services"])[
-            "embedding"
-        ]
+        _SHIPPED_PROFILE_DATA[COLPALI_PROFILE]["inference_services"]["embedding"]
     ] = colpali_url
     config_manager.set_system_config(
         dataclasses.replace(system_config, inference_service_urls=service_urls)
@@ -964,10 +1047,10 @@ def _dispatcher_with_colpali_at(retrieval_vespa, pylate_url: str, colpali_url: s
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("answering_lm")
-class TestOneProfilesEncoderDownDegradesTheGrounding:
-    """A fan-out leg whose encoder is unreachable is named, not erased."""
+class TestUnreachableEncodersDegradeTheGrounding:
+    """Fan-out legs whose encoders are unreachable are named, not erased."""
 
-    async def test_healthy_profiles_still_rank_and_the_failed_one_is_named(
+    async def test_healthy_profiles_still_rank_and_the_failed_ones_are_named(
         self, retrieval_config_manager, seeded_corpus
     ):
         dispatcher = _dispatcher(retrieval_config_manager)
@@ -978,8 +1061,8 @@ class TestOneProfilesEncoderDownDegradesTheGrounding:
 
         assert grounding.state == GROUNDING_SEARCHED_DEGRADED
         assert list(grounding.profiles) == RETRIEVAL_PROFILES
-        assert grounding.degraded_profiles == (
-            (UNSERVED_ENCODER_PROFILE, "encode_failed"),
+        assert grounding.degraded_profiles == tuple(
+            (name, "encode_failed") for name in UNSERVED_ENCODER_PROFILES
         )
         assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
         assert grounding.envelope() == {
@@ -987,7 +1070,8 @@ class TestOneProfilesEncoderDownDegradesTheGrounding:
             "modalities": [],
             "profiles": RETRIEVAL_PROFILES,
             "degraded_profiles": [
-                {"profile": UNSERVED_ENCODER_PROFILE, "reason": "encode_failed"}
+                {"profile": name, "reason": "encode_failed"}
+                for name in UNSERVED_ENCODER_PROFILES
             ],
             "degraded_query_rewrite": None,
             "undeployed_profiles": [],
@@ -997,9 +1081,25 @@ class TestOneProfilesEncoderDownDegradesTheGrounding:
 
 @pytest.mark.asyncio
 class TestGroundingSearchIsBounded:
-    """A leg that never answers must not hold the answer open."""
+    """A leg that never answers is named and left behind at the budget; the
+    legs that did answer still ground the reply."""
 
-    async def test_a_hung_leg_returns_at_the_configured_budget(
+    # The legs stop at the budget less the fusion reserve; what the grounding
+    # resolves before its budget starts (profiles, budget read) comes on top.
+    LOWER_S = SHIPPED_GROUNDING_BUDGET_S - ENSEMBLE_FUSION_RESERVE_S - 0.5
+    UPPER_S = SHIPPED_GROUNDING_BUDGET_S + 1.0
+
+    @staticmethod
+    def _assert_grounded_without_the_hung_leg(grounding):
+        assert grounding.state == GROUNDING_SEARCHED_DEGRADED
+        assert list(grounding.profiles) == RETRIEVAL_PROFILES
+        assert grounding.degraded_profiles == tuple(
+            (name, "timeout" if name == COLPALI_PROFILE else "encode_failed")
+            for name in UNSERVED_ENCODER_PROFILES
+        )
+        assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
+
+    async def test_a_hung_leg_is_named_and_the_rest_ground_the_reply(
         self, retrieval_vespa, pylate_server, seeded_corpus
     ):
         with _stub_encoder_service(delay_s=SHIPPED_GROUNDING_BUDGET_S * 20) as stub:
@@ -1018,12 +1118,18 @@ class TestGroundingSearchIsBounded:
                     last = now
 
             beat = asyncio.create_task(heartbeat())
-            started = time.perf_counter()
-            with pytest.raises(AnswerGroundingUnavailable) as failure:
-                await dispatcher._resolve_answer_search_results(
-                    HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+            elapsed = []
+            outcomes = []
+            # The second grounding runs while the first one's hung leg is
+            # still blocked in its worker thread.
+            for _ in range(2):
+                started = time.perf_counter()
+                outcomes.append(
+                    await dispatcher._resolve_answer_search_results(
+                        HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+                    )
                 )
-            elapsed = time.perf_counter() - started
+                elapsed.append(time.perf_counter() - started)
             finished.set()
             await beat
         _reset_query_encoder_cache()
@@ -1031,15 +1137,10 @@ class TestGroundingSearchIsBounded:
         # The hung leg waits in a worker thread: the event loop that serves
         # every other request keeps turning through the budget and after it.
         assert max(gaps) < 1.0, f"event loop stalled for {max(gaps):.2f}s"
-
-        assert list(failure.value.profiles) == FANOUT_PROFILES
-        assert failure.value.tenant_id == TENANT_FANOUT
-        assert failure.value.reason == (
-            f"search exceeded its {SHIPPED_GROUNDING_BUDGET_S:.1f}s budget"
-        )
-        assert type(failure.value.__cause__) is asyncio.TimeoutError
-        assert SHIPPED_GROUNDING_BUDGET_S <= elapsed < SHIPPED_GROUNDING_BUDGET_S + 5, (
-            f"budget {SHIPPED_GROUNDING_BUDGET_S}s, returned in {elapsed:.2f}s"
+        for grounding in outcomes:
+            self._assert_grounded_without_the_hung_leg(grounding)
+        assert [self.LOWER_S <= e < self.UPPER_S for e in elapsed] == [True, True], (
+            f"budget {SHIPPED_GROUNDING_BUDGET_S}s, returned in {elapsed}"
         )
 
     async def test_concurrent_dispatches_all_return_at_the_budget(
@@ -1050,28 +1151,69 @@ class TestGroundingSearchIsBounded:
             dispatcher = _dispatcher_with_colpali_at(
                 retrieval_vespa, pylate_server, stub
             )
+            barrier = asyncio.Barrier(concurrency)
+
+            async def ground():
+                await barrier.wait()
+                return await dispatcher._resolve_answer_search_results(
+                    HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
+                )
+
             started = time.perf_counter()
-            outcomes = await asyncio.gather(
-                *(
-                    dispatcher._resolve_answer_search_results(
-                        HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
-                    )
-                    for _ in range(concurrency)
-                ),
-                return_exceptions=True,
+            outcomes = await asyncio.gather(*(ground() for _ in range(concurrency)))
+            elapsed = time.perf_counter() - started
+        _reset_query_encoder_cache()
+
+        for grounding in outcomes:
+            self._assert_grounded_without_the_hung_leg(grounding)
+        assert self.LOWER_S <= elapsed < self.UPPER_S, (
+            f"{concurrency} concurrent dispatches took {elapsed:.2f}s against a "
+            f"{SHIPPED_GROUNDING_BUDGET_S}s budget"
+        )
+
+    async def test_two_stalled_encoders_cost_one_stall(
+        self, retrieval_vespa, pylate_server, seeded_corpus
+    ):
+        """The legs encoding through ColPali and through PyLate stall
+        together: one stall's time if the fan-out runs them in parallel, two
+        if it ran them in turn."""
+        stall_s = 2.0
+        with (
+            _stub_encoder_service(delay_s=stall_s) as colpali,
+            _delaying_proxy(pylate_server, stall_s) as pylate,
+            _restoring_retrieval_config(retrieval_vespa, pylate_server),
+        ):
+            dispatcher = _dispatcher_with_colpali_at(retrieval_vespa, pylate, colpali)
+            # Builds this dispatcher's search agents and encoder clients.
+            await dispatcher._execute_search_task(
+                BEEKEEPING_QUERY,
+                TENANT_FANOUT,
+                top_k=10,
+                enrichment={
+                    "profiles": list(FANOUT_PROFILES),
+                    "enhanced_query": BEEKEEPING_QUERY,
+                },
+            )
+            started = time.perf_counter()
+            search = await dispatcher._execute_search_task(
+                HARBOUR_QUERY,
+                TENANT_FANOUT,
+                top_k=10,
+                enrichment={
+                    "profiles": list(FANOUT_PROFILES),
+                    "enhanced_query": HARBOUR_QUERY,
+                },
             )
             elapsed = time.perf_counter() - started
         _reset_query_encoder_cache()
 
-        assert [type(outcome) for outcome in outcomes] == [
-            AnswerGroundingUnavailable
-        ] * concurrency
-        assert [outcome.reason for outcome in outcomes] == [
-            f"search exceeded its {SHIPPED_GROUNDING_BUDGET_S:.1f}s budget"
-        ] * concurrency
-        assert SHIPPED_GROUNDING_BUDGET_S <= elapsed < SHIPPED_GROUNDING_BUDGET_S + 5, (
-            f"{concurrency} concurrent dispatches took {elapsed:.2f}s against a "
-            f"{SHIPPED_GROUNDING_BUDGET_S}s budget"
+        assert [hit["id"] for hit in search["results"]] == [HARBOUR_ID, BEEKEEPING_ID]
+        assert search["degraded_profiles"] == [
+            {"profile": name, "reason": "encode_failed"}
+            for name in UNSERVED_ENCODER_PROFILES
+        ]
+        assert stall_s <= elapsed < 1.5 * stall_s, (
+            f"two encoders stalled {stall_s}s each, the search took {elapsed:.2f}s"
         )
 
 
@@ -1125,7 +1267,7 @@ class TestEnsembleFanOutCost:
     """What the fan-out costs, and that it is paid in parallel."""
 
     RUNS = 5
-    THIRD_LEG_DELAY_S = 4.0
+    STALLED_LEG_DELAY_S = 4.0
 
     async def _time_search(self, dispatcher, profiles, runs):
         durations = []
@@ -1172,7 +1314,7 @@ class TestEnsembleFanOutCost:
         one_leg = await self._time_search(dispatcher, RETRIEVAL_PROFILES[:1], self.RUNS)
         two_legs = await self._time_search(dispatcher, RETRIEVAL_PROFILES, self.RUNS)
 
-        with _stub_encoder_service(delay_s=self.THIRD_LEG_DELAY_S) as stub:
+        with _stub_encoder_service(delay_s=self.STALLED_LEG_DELAY_S) as stub:
             delayed = _dispatcher_with_colpali_at(retrieval_vespa, pylate_server, stub)
             # The legs it is compared against are timed warm, so this one is
             # too: the first call builds this dispatcher's search agents and
@@ -1180,12 +1322,24 @@ class TestEnsembleFanOutCost:
             await delayed._resolve_answer_search_results(
                 HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
             )
-            started = time.perf_counter()
             grounding = await delayed._resolve_answer_search_results(
                 HARBOUR_QUERY, TENANT_FANOUT, None, top_k=10
             )
-            three_legs = time.perf_counter() - started
+            # Timed as the legs it is compared against are: the search alone,
+            # without the grounding plan that precedes it.
+            started = time.perf_counter()
+            stalled = await delayed._execute_search_task(
+                HARBOUR_QUERY,
+                TENANT_FANOUT,
+                top_k=10,
+                enrichment={"profiles": list(FANOUT_PROFILES)},
+            )
+            stalled_fan_out = time.perf_counter() - started
         _reset_query_encoder_cache()
+        assert [hit["id"] for hit in stalled["results"]] == [
+            HARBOUR_ID,
+            BEEKEEPING_ID,
+        ]
 
         print(
             "\ngrounding fan-out latency (seconds)\n"
@@ -1197,26 +1351,27 @@ class TestEnsembleFanOutCost:
             f"  2 profiles warm (ensemble) n={self.RUNS} "
             f"min={min(two_legs):.3f} max={max(two_legs):.3f}\n"
             f"  2 profiles cold (ensemble) {cold_two_legs[0]:.3f}\n"
-            f"  3 profiles, third leg stalled {self.THIRD_LEG_DELAY_S}s: "
-            f"{three_legs:.3f}\n"
+            f"  {len(FANOUT_PROFILES)} profiles, ColPali leg stalled "
+            f"{self.STALLED_LEG_DELAY_S}s: "
+            f"{stalled_fan_out:.3f}\n"
             f"  profiles: {', '.join(FANOUT_PROFILES)}\n"
             f"  shipped budget: {SHIPPED_GROUNDING_BUDGET_S}s"
         )
 
-        # A leg stalled for THIRD_LEG_DELAY_S delays the ensemble by that
+        # A leg stalled for STALLED_LEG_DELAY_S delays the ensemble by that
         # stall and not by the stall plus the healthy legs' work: the fan-out
         # is paid in parallel. The lower bound proves the stalled leg was
         # awaited rather than skipped.
         assert (
-            self.THIRD_LEG_DELAY_S
-            <= three_legs
-            < self.THIRD_LEG_DELAY_S + 2 * max(two_legs)
+            self.STALLED_LEG_DELAY_S
+            <= stalled_fan_out
+            < self.STALLED_LEG_DELAY_S + 2 * max(two_legs)
         ), (
-            f"three legs {three_legs:.3f}s with a "
-            f"{self.THIRD_LEG_DELAY_S}s stall and two legs at {max(two_legs):.3f}s"
+            f"fan-out {stalled_fan_out:.3f}s with a "
+            f"{self.STALLED_LEG_DELAY_S}s stall and two legs at {max(two_legs):.3f}s"
         )
-        assert grounding.degraded_profiles == (
-            (UNSERVED_ENCODER_PROFILE, "encode_failed"),
+        assert grounding.degraded_profiles == tuple(
+            (name, "encode_failed") for name in UNSERVED_ENCODER_PROFILES
         )
         assert _hit_ids(grounding) == [HARBOUR_ID, BEEKEEPING_ID]
         # Every measured path, cold included, fits the shipped budget.
@@ -1328,7 +1483,7 @@ async def _search(dispatcher, query, profiles, enhanced_query=None):
 @pytest.mark.usefixtures("answering_lm")
 class TestBothSearchPathsRewriteTheQueryOnce:
     async def test_one_profile_and_an_ensemble_search_the_same_rewritten_query(
-        self, retrieval_dispatcher, ensure_host_ollama
+        self, retrieval_dispatcher, ensure_served_llms
     ):
         lm = _counting_test_lm()
 
@@ -1368,7 +1523,7 @@ class TestBothSearchPathsRewriteTheQueryOnce:
         ]
 
     async def test_the_rewrite_costs_one_round_trip_on_either_path(
-        self, retrieval_dispatcher, ensure_host_ollama
+        self, retrieval_dispatcher, ensure_served_llms
     ):
         """What the rewrite costs each path, measured on this fixture."""
         timings = {}
@@ -1431,6 +1586,51 @@ class TestBothSearchPathsRewriteTheQueryOnce:
         assert max(timings.values()) < SHIPPED_GROUNDING_BUDGET_S, (
             f"every path fits the shipped budget: {timings}"
         )
+
+
+@pytest.mark.asyncio
+class TestTheRewriteIsEachTenantsOwnSwitch:
+    async def test_concurrent_searches_rewrite_only_for_the_tenant_that_turned_it_on(
+        self, retrieval_config_manager, retrieval_dispatcher, ensure_served_llms
+    ):
+        """Two tenants search the same query at once; only the one whose
+        routing config turns the rewrite on asks the LM, and the other
+        searches the query as asked."""
+        lm = _counting_test_lm()
+        barrier = asyncio.Barrier(2)
+
+        async def search(tenant_id):
+            await barrier.wait()
+            return await retrieval_dispatcher._execute_search_task(
+                REWRITE_QUERY,
+                tenant_id,
+                top_k=10,
+                enrichment={"profiles": list(RETRIEVAL_PROFILES)},
+            )
+
+        _set_search_rewrite(retrieval_config_manager, TENANT_FANOUT, False)
+        try:
+            with dspy.context(lm=lm):
+                rewritten, as_asked = await asyncio.gather(
+                    search(TENANT_RETRIEVAL), search(TENANT_FANOUT)
+                )
+        finally:
+            _set_search_rewrite(retrieval_config_manager, TENANT_FANOUT, True)
+
+        assert lm.calls == 1
+        assert as_asked["query_rewrite"] == {"enhanced_query": None, "degraded": None}
+        assert (
+            rewritten["query_rewrite"]["degraded"],
+            rewritten["query_rewrite"]["enhanced_query"] not in (None, REWRITE_QUERY),
+        ) == (None, True)
+        assert [hit["id"] for hit in as_asked["results"]] == [
+            HARBOUR_ID,
+            BEEKEEPING_ID,
+        ]
+        assert [hit["id"] for hit in rewritten["results"]] == [
+            HARBOUR_ID,
+            BEEKEEPING_ID,
+        ]
 
 
 @pytest.mark.asyncio

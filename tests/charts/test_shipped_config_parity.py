@@ -9,6 +9,7 @@ serving. Chart values are rendered by Helm before parsing.
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import subprocess
@@ -64,10 +65,20 @@ def test_shipped_config_passes_system_tenant_startup_parse(path: Path):
     assert parsed.backend_config.profiles
 
 
-_SELECTED_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
+_SELECTED_VIDEO = {"video": {"profile": "video_embeddinggemma2_sv_chunk_30s"}}
+# Photos on the encoder the 30-second video profile already holds resident.
+_SELECTED_IMAGE = {"image": {"profile": "image_embeddinggemma2_sv"}}
+_FRAME_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 # Two shipped audio profiles, so audio searches that name none need a default.
 _SELECTED_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
-_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_AUDIO}
+# The profiles the code and wiki search agents search.
+_SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
+_SELECTED_SOURCES = {
+    **_SELECTED_AUDIO,
+    **_SELECTED_CODE,
+    "wiki": {"profile": "wiki_semantic"},
+}
+_SELECTED = {**_SELECTED_VIDEO, **_SELECTED_IMAGE, **_SELECTED_SOURCES}
 
 
 @pytest.mark.unit
@@ -75,16 +86,18 @@ _SELECTED = {**_SELECTED_VIDEO, **_SELECTED_AUDIO}
     ("path", "expected"),
     [
         (SHIPPED, _SELECTED),
-        (REPO_ROOT / "configs" / "examples" / "config.example.json", _SELECTED_VIDEO),
+        (
+            REPO_ROOT / "configs" / "examples" / "config.example.json",
+            {**_FRAME_VIDEO, **_SELECTED_CODE},
+        ),
     ],
     ids=["config.json", "config.example.json"],
 )
 def test_local_configs_select_the_default_video_profile_by_name_only(
     path: Path, expected: dict
 ):
-    """The Vespa search backend reads default_profiles.<type>.strategy as a
-    ranking-strategy name ahead of the profile's own default_ranking, so a
-    value no schema ranks with only hides that default."""
+    """A default selection names a profile; the ranking is the profile's own
+    default_ranking."""
     config = json.loads(path.read_text())
 
     assert config["backend"]["default_profiles"] == expected
@@ -119,7 +132,7 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
 @pytest.mark.parametrize(
     ("values", "set_args", "expected"),
     [
-        ((), (), _SELECTED_AUDIO),
+        ((), (), _SELECTED_SOURCES),
         (
             ("values.k3s.yaml", "values.rocm.yaml", "values.modal-llm.yaml"),
             (),
@@ -134,7 +147,11 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "redis.auth.password=test-redis",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            _SELECTED,
+            {
+                **_SELECTED_VIDEO,
+                "image": {"profile": "image_colpali_mv"},
+                **_SELECTED_SOURCES,
+            },
         ),
         (
             ("values.prod.yaml",),
@@ -147,9 +164,10 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "inference.vllm_colpali.externalUrl=https://colpali.example.com",
                 "inference.vllm_asr.enabled=false",
                 "inference.vllm_asr.externalUrl=https://asr.example.com",
+                "inference.clap_embed.externalUrl=https://voice.example.com",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            _SELECTED,
+            {**_FRAME_VIDEO, **_SELECTED_SOURCES},
         ),
     ],
     ids=["base", "k3s-rocm-modal", "prod-cuda-student", "prod-external"],
@@ -182,6 +200,40 @@ def test_every_mapped_agent_declares_the_modality_it_is_mapped_for(path: Path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.parent.name)
+def test_every_enabled_agent_tells_the_planner_what_it_does(path: Path):
+    """The planner is offered each agent with its description; an enabled
+    agent without one is offered as a bare name."""
+    agents = load_shipped_config(path)["agents"]
+
+    undescribed = sorted(
+        name
+        for name, agent in agents.items()
+        if agent.get("enabled", True) and not (agent.get("description") or "").strip()
+    )
+
+    assert undescribed == []
+
+
+@pytest.mark.unit
+def test_shared_agents_carry_identical_descriptions_across_shipped_configs():
+    shipped_agents = load_shipped_config(SHIPPED)["agents"]
+    chart_agents = load_shipped_config(CHART)["agents"]
+
+    drift = {
+        name: (
+            shipped_agents[name].get("description"),
+            chart_agents[name].get("description"),
+        )
+        for name in sorted(set(shipped_agents) & set(chart_agents))
+        if shipped_agents[name].get("description")
+        != chart_agents[name].get("description")
+    }
+
+    assert drift == {}
+
+
+@pytest.mark.unit
 def test_shared_agents_declare_identical_modalities_across_shipped_configs():
     shipped_agents = load_shipped_config(SHIPPED)["agents"]
     chart_agents = load_shipped_config(CHART)["agents"]
@@ -197,6 +249,34 @@ def test_shared_agents_declare_identical_modalities_across_shipped_configs():
     }
 
     assert drift == {}
+
+
+@pytest.mark.unit
+def test_shared_agents_declare_identical_call_timeouts_across_shipped_configs():
+    """The orchestrator cuts a step off at the timeout the pod's config
+    declares, so a budget re-derived in the repo copy alone never reaches it."""
+    shipped_agents = load_shipped_config(SHIPPED)["agents"]
+    chart_agents = load_shipped_config(CHART)["agents"]
+    declared = {
+        name: (shipped_agents[name].get("timeout"), chart_agents[name].get("timeout"))
+        for name in sorted(set(shipped_agents) & set(chart_agents))
+    }
+
+    assert {name: pair for name, pair in declared.items() if pair[0] != pair[1]} == {}
+    assert {
+        name: pair[0]
+        for name, pair in declared.items()
+        if name
+        in (
+            "entity_extraction_agent",
+            "query_enhancement_agent",
+            "profile_selection_agent",
+        )
+    } == {
+        "entity_extraction_agent": 25,
+        "query_enhancement_agent": 25,
+        "profile_selection_agent": 30,
+    }
 
 
 @pytest.mark.unit
@@ -260,6 +340,26 @@ def test_shipped_configs_declare_identical_agent_mappings():
     assert _mappings(load_shipped_config(SHIPPED)) == _mappings(
         load_shipped_config(CHART)
     )
+
+
+def _profiles_without_vlm_endpoint(config: dict[str, Any]) -> dict[str, Any]:
+    """Backend profiles minus the description VLM endpoint, the one profile
+    value that names a host: the cluster's student service in the chart and
+    none locally."""
+    profiles = copy.deepcopy(config["backend"]["profiles"])
+    for profile in profiles.values():
+        description = profile.get("strategies", {}).get("description", {})
+        description.get("params", {}).pop("vlm_endpoint", None)
+    return profiles
+
+
+@pytest.mark.unit
+def test_shipped_configs_declare_identical_backend_profiles():
+    """The chart config is what the cluster runs, so a ranking or result
+    granularity set only in the repo copy never reaches a deployment."""
+    assert _profiles_without_vlm_endpoint(
+        load_shipped_config(SHIPPED)
+    ) == _profiles_without_vlm_endpoint(load_shipped_config(CHART))
 
 
 @pytest.mark.unit
@@ -373,6 +473,22 @@ def test_the_teacher_lm_waits_out_a_cold_start_inside_the_modal_proxy_bound(
     assert lm.kwargs["timeout"] >= 1.5 * LONGEST_MEASURED_MODAL_CHAT_COLD_START_S
     assert modal_proxy_timeout == 300.0
     assert lm.kwargs["timeout"] < modal_proxy_timeout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.parent.name)
+def test_the_teacher_lm_answers_without_its_own_thinking(path: Path):
+    """A Qwen3 teacher thinks on every request unless the request switches it
+    off, and the thinking is spent inside ``max_tokens`` and the request
+    timeout. The optimizers already ask for written reasoning as an output
+    field, so each teacher request carries the switch."""
+    teacher = LLMConfig.from_dict(
+        load_shipped_config(path)["llm_config"]
+    ).resolve_teacher()
+
+    assert create_budgeted_dspy_lm(teacher).kwargs["extra_body"] == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
 
 
 @pytest.mark.unit
@@ -531,6 +647,7 @@ def test_the_omni_video_profile_is_pinned_whole(path: Path):
             "Served by the vllm_omni_embed service."
         ),
         "schema_name": "video_embeddinggemma2_sv_chunk_6s",
+        "default_ranking": "default",
         "result_granularity": "source",
         "embedding_model": "google/embeddinggemma-2",
         "pipeline_config": {
@@ -561,6 +678,7 @@ def test_the_omni_video_profile_is_pinned_whole(path: Path):
         "inference_services": {
             "embedding": "vllm_omni_embed",
             "transcription": "vllm_asr",
+            "voice_detection": "clap_embed",
         },
         "model_specific": {"chunk_duration": 6.0},
         "schema_config": {

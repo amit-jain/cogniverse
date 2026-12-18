@@ -162,12 +162,14 @@ def collect_files(root: Path, content_type: str) -> List[Path]:
 
     - ``code``: only files with known code extensions
     - ``docs``: everything else except obviously-binary / junk extensions
+
+    Empty files are skipped: there is nothing in them to index.
     """
     files: List[Path] = []
     gitignore_patterns = _load_gitignore(root)
 
     for path in root.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or path.stat().st_size == 0:
             continue
         if _should_ignore(path):
             continue
@@ -239,10 +241,22 @@ def _upload_file(
             payload = status.json()
             state = payload.get("state", state)
             latest = payload.get("latest", {}) or {}
-            if state in ("complete", "failed", "cancelled"):
+            if state in ("complete", "partial", "failed", "cancelled"):
                 break
         time.sleep(2)
 
+    if state == "partial":
+        failed = "; ".join(
+            f"{f['segment_id']} ({f['error_type']})"
+            for f in (latest.get("result") or {}).get("segment_errors") or []
+        )
+        return {
+            "error": (
+                f"ingest {ingest_id} was partial, failed segments: {failed}; "
+                f"{latest.get('error')}"
+            ),
+            "status": resp.status_code,
+        }
     if state != "complete":
         return {
             "error": f"ingest {ingest_id} did not complete: state={state!r}",
@@ -328,14 +342,11 @@ def _extract_and_upsert_graph(
     ``gliner_url`` names the GLiNER inference service text extraction calls;
     ``None`` lets ``DocExtractor`` resolve it from system configuration.
     """
-    try:
-        from cogniverse_agents.graph.code_extractor import CodeExtractor
-        from cogniverse_agents.graph.code_extractor import (
-            supported_extensions as code_exts,
-        )
-        from cogniverse_agents.graph.doc_extractor import DocExtractor
-    except ImportError:
-        return None
+    from cogniverse_agents.graph.code_extractor import CodeExtractor
+    from cogniverse_agents.graph.code_extractor import (
+        supported_extensions as code_exts,
+    )
+    from cogniverse_agents.graph.doc_extractor import DocExtractor
 
     ext = file_path.suffix.lower()
     result = None

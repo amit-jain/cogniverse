@@ -20,7 +20,29 @@ interface IngestEvent {
     documents_fed?: number;
     graph_nodes?: number;
     graph_edges?: number;
+    segment_errors?: SegmentError[];
   };
+}
+
+/** A segment a ``partial`` ingest did not index. */
+interface SegmentError {
+  segment_id: string;
+  error_type: string;
+  error: string;
+}
+
+/** What an ingest's latest event says: ``failed`` ended without the content
+ * ingested, ``partial`` indexed some segments and names the rest. */
+export interface Outcome {
+  text: string;
+  failed: boolean;
+  partial: boolean;
+}
+
+/** How one followed ingest ended, as a batch line counts it. */
+export interface Ended {
+  failed: boolean;
+  partial: boolean;
 }
 
 interface Upload {
@@ -39,9 +61,10 @@ export interface UploadProfile {
   extensions: string[];
 }
 
-interface UploadTargets {
+export interface UploadTargets {
   backend: string;
-  default_profile: string | null;
+  /** Per content type, the profile an upload naming none goes to. */
+  default_profiles: Record<string, string>;
   profiles: UploadProfile[];
 }
 
@@ -61,7 +84,7 @@ export interface Batch {
 }
 
 /** The states after which the runtime closes an ingest's event stream. */
-export const TERMINAL = new Set(['complete', 'failed', 'cancelled']);
+export const TERMINAL = new Set(['complete', 'partial', 'failed', 'cancelled']);
 
 /** How long an ingest is followed for a terminal state before the view
  * gives up on it. */
@@ -124,13 +147,15 @@ function useIngestEvents(ingestId: string): { events: IngestEvent[]; error: stri
 }
 
 /** What an ingest's latest event says, and whether it ended without the
- * content being ingested: failed, cancelled, or complete without feeding a
- * document. ``existing`` is a re-upload of bytes already ingested, whose
- * completion may no longer carry its counts. */
-export function ingestOutcome(event: IngestEvent | undefined, existing: boolean): { text: string; failed: boolean } {
-  if (!event) return { text: '', failed: false };
+ * content being ingested (failed, cancelled, or complete without feeding a
+ * document) or with some segments missing (partial). ``existing`` is a
+ * re-upload of bytes already ingested, whose completion may no longer carry
+ * its counts. */
+export function ingestOutcome(event: IngestEvent | undefined, existing: boolean): Outcome {
+  if (!event) return { text: '', failed: false, partial: false };
   let text = '';
   let failed = false;
+  let partial = false;
   if (event.state === 'complete') {
     const r = event.result ?? {};
     const video = r.video_id ? `${r.video_id}: ` : '';
@@ -149,6 +174,14 @@ export function ingestOutcome(event: IngestEvent | undefined, existing: boolean)
       text = `${video}${r.chunks ?? 0} chunks, ${fed} documents fed.`;
       if (r.graph_nodes !== undefined) text += ` Graph: ${r.graph_nodes} nodes, ${r.graph_edges ?? 0} edges.`;
     }
+  } else if (event.state === 'partial') {
+    const r = event.result ?? {};
+    const video = r.video_id ? `${r.video_id}: ` : '';
+    const missing = r.segment_errors ?? [];
+    const named = missing.map((m) => `${m.segment_id} (${m.error_type}: ${m.error})`).join('; ');
+    const noun = missing.length === 1 ? 'segment' : 'segments';
+    text = `${video}partially ingested: ${r.documents_fed ?? 0} documents fed; ${missing.length} ${noun} failed: ${named}`;
+    partial = true;
   } else if (event.state === 'failed') {
     text = `${event.error_type}: ${event.error}`;
     failed = true;
@@ -157,37 +190,59 @@ export function ingestOutcome(event: IngestEvent | undefined, existing: boolean)
     failed = true;
   } else if (event.state === 'retrying') text = `Retrying after ${event.error_type}: ${event.error}`;
   if (event.cleanup_error) text += ` Cleanup failed: ${event.cleanup_error}`;
-  return { text, failed };
+  return { text, failed, partial };
 }
 
 /** The outcome of an ingest followed past the deadline without ending. */
-export function deadlineOutcome(lastState: string | undefined): { text: string; failed: boolean } {
+export function deadlineOutcome(lastState: string | undefined): Outcome {
   return {
     text: `No terminal state within ${INGEST_DEADLINE_MS / 1000} s; the last state was ${lastState ?? 'none'}. Follow it by ID to keep watching.`,
     failed: true,
+    partial: false,
   };
 }
 
 /** Why ``filename`` cannot go to ``profile``, in the words the runtime
  * refuses it with; nothing when the profile reads it. */
-export function unreadableReason(filename: string, profile: UploadProfile): string | undefined {
+function suffixOf(filename: string): string {
   const dot = filename.lastIndexOf('.');
-  const suffix = dot > 0 ? filename.slice(dot).toLowerCase() : '';
+  return dot > 0 ? filename.slice(dot).toLowerCase() : '';
+}
+
+export function unreadableReason(filename: string, profile: UploadProfile): string | undefined {
+  const suffix = suffixOf(filename);
   if (profile.extensions.includes(suffix)) return undefined;
   const what = suffix ? `is a ${suffix} file` : 'has no file extension';
   return `${filename} ${what}; profile '${profile.name}' ingests ${profile.kind} files (${profile.extensions.join(', ')}).`;
 }
 
+/** The type default that reads ``filename``, the profile the runtime gives an
+ * upload of it that names none. */
+export function defaultProfileFor(filename: string, targets: UploadTargets): string | undefined {
+  const suffix = suffixOf(filename);
+  const defaults = new Set(Object.values(targets.default_profiles));
+  return targets.profiles.find((profile) => defaults.has(profile.name) && profile.extensions.includes(suffix))?.name;
+}
+
 /** A batch's line once every profile of it has ended, or how far it got. */
-export function batchSummary(batch: Batch, outcomes: Record<string, { failed: boolean }>): string {
+export function batchSummary(batch: Batch, outcomes: Record<string, Ended>): string {
   const total = batch.entries.length;
   const ended = batch.entries.filter((entry) => entry.error || (entry.ingestId && outcomes[entry.ingestId]));
   if (ended.length < total) return `${batch.filename}: ${ended.length} of ${total} profiles finished.`;
   const failed = batch.entries
     .filter((entry) => entry.error || (entry.ingestId && outcomes[entry.ingestId].failed))
     .map((entry) => entry.profile);
-  if (!failed.length) return `${batch.filename}: all ${total} profile${total === 1 ? '' : 's'} ingested.`;
-  return `${batch.filename}: ingestion failed for ${failed.join(', ')} (${failed.length} of ${total} profiles).`;
+  const partial = batch.entries
+    .filter((entry) => !entry.error && entry.ingestId && outcomes[entry.ingestId].partial)
+    .map((entry) => entry.profile);
+  if (!failed.length && !partial.length) {
+    return `${batch.filename}: all ${total} profile${total === 1 ? '' : 's'} ingested.`;
+  }
+  const parts = [
+    ...(failed.length ? [`ingestion failed for ${failed.join(', ')}`] : []),
+    ...(partial.length ? [`partially ingested for ${partial.join(', ')}`] : []),
+  ];
+  return `${batch.filename}: ${parts.join('; ')} (${failed.length + partial.length} of ${total} profiles).`;
 }
 
 function sourceName(sourceUrl?: string): string | undefined {
@@ -199,7 +254,7 @@ function IngestRow({
   onOutcome,
 }: {
   ingest: Followed;
-  onOutcome: (ingestId: string, failed: boolean) => void;
+  onOutcome: (ingestId: string, ended: Ended) => void;
 }) {
   const { events, error, timedOut } = useIngestEvents(ingest.ingestId);
   const latest = events[events.length - 1];
@@ -208,9 +263,10 @@ function IngestRow({
   const outcome = timedOut && !ended ? deadlineOutcome(latest?.state) : ingestOutcome(latest, ingest.existing ?? false);
   const settled = ended || timedOut || Boolean(error);
   const failed = outcome.failed || Boolean(error);
+  const partial = outcome.partial && !failed;
   useEffect(() => {
-    if (settled) onOutcome(ingest.ingestId, failed);
-  }, [settled, failed, ingest.ingestId, onOutcome]);
+    if (settled) onOutcome(ingest.ingestId, { failed, partial });
+  }, [settled, failed, partial, ingest.ingestId, onOutcome]);
   return (
     <tr>
       <td>{ingest.ingestId}</td>
@@ -218,7 +274,13 @@ function IngestRow({
       <td>{queued?.profile ?? '—'}</td>
       <td>{latest?.state ?? (error ? '—' : 'connecting…')}</td>
       <td>
-        {outcome.failed ? <Alert>{outcome.text}</Alert> : outcome.text}
+        {outcome.failed ? (
+          <Alert>{outcome.text}</Alert>
+        ) : outcome.partial ? (
+          <Alert tone="warning">{outcome.text}</Alert>
+        ) : (
+          outcome.text
+        )}
         {error && <Alert>{error}</Alert>}
       </td>
     </tr>
@@ -262,7 +324,7 @@ export function IngestionView() {
 /** The active tenant's uploads and the ingests this browser follows for it. */
 function TenantIngestion({ tenant }: { tenant: string }) {
   const [followed, setFollowed] = useState<Remembered>(() => remembered(tenant));
-  const [outcomes, setOutcomes] = useState<Record<string, { failed: boolean }>>({});
+  const [outcomes, setOutcomes] = useState<Record<string, Ended>>({});
   const [notice, setNotice] = useState('');
   const update = (change: (previous: Remembered) => Remembered) =>
     setFollowed((previous) => {
@@ -279,9 +341,11 @@ function TenantIngestion({ tenant }: { tenant: string }) {
       };
     });
   const onOutcome = useCallback(
-    (ingestId: string, failed: boolean) =>
+    (ingestId: string, ended: Ended) =>
       setOutcomes((previous) =>
-        previous[ingestId]?.failed === failed ? previous : { ...previous, [ingestId]: { failed } },
+        previous[ingestId]?.failed === ended.failed && previous[ingestId]?.partial === ended.partial
+          ? previous
+          : { ...previous, [ingestId]: ended },
       ),
     [],
   );
@@ -379,7 +443,8 @@ function UploadContent({
   const [refused, setRefused] = useState<string[]>([]);
   const action = useAction();
   const profiles = targets.data?.profiles ?? [];
-  const selected = chosen ?? (targets.data?.default_profile ? [targets.data.default_profile] : []);
+  const fileDefault = file && targets.data ? defaultProfileFor(file.name, targets.data) : undefined;
+  const selected = chosen ?? (fileDefault ? [fileDefault] : []);
   const selectedProfiles = profiles.filter((profile) => selected.includes(profile.name));
   const accept = [...new Set(selectedProfiles.flatMap((profile) => profile.extensions))].join(',');
   const unreadable = file
@@ -485,7 +550,7 @@ function UploadContent({
         <button type="submit" disabled={action.pending || !ready}>
           {action.pending ? 'Uploading…' : 'Upload and ingest'}
         </button>
-        {targets.data && selected.length === 0 && <p className="muted">Choose at least one profile.</p>}
+        {targets.data && file && selected.length === 0 && <p className="muted">Choose at least one profile.</p>}
         {unreadable.map((reason) => (
           <Alert key={reason}>{reason}</Alert>
         ))}

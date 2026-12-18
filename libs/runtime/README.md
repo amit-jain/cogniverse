@@ -52,7 +52,7 @@ Application Layer
 - `cogniverse-sdk` (required) - Backend/config-store interfaces
 - `cogniverse-core` (required) - Registries, memory, tenant utilities
 - `cogniverse-foundation` (transitive, via `cogniverse-core`) - Base configuration and telemetry
-- `cogniverse-vespa` (optional extra `[vespa]`) - Vespa backend operations
+- `cogniverse-vespa` (required) - Vespa backend operations
 - `cogniverse-agents` (required) - Routing, search, and ingestion agents used by mounted routers
 - `cogniverse-synthetic` (required) - Synthetic data generation
 - `cogniverse-telemetry-phoenix` (required) - Phoenix provider used by admin canary actions and the optimization and quality-monitor CLIs
@@ -149,12 +149,11 @@ uv pip install -e libs/runtime
 ### Production
 
 ```bash
-pip install cogniverse-runtime[vespa]
+pip install cogniverse-runtime
 
 # Installs:
 # - cogniverse-sdk, cogniverse-core (required; cogniverse-foundation transitively)
-# - cogniverse-vespa (via the `vespa` extra)
-# - cogniverse-agents, cogniverse-synthetic, and cogniverse-telemetry-phoenix (required)
+# - cogniverse-vespa, cogniverse-agents, cogniverse-synthetic, and cogniverse-telemetry-phoenix (required)
 # - fastapi, uvicorn, pydantic
 ```
 
@@ -315,8 +314,7 @@ export TELEMETRY_OTLP_ENDPOINT="cogniverse-phoenix:4317"
 export TELEMETRY_HTTP_ENDPOINT="http://localhost:6006"
 export REDIS_URL="redis://localhost:6379"
 export MINIO_ENDPOINT="http://localhost:9000"
-export LLM_ENGINE="ollama"
-export LLM_MODEL="gemma-4-e4b-it"
+export LLM_MODEL="google/gemma-4-e4b-it"
 ```
 
 ---
@@ -331,7 +329,8 @@ in the request itself and is validated per-endpoint:
 Each request model carries its own `tenant_id` field (or query parameter where
 the route has no body, e.g. `GET /search/profiles`). `cogniverse_core.common.
 tenant_utils.require_tenant_id` rejects a missing value with HTTP 400, and
-`assert_tenant_exists` rejects an unregistered tenant with HTTP 404:
+`cogniverse_runtime.admin.tenant_manager.assert_tenant_exists` rejects an
+unregistered tenant with HTTP 404:
 
 ```bash
 curl -X POST http://localhost:8000/search/ \
@@ -646,6 +645,6 @@ MIT License - See [LICENSE](../../LICENSE) for details.
 
 - **cogniverse-core**: Registries, memory, tenant utilities (required dependency)
 - **cogniverse-agents**: Agent implementations (required dependency)
-- **cogniverse-vespa**: Vespa backend (optional `vespa` extra)
+- **cogniverse-vespa**: Vespa backend (required dependency)
 - **cogniverse-synthetic**: Synthetic data generation (required dependency)
 - **cogniverse-telemetry-phoenix**: Phoenix telemetry and evaluation provider (required dependency)

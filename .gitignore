@@ -73,12 +73,15 @@ video_rag_agent/
 debug_*.py
 check_*.py
 !scripts/check_offline_model_pods.py
+!scripts/check_embedding_integrity.py
 
 # Model files
 *.bin
 *.pth
 *.onnx
 *.safetensors
+# The router sidecar's reference test adapter (0.4 MB, recorded by scripts/record_model_references.py).
+!tests/fixtures/model_references/gliclass_adapter/adapter_model.safetensors
 
 # Large data files
 *.h5
@@ -121,6 +124,9 @@ htmlcov_*/
 
 # Generated files
 configs/schemas/ranking_strategies.json
+
+# Local architecture contracts
+EGM.md
 
 # Ideas folder (future implementations)
 ideas/

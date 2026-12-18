@@ -46,6 +46,7 @@ from cogniverse_runtime.agent_dispatcher import (
     AnswerGrounding,
     AnswerGroundingUnavailable,
     _flatten_search_hit,
+    interleave_hits,
 )
 from tests.utils.memory_store import (
     InMemoryConfigStore,
@@ -100,15 +101,15 @@ _SHIPPED_SERVICE_URLS = {
 
 def _profile_names_of_type(*types: str) -> list[str]:
     """Shipped profile names of these declared types, in servable order."""
-    from cogniverse_agents.profile_selection_agent import _PROFILE_TYPE_ORDER
+    from cogniverse_synthetic.utils.profile_servability import PROFILE_TYPE_ORDER
 
     return [
         name
         for name, profile in sorted(
             _SHIPPED_PROFILES.items(),
             key=lambda item: (
-                _PROFILE_TYPE_ORDER.get(
-                    (item[1].type or "").lower(), len(_PROFILE_TYPE_ORDER)
+                PROFILE_TYPE_ORDER.get(
+                    (item[1].type or "").lower(), len(PROFILE_TYPE_ORDER)
                 ),
                 item[0],
             ),
@@ -523,6 +524,99 @@ class TestAnswerTasksFeedSearchedResults:
 
 
 @pytest.mark.unit
+class TestSearchBesideRunsEachSourcesOwnSearch:
+    @pytest.mark.parametrize(
+        "source, expected",
+        [
+            ("document", ("document", "resolved q", "acme:prod", 7)),
+            ("image", ("image", "resolved q", "acme:prod", 7)),
+            ("audio", ("audio", "resolved q", "acme:prod", 7)),
+            ("video", ("search", "q", "acme:prod", 7, "video", "search_agent")),
+            ("code", ("search", "q", "acme:prod", 7, "code", "code_search_agent")),
+            ("wiki", ("search", "q", "acme:prod", 7, "wiki", "wiki_search_agent")),
+        ],
+    )
+    async def test_the_search_beside_is_the_one_the_source_is_routed_to(
+        self, dispatcher, source, expected
+    ):
+        calls = []
+
+        def own(name):
+            async def search(query, tenant_id, top_k):
+                calls.append((name, query, tenant_id, top_k))
+                return {"results": [], "ran": name}
+
+            return search
+
+        async def generic(query, tenant_id, top_k, **kw):
+            calls.append(
+                ("search", query, tenant_id, top_k, kw["modality"], kw["agent_name"])
+            )
+            return {"results": [], "ran": "search"}
+
+        dispatcher._execute_document_search_task = own("document")
+        dispatcher._execute_image_search_task = own("image")
+        dispatcher._execute_audio_search_task = own("audio")
+        dispatcher._execute_search_task = generic
+        dispatcher._resolve_history_query = _AsyncReturn("resolved q")
+        dispatcher._grounding_search_budget_s = _AsyncReturn(5.0)
+
+        reply = await dispatcher._search_beside(source, "q", "acme:prod", 7, [], {})
+
+        assert calls == [expected]
+        assert reply == {"results": [], "ran": expected[0]}
+
+
+class TestInterleaveHits:
+    """The gateway's merged list of a routed search and its paired source's
+    search: ranks alternate, each hit tagged with its source and the span of
+    the search that returned it."""
+
+    NOTES = {
+        "span_id": "00000000000000a1",
+        "results": [
+            {"document_id": "n1"},
+            {"document_id": "n2"},
+            {"document_id": "n3"},
+        ],
+    }
+    CODE = {"span_id": "00000000000000b2", "results": [{"id": "c1"}]}
+
+    def test_ranks_alternate_and_the_longer_list_continues(self):
+        assert interleave_hits(("document", self.NOTES), ("code", self.CODE), 10) == [
+            {"document_id": "n1", "source": "document", "span_id": "00000000000000a1"},
+            {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
+            {"document_id": "n2", "source": "document", "span_id": "00000000000000a1"},
+            {"document_id": "n3", "source": "document", "span_id": "00000000000000a1"},
+        ]
+
+    def test_the_routed_search_leads_whichever_source_it_is(self):
+        assert interleave_hits(("code", self.CODE), ("document", self.NOTES), 3) == [
+            {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
+            {"document_id": "n1", "source": "document", "span_id": "00000000000000a1"},
+            {"document_id": "n2", "source": "document", "span_id": "00000000000000a1"},
+        ]
+
+    def test_the_merged_list_stops_at_top_k(self):
+        assert interleave_hits(("document", self.NOTES), ("code", self.CODE), 2) == [
+            {"document_id": "n1", "source": "document", "span_id": "00000000000000a1"},
+            {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
+        ]
+
+    def test_an_empty_routed_search_leaves_the_others_hits(self):
+        empty = {"span_id": None, "results": []}
+        assert interleave_hits(("document", empty), ("code", self.CODE), 10) == [
+            {"id": "c1", "source": "code", "span_id": "00000000000000b2"},
+        ]
+
+    def test_the_replies_own_hits_are_left_untagged(self):
+        interleave_hits(("document", self.NOTES), ("code", self.CODE), 10)
+        assert (self.NOTES["results"][0], self.CODE["results"][0]) == (
+            {"document_id": "n1"},
+            {"id": "c1"},
+        )
+
+
 class TestFlattenSearchHit:
     """The answer agents' text helpers read title/description/video_id at the top
     level; a SearchResult/gateway hit nests them (renamed) under metadata.
@@ -994,9 +1088,11 @@ class TestGatewayTopKForwarding:
             enrichment=None,
             image_b64=None,
             context=None,
+            modality=None,
         ):
             seen["top_k"] = top_k
             seen["agent_name"] = agent_name
+            seen["modality"] = modality
             return {"status": "success", "message": "ok"}
 
         d._execute_downstream_agent = _downstream
@@ -1010,6 +1106,7 @@ class TestGatewayTopKForwarding:
 
         assert seen["agent_name"] == "search_agent"
         assert seen["top_k"] == 37  # not the dropped default of 10
+        assert seen["modality"] == "video"
 
 
 @pytest.mark.unit
@@ -1107,8 +1204,12 @@ class TestHistoryRewriteOnModalityBranches:
             conversation_history=None,
             enrichment=None,
             context=None,
+            modality="video",
+            agent_name="search_agent",
         ):
             seen["enrichment"] = enrichment
+            seen["modality"] = modality
+            seen["agent_name"] = agent_name
             return {"status": "success", "message": "ok"}
 
         d._execute_search_task = _search
@@ -1121,6 +1222,8 @@ class TestHistoryRewriteOnModalityBranches:
             enrichment=enrichment,
         )
         assert seen["enrichment"] == enrichment
+        assert seen["modality"] == "video"
+        assert seen["agent_name"] == "search_agent"
 
 
 @pytest.mark.unit
@@ -2030,16 +2133,19 @@ class TestGroundingFollowsTenantServableProfiles:
             top_k=10,
         )
 
-        assert captured["profiles"] == _profile_names_of_type("document", "wiki")
+        assert captured["profiles"] == _profile_names_of_type("document")
         assert out.modalities == ("document",)
-        assert out.profiles == tuple(_profile_names_of_type("document", "wiki"))
+        assert out.profiles == tuple(_profile_names_of_type("document"))
 
     async def test_profiles_whose_inference_service_is_undeployed_are_skipped(self):
         dispatcher = self._dispatcher(service_urls={})
         captured = self._record_search(dispatcher, [])
 
         out = await dispatcher._resolve_answer_search_results(
-            "summarize the documents about robotics", "acme:acme", None, top_k=10
+            "summarize the documents and wiki pages about robotics",
+            "acme:acme",
+            None,
+            top_k=10,
         )
 
         servable_without_service = [
@@ -2912,3 +3018,123 @@ class TestTenantTierResolutionRunsOffTheEventLoop:
             "acme:acme": per_tenant["acme:acme"],
             "peer:peer": per_tenant["peer:peer"],
         }
+
+
+class TestRoutedModalitySelectsItsProfile:
+    """The gateway's routed source picks the profile a search runs on: a code
+    question searches the tenant's default code profile, not video, and the
+    answer names the search agent it was routed to."""
+
+    def _profiles_config(self, monkeypatch, **active):
+        fake_config = MagicMock()
+
+        def get(key, default=None):
+            if key.startswith("active_") and key.endswith("_profile"):
+                return active.get(key.removeprefix("active_").removesuffix("_profile"))
+            if key == GROUNDING_SEARCH_TIMEOUT_KEY:
+                return _SHIPPED_GROUNDING_BUDGET_S
+            return default
+
+        fake_config.get = get
+        monkeypatch.setattr(
+            "cogniverse_foundation.config.utils.get_config",
+            lambda **kwargs: fake_config,
+        )
+
+    def _capturing(self, dispatcher):
+        captured = {"built": []}
+
+        class _Stub(_SearchAgentStub):
+            async def _process_impl(self, inp):
+                captured["modality"] = inp.modality
+                return await super()._process_impl(inp)
+
+        def _build(profile, tenant_id):
+            captured["built"].append(profile)
+            return _Stub(profile)
+
+        dispatcher._get_search_agent = _build
+        dispatcher.consult_egress_policy = lambda *a, **k: None
+        dispatcher._verify_egress = lambda *a, **k: None
+        dispatcher._apply_artefact_overlay = lambda *a, **k: None
+        return captured
+
+    @pytest.mark.parametrize(
+        "modality, profile, searched_as",
+        [
+            ("document", "document_text_semantic", "document"),
+            ("code", "code_lateon_mv", "code"),
+            ("wiki", "wiki_semantic", "wiki"),
+            ("video", "video_custom_mv_frame", "video"),
+        ],
+        ids=["document", "code", "wiki", "video"],
+    )
+    async def test_the_routed_modality_searches_its_default_profile(
+        self, dispatcher, monkeypatch, modality, profile, searched_as
+    ):
+        self._profiles_config(
+            monkeypatch,
+            video="video_custom_mv_frame",
+            document="document_text_semantic",
+            code="code_lateon_mv",
+            wiki="wiki_semantic",
+        )
+        captured = self._capturing(dispatcher)
+
+        await dispatcher._execute_search_task(
+            "quarterly earnings", "acme:acme", top_k=5, modality=modality
+        )
+
+        assert (captured["built"], captured["modality"]) == ([profile], searched_as)
+
+    async def test_a_code_route_for_a_tenant_without_code_answers_why(
+        self, dispatcher, monkeypatch
+    ):
+        self._profiles_config(monkeypatch, video="video_custom_mv_frame")
+        captured = self._capturing(dispatcher)
+        dispatcher._registry.get_agent.return_value = MagicMock(
+            capabilities=["search", "retrieval"]
+        )
+
+        answer = await dispatcher._execute_downstream_agent(
+            agent_name="code_search_agent",
+            query="quarterly earnings",
+            tenant_id="acme:acme",
+            top_k=5,
+            modality="code",
+        )
+
+        assert captured["built"] == []
+        assert answer == {
+            "status": "success",
+            "agent": "code_search_agent",
+            "message": "No code content indexed for tenant 'acme:acme'",
+            "results_count": 0,
+            "results": [],
+        }
+
+    async def test_the_gateway_modality_reaches_the_search(
+        self, dispatcher, monkeypatch
+    ):
+        self._profiles_config(
+            monkeypatch,
+            video="video_custom_mv_frame",
+            document="document_text_semantic",
+            wiki="wiki_semantic",
+        )
+        captured = self._capturing(dispatcher)
+        dispatcher._registry.get_agent.return_value = MagicMock(capabilities=["search"])
+
+        answer = await dispatcher._execute_downstream_agent(
+            agent_name="wiki_search_agent",
+            query="quarterly earnings",
+            tenant_id="acme:acme",
+            top_k=5,
+            modality="wiki",
+        )
+
+        assert (captured["built"], captured["modality"], answer["agent"]) == (
+            ["wiki_semantic"],
+            "wiki",
+            "wiki_search_agent",
+        )

@@ -28,8 +28,9 @@ def gateway_dispatcher(monkeypatch):
     """A fully constructed AgentDispatcher with a stubbed GatewayAgent."""
     import cogniverse_agents.gateway_agent as gw
     import cogniverse_foundation.telemetry.manager as tm_mod
-    from cogniverse_foundation.config.unified_config import RoutingConfigUnified
+    from cogniverse_foundation.config.unified_config import SystemConfig
     from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    from tests.utils.stub_search import memory_config_manager
 
     monkeypatch.setattr(
         tm_mod,
@@ -46,10 +47,10 @@ def gateway_dispatcher(monkeypatch):
         gw.GatewayAgent, "_load_artifact", lambda self: None, raising=False
     )
 
-    config_manager = SimpleNamespace(
-        get_system_config=lambda: SimpleNamespace(inference_service_urls={}),
-        get_routing_config=lambda tid: RoutingConfigUnified(tenant_id=tid),
-    )
+    # The production ConfigManager over an in-memory store: default routing
+    # configs and no servable profiles, which the gateway build reads.
+    config_manager = memory_config_manager()
+    config_manager.set_system_config(SystemConfig(inference_service_urls={}))
     return AgentDispatcher(
         agent_registry=SimpleNamespace(),
         config_manager=config_manager,
@@ -530,3 +531,90 @@ class TestGraphManagerSingleColdBuild:
         assert builds == ["coldrace:a"], f"GraphManager built {len(builds)}x"
         assert len(results) == 4
         assert all(r is results[0] for r in results)
+
+
+class TestWorkerGraphManagerAfterSchemaDrop:
+    """The ingestion worker does not receive tenant deletes: its cached
+    GraphManager is reused only while the tenant's registry row says the
+    knowledge_graph schema is deployed."""
+
+    @staticmethod
+    def _factory(deployed: list):
+        from cogniverse_runtime.ingestion_worker import worker
+
+        deploys: list = []
+        builds: list = []
+        backend = MagicMock()
+        backend.get_tenant_schema_name.side_effect = lambda tid, base: (
+            f"{base}_{tid.replace(':', '_')}"
+        )
+
+        def _deploy(**kwargs):
+            deploys.append(kwargs["tenant_id"])
+            deployed[0] = True
+
+        def _exists(tenant_id, base):
+            if isinstance(deployed[0], Exception):
+                raise deployed[0]
+            return deployed[0]
+
+        backend.schema_registry.deploy_schema.side_effect = _deploy
+        backend.schema_registry.schema_exists.side_effect = _exists
+        config_manager = SimpleNamespace(
+            get_system_config=lambda: SimpleNamespace(
+                inference_service_urls={
+                    "colbert_pylate": "http://colbert:9000",
+                    "gliner": "http://gliner:8000",
+                }
+            )
+        )
+
+        class _CountingStub(_StubGraphManager):
+            def __init__(self, **kwargs):
+                builds.append(kwargs.get("tenant_id"))
+                super().__init__(**kwargs)
+
+        with patch("cogniverse_agents.graph.graph_manager.GraphManager", _CountingStub):
+            factory = worker._build_worker_graph_factory(
+                lambda: backend, config_manager
+            )
+        return factory, deploys, builds
+
+    def test_concurrent_writers_after_a_drop_rebuild_and_redeploy_once(self):
+        import threading
+
+        deployed = [False]
+        factory, deploys, builds = self._factory(deployed)
+        first = factory("drop:a")
+        deployed[0] = False
+        start = threading.Barrier(6)
+        results: list = []
+        lock = threading.Lock()
+
+        def _touch():
+            start.wait(timeout=5)
+            manager = factory("drop:a")
+            with lock:
+                results.append(manager)
+
+        threads = [threading.Thread(target=_touch) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert (deploys, builds) == (["drop:a"] * 2, ["drop:a"] * 2)
+        assert [manager is results[0] for manager in results] == [True] * 6
+        assert results[0] is not first
+        assert factory("drop:a") is results[0]
+
+    def test_a_registry_outage_raises_instead_of_reusing_the_manager(self):
+        deployed = [False]
+        factory, deploys, builds = self._factory(deployed)
+        factory("drop:b")
+        deployed[0] = ConnectionError("config store down")
+
+        with pytest.raises(ConnectionError, match="config store down"):
+            factory("drop:b")
+
+        assert (deploys, builds) == (["drop:b"], ["drop:b"])

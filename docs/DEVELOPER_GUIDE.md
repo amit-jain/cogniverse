@@ -132,12 +132,12 @@ flowchart TB
 |---------|-------|---------|-------------|
 | **sdk** | Foundation | Backend interfaces, Document model | interfaces/, document.py |
 | **foundation** | Foundation | Config base, telemetry interfaces | config/, telemetry/ |
-| **core** | Core | Base classes, registries, memory | agents/, common/, registries/ |
-| **evaluation** | Core | Experiments, metrics, datasets, quality monitor | core/, metrics/, evaluators/, quality_monitor.py |
+| **core** | Core | Base classes, registries, memory, trained adapters | agents/, common/, registries/, adapters/ |
+| **evaluation** | Core | Experiments, metrics, datasets, evaluators | core/, metrics/, evaluators/ |
 | **synthetic** | Core | Synthetic data generation | service.py, generators/ |
 | **agents** | Implementation | Routing, search, orchestration, strategy learner, wiki knowledge base | routing/, search/, orchestrator/, tools/, optimizer/, wiki/ |
 | **vespa** | Implementation | Vespa backend, schema management | config/, registry/ |
-| **finetuning** | Implementation | LLM fine-tuning (SFT, DPO) | training/, dataset/, registry/ |
+| **finetuning** | Implementation | LLM fine-tuning (SFT, DPO) | training/, dataset/, evaluation/ |
 | **telemetry-phoenix** | Implementation | Phoenix telemetry provider (plugin) | provider.py, evaluation/ |
 | **runtime** | Application | FastAPI server, ingestion, optimization CLI, quality monitor CLI | routers/, ingestion/, admin/, optimization_cli.py, quality_monitor_cli.py |
 | **messaging** | Application | Telegram messaging gateway | gateway.py, auth.py, command_router.py |
@@ -156,7 +156,7 @@ When either strategy finds quality below threshold, the monitor submits an Argo 
 
 ```mermaid
 flowchart TB
-    QM["<span style='color:#000'><b>QualityMonitor</b><br/>cogniverse_evaluation.quality_monitor</span>"]
+    QM["<span style='color:#000'><b>QualityMonitor</b><br/>cogniverse_runtime.quality_monitor</span>"]
     evalGolden["<span style='color:#000'><b>evaluate_golden_set()</b><br/>→ GoldenEvalResult (MRR, NDCG, Precision@5)</span>"]
     evalLive["<span style='color:#000'><b>evaluate_live_traffic()</b><br/>→ LiveEvalResult (per-agent scores)</span>"]
     updateBaseline["<span style='color:#000'><b>update_baseline()</b><br/>Stores new baseline in Phoenix dataset</span>"]
@@ -191,7 +191,7 @@ Two distillation paths run in sequence:
 1. **Pattern extraction** (no LLM): statistical analysis of scored traces grouped by agent. Identifies keyword categories (temporal, object, action, comparison) that correlate with high or low scores. Produces org-level `Strategy` objects.
 2. **LLM contrastive distillation** (optional, needs `llm_config`): pairs a high-scoring and low-scoring trace per agent, feeds them to a DSPy `Predict` module to identify what made the difference.
 
-Strategies are stored in Vespa memory with `type=strategy` metadata under a reserved agent name `_strategy_store`. Deduplication uses Jaccard similarity (threshold: 0.9) to avoid storing redundant strategies.
+Strategies are stored in Vespa memory with `type=strategy` metadata in one namespace per agent, `_strategy_store_<agent>`. Deduplication uses Jaccard similarity (threshold: 0.9) to avoid storing redundant strategies.
 
 **Two-level scoping:**
 
@@ -249,13 +249,13 @@ source .venv/bin/activate  # macOS/Linux
 #### 3. Start Infrastructure Services
 
 ```bash
-# Start Vespa, Phoenix, Ollama
+# Start Vespa, Phoenix and the vLLM chat model
 cogniverse up
 
 # Verify services
 curl http://localhost:8080/ApplicationStatus  # Vespa
 curl http://localhost:6006/health             # Phoenix
-curl http://localhost:11434/api/tags          # Ollama
+curl http://localhost:29010/v1/models        # vLLM chat model
 ```
 
 #### 4. Verify Installation
@@ -723,7 +723,7 @@ python -m cogniverse_runtime.optimization_cli --mode egress-netpol --tenant-id d
 python -m cogniverse_runtime.optimization_cli --mode monthly-reports --tenant-id default
 ```
 
-Full `--mode` set: `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `profile`, `entity-extraction`, `synthetic`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`.
+Full `--mode` set: `cleanup`, `triggered`, `simba`, `workflow`, `gateway-thresholds`, `online-routing-eval`, `llm-annotate`, `online-eval`, `profile`, `profile-ground-truth-check`, `entity-extraction`, `synthetic`, `routing`, `unified`, `rollback`, `ab-compare`, `egress-netpol`, `monthly-reports`, `pause-serving`, `resume-serving`, `serving-pause-check`, `hold-quality-triggers`, `release-quality-triggers`, `router-adapter`.
 
 ---
 
@@ -1119,7 +1119,7 @@ source .venv/bin/activate
 **Issue**: Tests failing
 ```bash
 # Check services are running
-docker ps | grep -E "vespa|phoenix|ollama"
+kubectl get pods -n cogniverse
 
 # Restart a single component (dev mounts serve your working tree)
 kubectl rollout restart deployment/cogniverse-runtime -n cogniverse

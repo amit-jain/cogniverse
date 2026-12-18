@@ -9,11 +9,13 @@ on:
       - 'libs/core/**'
       - 'libs/foundation/**'
       - 'tests/finetuning/**'
+      - 'tests/e2e/data/query_path/**'
       - 'tests/conftest.py'
       - 'tests/fixtures/**'
       - 'tests/utils/**'
       - 'pytest.ini'
       - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/finetuning-tests.yml'
   pull_request:
     branches: [ main, develop ]
@@ -22,11 +24,13 @@ on:
       - 'libs/core/**'
       - 'libs/foundation/**'
       - 'tests/finetuning/**'
+      - 'tests/e2e/data/query_path/**'
       - 'tests/conftest.py'
       - 'tests/fixtures/**'
       - 'tests/utils/**'
       - 'pytest.ini'
       - 'pyproject.toml'
+      - 'uv.lock'
 
 env:
   CARGO_NET_RETRY: "10"
@@ -146,7 +150,7 @@ jobs:
     - name: Test module imports
       run: |
         uv run --no-sync python -c "from cogniverse_finetuning.orchestrator import FinetuningOrchestrator; print('Orchestrator import successful')"
-        uv run --no-sync python -c "from cogniverse_finetuning.registry import AdapterRegistry; print('Registry import successful')"
+        uv run --no-sync python -c "from cogniverse_core.adapters import AdapterRegistry; print('Registry import successful')"
         uv run --no-sync python -c "from cogniverse_finetuning.training.sft_trainer import SFTFinetuner; print('SFTFinetuner import successful')"
         echo "All finetuning imports successful"
 

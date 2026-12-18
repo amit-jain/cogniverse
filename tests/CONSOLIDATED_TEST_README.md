@@ -128,7 +128,7 @@ The test suite validates processing across **all content modalities**:
 
 #### Unit Tests (`tests/routing/unit/`)
 - **GLiNER Strategy**: Named entity recognition for modality detection
-- **LLM Strategy**: DSPy-based routing with local LLMs
+- **LLM Strategy**: DSPy-based routing
 - **GEPA Optimization**: Experience-guided policy adaptation
 - **Modality Caching**: Query modality cache performance
 
@@ -153,9 +153,6 @@ uv run python tests/test_comprehensive_routing.py quick 2>&1 > /tmp/routing-quic
 ```
 
 **Models Tested:**
-- **DeepSeek R1**: 1.5b, 7b, 8b variants (via Ollama)
-- **Gemma 3**: 1b, 4b, 12b variants (via Ollama)
-- **Qwen 3**: 0.6b, 1.7b, 4b, 8b variants (via Ollama)
 - **GLiNER**: All configured models in config.json (local inference)
 
 ### 4. Multi-Modal Ingestion Pipeline Tests
@@ -302,9 +299,6 @@ uv run python scripts/test_ingestion.py --requires-vespa 2>&1 > /tmp/ingestion-v
 
 # Heavy model tests (local development only)
 uv run python scripts/test_ingestion.py --integration --local-only 2>&1 > /tmp/ingestion-local-models.log
-
-# E2E tests with real Ollama
-timeout 600 uv run pytest tests/agents/e2e/ -v --tb=long 2>&1 > /tmp/agent-e2e-tests.log
 ```
 
 ### Specific Test Scenarios
@@ -489,7 +483,7 @@ pip install colpali-engine  # Install ColPali
 - Use `--coverage-fail-under=80` to enforce thresholds
 
 #### Model Not Found
-- **Routing**: Ensure Ollama models are installed and available
+- **Routing**: The test LM is served by the `cogniverse-e2e` cluster; see "Model endpoints" in `docs/testing/TESTING_GUIDE.md`
 - **Ingestion**: Check that required model packages are installed
 - **GLiNER**: Configure models in `config.json` under `available_gliner_models`
 
@@ -523,7 +517,7 @@ Search content from 2024-01-15, both, 2024-01-15
 Configure available models in `config.json`:
 ```json
 {
-  "local_llm_model": "qwen3:4b",
+  "llm_config": {"primary": {"model": "openai/google/gemma-4-e4b-it"}},
   "query_inference_engine": {
     "available_gliner_models": [
       "urchade/gliner_multi-v2.1",

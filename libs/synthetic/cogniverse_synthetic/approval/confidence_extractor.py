@@ -12,6 +12,7 @@ from cogniverse_synthetic.schemas import (
     EntityExtractionExampleSchema,
     ProfileSelectionExampleSchema,
     QueryEnhancementExampleSchema,
+    RouterQuerySchema,
     RoutingExperienceSchema,
     WorkflowExecutionSchema,
 )
@@ -49,6 +50,7 @@ class _SchemaSpec:
     model: type[BaseModel]
     confidence_field: str | None
     outcome_contract: str | None = None
+    fixed_confidence: float | None = None
 
     @property
     def name(self) -> str:
@@ -65,6 +67,7 @@ _SCHEMA_SPECS = (
     _SchemaSpec(EntityExtractionExampleSchema, None),
     _SchemaSpec(RoutingExperienceSchema, "routing_confidence", "routing"),
     _SchemaSpec(WorkflowExecutionSchema, "confidence_score", "workflow"),
+    _SchemaSpec(RouterQuerySchema, None, fixed_confidence=1.0),
 )
 
 
@@ -163,6 +166,8 @@ def _require_unobserved_sentinel(
 
 
 def _read_native_confidence(data: Dict[str, Any], spec: _SchemaSpec) -> float:
+    if spec.fixed_confidence is not None:
+        return spec.fixed_confidence
     field = spec.confidence_field
     if field is None:
         return 0.0
@@ -217,6 +222,7 @@ class SyntheticDataConfidenceExtractor(ConfidenceExtractor):
             "final_confidence": confidence,
             "outcome_observed": observed,
             "requires_human_review": (
-                spec.confidence_field is None or observed is False
+                (spec.confidence_field is None and spec.fixed_confidence is None)
+                or observed is False
             ),
         }

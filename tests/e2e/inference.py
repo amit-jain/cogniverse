@@ -104,41 +104,16 @@ def _e2e_docker_network_gateway_ip() -> str:
     return gateway_ip
 
 
-# A locally served teacher needs 20Gi of the node's 123.5Gi. Video embedding
-# and transcription cannot make room for it -- the session fixture ingests the
-# corpus, and the shipped profiles bind embedding to vllm_colpali and
-# transcription to vllm_asr. Only the code retriever is unused here, so the
-# rest of the room comes from right-sizing requests to measured usage. Served
-# from Modal, neither chat model is on the node and the code retriever fits.
-_E2E_DISABLED_INFERENCE_SERVICES = frozenset({"code_colbert_pylate"})
-
-
 # Off in the chart and the k3s overlay, whose policy enables only the pods a
 # profile's inference_service names. Video ingestion calls face_embed when it
 # is deployed, so the e2e cluster serves it for the tests that exercise it.
 _E2E_ENABLED_INFERENCE_SERVICES = frozenset({"face_embed"})
 
 
-def _e2e_disabled_inference_services(llm_serving: str) -> frozenset[str]:
-    from cogniverse_cli.config import LLM_SERVING_LOCAL
-
-    if llm_serving == LLM_SERVING_LOCAL:
-        return _E2E_DISABLED_INFERENCE_SERVICES
-    return frozenset()
-
-
 def _e2e_deployment_overrides() -> dict[str, str]:
     from cogniverse_cli.sandbox import pod_gateway_endpoint
 
-    from tests.e2e.deployment.conftest import e2e_llm_serving_mode
-
     overrides = {
-        **{
-            f"inference.{service}.enabled": "false"
-            for service in sorted(
-                _e2e_disabled_inference_services(e2e_llm_serving_mode())
-            )
-        },
         **{
             f"inference.{service}.enabled": "true"
             for service in sorted(_E2E_ENABLED_INFERENCE_SERVICES)
@@ -161,24 +136,17 @@ def _e2e_deployment_overrides() -> dict[str, str]:
 
 
 def _e2e_required_model_probes(backend: str) -> list[tuple[str, str]]:
-    """Model endpoints this cluster must serve, derived from the enabled set.
-
-    A service switched off by the deployment overrides has no pod to probe, so
-    gating on it would fail readiness for a model nothing deployed.
-    """
+    """Model endpoints this cluster must serve: ColPali on a GPU backend, and
+    transcription."""
     probes: list[tuple[str, str]] = []
-    if (
-        backend in {"cuda", "rocm"}
-        and "vllm_colpali" not in _E2E_DISABLED_INFERENCE_SERVICES
-    ):
+    if backend in {"cuda", "rocm"}:
         probes.append(("http://127.0.0.1:33901", _E2E_TOMORO_MODEL))
-    if "vllm_asr" not in _E2E_DISABLED_INFERENCE_SERVICES:
-        probes.append(
-            (
-                "http://127.0.0.1:33905",
-                _E2E_ASR_MODELS.get(backend, "openai/whisper-large-v3-turbo"),
-            )
+    probes.append(
+        (
+            "http://127.0.0.1:33905",
+            _E2E_ASR_MODELS.get(backend, "openai/whisper-large-v3-turbo"),
         )
+    )
     return probes
 
 
@@ -223,17 +191,11 @@ def _chart_inference_node_ports() -> dict[str, int]:
 
 
 def e2e_required_health_probes(backend: str) -> list[tuple[str, str]]:
-    """(service, base_url) for every enabled sidecar this cluster must serve.
-
-    A service switched off by the deployment overrides has no pod to probe, so
-    gating on it would fail readiness for something nothing deployed.
-    """
+    """(service, base_url) for every gated sidecar this cluster must serve."""
 
     node_ports = _chart_inference_node_ports()
     probes: list[tuple[str, str]] = []
     for service in _E2E_GATED_INFERENCE_SERVICES:
-        if service in _E2E_DISABLED_INFERENCE_SERVICES:
-            continue
         node_port = node_ports.get(service)
         if node_port is None:
             raise RuntimeError(

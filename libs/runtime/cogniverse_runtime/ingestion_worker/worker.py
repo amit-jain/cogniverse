@@ -14,9 +14,13 @@ For each claimed job:
      XACK the queue message.
 
 Errors before durable content exists land as a terminal ``failed`` event and
-are ACKed. Once content has been fed, a graph-stage error lands as nonterminal
-``retrying`` and remains in the PEL; ``reaper.py`` XAUTOCLAIMs it back to a
-live consumer and re-drives the stable document ids until the graph completes.
+are ACKed, except a failure on a service another attempt can reach (5xx,
+refused connection, timeout): that lands as nonterminal ``retrying`` and
+remains in the PEL until the reaper re-drives it or dead-letters it past
+``reaper_max_deliveries``. Once content has been fed, a graph-stage error
+lands as nonterminal ``retrying`` and remains in the PEL; ``reaper.py``
+XAUTOCLAIMs it back to a live consumer and re-drives the stable document ids
+until the graph completes.
 """
 
 from __future__ import annotations
@@ -39,16 +43,17 @@ from typing import Optional
 import redis.asyncio as aioredis
 
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
+from cogniverse_core.ingestion.exceptions import describe_segment_failures
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_core.registries.schema_deploy_lease import LeaseWaitTimeout
+from cogniverse_foundation.config.inference_service import parse_inference_service_urls
 from cogniverse_runtime.cluster_events import (
     CONFIG_EVENT_CHANNEL,
     CONFIG_EVENT_HANDLERS,
     ClusterEvents,
 )
-from cogniverse_runtime.inference_services import parse_inference_service_urls
 from cogniverse_runtime.ingestion_worker import idempotency, queue
 from cogniverse_runtime.ingestion_worker.queue import IngestJob
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.startup_wait import DependencyWaitAborted
 from cogniverse_runtime.task_events import (
     INGESTION,
@@ -78,6 +83,17 @@ class IngestPipelineError(RuntimeError):
     ``process_video_async`` returns a failed-status dict rather than raising;
     raising routes it through the worker's failure path (``state='failed'``,
     no ``mark_done``).
+    """
+
+
+class TransientIngestFailure(IngestPipelineError):
+    """The pipeline failed on a service another attempt can reach: it
+    answered 5xx, refused the connection or timed out (a model service
+    stopped for a teacher run, a pod restarting).
+
+    Nonterminal: the job stays in the PEL and keeps its tenant slot and
+    in-flight marker, and the reaper re-drives it until it completes or
+    reaches ``reaper_max_deliveries``.
     """
 
 
@@ -143,7 +159,9 @@ def _raise_if_pipeline_failed(result: object) -> None:
             error = result.get("error") or f"pipeline reported status={status!r}"
             reasons = result.get("errors") or []
             if reasons:
-                error = f"{error} [" + "; ".join(str(r) for r in reasons) + "]"
+                error = f"{error} [{describe_segment_failures(reasons)}]"
+            if status == "failed" and result.get("transient") is True:
+                raise TransientIngestFailure(str(error))
             raise IngestPipelineError(str(error))
 
 
@@ -273,12 +291,26 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
     Same single-cold-build contract as ``main._build_graph_manager_factory``:
     ``get_or_set`` holds the cache lock across the build, so concurrent
     first-touches for a fresh tenant deploy + construct exactly once.
+
+    The worker does not receive tenant deletes, so a writer reuses a cached
+    manager only while the tenant's stored registry row says its
+    ``knowledge_graph`` schema is deployed; once a delete dropped it, the
+    next writer rebuilds the manager, deploying the schema again.
     """
     from cogniverse_agents.graph.graph_manager import GraphManager
     from cogniverse_core.common.tenant_utils import canonical_tenant_id
     from cogniverse_foundation.caching import TenantLRUCache
 
     _graph_managers: TenantLRUCache[GraphManager] = TenantLRUCache(capacity=64)
+    # Serializes the deployed check and the rebuild of a dropped tenant's
+    # manager, so concurrent writers rebuild it once.
+    _refresh_lock = threading.Lock()
+
+    def _schema_deployed(tenant_id: str) -> bool:
+        with leased_backend(resolve_graph_backend) as graph_backend:
+            return graph_backend.schema_registry.schema_exists(
+                tenant_id, "knowledge_graph"
+            )
 
     def _factory(tenant_id: str, deploy: bool = True) -> GraphManager:
         # ``deploy`` MUST be False on read-only paths: deploy_schema
@@ -338,7 +370,13 @@ def _build_worker_graph_factory(resolve_graph_backend, config_manager):
             # get_or_set holds the cache lock across the build, so N
             # concurrent first-touches for a fresh tenant run deploy_schema
             # + the manager construction exactly once.
-            return _graph_managers.get_or_set(tenant_id, _build)
+            with _refresh_lock:
+                cached = _graph_managers.get(tenant_id)
+                if cached is not None:
+                    if _schema_deployed(tenant_id):
+                        return cached
+                    _graph_managers.pop(tenant_id)
+                return _graph_managers.get_or_set(tenant_id, _build)
         cached = _graph_managers.get(tenant_id)
         if cached is not None:
             return cached
@@ -482,7 +520,7 @@ async def _ensure_worker_dspy_lm(config_manager):
     return await asyncio.to_thread(_worker_dspy_lm, config_manager)
 
 
-def _prepare_job_context(service_urls: dict[str, str] | None):
+def _prepare_job_context(service_urls: dict[str, str] | None, *, schemas_dir: Path):
     """Build the config manager + schema loader and install the per-tenant
     GraphManager factory (mirroring the one main.py installs for the API
     runtime, so the worker behaves identically).
@@ -507,7 +545,6 @@ def _prepare_job_context(service_urls: dict[str, str] | None):
     # Vespa persist (main.py remains authoritative).
     if service_urls is not None:
         config_manager.pin_inference_service_urls(service_urls)
-    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     schema_loader = FilesystemSchemaLoader(schemas_dir)
 
     _ensure_graph_manager_factory(config_manager, schema_loader)
@@ -520,6 +557,7 @@ async def _default_processor(
     service_urls: dict[str, str] | None,
     mark_graph_pending: Callable[[IngestJob], Awaitable[None]],
     graph_deadline_s: float,
+    schemas_dir: Path,
     media_config: "object" | None = None,
 ) -> dict:
     """Production processor: localise the source, bind the worker's default
@@ -544,7 +582,7 @@ async def _default_processor(
     local_path = await asyncio.to_thread(locator.localize, job.source_url)
 
     config_manager, schema_loader = await asyncio.to_thread(
-        _prepare_job_context, service_urls
+        _prepare_job_context, service_urls, schemas_dir=schemas_dir
     )
     worker_lm = await _ensure_worker_dspy_lm(config_manager)
     binding = (
@@ -783,29 +821,87 @@ async def _attach_task(job: IngestJob) -> Optional[RedisTaskEventQueue]:
         return None
 
 
+async def _settle(
+    redis: aioredis.Redis, job: IngestJob, config: WorkerConfig, event: dict
+) -> None:
+    """End a claimed job with its terminal ``event``.
+
+    The event is stored as the job's settlement before any cleanup runs, so a
+    worker that dies or loses Redis anywhere after this point leaves an entry
+    the reaper settles from that event without re-running the job.
+    """
+    await queue.record_settlement(redis, job, event, ttl_seconds=config.idempotency_ttl)
+    await _finish_settlement(redis, job, config, event)
+
+
+async def _finish_settlement(
+    redis: aioredis.Redis, job: IngestJob, config: WorkerConfig, event: dict
+) -> bool:
+    """Run the job's idempotent cleanup, then publish ``event`` with its
+    record, release the tenant slot and ack in one step
+    (``queue.settle_terminal_status``).
+
+    Cleanup steps are each best-effort and safe to repeat; a failed one is
+    named on the event's ``cleanup_error``. Returns False when another
+    consumer settled the job first.
+    """
+    steps = []
+    if event["state"] == "complete":
+        steps.append(
+            (
+                "mark_done",
+                lambda: idempotency.mark_done(
+                    redis,
+                    job.sha,
+                    job.ingest_id,
+                    ttl_seconds=config.idempotency_ttl,
+                    tenant_id=job.tenant_id,
+                ),
+            )
+        )
+    steps.append(("clear_inflight", lambda: idempotency.clear_inflight(redis, job.sha)))
+    steps.append(
+        ("clear_graph_pending", lambda: _clear_graph_pending(redis, job.message_id))
+    )
+    cleanup_errors: list = []
+    for name, step in steps:
+        try:
+            await step()
+        except Exception as exc:
+            logger.exception(
+                "Cleanup step %s failed for %s; continuing with remaining steps",
+                name,
+                job.ingest_id,
+            )
+            cleanup_errors.append(f"{name}: {exc}")
+    if cleanup_errors:
+        event = {
+            **event,
+            "cleanup_error": _without_local_paths("; ".join(cleanup_errors)),
+        }
+    settled = await queue.settle_terminal_status(
+        redis,
+        config.consumer_group,
+        job,
+        event,
+        record_ttl_seconds=config.idempotency_ttl,
+    )
+    if not settled:
+        logger.info("Ingest job %s was already settled", job.ingest_id)
+    return settled
+
+
 async def _settle_cancelled(
     redis: aioredis.Redis, job: IngestJob, config: WorkerConfig, reason: str | None
 ) -> None:
-    """End a job cancelled before it started: release what its submit held,
-    then publish its ``cancelled`` terminal event."""
-    cleanup_errors: list = []
-    for name, step in (
-        ("clear_inflight", idempotency.clear_inflight(redis, job.sha)),
-        ("clear_graph_pending", _clear_graph_pending(redis, job.message_id)),
-        ("decrement_active", queue.decrement_active(redis, job.tenant_id)),
-        ("ack", queue.ack(redis, config.consumer_group, job.message_id)),
-    ):
-        try:
-            await step
-        except Exception as exc:
-            logger.exception(
-                "Cleanup step %s failed for cancelled %s", name, job.ingest_id
-            )
-            cleanup_errors.append(f"{name}: {exc}")
-    event = {"state": "cancelled", "ingest_id": job.ingest_id, "reason": reason}
-    if cleanup_errors:
-        event["cleanup_error"] = "; ".join(cleanup_errors)
-    await queue.publish_status(redis, job.ingest_id, event)
+    """End a job cancelled before it started with its ``cancelled`` terminal
+    event, releasing what its submit held."""
+    await _settle(
+        redis,
+        job,
+        config,
+        {"state": "cancelled", "ingest_id": job.ingest_id, "reason": reason},
+    )
     logger.info("Ingest job %s cancelled before it started", job.ingest_id)
 
 
@@ -849,26 +945,22 @@ async def _run_job(
     telemetry_otlp_endpoint: str | None = None,
 ) -> None:
     """Run one job end-to-end and publish events for every state
-    change. ACKs terminal success or pre-content failure. A graph-stage
+    change. A terminal outcome settles through ``_settle``; a graph-stage
     failure is nonterminal and retains the PEL entry for an idempotent
-    re-drive. Cleanup steps are each best-effort; a step that
-    fails (including the ack) is named on the terminal event's
-    ``cleanup_error`` and whatever it left behind is recovered by the
-    reaper (``reaper.py``).
+    re-drive.
 
     ``processor`` is injectable for tests that don't need the full
     Vespa+ColPali stack — production uses ``_default_processor``.
 
-    Event ordering matters: cleanup (clear_inflight, mark_done,
-    decrement_active, ack) runs BEFORE the terminal event publishes,
-    so when an SSE watcher observes ``state=complete|failed`` all
-    invariants (active counter accurate, idempotency record settled,
-    queue PEL drained) are guaranteed consistent.
+    The terminal event publishes in the same step that releases the tenant
+    slot and acks, after mark_done and clear_inflight, so when an SSE watcher
+    observes ``state=complete|partial|failed`` the active counter, the
+    idempotency record and the queue PEL are already settled.
     """
     from cogniverse_foundation.telemetry.manager import get_telemetry_manager
 
-    success = False
     retrying = False
+    transient = False
     terminal_event: dict
     # The heartbeat starts before ANY other work: telemetry cold init and
     # the running publish can stall, and the claim must never look
@@ -891,6 +983,7 @@ async def _run_job(
                 "ingest_id": job.ingest_id,
                 "consumer_id": config.consumer_id,
             },
+            tenant_id=job.tenant_id,
         )
         with tm.span(
             "pipeline.worker.process_job",
@@ -922,13 +1015,24 @@ async def _run_job(
                 else:
                     result = await processor(job)
                 _raise_if_pipeline_failed(result)
-                success = True
-                terminal_event = {
-                    "state": "complete",
-                    "ingest_id": job.ingest_id,
-                    "result": _summarise(result),
-                }
-                job_span.set_attribute("job.outcome", "success")
+                if isinstance(result, dict) and result.get("status") == "partial":
+                    # Some segments are indexed; the rest are named. Not
+                    # recorded as done, so the same bytes can ingest again.
+                    terminal_event = {
+                        "state": "partial",
+                        "ingest_id": job.ingest_id,
+                        "error": _without_local_paths(str(result.get("error"))),
+                        "error_type": "PartialIngestion",
+                        "result": _summarise(result),
+                    }
+                    job_span.set_attribute("job.outcome", "partial")
+                else:
+                    terminal_event = {
+                        "state": "complete",
+                        "ingest_id": job.ingest_id,
+                        "result": _summarise(result),
+                    }
+                    job_span.set_attribute("job.outcome", "success")
             except GraphStageIncomplete as exc:
                 logger.warning(
                     "Ingest job %s left its graph stage incomplete; it stays "
@@ -937,6 +1041,22 @@ async def _run_job(
                     exc_info=True,
                 )
                 retrying = True
+                terminal_event = {
+                    "state": "retrying",
+                    "ingest_id": job.ingest_id,
+                    "error": _without_local_paths(str(exc)),
+                    "error_type": type(exc).__name__,
+                }
+                job_span.set_attribute("job.outcome", "retrying")
+                job_span.set_attribute("job.error_type", type(exc).__name__)
+            except TransientIngestFailure as exc:
+                logger.warning(
+                    "Ingest job %s failed on a service another attempt can "
+                    "reach; it stays pending for the reaper: %s",
+                    job.ingest_id,
+                    exc,
+                )
+                transient = True
                 terminal_event = {
                     "state": "retrying",
                     "ingest_id": job.ingest_id,
@@ -968,56 +1088,24 @@ async def _run_job(
         stop_heartbeat.set()
         await heartbeat
 
+    if transient:
+        await queue.publish_status(
+            redis, job.ingest_id, terminal_event, tenant_id=job.tenant_id
+        )
+        return
+
     if retrying:
         # _default_processor writes this before entering the graph boundary.
         # Repeating it here makes injected processors obey the same state
         # machine and closes the exception-to-status-publish crash window.
         await _mark_graph_pending(redis, job)
         await _note_graph_failure(redis, job, terminal_event["error"])
-        await queue.publish_status(redis, job.ingest_id, terminal_event)
+        await queue.publish_status(
+            redis, job.ingest_id, terminal_event, tenant_id=job.tenant_id
+        )
         return
 
-    # Each cleanup step is independently best-effort: a failure in one must
-    # not skip the others (a clear_inflight blip would otherwise leave the
-    # tenant slot occupied and the message stuck in the PEL). Failed steps
-    # are named on the terminal event so a watcher can distinguish a fully
-    # clean terminal from one needing reaper recovery, and the reaper can
-    # pick up whatever an unacked entry left behind.
-    cleanup_errors: list = []
-
-    async def _cleanup_step(name: str, coro) -> None:
-        try:
-            await coro
-        except Exception as exc:
-            logger.exception(
-                "Cleanup step %s failed for %s; continuing with remaining steps",
-                name,
-                job.ingest_id,
-            )
-            cleanup_errors.append(f"{name}: {exc}")
-
-    if success:
-        await _cleanup_step(
-            "mark_done",
-            idempotency.mark_done(
-                redis, job.sha, job.ingest_id, ttl_seconds=config.idempotency_ttl
-            ),
-        )
-    await _cleanup_step("clear_inflight", idempotency.clear_inflight(redis, job.sha))
-    await _cleanup_step(
-        "clear_graph_pending",
-        _clear_graph_pending(redis, job.message_id),
-    )
-    await _cleanup_step(
-        "decrement_active", queue.decrement_active(redis, job.tenant_id)
-    )
-    await _cleanup_step("ack", queue.ack(redis, config.consumer_group, job.message_id))
-    if cleanup_errors:
-        terminal_event["cleanup_error"] = _without_local_paths(
-            "; ".join(cleanup_errors)
-        )
-
-    await queue.publish_status(redis, job.ingest_id, terminal_event)
+    await _settle(redis, job, config, terminal_event)
 
 
 def _summarise(pipeline_result: dict) -> dict:
@@ -1068,6 +1156,11 @@ def _summarise(pipeline_result: dict) -> dict:
             out[k] = pipeline_result.get(k, 0)
     if "claim_segments_failed" in pipeline_result:
         out["claim_segments_failed"] = pipeline_result.get("claim_segments_failed", 0)
+    if pipeline_result.get("status") == "partial":
+        out["segment_errors"] = [
+            {**failure, "error": _without_local_paths(failure["error"])}
+            for failure in pipeline_result.get("errors") or []
+        ]
     return out
 
 
@@ -1086,6 +1179,7 @@ async def _claim_loop(
                 redis,
                 config.consumer_group,
                 config.consumer_id,
+                terminal_ttl_seconds=config.idempotency_ttl,
                 block_ms=config.claim_block_ms,
                 count=1,
             )
@@ -1139,9 +1233,11 @@ async def run(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    from cogniverse_foundation.config.entrypoint_env import (
+        resolve_library_env_defaults,
+    )
     from cogniverse_runtime.entrypoint_env import (
         configure_runtime_library_defaults,
-        resolve_library_env_defaults,
     )
 
     runtime_defaults = resolve_library_env_defaults()
@@ -1157,6 +1253,7 @@ async def run(
         http_endpoint=runtime_defaults["telemetry_http_endpoint"],
     )
     media_config = _media_config_from_defaults(runtime_defaults)
+    schemas_dir = Path(os.environ.get("COGNIVERSE_SCHEMAS_DIR", "configs/schemas"))
     config = WorkerConfig()
     if stop is None:
         stop = asyncio.Event()
@@ -1186,6 +1283,7 @@ async def run(
                 service_urls=config.inference_service_urls,
                 mark_graph_pending=partial(_mark_graph_pending, redis),
                 graph_deadline_s=config.graph_deadline_s,
+                schemas_dir=schemas_dir,
                 media_config=media_config,
             )
         logger.info(

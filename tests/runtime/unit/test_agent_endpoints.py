@@ -6,12 +6,15 @@ round-trip tests for the annotation queue endpoints.
 """
 
 import functools
+import json
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,12 +26,19 @@ from cogniverse_agents.routing.annotation_agent import (
     AnnotationRequest,
     AnnotationStatus,
 )
-from cogniverse_agents.routing.annotation_queue import AnnotationQueue
+from cogniverse_agents.routing.annotation_queue import (
+    AnnotationQueue,
+    TenantAnnotationQueue,
+)
+from cogniverse_agents.search.vespa_query import HTTP_TIMEOUT_MARGIN_S
 from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.evaluators.routing_evaluator import RoutingOutcome
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher, _GatewayAgentEntry
 from cogniverse_runtime.routers import agents as agents_router
+from cogniverse_vespa.search_timeout import SearchTimedOut
 from tests.agents.unit._recording_telemetry import RecordingTelemetryManager
+from tests.utils.vespa_test_helpers import schemas_with_budgets
 
 
 @pytest.fixture
@@ -44,35 +54,86 @@ def mock_telemetry_manager():
     return manager
 
 
-@pytest.fixture
-def dispatcher():
-    """Create an AgentDispatcher with mock dependencies."""
+def _dispatcher_over(schema_loader) -> AgentDispatcher:
+    """An AgentDispatcher reading its schemas through ``schema_loader``."""
     registry = MagicMock()
     registry.refresh = AsyncMock()
-    config_manager = MagicMock()
-    from cogniverse_foundation.config.unified_config import BackendConfig
+    from cogniverse_foundation.config.unified_config import SystemConfig
+    from tests.utils.stub_search import memory_config_manager
 
-    # Production dispatch reads backend_url + backend_port from
-    # get_system_config() to build URLs; bare MagicMocks would yield
-    # a MagicMock port that urllib.parse can't cast to int.
-    sys_cfg = MagicMock()
-    sys_cfg.backend_url = "http://localhost"
-    sys_cfg.backend_port = 8080
-    sys_cfg.search_backend = "vespa"
-    # _resolve_gliner_url reads inference_service_urls; a bare MagicMock
-    # would return another MagicMock from .get("gliner"), which then fails
-    # GatewayDeps pydantic validation (Optional[str] rejects a MagicMock).
-    sys_cfg.inference_service_urls = None
-    config_manager.get_system_config.return_value = sys_cfg
-    config_manager.get_backend_config.side_effect = (
-        lambda tenant_id, service="backend": BackendConfig(tenant_id=tenant_id)
+    # The production ConfigManager over an in-memory store: the gateway build
+    # reads the tenant's routing config and its servable profiles (its
+    # sources), and dispatch reads the backend URL and the inference services.
+    config_manager = memory_config_manager()
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=8080,
+            search_backend="vespa",
+            inference_service_urls={},
+        )
     )
-    schema_loader = MagicMock()
     return AgentDispatcher(
         agent_registry=registry,
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
+
+
+@pytest.fixture
+def dispatcher():
+    """Create an AgentDispatcher with mock dependencies."""
+    return _dispatcher_over(MagicMock())
+
+
+def _distinct_budgets(schema_name: str) -> dict[str, float]:
+    """A time budget for each rank profile the shipped ``schema_name``
+    declares, no two alike."""
+    schema = json.loads(Path(f"configs/schemas/{schema_name}_schema.json").read_text())
+    return {
+        profile["name"]: 3.0 + n / 4
+        for n, profile in enumerate(schema["rank_profiles"])
+    }
+
+
+class _FixedTokens:
+    """Stands in for a query encoder, which no unit test is served: four
+    128-wide tokens for any query."""
+
+    def encode(self, query: str) -> np.ndarray:
+        return np.zeros((4, 128), np.float32)
+
+
+def _vespa_out_of_time(monkeypatch) -> list[tuple]:
+    """Answer every query as Vespa answers one that ran out of its time
+    budget; returns the list each query sent is recorded in."""
+    posted = []
+
+    class OutOfTime:
+        status_code = 504
+        text = ""
+
+        def json(self):
+            return {
+                "root": {
+                    "errors": [{"code": 12, "summary": "Timed out", "message": ""}]
+                }
+            }
+
+    def post(url, json=None, timeout=None):
+        posted.append(
+            (
+                url,
+                json["model.restrict"],
+                json["ranking.profile"],
+                json["timeout"],
+                timeout,
+            )
+        )
+        return OutOfTime()
+
+    monkeypatch.setattr("requests.post", post)
+    return posted
 
 
 def _make_gateway_output(
@@ -85,6 +146,8 @@ def _make_gateway_output(
     confidence=0.9,
     fast_path_confidence_threshold=0.4,
     gliner_threshold=0.3,
+    router_decision=None,
+    steps_decision=None,
 ):
     """Build the real GatewayOutput the gateway returns.
 
@@ -101,6 +164,8 @@ def _make_gateway_output(
         confidence=confidence,
         fast_path_confidence_threshold=fast_path_confidence_threshold,
         gliner_threshold=gliner_threshold,
+        router_decision=router_decision,
+        steps_decision=steps_decision,
         reasoning="test reasoning",
     )
 
@@ -137,6 +202,8 @@ class TestGatewayOrchestrationHandoff:
             complexity="simple",
             routed_to="search_agent",
             modality="video",
+            router_decision="bound",
+            steps_decision="one",
         )
 
         # Registry: gateway_agent has ["gateway"],
@@ -197,6 +264,9 @@ class TestGatewayOrchestrationHandoff:
             "confidence": 0.9,
             "fast_path_confidence_threshold": 0.4,
             "gliner_threshold": 0.3,
+            "router_decision": "bound",
+            "steps_decision": "one",
+            "wants_decision": None,
         }
         assert result["gateway"]["confidence"] == 0.9
         # Assert on the SHAPE the dispatcher must build, not on the literal
@@ -312,6 +382,9 @@ class TestGatewayOrchestrationHandoff:
             "confidence": 0.9,
             "fast_path_confidence_threshold": 0.4,
             "gliner_threshold": 0.3,
+            "router_decision": None,
+            "steps_decision": None,
+            "wants_decision": None,
         }
         assert result["results_count"] == 3
         assert result["results"] == downstream_answer["results"]
@@ -328,6 +401,7 @@ class TestGatewayOrchestrationHandoff:
             confidence=0.4,
             fast_path_confidence_threshold=0.55,
             gliner_threshold=0.35,
+            router_decision="top2",
         )
 
         gateway_ep = MagicMock()
@@ -381,6 +455,9 @@ class TestGatewayOrchestrationHandoff:
             "confidence": 0.4,
             "fast_path_confidence_threshold": 0.55,
             "gliner_threshold": 0.35,
+            "router_decision": "top2",
+            "steps_decision": None,
+            "wants_decision": None,
         }
         assert result["gateway_context"]["modality"] == "both"
         # Strong shape assertion: the dispatcher must thread through every
@@ -404,6 +481,7 @@ class TestGatewayOrchestrationHandoff:
             gliner_threshold=0.35,
         )
         gateway_output.detected_modalities = ["video", "document"]
+        gateway_output.router_decision = "top2"
 
         gateway_ep = MagicMock()
         gateway_ep.capabilities = ["gateway"]
@@ -450,6 +528,7 @@ class TestGatewayOrchestrationHandoff:
             "modality": "both",
             "generation_type": "raw_results",
             "confidence": 0.4,
+            "router_decision": "top2",
         }
 
     @pytest.mark.asyncio
@@ -572,8 +651,45 @@ class TestAgentDispatcherCapabilityRouting:
             conversation_history=[],
             enrichment=None,
             context={"tenant_id": "t1"},
+            modality="video",
+            agent_name="search_agent",
         )
         assert result["status"] == "success"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "agent_name, source",
+        [("code_search_agent", "code"), ("wiki_search_agent", "wiki")],
+    )
+    async def test_a_source_search_agent_searches_its_source(
+        self, dispatcher, agent_name, source
+    ):
+        agent_ep = MagicMock()
+        agent_ep.capabilities = ["search", "retrieval"]
+        dispatcher._registry.get_agent.return_value = agent_ep
+
+        with patch.object(
+            dispatcher,
+            "_execute_search_task",
+            new_callable=AsyncMock,
+            return_value={"status": "success", "agent": agent_name},
+        ) as mock_search:
+            await dispatcher.dispatch(
+                agent_name=agent_name,
+                query="find the retry budget",
+                context={"tenant_id": "t1"},
+            )
+
+        mock_search.assert_called_once_with(
+            "find the retry budget",
+            "t1:t1",
+            10,
+            conversation_history=[],
+            enrichment=None,
+            context={"tenant_id": "t1"},
+            modality=source,
+            agent_name=agent_name,
+        )
 
 
 @pytest.mark.unit
@@ -666,9 +782,118 @@ class TestModalitySearchDispatchSerialization:
         assert result["results"][0]["image_id"] == "img1"
         assert result["results"][0]["image_url"] == "http://x/1.jpg"
         assert captured["deps"].deployed_image_schema is True
+        assert captured["deps"].schema_loader is dispatcher._schema_loader
+        assert (captured["deps"].image_profile, captured["deps"].image_schema) == (
+            "image_embeddinggemma2_sv",
+            "image_embeddinggemma2_sv",
+        )
         assert backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", "acme:prod")
+            call("image_colpali_mv", "acme:prod"),
+            call("image_embeddinggemma2_sv", "acme:prod"),
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.ci_fast
+    async def test_a_dispatched_image_search_runs_on_its_schema_folders_budget(
+        self, tmp_path, monkeypatch
+    ):
+        """The dispatcher's schema folder gives each rank profile of the image
+        schema a budget of its own; the dispatched agent's query, for a tenant
+        whose photos are on ColPali, carries the one of the ranking it names."""
+        from cogniverse_agents import image_search_agent
+
+        budgets = _distinct_budgets("image_colpali_mv")
+        dispatcher = _dispatcher_over(
+            FilesystemSchemaLoader(
+                schemas_with_budgets(tmp_path, {"image_colpali_mv": budgets})
+            )
+        )
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(
+            side_effect=lambda schema, tenant_id: schema == "image_colpali_mv"
+        )
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        real_agent = image_search_agent.ImageSearchAgent
+
+        def build_agent(*, deps, **kwargs):
+            agent = real_agent(deps=deps, **kwargs)
+            agent._query_encoder = _FixedTokens()
+            return agent
+
+        monkeypatch.setattr(image_search_agent, "ImageSearchAgent", build_agent)
+        posted = _vespa_out_of_time(monkeypatch)
+
+        with pytest.raises(SearchTimedOut) as raised:
+            await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
+
+        [(url, schema, ranking, sent, http_wait)] = posted
+        assert (url, schema) == ("http://vespa/search/", "image_colpali_mv_acme_prod")
+        assert (sent, http_wait) == (
+            f"{budgets[ranking]}s",
+            budgets[ranking] + HTTP_TIMEOUT_MARGIN_S,
+        )
+        assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+            "image_colpali_mv_acme_prod",
+            ranking,
+            budgets[ranking],
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.ci_fast
+    async def test_a_dispatched_document_search_runs_on_its_schema_folders_budget(
+        self, tmp_path, monkeypatch
+    ):
+        """The same for a tenant with text documents only: the one query sent
+        is on the text schema, on the budget its folder declares for the
+        ranking the query names."""
+        from cogniverse_agents import document_agent
+
+        budgets = _distinct_budgets("document_text")
+        dispatcher = _dispatcher_over(
+            FilesystemSchemaLoader(
+                schemas_with_budgets(tmp_path, {"document_text": budgets})
+            )
+        )
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        monkeypatch.setattr(dispatcher, "_init_agent_memory", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
+            RecordingTelemetryManager,
+        )
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(
+            side_effect=lambda schema, tenant_id: schema == "document_text"
+        )
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        real_agent = document_agent.DocumentAgent
+
+        def build_agent(*, deps, **kwargs):
+            agent = real_agent(deps=deps, **kwargs)
+            agent._text_query_encoder = _FixedTokens()
+            return agent
+
+        monkeypatch.setattr(document_agent, "DocumentAgent", build_agent)
+        posted = _vespa_out_of_time(monkeypatch)
+
+        with pytest.raises(SearchTimedOut) as raised:
+            await dispatcher._execute_document_search_task("report", "acme:prod", 5)
+
+        [(url, schema, ranking, sent, http_wait)] = posted
+        assert (url, schema) == ("http://vespa/search/", "document_text_acme_prod")
+        assert (sent, http_wait) == (
+            f"{budgets[ranking]}s",
+            budgets[ranking] + HTTP_TIMEOUT_MARGIN_S,
+        )
+        assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+            "document_text_acme_prod",
+            ranking,
+            budgets[ranking],
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.ci_fast
@@ -693,7 +918,8 @@ class TestModalitySearchDispatchSerialization:
         result = await dispatcher._execute_image_search_task("cats", "acme:prod", 5)
 
         assert backend.schema_exists.call_args_list == [
-            call("image_colpali_mv", "acme:prod")
+            call("image_colpali_mv", "acme:prod"),
+            call("image_embeddinggemma2_sv", "acme:prod"),
         ]
         assert result == {
             "status": "success",
@@ -969,6 +1195,7 @@ class TestModalitySearchDispatchSerialization:
             "document_text",
             "document_visual",
         )
+        assert deps.schema_loader is dispatcher._schema_loader
         assert search_documents.call_args_list == [
             call(query="report", strategy="auto", limit=5)
         ]
@@ -1146,14 +1373,59 @@ class TestProcessRouteDegradedMapping:
         }
         assert "code 12" not in resp.text
 
+    def test_process_route_maps_a_timed_out_query_to_504(self, monkeypatch):
+        from cogniverse_vespa.search_timeout import SearchTimedOut
+
+        stub_dispatcher = MagicMock()
+        stub_dispatcher.dispatch = AsyncMock(
+            side_effect=SearchTimedOut(
+                schema="document_visual_acme_prod",
+                ranking="phased",
+                timeout_s=None,
+                correlation_id="document_agent:acme:prod",
+            )
+        )
+        monkeypatch.setattr(
+            agents_router, "_ensure_dispatcher", lambda: stub_dispatcher
+        )
+
+        test_app = FastAPI()
+        test_app.include_router(agents_router.router, prefix="/agents")
+        with TestClient(test_app) as client:
+            resp = client.post(
+                "/agents/document_agent/process",
+                json={
+                    "agent_name": "document_agent",
+                    "query": "quarterly report",
+                    "context": {"tenant_id": "acme:prod", "request_id": "req-13"},
+                },
+            )
+
+        assert resp.status_code == 504
+        assert resp.json() == {
+            "detail": {
+                "error": "search_timed_out",
+                "message": (
+                    "Ranking 'phased' ran out of Vespa's default time budget "
+                    "for this query."
+                ),
+                "failure": "SearchTimedOut",
+                "agent": "document_agent",
+                "request_id": "req-13",
+                "strategy": "phased",
+                "timeout_s": None,
+            }
+        }
+        assert "document_visual_acme_prod" not in resp.text
+
     def test_app_level_handler_maps_degraded_to_503(self):
         """Routes without their own mapping (graph, wiki) get the app-level
         VespaSearchDegraded -> 503 handler registered by main.py."""
         from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-        from cogniverse_runtime.main import register_degraded_search_handler
+        from cogniverse_runtime.main import register_search_failure_handlers
 
         test_app = FastAPI()
-        register_degraded_search_handler(test_app)
+        register_search_failure_handlers(test_app)
 
         @test_app.get("/boom")
         async def boom():
@@ -1173,6 +1445,65 @@ class TestProcessRouteDegradedMapping:
             }
         }
         assert "code 12" not in resp.text
+
+    def test_app_level_handler_maps_a_timed_out_query_to_504(self):
+        """Routes without their own mapping (graph, wiki) answer a query that
+        ran out of its time budget with the app-level 504."""
+        from cogniverse_runtime.main import register_search_failure_handlers
+        from cogniverse_vespa.search_timeout import SearchTimedOut
+
+        test_app = FastAPI()
+        register_search_failure_handlers(test_app)
+
+        @test_app.get("/boom")
+        async def boom():
+            raise SearchTimedOut(
+                schema="wiki_pages_acme_prod",
+                ranking="unranked",
+                timeout_s=None,
+                correlation_id="wiki_manager:acme:prod",
+            )
+
+        with TestClient(test_app) as client:
+            resp = client.get("/boom")
+
+        assert resp.status_code == 504
+        assert resp.json() == {
+            "detail": {
+                "error": "search_timed_out",
+                "message": (
+                    "Ranking 'unranked' ran out of Vespa's default time budget "
+                    "for this query."
+                ),
+                "failure": "SearchTimedOut",
+                "strategy": "unranked",
+                "timeout_s": None,
+            }
+        }
+        assert "wiki_pages_acme_prod" not in resp.text
+
+    def test_the_runtime_app_registers_its_typed_failure_handlers(self):
+        """The served app maps each typed failure a route can raise without
+        its own mapping; a missing registration answers an opaque 500."""
+        from fastapi.exceptions import (
+            RequestValidationError,
+            WebSocketRequestValidationError,
+        )
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+
+        from cogniverse_agents.search.vespa_query import VespaSearchDegraded
+        from cogniverse_core.common.tenant_utils import TenantDeletedError
+        from cogniverse_runtime.main import app
+        from cogniverse_vespa.search_timeout import SearchTimedOut
+
+        assert set(app.exception_handlers) == {
+            StarletteHTTPException,
+            RequestValidationError,
+            WebSocketRequestValidationError,
+            VespaSearchDegraded,
+            SearchTimedOut,
+            TenantDeletedError,
+        }
 
 
 @pytest.mark.unit
@@ -1251,6 +1582,11 @@ class TestStreamingAgentConstruction:
             lambda self: None,
             raising=False,
         )
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(return_value=True)
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
         entry = MagicMock()
         entry.capabilities = [capability]
         dispatcher._registry.get_agent.return_value = entry
@@ -1261,6 +1597,13 @@ class TestStreamingAgentConstruction:
 
         assert type(agent).__name__ == agent_type
         assert type(typed_input).__name__ == input_type
+        if capability == "image_search":
+            # Streamed like the dispatched search: on the tenant's photo
+            # profile, here the shipped default among the two deployed.
+            assert (agent._image_profile, agent._image_schema) == (
+                "image_embeddinggemma2_sv",
+                "image_embeddinggemma2_sv",
+            )
         if capability == "query_enhancement":
             # Interactive callers carry no sampled source; the input is built
             # with an empty source_text and grounding applies only when a
@@ -1276,8 +1619,40 @@ class TestStreamingAgentConstruction:
                 "Robots assemble cars on a factory floor."
             )
 
+    @pytest.mark.asyncio
+    async def test_a_photo_stream_for_a_tenant_without_photos_ends_on_the_no_content_reply(
+        self, dispatcher, monkeypatch
+    ):
+        from cogniverse_runtime.agent_dispatcher import NothingToSearch
+
+        monkeypatch.setattr(dispatcher, "_get_vespa_endpoint", lambda t: "http://vespa")
+        backend = MagicMock()
+        backend.schema_exists = MagicMock(return_value=False)
+        monkeypatch.setattr(
+            "cogniverse_runtime.admin.tenant_manager.get_backend", lambda: backend
+        )
+        entry = MagicMock()
+        entry.capabilities = ["image_search"]
+        dispatcher._registry.get_agent.return_value = entry
+
+        with pytest.raises(NothingToSearch) as ended:
+            await dispatcher.create_streaming_agent(
+                "image_search_agent", "find robots", "acme:prod"
+            )
+
+        assert ended.value.reply == {
+            "status": "success",
+            "agent": "image_search_agent",
+            "message": "No image content indexed for tenant 'acme:prod'",
+            "results_count": 0,
+            "results": [],
+        }
+
 
 # ── Annotation Queue HTTP endpoints ──────────────────────────────────────
+
+
+_TENANT = {"tenant_id": "acme:acme"}
 
 
 def _make_annotation_request(
@@ -1294,13 +1669,14 @@ def _make_annotation_request(
         priority=priority,
         reason="http test",
         context={},
+        tenant_id="acme:acme",
     )
 
 
 class _QueueInAppLoop:
     """The queue's methods, run to completion on the app's event loop."""
 
-    def __init__(self, portal, queue: AnnotationQueue):
+    def __init__(self, portal, queue: TenantAnnotationQueue):
         self._portal = portal
         self._queue = queue
 
@@ -1314,7 +1690,8 @@ class _QueueInAppLoop:
 @pytest.fixture
 def annotation_client(shared_state_redis_url):
     """
-    TestClient with agents router mounted and a fresh AnnotationQueue injected.
+    TestClient with agents router mounted and a fresh AnnotationQueue injected,
+    with tenant acme:acme's queue for the test's direct calls.
 
     The queue lives on the test-owned Redis under a key prefix of its own,
     so each test gets an isolated queue — no cross-test state leakage. Its
@@ -1334,7 +1711,10 @@ def annotation_client(shared_state_redis_url):
     agents_router.set_annotation_queue(fresh_queue)
     try:
         with TestClient(test_app) as client:
-            yield client, _QueueInAppLoop(client.portal, fresh_queue)
+            yield (
+                client,
+                _QueueInAppLoop(client.portal, fresh_queue.for_tenant("acme:acme")),
+            )
             client.portal.call(redis.aclose)
     finally:
         agents_router._annotation_queue = original
@@ -1348,7 +1728,7 @@ class TestAnnotationQueueEndpoints:
     def test_get_empty_queue(self, annotation_client):
         """GET /agents/annotations/queue on empty queue returns zero statistics."""
         client, _ = annotation_client
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         assert resp.status_code == 200
         data = resp.json()
         assert data["statistics"]["total"] == 0
@@ -1362,7 +1742,7 @@ class TestAnnotationQueueEndpoints:
         queue.enqueue(_make_annotation_request("span-a"))
         queue.enqueue(_make_annotation_request("span-b", AnnotationPriority.HIGH))
 
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         assert resp.status_code == 200
         data = resp.json()
         assert data["statistics"]["total"] == 2
@@ -1378,6 +1758,7 @@ class TestAnnotationQueueEndpoints:
 
         resp = client.post(
             "/agents/annotations/queue/span-assign/assign",
+            params=_TENANT,
             json={"reviewer": "alice", "sla_hours": 8},
         )
         assert resp.status_code == 200
@@ -1398,6 +1779,7 @@ class TestAnnotationQueueEndpoints:
         client, _ = annotation_client
         resp = client.post(
             "/agents/annotations/queue/nonexistent/assign",
+            params=_TENANT,
             json={"reviewer": "bob"},
         )
         assert resp.status_code == 404
@@ -1410,18 +1792,25 @@ class TestAnnotationQueueEndpoints:
 
         resp = client.post(
             "/agents/annotations/queue/span-dup/assign",
+            params=_TENANT,
             json={"reviewer": "bob"},
         )
         assert resp.status_code == 400
 
-    def test_complete_endpoint_round_trip(self, annotation_client):
+    def test_complete_endpoint_round_trip(self, annotation_client, monkeypatch):
         """POST complete transitions ASSIGNED→COMPLETED and persists label."""
         client, queue = annotation_client
+        _StubAnnotationStorage.instances = []
+        monkeypatch.setattr(
+            "cogniverse_agents.routing.annotation_storage.AnnotationStorage",
+            _StubAnnotationStorage,
+        )
         queue.enqueue(_make_annotation_request("span-complete"))
         queue.assign("span-complete", reviewer="alice")
 
         resp = client.post(
             "/agents/annotations/queue/span-complete/complete",
+            params=_TENANT,
             json={"label": "correct_routing"},
         )
         assert resp.status_code == 200
@@ -1433,12 +1822,21 @@ class TestAnnotationQueueEndpoints:
 
         # Verify queue state is actually updated
         assert queue.get("span-complete").status == AnnotationStatus.COMPLETED
+        assert data["persisted"] is True
+        assert [
+            (
+                storage.tenant_id,
+                [(span, label.value) for span, label, _, _ in storage.stored],
+            )
+            for storage in _StubAnnotationStorage.instances
+        ] == [("acme:acme", [("span-complete", "correct_routing")])]
 
     def test_complete_missing_span_returns_404(self, annotation_client):
         """POST complete on unknown span_id returns 404."""
         client, _ = annotation_client
         resp = client.post(
             "/agents/annotations/queue/ghost/complete",
+            params=_TENANT,
             json={},
         )
         assert resp.status_code == 404
@@ -1451,32 +1849,38 @@ class TestAnnotationQueueEndpoints:
 
         resp = client.post(
             "/agents/annotations/queue/span-done/complete",
+            params=_TENANT,
             json={},
         )
         assert resp.status_code == 400
 
-    def test_full_lifecycle_via_http(self, annotation_client):
+    def test_full_lifecycle_via_http(self, annotation_client, monkeypatch):
         """Full PENDING→ASSIGNED→COMPLETED lifecycle exercised through HTTP."""
         client, queue = annotation_client
+        monkeypatch.setattr(
+            "cogniverse_agents.routing.annotation_storage.AnnotationStorage",
+            _StubAnnotationStorage,
+        )
         queue.enqueue(
             _make_annotation_request("span-lifecycle", AnnotationPriority.HIGH)
         )
 
         # Step 1: Verify appears in queue as PENDING
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         assert resp.status_code == 200
         assert len(resp.json()["pending"]) == 1
 
         # Step 2: Assign via HTTP
         resp = client.post(
             "/agents/annotations/queue/span-lifecycle/assign",
+            params=_TENANT,
             json={"reviewer": "reviewer1"},
         )
         assert resp.status_code == 200
         assert resp.json()["annotation"]["status"] == "assigned"
 
         # Step 3: Verify moved to assigned in GET response
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         data = resp.json()
         assert len(data["pending"]) == 0
         assert len(data["assigned"]) == 1
@@ -1484,13 +1888,14 @@ class TestAnnotationQueueEndpoints:
         # Step 4: Complete via HTTP
         resp = client.post(
             "/agents/annotations/queue/span-lifecycle/complete",
+            params=_TENANT,
             json={"label": "correct"},
         )
         assert resp.status_code == 200
         assert resp.json()["annotation"]["status"] == "completed"
 
         # Step 5: Verify no longer in pending/assigned
-        resp = client.get("/agents/annotations/queue")
+        resp = client.get("/agents/annotations/queue", params=_TENANT)
         data = resp.json()
         assert len(data["pending"]) == 0
         assert len(data["assigned"]) == 0
@@ -1548,6 +1953,7 @@ class TestAnnotationEnqueueAndPersist:
         client, queue = annotation_client
         resp = client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={
                 "requests": [
                     self._payload("span-e1"),
@@ -1575,10 +1981,12 @@ class TestAnnotationEnqueueAndPersist:
 
         client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [self._payload("span-p1", agent_type="summary")]},
         )
         resp = client.post(
             "/agents/annotations/queue/span-p1/complete",
+            params=_TENANT,
             json={"label": "correct", "reasoning": "matches the meeting notes"},
         )
 
@@ -1597,19 +2005,25 @@ class TestAnnotationEnqueueAndPersist:
         assert label.value == "correct"
         assert reasoning == "matches the meeting notes"
 
-    def test_complete_without_tenant_completes_but_flags_unpersisted(
+    def test_enqueue_of_a_request_without_tenant_is_400_and_queues_nothing(
         self, annotation_client
     ):
         client, queue = annotation_client
-        queue.enqueue(_make_annotation_request("span-nt"))
+        unowned = self._payload("span-nt")
+        del unowned["tenant_id"]
 
         resp = client.post(
-            "/agents/annotations/queue/span-nt/complete",
-            json={"label": "correct_routing"},
+            "/agents/annotations/queue/enqueue",
+            params=_TENANT,
+            json={"requests": [self._payload("span-ok"), unowned]},
         )
-        assert resp.status_code == 200
-        assert resp.json()["persisted"] is False
-        assert queue.get("span-nt").status == AnnotationStatus.COMPLETED
+
+        assert (resp.status_code, resp.json()) == (
+            400,
+            {"detail": "requests[1] (span span-nt) names no tenant_id"},
+        )
+        assert (queue.get("span-ok"), queue.get("span-nt")) == (None, None)
+        assert queue.statistics() == {"total": 0, "by_status": {}, "by_priority": {}}
 
     def test_complete_persist_failure_is_502_and_item_retryable(
         self, annotation_client, monkeypatch
@@ -1621,11 +2035,13 @@ class TestAnnotationEnqueueAndPersist:
         )
         client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [self._payload("span-f1")]},
         )
 
         resp = client.post(
             "/agents/annotations/queue/span-f1/complete",
+            params=_TENANT,
             json={"label": "correct"},
         )
         assert resp.status_code == 502
@@ -1636,10 +2052,12 @@ class TestAnnotationEnqueueAndPersist:
         client, queue = annotation_client
         client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [self._payload("span-b1")]},
         )
         resp = client.post(
             "/agents/annotations/queue/span-b1/complete",
+            params=_TENANT,
             json={"label": "bogus_label"},
         )
         assert resp.status_code == 400
@@ -1704,12 +2122,17 @@ class TestGetAgentCard:
 
 @pytest.mark.unit
 class TestAudioTextSearchBackendContract:
-    """Audio text search uses the backend even when clap_embed is unset."""
+    """An audio search needs clap_embed only when its ranking is acoustic."""
 
-    def test_audio_dispatch_succeeds_without_clap_embed_for_text_search(
-        self, dispatcher, monkeypatch
-    ):
+    QUERY = "listen to podcasts about deep learning run 4"
+
+    def _without_clap_embed(self, dispatcher, monkeypatch) -> MagicMock:
+        """A runtime with no clap_embed service and no in-process CLAP, whose
+        tenant has an audio schema; returns the search backend."""
         import importlib.util as _importlib_util
+        from pathlib import Path
+
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 
         real_find_spec = _importlib_util.find_spec
 
@@ -1725,49 +2148,56 @@ class TestAudioTextSearchBackendContract:
             "cogniverse_agents.audio_analysis_agent.AudioAnalysisAgent._get_backend",
             lambda self: search_backend,
         )
-
-        # The tenant has an audio schema; the text-search path should not
-        # require clap_embed or in-process CLAP.
         tenant_backend = MagicMock()
         tenant_backend.schema_exists = MagicMock(return_value=True)
         monkeypatch.setattr(
             "cogniverse_runtime.admin.tenant_manager.get_backend",
             lambda: tenant_backend,
         )
-
-        # The deployed runtime carried no clap_embed entry at all.
-        assert (
+        assert "clap_embed" not in (
             dispatcher._config_manager.get_system_config().inference_service_urls or {}
-        ).get("clap_embed") is None
-        # The agent picks the default mode from the profile's shipped schema.
-        from pathlib import Path
-
-        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-
+        )
         monkeypatch.setattr(
             dispatcher,
             "_schema_loader",
             FilesystemSchemaLoader(Path("configs/schemas")),
         )
+        return search_backend
 
+    def test_audio_dispatch_succeeds_without_clap_embed_for_text_search(
+        self, dispatcher, monkeypatch
+    ):
         import asyncio as _asyncio
+        import copy
+
+        from cogniverse_foundation.config import utils as config_utils
+
+        search_backend = self._without_clap_embed(dispatcher, monkeypatch)
+        shipped_get_config = config_utils.get_config
+
+        def _speech_default(**kwargs):
+            backend = copy.deepcopy(shipped_get_config(**kwargs).get("backend", {}))
+            backend["profiles"]["audio_clap_semantic"]["default_ranking"] = (
+                "phased_semantic"
+            )
+            return {"backend": backend}
+
+        monkeypatch.setattr(config_utils, "get_config", _speech_default)
 
         result = _asyncio.run(
-            dispatcher._execute_audio_search_task(
-                "listen to podcasts about deep learning run 4", "acme:prod", 3
-            )
+            dispatcher._execute_audio_search_task(self.QUERY, "acme:prod", 3)
         )
 
         assert result == {
             "status": "success",
             "agent": "audio_analysis_agent",
-            "message": "Found 0 audio results for 'listen to podcasts about deep learning run 4'",
+            "message": f"Found 0 audio results for '{self.QUERY}'",
             "results_count": 0,
             "results": [],
         }
         search_backend.search.assert_called_once_with(
             {
-                "query": "listen to podcasts about deep learning run 4",
+                "query": self.QUERY,
                 "type": "audio",
                 "profile": "audio_clap_semantic",
                 "strategy": "phased_semantic",
@@ -1775,6 +2205,31 @@ class TestAudioTextSearchBackendContract:
                 "top_k": 3,
             }
         )
+
+    def test_audio_dispatch_on_the_shipped_acoustic_default_names_missing_clap_embed(
+        self, dispatcher, monkeypatch
+    ):
+        import asyncio as _asyncio
+
+        from cogniverse_foundation.config.inference_service import (
+            InferenceServiceUnavailableError,
+        )
+
+        search_backend = self._without_clap_embed(dispatcher, monkeypatch)
+
+        with pytest.raises(InferenceServiceUnavailableError) as caught:
+            _asyncio.run(
+                dispatcher._execute_audio_search_task(self.QUERY, "acme:prod", 3)
+            )
+
+        assert caught.value.service == "clap_embed"
+        assert str(caught.value) == (
+            "clap_embed inference service is not configured and its in-process "
+            "backend is unavailable in this image (no module named 'torch'). Set "
+            "INFERENCE_SERVICE_URLS['clap_embed'] to the clap_embed sidecar URL, "
+            "or install 'torch' to run clap_embed in-process."
+        )
+        search_backend.search.assert_not_called()
 
     def test_process_route_maps_unconfigured_service_to_503(self, monkeypatch):
         """The route names the missing service instead of a bare 500."""
@@ -1913,6 +2368,40 @@ class TestAudioTextSearchBackendContract:
         }
         assert "cogniverse-vllm-colpali" not in resp.text
 
+    def test_process_route_maps_a_paused_query_encoder_to_typed_503(self, monkeypatch):
+        """An encoder stopped for an optimization run is unavailable until the
+        run ends: a 503 naming the run, with no retry time it cannot know."""
+        from cogniverse_core.query.serving_pause import ServingPausedError
+
+        resp = self._post_with_fault(
+            monkeypatch,
+            ServingPausedError(
+                profile="frames",
+                service="vllm_colpali",
+                run="cogniverse-optimize-abc123",
+            ),
+        )
+
+        assert resp.status_code == 503
+        assert "retry-after" not in resp.headers
+        assert resp.json() == {
+            "detail": {
+                "error": "query_encoder_paused",
+                "dependency": "query_encoder",
+                "profile": "frames",
+                "service": "vllm_colpali",
+                "run": "cogniverse-optimize-abc123",
+                "message": (
+                    "Search on profile 'frames' is paused: optimization run "
+                    "cogniverse-optimize-abc123 has stopped its encoder "
+                    "(vllm_colpali) to make room for the teacher. It resumes "
+                    "when the run ends."
+                ),
+                "agent": "search_agent",
+                "request_id": "req-9",
+            }
+        }
+
     def test_process_route_maps_unreachable_pooling_sidecar_to_503(self, monkeypatch):
         """A configured sidecar that died mid-request surfaces as 503, not 500."""
         from cogniverse_foundation.config.inference_service import (
@@ -2035,10 +2524,12 @@ class TestAnnotationQueueItemRoute:
         client, _queue = annotation_client
         payload = self._payload("span-item")
         resp = client.post(
-            "/agents/annotations/queue/enqueue", json={"requests": [payload]}
+            "/agents/annotations/queue/enqueue",
+            params=_TENANT,
+            json={"requests": [payload]},
         )
         assert resp.status_code == 200, resp.text
-        resp = client.get("/agents/annotations/queue/span-item")
+        resp = client.get("/agents/annotations/queue/span-item", params=_TENANT)
         assert resp.status_code == 200, resp.text
         assert resp.json() == self._expected(payload)
 
@@ -2051,29 +2542,35 @@ class TestAnnotationQueueItemRoute:
         target = self._payload("span-last")
         resp = client.post(
             "/agents/annotations/queue/enqueue",
+            params=_TENANT,
             json={"requests": [*fillers, target]},
         )
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"enqueued": 51, "skipped": 0, "queue_total": 51}
-        page = client.get("/agents/annotations/queue").json()
+        page = client.get("/agents/annotations/queue", params=_TENANT).json()
         assert page["statistics"]["total"] == 51
         assert [r["span_id"] for r in page["pending"]] == [
             f["span_id"] for f in fillers
         ]
-        resp = client.get("/agents/annotations/queue/span-last")
+        resp = client.get("/agents/annotations/queue/span-last", params=_TENANT)
         assert resp.status_code == 200, resp.text
         assert resp.json() == self._expected(target)
 
     def test_get_item_reflects_assignment(self, annotation_client):
         client, _queue = annotation_client
         payload = self._payload("span-assigned")
-        client.post("/agents/annotations/queue/enqueue", json={"requests": [payload]})
+        client.post(
+            "/agents/annotations/queue/enqueue",
+            params=_TENANT,
+            json={"requests": [payload]},
+        )
         assign = client.post(
             "/agents/annotations/queue/span-assigned/assign",
+            params=_TENANT,
             json={"reviewer": "alice", "sla_hours": 4},
         )
         assert assign.status_code == 200, assign.text
-        resp = client.get("/agents/annotations/queue/span-assigned")
+        resp = client.get("/agents/annotations/queue/span-assigned", params=_TENANT)
         assert resp.status_code == 200, resp.text
         assert resp.json() == assign.json()["annotation"]
         assert resp.json() == self._expected(
@@ -2086,7 +2583,7 @@ class TestAnnotationQueueItemRoute:
 
     def test_get_missing_item_returns_404(self, annotation_client):
         client, _queue = annotation_client
-        resp = client.get("/agents/annotations/queue/nope")
+        resp = client.get("/agents/annotations/queue/nope", params=_TENANT)
         assert resp.status_code == 404
         assert resp.json() == {"detail": "Span nope not in queue"}
 
@@ -2127,3 +2624,42 @@ class TestRlmFieldReachesDispatchContext:
 
         assert resp.status_code == 200
         assert captured["context"]["rlm"] == rlm
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_the_router_decision_reaches_the_orchestrator_input(dispatcher):
+    """The gateway's router decision rides the orchestration handoff into the
+    OrchestratorInput the plan is bound with."""
+    from cogniverse_agents.orchestrator_agent import OrchestratorInput
+
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    class _Orchestrator:
+        async def process(self, input_data):
+            seen.append(input_data)
+            raise _Stop
+
+    async def _build(tenant_id):
+        return _Orchestrator()
+
+    dispatcher._get_or_build_orchestrator = _build
+    with pytest.raises(_Stop):
+        await dispatcher._execute_orchestration_task(
+            "what is the man wearing",
+            {"tenant_id": "acme:prod", "detected_modalities": ["video"]},
+            "acme:prod",
+            gateway_context={
+                "modality": "video",
+                "generation_type": "raw_results",
+                "confidence": 0.97,
+                "router_decision": "bound",
+            },
+        )
+
+    assert [
+        (type(i), i.modality, i.detected_modalities, i.router_decision) for i in seen
+    ] == [(OrchestratorInput, "video", ["video"], "bound")]

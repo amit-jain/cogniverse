@@ -369,20 +369,26 @@ class TestS3KeySanitization:
             assert name.isascii()
 
 
+def _dead_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class TestS3OutageFaultContract:
-    async def test_outage_read_write_return_miss_and_log_reason(self, caplog):
+    async def test_outage_read_raises_and_write_returns_false(self, caplog):
         import logging
-        import socket
+
+        from botocore.exceptions import EndpointConnectionError
 
         from cogniverse_core.common.cache.backends.s3 import (
             S3CacheBackend,
             S3CacheBackendConfig,
         )
 
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            dead_port = s.getsockname()[1]
-
+        dead_port = _dead_port()
         backend = S3CacheBackend(
             S3CacheBackendConfig(
                 endpoint=f"http://127.0.0.1:{dead_port}",
@@ -394,9 +400,14 @@ class TestS3OutageFaultContract:
         )
         s3_logger = "cogniverse_core.common.cache.backends.s3"
         with caplog.at_level(logging.WARNING, logger=s3_logger):
-            assert await backend.get(URL_BEARING_KEY) is None
+            with pytest.raises(EndpointConnectionError) as read_exc:
+                await backend.get(URL_BEARING_KEY)
             assert await backend.set(URL_BEARING_KEY, {"x": 1}) is False
 
+        assert str(read_exc.value) == (
+            f'Could not connect to the endpoint URL: "http://127.0.0.1:{dead_port}'
+            '/never-created"'
+        )
         expected_name = _expected_object_name("pipeline/", URL_BEARING_KEY)
         cache_records = [
             r
@@ -413,11 +424,63 @@ class TestS3OutageFaultContract:
             for r in cache_records
             if r.getMessage().startswith(f"Error writing cache object {expected_name}")
         ]
-        assert len(read_logs) == 1
+        assert read_logs == []
         assert len(write_logs) == 1
-        assert f"127.0.0.1:{dead_port}" in read_logs[0].getMessage()
         assert f"127.0.0.1:{dead_port}" in write_logs[0].getMessage()
 
         stats = await backend.get_stats()
         assert stats["errors"] == 2
-        assert stats["misses"] == 1
+        assert stats["misses"] == 0
+        assert stats["hits"] == 0
+
+    async def test_manager_get_raises_cache_backend_error_when_l2_is_down(
+        self, tmp_path
+    ):
+        from botocore.exceptions import EndpointConnectionError
+
+        from cogniverse_core.common.cache import CacheBackendError
+
+        dead_port = _dead_port()
+        manager = _manager(
+            [
+                _fs_backend_dict(tmp_path / "l1"),
+                {
+                    "backend_type": "s3",
+                    "endpoint": f"http://127.0.0.1:{dead_port}",
+                    "access_key": "k",
+                    "secret_key": "s",
+                    "bucket": "never-created",
+                    "key_prefix": "pipeline/",
+                    "priority": 1,
+                },
+            ]
+        )
+        cache = PipelineArtifactCache(manager, ttl=3600, profile="prof")
+        key = cache._generate_artifact_key(
+            cache._generate_video_key(VIDEO), "transcript", model="base", lang="auto"
+        )
+
+        with pytest.raises(CacheBackendError) as exc_info:
+            await cache.get_transcript(VIDEO, model_size="base")
+
+        err = exc_info.value
+        assert str(err) == (
+            f"Cache backend S3CacheBackend (tier 1) failed reading key {key!r}: "
+            f'Could not connect to the endpoint URL: "http://127.0.0.1:{dead_port}'
+            '/never-created"'
+        )
+        assert err.backend == "S3CacheBackend"
+        assert err.key == key
+        assert type(err.__cause__) is EndpointConnectionError
+        assert manager._stats == {"hits": 0, "misses": 0, "sets": 0, "deletes": 0}
+
+    @pytest.mark.requires_docker
+    async def test_manager_miss_on_healthy_backends_stays_none(self, minio, tmp_path):
+        bucket = f"cache-{uuid.uuid4().hex[:8]}"
+        manager = _manager(
+            [_fs_backend_dict(tmp_path / "l1"), _s3_backend_dict(minio, bucket)]
+        )
+        cache = PipelineArtifactCache(manager, ttl=3600, profile="prof")
+
+        assert await cache.get_transcript(VIDEO, model_size="base") is None
+        assert manager._stats == {"hits": 0, "misses": 1, "sets": 0, "deletes": 0}

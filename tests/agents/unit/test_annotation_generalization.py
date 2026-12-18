@@ -207,6 +207,7 @@ class TestSpanAnalysisReadsCanonicalSlots:
         assert request.chosen_agent == "video_search"
         assert request.routing_confidence == pytest.approx(0.2)
         assert request.agent_type == "routing"
+        assert request.tenant_id == "t:t"
 
     def test_legacy_routing_attributes_still_analyzed(self):
         agent = self._agent()

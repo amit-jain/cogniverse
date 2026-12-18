@@ -16,7 +16,7 @@ from cogniverse_core.common.models.model_loaders import (
 _REMOTE_ONLY_SUBSTRINGS = (
     "ColQwen3/Tomoro models are remote-only",
     "inference_service_url",
-    "transformers>=4.57",
+    "They have no in-process loader.",
 )
 
 _MISSING_PYLATE_MESSAGE = (
@@ -116,12 +116,11 @@ class TestColBERTModelLoaderMissingPylate:
 
 @pytest.mark.unit
 class TestColQwen3RemoteOnlyGuard:
-    """ColQwen3/Tomoro (model_type ``qwen3_vl``) has no local in-process
-    loader: the pinned transformers (4.56.2, capped by pylate) lacks
-    ``qwen3_vl`` support and colpali_engine mis-maps it to ``idefics3``,
-    so a local load crashes with a bare ``KeyError: 'qwen3_vl_text'``.
-    The loaders must turn that into a clear remote-only RuntimeError that
-    tells the operator to serve via vLLM and set ``inference_service_url``.
+    """ColQwen3/Tomoro (model_type ``qwen3_vl``) is served by vLLM only and
+    has no in-process loader. The loaders raise a clear remote-only
+    RuntimeError that tells the operator to serve via vLLM and set
+    ``inference_service_url``, including when a local load fails with the
+    ``qwen3_vl`` architecture signature.
     """
 
     @pytest.fixture(autouse=True)
@@ -624,34 +623,40 @@ class TestGlinerDevice:
 
 
 @pytest.mark.unit
+def _serve_sidecar(handler_fn):
+    """A real HTTP server answering every POST with ``handler_fn(path, body,
+    authorization) -> (status, payload_bytes)``."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length)
+            status, payload = handler_fn(
+                self.path,
+                body,
+                self.headers.get("Authorization"),
+            )
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
 class TestRemoteGlinerClientHTTPContract:
     """Exercise RemoteGlinerClient against a real sidecar-shaped HTTP server."""
 
     def _serve(self, handler_fn):
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        class _Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", 0))
-                body = self.rfile.read(length)
-                status, payload = handler_fn(
-                    self.path,
-                    body,
-                    self.headers.get("Authorization"),
-                )
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def log_message(self, *a):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        return server, f"http://127.0.0.1:{server.server_address[1]}"
+        return _serve_sidecar(handler_fn)
 
     def test_entities_round_trip_with_exact_request_payload(self):
         import json
@@ -1231,12 +1236,19 @@ def test_specialized_modal_loaders_use_environment_credential(
         {
             "model_loader": loader_name,
             "remote_inference_url": f"https://{loader_name}.modal.run",
+            **(
+                {"voice_detection_url": "https://clap-embed.modal.run"}
+                if loader_name == "whisper"
+                else {}
+            ),
         },
     )
 
     model, _ = loader.load_model()
 
     assert model.session.headers["Authorization"] == f"Bearer {token}"
+    if loader_name == "whisper":
+        assert dict(loader._voice_headers) == {"Authorization": f"Bearer {token}"}
 
 
 def test_remote_model_cache_isolates_custom_credentials():
@@ -1815,5 +1827,446 @@ def test_colpali_processor_loads_its_pinned_revision(
         ("model", model_name),
         ("processor", model_name),
     ]
-    assert set(calls[0][2]) == {"torch_dtype"}
+    assert set(calls[0][2]) == {"dtype"}
     assert calls[1][2] == {"revision": processor_revision}
+
+
+GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
+ROUTER_LABELS = {
+    "video": "Videos: recordings with motion over time",
+    "image": "Photos and images: single still pictures",
+}
+# The served sidecar's answer for these two texts (recorded shape).
+GLICLASS_PREDICTIONS = [
+    {"video": 0.945, "image": 0.055},
+    {"video": 0.042, "image": 0.958},
+]
+
+
+def _gliclass_answers(answers, model=GLICLASS_MODEL):
+    """The service's reply holding ``answers``, ``(predictions, adapter_id)``
+    per question."""
+    import json
+
+    return json.dumps(
+        {
+            "answers": [
+                {"predictions": predictions, "adapter_id": adapter_id}
+                for predictions, adapter_id in answers
+            ],
+            "model": model,
+            "model_revision": "885af1af8a07edf4ed34df83ca0d995ed8201283",
+        }
+    ).encode()
+
+
+def _gliclass_answer(adapter_id=None, predictions=None, model=GLICLASS_MODEL):
+    return _gliclass_answers(
+        [(GLICLASS_PREDICTIONS if predictions is None else predictions, adapter_id)],
+        model,
+    )
+
+
+class TestRemoteGliclassClientHTTPContract:
+    """Exercise RemoteGliclassClient against a real sidecar-shaped HTTP server."""
+
+    TEXTS = ["search: man lifting", "search: a yellow t"]
+
+    def test_scores_round_trip_with_the_exact_request(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        seen = {}
+
+        def handler(path, body, authorization):
+            seen.update(path=path, payload=json.loads(body), auth=authorization)
+            return 200, _gliclass_answer()
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                self.TEXTS, "Which collection?", ROUTER_LABELS
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == {
+            "path": "/classify",
+            "payload": {
+                "queries": self.TEXTS,
+                "questions": [
+                    {
+                        "instruction": "Which collection?",
+                        "labels": ROUTER_LABELS,
+                        "adapter": None,
+                    }
+                ],
+                "model": GLICLASS_MODEL,
+            },
+            "auth": None,
+        }
+        assert scores == GLICLASS_PREDICTIONS
+
+    STEPS_LABELS = {"one": "One search", "several": "Several steps"}
+    STEPS_PREDICTIONS = [
+        {"one": 0.9, "several": 0.1},
+        {"one": 0.2, "several": 0.8},
+    ]
+
+    def test_two_questions_go_in_one_request_and_come_back_in_order(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GliclassQuestion,
+            RemoteGliclassClient,
+        )
+
+        seen = []
+
+        def handler(path, body, authorization):
+            seen.append(json.loads(body))
+            return 200, _gliclass_answers(
+                [(GLICLASS_PREDICTIONS, "tenant-a-v3"), (self.STEPS_PREDICTIONS, None)]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            answers = RemoteGliclassClient(url, GLICLASS_MODEL).classify_questions(
+                self.TEXTS,
+                [
+                    GliclassQuestion(
+                        "Which collection?",
+                        ROUTER_LABELS,
+                        ("tenant-a-v3", "s3://router-adapters/tenant-a/v3"),
+                    ),
+                    GliclassQuestion("One or several?", self.STEPS_LABELS),
+                ],
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == [
+            {
+                "queries": self.TEXTS,
+                "questions": [
+                    {
+                        "instruction": "Which collection?",
+                        "labels": ROUTER_LABELS,
+                        "adapter": {
+                            "id": "tenant-a-v3",
+                            "uri": "s3://router-adapters/tenant-a/v3",
+                        },
+                    },
+                    {
+                        "instruction": "One or several?",
+                        "labels": self.STEPS_LABELS,
+                        "adapter": None,
+                    },
+                ],
+                "model": GLICLASS_MODEL,
+            }
+        ]
+        assert answers == [GLICLASS_PREDICTIONS, self.STEPS_PREDICTIONS]
+
+    def test_a_long_list_carries_every_question_in_each_request(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GliclassQuestion,
+            RemoteGliclassClient,
+        )
+
+        texts = [f"search: query {i}" for i in range(17)]
+        seen = []
+
+        def handler(path, body, authorization):
+            request = json.loads(body)
+            seen.append(
+                (request["queries"], [q["instruction"] for q in request["questions"]])
+            )
+            positions = [int(q.rsplit(" ", 1)[1]) for q in request["queries"]]
+            return 200, _gliclass_answers(
+                [
+                    ([{"video": i / 100, "image": 0.5} for i in positions], None),
+                    ([{"one": 0.5, "several": i / 100} for i in positions], None),
+                ]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            answers = RemoteGliclassClient(url, GLICLASS_MODEL).classify_questions(
+                texts,
+                [
+                    GliclassQuestion("Which collection?", ROUTER_LABELS),
+                    GliclassQuestion("One or several?", self.STEPS_LABELS),
+                ],
+            )
+        finally:
+            server.shutdown()
+
+        both = ["Which collection?", "One or several?"]
+        assert seen == [(texts[0:16], both), (texts[16:17], both)]
+        assert answers == [
+            [{"video": i / 100, "image": 0.5} for i in range(17)],
+            [{"one": 0.5, "several": i / 100} for i in range(17)],
+        ]
+
+    def test_long_texts_go_in_requests_under_the_character_limit(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GLICLASS_MAX_CHARS_PER_REQUEST,
+            RemoteGliclassClient,
+        )
+
+        assert GLICLASS_MAX_CHARS_PER_REQUEST == 4000
+        # 1500 + 1500 fit one request; the third would make 4500; the 4001
+        # one goes alone; the last two fit together again.
+        lengths = [1500, 1500, 1500, 4001, 10, 20]
+        texts = [f"{i} ".ljust(n, "x") for i, n in enumerate(lengths)]
+        seen = []
+
+        def handler(path, body, authorization):
+            queries = json.loads(body)["queries"]
+            seen.append([int(q.split(" ", 1)[0]) for q in queries])
+            return 200, _gliclass_answer(
+                predictions=[
+                    {"video": int(q.split(" ", 1)[0]) / 100, "image": 0.5}
+                    for q in queries
+                ]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                texts, "Which collection?", ROUTER_LABELS
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == [[0, 1], [2], [3], [4, 5]]
+        assert scores == [{"video": i / 100, "image": 0.5} for i in range(6)]
+
+    def test_a_long_list_goes_in_requests_of_sixteen_answered_in_order(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        texts = [f"search: query {i}" for i in range(40)]
+        seen = []
+
+        def handler(path, body, authorization):
+            queries = json.loads(body)["queries"]
+            seen.append(queries)
+            # Each text's video score carries its position, so order shows.
+            return 200, _gliclass_answer(
+                predictions=[
+                    {"video": int(q.rsplit(" ", 1)[1]) / 100, "image": 0.5}
+                    for q in queries
+                ]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                texts, "Which collection?", ROUTER_LABELS
+            )
+        finally:
+            server.shutdown()
+
+        assert seen == [texts[0:16], texts[16:32], texts[32:40]]
+        assert scores == [{"video": i / 100, "image": 0.5} for i in range(40)]
+
+    def test_a_failed_chunk_raises_instead_of_returning_part_of_the_list(self):
+        import json
+
+        import requests
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        calls = []
+
+        def handler(path, body, authorization):
+            calls.append(len(json.loads(body)["queries"]))
+            if len(calls) == 2:
+                return 503, b'{"detail": "gliclass: restarting"}'
+            return 200, _gliclass_answer(
+                predictions=[{"video": 0.5, "image": 0.5}] * calls[-1]
+            )
+
+        server, url = _serve_sidecar(handler)
+        try:
+            with pytest.raises(requests.HTTPError) as caught:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    [f"search: q{i}" for i in range(40)],
+                    "Which collection?",
+                    ROUTER_LABELS,
+                )
+        finally:
+            server.shutdown()
+
+        assert (calls, caught.value.response.status_code) == ([16, 16], 503)
+
+    def test_an_adapter_is_named_in_the_request_and_echoed_in_the_answer(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        seen = {}
+
+        def handler(path, body, authorization):
+            (question,) = json.loads(body)["questions"]
+            seen["adapter"] = question["adapter"]
+            return 200, _gliclass_answer(adapter_id="tenant-a-v3")
+
+        server, url = _serve_sidecar(handler)
+        try:
+            scores = RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                self.TEXTS,
+                "Which collection?",
+                ROUTER_LABELS,
+                adapter=("tenant-a-v3", "s3://router-adapters/tenant-a/v3"),
+            )
+        finally:
+            server.shutdown()
+
+        assert seen["adapter"] == {
+            "id": "tenant-a-v3",
+            "uri": "s3://router-adapters/tenant-a/v3",
+        }
+        assert scores == GLICLASS_PREDICTIONS
+
+    def test_an_unloadable_adapter_raises_the_named_error(self):
+        import json
+
+        from cogniverse_core.common.models.model_loaders import (
+            GliclassAdapterUnavailable,
+            RemoteGliclassClient,
+        )
+
+        def handler(path, body, authorization):
+            return 424, json.dumps(
+                {
+                    "error": "adapter_unavailable",
+                    "adapter_id": "tenant-a-v3",
+                    "adapter_uri": "s3://router-adapters/tenant-a/v3",
+                    "reason": "FileNotFoundError: no objects under s3://router-adapters/tenant-a/v3",
+                }
+            ).encode()
+
+        server, url = _serve_sidecar(handler)
+        try:
+            with pytest.raises(GliclassAdapterUnavailable) as caught:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    self.TEXTS,
+                    "Which collection?",
+                    ROUTER_LABELS,
+                    adapter=("tenant-a-v3", "s3://router-adapters/tenant-a/v3"),
+                )
+        finally:
+            server.shutdown()
+
+        assert (
+            caught.value.adapter_id,
+            caught.value.adapter_uri,
+            caught.value.reason,
+        ) == (
+            "tenant-a-v3",
+            "s3://router-adapters/tenant-a/v3",
+            "FileNotFoundError: no objects under s3://router-adapters/tenant-a/v3",
+        )
+
+    @pytest.mark.parametrize(
+        "answer, message",
+        [
+            (
+                lambda: _gliclass_answer(model="other/model"),
+                "names model 'other/model', not 'knowledgator/gliclass-v4-edge'",
+            ),
+            (
+                lambda: _gliclass_answer(adapter_id="tenant-b"),
+                "answer 0 names adapter 'tenant-b', not None",
+            ),
+            (
+                lambda: _gliclass_answers([(GLICLASS_PREDICTIONS, None)] * 2),
+                "must hold one answer per question (1)",
+            ),
+            (
+                lambda: _gliclass_answer(predictions=GLICLASS_PREDICTIONS[:1]),
+                "answer 0 must hold one prediction per text (2)",
+            ),
+            (
+                lambda: _gliclass_answer(
+                    predictions=[{"image": 0.1, "video": 0.9}, GLICLASS_PREDICTIONS[1]]
+                ),
+                "answer 0 prediction 0 must have exactly the labels ['video', 'image']",
+            ),
+            (
+                lambda: _gliclass_answer(
+                    predictions=[{"video": True, "image": 0.1}, GLICLASS_PREDICTIONS[1]]
+                ),
+                "answer 0 prediction 0 label 'video' must be a number",
+            ),
+        ],
+        ids=["model", "adapter", "answers", "count", "labels", "value"],
+    )
+    def test_an_answer_the_router_cannot_use_is_refused(self, answer, message):
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        server, url = _serve_sidecar(lambda path, body, auth: (200, answer()))
+        try:
+            with pytest.raises(ValueError) as caught:
+                RemoteGliclassClient(url, GLICLASS_MODEL).classify(
+                    self.TEXTS, "Which collection?", ROUTER_LABELS
+                )
+        finally:
+            server.shutdown()
+
+        assert str(caught.value) == (
+            f"Remote GLiClass response from {url}/classify {message}"
+        )
+
+    def test_a_service_that_is_down_raises_the_transport_error(self):
+        import requests
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        client = RemoteGliclassClient("http://127.0.0.1:29071", GLICLASS_MODEL)
+
+        with pytest.raises(requests.ConnectionError):
+            client.classify(self.TEXTS, "Which collection?", ROUTER_LABELS)
+
+    def test_concurrent_requests_each_get_their_own_scores(self):
+        import json
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+        def handler(path, body, authorization):
+            index = int(json.loads(body)["queries"][0].removeprefix("search: q"))
+            share = index / 10
+            return 200, _gliclass_answer(
+                predictions=[{"video": share, "image": 1 - share}]
+            )
+
+        server, url = _serve_sidecar(handler)
+        client = RemoteGliclassClient(url, GLICLASS_MODEL)
+        barrier = threading.Barrier(8)
+
+        def classify(index):
+            barrier.wait(timeout=5)
+            return client.classify(
+                [f"search: q{index}"], "Which collection?", ROUTER_LABELS
+            )
+
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                answers = list(pool.map(classify, range(8)))
+        finally:
+            server.shutdown()
+
+        assert answers == [
+            [{"video": index / 10, "image": 1 - index / 10}] for index in range(8)
+        ]

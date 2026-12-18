@@ -57,14 +57,14 @@ spec:
       - name: semantic-router
         image: "{{ .Values.semanticRouter.router.image.repository }}{{ if .Values.semanticRouter.router.image.digest }}@{{ .Values.semanticRouter.router.image.digest }}{{ else }}:{{ .Values.semanticRouter.router.image.tag }}{{ end }}"
         imagePullPolicy: {{ .Values.semanticRouter.router.image.pullPolicy }}
-        # The entrypoint reads its config from the CMD arg (default
-        # /app/config.yaml); override it to the mounted file.
+        # The entrypoint loads the config file named by its argument; with no
+        # argument it runs the config built into the image.
         args: ["/app/config.yaml"]
         env:
         - name: HF_HOME
           value: /models-cache
-        # Optional HF token speeds up gated model pulls; the pod still starts
-        # when the synced secret is absent.
+        # Optional HF token for a gated model's tokenizer download; the pod
+        # still starts when the synced secret is absent.
         - name: HF_TOKEN
           valueFrom:
             secretKeyRef:
@@ -76,9 +76,7 @@ spec:
           containerPort: {{ int .Values.semanticRouter.router.grpcPort }}
         - name: metrics
           containerPort: {{ int .Values.semanticRouter.router.metricsPort }}
-        # First boot downloads the classifier bundle into the cache PVC. On a
-        # shared development host, concurrent model pulls have exceeded 15m,
-        # so cold start gets a 30m budget before liveness/readiness apply.
+        # Liveness and readiness apply once /metrics first answers.
         startupProbe:
           httpGet:
             path: /metrics
@@ -106,8 +104,8 @@ spec:
         - name: models-cache
           mountPath: /models-cache
           subPath: hf
-        # The router's Go downloader writes to models/<name> relative to its
-        # workdir and ignores HF_HOME, so this path carries the weights.
+        # The router downloads each served model's tokenizer to
+        # models/tokenizers/<model id> relative to its workdir.
         - name: models-cache
           mountPath: /app/models
           subPath: models

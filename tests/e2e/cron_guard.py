@@ -1,9 +1,14 @@
-"""Session guard for e2e CronWorkflows.
+"""Session guard for e2e CronWorkflows and the quality monitor's triggers.
 
 Each e2e session owns a UUID token. CronWorkflows that this session suspends
 carry ``cogniverse.io/e2e-suspended=<token>`` so teardown can restore exactly
 those workflows, and a later run can clear stale annotations from a prior
 session before touching anything else.
+
+The quality monitor runs continuously rather than on a schedule, so a session
+holds its triggers instead: ``optimization_cli`` in the runtime pod records a
+hold under the session's own holder, which lapses on its own if the session
+never releases it.
 """
 
 from __future__ import annotations
@@ -20,6 +25,9 @@ from tests.e2e import cluster
 
 CRON_NAMESPACE = "cogniverse"
 E2E_SUSPENDED_ANNOTATION = "cogniverse.io/e2e-suspended"
+RUNTIME_DEPLOYMENT = "deploy/cogniverse-runtime"
+SESSION_TRIGGER_HOLD_SECONDS = 12 * 3600
+_TRIGGER_HOLD_CLI_TIMEOUT_S = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,14 +51,16 @@ def new_session_token() -> str:
     return uuid.uuid4().hex
 
 
-def _run_kubectl(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+def _run_kubectl(
+    args: Sequence[str], timeout: float = 30
+) -> subprocess.CompletedProcess[str]:
     command = ["kubectl", "--context", cluster.KUBECTL_CONTEXT, *args]
     try:
         return subprocess.run(
             command,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(
@@ -260,6 +270,66 @@ def suspend_cronworkflows_for_session(
     return CronSuspendResult(tuple(restore_names), tuple(failures))
 
 
+def _trigger_hold_cli(*args: str) -> dict:
+    """``optimization_cli`` in the runtime pod, as an operator runs it; its
+    final document."""
+    result = _run_kubectl(
+        [
+            "exec",
+            "-n",
+            CRON_NAMESPACE,
+            RUNTIME_DEPLOYMENT,
+            "-c",
+            "runtime",
+            "--",
+            "python",
+            "-m",
+            "cogniverse_runtime.optimization_cli",
+            *args,
+        ],
+        timeout=_TRIGGER_HOLD_CLI_TIMEOUT_S,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"optimization_cli {' '.join(args)} failed: rc={result.returncode} "
+            f"stderr={(result.stderr or '').strip()[-1500:]!r}"
+        )
+    return json.loads(result.stdout)
+
+
+def hold_quality_triggers(holder: str, seconds: int) -> dict:
+    """Hold the quality monitor's triggers for ``holder`` over the next
+    ``seconds``; the CLI's document, which reads the hold back."""
+    document = _trigger_hold_cli(
+        "--mode",
+        "hold-quality-triggers",
+        "--holder",
+        holder,
+        "--hold-seconds",
+        str(seconds),
+    )
+    held = {"holder": holder, "until": document.get("until")}
+    if document.get("status") != "success" or held not in document.get("holds", []):
+        raise RuntimeError(f"the hold of {holder} does not stand: {document}")
+    return document
+
+
+def release_quality_triggers(holder: str) -> dict:
+    """Release ``holder``'s hold on the quality monitor's triggers."""
+    document = _trigger_hold_cli(
+        "--mode", "release-quality-triggers", "--holder", holder
+    )
+    if document.get("status") != "success" or any(
+        hold.get("holder") == holder for hold in document.get("holds", [])
+    ):
+        raise RuntimeError(f"the hold of {holder} still stands: {document}")
+    return document
+
+
+def session_trigger_holder(token: str) -> str:
+    return f"e2e-session-{token}"
+
+
 _CRON_SESSION_TOKEN: str | None = None
 
 
@@ -288,7 +358,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.e2e.cron_guard")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("restore-stale", help="restore stale CronWorkflows")
+    hold = subparsers.add_parser(
+        "hold-quality-triggers", help="hold the quality monitor's triggers"
+    )
+    hold.add_argument("--holder", required=True)
+    hold.add_argument("--seconds", type=int, required=True)
+    release = subparsers.add_parser(
+        "release-quality-triggers", help="release a hold on its triggers"
+    )
+    release.add_argument("--holder", required=True)
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command in ("hold-quality-triggers", "release-quality-triggers"):
+        try:
+            document = (
+                hold_quality_triggers(args.holder, args.seconds)
+                if args.command == "hold-quality-triggers"
+                else release_quality_triggers(args.holder)
+            )
+        except RuntimeError as exc:
+            print(f"{args.command} failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(document))
+        return 0
 
     if args.command == "restore-stale":
         result = restore_stale_cronworkflows(new_session_token())

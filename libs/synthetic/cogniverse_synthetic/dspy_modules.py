@@ -16,6 +16,7 @@ import dspy
 from cogniverse_synthetic.dspy_signatures import (
     GenerateEntityQuery,
     RegenerateSyntheticExample,
+    WriteRouterQueries,
 )
 
 logger = logging.getLogger(__name__)
@@ -231,3 +232,17 @@ class ValidatedEntityQueryGenerator(dspy.Module):
             f"{self.max_retries} {attempt_label} for entities: "
             + ", ".join(entity_list)
         )
+
+
+async def dspy_router_query_writer(medium: str, content: str) -> dict[str, str]:
+    """Write one query per kind for an item with the LM of the active
+    ``dspy.context``."""
+    prediction = await dspy.Predict(WriteRouterQueries).acall(
+        medium=medium, content=content
+    )
+    return {
+        "question": prediction.question,
+        "short_phrase": prediction.short_phrase,
+        "request": prediction.request,
+        "description": prediction.description,
+    }

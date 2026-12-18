@@ -11,14 +11,17 @@ from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+import yaml
 from click.testing import CliRunner
 from cogniverse_cli.cluster import CLUSTER_NAME, get_install_commands
+from cogniverse_cli.images import LLM_STUDENT_SERVICE
 from cogniverse_cli.main import (
     SERVICE_ENDPOINTS,
     SERVICE_HEALTH_URLS,
-    _probe_host_llm,
     cli,
 )
+
+from cogniverse_foundation.inference_specs import INFERENCE_SERVICE_SPECS
 
 TEST_IMAGE_VERSIONS = {
     "runtime": "0.1.dev91+gaaa111aaa",
@@ -110,7 +113,7 @@ def _cluster_state(host_port: int) -> dict:
                 "name": "k3d-cogniverse-serverlb",
                 "role": "loadbalancer",
                 "portMappings": {
-                    "11434/tcp": [{"HostIp": "", "HostPort": str(host_port)}]
+                    "28000/tcp": [{"HostIp": "", "HostPort": str(host_port)}]
                 },
                 "State": {"Running": False},
                 "Networks": [],
@@ -157,6 +160,7 @@ class TestCli:
         assert "--llm" in result.output
         assert "--llm-url" in result.output
         assert "--image-source" in result.output
+        assert "--llm [builtin|external]" in result.output
 
     def test_logs_help(self) -> None:
         """logs --help shows the service argument choices."""
@@ -165,27 +169,6 @@ class TestCli:
         assert result.exit_code == 0
         for svc in ("runtime", "web", "vespa", "phoenix", "llm", "argo"):
             assert svc in result.output
-
-
-class TestProbeHostLlm:
-    """Tests for :func:`_probe_host_llm`."""
-
-    @patch("cogniverse_cli.main.httpx.get")
-    def test_probe_host_llm_healthy(self, mock_get: MagicMock) -> None:
-        """Returns True when Host LLM responds with HTTP 200."""
-        mock_get.return_value = MagicMock(status_code=200)
-        assert _probe_host_llm() is True
-
-    @patch("cogniverse_cli.main.httpx.get", side_effect=OSError("refused"))
-    def test_probe_host_llm_connection_error(self, mock_get: MagicMock) -> None:
-        """Returns False when Host LLM is unreachable."""
-        assert _probe_host_llm() is False
-
-    @patch("cogniverse_cli.main.httpx.get")
-    def test_probe_host_llm_non_200(self, mock_get: MagicMock) -> None:
-        """Returns False when Host LLM returns a non-200 status."""
-        mock_get.return_value = MagicMock(status_code=500)
-        assert _probe_host_llm() is False
 
 
 class TestUpCommand:
@@ -242,7 +225,7 @@ class TestUpCommand:
     @patch("cogniverse_cli.config.get_values_file", return_value=Path("/v.yaml"))
     @patch("cogniverse_cli.main.get_chart_path", return_value=Path("/chart"))
     @patch("cogniverse_cli.main.get_workflows_path", return_value=Path("/wf"))
-    @patch("cogniverse_cli.main._probe_host_llm", return_value=False)
+    @patch("cogniverse_cli.main.detect_torch_backend", return_value="rocm")
     @patch("cogniverse_cli.main.has_workspace_source", return_value=False)
     @patch("cogniverse_cli.main.resolve_project_root", return_value=Path("/root"))
     @patch("cogniverse_cli.main.discover_cluster_name", return_value=CLUSTER_NAME)
@@ -257,7 +240,7 @@ class TestUpCommand:
         mock_cluster: MagicMock,
         mock_root: MagicMock,
         mock_ws: MagicMock,
-        mock_probe: MagicMock,
+        mock_backend: MagicMock,
         mock_wf_path: MagicMock,
         mock_chart: MagicMock,
         mock_values: MagicMock,
@@ -269,7 +252,8 @@ class TestUpCommand:
         mock_deploy_wf: MagicMock,
         mock_status: MagicMock,
     ) -> None:
-        """Full up flow in k3d mode with builtin LLM (auto, no host LLM)."""
+        """Full up flow in k3d mode with the default builtin LLM: the chart's
+        in-cluster student serves the chat model, so no LLM key is set."""
         runner = CliRunner()
         result = runner.invoke(cli, ["up"])
         assert result.exit_code == 0
@@ -283,8 +267,13 @@ class TestUpCommand:
         assert [key for key in set_vals if key.endswith(".backend")] == [
             "runtime.backend"
         ]
-        assert "llm.builtin.enabled" not in set_vals
-        assert "llm.external.enabled" not in set_vals
+        assert set_vals == {
+            "runtime.sandbox.enabled": "true",
+            "runtime.sandbox.inCluster.enabled": "true",
+            "argo-workflows.crds.install": "false",
+            "runtime.backend": "rocm",
+        }
+        assert mock_pull.call_args.kwargs == {"skip_llm_student": False}
 
     @patch("cogniverse_cli.main._print_status_table")
     @patch("cogniverse_cli.main.deploy_workflow_templates")
@@ -296,7 +285,6 @@ class TestUpCommand:
     @patch("cogniverse_cli.config.get_values_file", return_value=Path("/v.yaml"))
     @patch("cogniverse_cli.main.get_chart_path", return_value=Path("/chart"))
     @patch("cogniverse_cli.main.get_workflows_path", return_value=Path("/wf"))
-    @patch("cogniverse_cli.main._probe_host_llm", return_value=False)
     @patch("cogniverse_cli.main.has_workspace_source", return_value=False)
     @patch("cogniverse_cli.main.resolve_project_root", return_value=Path("/root"))
     @patch("cogniverse_cli.main.discover_cluster_name", return_value=CLUSTER_NAME)
@@ -311,7 +299,6 @@ class TestUpCommand:
         mock_cluster: MagicMock,
         mock_root: MagicMock,
         mock_ws: MagicMock,
-        mock_probe: MagicMock,
         mock_wf_path: MagicMock,
         mock_chart: MagicMock,
         mock_values: MagicMock,
@@ -345,14 +332,14 @@ class TestUpCommand:
     @patch("cogniverse_cli.config.get_values_file", return_value=Path("/v.yaml"))
     @patch("cogniverse_cli.main.get_chart_path", return_value=Path("/chart"))
     @patch("cogniverse_cli.main.get_workflows_path", return_value=Path("/wf"))
-    @patch("cogniverse_cli.main._probe_host_llm", return_value=True)
+    @patch("cogniverse_cli.main.detect_torch_backend", return_value="cpu")
     @patch("cogniverse_cli.main.has_workspace_source", return_value=False)
     @patch("cogniverse_cli.main.resolve_project_root", return_value=Path("/root"))
     @patch("cogniverse_cli.main.discover_cluster_name", return_value=CLUSTER_NAME)
     @patch("cogniverse_cli.main.check_prerequisites", return_value=[])
     @patch("cogniverse_cli.main.has_existing_k8s", return_value=False)
     @patch("cogniverse_cli.main.start_port_forwards")
-    def test_up_k3d_auto_detects_host_llm(
+    def test_up_k3d_external_llm_sets_exact_overrides(
         self,
         mock_start_pf: MagicMock,
         mock_k8s: MagicMock,
@@ -360,7 +347,7 @@ class TestUpCommand:
         mock_cluster: MagicMock,
         mock_root: MagicMock,
         mock_ws: MagicMock,
-        mock_probe: MagicMock,
+        mock_backend: MagicMock,
         mock_wf_path: MagicMock,
         mock_chart: MagicMock,
         mock_values: MagicMock,
@@ -372,21 +359,64 @@ class TestUpCommand:
         mock_deploy_wf: MagicMock,
         mock_status: MagicMock,
     ) -> None:
-        """When auto-detect finds host LLM on k3d, LLM overrides point at
-        the k3d-side host alias."""
-        runner = CliRunner()
-        result = runner.invoke(cli, ["up"])
-        assert result.exit_code == 0
-        call_kwargs = mock_helm.call_args
-        set_vals = (
-            call_kwargs[1].get("set_values") or call_kwargs[0][2]
-            if len(call_kwargs[0]) > 2
-            else call_kwargs[1].get("set_values")
+        """--llm external points the runtime at --llm-url, disables the
+        in-cluster student, and leaves the student's image out of the
+        pre-pull."""
+        result = CliRunner().invoke(
+            cli, ["up", "--llm", "external", "--llm-url", "http://gpu-box:8000/v1"]
         )
-        assert set_vals is not None
-        assert set_vals["llm.builtin.enabled"] == "false"
-        assert set_vals["llm.external.enabled"] == "true"
-        assert "host.k3d.internal" in set_vals["llm.external.url"]
+        assert result.exit_code == 0, result.output
+        set_vals = mock_helm.call_args.kwargs["set_values"]
+        assert set_vals == {
+            "runtime.primaryLLM.apiBase": "http://gpu-box:8000/v1",
+            "inference.vllm_llm_student.enabled": "false",
+            "runtime.sandbox.enabled": "true",
+            "runtime.sandbox.inCluster.enabled": "true",
+            "argo-workflows.crds.install": "false",
+            "runtime.backend": "cpu",
+        }
+        assert mock_pull.call_args.kwargs == {"skip_llm_student": True}
+        assert mock_wait.call_args_list == [
+            call(url, timeout=60, interval=5) for url in SERVICE_HEALTH_URLS.values()
+        ]
+
+    # Argument errors must stop ``up`` before its first cluster call; the
+    # guard turns a regression into a failure instead of a real deploy.
+    _PAST_VALIDATION = AssertionError("up ran past argument validation")
+
+    @patch("cogniverse_cli.main.discover_cluster_name", side_effect=_PAST_VALIDATION)
+    def test_up_external_llm_requires_url(self, mock_discover: MagicMock) -> None:
+        """--llm external without --llm-url is a usage error raised before
+        the cluster is inspected or anything is deployed."""
+        result = CliRunner().invoke(cli, ["up", "--llm", "external"])
+        assert result.exit_code == 2
+        assert result.output.splitlines()[-1] == (
+            "Error: --llm-url is required with --llm external."
+        )
+        mock_discover.assert_not_called()
+
+    @patch("cogniverse_cli.main.discover_cluster_name", side_effect=_PAST_VALIDATION)
+    def test_up_llm_url_without_external_is_rejected(
+        self, mock_discover: MagicMock
+    ) -> None:
+        """--llm-url with the builtin student would be silently dropped, so it
+        is a usage error instead."""
+        result = CliRunner().invoke(cli, ["up", "--llm-url", "http://gpu-box:8000/v1"])
+        assert result.exit_code == 2
+        assert result.output.splitlines()[-1] == (
+            "Error: --llm-url requires --llm external."
+        )
+        mock_discover.assert_not_called()
+
+    @patch("cogniverse_cli.main.discover_cluster_name", side_effect=_PAST_VALIDATION)
+    def test_up_rejects_the_auto_llm_mode(self, mock_discover: MagicMock) -> None:
+        """Only builtin and external are LLM modes; there is no host probe."""
+        result = CliRunner().invoke(cli, ["up", "--llm", "auto"])
+        assert result.exit_code == 2
+        assert result.output.splitlines()[-1] == (
+            "Error: Invalid value for '--llm': 'auto' is not one of "
+            "'builtin', 'external'."
+        )
 
     @patch("cogniverse_cli.main._print_status_table")
     @patch("cogniverse_cli.main._print_status_table")
@@ -485,9 +515,6 @@ class TestUpCommand:
                 )
             )
             stack.enter_context(
-                patch("cogniverse_cli.main._probe_host_llm", return_value=False)
-            )
-            stack.enter_context(
                 patch("cogniverse_cli.main.has_workspace_source", return_value=False)
             )
             stack.enter_context(
@@ -533,7 +560,7 @@ class TestUpCommand:
             call(
                 f"{CLUSTER_NAME}-e2e",
                 [Path("/chart/values.yaml"), Path("/v.yaml")],
-                skip_llm=False,
+                skip_llm_student=False,
             )
         ]
         m["helm"].assert_called_once()
@@ -553,28 +580,9 @@ class TestUpCommand:
             call(
                 f"{CLUSTER_NAME}-e2e",
                 [Path("/chart/values.yaml"), Path("/v.yaml"), overlay],
-                skip_llm=False,
+                skip_llm_student=False,
             )
         ]
-
-    @patch("cogniverse_cli.main.has_workspace_source", return_value=False)
-    @patch("cogniverse_cli.main.resolve_project_root", return_value=Path("/root"))
-    @patch("cogniverse_cli.main.discover_cluster_name", return_value=None)
-    @patch("cogniverse_cli.main.check_prerequisites", return_value=[])
-    @patch("cogniverse_cli.main.has_existing_k8s", return_value=True)
-    def test_up_external_llm_requires_url_on_existing_k8s(
-        self,
-        mock_k8s: MagicMock,
-        mock_prereq: MagicMock,
-        mock_cluster: MagicMock,
-        mock_root: MagicMock,
-        mock_ws: MagicMock,
-    ) -> None:
-        """--llm=external without --llm-url on existing K8s exits with error."""
-        runner = CliRunner()
-        result = runner.invoke(cli, ["up", "--llm", "external"])
-        assert result.exit_code != 0
-        assert "--llm-url is required" in result.output
 
     def test_up_refuses_ambiguous_cluster_inventory(self) -> None:
         import contextlib
@@ -611,9 +619,6 @@ class TestUpCommand:
                 patch(
                     "cogniverse_cli.main.get_workflows_path", return_value=Path("/wf")
                 )
-            )
-            stack.enter_context(
-                patch("cogniverse_cli.main._probe_host_llm", return_value=False)
             )
             stack.enter_context(
                 patch("cogniverse_cli.main.has_workspace_source", return_value=False)
@@ -667,7 +672,6 @@ class TestUpCommand:
     @patch("cogniverse_cli.config.get_values_file", return_value=Path("/v.yaml"))
     @patch("cogniverse_cli.main.get_chart_path", return_value=Path("/chart"))
     @patch("cogniverse_cli.main.get_workflows_path", return_value=Path("/wf"))
-    @patch("cogniverse_cli.main._probe_host_llm", return_value=False)
     @patch("cogniverse_cli.main.has_workspace_source", return_value=False)
     @patch("cogniverse_cli.main.resolve_project_root", return_value=Path("/root"))
     @patch("cogniverse_cli.main.discover_cluster_name", return_value=CLUSTER_NAME)
@@ -680,7 +684,6 @@ class TestUpCommand:
         mock_cluster: MagicMock,
         mock_root: MagicMock,
         mock_ws: MagicMock,
-        mock_probe: MagicMock,
         mock_wf_path: MagicMock,
         mock_chart: MagicMock,
         mock_values: MagicMock,
@@ -710,19 +713,19 @@ class TestUpCommand:
             patch(
                 "cogniverse_cli.main.resolve_project_root", return_value=Path("/root")
             ),
-            patch("cogniverse_cli.main._probe_host_llm", return_value=False),
             patch(
                 "cogniverse_cli.main.create_cluster",
                 side_effect=ClusterStartError(
                     "Could not pin CoreDNS upstreams for k3d cluster 'cogniverse'"
                 ),
-            ),
+            ) as mock_create,
         ):
             result = CliRunner().invoke(cli, ["up"])
 
         assert result.exit_code == 1
         assert "Could not pin CoreDNS upstreams" in result.output
         assert "Traceback" not in result.output
+        mock_create.assert_called_once_with(name="cogniverse", workspace_path="/root")
 
 
 class TestUpImagePrune:
@@ -743,7 +746,6 @@ class TestUpImagePrune:
                 "cogniverse/web:0.1.dev92-gbbb222bbb",
             ],
             "dev_image_set_values": {},
-            "_probe_host_llm": False,
         }
 
     def _run(self, *, existing_k8s: bool, prune_side_effect=None):
@@ -759,7 +761,6 @@ class TestUpImagePrune:
             "dev_versions": vals["dev_versions"],
             "build_images": vals["build_images"],
             "dev_image_set_values": vals["dev_image_set_values"],
-            "_probe_host_llm": vals["_probe_host_llm"],
             "get_chart_path": Path("/chart"),
             "get_workflows_path": Path("/wf"),
             "wait_for_url": True,
@@ -967,26 +968,42 @@ class TestLogsCommand:
         assert "statefulset/cogniverse-vespa" in cmd
         assert "-f" in cmd
 
-    @patch("cogniverse_cli.main._llm_statefulset_exists", return_value=False)
-    def test_logs_llm_external_mode(self, mock_exists: MagicMock) -> None:
-        """When LLM statefulset does not exist, prints message and returns."""
-        runner = CliRunner()
-        result = runner.invoke(cli, ["logs", "llm"])
-        assert result.exit_code == 0
-        assert "No builtin LLM pod found" in result.output
+    @patch("cogniverse_cli.main.subprocess.run")
+    def test_logs_llm_without_the_student_exits_with_kubectls_code(
+        self, mock_run: MagicMock
+    ) -> None:
+        """With the chat model served off-cluster there is no student
+        Deployment: kubectl's NotFound exit is the command's exit, and no
+        separate existence probe runs."""
+        mock_run.return_value.returncode = 1
+        result = CliRunner().invoke(cli, ["logs", "llm"])
+        assert result.exit_code == 1
+        assert [c.args[0] for c in mock_run.call_args_list] == [
+            [
+                "kubectl",
+                "logs",
+                "deployment/cogniverse-vllm-llm-student",
+                "-n",
+                "cogniverse",
+            ]
+        ]
 
     @patch("cogniverse_cli.main.subprocess.run")
-    @patch("cogniverse_cli.main._llm_statefulset_exists", return_value=True)
-    def test_logs_llm_builtin_mode(
-        self, mock_exists: MagicMock, mock_run: MagicMock
-    ) -> None:
-        """When LLM statefulset exists, shows logs from it."""
+    def test_logs_llm_reads_the_student_deployment(self, mock_run: MagicMock) -> None:
+        """The chat model runs in the vLLM student Deployment."""
         mock_run.return_value.returncode = 0
         runner = CliRunner()
-        result = runner.invoke(cli, ["logs", "llm"])
+        result = runner.invoke(cli, ["logs", "llm", "-f"])
         assert result.exit_code == 0
         cmd = mock_run.call_args[0][0]
-        assert "statefulset/cogniverse-llm" in cmd
+        assert cmd == [
+            "kubectl",
+            "logs",
+            "deployment/cogniverse-vllm-llm-student",
+            "-n",
+            "cogniverse",
+            "-f",
+        ]
 
     @patch("cogniverse_cli.main.subprocess.run")
     def test_logs_argo_uses_argo_namespace(self, mock_run: MagicMock) -> None:
@@ -1037,10 +1054,131 @@ class TestServiceConstants:
             "Runtime": "http://localhost:28000/health",
             "Web": "http://localhost:28400/healthz",
             "Phoenix": "http://localhost:26006/health",
-            "LLM": "http://localhost:11434/api/tags",
             "Argo": "https://localhost:2746/api/v1/info",
         }
         assert SERVICE_ENDPOINTS["Web"] == "http://localhost:28400"
+        assert SERVICE_ENDPOINTS == {
+            "Vespa": "http://localhost:8080",
+            "Runtime": "http://localhost:28000",
+            "Web": "http://localhost:28400",
+            "Phoenix": "http://localhost:26006",
+            "Argo": "http://localhost:2746",
+        }
+
+
+class TestUpLlmModesRenderInTheChart:
+    """``up`` runs against the real chart and its real values files; only the
+    cluster-facing calls are recorded. What the chart renders from the values
+    files and overrides ``up`` hands ``helm_install`` is the contract."""
+
+    _STUDENT_MODEL = "openai/" + INFERENCE_SERVICE_SPECS[LLM_STUDENT_SERVICE].model_id
+
+    def _render_up(self, args: list[str]) -> list[dict]:
+        import contextlib
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ))
+            os.environ.pop("COGNIVERSE_LLM_SERVING", None)
+            for target, kwargs in (
+                ("discover_cluster_name", {"return_value": CLUSTER_NAME}),
+                ("check_prerequisites", {"return_value": []}),
+                ("has_existing_k8s", {"return_value": False}),
+                ("has_workspace_source", {"return_value": False}),
+                ("resolve_project_root", {"return_value": Path("/checkout")}),
+                ("detect_torch_backend", {"return_value": "cpu"}),
+                ("subprocess.run", {}),
+                ("pull_and_import_third_party", {}),
+                ("install_argo_controller", {}),
+                ("deploy_workflow_templates", {}),
+                ("start_port_forwards", {}),
+                ("wait_for_url", {"return_value": True}),
+                ("_print_status_table", {}),
+            ):
+                stack.enter_context(patch(f"cogniverse_cli.main.{target}", **kwargs))
+            stack.enter_context(
+                patch("cogniverse_cli.secrets.sync_hf_token_to_cluster")
+            )
+            stack.enter_context(
+                patch("cogniverse_cli.secrets.sync_inference_api_key_to_cluster")
+            )
+            mock_helm = stack.enter_context(patch("cogniverse_cli.main.helm_install"))
+            result = CliRunner().invoke(cli, ["up", *args])
+        assert result.exit_code == 0, result.output
+        chart_path, values_files = mock_helm.call_args.args
+        cmd = ["helm", "template", "cogniverse", str(chart_path)]
+        cmd += ["--namespace", "cogniverse"]
+        for values_file in values_files:
+            cmd += ["-f", str(values_file)]
+        for key, value in mock_helm.call_args.kwargs["set_values"].items():
+            cmd += ["--set", f"{key}={value}"]
+        rendered = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        assert rendered.returncode == 0, rendered.stderr
+        return [doc for doc in yaml.safe_load_all(rendered.stdout) if doc]
+
+    @staticmethod
+    def _ingestor_llm_env(docs: list[dict]) -> dict[str, str]:
+        [ingestor] = [
+            doc
+            for doc in docs
+            if doc["kind"] == "Deployment"
+            and doc["metadata"]["name"] == "cogniverse-ingestor"
+        ]
+        [container] = ingestor["spec"]["template"]["spec"]["containers"]
+        return {
+            env["name"]: env["value"]
+            for env in container["env"]
+            if env["name"] in {"LLM_ENDPOINT", "LLM_MODEL"}
+        }
+
+    @staticmethod
+    def _student_kinds(docs: list[dict]) -> list[str]:
+        return sorted(
+            doc["kind"]
+            for doc in docs
+            if doc["metadata"]["name"] == "cogniverse-vllm-llm-student"
+        )
+
+    def test_external_points_the_runtime_at_the_url_and_drops_the_student(
+        self,
+    ) -> None:
+        docs = self._render_up(
+            ["--llm", "external", "--llm-url", "http://gpu-box:8000/v1"]
+        )
+        assert self._ingestor_llm_env(docs) == {
+            "LLM_ENDPOINT": "http://gpu-box:8000/v1",
+            "LLM_MODEL": self._STUDENT_MODEL,
+        }
+        assert self._student_kinds(docs) == []
+
+    def test_builtin_serves_the_chat_model_from_the_student(self) -> None:
+        docs = self._render_up(["--llm", "builtin"])
+        assert self._ingestor_llm_env(docs) == {
+            "LLM_ENDPOINT": "http://cogniverse-vllm-llm-student:8000/v1",
+            "LLM_MODEL": self._STUDENT_MODEL,
+        }
+        assert self._student_kinds(docs) == ["Deployment", "Service"]
+
+    def test_every_release_log_target_is_a_rendered_workload(self) -> None:
+        """``cogniverse logs`` addresses workloads by name; each one in the
+        release namespace must be one the chart renders."""
+        from cogniverse_cli.main import _SERVICE_KUBECTL_RESOURCE
+
+        rendered = {
+            f"{doc['kind'].lower()}/{doc['metadata']['name']}"
+            for doc in self._render_up([])
+            if doc["kind"] in {"Deployment", "StatefulSet"}
+        }
+        release_targets = {
+            service: resource
+            for service, resource in _SERVICE_KUBECTL_RESOURCE.items()
+            if service != "argo"
+        }
+        assert {
+            service: resource
+            for service, resource in release_targets.items()
+            if resource not in rendered
+        } == {}
+        assert release_targets["llm"] == "deployment/cogniverse-vllm-llm-student"
 
 
 class TestStopStartCommands:
@@ -1139,7 +1277,7 @@ class TestStopStartCommands:
 
         assert result.exit_code == 1
         assert marker.read_text() == "inspect\n"
-        assert f"Host port {host_port} required by LLM (Ollama) is in use." in (
+        assert f"Host port {host_port} required by Runtime is in use." in (
             result.output
         )
         assert (
@@ -1168,7 +1306,7 @@ class TestStopStartCommands:
         marker = _install_fake_cluster_tools(
             tmp_path,
             monkeypatch,
-            _cluster_state(11434),
+            _cluster_state(28000),
             inspect_returncode=17,
         )
 
@@ -1308,7 +1446,7 @@ class TestStopStartCommands:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 messages = list(pool.map(lambda _: attempt_start(), range(2)))
 
-        expected = f"Host port {host_port} required by LLM (Ollama) is in use."
+        expected = f"Host port {host_port} required by Runtime is in use."
         assert messages == [messages[0], messages[0]]
         assert expected in messages[0]
         assert marker.read_text().splitlines() == ["inspect", "inspect"]
@@ -1434,7 +1572,6 @@ class TestUpImageSource:
         ("cogniverse_cli.config.get_values_file", {"return_value": Path("/v.yaml")}),
         ("cogniverse_cli.main.get_chart_path", {"return_value": Path("/chart")}),
         ("cogniverse_cli.main.get_workflows_path", {"return_value": Path("/wf")}),
-        ("cogniverse_cli.main._probe_host_llm", {"return_value": False}),
         (
             "cogniverse_cli.main.resolve_project_root",
             {"return_value": Path("/checkout")},

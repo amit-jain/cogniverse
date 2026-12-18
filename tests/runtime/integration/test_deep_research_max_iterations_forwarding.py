@@ -20,7 +20,6 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from PIL import Image
 from vespa.application import Vespa
 
 from cogniverse_agents.deep_research_agent import (
@@ -29,14 +28,16 @@ from cogniverse_agents.deep_research_agent import (
     DeepResearchOutput,
 )
 from cogniverse_agents.inference.rlm_inference import RLMInference
-from cogniverse_core.common.models.model_loaders import RemoteColPaliLoader
+from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.agent_registry import AgentEndpoint, AgentRegistry
+from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_foundation.config.unified_config import (
     BackendProfileConfig,
     LLMEndpointConfig,
 )
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_runtime.routers import agents
+from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 from tests.agents.integration.test_rlm_deadlines import scripted_model
 from tests.runtime.integration.conftest import SCHEMAS_DIR, skip_if_no_lm
 from tests.utils.async_polling import wait_for_condition_sync
@@ -49,12 +50,20 @@ pytestmark = pytest.mark.integration
 TENANT_ID = "test:unit"
 MAX_ITERATIONS_DEFAULT = DeepResearchInput.model_fields["max_iterations"].default
 
-# The live tenant serves exactly one shipped profile, so the grounding search
-# resolves its query encoder and reads a schema that holds one indexed frame.
+# The live tenant serves exactly one profile, the shipped default video
+# profile, so the grounding search resolves its query encoder and reads a
+# schema that holds one indexed segment.
 LIVE_TENANT_ID = "deep_research:live"
-_SHIPPED_CONFIG = json.loads((SCHEMAS_DIR.parent / "config.json").read_text())
-LIVE_PROFILE = _SHIPPED_CONFIG["active_video_profile"]
+_SHIPPED_BACKEND = json.loads((SCHEMAS_DIR.parent / "config.json").read_text())[
+    "backend"
+]
+LIVE_PROFILE = _SHIPPED_BACKEND["default_profiles"]["video"]["profile"]
+LIVE_PROFILE_CONFIG = _SHIPPED_BACKEND["profiles"][LIVE_PROFILE]
 LIVE_VIDEO_ID = "outdoor_hiking_trail"
+LIVE_DESCRIPTION = (
+    "Hikers walk an outdoor mountain trail through a green forest, carrying "
+    "backpacks and trekking poles"
+)
 SECOND_LIVE_TENANT_ID = "deep_research:second"
 
 # The RLM options floor the deadline at 10 s; the scripted model holds its
@@ -121,11 +130,32 @@ def recorded_live_inputs(monkeypatch):
     return captured
 
 
-def _index_live_frame(config_manager, vespa_instance, tomoro_search_url, tenant_id):
-    """Index one Tomoro-embedded outdoor frame in ``tenant_id``'s schema."""
-    profile = BackendProfileConfig.from_dict(
-        LIVE_PROFILE, _SHIPPED_CONFIG["backend"]["profiles"][LIVE_PROFILE]
+@pytest.fixture(scope="module")
+def live_encoder(config_manager, remote_inference):
+    """The live profile's query encoder on its cluster service. The service's
+    URL goes into the system config, where the grounding search resolves the
+    same encoder."""
+    service = LIVE_PROFILE_CONFIG["inference_services"]["embedding"]
+    system_config = config_manager.get_system_config()
+    system_config.inference_service_urls = {
+        **system_config.inference_service_urls,
+        service: remote_inference.resolve(service).base_url,
+    }
+    config_manager.set_system_config(system_config)
+    QueryEncoderFactory._encoder_cache.clear()
+    yield QueryEncoderFactory.create_for_profile(
+        LIVE_PROFILE, LIVE_PROFILE_CONFIG, system_config
     )
+    QueryEncoderFactory._encoder_cache.clear()
+
+
+def _index_live_segment(
+    config_manager, schema_loader, vespa_instance, live_encoder, tenant_id
+):
+    """Index one segment in ``tenant_id``'s copy of the live profile's schema:
+    its description encoded by the profile's own encoder, fed through the
+    production ingestion backend."""
+    profile = BackendProfileConfig.from_dict(LIVE_PROFILE, LIVE_PROFILE_CONFIG)
     config_manager.add_backend_profile(profile, tenant_id=tenant_id)
     schema_name = deploy_tenant_schema(
         vespa_instance,
@@ -134,55 +164,49 @@ def _index_live_frame(config_manager, vespa_instance, tomoro_search_url, tenant_
         config_manager=config_manager,
     )
 
-    client, _ = RemoteColPaliLoader(
-        model_name=profile.embedding_model,
-        config={"remote_inference_url": tomoro_search_url},
-        logger=logger,
-    ).load_model()
-    encoded = client.process_images(
-        [Image.new("RGB", (224, 224), color=(34, 139, 34))],
-        model_name=profile.embedding_model,
+    document = Document(
+        id=LIVE_VIDEO_ID,
+        content_type=ContentType.VIDEO,
+        content_id=LIVE_VIDEO_ID,
+        status=ProcessingStatus.COMPLETED,
     )
-    embeddings = np.asarray(
-        encoded.get("embeddings") if isinstance(encoded, dict) else encoded
-    ).astype(np.float32)
-    binarized = np.packbits(
-        np.where(embeddings > 0, 1, 0).astype(np.uint8), axis=1
-    ).astype(np.int8)
-
-    statuses = {}
-    app = Vespa(url=f"http://localhost:{vespa_instance['http_port']}")
-    app.feed_iterable(
-        iter=[
-            {
-                "id": LIVE_VIDEO_ID,
-                "fields": {
-                    "video_id": LIVE_VIDEO_ID,
-                    "video_title": "Hikers on an outdoor mountain trail",
-                    "segment_id": 0,
-                    "start_time": 0.0,
-                    "end_time": 5.0,
-                    "segment_description": (
-                        "Hikers walk an outdoor mountain trail through a green "
-                        "forest, carrying backpacks and trekking poles"
-                    ),
-                    "audio_transcript": "",
-                    "embedding": {
-                        str(i): vector.tolist() for i, vector in enumerate(embeddings)
-                    },
-                    "embedding_binary": {
-                        str(i): vector.tolist() for i, vector in enumerate(binarized)
-                    },
-                },
+    document.add_embedding(
+        "embedding",
+        np.asarray(live_encoder.encode(LIVE_DESCRIPTION), dtype=np.float32),
+        {"type": "float", "raw": True},
+    )
+    for key, value in {
+        "video_id": LIVE_VIDEO_ID,
+        "video_title": "Hikers on an outdoor mountain trail",
+        "start_time": 0.0,
+        "end_time": 5.0,
+        "segment_index": 0,
+        "total_segments": 1,
+        "description": LIVE_DESCRIPTION,
+    }.items():
+        document.add_metadata(key, value)
+    backend = BackendRegistry.get_instance().get_ingestion_backend(
+        name="vespa",
+        tenant_id=tenant_id,
+        config={
+            "backend": {
+                "url": "http://localhost",
+                "port": vespa_instance["http_port"],
+                "config_port": vespa_instance["config_port"],
             }
-        ],
-        schema=schema_name,
-        namespace="video",
-        callback=lambda response, doc_id: statuses.update(
-            {doc_id: response.status_code}
-        ),
+        },
+        config_manager=config_manager,
+        schema_loader=schema_loader,
     )
-    assert statuses == {LIVE_VIDEO_ID: 200}
+
+    assert backend.ingest_documents([document], profile.schema_name) == {
+        "success_count": 1,
+        "failed_count": 0,
+        "failed_documents": [],
+        "total_documents": 1,
+    }
+
+    app = Vespa(url=f"http://localhost:{vespa_instance['http_port']}")
 
     def indexed_ids():
         response = app.query(
@@ -193,24 +217,28 @@ def _index_live_frame(config_manager, vespa_instance, tomoro_search_url, tenant_
     wait_for_condition_sync(
         lambda: indexed_ids() == {LIVE_VIDEO_ID},
         timeout=60,
-        description=f"indexed frame for {tenant_id}",
+        description=f"indexed segment for {tenant_id}",
     )
     return LIVE_VIDEO_ID
 
 
 @pytest.fixture(scope="module")
-def live_corpus(config_manager, vespa_instance, tomoro_search_url):
-    """One Tomoro-embedded outdoor frame indexed in the live tenant's schema."""
-    return _index_live_frame(
-        config_manager, vespa_instance, tomoro_search_url, LIVE_TENANT_ID
+def live_corpus(config_manager, schema_loader, vespa_instance, live_encoder):
+    """One outdoor segment indexed in the live tenant's schema."""
+    return _index_live_segment(
+        config_manager, schema_loader, vespa_instance, live_encoder, LIVE_TENANT_ID
     )
 
 
 @pytest.fixture(scope="module")
-def second_live_corpus(config_manager, vespa_instance, tomoro_search_url):
-    """The same frame indexed for a second tenant with its own schema."""
-    return _index_live_frame(
-        config_manager, vespa_instance, tomoro_search_url, SECOND_LIVE_TENANT_ID
+def second_live_corpus(config_manager, schema_loader, vespa_instance, live_encoder):
+    """The same segment indexed for a second tenant with its own schema."""
+    return _index_live_segment(
+        config_manager,
+        schema_loader,
+        vespa_instance,
+        live_encoder,
+        SECOND_LIVE_TENANT_ID,
     )
 
 
@@ -285,9 +313,9 @@ class TestMaxIterationsForwarding:
 
 @skip_if_no_lm
 class TestMaxIterationsLive:
-    """Real LM, real Tomoro query encoder, real Vespa behind the dispatcher's
-    own ``_execute_search_task`` search leg, over a tenant whose one servable
-    profile holds one indexed frame."""
+    """Real LM, the default video profile's real query encoder and real Vespa
+    behind the dispatcher's own ``_execute_search_task`` search leg, over a
+    tenant whose one servable profile holds one indexed segment."""
 
     @pytest.mark.asyncio
     async def test_bound_of_one_runs_exactly_one_iteration(
@@ -313,7 +341,7 @@ class TestMaxIterationsLive:
         research = result["result"]
         assert research["iterations_used"] == 1
         # One iteration searches each sub-question once, and every search
-        # returns the one indexed frame.
+        # returns the one indexed segment.
         assert [entry["question"] for entry in research["evidence"]] == research[
             "sub_questions"
         ]
@@ -343,7 +371,7 @@ class TestMaxIterationsLive:
         assert result["agent"] == "deep_research_agent"
         research = result["result"]
         # The first iteration searches every sub-question in order; later
-        # iterations search the remaining gaps, each against the same frame.
+        # iterations search the remaining gaps, each against the same segment.
         sub_questions = research["sub_questions"]
         assert [
             entry["question"] for entry in research["evidence"][: len(sub_questions)]

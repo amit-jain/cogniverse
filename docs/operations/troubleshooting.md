@@ -739,7 +739,7 @@ GET /agents/kg_traversal_agent -> 404 {"detail": "Agent 'kg_traversal_agent' not
 **Cause:**
 Agents self-register with the runtime by calling `POST /agents/register` on
 startup; `GET /agents/{agent_name}` 404s for any name that hasn't registered.
-Of the 23 agents defined in `configs/config.json` under `agents.*`, 8 (the
+Of the 25 agents defined in `configs/config.json` under `agents.*`, 8 (the
 knowledge-graph and federation agents — `citation_tracing_agent`,
 `contradiction_reconciliation_agent`, `multi_document_synthesis_agent`,
 `kg_traversal_agent`, `cross_tenant_comparison_agent`, `federated_query_agent`,

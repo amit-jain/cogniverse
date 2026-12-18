@@ -33,6 +33,11 @@ EXPECTED_MODELS = {
         "abd49a1f1ebc12af1be84d06f6848221cf96dcad",
         None,
     ),
+    "gliclass": (
+        "knowledgator/gliclass-v4-edge",
+        "885af1af8a07edf4ed34df83ca0d995ed8201283",
+        None,
+    ),
     "vllm_llm_student": (
         "google/gemma-4-e4b-it",
         "ee0ef6023621cff504d758262d4e04895a5af4a2",
@@ -41,6 +46,11 @@ EXPECTED_MODELS = {
     "vllm_llm_teacher": (
         "Qwen/Qwen3-14B-AWQ",
         "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+        None,
+    ),
+    "vllm_llm_pro": (
+        "google/gemma-4-12B-it-qat-w4a16-ct",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         None,
     ),
     "vllm_asr": (
@@ -63,9 +73,14 @@ EXPECTED_MODELS = {
         "914f7f89142e33e77833254d9c9b90c3cef7303b",
         768,
     ),
+    "pplx_embed": (
+        "perplexity-ai/pplx-embed-v1-0.6b",
+        "2c4d510dd4a732063c31a0f70193e35067b51fd8",
+        1024,
+    ),
 }
 
-CLUSTER_ONLY_SERVICES = {"vllm_omni_embed"}
+CLUSTER_ONLY_SERVICES = {"gliclass", "pplx_embed", "vllm_llm_pro", "vllm_omni_embed"}
 
 EXPECTED_HF_TOKEN_SERVICES = {"vllm_llm_student", "vllm_llm_teacher"}
 
@@ -143,12 +158,26 @@ def test_mutable_or_missing_model_revisions_are_rejected():
         assert spec.model_revision not in {"main", "master", "latest"}
 
 
-def test_cluster_only_services_are_exactly_the_omni_embedder():
+def test_cluster_only_services_are_exactly_the_router_the_pro_pod_and_two_embedders():
     assert {
         name
         for name, spec in INFERENCE_SERVICE_SPECS.items()
         if not spec.modal_deployable
     } == CLUSTER_ONLY_SERVICES
+
+
+def test_pro_definition_pins_the_cluster_only_chat_contract():
+    assert get_inference_service_spec("vllm_llm_pro") == InferenceServiceSpec(
+        name="vllm_llm_pro",
+        model_id="google/gemma-4-12B-it-qat-w4a16-ct",
+        model_revision="1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
+        output_dimension=None,
+        gpu_candidates=(),
+        context_window=16384,
+        modal_deployable=False,
+        draft_model_id="google/gemma-4-12B-it-assistant",
+        draft_model_revision="3b0b0a4a3b31b5556516329227fb55f275c23c9f",
+    )
 
 
 def test_omni_embed_definition_pins_the_cluster_only_contract():
@@ -218,3 +247,37 @@ def test_chat_models_prefer_a_high_bandwidth_gpu():
         candidates = get_inference_service_spec(name).gpu_candidates
         assert candidates[0] in _HIGH_BANDWIDTH_GPUS, name
         assert candidates == ("H100", "A100-80GB", "L40S"), name
+
+
+@pytest.mark.parametrize("revision", [None, "", "main", "master", "latest"])
+def test_a_draft_model_without_an_immutable_revision_is_refused(revision):
+    with pytest.raises(ValueError) as refused:
+        InferenceServiceSpec(
+            name="chat",
+            model_id="org/model",
+            model_revision="0123456789abcdef0123456789abcdef01234567",
+            output_dimension=None,
+            gpu_candidates=(),
+            modal_deployable=False,
+            draft_model_id="org/draft",
+            draft_model_revision=revision,
+        )
+
+    assert str(refused.value) == (
+        "chat: draft_model_revision must identify an immutable artifact"
+    )
+
+
+def test_a_draft_revision_without_a_draft_model_is_refused():
+    with pytest.raises(ValueError) as refused:
+        InferenceServiceSpec(
+            name="chat",
+            model_id="org/model",
+            model_revision="0123456789abcdef0123456789abcdef01234567",
+            output_dimension=None,
+            gpu_candidates=(),
+            modal_deployable=False,
+            draft_model_revision="0123456789abcdef0123456789abcdef01234567",
+        )
+
+    assert str(refused.value) == "chat: draft_model_revision names no draft_model_id"

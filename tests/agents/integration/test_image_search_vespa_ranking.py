@@ -33,6 +33,7 @@ from cogniverse_agents.image_search_agent import ImageSearchAgent, ImageSearchDe
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = pytest.mark.integration
 
@@ -139,6 +140,11 @@ def image_backend(shared_memory_vespa):
         deps=ImageSearchDeps(
             vespa_endpoint=f"http://localhost:{http_port}",
             tenant_id=tenant,
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
+            deployed_image_schema=True,
+            encoder_config=shipped_profiles_config(),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         )
     )
 
@@ -151,7 +157,7 @@ def image_backend(shared_memory_vespa):
             agent._search_vespa(
                 query_embedding=_axis_embedding(ALPHA_AXIS),
                 query_text="",
-                search_mode="semantic",
+                ranking="float_float",
                 limit=10,
             )
         )
@@ -172,7 +178,7 @@ class TestImageToImageRanking:
         results = await agent._search_vespa(
             query_embedding=_axis_embedding(ALPHA_AXIS),
             query_text="",
-            search_mode="semantic",
+            ranking="float_float",
             limit=10,
         )
 
@@ -201,13 +207,13 @@ class TestImageToImageRanking:
         alpha_first = await agent._search_vespa(
             query_embedding=_axis_embedding(ALPHA_AXIS),
             query_text="",
-            search_mode="semantic",
+            ranking="float_float",
             limit=10,
         )
         beta_first = await agent._search_vespa(
             query_embedding=_axis_embedding(BETA_AXIS),
             query_text="",
-            search_mode="semantic",
+            ranking="float_float",
             limit=10,
         )
 
@@ -231,7 +237,8 @@ class TestSearchByImageEndToEnd:
         self, image_backend, monkeypatch
     ):
         """search_by_image decodes real PNG bytes and returns the image whose
-        stored embedding matches, through the real Vespa ranking path.
+        stored embedding matches, ranked by the image profile's default
+        ranking through the real Vespa ranking path.
 
         The query image's bytes are decoded for real; only the encode step is
         substituted (the deployed 320-d encoder needs a GPU sidecar), and it is
@@ -243,8 +250,18 @@ class TestSearchByImageEndToEnd:
 
         from PIL import Image
 
+        from cogniverse_agents.search import vespa_query
+
         agent = image_backend
         seen = {}
+        sent = []
+        real_post = vespa_query.vespa_search_post
+
+        def recording_post(endpoint, params, *args, **kwargs):
+            sent.append(params)
+            return real_post(endpoint, params, *args, **kwargs)
+
+        monkeypatch.setattr(vespa_query, "vespa_search_post", recording_post)
 
         def encode_from_real_image(image):
             seen["size"] = image.size
@@ -262,6 +279,10 @@ class TestSearchByImageEndToEnd:
         # The real bytes were decoded to the real image before encoding.
         assert seen["size"] == (73, 41)
         assert seen["mode"] == "RGB"
+        default = shipped_profiles_config()["backend"]["profiles"][BASE_SCHEMA][
+            "default_ranking"
+        ]
+        assert [p["ranking.profile"] for p in sent] == [default] == ["phased"]
         # And the retrieval result is the matching stored image, ranked first.
         assert results[0].image_id == "img-alpha"
         assert results[0].title == "Alpha Photo"

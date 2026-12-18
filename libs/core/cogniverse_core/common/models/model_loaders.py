@@ -12,8 +12,10 @@ reducing memory usage and enabling better scaling.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
+import mimetypes
 import subprocess
 import threading
 import time
@@ -27,8 +29,10 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Protocol,
+    Sequence,
     Tuple,
     runtime_checkable,
 )
@@ -36,6 +40,7 @@ from typing import (
 import numpy as np
 import requests
 
+from cogniverse_core.common.models.voice_detection import remote_voice_detector
 from cogniverse_core.common.models.whisper_transcription import (
     decode_audio,
     lenient_chunk_answer,
@@ -180,8 +185,34 @@ class ModelLoader(ABC):
             return torch.float32
 
 
+# The embedder samples a video at this rate and reads at most this many
+# frames of it; it drops the rest without an error.
+OMNI_VIDEO_FPS = 1
+OMNI_MAX_VIDEO_FRAMES = 32
+
+# The single-vector segmenter's chunk length, its overlap, and the shortest
+# remainder it keeps as a chunk of its own, in seconds.
+SEGMENT_SECONDS = 6.0
+SEGMENT_OVERLAP_SECONDS = 1.0
+MIN_SEGMENT_SECONDS = 2.0
+
+
+def longest_segment_seconds(
+    segment_duration: float,
+    segment_overlap: float,
+    min_segment_duration: float = MIN_SEGMENT_SECONDS,
+) -> float:
+    """The length no chunk of the single-vector segmenter reaches past: a
+    remainder shorter than ``min_segment_duration`` joins the chunk before it,
+    which then runs up to that much past its step."""
+    return max(
+        segment_duration, segment_duration - segment_overlap + min_segment_duration
+    )
+
+
 def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -> str:
-    """Cut ``[start_time, end_time)`` from a video and return it base64-encoded.
+    """``[start_time, end_time)`` of a video as a base64 MP4 holding one frame
+    per second from its start and no audio: the frames the embedder samples.
 
     Re-encodes rather than stream-copying: a copy cuts on the nearest keyframe,
     which shifts the segment boundary and silently embeds the wrong span.
@@ -197,16 +228,22 @@ def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -
         subprocess.run(
             [
                 "ffmpeg",
-                "-i",
-                str(video_path),
                 "-ss",
                 str(start_time),
                 "-t",
                 str(end_time - start_time),
+                "-i",
+                str(video_path),
+                "-an",
+                "-vf",
+                # The first frame of each sampling period, restamped one
+                # period apart.
+                "select='isnan(prev_selected_t)"
+                f"+gt(floor(t*{OMNI_VIDEO_FPS}),"
+                f"floor(prev_selected_t*{OMNI_VIDEO_FPS}))',"
+                f"setpts=N/({OMNI_VIDEO_FPS}*TB),fps={OMNI_VIDEO_FPS}",
                 "-c:v",
                 "libx264",
-                "-c:a",
-                "aac",
                 "-y",
                 tmp_path,
             ],
@@ -222,11 +259,54 @@ def _extract_segment_b64(video_path: Path, start_time: float, end_time: float) -
             pass
 
 
+PPLX_EMBED_SERVICE = "pplx_embed"
+PPLX_EMBED_LOADER = "pplx_embed"
+# Characters per pplx-embed document window. Text runs below one token per
+# character, so a window stays inside the served 8,192-token context; a text
+# that does not is refused by the server and fails its document.
+PPLX_WINDOW_CHARS = 6000
+# Texts per pplx-embed request.
+PPLX_BATCH = 16
+# The model_loader values whose encoders return the model's 8-bit values,
+# one per dimension, instead of floats.
+INT8_VECTOR_LOADERS = frozenset({PPLX_EMBED_LOADER})
+
+
+def pplx_int8(vectors: np.ndarray) -> np.ndarray:
+    """pplx-embed's own 8-bit form of its float vectors: round(tanh(x) * 127),
+    compared by cosine."""
+    return np.round(np.tanh(np.asarray(vectors, dtype=np.float32)) * 127).astype(
+        np.int8
+    )
+
+
+def char_windows(text: str, size: int) -> List[Tuple[int, int]]:
+    """Character spans that tile ``text`` in windows of at most ``size``.
+
+    A window ends after the last whitespace in its final fifth when there is
+    one, so words stay whole; otherwise it is cut at ``size``.
+    """
+    if size <= 0:
+        raise ValueError(f"window size must be positive, got {size}")
+    spans: List[Tuple[int, int]] = []
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            floor = start + size - size // 5
+            cut = max(text.rfind(ch, floor, end) for ch in (" ", "\n", "\t"))
+            if cut >= floor:
+                end = cut + 1
+        spans.append((start, end))
+        start = end
+    return spans
+
+
 OMNI_EMBED_SERVICE = "vllm_omni_embed"
 # EmbeddingGemma 2's retrieval query prefix. Video and audio documents are
 # embedded bare: the model takes task prefixes on text only.
 OMNI_QUERY_PROMPT = "task: search result | query: "
-OMNI_MODALITIES = frozenset({"video", "audio"})
+OMNI_MODALITIES = frozenset({"video", "audio", "image"})
 OMNI_AUDIO_SAMPLE_RATE = 16000
 # Both acoustic embedders see audio in windows of at most this length: CLAP
 # crops anything longer at random, EmbeddingGemma 2 truncates past ~11.2 s.
@@ -390,24 +470,22 @@ class RemoteInferenceClient:
     def _close(self) -> None:
         self.session.close()
 
-    def process_images(self, images: list, **kwargs) -> Dict[str, Any]:
+    def process_images(
+        self, images: list, *, retried: bool = True, **kwargs
+    ) -> Dict[str, Any]:
         """Send images to the inference endpoint, guarded by the breaker.
 
-        The breaker wraps the retried call, so a down endpoint fails fast with
-        CircuitOpenError once tripped instead of retrying every request.
+        The breaker wraps the call, so a down endpoint fails fast with
+        CircuitOpenError once tripped. A transport failure or 5xx is retried
+        twice more when ``retried``; ``retried=False`` makes one attempt (the
+        ingestion pipeline retries a failed segment itself).
         """
-        return self._breaker.call(self._process_images_retried, images, **kwargs)
+        send = self._process_images_retried if retried else self._process_images_once
+        return self._breaker.call(send, images, **kwargs)
 
-    @retry_with_backoff(
-        config=RetryConfig(
-            max_attempts=3,
-            initial_delay=0.5,
-            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
-        )
-    )
-    def _process_images_retried(self, images: list, **kwargs) -> Dict[str, Any]:
+    def _process_images_once(self, images: list, **kwargs) -> Dict[str, Any]:
         """
-        Send images to remote inference endpoint with retry logic.
+        Send images to the remote inference endpoint in one attempt.
 
         Args:
             images: List of image paths or PIL images
@@ -478,14 +556,28 @@ class RemoteInferenceClient:
             self.logger.error(f"Remote inference failed: {e}")
             raise
 
-    @retry_with_backoff(
+    _process_images_retried = retry_with_backoff(
         config=RetryConfig(
             max_attempts=3,
             initial_delay=0.5,
             exceptions=(requests.RequestException, ConnectionError, TimeoutError),
         )
-    )
-    def process_images_vllm(self, images: list, **kwargs) -> Dict[str, Any]:
+    )(_process_images_once)
+
+    def process_images_vllm(
+        self, images: list, *, retried: bool = True, **kwargs
+    ) -> Dict[str, Any]:
+        """``_process_images_vllm_once``, with two more attempts after a
+        transport failure or 5xx when ``retried``; ``retried=False`` makes one
+        attempt (the ingestion pipeline retries a failed segment itself)."""
+        send = (
+            self._process_images_vllm_retried
+            if retried
+            else self._process_images_vllm_once
+        )
+        return send(images, **kwargs)
+
+    def _process_images_vllm_once(self, images: list, **kwargs) -> Dict[str, Any]:
         """POST images to vLLM's ``/pooling`` endpoint (one request per image,
         issued concurrently) and return per-token multi-vector embeddings.
 
@@ -587,6 +679,14 @@ class RemoteInferenceClient:
             "usage": result.get("usage", {}),
         }
 
+    _process_images_vllm_retried = retry_with_backoff(
+        config=RetryConfig(
+            max_attempts=3,
+            initial_delay=0.5,
+            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
+        )
+    )(_process_images_vllm_once)
+
     def process_queries_vllm(self, queries: list, **kwargs) -> Dict[str, Any]:
         """Encode text queries via vLLM, guarded by the endpoint breaker."""
         return self._breaker.call(self._process_queries_vllm_impl, queries, **kwargs)
@@ -631,12 +731,20 @@ class RemoteInferenceClient:
             "usage": result.get("usage", {}),
         }
 
-    def embed_messages(self, content: List[Dict[str, Any]], *, timeout: float):
+    def embed_messages(
+        self,
+        content: List[Dict[str, Any]],
+        *,
+        timeout: float,
+        retried: bool = True,
+    ):
         """One ``vllm_omni_embed`` vector for a chat message's content parts.
 
         Returns the L2-normalized float32 vector. A 4xx is the request's
         fault and raises ValueError at once; an unreachable, hung or failing
-        server is retried, then raises InferenceServiceUnavailableError.
+        server raises InferenceServiceUnavailableError, after two more
+        attempts when ``retried`` and at once otherwise (the ingestion
+        pipeline retries a failed segment itself).
         """
         from cogniverse_foundation.inference_specs import (
             get_inference_service_spec,
@@ -651,9 +759,10 @@ class RemoteInferenceClient:
             "messages": [{"role": "user", "content": content}],
             "add_special_tokens": True,
         }
+        post = self._post_embeddings_retried if retried else self._post_embeddings
         try:
             data = self._breaker.call(
-                self._post_embeddings_retried, payload, timeout=timeout
+                post, payload, timeout=timeout, service=OMNI_EMBED_SERVICE
             )
         except requests.HTTPError as exc:
             raise InferenceServiceUnavailableError(
@@ -688,26 +797,95 @@ class RemoteInferenceClient:
             )
         return vector / norm
 
-    @retry_with_backoff(
-        config=RetryConfig(
-            max_attempts=3,
-            initial_delay=0.5,
-            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
+    def embed_texts(
+        self,
+        texts: List[str],
+        *,
+        service: str,
+        timeout: float,
+        retried: bool = True,
+    ) -> np.ndarray:
+        """``service``'s vectors for ``texts``, one float32 row per text in
+        input order, as the server returns them (not normalized).
+
+        A 4xx is the request's fault and raises ValueError at once; an
+        unreachable, hung or failing server raises
+        InferenceServiceUnavailableError, after two more attempts when
+        ``retried`` and at once otherwise.
+        """
+        from cogniverse_foundation.inference_specs import (
+            get_inference_service_spec,
         )
-    )
-    def _post_embeddings_retried(
-        self, payload: Dict[str, Any], *, timeout: float
+
+        spec = get_inference_service_spec(service)
+        payload = {"model": spec.model_id, "input": list(texts)}
+        post = self._post_embeddings_retried if retried else self._post_embeddings
+        try:
+            data = self._breaker.call(post, payload, timeout=timeout, service=service)
+        except requests.HTTPError as exc:
+            raise InferenceServiceUnavailableError(
+                service,
+                f"{service} at {self.endpoint_url} failed "
+                f"({exc.response.status_code}): {exc.response.text}",
+            ) from exc
+        except (requests.RequestException, ConnectionError, TimeoutError) as exc:
+            raise InferenceServiceUnavailableError(
+                service,
+                f"{service} at {self.endpoint_url} did not answer: "
+                f"{type(exc).__name__}: {exc}",
+            ) from exc
+
+        where = f"{service} at {self.endpoint_url}"
+        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(texts):
+            got = len(rows) if isinstance(rows, list) else "no"
+            raise ValueError(f"{where} returned {got} vectors for {len(texts)} texts")
+        by_index = {}
+        for row in rows:
+            index = row.get("index") if isinstance(row, dict) else None
+            if not isinstance(index, int) or isinstance(index, bool):
+                raise ValueError(f"{where} returned a row without an integer index")
+            by_index[index] = row.get("embedding")
+        if sorted(by_index) != list(range(len(texts))):
+            raise ValueError(
+                f"{where} returned indices {sorted(by_index)} for {len(texts)} texts"
+            )
+        try:
+            vectors = np.asarray(
+                [by_index[i] for i in range(len(texts))], dtype=np.float32
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{where} returned non-numeric vectors") from exc
+        if vectors.shape != (len(texts), spec.output_dimension):
+            raise ValueError(
+                f"{where} returned vectors of shape {vectors.shape}; the service "
+                f"contract is {spec.output_dimension} dimensions"
+            )
+        if not np.isfinite(vectors).all():
+            raise ValueError(f"{where} returned non-finite values")
+        return vectors
+
+    def _post_embeddings(
+        self, payload: Dict[str, Any], *, timeout: float, service: str
     ) -> Any:
         response = self.session.post(
             f"{self.endpoint_url}/v1/embeddings", json=payload, timeout=timeout
         )
         if 400 <= response.status_code < 500:
             raise ValueError(
-                f"{OMNI_EMBED_SERVICE} at {self.endpoint_url} rejected the request "
+                f"{service} at {self.endpoint_url} rejected the request "
                 f"({response.status_code}): {response.text}"
             )
         response.raise_for_status()
         return response.json()
+
+    _post_embeddings_retried = retry_with_backoff(
+        config=RetryConfig(
+            max_attempts=3,
+            initial_delay=0.5,
+            exceptions=(requests.RequestException, ConnectionError, TimeoutError),
+        )
+    )(_post_embeddings)
 
 
 class RemoteColPaliLoader(ModelLoader):
@@ -772,7 +950,8 @@ class RemoteEmbeddingGemma2Loader(ModelLoader):
 
     One model embeds the query text and the indexed media into the same
     space. The profile's ``modalities`` choose what a video chunk sends: its
-    frames, its audio track, or both in one input.
+    frames, its audio track, or both in one input; ``image`` has each image
+    embedded as it is stored.
     """
 
     def __init__(
@@ -834,33 +1013,73 @@ class _EmbeddingGemma2Remote:
             )
         if "audio" in self.modalities:
             content.append(self._audio_part(video_path, start_time, end_time))
-        vector = self.client.embed_messages(content, timeout=SEGMENT_EMBED_TIMEOUT_S)
+        vector = self.client.embed_messages(
+            content, timeout=SEGMENT_EMBED_TIMEOUT_S, retried=False
+        )
         return {
             "embeddings_np": vector,
             "processing_time": time.monotonic() - started,
         }
 
     def embed_audio_window(
-        self, audio_path: Path, start_time: float, end_time: float
+        self,
+        audio_path: Path,
+        start_time: float,
+        end_time: float,
+        *,
+        retried: bool = False,
     ) -> np.ndarray:
+        """One audio window's vector. A single attempt unless ``retried``:
+        ingestion retries a failed window itself."""
         return self.client.embed_messages(
             [self._audio_part(audio_path, start_time, end_time)],
             timeout=SEGMENT_EMBED_TIMEOUT_S,
+            retried=retried,
         )
 
     def embed_audio_clip(self, audio_path: Path) -> np.ndarray:
         """A whole clip as the normalized mean of its window vectors."""
         vectors = [
-            self.embed_audio_window(audio_path, start, end)
+            self.embed_audio_window(audio_path, start, end, retried=True)
             for start, end in audio_windows(media_duration_seconds(audio_path))
         ]
         mean = np.mean(vectors, axis=0)
         return (mean / np.linalg.norm(mean)).astype(np.float32)
 
+    def embed_image(self, image_path: Path) -> np.ndarray:
+        """One image's vector, from the file's bytes as stored. A single
+        attempt: ingestion retries a failed image itself."""
+        return self.embed_image_bytes(
+            image_path.read_bytes(),
+            mimetypes.guess_type(image_path.name)[0] or "image/jpeg",
+        )
+
+    def embed_image_bytes(self, data: bytes, mime: str) -> np.ndarray:
+        """One image's vector from its encoded bytes. A single attempt."""
+        if "image" not in self.modalities:
+            raise ValueError(
+                "embeddinggemma2 embeds an image only for a profile whose "
+                f"modalities include 'image', got {list(self.modalities)}"
+            )
+        encoded = base64.b64encode(data).decode("ascii")
+        return self.client.embed_messages(
+            [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{encoded}"},
+                }
+            ],
+            timeout=SEGMENT_EMBED_TIMEOUT_S,
+            retried=False,
+        )
+
     def embed_text(self, text: str) -> np.ndarray:
+        """A query's vector. A single attempt: the search degrades the leg
+        rather than wait out retries on the query path."""
         return self.client.embed_messages(
             [{"type": "text", "text": f"{OMNI_QUERY_PROMPT}{text}"}],
             timeout=self.client.query_encode_timeout_s,
+            retried=False,
         )
 
     @staticmethod
@@ -872,6 +1091,79 @@ class _EmbeddingGemma2Remote:
                 "format": "wav",
             },
         }
+
+    def _close(self) -> None:
+        self.client._close()
+
+
+class RemotePplxEmbedLoader(ModelLoader):
+    """Remote loader for pplx-embed on the ``pplx_embed`` service."""
+
+    def __init__(
+        self,
+        model_name: str,
+        config: Dict[str, Any],
+        logger: Optional[logging.Logger] = None,
+        *,
+        _resolved_headers: Optional[Mapping[str, str]] = None,
+    ):
+        super().__init__(model_name, config, logger)
+        self.remote_url = config.get("remote_inference_url")
+        if not self.remote_url:
+            raise ValueError(
+                "remote_inference_url required for remote pplx-embed loader"
+            )
+        resolved_headers = _resolved_headers or _resolved_inference_headers(
+            self.remote_url, config.get("remote_inference_api_key")
+        )
+        self.client = RemoteInferenceClient(
+            self.remote_url,
+            logger=self.logger,
+            _resolved_headers=resolved_headers,
+        )
+
+    def load_model(self) -> Tuple[Any, Any]:
+        """Return the remote pplx-embed wrapper."""
+        self.logger.info(
+            f"Initialized remote pplx-embed inference at {self.remote_url}"
+        )
+        return _PplxEmbedRemote(self.client), None
+
+
+class _PplxEmbedRemote:
+    """pplx-embed's 8-bit vectors (``pplx_int8``) for queries and document
+    text alike; the model takes no prompt on either."""
+
+    def __init__(self, client: RemoteInferenceClient):
+        self.client = client
+        self.endpoint_url = client.endpoint_url
+
+    def encode(self, texts: Sequence[str], is_query: bool = False) -> np.ndarray:
+        """One int8 row per text, sent ``PPLX_BATCH`` texts per request. A
+        query is one attempt; document text is retried."""
+        texts = list(texts)
+        if not texts:
+            raise ValueError("pplx-embed encode needs at least one text")
+        timeout = (
+            self.client.query_encode_timeout_s
+            if is_query
+            else DOCUMENT_ENCODE_TIMEOUT_S
+        )
+        vectors = [
+            self.client.embed_texts(
+                texts[start : start + PPLX_BATCH],
+                service=PPLX_EMBED_SERVICE,
+                timeout=timeout,
+                retried=not is_query,
+            )
+            for start in range(0, len(texts), PPLX_BATCH)
+        ]
+        return pplx_int8(np.concatenate(vectors))
+
+    @staticmethod
+    def text_windows(texts: Sequence[str]) -> List[List[Tuple[int, int]]]:
+        """Character spans tiling each text into ``PPLX_WINDOW_CHARS`` windows."""
+        return [char_windows(text, PPLX_WINDOW_CHARS) for text in texts]
 
     def _close(self) -> None:
         self.client._close()
@@ -1095,7 +1387,8 @@ class RemoteWhisperLoader(ModelLoader):
 
     The wrapper exposes ``.transcribe(audio_path, language=...)`` so it
     drops into AudioTranscriptionStrategy in place of an in-process
-    faster-whisper model.
+    faster-whisper model. ``config["voice_detection_url"]`` is the voice
+    detector it asks about every chunk.
     """
 
     def __init__(
@@ -1111,8 +1404,14 @@ class RemoteWhisperLoader(ModelLoader):
         self.api_key = config.get("remote_inference_api_key")
         if not self.remote_url:
             raise ValueError("remote_inference_url required for remote Whisper loader")
+        self.voice_detection_url = config.get("voice_detection_url")
+        if not self.voice_detection_url:
+            raise ValueError("voice_detection_url required for remote Whisper loader")
         self._resolved_headers = _resolved_headers or _resolved_inference_headers(
             self.remote_url, self.api_key
+        )
+        self._voice_headers = _resolved_inference_headers(
+            self.voice_detection_url, None
         )
 
     def load_model(self) -> Tuple[Any, Any]:
@@ -1123,10 +1422,11 @@ class RemoteWhisperLoader(ModelLoader):
         )
 
         class WhisperRemoteWrapper:
-            def __init__(self, endpoint_url, headers, model_name, logger):
+            def __init__(self, endpoint_url, headers, model_name, logger, detect_voice):
                 self.endpoint_url = endpoint_url.rstrip("/")
                 self.model_name = model_name
                 self.logger = logger
+                self.detect_voice = detect_voice
                 self.session = requests.Session()
                 self.session.headers.update(headers)
 
@@ -1140,9 +1440,11 @@ class RemoteWhisperLoader(ModelLoader):
 
                 Mirrors the OpenAI Whisper API contract: multipart upload
                 with ``file``, ``model``, optional ``language``, a
-                ``verbose_json`` request per chunk of at most 30 s and a
-                ``json`` one unless the timed segments reach its end. Returns ``text``, ``language``, ``duration`` and
-                ``segments``; a chunk whose text keeps coming back empty or as
+                ``verbose_json`` request per chunk of at most 30 s the voice
+                detector hears a voice in, and a ``json`` one unless the
+                timed segments reach its end. Returns ``text``, ``language``,
+                ``duration``, ``segments``, ``voice_chunks`` and ``dropped_chunks``;
+                a clear-speech chunk whose text keeps coming back empty or as
                 a repetition loop raises ``EmptyTranscriptError`` or
                 ``GarbledTranscriptError``.
                 """
@@ -1168,6 +1470,7 @@ class RemoteWhisperLoader(ModelLoader):
                 transcript = transcribe_in_chunks(
                     decode_audio(Path(audio_path)),
                     transcribe_chunk,
+                    self.detect_voice,
                     language=None if language in (None, "", "auto") else language,
                     source=str(audio_path),
                     logger=self.logger,
@@ -1177,10 +1480,16 @@ class RemoteWhisperLoader(ModelLoader):
                     "language": transcript["language"],
                     "duration": transcript["duration"],
                     "segments": transcript["segments"],
+                    "voice_chunks": transcript["voice_chunks"],
+                    "dropped_chunks": transcript["dropped_chunks"],
                 }
 
         wrapper = WhisperRemoteWrapper(
-            self.remote_url, self._resolved_headers, self.model_name, self.logger
+            self.remote_url,
+            self._resolved_headers,
+            self.model_name,
+            self.logger,
+            remote_voice_detector(self.voice_detection_url, self._voice_headers),
         )
         return wrapper, None
 
@@ -1290,18 +1599,16 @@ class RemoteClapClient:
 
 _REMOTE_ONLY_MESSAGE = (
     "ColQwen3/Tomoro models are remote-only — serve via vLLM and set "
-    "inference_service_url (profile inference_services.embedding). Local "
-    "in-process loading is unsupported (requires transformers>=4.57, blocked "
-    "by the pylate cap)."
+    "inference_service_url (profile inference_services.embedding). They have "
+    "no in-process loader."
 )
 
 
 def _is_colqwen3(model_name: str) -> bool:
     """True for ColQwen3/Tomoro models, which have no local loader path.
 
-    Matches by model name (``colqwen3``/``tomoro``). The architecture is
-    ``qwen3_vl``, which the pinned ``transformers`` (4.56.2, capped by pylate)
-    cannot build and ``colpali_engine`` mis-maps to ``idefics3``.
+    Matches by model name (``colqwen3``/``tomoro``). These models are served
+    by vLLM only.
     """
     name = model_name.lower()
     return "colqwen3" in name or "tomoro" in name
@@ -1322,10 +1629,8 @@ def _raise_if_qwen3_vl(model_name: str, error: Exception) -> None:
         raise RuntimeError(_REMOTE_ONLY_MESSAGE) from error
 
 
-# Processor revisions for Hub repositories whose later revisions add
-# additional_chat_templates, which the pinned transformers (4.56.2) resolves
-# to a path of None when it loads the processor online. The pinned revisions
-# carry the same tokenizer and image preprocessing.
+# Processor revision pinned per Hub repository, so a later upload cannot change
+# the tokenizer or image preprocessing the encoder uses.
 COLPALI_PROCESSOR_REVISIONS = {
     "vidore/colsmol-500m": "1aa9325cba7ed2b3b9b97ede4d55026322504902",
 }
@@ -1357,7 +1662,7 @@ class ColPaliModelLoader(ModelLoader):
             # Load model — avoid device_map parameter which uses accelerate's
             # meta tensor dispatch and causes NotImplementedError on repeated
             # loads in the same process.
-            model = ColIdefics3.from_pretrained(self.model_name, torch_dtype=dtype)
+            model = ColIdefics3.from_pretrained(self.model_name, dtype=dtype)
             model.eval()  # PyTorch evaluation mode (no dropout/batchnorm)
             if device != "cpu":
                 model = model.to(device)
@@ -1442,7 +1747,7 @@ class ColQwenModelLoader(ModelLoader):
             # Load model
             model = model_class.from_pretrained(
                 self.model_name,
-                torch_dtype=dtype,
+                dtype=dtype,
                 device_map=device,
                 attn_implementation=attn_implementation,
             ).eval()
@@ -1522,6 +1827,7 @@ class ModelLoaderFactory:
         "colpali": RemoteColPaliLoader,
         "colqwen": RemoteColPaliLoader,
         "embeddinggemma2": RemoteEmbeddingGemma2Loader,
+        PPLX_EMBED_LOADER: RemotePplxEmbedLoader,
         "colbert": RemoteColBERTLoader,
         "whisper": RemoteWhisperLoader,
     }
@@ -1582,7 +1888,7 @@ class ModelLoaderFactory:
 # The model_loader values ingestion embeds with: the loaders
 # EmbeddingGeneratorImpl dispatches to, each with a remote loader.
 EMBEDDING_MODEL_LOADERS = frozenset(
-    {"colbert", "colpali", "colqwen", "embeddinggemma2"}
+    {"colbert", "colpali", "colqwen", "embeddinggemma2", PPLX_EMBED_LOADER}
 )
 
 
@@ -1816,6 +2122,194 @@ class RemoteGlinerClient:
             )
             raise
         return self._validated_entities(data)
+
+
+GLICLASS_REQUEST_TIMEOUT_S = 30.0
+# The sidecar's CLASSIFY_MAX_QUERIES: it refuses a longer request.
+GLICLASS_MAX_QUERIES_PER_REQUEST = 16
+# The sidecar's CLASSIFY_MAX_CHARS: it refuses a request whose texts hold more.
+GLICLASS_MAX_CHARS_PER_REQUEST = 4000
+"""Per-request budget for the GLiClass router service. A warm request scores
+in about 0.4 s on 8 CPU threads (measured on the host for one query); the
+first request naming an adapter also fetches the adapter and loads it."""
+
+
+class GliclassAdapterUnavailable(RuntimeError):
+    """The router service could not fetch or load the adapter a request named."""
+
+    def __init__(self, adapter_id: str, adapter_uri: str, reason: str) -> None:
+        super().__init__(f"router adapter {adapter_id} ({adapter_uri}): {reason}")
+        self.adapter_id = adapter_id
+        self.adapter_uri = adapter_uri
+        self.reason = reason
+
+
+class GliclassQuestion(NamedTuple):
+    """One question the router service answers about a request's texts:
+    the instruction, each label's criterion and the adapter ``(adapter_id,
+    adapter_uri)`` that scores it; None scores with the base model."""
+
+    instruction: str
+    labels: Mapping[str, str]
+    adapter: Optional[Tuple[str, str]] = None
+
+
+def _gliclass_requests(texts: Sequence[str]) -> List[List[str]]:
+    """``texts`` in order, split into the requests the router service takes."""
+    requests_: List[List[str]] = []
+    held = 0
+    for text in texts:
+        if (
+            not requests_
+            or len(requests_[-1]) == GLICLASS_MAX_QUERIES_PER_REQUEST
+            or held + len(text) > GLICLASS_MAX_CHARS_PER_REQUEST
+        ):
+            requests_.append([])
+            held = 0
+        requests_[-1].append(text)
+        held += len(text)
+    return requests_
+
+
+class RemoteGliclassClient:
+    """HTTP client for the GLiClass router service.
+
+    Texts are sent exactly as given (the router prefixes its own queries);
+    an answer holds, per text, each label's probability in label order.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        model_name: str,
+        api_key: Optional[str] = None,
+        logger: Optional[logging.Logger] = None,
+        *,
+        timeout: float = GLICLASS_REQUEST_TIMEOUT_S,
+    ) -> None:
+        self._url = url.rstrip("/")
+        self._model_name = model_name
+        self._timeout = timeout
+        self._logger = logger or logging.getLogger(__name__)
+        self._session = requests.Session()
+        self._session.headers.update(_resolved_inference_headers(self._url, api_key))
+
+    def _close(self) -> None:
+        self._session.close()
+
+    def classify(
+        self,
+        texts: Sequence[str],
+        instruction: str,
+        labels: Mapping[str, str],
+        adapter: Optional[Tuple[str, str]] = None,
+    ) -> List[Dict[str, float]]:
+        """The answer to one question; see ``classify_questions``."""
+        (answer,) = self.classify_questions(
+            texts, [GliclassQuestion(instruction, labels, adapter)]
+        )
+        return answer
+
+    def classify_questions(
+        self, texts: Sequence[str], questions: Sequence[GliclassQuestion]
+    ) -> List[List[Dict[str, float]]]:
+        """Each question's answer about ``texts``, in question order; a
+        request carries every question. Texts go in order, in requests of at
+        most ``GLICLASS_MAX_QUERIES_PER_REQUEST`` texts holding at most
+        ``GLICLASS_MAX_CHARS_PER_REQUEST`` characters; a longer text goes
+        alone and the service refuses it. Raises
+        ``GliclassAdapterUnavailable`` when the service cannot load an
+        adapter, and the transport error on an outage or a refusal."""
+        questions = list(questions)
+        answers: List[List[Dict[str, float]]] = [[] for _ in questions]
+        for request in _gliclass_requests(texts):
+            chunk = self._classify_chunk(request, questions)
+            for answer, predictions in zip(answers, chunk):
+                answer.extend(predictions)
+        return answers
+
+    def _classify_chunk(
+        self, texts: List[str], questions: List[GliclassQuestion]
+    ) -> List[List[Dict[str, float]]]:
+        endpoint = f"{self._url}/classify"
+        payload = {
+            "queries": texts,
+            "questions": [
+                {
+                    "instruction": question.instruction,
+                    "labels": dict(question.labels),
+                    "adapter": (
+                        {"id": question.adapter[0], "uri": question.adapter[1]}
+                        if question.adapter
+                        else None
+                    ),
+                }
+                for question in questions
+            ],
+            "model": self._model_name,
+        }
+        try:
+            resp = self._session.post(endpoint, json=payload, timeout=self._timeout)
+            if resp.status_code == 424:
+                body = resp.json()
+                raise GliclassAdapterUnavailable(
+                    body["adapter_id"], body["adapter_uri"], body["reason"]
+                )
+            resp.raise_for_status()
+            data = resp.json()
+        except GliclassAdapterUnavailable:
+            raise
+        except Exception as exc:
+            self._logger.error(
+                "Remote GLiClass classify failed (url=%s): %s", self._url, exc
+            )
+            raise
+        return self._validated(data, len(texts), questions)
+
+    def _validated(
+        self, data: Any, count: int, questions: List[GliclassQuestion]
+    ) -> List[List[Dict[str, float]]]:
+        prefix = f"Remote GLiClass response from {self._url}/classify"
+        if not isinstance(data, dict):
+            raise ValueError(f"{prefix} must be a JSON object")
+        if data.get("model") != self._model_name:
+            raise ValueError(
+                f"{prefix} names model {data.get('model')!r}, not {self._model_name!r}"
+            )
+        answers = data.get("answers")
+        if not isinstance(answers, list) or len(answers) != len(questions):
+            raise ValueError(
+                f"{prefix} must hold one answer per question ({len(questions)})"
+            )
+        validated = []
+        for position, (answer, question) in enumerate(zip(answers, questions)):
+            where = f"{prefix} answer {position}"
+            if not isinstance(answer, dict):
+                raise ValueError(f"{where} must be a JSON object")
+            expected_adapter = question.adapter[0] if question.adapter else None
+            if answer.get("adapter_id") != expected_adapter:
+                raise ValueError(
+                    f"{where} names adapter {answer.get('adapter_id')!r}, "
+                    f"not {expected_adapter!r}"
+                )
+            predictions = answer.get("predictions")
+            if not isinstance(predictions, list) or len(predictions) != count:
+                raise ValueError(f"{where} must hold one prediction per text ({count})")
+            labels = list(question.labels)
+            for index, prediction in enumerate(predictions):
+                if not isinstance(prediction, dict) or list(prediction) != labels:
+                    raise ValueError(
+                        f"{where} prediction {index} must have exactly the "
+                        f"labels {labels}"
+                    )
+                for label, value in prediction.items():
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        raise ValueError(
+                            f"{where} prediction {index} label {label!r} must "
+                            "be a number"
+                        )
+            validated.append(predictions)
+        return validated
 
 
 def get_or_load_gliner(

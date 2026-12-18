@@ -88,7 +88,7 @@ export function buildGoldenDataset(
   tenant: string,
   minRating: number,
   lookbackDays: number,
-): Promise<{ dataset: Record<string, GoldenEntry>; untitled_results: number }> {
+): Promise<{ dataset: Record<string, GoldenEntry>; untitled_results: number; unplaced_searches: number }> {
   return runtimeJson(`${tenantPath(tenant)}/golden-dataset`, {
     method: 'POST',
     body: { min_rating: minRating, lookback_days: lookbackDays },

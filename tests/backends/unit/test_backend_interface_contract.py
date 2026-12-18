@@ -76,12 +76,14 @@ def test_search_backends_hold_no_profiles_a_profile_write_must_update():
     changes."""
     assert sorted(SearchBackend.__abstractmethods__) == [
         "batch_get_documents",
+        "count_sources",
         "export_embeddings",
         "get_document",
         "get_embedding_requirements",
         "get_statistics",
         "health_check",
         "initialize",
+        "iter_documents",
         "search",
     ]
     assert _profile_mutation(SearchBackend) == []

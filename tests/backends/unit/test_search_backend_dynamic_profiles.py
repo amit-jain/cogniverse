@@ -896,3 +896,64 @@ def test_a_search_whose_tenant_profiles_cannot_be_read_raises_and_queries_nothin
 
     assert str(refused.value) == "config store unreachable"
     assert _queried_schemas(backend) == []
+
+
+def _queried_yql(backend) -> list:
+    return [call.kwargs["body"]["yql"] for call in backend.vespa.query.call_args_list]
+
+
+WIKI_PROFILE = {"type": "wiki", "schema_name": "wiki_pages"}
+
+
+def _wiki_query(**extra) -> dict:
+    return {
+        "query": "backup policy",
+        "type": "wiki",
+        "strategy": "bm25",
+        "tenant_id": "acme",
+        **extra,
+    }
+
+
+def test_a_profile_without_search_filters_searches_every_document():
+    backend = _profile_resolution_backend({"wiki_semantic": WIKI_PROFILE})
+
+    backend.search(_wiki_query())
+
+    assert _queried_yql(backend) == [
+        "select * from wiki_pages_acme_acme where userInput(@userQuery)"
+    ]
+
+
+def test_a_profiles_search_filters_restrict_every_search_through_it():
+    backend = _profile_resolution_backend(
+        {"wiki_semantic": {**WIKI_PROFILE, "search_filters": {"origin": "saved"}}}
+    )
+
+    backend.search(_wiki_query())
+    backend.search(_wiki_query(filters={"page_type": "topic"}))
+    backend.search(_wiki_query(filters={"origin": "filed"}))
+
+    assert _queried_yql(backend) == [
+        "select * from wiki_pages_acme_acme where userInput(@userQuery) AND "
+        'origin contains "saved"',
+        "select * from wiki_pages_acme_acme where userInput(@userQuery) AND "
+        'page_type contains "topic" AND origin contains "saved"',
+        "select * from wiki_pages_acme_acme where userInput(@userQuery) AND "
+        'origin contains "saved"',
+    ]
+
+
+def test_search_filters_that_are_not_a_mapping_refuse_the_search():
+    backend = _profile_resolution_backend(
+        {"wiki_semantic": {**WIKI_PROFILE, "search_filters": ["origin", "saved"]}}
+    )
+
+    with pytest.raises(ValueError) as caught:
+        backend.search(_wiki_query())
+
+    assert str(caught.value) == (
+        "Profile 'wiki_semantic' search_filters must map a field to the value "
+        "it holds, got list"
+    )
+    assert backend.vespa.query.call_args_list == []

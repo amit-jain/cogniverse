@@ -143,12 +143,14 @@ FUSED_HYBRIDS = [
     ("audio_content", "hybrid_acoustic_bm25"),
     ("audio_embeddinggemma2", "hybrid_acoustic_bm25"),
     ("code_lateon_mv", "hybrid_float_bm25"),
+    ("document_text_pplx", "hybrid_int8_bm25"),
     ("document_text", "hybrid_float_bm25"),
     ("document_text", "hybrid_binary_bm25"),
     ("document_visual", "hybrid_float_bm25"),
     ("document_visual", "hybrid_binary_bm25"),
     ("image_colpali_mv", "hybrid_float_bm25"),
     ("image_colpali_mv", "hybrid_binary_bm25"),
+    ("image_embeddinggemma2_sv", "hybrid_binary_bm25"),
     ("knowledge_graph", "hybrid_binary_bm25"),
     ("knowledge_graph", "hybrid_float_bm25"),
     ("lateon_mv", "hybrid_binary_bm25"),
@@ -161,6 +163,7 @@ FUSED_HYBRIDS = [
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_float_bm25_no_description"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_binary_bm25_no_description"),
+    ("video_embeddinggemma2_sv_chunk_30s", "hybrid_binary_bm25"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_float_bm25"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_binary_bm25"),
 ]
@@ -173,6 +176,7 @@ TEXT_FIRST_HYBRIDS = [
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_binary_no_description"),
     ("video_colqwen_omni_mv_chunk_30s", "hybrid_bm25_float_no_description"),
+    ("video_embeddinggemma2_sv_chunk_30s", "hybrid_bm25_binary"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_binary"),
     ("video_embeddinggemma2_sv_chunk_6s", "hybrid_bm25_float"),
 ]
@@ -323,6 +327,26 @@ def _fixture(base: str, name: str):
     stored_type = _field_type(base, field)
     (query_type,) = info.inputs.values()
     binary = "int8" in query_type
+    if (
+        "{}" not in stored_type
+        and binary
+        and _distance_metric(base, field) != "hamming"
+    ):
+        # Dense 8-bit values, one per dimension, compared by their own metric.
+        query = np.full(_width(query_type), 59, np.int8)
+        query[:64] = -59
+        variants = []
+        for sign in (1, -1):
+            stored = np.full(_width(query_type), 59 * sign, np.int8)
+            variants.append(
+                (
+                    stored.tolist(),
+                    _dense_closeness(
+                        base, field, query.astype(np.float64), stored.astype(np.float64)
+                    ),
+                )
+            )
+        return field, query, variants
     dim = _width(query_type) * (8 if binary else 1)
     if "{}" not in stored_type and binary:
         # Dense binary vector: angular closeness, angle estimated as pi*h/bits.

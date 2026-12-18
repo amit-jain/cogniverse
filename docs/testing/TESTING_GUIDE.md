@@ -185,6 +185,37 @@ context, host ports, seeded tenant), `tenants.py`, `sample_corpus.py`,
 `tests/common/unit/test_e2e_conftest_import_guard.py` fails any module outside
 `tests/e2e` that reaches the conftest, directly or through another module.
 
+### Query-path corpus
+
+`tests/e2e/data/query_path/` holds the corpus the query-path tests search:
+`manifest.json` names every item and pins every source by sha256;
+`queries.json` holds the queries with the item, passage or code unit each one
+expects (a `keyword`, `reworded` or `complex` row restates the queries its `of`
+names and expects what they expect); `notes/`, `code/` and `pdf_text/` are frozen copies of repository
+files. Video, audio, image and PDF files are not committed. Each sound clip's
+manifest `file` is a neutral `rec_NNN.wav`, the name it uploads under, so a
+file name never answers a query about what a clip sounds like.
+
+| Step | Command | Effect |
+|---|---|---|
+| Build | `uv run python -m tests.e2e.query_path_media build` | Copies the sample videos, extracts audio tracks and stills from them, downloads the open-licence sound and video clips (videos are repackaged to `.mkv` without re-encoding), renders the PDFs; every source is checked against its sha256 first |
+| Check | `uv run python -m tests.e2e.query_path_media verify` | Lists what in the local cache differs from the manifest |
+| Publish | `uv run python -m tests.e2e.query_path_media publish` | Copies the checked cache to `query-path-corpus/` in the cluster's adapter bucket |
+
+The session fixture `query_path_tenants` reads the media from that mirror and
+seeds two tenants through the runtime: `qp:mixed` (video, image, audio,
+document, code, wiki) and `qp:notes` (the markdown notes only). An item's id
+is the sha256 of its uploaded bytes, so the fixture's map of item name to id
+is the same on every run, and a second seeding answers `existing: true` for
+every upload. The tenants are left in place between sessions. A missing
+mirror object fails the fixture with the object's name. Claim extraction
+runs after an item is indexed and keeps its ingest `running`; seeding a
+cluster that has never held the corpus takes hours.
+
+`tests/common/unit/test_e2e_query_path_manifest.py` pins the item names, the
+bytes of the committed files, the query counts and that every expected
+passage occurs in exactly one item.
+
 ### Shared e2e cluster lifecycle
 
 Tests that need the shared `cogniverse-e2e` cluster create it when absent and
@@ -295,16 +326,17 @@ rejects any unregistered marker) plus a per-package override in
 - `no_shared_vespa` — runtime integration module owns another real boundary;
   its module fixture leaves the dead backend sentinel in place and does not
   start the shared Vespa container
-- `requires_vespa`, `requires_docker`, `requires_gpu`, `requires_ollama`,
+- `requires_vespa`, `requires_docker`, `requires_gpu`, `requires_lm`,
   `requires_gliner`, `requires_models`, `requires_cv2`, `requires_ffmpeg` —
   infrastructure/model dependencies
 - `requires_inference("vllm_colpali")` — exact ColPali/ColQwen HTTP embedding
   service; `requires_inference("vllm_omni_embed")` — exact EmbeddingGemma 2
-  service.
+  service; `requires_inference("pplx_embed")` — exact pplx-embed service.
   Collection also requests every service a shipped profile using the named
   embedding service resolves at pipeline init, derived from
-  `configs/config.json` (`vllm_asr` for `vllm_colpali`, `vllm_omni_embed` and
-  `colbert_pylate`). Cluster
+  `configs/config.json` (`vllm_asr` and `clap_embed` for `vllm_colpali`,
+  `vllm_omni_embed` and `colbert_pylate`; `vllm_llm_pro` too for
+  `vllm_omni_embed`). Cluster
   discovery reads `--revision` from rendered workload args: a pinned workload
   is tagged `identity_evidence=DEPLOYMENT`, and an unpinned one stays
   `ENDPOINT` and must report the exact revision from `/v1/models`.
@@ -313,7 +345,12 @@ rejects any unregistered marker) plus a per-package override in
   resolve the cluster's endpoint (see "Model endpoints" below).
 - `requires_whisper` — Whisper model dependency outside the exact inference
   fixture
-- `requires_teacher_model` — scales up the vllm-llm-teacher pod (off by default)
+- `requires_teacher_model` — needs the teacher; the session brings the
+  on-demand teacher up through the teacher lease (see "Model endpoints");
+  deselected under `tests/e2e` unless selected with `-m` or
+  `RUN_TEACHER_OPTIMIZATION_E2E=1`.
+  `requires_teacher_model(owns_lease=True)` marks a test that drives the
+  lease itself: it gets no LM role and runs first in the session
 - `requires_optimizer_data` — exercises non-router optimizers end-to-end
   against the live cluster (off by default)
 - `phoenix`, `inspect`, `ragas` — evaluation-framework dependencies
@@ -335,8 +372,8 @@ uv run pytest -m local_only \
 # Run only the fast CI subset
 uv run pytest tests/agents/integration/ -m ci_fast -v
 
-# Run integration tests but skip anything needing Ollama
-uv run pytest tests/agents/integration/ -m "integration and not requires_ollama" -v
+# Run integration tests but skip anything needing the test LM
+uv run pytest tests/agents/integration/ -m "integration and not requires_lm" -v
 ```
 
 ### With Timeout
@@ -765,12 +802,12 @@ endpoint from, in order:
    prefixes are mapped today; a matching ``*_API_KEY`` of ``"not-required"``
    is also injected so Inspect AI's provider client doesn't refuse to
    initialize against a keyless local endpoint. ``TEST_LLM_MODEL`` /
-   ``TEST_LLM_API_BASE`` (as set by the ``ensure_host_ollama`` fixture in
+   ``TEST_LLM_API_BASE`` (as set by the ``ensure_served_llms`` fixture in
    ``tests/conftest.py``) are also accepted as a same-priority alternative.
 2. JSON file at ``tests/evaluation/integration/resources/test_llm.json``
    (gitignored; a ``test_llm.example.json`` is checked in).
-3. ``llm_config.primary`` of the session config ``ensure_host_ollama``
-   writes, which points at the Modal Gemma (see "Model endpoints" below).
+3. ``llm_config.primary`` of the session config ``ensure_served_llms``
+   writes, which points at the resolved Gemma (see "Model endpoints" below).
 4. Otherwise, the fixture fails the test with a message explaining how to
    configure an endpoint.
 
@@ -778,7 +815,9 @@ Hermetic session configs publish only roles whose exact model endpoint was
 resolved and verified. A primary-only session points the ``teacher`` entry at a
 dead port instead of exposing an endpoint the fixture did not check. Tests
 marked ``requires_teacher_model`` resolve and verify the distinct teacher
-before adding that role. Teacher-dependent code must call
+before adding that role. When no source serves the teacher, only those tests
+fail, each with the resolver's error; the rest of the session runs
+primary-only. Teacher-dependent code must call
 ``resolve_teacher()``, which fails explicitly when the role was not configured;
 it never falls back to the primary. Real optimizer integration tests that reach
 ``resolve_teacher()`` carry this marker so collection records the teacher role
@@ -786,30 +825,88 @@ before the session config is materialized.
 
 ### Model endpoints
 
-No test starts a model on this host: no model container, no vLLM, Ollama or
+No test starts a model on this host: no model container, no vLLM or other
 model-server process. Parallel test runs share the host's memory, and a local
-model copy holds gigabytes of it. Every model a test uses is served remotely:
+model copy holds gigabytes of it. Every model a test uses, chat LLMs included,
+is served by the ``cogniverse-e2e`` cluster; Modal is used only for a model
+the cluster does not serve:
 
-- **Chat LLMs** (the Gemma student, the Qwen teacher) are served on Modal.
-  ``ensure_llm`` (``tests/utils/hermetic_llm.py``), which ``ensure_host_ollama``,
+- **Chat LLMs** (the Gemma student, the Qwen teacher). ``ensure_llm``
+  (``tests/utils/hermetic_llm.py``), which ``ensure_served_llms``,
   ``gemma_inference_endpoint`` and ``requires_inference("vllm_llm_student")``
-  use, reads the role's deployment through ``ModalInferenceLifecycle.status``
-  and accepts it only when its authenticated ``/v1/models`` names the exact
-  model and revision. It does not depend on any cluster. An
-  ``INFERENCE_SERVICE_URLS`` entry for ``vllm_llm_student`` or
-  ``vllm_llm_teacher`` replaces the Modal lookup. A missing
-  ``COGNIVERSE_INFERENCE_API_KEY``, an undeployed app or a wrong model raises
-  ``ModalLlmNotDeployedError`` or ``LlmEndpointMismatchError`` naming the
-  deploy command; the test fails, never skips or falls back.
+  use, resolves a role's service in order: an ``INFERENCE_SERVICE_URLS``
+  entry for ``vllm_llm_student`` or ``vllm_llm_teacher``; the cluster's host
+  port for the service (its chart nodePort mapped through ``E2E_HOST_PORTS``
+  in ``tests/e2e/cluster.py``); the service's Modal deployment, read through
+  ``ModalInferenceLifecycle.status``, only when nothing answers at that port.
+  An endpoint is accepted only when its ``/v1/models`` names the exact model
+  and its revision is the pinned one — reported by the endpoint, or, for
+  vLLM, the ``--revision`` of the cluster workload publishing it.
+  ``COGNIVERSE_INFERENCE_API_KEY`` is required only for a Modal endpoint. A
+  cluster or explicit endpoint serving another model raises
+  ``LlmEndpointMismatchError`` naming the endpoint and source, without
+  trying Modal; a model neither the cluster nor Modal serves raises
+  ``LlmNotServedError`` naming both and the remedy (enable
+  ``inference.<service>.enabled`` with a replica on the cluster). The test
+  fails, never skips.
+- **The quality monitor's triggers.** A teacher run the monitor triggers
+  pauses search for its length, so after suspending the CronWorkflows the
+  session holds the monitor's triggers (``cron_guard.hold_quality_triggers``,
+  holder ``e2e-session-<token>``, 12h) through ``optimization_cli --mode
+  hold-quality-triggers`` in the runtime pod, and releases them at teardown.
+  ``scripts/run_e2e_batched.sh`` holds them for the whole sweep (holder
+  ``e2e-sweep-<pid>-<epoch>``, 24h), so none fire between its sessions,
+  refuses to start when it cannot, and releases them in its EXIT trap. The
+  monitor keeps evaluating while held; a hold left by a killed run lapses at
+  its expiry.
+- **The on-demand teacher.** The chart's ROCm values run ``vllm_llm_teacher``
+  at replicas 0. When a collected test carries the teacher role and no
+  ``INFERENCE_SERVICE_URLS`` entry names the teacher, the session acquires a
+  ``TeacherLease`` (``tests/utils/teacher_lease.py``) before resolving it.
+  The lease reads the deployed ``cogniverse-optimization-runner``
+  WorkflowTemplate. A template with no ``make-room-for-teacher`` steps is a
+  cluster that keeps the teacher up: the lease checks that the teacher
+  reports its model and answers a completion, and scales nothing. Otherwise
+  it executes the ``make-room-for-teacher`` steps, waits
+  included: record the serving pause with ``optimization_cli --mode
+  pause-serving`` (run from this checkout against the cluster Vespa's host
+  port, with the config map the step mounts), scale the paused deployments
+  to 0 and wait for their pods to be gone (the ingestor first, then the model
+  services), scale the teacher up and wait for
+  its rollout, then for it to report its model within its boot deadline
+  (``probe_teacher_endpoint``) and answer a completion. It refuses a
+  template whose steps start the teacher before the stopped pods exit, do
+  not end by waiting for the teacher, start serving before the teacher's pod
+  exits, or clear the pause before every paused deployment is ready. It holds the template's ``optimization-teacher`` mutex through
+  a suspended holder Workflow (label ``cogniverse.io/teacher-lease``), and
+  refuses with ``TeacherLeaseRefused`` when any other Workflow holds or
+  waits on that mutex. At session end (``ensure_served_llms`` finalizer,
+  ``pytest_sessionfinish``, ``atexit``, SIGTERM/SIGHUP) it runs
+  ``restore-serving``: teacher to 0 and its pod gone, paused deployments
+  back to their template counts and ready (model services, then the ingestor),
+  ``--mode resume-serving``, then
+  stops and deletes the holder. A teacher that does not stop leaves the paused
+  deployments down and the mutex held, so nothing starts beside it. The
+  holder's exit handler is the template's ``restore-serving`` and its hold
+  lasts ``HOLD_DURATION`` (8h), so a killed session's lease restores serving
+  when the hold ends. Sessions on one host share the lease: the last live
+  holder restores. A failure to make room restores serving and fails only
+  the teacher tests, each with the lease's error.
+  ``tests/e2e/test_batch_optimization_e2e.py`` takes no lease: it runs each
+  teacher mode as the app does, through ``POST /admin/tenant/{id}/optimize``
+  (triggered runs through the quality monitor's own
+  ``submit_argo_optimization_workflow``, from its pod), so the workflow
+  makes room for the teacher, trains and restores serving, and the test reads
+  the training step's ``outcome``. A session lease would hold the teacher
+  mutex these workflows wait on.
 - **Every other model** (ColPali/Tomoro, DenseOn, PyLate LateOn and the code
-  encoder, GLiNER, ASR, CLAP, EmbeddingGemma 2, face-embed) is served by the
-  ``cogniverse-e2e`` cluster on GPU. ``remote_inference``
-  (``tests/fixtures/inference.py``) and the ``requires_inference`` marker
-  resolve a service from an explicit ``INFERENCE_SERVICE_URLS`` entry, else
-  the workload the ``cogniverse-e2e`` cluster (then the ``cogniverse`` dev
-  cluster) publishes through its load balancer, and validate its model
-  identity. With no endpoint it raises ``RemoteServiceUnavailable`` naming
-  the service.
+  encoder, GLiNER, ASR, CLAP, EmbeddingGemma 2, face-embed).
+  ``remote_inference`` (``tests/fixtures/inference.py``) and the
+  ``requires_inference`` marker resolve a service from an explicit
+  ``INFERENCE_SERVICE_URLS`` entry, else the workload the ``cogniverse-e2e``
+  cluster (then the ``cogniverse`` dev cluster) publishes through its load
+  balancer, and validate its model identity. With no endpoint it raises
+  ``RemoteServiceUnavailable`` naming the service.
 
 Containers that serve no model (Vespa, Redis, MinIO, Phoenix, the semantic
 router stack) are still started by the tests' own fixtures.
@@ -817,15 +914,9 @@ router stack) are still started by the tests' own fixtures.
 Before a run that needs models:
 
 ```bash
-# Modal credentials and the inference key live in .env/ (loaded by tests/conftest.py)
-ls .env/MODAL_TOKEN_ID.env .env/MODAL_TOKEN_SECRET.env .env/COGNIVERSE_INFERENCE_API_KEY.env
-
-# The chat models must be deployed on Modal
-uv run cogniverse inference modal status vllm_llm_student vllm_llm_teacher
-uv run cogniverse inference modal deploy vllm_llm_student   # if status fails
-
-# The other models come from the cogniverse-e2e cluster
+# Every model, the student chat model included, comes from the cogniverse-e2e cluster
 kubectl --context k3d-cogniverse-e2e -n cogniverse get deploy,svc
+curl http://localhost:33910/v1/models   # the student (chart nodePort 29010)
 ```
 
 When the deploy serves the chat models from Modal, the e2e session runs
@@ -839,7 +930,7 @@ push it into the block; free space (``docker builder prune -f``) and rerun.
 The cluster is deployed through the e2e path (``tests/e2e/deployment``), not a
 plain ``cogniverse up``. ``tests/common/unit/test_no_local_model_servers.py``
 fails any test code that runs a model image's container, launches a
-vLLM/Ollama server, or loads a model in-process (``SentenceTransformer``,
+model-server process, or loads a model in-process (``SentenceTransformer``,
 PyLate ``ColBERT``, ``from_pretrained`` on a model class, Whisper,
 faster-whisper, ``FaceAnalysis``).
 
@@ -856,7 +947,7 @@ a model's output uses the cluster service that serves it (``remote_inference``,
 
 Parity tests compare the served model against reference outputs recorded once,
 on CPU, from the model's own library at the pinned revision:
-``tests/fixtures/model_references/{lateon,denseon}.json`` carry the model,
+``tests/fixtures/model_references/{lateon,denseon,pplx_embed,voice_detection}.json`` carry the model,
 revision, library versions, device and inputs beside the outputs. Tests never
 run the recorder; re-record after a pinned revision changes:
 
@@ -890,7 +981,7 @@ COGNIVERSE_TEST_LLM_PROVIDER_URI="vllm/Qwen/Qwen2.5-7B-Instruct" \
 COGNIVERSE_TEST_LLM_BASE_URL="http://vllm.internal:8000/v1" \
 uv run pytest tests/evaluation/integration/
 
-# No env vars set: the fixture uses the Modal Gemma ensure_host_ollama resolves.
+# No env vars set: the fixture uses the Gemma ensure_served_llms resolves.
 uv run pytest tests/evaluation/integration/test_visual_judge_e2e.py
 ```
 
@@ -985,7 +1076,7 @@ and two manual/release workflows not tied to a single module:
 | `vespa-tests.yml` | cogniverse-vespa | unit + integration | Vespa |
 | `docs.yml` | Documentation | mkdocs build + deploy to GitHub Pages | None |
 | `publish-packages.yml` | Package publishing (PyPI/TestPyPI) | N/A | None |
-| `mirror-third-party.yml` | Air-gapped support (`workflow_dispatch` only) | Mirrors third-party images (Vespa, Phoenix, Ollama, …) to a target registry | None |
+| `mirror-third-party.yml` | Air-gapped support (`workflow_dispatch` only) | Mirrors third-party images (Vespa, Phoenix, vLLM, …) to a target registry | None |
 | `release-images.yml` | Release (`v*` tag push or `workflow_dispatch`) | Builds/pushes every first-party image + Helm chart OCI artifact | None |
 
 ### Workflow Structure
@@ -1022,6 +1113,32 @@ parses `.github/workflows/*.yml`; a tag-only workflow gates no commit and its
 selections do not count. `test-integrity.yml` runs the whole-tree guards with
 no `paths` filter, since any filter would skip them on the commits they exist
 to catch.
+
+### Package boundary guards
+
+- `tests/common/unit/test_declared_package_graph.py` — each package's
+  `pyproject.toml` `dependencies` hold exactly the workspace packages it
+  imports: module-level and function-level imports, imports under
+  `if TYPE_CHECKING`, and string-named dynamic imports (a string constant that
+  is a dotted `cogniverse_*` module path, optionally `:attribute`). An import
+  inside `try/except ImportError` may instead be declared in an
+  optional-dependency extra. A declared package nothing imports fails too, and
+  the declared graph, extras included, has no cycle. Every third-party
+  module a package imports, at any level or as a string handed to
+  `importlib.import_module`, must be provided (per
+  `importlib.metadata.packages_distributions()`) by a distribution in the
+  transitive closure of its `dependencies`, or of an extra when the import
+  sits inside `try/except ImportError`; the imports no package declares are
+  pinned exactly in `UNDECLARED_THIRD_PARTY`. Runs in the unit selection and
+  in `test-integrity.yml`.
+- `tests/common/isolated_install/test_isolated_install.py` (marker
+  `isolated_install`, job `isolated-install` in `test-integrity.yml`) — per
+  package, a fresh virtualenv holding exactly `uv export --package <name>`'s
+  locked closure, then every module of the package imported, and every
+  string-named import of a workspace module its source makes outside
+  `try/except ImportError` resolved (`module` or `module:attribute`), with
+  `python -I` from outside the repository. It pins the installed
+  `cogniverse-*` set to the declared closure and the failure map to `{}`.
 
 ### Assertion-strength guard and its waivers
 
@@ -1288,7 +1405,6 @@ scenarios and fixtures:
 
 - `tests/README.md` / `tests/CONSOLIDATED_TEST_README.md` — full test suite overview
 - `tests/agents/README.md` — multi-agent routing, A2A protocol, DSPy/GEPA testing
-- `tests/agents/e2e/README.md` — real-LLM end-to-end tests (Ollama, Vespa, Phoenix)
 - `tests/ingestion/README.md` — ingestion pipeline test suite
 - `tests/routing/README.md` — query routing and classification test suite
 

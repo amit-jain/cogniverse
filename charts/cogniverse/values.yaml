@@ -7,6 +7,9 @@ global:
   imageRegistry: ""
   imagePullSecrets: []
   storageClass: ""
+  # rollingUpdate for the Deployments that roll pod by pod (web, ingestor).
+  # Empty keeps the Kubernetes default (25% surge).
+  rollingUpdate: {}
 
 # Development mode: mount host source code into containers.
 # Requires k3d cluster created with: --volume "$(pwd):/cogniverse-src@server:0"
@@ -46,8 +49,54 @@ argo:
       # without presenting a user token.
       authModes:
         - server
+  # Image for the workflow steps that run kubectl (scale, rollout restart).
+  kubectlImage: rancher/kubectl:v1.33.9
   # Optimization schedule configuration
   optimization:
+    # A run in one of ``modes`` calls the DSPy teacher. When the teacher is on
+    # demand (inference.vllm_llm_teacher at replicaCount 0) such a run stops
+    # ``pauses`` (inference service keys, or ``ingestor``) for room, starts
+    # the teacher, and restores both when it exits.
+    teacherRun:
+      modes: [entity-extraction, profile, routing, simba, triggered, unified]
+      # On a unified-memory host the teacher's GPU share must come out of
+      # these; see test_gpu_memory_budget.
+      pauses: [vllm_colpali, vllm_llm_pro, vllm_omni_embed, vllm_asr, code_colbert_pylate, ingestor]
+      # How long a run waits for the teacher, and after it for each paused
+      # service, to report ready before the step fails.
+      readyTimeout: 30m
+    # A run in one of ``modes`` trains on the GPU: it stops
+    # ``teacherRun.pauses`` for room under the teacher run's mutex, trains in
+    # the trainer image, and restores them when it exits. GPU overlays enable
+    # it; build_images builds the image only then.
+    gpuRun:
+      enabled: false
+      modes: [router-adapter]
+      image:
+        repository: cogniverse/finetuning-rocm
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      # Guaranteed QoS (requests == limits): the trainer holds the base model,
+      # the adapter and the ROCm runtime for the whole run. Measured cgroup
+      # peak 4.54 GiB (the __system__ run on the GPU; tenant runs 3.47-3.78);
+      # the request is that x1.25.
+      resources:
+        requests:
+          cpu: "4"
+          memory: 5813Mi
+        limits:
+          cpu: "8"
+          memory: 5813Mi
+      # The node's render (992) and video (44) groups own /dev/kfd and
+      # /dev/dri/renderD*.
+      supplementalGroups: [992, 44]
+      # router-adapter for runtime.qualityMonitor.tenantId, weekly and
+      # off-peak: the run pauses serving while it trains.
+      schedule: "0 2 * * 6"  # Saturday 2 AM UTC
+    # Restores serving a deleted lease run left paused; a lease run stopped or
+    # finished restores it itself.
+    servingPauseReaper:
+      schedule: "*/10 * * * *"
     weekly:
       enabled: true
       schedule: "0 3 * * 0"  # Sunday 3 AM UTC
@@ -76,6 +125,15 @@ argo:
     scheduledDistillation:
       enabled: true
       schedule: "0 5 * * *"  # Daily 5 AM UTC (after the optimization cycle)
+    # Daily slice of the monitored tenant's question bank sent through the
+    # gateway (question_bank_cli), so a tenant without user traffic still
+    # records answers for the quality monitor. Upload the bank with
+    # PUT /admin/tenants/{tenant_id}/question_bank.
+    questionBank:
+      enabled: false
+      schedule: "30 6 * * *"  # Daily 6:30 AM UTC
+      questionsPerDay: 40
+      timeoutSeconds: 600
     annotationCycle:
       enabled: true
       # Mirrors automation_rules.intervals.annotation_interval_minutes (30);
@@ -278,13 +336,16 @@ vespa:
   # (370s RPC timeout) then searchnode prepareRestart (600s).
   terminationGracePeriodSeconds: 1200
 
+  # The content node refuses feeds once its search process passes
+  # FEED_BLOCK_MEMORY_LIMIT (0.65) of the pod limit; the other 0.35 holds the
+  # pod's other Vespa services (3.65 GiB measured) plus 1 GiB.
   resources:
     limits:
       cpu: "8"
-      memory: "10Gi"
+      memory: "13.5Gi"
     requests:
       cpu: "4"
-      memory: "10Gi"
+      memory: "13.5Gi"
 
   persistence:
     enabled: true
@@ -512,6 +573,12 @@ runtime:
     goldenIntervalSeconds: 7200   # 2 hours
     liveIntervalSeconds: 14400    # 4 hours
     liveSampleCount: 20
+    # true: each live evaluation also has the teacher answer liveSampleCount
+    # written answers and judge each part by part; an answer that leaves out
+    # a part the items hold, or states one they do not, counts against the
+    # writer. Needs a teacher that serves between optimization
+    # runs (replicaCount above 0, or an externalUrl).
+    compareAnswersWithTeacher: false
     # One-shot seed source for the tenant's golden set: when set, the sidecar
     # reads this file once at startup and uploads it as the tenant's
     # golden_set_ground_truth blob only if the tenant has none. Empty (the
@@ -520,11 +587,6 @@ runtime:
     # PUT /admin/tenants/{tenant_id}/golden_set_ground_truth. The dev and e2e
     # overlays point this at the bundled sample corpus (files/quality-monitor).
     goldenDatasetPath: ""
-    # Bare model id passed to ``quality_monitor_cli --llm-model`` (the LLM
-    # judge target). Must match evaluators.llm_judge.model in config.json so
-    # the judge and the rest of the stack agree on the same Ollama/vLLM
-    # model name. Required when qualityMonitor.enabled=true.
-    llmModel: "qwen3:4b"
     resources:
       limits:
         cpu: "1"
@@ -741,148 +803,6 @@ phoenix:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-
-# ===========================================
-# LLM Inference Configuration
-# ===========================================
-# One deployment-time switch picks both the in-cluster pod (if any) and
-# the api_base the runtime points its LLM calls at. All three engines
-# expose the OpenAI-compatible HTTP contract (``/v1/chat/completions``)
-# so the runtime uses one canonical litellm provider prefix for every
-# backend (see ``cogniverse.llmProviderPrefix`` in templates/_helpers.tpl);
-# the engine choice only steers the URL, not the wire shape:
-#
-#   engine: ollama   → deploys built-in Ollama StatefulSet + PVC
-#   engine: vllm     → deploys built-in vLLM Deployment (CPU/GPU per ``device``)
-#   engine: external → no pod; ``llm.external.url`` is the api_base
-llm:
-  engine: ollama                # ollama | vllm | external
-  model: gemma3:4b              # bare model id; helper prepends provider prefix
-  device: cpu                   # cpu | cuda | rocm | mps (vllm only)
-  gpuCount: 1
-  replicaCount: 1
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-
-  # ---------------------------------------------------------------
-  # engine: ollama — built-in Ollama pod (StatefulSet + PVC)
-  # ---------------------------------------------------------------
-  ollama:
-    image:
-      repository: ollama/ollama
-      tag: "0.20.5"
-      pullPolicy: IfNotPresent
-    service:
-      type: ClusterIP
-      port: 11434
-      annotations: {}
-    persistence:
-      enabled: true
-      storageClass: ""
-      accessMode: ReadWriteOnce
-      size: "100Gi"
-      annotations: {}
-    env:
-      OLLAMA_HOST: "0.0.0.0:11434"
-      OLLAMA_NUM_PARALLEL: "4"
-      OLLAMA_MAX_LOADED_MODELS: "2"
-      # Keep models resident indefinitely. Unloading a ~7GB model and
-      # reloading it on the next request takes 60-120s and causes spurious
-      # test timeouts.
-      OLLAMA_KEEP_ALIVE: "-1"
-    # Models pulled by the post-install init job (only when engine=ollama).
-    # vLLM downloads on first request via HF cache instead.
-    # Embedding model intentionally absent: DenseOn is served by the
-    # ``denseon`` inference pod (vLLM /v1/embeddings), not Ollama.
-    models:
-      - "gemma3:4b"
-    resources:
-      limits:
-        cpu: "8"
-        memory: "16Gi"
-      requests:
-        cpu: "4"
-        memory: "16Gi"
-    livenessProbe:
-      httpGet:
-        path: /api/tags
-        port: 11434
-      initialDelaySeconds: 120
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 3
-    readinessProbe:
-      httpGet:
-        path: /api/tags
-        port: 11434
-      initialDelaySeconds: 60
-      periodSeconds: 20
-      timeoutSeconds: 5
-      failureThreshold: 3
-
-  # ---------------------------------------------------------------
-  # engine: vllm — vLLM-OpenAI Deployment (one pod, one model)
-  # ---------------------------------------------------------------
-  # On CPU laptops vLLM is overpowered for chat — prefer engine=ollama.
-  # Use vllm in production on CUDA / ROCm GPUs (see values.cuda.yaml,
-  # values.rocm.yaml). Both Ollama and vLLM expose /v1/chat/completions
-  # so the runtime path is identical.
-  vllm:
-    image:
-      repository: vllm/vllm-openai-cpu
-      tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
-      pullPolicy: IfNotPresent
-    # Per-device image override; chart picks ``imagesByDevice[device]`` if
-    # present, else falls back to ``image`` above. Set in values.cuda.yaml /
-    # values.rocm.yaml for GPU images. Keys: cpu, cuda, rocm, mps.
-    imagesByDevice: {}
-    service:
-      type: ClusterIP
-      port: 8000
-      annotations: {}
-    # HuggingFace cache PVC so model weights survive pod restarts.
-    persistence:
-      enabled: true
-      storageClass: ""
-      accessMode: ReadWriteOnce
-      size: "100Gi"
-      annotations: {}
-    dtype: float16                 # float16 on CUDA, bfloat16 on newer GPUs
-    extraArgs:
-      - "--max-model-len"
-      - "8192"
-    resources:
-      limits:
-        cpu: "8"
-        memory: "32Gi"
-      requests:
-        cpu: "2"
-        memory: "32Gi"
-    # Model load on a fresh PVC takes minutes for 7B-class checkpoints;
-    # generous start-period prevents liveness flapping during cold start.
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 300
-      periodSeconds: 30
-      timeoutSeconds: 10
-      failureThreshold: 6
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: 8000
-      initialDelaySeconds: 120
-      periodSeconds: 15
-      timeoutSeconds: 10
-      failureThreshold: 24
-
-  # ---------------------------------------------------------------
-  # engine: external — point at a host-side or third-party endpoint
-  # ---------------------------------------------------------------
-  external:
-    url: ""                       # e.g. http://host.docker.internal:11434
 
 # ===========================================
 # Inference Services (embedding models)
@@ -1194,10 +1114,75 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 5
 
+  # pplx-embed 0.6B: one 1024-dim vector per text from vLLM's pooling
+  # runner over /v1/embeddings, stored as the model's own 8-bit values
+  # (round(tanh(x) * 127)). The model's custom code is a bidirectional Qwen3,
+  # which vLLM serves as Qwen3 with causal masking off and mean pooling.
+  # Served only by the cluster (no Modal app). Profiles route here via
+  # ``inference_services.embedding: "pplx_embed"``.
+  pplx_embed:
+    enabled: false
+    externalUrl: ""
+    engine: vllm_embed
+    model: perplexity-ai/pplx-embed-v1-0.6b
+    # Must match INFERENCE_SERVICE_SPECS["pplx_embed"].model_revision.
+    revision: 2c4d510dd4a732063c31a0f70193e35067b51fd8
+    type: single_vector
+    device: cpu
+    gpuCount: 1
+    nodeSelector: {}
+    tolerations: []
+    replicaCount: 1
+    service:
+      type: ClusterIP
+      port: 8000
+      nodePort: 29014
+    image:
+      repository: vllm/vllm-openai-cpu
+      tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+      pullPolicy: IfNotPresent
+    imagesByDevice: {}
+    dtype: float32
+    extraArgs:
+      - "--runner"
+      - "pooling"
+      - "--trust-remote-code"
+      - "--hf-overrides"
+      - '{"architectures": ["Qwen3ForCausalLM"], "is_causal": false}'
+      - "--pooler-config"
+      - '{"seq_pooling_type": "MEAN", "use_activation": false}'
+      - "--max-model-len"
+      - "8192"
+    # Measured on this model: 2.3 GiB steady, 3.0 GiB peak.
+    resources:
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+      requests:
+        cpu: "500m"
+        memory: "4Gi"
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 120
+      periodSeconds: 30
+      timeoutSeconds: 5
+      failureThreshold: 10
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 0
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 5
+
   # EmbeddingGemma 2: one 768-dim vector for text, images, video and audio,
   # or any interleaving of them, from vLLM's pooling runner over
   # /v1/embeddings. Served only by the cluster (no Modal app). Video is
-  # sampled at 1 fps; each frame costs 142 tokens of the 8192 context.
+  # sampled at 1 fps, at most 32 frames; each frame costs 122 tokens of the
+  # 8192 context.
   vllm_omni_embed:
     enabled: false
     externalUrl: ""
@@ -1326,9 +1311,10 @@ inference:
   # for low-latency. Multimodal (text + image + video + audio) so it
   # folds in vlm_interface, evaluators.llm_judge, evaluators.visual_judge
   # in one model. Profiles do not route through this — agents resolve it
-  # via llm_config.primary at the runtime layer.
+  # via llm_config.primary at the runtime layer. Disabled only when
+  # runtime.primaryLLM.apiBase serves the chat model off-cluster.
   vllm_llm_student:
-    enabled: false
+    enabled: true
     engine: vllm_chat
     type: chat
     model: google/gemma-4-e4b-it
@@ -1374,6 +1360,13 @@ inference:
       - "1"
       - "--limit-mm-per-prompt"
       - '{"video":0,"image":4}'
+      # Every keyframe described is a new image, so the processor cache
+      # (4 GiB in each of the API and engine processes by default) never
+      # hits and only fills the pod's memory.
+      - "--mm-processor-cache-gb"
+      - "0"
+      - "--reasoning-parser"
+      - "gemma4"
     # See vllm_colpali kvCacheGiB note. Gemma 4 E4B at bfloat16 is
     # ~9.6 GiB of weights; 4 GiB KV cache + ~6 GiB activations +
     # ~4 GiB transient buffers (load-time HF cache copies, NCCL/UCX
@@ -1522,12 +1515,15 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 8
 
-  # Served by default at scale-to-zero (replicaCount: 0 below): the semantic
-  # router serves pro-reasoning from it, and a render with the router on and
-  # no teacher (enabled or externalUrl) fails.
+  # On demand (replicaCount: 0 below): an optimization run in a teacher mode
+  # starts it for the run (argo.optimization.teacherRun). Outside a run the
+  # semantic router serves pro-reasoning from the student, with a warning.
   vllm_llm_teacher:
     enabled: true
     externalUrl: ""
+    # true: the teacher answers training only. The semantic router's pro
+    # entry, and the written answers on it, stay on the student.
+    trainingOnly: false
     engine: vllm_chat
     type: chat
     # AWQ-INT4 Qwen3 14B (9.3 GiB of weights). Dense, so its activation
@@ -1542,6 +1538,8 @@ inference:
     # INT4 kernels that do work on RDNA. Update this once vLLM ships
     # an FP8 RDNA path or we move to MI300-class hardware.
     model: Qwen/Qwen3-14B-AWQ
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_teacher"].model_revision.
+    revision: 31c69efc29464b6bb0aee1398b5a7b50a99340c3
     device: cpu
     gpuCount: 1
     nodeSelector: {}
@@ -1554,6 +1552,8 @@ inference:
     extraArgs:
       - "--max-model-len"
       - "262144"
+      - "--reasoning-parser"
+      - "qwen3"
     hfTokenSecret: "hf-token"
     replicaCount: 0                # scale-to-zero by default
     service:
@@ -1567,6 +1567,66 @@ inference:
       limits:
         cpu: "8"
         memory: "32Gi"
+      requests:
+        cpu: "4"
+        memory: "20Gi"
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 900
+      periodSeconds: 30
+      timeoutSeconds: 10
+      failureThreshold: 24
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8000
+      initialDelaySeconds: 0
+      periodSeconds: 30
+      timeoutSeconds: 10
+      failureThreshold: 24
+
+  # The semantic router's pro-reasoning model on its own pod: the pro tier's
+  # free-form calls and every tier's written answers. Disabled, pro-reasoning
+  # is served by a resident teacher, else by the student.
+  vllm_llm_pro:
+    enabled: false
+    externalUrl: ""
+    engine: vllm_chat
+    type: chat
+    # Gemma 4 12B, Google's quantization-aware 4-bit (W4A16) build.
+    model: google/gemma-4-12B-it-qat-w4a16-ct
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_pro"].model_revision.
+    revision: 1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee
+    # Draft model vLLM speculates with ({model, revision,
+    # numSpeculativeTokens}); model-warm caches it beside the model. None
+    # by default.
+    draft: {}
+    device: cpu
+    gpuCount: 1
+    nodeSelector: {}
+    tolerations: []
+    image:
+      repository: vllm/vllm-openai-cpu
+      tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+      pullPolicy: IfNotPresent
+    imagesByDevice: {}
+    extraArgs:
+      - "--max-model-len"
+      - "16384"
+      - "--reasoning-parser"
+      - "gemma4"
+    hfTokenSecret: ""
+    replicaCount: 1
+    service:
+      type: NodePort
+      port: 8000
+      nodePort: 29013
+    resources:
+      limits:
+        cpu: "4"
+        memory: "20Gi"
       requests:
         cpu: "4"
         memory: "20Gi"
@@ -1632,6 +1692,75 @@ inference:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 5
+
+  # GLiClass zero-shot router (knowledgator/gliclass-v4-edge) serving the
+  # gateway's index decision, with the tenant's LoRA adapter applied per
+  # request. Adapters registered with an s3:// URI are read from MinIO
+  # (objectStore: true puts the MinIO endpoint and keys in the pod).
+  gliclass:
+    enabled: false
+    externalUrl: ""
+    engine: fastapi
+    replicaCount: 1
+    device: cpu                    # cpu | cuda | rocm
+    image:
+      repository: cogniverse/gliclass
+      tag: "0.1.0"
+      pullPolicy: IfNotPresent
+    # deploy/gliclass built for the device: the CPU torch wheel, or the
+    # official ROCm userspace on the GPU.
+    imagesByDevice:
+      cpu:
+        repository: cogniverse/gliclass
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+      cuda:
+        repository: cogniverse/gliclass-cuda
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+      rocm:
+        repository: cogniverse/gliclass-rocm
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+    service:
+      type: ClusterIP
+      port: 8080
+      nodePort: 29012
+    # model + revision name the weights model-warm puts in the cache; the
+    # server loads exactly this pinned checkpoint.
+    model: knowledgator/gliclass-v4-edge
+    revision: 885af1af8a07edf4ed34df83ca0d995ed8201283
+    objectStore: true
+    env:
+      MODEL_NAME: knowledgator/gliclass-v4-edge
+      MODEL_REVISION: 885af1af8a07edf4ed34df83ca0d995ed8201283
+      # Caps glibc's per-thread malloc arenas: without it concurrent requests
+      # ratchet resident memory past the limit.
+      MALLOC_ARENA_MAX: "2"
+    # Measured peak 3.21 GiB with 16 router adapters loaded under 32
+    # concurrent requests; the limit is that x1.25.
+    resources:
+      limits:
+        cpu: "4"
+        memory: "4224Mi"
+      requests:
+        cpu: "1"
+        memory: "4224Mi"
+    livenessProbe:
+      tcpSocket:
+        port: 8080
+      initialDelaySeconds: 60
+      periodSeconds: 30
+      timeoutSeconds: 5
+      failureThreshold: 10
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8080
+      initialDelaySeconds: 0
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 30
 
   # InsightFace Buffalo_L sidecar serving 512-dim ArcFace face
   # embeddings + RetinaFace detection. The cross-modal face-cluster
@@ -1750,13 +1879,16 @@ config:
   # environment values file, e.g. values.k3s.yaml for the local stack).
   tenants: []
 
-  # Profiles that backend.default_profiles selects per type when a search
-  # names none; video also sets active_video_profile. Empty selects no video
-  # profile. The CPU defaults enable no visual embedder, so the device
-  # overlays that do make the video selection.
+  # Profiles that backend.default_profiles selects per type when a search or
+  # an upload names none; video also sets active_video_profile. Empty selects
+  # no profile. The CPU defaults enable no visual embedder, so the device
+  # overlays that do make the video and image selections.
   defaultProfiles:
     video: ""
+    image: ""
     audio: audio_clap_semantic
+    code: code_lateon_mv
+    wiki: wiki_semantic
 
   # Model configuration
   models:
@@ -1767,13 +1899,6 @@ config:
       name: "vidore/colqwen2-v1.0"
       device: "cuda"
 
-  # Documentation-only list of LLM model IDs the deployment expects to
-  # have available. Actual model pulling on engine=ollama happens via
-  # llm.ollama.models (see init-jobs.yaml). vLLM downloads on first
-  # request to /v1/chat/completions.
-  llmModels:
-    - "gemma3:4b"
-
 # ===========================================
 # Init Jobs
 # ===========================================
@@ -1783,19 +1908,6 @@ initJobs:
   # config.defaultProfiles.video for it through the runtime API; no selection
   # deploys no profile.
   schemaDeployment:
-    enabled: true
-    resources:
-      limits:
-        cpu: "500m"
-        memory: "256Mi"
-      requests:
-        cpu: "100m"
-        memory: "256Mi"
-    backoffLimit: 5
-    restartPolicy: OnFailure
-
-  # Model pulling job — pulls LLM models via Ollama API
-  modelPulling:
     enabled: true
     resources:
       limits:
@@ -1910,7 +2022,8 @@ multiTenant:
 #     pods XREADGROUP it through a consumer group for at-least-once delivery
 #     (dead letters in ``ingest:queue:dead``). Workers XADD per-event to
 #     ``ingest:status:<id>`` so the SSE endpoint replays the history to
-#     late-connecting clients; ``ingest:done:<sha>`` makes uploads idempotent.
+#     late-connecting clients; ``ingest:done:<tenant>:<sha>`` makes uploads
+#     idempotent.
 #   - A2A: the shared task store, its event relay and task leases.
 #   - Agent sessions: inbound and outbound message queues.
 #   - Conversations: server-managed turn order and pending saves, and
@@ -2001,36 +2114,32 @@ semanticRouter:
   router:
     image:
       repository: ghcr.io/vllm-project/semantic-router/vllm-sr
-      tag: "nightly-20260917"
-      # Pinned by digest: upstream tags move. This multi-arch index digest is a
-      # build that rebuilds `response_format` from the client bytes, so a
-      # `json_schema` survives the router's request re-serialization instead of
-      # reaching the backend as a type-only `{"type": "json_schema"}` the engine
-      # rejects with 400, AND writes only the exact entry on a `mode: exact`
-      # miss. Earlier builds also embedded the whole prompt for a similarity
-      # entry nothing reads, before Envoy got the response back.
-      # Clear `digest` to fall back to `tag`.
-      digest: "sha256:dd85d2b0128bb53fae76b59465f7df35976bbe77eddb9dca8274645df314a596"
+      # The upstream main commit this build is of; it loads the v0.5 config
+      # schema (files/semantic-router/config.yaml).
+      tag: "ab00d7a3cbd495219aefc68d6584a6f0e2ed0607"
+      # The multi-arch index digest of that tag. Clear `digest` to fall back
+      # to `tag`.
+      digest: "sha256:fb94923d37f7c80326d99c696d90c2a01591b4679bf66615948c5b76801cdfa8"
       pullPolicy: IfNotPresent
     grpcPort: 50051
     metricsPort: 9190
-    # Persistent cache for the router's classifier bundle (~GB) so it downloads
-    # once and survives restarts/rollouts. emptyDir when disabled.
+    # Holds the tokenizer files the router downloads for each served model id
+    # (/app/models) and its Hugging Face cache (HF_HOME), so they survive
+    # restarts and rollouts. emptyDir when disabled.
     persistence:
       enabled: true
       storageClass: ""
       accessMode: ReadWriteOnce
       size: "10Gi"
     # requests==limits (Guaranteed QoS); CPU is on every LLM call's critical path.
-    # vllm-sr leaks under load (4Gi OOM-cycled ~40min, 5xx-ing in-flight LLM
-    # calls) — do not lower below 6Gi until fixed upstream.
+    # The router loads no model: every decision tests the tenant tier alone.
     resources:
       requests:
         cpu: "2"
-        memory: "6Gi"
+        memory: "512Mi"
       limits:
         cpu: "2"
-        memory: "6Gi"
+        memory: "512Mi"
     # Exact-match response cache (files/semantic-router/config.yaml). Entries
     # are keyed on the whole normalized request and partitioned by tenant; no
     # similarity matching. maxEntries bounds each partition-shared map.
@@ -2071,6 +2180,8 @@ minio:
   # Override in production via secrets. Default is fine for laptop k3d.
   rootPassword: "cogniverse-dev"
   defaultBucket: "cogniverse-ingest"
+  # Where trained adapters are published, as <bucket>/<tenant>/<run>.
+  adapterBucket: "cogniverse-adapters"
   persistence:
     enabled: true
     storageClass: ""

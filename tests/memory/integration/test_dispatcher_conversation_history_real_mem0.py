@@ -330,14 +330,8 @@ async def test_gateway_simple_persists_downstream_answer_to_real_mem0(
     from cogniverse_agents.gateway_agent import GatewayOutput
     from cogniverse_runtime.agent_dispatcher import _GatewayAgentEntry
 
-    mm = _build_manager(
+    mm, config_manager = _build_manager_with_cm(
         shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
-    )
-
-    config_manager = MagicMock()
-    config_manager.get_system_config.return_value = SystemConfig(
-        backend_url="http://localhost",
-        backend_port=shared_memory_vespa["http_port"],
     )
     d = AgentDispatcher(
         agent_registry=_registry_mock(),
@@ -720,15 +714,16 @@ async def test_reply_returns_before_persistence_and_next_turn_reads_it(
     """The reply does not wait for the Mem0 write, and the next turn on the
     same context still reads the previous turn.
 
-    Both latencies are real timings taken in this test: the reply comes back
-    before either turn has been written, and the turn that follows it sees the
-    exact pair the first turn persisted because the load waits for that
-    context's pending turns in the shared ledger.
+    Every write is held until the first reply is back, so a reply that waited
+    for its save could not return; the turn that follows it sees the exact
+    pair the first turn persisted because the load waits for that context's
+    pending turns in the shared ledger.
     """
     mm = _build_manager(
         shared_memory_vespa=shared_memory_vespa, shared_denseon=shared_denseon
     )
     write_durations: list = []
+    writes_released = threading.Event()
 
     class _RecordingStore:
         def __init__(self, inner):
@@ -738,6 +733,7 @@ async def test_reply_returns_before_persistence_and_next_turn_reads_it(
             return self._inner.get_history(context_id, max_turns)
 
         def store_turn(self, context_id, role, content, seq):
+            writes_released.wait(timeout=120)
             started = time.monotonic()
             self._inner.store_turn(context_id, role, content, seq)
             write_durations.append(time.monotonic() - started)
@@ -754,17 +750,25 @@ async def test_reply_returns_before_persistence_and_next_turn_reads_it(
         seen,
     )
 
-    started = time.monotonic()
-    r1 = await _dispatch(d, "what is colpali", ctx)
-    reply_elapsed = time.monotonic() - started
+    try:
+        started = time.monotonic()
+        r1 = await _dispatch(d, "what is colpali", ctx)
+        reply_elapsed = time.monotonic() - started
+        completed_writes_at_reply = list(write_durations)
 
-    assert r1["message"] == "a late-interaction model"
-    # Nothing has run on the loop since the save was scheduled, so the reply
-    # provably returned before persistence: the store is empty, the turn is
-    # pending in the ledger, and the save is still running.
-    assert ConversationStore(mm, TENANT).get_history(ctx) == []
-    assert len(await conversation_ledger.pending(TENANT, ctx)) == 1
-    assert (await d.conversation_persist_status()) == {"pending": 1, "failed": []}
+        assert r1["message"] == "a late-interaction model"
+        # The writes are held, so the reply returned before persistence: no
+        # write has completed, the store is empty, the turn is pending in the
+        # ledger, and the save is still running.
+        assert completed_writes_at_reply == []
+        assert ConversationStore(mm, TENANT).get_history(ctx) == []
+        assert len(await conversation_ledger.pending(TENANT, ctx)) == 1
+        assert (await d.conversation_persist_status()) == {
+            "pending": 1,
+            "failed": [],
+        }
+    finally:
+        writes_released.set()
 
     r2 = await _dispatch(d, "how many dims", ctx)
     assert r2["message"] == "128"
@@ -781,13 +785,10 @@ async def test_reply_returns_before_persistence_and_next_turn_reads_it(
         {"role": "assistant", "content": "128"},
     ]
 
-    save_elapsed = write_durations[0] + write_durations[1]
     print(
         f"REPLY_ELAPSED_S={reply_elapsed:.3f} "
-        f"FIRST_TURN_SAVE_ELAPSED_S={save_elapsed:.3f} "
         f"WRITE_DURATIONS_S={[round(x, 3) for x in write_durations]}"
     )
-    assert reply_elapsed < save_elapsed
 
 
 @pytest.mark.integration

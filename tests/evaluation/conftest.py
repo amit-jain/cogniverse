@@ -712,6 +712,7 @@ def eval_search_client(
             model_loader="colpali",
             extra_config={
                 "inference_services": {"embedding": "tomoro_embedding"},
+                "default_ranking": "default",
             },
         ),
         tenant_id="test:unit",

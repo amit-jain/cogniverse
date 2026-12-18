@@ -38,7 +38,9 @@ from tests.e2e.conftest import (
     PHOENIX_URL,
     _ensure_sample_content_ingested,
     _ingest_sample_documents,
+    assert_complex_reply,
     assert_orchestrated,
+    assert_searched_beside,
     expected_gateway_routing,
     sample_audio_content_id,
 )
@@ -185,9 +187,7 @@ class TestGatewaySimpleRouting:
         # Gateway metadata block
         assert "gateway" in data, f"Missing 'gateway' key, got: {list(data.keys())}"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "video", (
             f"Expected video modality for video query, got {gw['modality']!r}"
         )
@@ -220,9 +220,7 @@ class TestGatewaySimpleRouting:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             assert "downstream_result" in data, (
@@ -272,7 +270,7 @@ class TestGatewaySimpleRouting:
                 f"Expected default video profile, got: {downstream.get('profile')}"
             )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_message_field_present(self):
         """Gateway response surfaces the downstream agent's answer as `message`.
@@ -301,9 +299,7 @@ class TestGatewaySimpleRouting:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             # The message is the downstream agent's answer, not a routing breadcrumb.
@@ -320,7 +316,7 @@ class TestGatewaySimpleRouting:
             )
             assert "results" in data, f"got keys: {list(data.keys())}"
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e
@@ -358,7 +354,7 @@ class TestGatewaySeededSearchContract:
         assert (
             video_gw["complexity"],
             video_gw["routed_to"],
-        ) == expected_gateway_routing(video_query, video_gw)
+        ) == expected_gateway_routing(video_gw)
         if video_gw["complexity"] == "simple":
             downstream = video_data["downstream_result"]
             assert downstream["status"] == "success"
@@ -382,7 +378,7 @@ class TestGatewaySeededSearchContract:
         assert (
             document_gw["complexity"],
             document_gw["routed_to"],
-        ) == expected_gateway_routing(document_query, document_gw)
+        ) == expected_gateway_routing(document_gw)
         if document_gw["complexity"] == "simple":
             # This tenant owns only the seeded video and the two seeded
             # captions, so the document route must return those captions in
@@ -416,6 +412,48 @@ class TestGatewaySeededSearchContract:
             assert "orchestration_result" in document_data
             assert "gateway_context" in document_data
 
+    def test_video_and_document_request_returns_both_result_groups(
+        self, seeded_search_tenant
+    ):
+        """A request naming videos and documents returns the tenant's
+        document hits as their own result group beside its video hits,
+        whichever of the two the router ranked first."""
+        tenant_id, seeded_documents = seeded_search_tenant
+        query = "find videos and documents about washing dishes"
+        with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
+            response = client.post(
+                "/agents/gateway_agent/process",
+                json={
+                    "agent_name": "gateway_agent",
+                    "query": query,
+                    "context": {"tenant_id": tenant_id},
+                    "top_k": 5,
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        gw = data["gateway"]
+        assert (data["status"], data["agent"]) == ("success", "gateway_agent"), data
+        assert gw["generation_type"] == "raw_results", gw
+        groups = assert_searched_beside(data, gw, {"video", "document"})
+        assert data["results_count"] == len(data["results"]), data
+        assert {hit["source"] for hit in data["results"]} == {"video", "document"}
+
+        documents = groups["document"]
+        assert sorted(hit["document_id"] for hit in documents) == sorted(
+            seeded_documents.values()
+        ), documents
+        scores = [hit["relevance_score"] for hit in documents]
+        assert scores == sorted(scores, reverse=True), scores
+        assert {hit["metadata"]["video_id"] for hit in groups["video"]} == {
+            sample_video_id()
+        }, groups["video"]
+
+        answer = data["answer"]
+        for title in seeded_documents:
+            assert f"\n- [document] {title}: " in answer, answer
+
 
 # ---------------------------------------------------------------------------
 # 2. Gateway complex routing
@@ -427,15 +465,9 @@ class TestGatewayComplexRouting:
     """Gateway classifies complex/multi-modal queries and dispatches
     to orchestrator for multi-agent coordination."""
 
-    def test_complex_query_classified_as_complex(self):
-        """A multi-modal, multi-step query should be classified as complex
-        by the gateway regardless of whether the orchestrator succeeds.
-
-        This test asserts only on the gateway classification, which does not
-        depend on the LM or the orchestrator being healthy.  The query spans
-        both video and document modalities which forces complexity regardless
-        of GLiNER confidence.
-        """
+    def test_video_and_document_query_searches_both_sources(self):
+        """A query naming videos and documents is answered on the fast path
+        by one of the two sources with the other searched beside it."""
         query = "find videos and documents about neural networks"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -455,12 +487,10 @@ class TestGatewayComplexRouting:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
-        assert gw["modality"] == "both", gw
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["generation_type"] == "raw_results", gw
-        assert_orchestrated(data, query, gw)
+        groups = assert_searched_beside(data, gw, {"video", "document"})
+        assert [len(groups[source]) for source in ("video", "document")] == [5, 5]
 
     def test_complex_query_triggers_orchestration(self):
         """A clearly complex query should route to the orchestrator when it is
@@ -489,11 +519,13 @@ class TestGatewayComplexRouting:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
-        assert gw["modality"] == "both", gw
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
+        assert gw["modality"] in ("video", "document"), gw
         assert gw["generation_type"] == "detailed_report", gw
+        assert (gw["complexity"], gw["routed_to"]) == (
+            "complex",
+            "orchestrator_agent",
+        ), gw
         assert_orchestrated(data, query, gw)
         # The orchestrator planned real work: a non-empty plan of
         # (agent_name, reasoning, depends_on) steps.
@@ -503,9 +535,9 @@ class TestGatewayComplexRouting:
             {"agent_name", "reasoning", "depends_on"}
         ] * len(plan_steps), plan_steps
 
-    def test_complex_query_records_both_detected_modalities(self):
-        """The recorded orchestration evidence must keep every detected
-        modality for a multi-modal query."""
+    def test_video_and_document_query_keeps_hits_from_both_sources(self):
+        """The merged hits of a query naming two sources hold hits from
+        each of them."""
         query = "find videos and documents about neural networks"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
@@ -524,19 +556,13 @@ class TestGatewayComplexRouting:
         )
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
-        assert gw["modality"] == "both", gw
-        assert_orchestrated(data, query, gw)
-
-        iterative_loop = data["orchestration_result"]["metadata"]["iterative_loop"]
-        evidence_modalities = {
-            hit["modality"]
-            for hit in iterative_loop["accumulated_evidence"]
-            if isinstance(hit, dict) and hit.get("modality")
-        }
-        assert evidence_modalities == {"video", "document"}, iterative_loop
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
+        assert_searched_beside(data, gw, {"video", "document"})
+        assert data["results_count"] == 5, data
+        assert {hit["source"] for hit in data["results"]} == {
+            "video",
+            "document",
+        }, data["results"]
 
     def test_planner_repeating_an_agent_still_orchestrates(self):
         """The planner LM listed deep_research_agent twice for this exact
@@ -545,9 +571,9 @@ class TestGatewayComplexRouting:
         query = "find cooking recipe demonstrations run 15"
         with httpx.Client(base_url=RUNTIME, timeout=900.0) as client:
             resp = client.post(
-                "/agents/gateway_agent/process",
+                "/agents/orchestrator_agent/process",
                 json={
-                    "agent_name": "gateway_agent",
+                    "agent_name": "orchestrator_agent",
                     "query": query,
                     "context": {"tenant_id": TENANT_ID},
                     "top_k": 3,
@@ -556,23 +582,26 @@ class TestGatewayComplexRouting:
 
         assert resp.status_code == 200, f"HTTP {resp.status_code} {resp.text[:500]}"
         data = resp.json()
-        gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
-        assert gw["routed_to"] == "orchestrator_agent", gw
-        assert_orchestrated(data, query, gw)
+        assert (data["status"], data["agent"]) == ("success", "orchestrator_agent")
+        assert data["message"] == f"Orchestrated '{query[:50]}' via A2A pipeline"
+        assert data["orchestration_result"]["query"] == query, data
         plan_agents = [
             step["agent_name"] for step in data["orchestration_result"]["plan_steps"]
         ]
         assert plan_agents != [], data["orchestration_result"]
         assert plan_agents == list(dict.fromkeys(plan_agents)), plan_agents
-        assert set(data["orchestration_result"]["agent_results"]) == set(plan_agents), (
-            data["orchestration_result"]["agent_results"]
-        )
+        coverage_agents = {
+            leg["agent"]
+            for leg in data["orchestration_result"]["metadata"]["modality_coverage"]
+        }
+        assert (
+            set(data["orchestration_result"]["agent_results"])
+            == set(plan_agents) | coverage_agents
+        ), data["orchestration_result"]["agent_results"]
         n = len(plan_agents)
         assert data["orchestration_result"]["execution_summary"].startswith(
-            f"Executed {n}/{n} steps ({n} successful). Plan: "
+            f"Executed {n}/{n} steps ({n} successful). "
+            f"Agents: {', '.join(plan_agents)}. Plan: "
         ), data["orchestration_result"]["execution_summary"]
 
     def test_analysis_keyword_triggers_complex(self):
@@ -597,11 +626,9 @@ class TestGatewayComplexRouting:
         )
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["complexity"] == "complex", gw
-        assert_orchestrated(data, query, gw)
+        assert_complex_reply(data, query, gw)
 
     def test_gateway_consistent_across_calls(self):
         """Same query should produce same classification twice."""
@@ -623,12 +650,8 @@ class TestGatewayComplexRouting:
 
         gw1 = results[0]["gateway"]
         gw2 = results[1]["gateway"]
-        assert (gw1["complexity"], gw1["routed_to"]) == expected_gateway_routing(
-            query, gw1
-        )
-        assert (gw2["complexity"], gw2["routed_to"]) == expected_gateway_routing(
-            query, gw2
-        )
+        assert (gw1["complexity"], gw1["routed_to"]) == expected_gateway_routing(gw1)
+        assert (gw2["complexity"], gw2["routed_to"]) == expected_gateway_routing(gw2)
         assert gw1 == gw2, f"Inconsistent gateway classification: {gw1} vs {gw2}"
 
 
@@ -666,9 +689,7 @@ class TestGatewaySearchPipeline:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             # Simple routing must produce downstream_result with search results
@@ -690,7 +711,7 @@ class TestGatewaySearchPipeline:
             assert gw["modality"] == "video", gw
             assert gw["generation_type"] == "raw_results", gw
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_gateway_search_result_fields(self):
         """Search results from the gateway pipeline should have content fields.
@@ -713,9 +734,7 @@ class TestGatewaySearchPipeline:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             downstream = data["downstream_result"]
@@ -761,7 +780,7 @@ class TestGatewaySearchPipeline:
                     f"end_time ({temporal['end_time']}) should be >= start_time ({temporal['start_time']})"
                 )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
 
 # ---------------------------------------------------------------------------
@@ -802,9 +821,7 @@ class TestGatewayAgentThin:
 
         # Must go through gateway and produce classification
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
 
         if gw["complexity"] == "simple":
             # Must produce downstream search results
@@ -816,7 +833,7 @@ class TestGatewayAgentThin:
                 "Should return search results from ingested data"
             )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_routing_no_inline_entities(self):
         """Routing agent response must NOT have top-level entities or
@@ -865,9 +882,7 @@ class TestGatewayAgentThin:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         assert gw["modality"] == "audio", (
             f"'podcasts about deep learning' should be audio, got {gw['modality']!r}"
         )
@@ -887,7 +902,7 @@ class TestGatewayAgentThin:
                 f"s3://cogniverse-ingest/{TENANT_ID}/{sample_audio_content_id()}.wav"
             )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_image_modality_routes_to_image_agent(self):
         """'find images of neural network architectures' → image, image_search_agent.
@@ -909,16 +924,14 @@ class TestGatewayAgentThin:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         if gw["complexity"] == "simple":
             downstream = data["downstream_result"]
             assert downstream["status"] == "success", downstream
             assert downstream["agent"] == "image_search_agent", downstream
             assert downstream["results_count"] >= 1, downstream
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_document_modality_routes_to_document_agent(self):
         """'find PDF documents about Python' → document, document_agent.
@@ -940,9 +953,7 @@ class TestGatewayAgentThin:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         if gw["complexity"] == "simple":
             downstream = data["downstream_result"]
             assert downstream["status"] == "success", downstream
@@ -959,7 +970,7 @@ class TestGatewayAgentThin:
                 f"Found {len(results)} documents for '{query}'"
             ), downstream
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_document_search_does_not_block_the_loop(self, seeded_search_tenant):
         """The document route's memory write runs off the serving loop.

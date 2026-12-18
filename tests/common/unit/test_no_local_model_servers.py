@@ -1,8 +1,9 @@
 """No test code may start a model server on this host.
 
-Every model a test needs is served remotely: the chat LLMs on Modal
-(``tests/utils/hermetic_llm.py``) and every other model by the cogniverse-e2e
-cluster (``tests/fixtures/inference.py``). A test that starts a model container
+Every model a test needs is served remotely by the cogniverse-e2e cluster, with
+Modal only for a model the cluster does not serve: the chat LLMs through
+``tests/utils/hermetic_llm.py``, every other model through
+``tests/fixtures/inference.py``. A test that starts a model container
 or process instead holds gigabytes of host memory, and parallel runs that each
 do so kill one another.
 
@@ -36,9 +37,11 @@ from cogniverse_cli.images import DEVICE_IMAGE_BUILDS, LOCAL_IMAGE_BUILDS
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TESTS_ROOT = REPO_ROOT / "tests"
 CHART_VALUES = REPO_ROOT / "charts" / "cogniverse" / "values.yaml"
-_MODEL_CHART_SECTIONS = ("llm", "inference")
+_MODEL_CHART_SECTIONS = ("inference",)
 _DEVICE_SUFFIXES = ("-cpu", "-rocm", "-cuda")
 _SERVER_BINARIES = frozenset({"vllm", "ollama"})
+# Model-server images the chart does not ship that must not run here either.
+_SERVER_IMAGES = frozenset({"ollama/ollama"})
 
 
 def _chart_model_images() -> frozenset[str]:
@@ -68,6 +71,7 @@ def _image_family(repository: str) -> str:
 def model_image_markers() -> frozenset[str]:
     """Strings whose presence names a model image or its build."""
     markers = {_image_family(repository) for repository in _chart_model_images()}
+    markers.update(_SERVER_IMAGES)
     for repository, dockerfile, _context in LOCAL_IMAGE_BUILDS.values():
         markers.add(_image_family(repository))
         markers.add(dockerfile)
@@ -232,6 +236,10 @@ _LOADER_FUNCTIONS = frozenset(
 )
 # ``from_pretrained`` on these loads no weights.
 _WEIGHTLESS = ("Tokenizer", "Processor", "Config", "FeatureExtractor")
+# Loads a module serves through a size-capped fixture: with the fixture named,
+# the class's ``from_pretrained`` builds only a tiny checkpoint
+# (tests/finetuning/conftest.py refuses any larger one at run time).
+_CAPPED_LOADERS = {"GLiClassModel": "gliclass_loaded_from_checkpoint"}
 
 
 def _call_name(func: ast.AST) -> str | None:
@@ -254,6 +262,9 @@ def in_process_model_loads(source: str) -> list[str]:
         if name in _LOADER_CALLS:
             loads.append(f"line {node.lineno}: {name}(...)")
         elif name == "from_pretrained" and owner and not owner.endswith(_WEIGHTLESS):
+            fixture = _CAPPED_LOADERS.get(owner)
+            if fixture is not None and fixture in source:
+                continue
             loads.append(f"line {node.lineno}: {owner}.from_pretrained(...)")
         elif (owner, name) in _LOADER_FUNCTIONS:
             loads.append(f"line {node.lineno}: {owner}.{name}(...)")
@@ -316,6 +327,7 @@ def test_the_allowlisted_recording_script_is_the_one_in_process_loader() -> None
         "SentenceTransformer(...)",
         "SentenceTransformer(...)",
         "FaceAnalysis(...)",
+        "AutoModel.from_pretrained(...)",
     ]
     assert set(offenders(allowlist=frozenset())) == {RECORDING_SCRIPT}
 
@@ -327,10 +339,12 @@ def test_model_image_markers_cover_every_model_service() -> None:
         "ollama/ollama",
         "cogniverse/pylate",
         "cogniverse/gliner",
+        "cogniverse/gliclass",
         "cogniverse/clap-embed",
         "cogniverse/face-embed",
         "deploy/pylate/Dockerfile",
         "deploy/gliner/Dockerfile",
+        "deploy/gliclass/Dockerfile",
         "deploy/clap_embed/Dockerfile",
         "deploy/face_embed/Dockerfile",
         "cogniverse/vllm-audio",
@@ -476,3 +490,27 @@ def test_offenders_reports_each_file_with_its_reasons(tmp_path: Path) -> None:
         ],
         "tests/test_ollama.py": ["launches a vllm/ollama model server process"],
     }
+
+
+@pytest.mark.parametrize(
+    "source, loads",
+    [
+        (
+            "def test_a(gliclass_loaded_from_checkpoint):\n"
+            "    GLiClassModel.from_pretrained(path)\n",
+            [],
+        ),
+        (
+            "def test_a(tmp_path):\n    GLiClassModel.from_pretrained(path)\n",
+            ["line 2: GLiClassModel.from_pretrained(...)"],
+        ),
+        (
+            "def test_a(gliclass_loaded_from_checkpoint):\n"
+            "    AutoModel.from_pretrained(path)\n",
+            ["line 2: AutoModel.from_pretrained(...)"],
+        ),
+    ],
+    ids=["capped-fixture", "no-fixture", "other-class-with-fixture"],
+)
+def test_only_a_class_served_by_its_capped_fixture_is_exempt(source, loads):
+    assert in_process_model_loads(source) == loads

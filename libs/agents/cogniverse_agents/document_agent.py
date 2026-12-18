@@ -13,12 +13,15 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import dspy
-import numpy as np
 from pydantic import Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    maxsim_profile_ranking,
+    maxsim_query_inputs,
+    ranking_timeout_s,
+    vespa_error_detail,
     vespa_search_children,
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
@@ -32,6 +35,9 @@ from cogniverse_foundation.telemetry.span_contract import (
 logger = logging.getLogger(__name__)
 
 _STRATEGY_SCHEMAS = {"visual": "document_visual", "text": "document_text"}
+# The document schemas' document_mapping.id: text windows and PDF pages of one
+# source share it.
+DOCUMENT_ID_FIELD = "document_id"
 
 
 class DocumentResult(AgentOutput):
@@ -97,6 +103,12 @@ class DocumentAgentDeps(AgentDeps):
         description="Base document schema names deployed for this tenant "
         "(document_text, document_visual). Strategy selection is restricted "
         "to these, so a search never queries a schema the tenant lacks.",
+    )
+    schema_loader: Any = Field(
+        None,
+        repr=False,
+        description="FilesystemSchemaLoader whose folder declares the time "
+        "budget of each ranking. Required for search.",
     )
     enable_memory: bool = Field(False, description="Enable memory (requires Mem0)")
     memory_backend_host: Optional[str] = Field(
@@ -225,6 +237,7 @@ class DocumentAgent(
         self._text_profile = deps.text_profile
         self._visual_profile = deps.visual_profile
         self._deployed_document_schemas = frozenset(deps.deployed_document_schemas)
+        self.schema_loader = deps.schema_loader
 
         # Encoders resolve lazily through QueryEncoderFactory
         self._query_encoder = None
@@ -295,6 +308,8 @@ class DocumentAgent(
         # Auto-select strategy if needed
         if strategy == "auto":
             strategy = self._select_strategy(query)
+            if _STRATEGY_SCHEMAS.get(strategy) not in self._deployed_document_schemas:
+                strategy = "hybrid"
             logger.info(f"📊 Auto-selected strategy: {strategy}")
 
         strategy = self._deployed_strategy(strategy)
@@ -438,6 +453,73 @@ class DocumentAgent(
         else:
             return "hybrid"
 
+    async def _best_hit_per_document(
+        self, base_schema: str, params: Dict[str, Any], limit: int
+    ) -> List[Dict[str, Any]]:
+        """Run ``params`` grouped by document: the best window or page of each
+        of the top ``limit`` documents, ordered by its score then document id.
+        The query runs on the time budget ``base_schema`` declares for its
+        rank profile.
+
+        Raises:
+            AgentConfigurationError: The agent has no schema folder to read
+                the budget from.
+            RankProfileNotDeclaredError: The schema folder declares no such
+                schema or rank profile.
+            VespaSearchError: Vespa answered with a non-200 status.
+            SearchTimedOut: The query ran out of its time budget.
+            VespaSearchDegraded: The query carried ``root.errors`` or a hit
+                came back without its document id.
+            VespaError: The grouping is missing or inconsistent.
+        """
+        from cogniverse_agents.search.vespa_query import (
+            vespa_hit_fields,
+            vespa_search_post,
+        )
+        from cogniverse_vespa.search_backend import (
+            source_group_hits,
+            source_grouping,
+            source_grouping_rows,
+        )
+
+        grouped = dict(params)
+        grouped["yql"] = (
+            f"{params['yql']} | {source_grouping(DOCUMENT_ID_FIELD, limit, 1)}"
+        )
+        grouped["hits"] = 0
+        grouped["grouping.globalMaxGroups"] = source_grouping_rows(limit, 1)
+
+        timeout_s = await asyncio.to_thread(
+            ranking_timeout_s,
+            self.schema_loader,
+            base_schema,
+            params["ranking.profile"],
+        )
+        correlation_id = f"document_agent:{self._tenant_id}"
+        response = await asyncio.to_thread(
+            vespa_search_post,
+            self._vespa_endpoint,
+            grouped,
+            timeout_s=timeout_s,
+            correlation_id=correlation_id,
+        )
+        if response.status_code != 200:
+            raise VespaSearchError(
+                f"Vespa search returned {response.status_code}: "
+                f"{vespa_error_detail(response)}"
+            )
+
+        data = response.json()
+        vespa_search_children(data, correlation_id=correlation_id)
+        _, groups = source_group_hits(
+            data.get("root") or {}, DOCUMENT_ID_FIELD, correlation_id
+        )
+        best = [hits[0] for hits, _ in groups]
+        for hit in best:
+            vespa_hit_fields(hit, (DOCUMENT_ID_FIELD,))
+        best.sort(key=lambda hit: (-hit["relevance"], hit["fields"][DOCUMENT_ID_FIELD]))
+        return best
+
     async def _search_visual(self, query: str, limit: int) -> List[DocumentResult]:
         """
         ColPali visual search - treats pages as images
@@ -454,30 +536,17 @@ class DocumentAgent(
         logger.info("🖼️  Using visual strategy (ColPali page-as-image)")
 
         # ColPali per-token (patch) query embedding (matches document_visual
-        # ingestion). The phased profile does binary hamming recall then a float
-        # MaxSim rerank, so send both the float (qt) and binarized (qtb) query
-        # tensors the schema declares. The encode is a blocking HTTP/model call
-        # — run it off the loop like the Vespa post below (the lambda keeps the
-        # lazy encoder build off it too).
+        # ingestion). The encode is a blocking HTTP/model call — run it off the
+        # loop like the Vespa post below (the lambda keeps the lazy encoder
+        # build off it too).
         query_embedding = await asyncio.to_thread(
             lambda: self.query_encoder.encode(query)
         )
-        # querytoken{} mapped tensor takes {token_index: vector}; a single
-        # (dim,) vector stays a flat list.
-        if query_embedding.ndim == 2:
-            qt_value = {str(i): row.tolist() for i, row in enumerate(query_embedding)}
-        else:
-            qt_value = query_embedding.tolist()
-        binary_query = np.packbits(
-            np.where(query_embedding > 0, 1, 0).astype(np.uint8), axis=-1
-        ).astype(np.int8)
-        if binary_query.ndim == 2:
-            qtb_value = {str(i): row.tolist() for i, row in enumerate(binary_query)}
-        else:
-            qtb_value = binary_query.tolist()
+        ranking = maxsim_profile_ranking(self._visual_profile, self._encoder_config)
 
+        base_schema = _STRATEGY_SCHEMAS["visual"]
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
-        schema = f"document_visual_{safe_tenant}"
+        schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where true"
 
         params = {
@@ -486,43 +555,22 @@ class DocumentAgent(
             # profile; sibling tenant schemas share the profile name with a
             # different query-tensor dim, which Vespa otherwise can't resolve.
             "model.restrict": schema,
-            "hits": limit,
-            "ranking.profile": "phased",
-            "input.query(qt)": qt_value,
-            "input.query(qtb)": qtb_value,
+            "ranking.profile": ranking,
+            **maxsim_query_inputs(ranking, query_embedding),
         }
 
-        # Execute search — offload the blocking HTTP call so it doesn't stall
-        # the event loop (and every other coroutine on the worker) for the
-        # whole Vespa round-trip.
-        from cogniverse_agents.search.vespa_query import vespa_search_post
-
-        response = await asyncio.to_thread(
-            vespa_search_post, self._vespa_endpoint, params, 10
-        )
-
-        if response.status_code != 200:
-            raise VespaSearchError(
-                f"Vespa search returned {response.status_code}: {response.text[:200]}"
-            )
-
-        # Parse results
         results = []
-        data = response.json()
-
-        for hit in vespa_search_children(
-            data, correlation_id=f"document_agent:{self._tenant_id}"
-        ):
-            fields = hit.get("fields", {})
+        for hit in await self._best_hit_per_document(base_schema, params, limit):
+            fields = hit["fields"]
             results.append(
                 DocumentResult(
-                    document_id=fields.get("document_id", ""),
+                    document_id=fields[DOCUMENT_ID_FIELD],
                     document_url=fields.get("document_path", ""),
                     title=fields.get("document_title", ""),
                     page_number=fields.get("page_number"),
                     page_count=fields.get("page_count"),
                     document_type=fields.get("document_type", "pdf"),
-                    relevance_score=hit.get("relevance", 0.0),
+                    relevance_score=hit["relevance"],
                     strategy_used="visual",
                 )
             )
@@ -549,15 +597,11 @@ class DocumentAgent(
         query_embedding = await asyncio.to_thread(
             lambda: self.text_query_encoder.encode(query)
         )
-        # querytoken{} mapped tensor takes {token_index: vector}; a single
-        # (dim,) vector stays a flat list.
-        if query_embedding.ndim == 2:
-            qt_value = {str(i): row.tolist() for i, row in enumerate(query_embedding)}
-        else:
-            qt_value = query_embedding.tolist()
+        ranking = maxsim_profile_ranking(self._text_profile, self._encoder_config)
 
+        base_schema = _STRATEGY_SCHEMAS["text"]
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
-        schema = f"document_text_{safe_tenant}"
+        schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where userQuery()"
 
         params = {
@@ -567,41 +611,24 @@ class DocumentAgent(
             # query-tensor dim, which Vespa otherwise can't disambiguate.
             "model.restrict": schema,
             "query": query,
-            "hits": limit,
-            "ranking.profile": "hybrid_float_bm25",
-            "input.query(qt)": qt_value,
+            "ranking.profile": ranking,
+            **maxsim_query_inputs(ranking, query_embedding),
         }
 
-        # Execute search — offload the blocking HTTP call off the event loop.
-        from cogniverse_agents.search.vespa_query import vespa_search_post
-
-        response = await asyncio.to_thread(
-            vespa_search_post, self._vespa_endpoint, params, 10
-        )
-
-        if response.status_code != 200:
-            raise VespaSearchError(
-                f"Vespa search returned {response.status_code}: {response.text[:200]}"
-            )
-
-        # Parse results
         results = []
-        data = response.json()
-
-        for hit in vespa_search_children(
-            data, correlation_id=f"document_agent:{self._tenant_id}"
-        ):
-            fields = hit.get("fields", {})
+        for hit in await self._best_hit_per_document(base_schema, params, limit):
+            fields = hit["fields"]
             results.append(
                 DocumentResult(
-                    document_id=fields.get("document_id", ""),
+                    document_id=fields[DOCUMENT_ID_FIELD],
                     document_url=fields.get("document_path", ""),
                     title=fields.get("document_title", ""),
                     page_count=fields.get("page_count"),
                     document_type=fields.get("document_type", "pdf"),
                     content_preview=fields.get("full_text", "")[:200],
-                    relevance_score=hit.get("relevance", 0.0),
+                    relevance_score=hit["relevance"],
                     strategy_used="text",
+                    metadata={"full_text": fields.get("full_text", "")},
                 )
             )
 
@@ -772,9 +799,15 @@ async def _demo() -> List[DocumentResult]:
     Kept as a function (not inline under ``__main__``) so a smoke test can drive
     the demo body with the live Vespa search stubbed.
     """
-    from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
+    from pathlib import Path
 
-    deps = DocumentAgentDeps(tenant_id=TEST_TENANT_ID)
+    from cogniverse_core.common.tenant_utils import TEST_TENANT_ID
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+
+    deps = DocumentAgentDeps(
+        tenant_id=TEST_TENANT_ID,
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    )
     agent = DocumentAgent(deps=deps)
     results = await agent.search_documents(
         "machine learning algorithms", strategy="auto"

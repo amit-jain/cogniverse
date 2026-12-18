@@ -218,7 +218,104 @@ def _workflow_pod_logs(workflow_name: str) -> str:
     return out.stdout or out.stderr or ""
 
 
-def _delete_workflow(name: str) -> None:
+def _failed_step_logs(workflow_name: str, status: dict) -> str:
+    """The main-container log of every step the workflow reports failed,
+    headed by the step's name."""
+    failed = {
+        node["id"]: node["displayName"]
+        for node in (status.get("nodes") or {}).values()
+        if node.get("type") == "Pod" and node.get("phase") in {"Failed", "Error"}
+    }
+    listed = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "get",
+            "pods",
+            "-n",
+            NAMESPACE,
+            "-l",
+            f"workflows.argoproj.io/workflow={workflow_name}",
+            "-o",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if listed.returncode != 0:
+        return f"(pods of {workflow_name} unreadable: {listed.stderr.strip()})"
+    sections = []
+    for pod in json.loads(listed.stdout)["items"]:
+        annotations = pod["metadata"].get("annotations") or {}
+        node_id = annotations.get("workflows.argoproj.io/node-id")
+        if node_id not in failed:
+            continue
+        log = subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "logs",
+                "-n",
+                NAMESPACE,
+                pod["metadata"]["name"],
+                "-c",
+                "main",
+                "--tail=60",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        sections.append(
+            f"--- failed step {failed[node_id]} ({pod['metadata']['name']}) ---\n"
+            f"{log.stdout or log.stderr}"
+        )
+    return "\n".join(sections)
+
+
+# A stopped lease run restores serving from its exit handler, which waits for
+# each paused deployment up to teacherRun.readyTimeout (30m).
+STOPPED_RUN_TIMEOUT_S = 1800.0
+TERMINAL_PHASES = frozenset({"Succeeded", "Failed", "Error"})
+
+
+def _delete_workflow(name: str) -> dict:
+    """Delete ``name``, stopping it first while it runs: Argo runs a stopped
+    Workflow's exit handler, which a delete skips, so a lease run deleted
+    mid-run would leave serving paused. Returns the status it ended with; a
+    stop that does not end the run raises and leaves the Workflow in place."""
+    status = _workflow_status(name)
+    if status and status.get("phase") not in TERMINAL_PHASES:
+        subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "-n",
+                NAMESPACE,
+                "patch",
+                "workflow",
+                name,
+                "--type",
+                "merge",
+                "-p",
+                '{"spec":{"shutdown":"Stop"}}',
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        status = _wait_for_workflow_terminal(name, timeout_s=STOPPED_RUN_TIMEOUT_S)
+        if status.get("phase") not in TERMINAL_PHASES:
+            raise AssertionError(
+                f"{name} did not end within {STOPPED_RUN_TIMEOUT_S:.0f} s of its "
+                f"stop (phase {status.get('phase')!r}); left in place so its exit "
+                "handler can still restore serving"
+            )
     subprocess.run(
         [
             "kubectl",
@@ -235,6 +332,7 @@ def _delete_workflow(name: str) -> None:
         text=True,
         timeout=30,
     )
+    return status
 
 
 def _wait_for_workflow_terminal(
@@ -270,6 +368,7 @@ def _submit_and_wait_succeeded(
             pytest.fail(
                 f"Workflow {wf} (from {cron_name}) phase={phase!r}, expected "
                 f"'Succeeded'.\nstatus.message={status.get('message')!r}\n"
+                f"{_failed_step_logs(wf, status)}\n"
                 f"--- pod logs (tail 500) ---\n{logs[-4000:]}\n--- end logs ---"
             )
         return wf
@@ -1122,6 +1221,66 @@ class TestDailyGatewayWorkflow:
             f"artifact for tenant {tenant_id!r}"
         )
         assert json.loads(blob) == expected_gateway_calibration(decisions)
+
+
+@pytest.mark.e2e
+def test_deleting_a_running_workflow_runs_its_exit_handler_first():
+    """The helper every e2e cleanup deletes a Workflow with stops a running one
+    first, so its exit handler runs; a bare delete skips it."""
+    runtime = json.loads(
+        subprocess.run(
+            ["kubectl", "--context", KUBECTL_CONTEXT, "-n", NAMESPACE, "get"]
+            + ["workflowtemplate", "cogniverse-optimization-runner", "-o", "json"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout
+    )["spec"]
+    (image,) = {
+        t["container"]["image"]
+        for t in runtime["templates"]
+        if t["name"] == "run-optimizer"
+    }
+    name = f"e2e-stop-before-delete-{uuid.uuid4().hex[:8]}"
+    manifest = {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "Workflow",
+        "metadata": {"name": name, "namespace": NAMESPACE},
+        "spec": {
+            "serviceAccountName": runtime["serviceAccountName"],
+            "entrypoint": "hold",
+            "onExit": "release",
+            "templates": [
+                {
+                    "name": "hold",
+                    "container": {"image": image, "command": ["sleep", "900"]},
+                },
+                {"name": "release", "container": {"image": image, "command": ["true"]}},
+            ],
+        },
+    }
+    subprocess.run(
+        ["kubectl", "--context", KUBECTL_CONTEXT, "create", "-f", "-"],
+        input=json.dumps(manifest),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    deadline = time.monotonic() + 300
+    while _workflow_status(name).get("phase") != "Running":
+        assert time.monotonic() < deadline, _workflow_status(name)
+        time.sleep(POLL_INTERVAL_S)
+
+    status = _delete_workflow(name)
+
+    assert status["phase"] in TERMINAL_PHASES, status
+    assert sorted(
+        (node["templateName"], node["phase"])
+        for node in status["nodes"].values()
+        if node.get("type") == "Pod"
+    ) == [("hold", "Failed"), ("release", "Succeeded")]
 
 
 @pytest.mark.e2e

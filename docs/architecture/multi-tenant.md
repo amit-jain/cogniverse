@@ -614,7 +614,7 @@ deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
         model="openai/google/gemma-4-e4b-it",
-        api_base="http://localhost:11434/v1",
+        api_base="http://localhost:29010/v1",
     ),
 )
 orchestrator = OrchestratorAgent(
@@ -700,7 +700,8 @@ Tenant *management* (CRUD for organizations and tenants) is a separate concern h
 
 ```python
 from fastapi import HTTPException
-from cogniverse_core.common.tenant_utils import assert_tenant_exists, require_tenant_id
+from cogniverse_core.common.tenant_utils import require_tenant_id
+from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 
 @router.post("/", response_model=None)
 async def search(request: SearchRequest, ...):
@@ -733,7 +734,7 @@ deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
         model="openai/google/gemma-4-e4b-it",
-        api_base="http://localhost:11434/v1",
+        api_base="http://localhost:29010/v1",
     ),
 )
 orchestrator = OrchestratorAgent(
@@ -1510,7 +1511,8 @@ path = get_tenant_storage_path("data/optimization", "acme:production")
    `libs/runtime/cogniverse_runtime/admin/tenant_manager.py`, mounted at
    `/admin` by the unified runtime). This is the real onboarding entry
    point: it auto-creates the organization if it doesn't exist, deploys the
-   requested `base_schemas` (default: `["video_colpali_smol500_mv_frame"]`)
+   requested `base_schemas` (default: the schema of the system's default
+   video profile, then `agent_memories` and `provenance`)
    via `schema_registry.deploy_schema()`, and writes the `tenant_metadata`
    row — schema deployment happens automatically as part of this call, it is
    not a separate manual step:
@@ -1756,7 +1758,7 @@ def test_tenant_isolation(config_manager):
         telemetry_config=TelemetryConfig(),
         llm_config=LLMEndpointConfig(
             model="openai/google/gemma-4-e4b-it",
-            api_base="http://localhost:11434/v1",
+            api_base="http://localhost:29010/v1",
         ),
     )
     orchestrator = OrchestratorAgent(
@@ -1921,7 +1923,7 @@ deps = OrchestratorDeps(
     telemetry_config=TelemetryConfig(),
     llm_config=LLMEndpointConfig(
         model="openai/google/gemma-4-e4b-it",
-        api_base="http://localhost:11434/v1",
+        api_base="http://localhost:29010/v1",
     ),
 )
 orchestrator = OrchestratorAgent(

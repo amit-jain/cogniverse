@@ -5,6 +5,7 @@ Stores trained adapter metadata in Vespa for multi-tenant management.
 """
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -21,6 +22,9 @@ from cogniverse_vespa._yql import yql_quote
 logger = logging.getLogger(__name__)
 
 _STATS_MAX_ADAPTERS = 1000
+_ACTIVE_SET_LIMIT = 400
+# Every reader of a tenant's active adapters agrees on which one is newest.
+_NEWEST_ACTIVATION_FIRST = "order by activated_at_ns desc, adapter_id desc"
 
 
 class VespaAdapterStore(AdapterStore):
@@ -45,6 +49,7 @@ class VespaAdapterStore(AdapterStore):
             "adapter_path": "/path/to/adapter",
             "status": "active",
             "is_active": 1,
+            "activated_at_ns": 1704067200000000000,
             "metrics": "{}",
             "training_config": "{}",
             "experiment_run_id": "run_xxx",
@@ -239,7 +244,8 @@ class VespaAdapterStore(AdapterStore):
         self, tenant_id: str, agent_type: str
     ) -> Optional[Dict[str, Any]]:
         """
-        Get the active adapter for a tenant and agent type.
+        Get the active adapter for a tenant and agent type: the most recently
+        activated one, should a concurrent activation have left two flagged.
 
         Args:
             tenant_id: Tenant identifier
@@ -248,42 +254,40 @@ class VespaAdapterStore(AdapterStore):
         Returns:
             Active adapter metadata or None if no active adapter
         """
+        try:
+            active = self._active_adapters(tenant_id, agent_type, limit=1)
+        except Exception as e:
+            # A failure here is a backend error — raise rather than masking
+            # it as "none active", which reverts the tenant to the base model.
+            logger.error(f"Failed to get active adapter from Vespa: {e!r}")
+            raise
+        return {"fields": active[0]} if active else None
+
+    def _active_adapters(
+        self, tenant_id: str, agent_type: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        """The tenant's adapters flagged active, newest activation first."""
+        context = f"active adapter for {tenant_id}/{agent_type}"
         yql = (
             f"select * from {self.schema_name} "
             f"where tenant_id contains {yql_quote(tenant_id)} "
             f"and agent_type contains {yql_quote(agent_type)} "
             f"and is_active = 1 "
-            f"limit 1"
+            f"{_NEWEST_ACTIVATION_FIRST} "
+            f"limit {limit}"
         )
-
-        try:
-            response = self.vespa_app.query(yql=yql)
-            # Degraded 200 + empty hits read as "no active adapter" silently
-            # reverts the tenant's finetuned LoRA to the base model — raise.
-            raise_if_degraded(response, f"active adapter for {tenant_id}/{agent_type}")
-
-            if not response.hits or len(response.hits) == 0:
-                return None
-
-            return {
-                "fields": hit_fields(
-                    response.hits[0],
-                    ("adapter_id",),
-                    f"active adapter for {tenant_id}/{agent_type}",
-                )
-            }
-
-        except Exception as e:
-            # No active adapter already returned None above; a failure here is
-            # a backend error — raise rather than masking it as "none active".
-            logger.error(f"Failed to get active adapter from Vespa: {e!r}")
-            raise
+        response = self.vespa_app.query(yql=yql)
+        # Degraded 200 + empty hits read as "no active adapter" silently
+        # reverts the tenant's finetuned LoRA to the base model — raise.
+        raise_if_degraded(response, context)
+        return [hit_fields(hit, ("adapter_id",), context) for hit in response.hits]
 
     def set_active(self, adapter_id: str, tenant_id: str, agent_type: str) -> None:
         """
         Set an adapter as active for a tenant and agent type.
 
         Deactivates any previously active adapter for the same tenant+agent_type.
+        When activations race, the most recent one stays active.
 
         Args:
             adapter_id: Adapter to activate
@@ -292,6 +296,8 @@ class VespaAdapterStore(AdapterStore):
 
         Raises:
             ValueError: If adapter not found
+            RuntimeError: If a previously active adapter could not be
+                deactivated; the new one is active and served
             Exception: If Vespa operation fails
         """
         target = self.get_adapter(adapter_id)
@@ -306,50 +312,39 @@ class VespaAdapterStore(AdapterStore):
                 f"not {tenant_id}/{agent_type}"
             )
 
-        # First, deactivate any currently active adapter
-        previous_id = None
-        current_active = self.get_active_adapter(tenant_id, agent_type)
-        if current_active:
-            current_id = current_active["fields"]["adapter_id"]
-            if current_id != adapter_id:
-                self._update_adapter_fields(
-                    current_id, {"is_active": 0, "status": "inactive"}
-                )
-                previous_id = current_id
-                logger.info(f"Deactivated previous adapter {current_id}")
-
-        # Activate the new adapter. A failure here would strand the tenant
-        # with ZERO active adapters (inference silently reverts to the base
-        # model until a retry) — compensate by restoring the previous one.
-        try:
-            self._update_adapter_fields(
-                adapter_id,
-                {"is_active": 1, "status": "active"},
-                current=target,
+        # Activate first, then deactivate every other active adapter but the
+        # newest. Concurrent activations each run the sweep after their own
+        # write and keep the same newest adapter, so exactly one stays active,
+        # and a failed write never leaves the tenant with none.
+        self._update_adapter_fields(
+            adapter_id,
+            {"is_active": 1, "status": "active", "activated_at_ns": time.time_ns()},
+            current=target,
+        )
+        active = [
+            fields["adapter_id"]
+            for fields in self._active_adapters(
+                tenant_id, agent_type, limit=_ACTIVE_SET_LIMIT
             )
-        except Exception:
-            if previous_id:
-                try:
-                    self._update_adapter_fields(
-                        previous_id, {"is_active": 1, "status": "active"}
-                    )
-                    logger.warning(
-                        "Activation of %s failed; restored previous active adapter %s",
-                        adapter_id,
-                        previous_id,
-                    )
-                except Exception:
-                    logger.error(
-                        "Activation of %s failed AND restoring %s failed — "
-                        "%s/%s has NO active adapter until set_active is "
-                        "retried",
-                        adapter_id,
-                        previous_id,
-                        tenant_id,
-                        agent_type,
-                    )
-            raise
-        logger.info(f"Activated adapter {adapter_id} for {tenant_id}/{agent_type}")
+        ]
+        for stale_id in active[1:]:
+            try:
+                self._update_adapter_fields(
+                    stale_id, {"is_active": 0, "status": "inactive"}
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Activated {adapter_id} for {tenant_id}/{agent_type} but "
+                    f"could not deactivate {stale_id}"
+                ) from exc
+            logger.info(f"Deactivated adapter {stale_id}")
+        if active and active[0] != adapter_id:
+            logger.info(
+                f"Activation of {adapter_id} for {tenant_id}/{agent_type} was "
+                f"superseded by {active[0]}"
+            )
+        else:
+            logger.info(f"Activated adapter {adapter_id} for {tenant_id}/{agent_type}")
 
     def deactivate_adapter(self, adapter_id: str) -> None:
         """

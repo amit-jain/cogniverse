@@ -28,11 +28,13 @@ from typing import (
     AbstractSet,
     Any,
     Awaitable,
+    Callable,
     Collection,
     Dict,
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -56,54 +58,17 @@ from cogniverse_core.events import (
     publish_phase,
     raise_if_cancelled,
 )
+from cogniverse_core.messaging import InboundQueue
+from cogniverse_core.messaging_redis import (
+    RedisInboundQueue,
+    resolve_inbound_queue_registry,
+)
 from cogniverse_foundation.telemetry.context import trace_headers
 from cogniverse_foundation.telemetry.span_contract import (
     OP_ORCHESTRATION,
     record_span_io,
 )
-
-# Per-session inbound messaging — looked up lazily so the orchestrator
-# can run without the runtime layer wired (e.g. agent-only unit tests
-# don't import cogniverse_runtime). When the import fails we operate
-# as if no inbound channel is available — drain becomes a no-op.
-try:
-    from cogniverse_runtime.messaging import (
-        InboundQueue as _InboundQueue,
-    )
-    from cogniverse_runtime.messaging import (
-        get_inbound_queue_registry as _get_inbound_queue_registry,
-    )
-except ImportError:  # pragma: no cover — runtime not wired in agent-only contexts
-    _InboundQueue = None  # type: ignore[assignment]
-    _get_inbound_queue_registry = None  # type: ignore[assignment]
-
-
-async def _resolve_inbound_registry_for_orchestrator(redis_url: str = ""):
-    """Pick in-pod vs Redis backend from a caller-supplied URL.
-
-    Mirrors the routers/agents.py helper so the HTTP route and the
-    orchestrator hit the same registry instance per pod. When
-    ``redis_url`` is non-empty, both go through the cross-pod Redis
-    backend and messages routed across pods land where the
-    orchestrator drains them.
-
-    The caller MUST source ``redis_url`` from
-    ``SystemConfig.redis_url`` (populated at runtime startup from
-    the ``REDIS_URL`` env var). This function does not read env.
-    """
-    if _get_inbound_queue_registry is None:
-        return None
-    if redis_url:
-        try:
-            from cogniverse_runtime.messaging_redis import (
-                get_redis_inbound_queue_registry as _get_redis_reg,
-            )
-
-            return await _get_redis_reg(redis_url)
-        except ImportError:  # pragma: no cover
-            pass
-    return _get_inbound_queue_registry()
-
+from cogniverse_sdk.document import HIT_TEXT_FIELDS
 
 if TYPE_CHECKING:
     from cogniverse_agents.workflow.intelligence import WorkflowIntelligence
@@ -212,13 +177,25 @@ _COVERAGE_CAPABILITIES_BY_MODALITY: Dict[str, frozenset[str]] = {
     "image": frozenset({"image_search", "visual_analysis"}),
     "audio": frozenset({"audio_analysis", "transcription"}),
     "document": frozenset({"document_analysis", "pdf_processing"}),
+    "code": frozenset({"search", "retrieval"}),
+    "wiki": frozenset({"search", "retrieval"}),
 }
 
-# Gateway labels can be coarser than the shipped config's canonical
-# modality vocabulary. Keep the carrier label intact, but resolve
-# `text` onto the DOCUMENT retrieval family because the shipped config
-# declares text-bearing retrieval agents under DOCUMENT.
-_COVERAGE_MODALITY_ALIASES: Dict[str, str] = {"text": "document"}
+# Seconds a tenant's inventory (distinct sources per retrieval modality) is
+# reused for planning before it is counted again.
+INVENTORY_TTL_S = 300.0
+_HELD_NOUNS: Dict[str, Tuple[str, str]] = {
+    "video": ("video", "videos"),
+    "image": ("image", "images"),
+    "audio": ("audio recording", "audio recordings"),
+    "document": ("document", "documents"),
+    "code": ("code file", "code files"),
+    "wiki": ("wiki page", "wiki pages"),
+}
+
+
+class InventoryUnavailable(RuntimeError):
+    """A tenant's inventory could not be counted."""
 
 
 def _normalize_query_variants(
@@ -293,6 +270,10 @@ _PINNED_ACROSS_ROUNDS = frozenset(
     {"entity_extraction_agent", "profile_selection_agent"}
 )
 
+# The modalities fused answers are grouped by, in the order hierarchical
+# fusion lists them.
+_FUSION_MODALITIES = ("video", "image", "audio", "document", "text")
+
 
 def _canonical_agent_name(agent_name: str) -> str:
     return agent_name if agent_name.endswith("_agent") else f"{agent_name}_agent"
@@ -366,6 +347,33 @@ def _search_results_from_completed(agent_results: Dict[str, Any]) -> Optional[li
     return None
 
 
+def plan_outcome(
+    agent_results: Dict[str, Any], exit_reason: str, status: str
+) -> Tuple[Optional[str], Optional[str]]:
+    """What a finished plan is remembered as: ``("success", None)``,
+    ``("failure", reason)`` or ``(None, None)`` for nothing.
+
+    A retrieval step that came back empty is a failure naming the agents; a
+    gate that never judged the results sufficient (``max_iter``) is a
+    failure. A run cut short by its clock, its token budget or the user, or
+    one whose steps did not all answer, says nothing about the plan.
+    """
+    empty = [
+        name
+        for name, result in agent_results.items()
+        if _is_retrieval_step(result) and not result["results"]
+    ]
+    if empty:
+        return "failure", f"no results from {', '.join(empty)}"
+    if status != "success":
+        return None, None
+    if exit_reason == "sufficient":
+        return "success", None
+    if exit_reason == "max_iter":
+        return "failure", "results judged insufficient after every round"
+    return None, None
+
+
 class OrchestratorInput(AgentInput):
     """Type-safe input for orchestration"""
 
@@ -398,6 +406,14 @@ class OrchestratorInput(AgentInput):
         description=(
             "Output type hint from GatewayAgent classification "
             "(raw_results/summary/detailed_report)."
+        ),
+    )
+    router_decision: Optional[str] = Field(
+        default=None,
+        description=(
+            "The gateway's index-router decision (bound/top2/unsure/...); a "
+            "bound or top-two decision binds the plan's retrieval step "
+            "(bind_retrieval)."
         ),
     )
     synthesis_depth: Optional[str] = Field(
@@ -521,6 +537,62 @@ class OrchestrationPlan(BaseModel):
         default_factory=list,
         description="Agent names proposed by LLM but not available for the plan",
     )
+    retrieval_bound_by: Optional[str] = Field(
+        default=None,
+        description="Set to 'router' when the index router bound the retrieval step",
+    )
+
+
+def bind_retrieval(
+    plan: OrchestrationPlan,
+    router_decision: Optional[str],
+    routed_modalities: Sequence[str],
+) -> OrchestrationPlan:
+    """The plan with its retrieval steps bound by the router.
+
+    A ``bound`` decision makes every retrieval step the routed source's
+    retrieval agent; a ``top2`` decision keeps a retrieval step for either of
+    the two routed sources and makes any other the first one's. A step that
+    would repeat a retrieval agent already in the plan is dropped and what
+    depended on it depends on the one kept. Any other decision leaves the
+    planner's choice.
+    """
+    from cogniverse_agents.gateway_agent import RETRIEVAL_AGENT_OF_SOURCE
+
+    count = {"bound": 1, "top2": 2}.get(router_decision or "")
+    routed = [m for m in routed_modalities if m in RETRIEVAL_AGENT_OF_SOURCE][
+        : count or 0
+    ]
+    if not count or len(routed) != count:
+        return plan
+    allowed = [RETRIEVAL_AGENT_OF_SOURCE[m] for m in routed]
+    retrieval_agents = set(RETRIEVAL_AGENT_OF_SOURCE.values())
+    steps: List[AgentStep] = []
+    new_index: Dict[int, int] = {}
+    kept_retrieval: Dict[str, int] = {}
+    for index, step in enumerate(plan.steps):
+        name = step.agent_name
+        if name in retrieval_agents and name not in allowed:
+            name = allowed[0]
+        if name in kept_retrieval:
+            new_index[index] = kept_retrieval[name]
+            continue
+        new_index[index] = len(steps)
+        if name in retrieval_agents:
+            kept_retrieval[name] = len(steps)
+        steps.append(step.model_copy(update={"agent_name": name}))
+    for position, step in enumerate(steps):
+        step.depends_on = sorted(
+            {new_index[d] for d in step.depends_on if new_index[d] != position}
+        )
+    groups = [sorted({new_index[i] for i in group}) for group in plan.parallel_groups]
+    return plan.model_copy(
+        update={
+            "steps": steps,
+            "parallel_groups": [group for group in groups if group],
+            "retrieval_bound_by": "router",
+        }
+    )
 
 
 class OrchestrationResult(BaseModel):
@@ -579,6 +651,22 @@ SUFFICIENCY_GATE_FIELDS = (
     "rationale",
     "sufficient",
 )
+
+
+@dataclass
+class ModalityCoverage:
+    """One retrieval per detected modality, run before the plan.
+
+    ``evidence`` seeds the retrieval loop's gate. ``agent_results`` holds each
+    retrieval agent's answer under its name (or, for a leg that failed, an
+    ``error`` entry naming the modality and the cause), recorded as a step of
+    the run beside the plan's own steps. ``legs`` is one
+    ``{modality, agent, status}`` entry per detected modality, in order.
+    """
+
+    evidence: List[Dict[str, Any]] = field(default_factory=list)
+    agent_results: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    legs: List[Dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -670,7 +758,11 @@ class OrchestrationSignature(dspy.Signature):
 
     query: str = dspy.InputField(desc="User query to process")
     available_agents: str = dspy.InputField(
-        desc="Comma-separated list of available agents"
+        desc=(
+            "One available agent per line: its name, then what it does and, "
+            "for a search agent, how many items the tenant holds in what it "
+            "searches"
+        )
     )
     conversation_context: str = dspy.InputField(
         desc="Summary of previous conversation turns. Empty string if first turn."
@@ -681,6 +773,13 @@ class OrchestrationSignature(dspy.Signature):
             "matched workflow template, and the tenant's past successful plans "
             "for similar queries. Use these as priors when choosing "
             "preprocessing and execution agents. Empty string if not available."
+        )
+    )
+    past_outcomes: str = dspy.InputField(
+        desc=(
+            "Outcomes of earlier plans for similar queries, each naming the "
+            "agents it ran and whether it answered. Prefer a plan that "
+            "answered a similar query. Empty string if none."
         )
     )
 
@@ -732,6 +831,7 @@ class OrchestrationModule(dspy.Module):
         available_agents: str,
         conversation_context: str = "",
         gateway_context: str = "",
+        past_outcomes: str = "",
     ) -> dspy.Prediction:
         """Create orchestration plan using LLM reasoning"""
         return self.planner(
@@ -739,6 +839,7 @@ class OrchestrationModule(dspy.Module):
             available_agents=available_agents,
             conversation_context=conversation_context,
             gateway_context=gateway_context,
+            past_outcomes=past_outcomes,
         )
 
 
@@ -768,6 +869,7 @@ class OrchestratorAgent(
         port: int = 8013,
         workflow_intelligence: Optional["WorkflowIntelligence"] = None,
         http_client: Optional[httpx.AsyncClient] = None,
+        source_counter: Optional[Callable[[str, str], int]] = None,
     ):
         """
         Initialize OrchestratorAgent with real AgentRegistry.
@@ -783,6 +885,9 @@ class OrchestratorAgent(
                 ``SandboxManager.make_http_client("orchestrator_agent")``)
                 the policy-enforcing transport applies; when omitted, the
                 loop-scoped shared client is used.
+            source_counter: ``(profile, tenant_id) -> int``, the distinct
+                sources a tenant holds in a profile (blocking). The planner is
+                told each search agent's count; without it, descriptions only.
 
         Raises:
             TypeError: If deps is not OrchestratorDeps
@@ -791,6 +896,10 @@ class OrchestratorAgent(
         self.bind_config_manager(config_manager)
         self.registry = registry
         self._http_client_override = http_client
+        self._source_counter = source_counter
+        self._inventory: Dict[str, Tuple[float, Dict[str, int]]] = {}
+        self._inventory_locks: Dict[str, threading.Lock] = {}
+        self._inventory_locks_guard = threading.Lock()
 
         # Workflow intelligence for template matching
         self.workflow_intelligence = workflow_intelligence
@@ -911,7 +1020,13 @@ class OrchestratorAgent(
             llm_model = resolved.model
             if "/" in llm_model:
                 llm_model = llm_model.split("/", 1)[1]
-            llm_base_url = resolved.api_base or "http://localhost:11434"
+            llm_base_url = resolved.api_base
+            if not llm_base_url:
+                raise ValueError(
+                    "orchestrator_agent memory needs the LLM endpoint: set "
+                    "llm_config.primary.api_base or "
+                    "llm_config.overrides.orchestrator_agent.api_base"
+                )
 
             sys_cfg = self._config_manager.get_system_config()
             denseon_url = sys_cfg.inference_service_urls.get("denseon")
@@ -1263,14 +1378,12 @@ class OrchestratorAgent(
         # /agents/{name}/message`` see 202 instead of 404. Closed in
         # the ``finally`` block below; closure makes subsequent POSTs
         # 404 and raises ``QueueClosedError`` on any in-flight enqueue.
-        inbound_queue: Optional["_InboundQueue"] = None
-        if session_id and _get_inbound_queue_registry is not None:
+        inbound_queue: InboundQueue | RedisInboundQueue | None = None
+        if session_id:
             try:
-                _reg = await _resolve_inbound_registry_for_orchestrator(
-                    redis_url=self._config_manager.get_system_config().redis_url
+                _reg = await resolve_inbound_queue_registry(
+                    self._config_manager.get_system_config().redis_url
                 )
-                if _reg is None:
-                    raise RuntimeError("no inbound registry available")
                 inbound_queue = await _reg.get_or_create_queue(session_id, tenant_id)
             except ValueError as exc:
                 # Cross-tenant session collision — surface as a routing
@@ -1321,22 +1434,24 @@ class OrchestratorAgent(
                     f"suggested_sequence={json.dumps(template.task_sequence)}"
                 )
                 logger.info(f"Workflow intelligence matched template: {template.name}")
-        if recalled:
-            gateway_hints.append(
-                "past_successful_plans=" + " | ".join(recalled.split("\n\n"))
-            )
         gateway_context = "; ".join(gateway_hints)
 
+        agent_notes = await self._agent_notes(tenant_id, planning_agents)
         plan = await self._create_plan(
             query,
             conversation_context,
             gateway_context,
+            past_outcomes=recalled or "",
             available_agents=planning_agents,
+            agent_notes=agent_notes,
             withheld_agents=withheld_agents,
             requested_modalities=[
                 *(input.detected_modalities or []),
                 *([input.modality] if input.modality else []),
             ],
+        )
+        plan = bind_retrieval(
+            plan, input.router_decision, input.detected_modalities or []
         )
         agent_sequence = [step.agent_name for step in plan.steps]
         duplicate_agents = sorted(
@@ -1358,9 +1473,9 @@ class OrchestratorAgent(
         self.active_workflows[workflow_id] = plan
 
         try:
-            coverage_evidence: List[Dict[str, Any]] = []
+            coverage = ModalityCoverage()
             if input.detected_modalities:
-                coverage_evidence = await self._collect_detected_modality_evidence(
+                coverage = await self._collect_detected_modality_evidence(
                     query=query,
                     tenant_id=tenant_id,
                     detected_modalities=input.detected_modalities,
@@ -1387,7 +1502,7 @@ class OrchestratorAgent(
                 inbound_queue=inbound_queue,
                 execution_order_sink=telemetry_state.execution_order,
                 agent_observations_sink=telemetry_state.agent_observations,
-                seed_evidence=coverage_evidence,
+                seed_evidence=coverage.evidence,
             )
 
             # Record error entries for agents the LLM proposed but aren't registered
@@ -1407,6 +1522,16 @@ class OrchestratorAgent(
                         "message": "Required orchestration step did not execute",
                     },
                 )
+
+            # A detected modality's retrieval agent the plan did not run
+            # answers through its coverage leg.
+            coverage_steps = [
+                agent_name
+                for agent_name in coverage.agent_results
+                if agent_name not in agent_results
+            ]
+            for agent_name in coverage_steps:
+                agent_results[agent_name] = coverage.agent_results[agent_name]
 
             await self.report_phase("aggregating", "Merging results from all agents")
             final_output = self._aggregate_results(query, agent_results)
@@ -1447,14 +1572,24 @@ class OrchestratorAgent(
                 "accumulated_evidence": list(loop_result.evidence),
             }
             final_output["iterative_loop"] = iterative_loop
-            execution_summary = self._generate_summary(plan, agent_results)
-            # Only a plan every step of which answered is a success worth
-            # recalling.
-            if final_output["status"] == "success":
-                # Mem0's LLM fact-extraction add runs after the response.
+            plan_results = {
+                name: result
+                for name, result in agent_results.items()
+                if name not in coverage_steps
+            }
+            execution_summary = self._generate_summary(
+                plan, plan_results, coverage_legs=coverage.legs
+            )
+            outcome, reason = plan_outcome(
+                plan_results, loop_result.exit_reason, final_output["status"]
+            )
+            # The outcome is stored after the response.
+            if outcome == "success":
                 self.write_memory_in_background(
                     self.remember_success, query, execution_summary
                 )
+            elif outcome == "failure":
+                self.write_memory_in_background(self.remember_failure, query, reason)
 
             execution_time = time.monotonic() - start_time
 
@@ -1514,7 +1649,10 @@ class OrchestratorAgent(
                 agent_results=agent_results,
                 final_output=final_output,
                 execution_summary=execution_summary,
-                metadata={"iterative_loop": iterative_loop},
+                metadata={
+                    "iterative_loop": iterative_loop,
+                    "modality_coverage": list(coverage.legs),
+                },
             )
         finally:
             self.active_workflows.pop(workflow_id, None)
@@ -1522,13 +1660,12 @@ class OrchestratorAgent(
             # /agents/{name}/message for this session_id return 404 and
             # any race with an in-flight enqueue surfaces
             # QueueClosedError (handled by the HTTP route as 404).
-            if session_id and _get_inbound_queue_registry is not None:
+            if session_id:
                 try:
-                    _reg = await _resolve_inbound_registry_for_orchestrator(
-                        redis_url=self._config_manager.get_system_config().redis_url
+                    _reg = await resolve_inbound_queue_registry(
+                        self._config_manager.get_system_config().redis_url
                     )
-                    if _reg is not None:
-                        await _reg.close_queue(session_id)
+                    await _reg.close_queue(session_id)
                 except Exception as exc:  # noqa: BLE001 — log + degrade
                     logger.warning(
                         "Inbound session close failed for session_id=%s: %s",
@@ -1556,24 +1693,22 @@ class OrchestratorAgent(
         tenant's served modalities come from its servable profiles, so a
         store or registry outage raises rather than planning against a guess.
         """
-        from cogniverse_agents.gateway_agent import MODALITY_PROFILE_TYPES
-        from cogniverse_agents.profile_selection_agent import (
+        from cogniverse_agents.gateway_agent import sources_of_profiles
+        from cogniverse_foundation.config.utils import get_config
+        from cogniverse_synthetic.utils.profile_servability import (
             servable_tenant_profiles,
         )
-        from cogniverse_foundation.config.utils import get_config
 
-        def read() -> tuple[Dict[str, Any], set[str], int]:
+        def read() -> tuple[Dict[str, Any], frozenset[str], int]:
             agents_config = get_config(
                 tenant_id=tenant_id, config_manager=self._config_manager
             ).get("agents", {})
             profiles = servable_tenant_profiles(self._config_manager, tenant_id)
-            served_types = {(profile.type or "").lower() for _, profile in profiles}
-            served = {
-                modality
-                for modality, types in MODALITY_PROFILE_TYPES.items()
-                if types & served_types
-            }
-            return agents_config, served, len(profiles)
+            return (
+                agents_config,
+                frozenset(sources_of_profiles(profiles)),
+                len(profiles),
+            )
 
         try:
             agents_config, served, profile_count = await asyncio.to_thread(read)
@@ -1589,24 +1724,7 @@ class OrchestratorAgent(
             if agent_name == "profile_selection_agent" and profile_count <= 1:
                 withheld[agent_name] = frozenset()
                 continue
-            agent_config = agents_config.get(agent_name)
-            retrieves = set()
-            if isinstance(agent_config, dict):
-                declared = {
-                    str(value).strip().lower()
-                    for value in agent_config.get("modalities", [])
-                }
-                capabilities = {
-                    str(value).strip().lower()
-                    for value in agent_config.get("capabilities", [])
-                }
-                retrieves = {
-                    modality
-                    for modality in _COVERAGE_CAPABILITIES_BY_MODALITY
-                    if self._agent_supports_detected_modality(
-                        modality, declared, capabilities
-                    )
-                }
+            retrieves = self._retrieved_modalities(agents_config.get(agent_name))
             if retrieves and not retrieves & served:
                 logger.info(
                     "Planning for tenant %s without %s: it retrieves %s, the "
@@ -1621,13 +1739,148 @@ class OrchestratorAgent(
             planning_agents.append(agent_name)
         return planning_agents, withheld
 
+    def _retrieved_modalities(self, agent_config: Any) -> set[str]:
+        """The modalities an agent's config makes it the retrieval agent for."""
+        if not isinstance(agent_config, dict):
+            return set()
+        declared = {
+            str(value).strip().lower() for value in agent_config.get("modalities", [])
+        }
+        capabilities = {
+            str(value).strip().lower() for value in agent_config.get("capabilities", [])
+        }
+        return {
+            modality
+            for modality in _COVERAGE_CAPABILITIES_BY_MODALITY
+            if self._agent_supports_detected_modality(modality, declared, capabilities)
+        }
+
+    async def _agent_notes(
+        self, tenant_id: str, agents: Sequence[str]
+    ) -> Dict[str, str]:
+        """What the planner is told about each of ``agents``: its configured
+        description and, for a search agent, how many items the tenant holds
+        in what it searches (``"Holds 47 videos."``)."""
+        from cogniverse_foundation.config.utils import get_config
+
+        agents_config = await asyncio.to_thread(
+            lambda: get_config(
+                tenant_id=tenant_id, config_manager=self._config_manager
+            ).get("agents", {})
+        )
+        inventory = await self._tenant_inventory(tenant_id)
+        notes: Dict[str, str] = {}
+        for name in agents:
+            agent_config = agents_config.get(name)
+            if not isinstance(agent_config, dict):
+                continue
+            note = str(agent_config.get("description") or "").strip()
+            retrieves = self._retrieved_modalities(agent_config)
+            held = [
+                f"{count} {_HELD_NOUNS[modality][count != 1]}"
+                for modality, count in (inventory or {}).items()
+                if modality in retrieves
+            ]
+            if held:
+                note = f"{note} Holds {', '.join(held)}.".strip()
+            if note:
+                notes[name] = note
+        return notes
+
+    async def _tenant_inventory(self, tenant_id: str) -> Optional[Dict[str, int]]:
+        """Distinct sources ``tenant_id`` holds per retrieval modality, counted
+        at most once per ``INVENTORY_TTL_S``; None without a source counter
+        or when a count fails (the inventory span says why)."""
+        if self._source_counter is None:
+            return None
+        try:
+            counts, fresh = await asyncio.to_thread(self._read_inventory, tenant_id)
+        except InventoryUnavailable as exc:
+            logger.warning("Planning for tenant %s without counts: %s", tenant_id, exc)
+            self._emit_inventory_span(tenant_id, inventory_unavailable=str(exc))
+            return None
+        if fresh:
+            self._emit_inventory_span(
+                tenant_id, inventory=json.dumps(counts, sort_keys=True)
+            )
+        return counts
+
+    def _read_inventory(self, tenant_id: str) -> Tuple[Dict[str, int], bool]:
+        """The tenant's inventory and whether it was counted now. One count
+        per tenant at a time: concurrent planners wait for it and reuse it.
+
+        Per modality the tenant's default profile is counted when it is
+        servable, else every servable profile of that modality, keeping the
+        largest (profiles index the same content).
+        """
+        from cogniverse_foundation.config.utils import (
+            get_config,
+            resolve_default_profile,
+        )
+        from cogniverse_synthetic.utils.profile_servability import (
+            servable_tenant_profiles,
+        )
+
+        with self._inventory_locks_guard:
+            lock = self._inventory_locks.setdefault(tenant_id, threading.Lock())
+        with lock:
+            cached = self._inventory.get(tenant_id)
+            if cached is not None and time.monotonic() - cached[0] < INVENTORY_TTL_S:
+                return cached[1], False
+            profiles: Dict[str, List[str]] = {}
+            for name, profile in servable_tenant_profiles(
+                self._config_manager, tenant_id
+            ):
+                profile_type = (profile.type or "").lower()
+                if profile_type in _HELD_NOUNS:
+                    profiles.setdefault(profile_type, []).append(name)
+            config = get_config(
+                tenant_id=tenant_id, config_manager=self._config_manager
+            )
+            counts: Dict[str, int] = {}
+            for modality in _HELD_NOUNS:
+                names = profiles.get(modality)
+                if not names:
+                    continue
+                default = resolve_default_profile(config, modality)
+                counted = []
+                for name in [default] if default in names else names:
+                    try:
+                        counted.append(self._source_counter(name, tenant_id))
+                    except Exception as exc:
+                        raise InventoryUnavailable(
+                            f"counting {name} for tenant {tenant_id!r} failed: "
+                            f"{type(exc).__name__}: {exc}"
+                        ) from exc
+                counts[modality] = max(counted)
+            self._inventory[tenant_id] = (time.monotonic(), counts)
+        return counts, True
+
+    def _emit_inventory_span(self, tenant_id: str, **attributes: str) -> None:
+        telemetry_manager = getattr(self, "telemetry_manager", None)
+        if not telemetry_manager:
+            return
+        try:
+            with telemetry_manager.span(
+                name="cogniverse.orchestration.inventory",
+                tenant_id=tenant_id,
+                attributes=attributes,
+            ):
+                pass
+        except Exception as exc:
+            logger.warning(
+                "Inventory span for tenant %s not emitted: %s", tenant_id, exc
+            )
+
     async def _create_plan(
         self,
         query: str,
         conversation_context: str = "",
         gateway_context: str = "",
         *,
+        past_outcomes: str = "",
         available_agents: List[str],
+        agent_notes: Optional[Mapping[str, str]] = None,
         withheld_agents: Optional[Mapping[str, AbstractSet[str]]] = None,
         requested_modalities: Collection[str] = (),
     ) -> OrchestrationPlan:
@@ -1647,7 +1900,10 @@ class OrchestratorAgent(
             query: User query to analyze
             conversation_context: Formatted previous conversation turns
             gateway_context: Classification context from gateway agent
+            past_outcomes: Remembered outcomes of plans for similar queries
             available_agents: The agents the plan may use
+            agent_notes: What the planner is told about an agent beside its
+                name (``_agent_notes``)
             withheld_agents: The agents withheld from this tenant
                 and the modalities each retrieves (``_tenant_planning``)
             requested_modalities: The modalities the request was detected to
@@ -1657,14 +1913,19 @@ class OrchestratorAgent(
             OrchestrationPlan with agent sequence and parallelization
         """
         registered_agents = list(available_agents)
+        notes = agent_notes or {}
 
         result = await self.call_dspy(
             self.dspy_module,
             output_field="agent_sequence",
             query=query,
-            available_agents=", ".join(registered_agents),
+            available_agents="\n".join(
+                f"{name}: {notes[name]}" if name in notes else name
+                for name in registered_agents
+            ),
             conversation_context=conversation_context,
             gateway_context=gateway_context,
+            past_outcomes=past_outcomes,
         )
 
         raw_sequence = result.agent_sequence or ""
@@ -1690,12 +1951,7 @@ class OrchestratorAgent(
 
         unavailable_agents = []
         withheld_agents = withheld_agents or {}
-        requested = {
-            _COVERAGE_MODALITY_ALIASES.get(modality, modality)
-            for modality in self._normalize_detected_modalities(
-                list(requested_modalities)
-            )
-        }
+        requested = set(self._normalize_detected_modalities(list(requested_modalities)))
         # Build lookup for agent name normalization (LLM may add/omit _agent suffix)
         _agent_lookup = {name: name for name in registered_agents}
         for name in registered_agents:
@@ -2215,6 +2471,10 @@ class OrchestratorAgent(
             or metadata.get("transcript")
             or metadata.get("description")
             or metadata.get("text")
+            or next(
+                (metadata[field] for field in HIT_TEXT_FIELDS if metadata.get(field)),
+                None,
+            )
             or raw.get("title")
             or ""
         )
@@ -2282,22 +2542,16 @@ class OrchestratorAgent(
         declared_modalities: set[str],
         capabilities: set[str],
     ) -> bool:
-        """Return True when a tenant agent can retrieve the given modality.
-
-        Gateway labels can differ from the config's canonical modality
-        vocabulary. Resolve the label to the canonical retrieval family
-        first, then require both a matching declared modality and a
-        retrieval-capability family. That keeps the consumer aligned with the
-        shipped config instead of the stale ``*_search`` convention.
+        """Return True when a tenant agent can retrieve the given source: it
+        declares the source and has a capability of the source's retrieval
+        family. That keeps the consumer aligned with the shipped config
+        instead of the stale ``*_search`` convention.
         """
-        resolved_modality = _COVERAGE_MODALITY_ALIASES.get(modality, modality)
-
-        if resolved_modality not in declared_modalities:
+        if modality not in declared_modalities:
             return False
 
         return bool(
-            capabilities
-            & _COVERAGE_CAPABILITIES_BY_MODALITY.get(resolved_modality, set())
+            capabilities & _COVERAGE_CAPABILITIES_BY_MODALITY.get(modality, set())
         )
 
     def _resolve_detected_modality_endpoint(
@@ -2361,9 +2615,17 @@ class OrchestratorAgent(
         tenant_id: str,
         detected_modalities: List[str],
         top_k: int = 10,
-    ) -> List[Dict[str, Any]]:
-        """Run one retrieval per detected modality and return evidence."""
-        modality_evidence: List[Dict[str, Any]] = []
+    ) -> ModalityCoverage:
+        """Run one retrieval per detected modality.
+
+        Each leg's answer is recorded under its agent's name; a leg that
+        fails (transport error, error status, unusable payload) is recorded
+        as an ``error`` entry naming the modality and the cause, and the
+        remaining legs still run. When two modalities resolve to one agent,
+        its first successful answer is kept. A modality with no retrieval
+        agent, or an unreadable agents config, raises.
+        """
+        coverage = ModalityCoverage()
         from cogniverse_foundation.config.utils import get_config
 
         agents_config = (
@@ -2385,44 +2647,77 @@ class OrchestratorAgent(
                 "top_k": top_k,
                 "limit": top_k,
             }
-            client = (
-                self._http_client_override
-                if self._http_client_override is not None
-                else await _get_http_client()
-            )
-            response = await client.post(
-                f"{endpoint.url}{endpoint.process_endpoint}",
-                json=payload,
-                headers=trace_headers(),
-                timeout=httpx.Timeout(endpoint.timeout, connect=10.0),
-            )
-            response.raise_for_status()
-            result = response.json()
-            if not isinstance(result, dict):
-                raise RuntimeError(
-                    f"Coverage retrieval for modality '{modality}' returned "
-                    f"unexpected payload type {type(result).__name__}"
+            failure: Optional[str] = None
+            result: Any = None
+            try:
+                client = (
+                    self._http_client_override
+                    if self._http_client_override is not None
+                    else await _get_http_client()
                 )
+                response = await client.post(
+                    f"{endpoint.url}{endpoint.process_endpoint}",
+                    json=payload,
+                    headers=trace_headers(),
+                    timeout=httpx.Timeout(endpoint.timeout, connect=10.0),
+                )
+                response.raise_for_status()
+                result = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                failure = f"{type(exc).__name__}: {exc}" if str(exc) else repr(exc)
 
-            status = str(result.get("status", "")).lower()
-            if status in {"error", "failed"}:
-                raise RuntimeError(
-                    f"Coverage retrieval for modality '{modality}' via "
-                    f"{endpoint.name} failed with status '{result.get('status')}'"
+            snippets: List[Dict[str, Any]] = []
+            if failure is None and not isinstance(result, dict):
+                failure = f"unexpected payload type {type(result).__name__}"
+            if failure is None and result.get("status") in FAILED_STEP_STATUSES:
+                failure = (
+                    f"status '{result['status']}': "
+                    f"{result.get('message') or result.get('error') or 'no detail'}"
                 )
+            if failure is None:
+                snippets = self._extract_evidence_from_results({endpoint.name: result})
+                if result.get("results") and not snippets:
+                    failure = "returned results but none could be coerced into evidence"
 
-            snippets = self._extract_evidence_from_results({endpoint.name: result})
-            if result.get("results") and not snippets:
-                raise RuntimeError(
-                    f"Coverage retrieval for modality '{modality}' via "
-                    f"{endpoint.name} returned results but none could be "
-                    "coerced into evidence"
+            if failure is not None:
+                logger.error(
+                    "Coverage retrieval for modality '%s' via %s failed: %s",
+                    modality,
+                    endpoint.name,
+                    failure,
                 )
+                coverage.legs.append(
+                    {"modality": modality, "agent": endpoint.name, "status": "error"}
+                )
+                coverage.agent_results.setdefault(
+                    endpoint.name,
+                    {
+                        "status": "error",
+                        "agent": endpoint.name,
+                        "modality": modality,
+                        "message": (
+                            f"Coverage retrieval for modality '{modality}' via "
+                            f"{endpoint.name} failed: {failure}"
+                        ),
+                    },
+                )
+                continue
+
             for snippet in snippets:
                 snippet.setdefault("modality", modality)
-            modality_evidence.extend(snippets)
+            coverage.evidence.extend(snippets)
+            coverage.legs.append(
+                {
+                    "modality": modality,
+                    "agent": endpoint.name,
+                    "status": str(result.get("status") or "success"),
+                }
+            )
+            recorded = coverage.agent_results.get(endpoint.name)
+            if recorded is None or recorded.get("status") in FAILED_STEP_STATUSES:
+                coverage.agent_results[endpoint.name] = result
 
-        return modality_evidence
+        return coverage
 
     @staticmethod
     def _rank_evidence_for_metadata(
@@ -2818,7 +3113,7 @@ class OrchestratorAgent(
         workflow_id: str,
         session_id: Optional[str],
         agent_results_sink: Dict[str, Any],
-        inbound_queue: Optional["_InboundQueue"] = None,
+        inbound_queue: InboundQueue | RedisInboundQueue | None = None,
         execution_order_sink: Optional[List[str]] = None,
         agent_observations_sink: Optional[List[Dict[str, Any]]] = None,
         seed_evidence: Optional[List[Dict[str, Any]]] = None,
@@ -3212,15 +3507,16 @@ class OrchestratorAgent(
             if status == PARTIAL_STATUS:
                 degraded.append(agent_name)
 
-            modality = self._detect_agent_modality(agent_name)
+            modality = self._step_modality(agent_name, result_data)
             agent_modalities[agent_name] = modality
 
-            confidence = parse_confidence(
+            reported = parse_confidence(
                 result_data.get("confidence")
                 if isinstance(result_data, dict)
                 else None,
-                default=0.5,
+                default=math.nan,
             )
+            reported_confidence = None if math.isnan(reported) else reported
 
             retrieval = _is_retrieval_step(result_data)
             task_results[agent_name] = {
@@ -3233,7 +3529,10 @@ class OrchestratorAgent(
                     else _step_answer_text(result_data)
                 ),
                 "retrieval": retrieval,
-                "confidence": confidence,
+                "confidence": (
+                    0.5 if reported_confidence is None else reported_confidence
+                ),
+                "reported_confidence": reported_confidence,
             }
 
         if not task_results:
@@ -3258,9 +3557,15 @@ class OrchestratorAgent(
         }
         fused_steps = answering or task_results
         fused_modalities = {name: agent_modalities[name] for name in fused_steps}
+        # A summary or report of the searched content adds no modality of its
+        # own, so the strategy is chosen on what the plan searched.
+        searched_modalities = {
+            name: modality
+            for name, modality in fused_modalities.items()
+            if fused_steps[name]["retrieval"]
+        } or fused_modalities
 
-        # Select fusion strategy
-        fusion_strategy = self._select_fusion_strategy(query, fused_modalities)
+        fusion_strategy = self._select_fusion_strategy(query, searched_modalities)
 
         # Dispatch to fusion method
         if fusion_strategy == FusionStrategy.SCORE_BASED:
@@ -3270,12 +3575,11 @@ class OrchestratorAgent(
         else:
             fused = self._fuse_simple(fused_steps)
 
-        # Calculate fusion quality
-        modalities = set(fused_modalities.values())
+        modalities = list(dict.fromkeys(searched_modalities.values()))
         fusion_quality = {
             "strategy": fusion_strategy.value,
             "modality_count": len(modalities),
-            "modalities": list(modalities),
+            "modalities": modalities,
             "confidence": fused["confidence"],
         }
 
@@ -3292,6 +3596,15 @@ class OrchestratorAgent(
                 "Some orchestration steps did not complete successfully"
             )
         return aggregated
+
+    def _step_modality(self, agent_name: str, result: Any) -> str:
+        """The modality a step searched, as its payload reports it (a search
+        step's ``modality``); a step that reports none is classified by its
+        agent's name."""
+        reported = result.get("modality") if isinstance(result, dict) else None
+        if reported in _FUSION_MODALITIES:
+            return reported
+        return self._detect_agent_modality(agent_name)
 
     def _detect_agent_modality(self, agent_name: str) -> str:
         """Detect modality from agent name."""
@@ -3336,8 +3649,9 @@ class OrchestratorAgent(
         return FusionStrategy.SIMPLE
 
     def _fuse_by_score(self, task_results: Dict[str, Dict]) -> Dict[str, Any]:
-        """Score-based fusion: each step's answer under its agent, highest
-        confidence first, with its share of the total confidence."""
+        """Score-based fusion: each step's answer under its agent and the
+        modality it searched, highest confidence first, with the confidence
+        the step reported when it reported one."""
         if not task_results:
             return {"content": "", "confidence": 0.0}
 
@@ -3351,9 +3665,17 @@ class OrchestratorAgent(
                 for tid, tr in task_results.items()
             }
 
+        def heading(tr: Dict[str, Any]) -> str:
+            own = tr["reported_confidence"]
+            facts = (
+                tr["modality"]
+                if own is None
+                else f"{tr['modality']}, confidence {own:.2f}"
+            )
+            return f"**{_agent_label(tr['agent'])}** ({facts})"
+
         content_parts = [
-            f"**{_agent_label(tr['agent'])}** ({tr['modality']}, confidence "
-            f"{weights[tid]:.2f})\n\n{tr['text']}"
+            f"{heading(tr)}\n\n{tr['text']}"
             for tid, tr in sorted(
                 task_results.items(), key=lambda x: weights[x[0]], reverse=True
             )
@@ -3385,7 +3707,7 @@ class OrchestratorAgent(
         total_confidence = 0.0
         modality_count = 0
 
-        for modality in ["video", "image", "audio", "document", "text"]:
+        for modality in _FUSION_MODALITIES:
             if modality not in modality_groups:
                 continue
             modality_count += 1
@@ -3604,7 +3926,8 @@ class OrchestratorAgent(
                 and result.get("status") in FAILED_STEP_STATUSES | {PARTIAL_STATUS}
             )
         }
-        tasks_completed = len(successful_agents)
+        # A coverage leg answers beside the plan but is not one of its tasks.
+        tasks_completed = len(successful_agents.intersection(agent_sequence))
         success = (
             bool(agent_sequence)
             and set(agent_sequence).issubset(successful_agents)
@@ -3686,9 +4009,14 @@ class OrchestratorAgent(
         return await asyncio.to_thread(self.get_relevant_context, query)
 
     def _generate_summary(
-        self, plan: OrchestrationPlan, agent_results: Dict[str, Any]
+        self,
+        plan: OrchestrationPlan,
+        agent_results: Dict[str, Any],
+        coverage_legs: Sequence[Mapping[str, str]] = (),
     ) -> str:
-        """Generate execution summary"""
+        """The plan's executed and successful step counts, its agents and its
+        reasoning, then one ``modality via agent (status)`` entry per coverage
+        leg."""
         executed_steps = len(agent_results)
         successful_steps = sum(
             1
@@ -3697,12 +4025,19 @@ class OrchestratorAgent(
         )
         total_steps = len(plan.steps)
 
-        return (
+        summary = (
             f"Executed {executed_steps}/{total_steps} steps "
             f"({successful_steps} successful). "
             f"Agents: {', '.join(step.agent_name for step in plan.steps)}. "
             f"Plan: {plan.reasoning}"
         )
+        if coverage_legs:
+            entries = ", ".join(
+                f"{leg['modality']} via {leg['agent']} ({leg['status']})"
+                for leg in coverage_legs
+            )
+            summary += f"\nCoverage: {entries}."
+        return summary
 
     def _dspy_to_a2a_output(self, result: OrchestrationResult) -> Dict[str, Any]:
         """Convert OrchestrationResult to A2A output format."""

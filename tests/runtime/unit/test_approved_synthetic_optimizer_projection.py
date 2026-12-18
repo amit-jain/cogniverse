@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -6,6 +7,8 @@ import pytest
 
 from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 from cogniverse_runtime.optimization_cli import _project_approved_optimizer_example
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 pytestmark = pytest.mark.unit
 
@@ -165,9 +168,13 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
     import dspy
 
     import cogniverse_runtime.optimization_cli as optimization_cli
+    from cogniverse_agents.optimizer.artifact_manager import (
+        ArtifactManager as RealArtifactManager,
+    )
+    from tests.evaluation.fakes import InMemoryDatasetStore
 
     captured = {}
-    provider = SimpleNamespace()
+    provider = SimpleNamespace(datasets=InMemoryDatasetStore())
     telemetry_manager = SimpleNamespace(get_provider=lambda tenant_id: provider)
     lm_config = SimpleNamespace(
         resolve=lambda purpose: f"{purpose}-student",
@@ -212,11 +219,20 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
             assert received_provider is provider
             assert tenant_id == "acme:production"
             self._tenant_id = tenant_id
+            # A profile run's labels travel between its stages through the
+            # real store over the provider's dataset store.
+            self._labels_store = RealArtifactManager(received_provider, tenant_id)
 
         async def load_blob(self, kind, key):
+            if kind == optimization_cli.PROFILE_LABELS_BLOB_KIND:
+                return await self._labels_store.load_blob(kind, key)
             if (kind, key) == ("config", "profile_selection_ground_truth"):
                 return json.dumps(_PROJECTION_GROUND_TRUTH_ROWS)
             return None
+
+        async def delete_blob(self, kind, key):
+            assert kind == optimization_cli.PROFILE_LABELS_BLOB_KIND
+            await self._labels_store.delete_blob(kind, key)
 
         async def get_version_lineage(self, kind, agent_type):
             # Real contract for a key with no prior versions: an empty lineage
@@ -224,6 +240,8 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
             return []
 
         async def save_blob(self, kind, key, content):
+            if kind == optimization_cli.PROFILE_LABELS_BLOB_KIND:
+                return await self._labels_store.save_blob(kind, key, content)
             captured["artifact"] = (kind, key, content)
             return f"artifact-{optimizer_type}"
 
@@ -280,7 +298,7 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
         return optimization_cli.ProfileLabelDerivationResult({}, [], [])
 
     monkeypatch.setattr(
-        "cogniverse_agents.profile_selection_agent.tenant_usable_profile_names",
+        "cogniverse_synthetic.utils.profile_servability.tenant_usable_profile_names",
         usable_profiles,
     )
     monkeypatch.setattr(
@@ -330,7 +348,32 @@ async def test_synthetic_only_data_compiles_the_actual_production_module(
         ArtifactManager,
     )
 
-    result = await getattr(optimization_cli, runner_name)("acme:production", 1)
+    if optimizer_type == "profile":
+        labeled = await optimization_cli.run_profile_labels(
+            "acme:production", "projection-run", schemas_dir=SCHEMAS_DIR
+        )
+        assert labeled == {
+            "status": "labeled",
+            "run": "projection-run",
+            "labeled_rows": 0,
+            "labels_by_profile": {},
+            "label_exclusions": {
+                "count": 0,
+                "queries": [],
+                "incomplete_comparison_rate": 0.0,
+            },
+        }
+        result = await optimization_cli.run_profile_optimization(
+            "acme:production", "projection-run", 1
+        )
+        assert (
+            await RealArtifactManager(provider, "acme:production").load_blob(
+                optimization_cli.PROFILE_LABELS_BLOB_KIND, "projection-run"
+            )
+            is None
+        )
+    else:
+        result = await getattr(optimization_cli, runner_name)("acme:production", 1)
 
     if optimizer_type == "query_enhancement":
         # Both approved records carry identical content under distinct

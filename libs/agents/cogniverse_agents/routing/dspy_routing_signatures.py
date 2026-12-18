@@ -117,8 +117,8 @@ class QueryReformulationSignature(dspy.Signature):
     enhanced_query: str = dspy.OutputField(
         desc="Query enhanced with entity and relationship context for better retrieval"
     )
-    query_variants: str = dspy.OutputField(
-        desc='JSON array of query variants, each {"name": str, "query": str}. '
+    query_variants: List[Dict[str, str]] = dspy.OutputField(
+        desc='Query variants, each {"name": str, "query": str}. '
         "Generate 2-4 diverse reformulations: synonym expansion, relationship-focused, "
         "boolean-structured, domain-specialized."
     )
@@ -142,17 +142,17 @@ class UnifiedExtractionReformulationSignature(dspy.Signature):
         desc="Search context: general, video, text, multimodal"
     )
 
-    entities: str = dspy.OutputField(
-        desc='JSON array of entities, each {"text": str, "label": str, "confidence": float}'
+    entities: List[Dict[str, Any]] = dspy.OutputField(
+        desc='Entities, each {"text": str, "label": str, "confidence": float}'
     )
-    relationships: str = dspy.OutputField(
-        desc='JSON array of relationships, each {"subject": str, "relation": str, "object": str, "confidence": float}'
+    relationships: List[Dict[str, Any]] = dspy.OutputField(
+        desc='Relationships, each {"subject": str, "relation": str, "object": str, "confidence": float}'
     )
     enhanced_query: str = dspy.OutputField(
         desc="Query enhanced with entity and relationship context for better retrieval"
     )
-    query_variants: str = dspy.OutputField(
-        desc='JSON array of query variants, each {"name": str, "query": str}. '
+    query_variants: List[Dict[str, str]] = dspy.OutputField(
+        desc='Query variants, each {"name": str, "query": str}. '
         "Generate 2-4 diverse reformulations: synonym expansion, relationship-focused, "
         "boolean-structured, domain-specialized."
     )

@@ -17,6 +17,7 @@ SPAN_NAME_QUERY_ENHANCEMENT = "cogniverse.query_enhancement"
 SPAN_NAME_GATEWAY = "cogniverse.gateway"
 SPAN_NAME_PROFILE_SELECTION = "cogniverse.profile_selection"
 SPAN_NAME_ENTITY_EXTRACTION = "cogniverse.entity_extraction"
+SPAN_NAME_CITED_ANSWER = "cogniverse.cited_answer"
 
 # Service name constants
 SERVICE_NAME_ORCHESTRATION = "cogniverse.orchestration"
@@ -78,8 +79,9 @@ class TelemetryConfig:
     max_cached_tenants: int = 100  # LRU cache size
     tenant_cache_ttl_seconds: int = 3600  # 1 hour
     # Seconds a retired provider waits for its recording spans to end before
-    # it is shut down anyway. Bounds the retirement slot a leaked span holds.
-    retirement_lease_timeout_seconds: float = 30.0
+    # it is shut down anyway: the longest request (an orchestrator request,
+    # minutes) with headroom. Bounds the retirement slot a leaked span holds.
+    retirement_lease_timeout_seconds: float = 300.0
 
     # Batch export settings
     batch_config: BatchExportConfig = field(default_factory=BatchExportConfig)
@@ -231,7 +233,7 @@ class TelemetryConfig:
             max_cached_tenants=data.get("max_cached_tenants", 100),
             tenant_cache_ttl_seconds=data.get("tenant_cache_ttl_seconds", 3600),
             retirement_lease_timeout_seconds=data.get(
-                "retirement_lease_timeout_seconds", 30.0
+                "retirement_lease_timeout_seconds", 300.0
             ),
             batch_config=batch_config,
             service_name=data.get("service_name", "video-search"),

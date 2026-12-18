@@ -231,6 +231,7 @@ def test_synthetic_config_serializes_only_consumed_optimizer_fields() -> None:
         "modality",
         "profile",
         "query_enhancement",
+        "router_queries",
         "routing",
         "unified",
         "workflow",
@@ -252,6 +253,7 @@ def test_synthetic_config_serializes_only_consumed_optimizer_fields() -> None:
     for optimizer_name in (
         "cross_modal",
         "query_enhancement",
+        "router_queries",
         "unified",
         "workflow",
     ):

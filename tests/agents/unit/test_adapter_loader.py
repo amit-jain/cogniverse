@@ -14,7 +14,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from cogniverse_agents.adapter_loader import get_active_adapter_path
+from cogniverse_agents import adapter_loader
+from cogniverse_agents.adapter_loader import (
+    ActiveAdapterResolver,
+    AdapterLookupError,
+    get_active_adapter_path,
+)
 
 
 def _interval_elapsed_at() -> float:
@@ -45,9 +50,9 @@ def test_cloud_uri_downloads_under_cache_dir(tmp_path):
     expected_local = str(tmp_path / "routing_v2")
 
     with (
-        patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry),
+        patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry),
         patch(
-            "cogniverse_finetuning.registry.download_adapter",
+            "cogniverse_core.adapters.download_adapter",
             return_value=expected_local,
         ) as mock_download,
     ):
@@ -67,8 +72,8 @@ def test_local_file_uri_resolves_to_its_path():
     registry.get_active_adapter.return_value = _adapter("file:///models/routing_lora")
 
     with (
-        patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry),
-        patch("cogniverse_finetuning.registry.download_adapter") as mock_download,
+        patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry),
+        patch("cogniverse_core.adapters.download_adapter") as mock_download,
     ):
         path = get_active_adapter_path("t1", "routing", adapter_cache_dir="/cache")
 
@@ -83,7 +88,7 @@ def test_empty_cache_dir_is_rejected_for_a_cloud_adapter():
     registry = Mock()
     registry.get_active_adapter.return_value = _adapter("s3://bucket/adapters/x")
 
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         assert get_active_adapter_path("t1", "routing", adapter_cache_dir="") is None
 
 
@@ -91,7 +96,7 @@ def test_empty_cache_dir_is_rejected_for_a_cloud_adapter():
 def test_no_active_adapter_returns_none():
     registry = Mock()
     registry.get_active_adapter.return_value = None
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
         assert (
             get_active_adapter_path("t1", "routing", adapter_cache_dir="/cache") is None
         )
@@ -115,9 +120,8 @@ def _config_json_primary_api_base() -> str:
     from pathlib import Path
 
     # Read the EFFECTIVE config the ConfigManager resolves — the session
-    # fixture rewrites the primary endpoint to host Ollama when the
-    # production LM is unreachable and points COGNIVERSE_CONFIG at that
-    # rewritten copy. Reading configs/config.json directly would compare the
+    # fixture rewrites the primary endpoint to the served test LM and points
+    # COGNIVERSE_CONFIG at that rewritten copy. Reading configs/config.json directly would compare the
     # bound LM against a stale endpoint whenever the rewrite fired.
     cfg_path = os.environ.get("COGNIVERSE_CONFIG") or "configs/config.json"
     cfg = json.loads(Path(cfg_path).read_text())
@@ -125,7 +129,8 @@ def _config_json_primary_api_base() -> str:
 
 
 @pytest.mark.unit
-def test_adapter_lm_context_binds_adapter_model_when_active():
+@pytest.mark.asyncio
+async def test_adapter_lm_context_binds_adapter_model_when_active():
     """With an active adapter and a real config manager, the context binds a
     REAL dspy.LM built from the tenant's endpoint (config.json llm_config
     .primary) with the adapter's registry name as the model — no config or LM
@@ -141,11 +146,12 @@ def test_adapter_lm_context_binds_adapter_model_when_active():
     registry.get_active_adapter.return_value = adapter
 
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
+        context = await adapter_lm_context(
+            "acme:acme", "profile_selection", config_manager=_real_config_manager()
+        )
         with dspy.context(lm=ambient):
-            with adapter_lm_context(
-                "acme:acme", "profile_selection", config_manager=_real_config_manager()
-            ):
+            with context:
                 bound = dspy.settings.lm
             restored = dspy.settings.lm
 
@@ -156,7 +162,8 @@ def test_adapter_lm_context_binds_adapter_model_when_active():
 
 
 @pytest.mark.unit
-def test_adapter_lm_context_is_noop_without_active_adapter():
+@pytest.mark.asyncio
+async def test_adapter_lm_context_is_noop_without_active_adapter():
     """No active adapter → the ambient LM is left in place (nullcontext)."""
     import dspy
 
@@ -166,14 +173,16 @@ def test_adapter_lm_context_is_noop_without_active_adapter():
     registry.get_active_adapter.return_value = None
     ambient = Mock()
 
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
+        context = await adapter_lm_context("acme:acme", "profile_selection")
         with dspy.context(lm=ambient):
-            with adapter_lm_context("acme:acme", "profile_selection"):
+            with context:
                 assert dspy.settings.lm is ambient
 
 
 @pytest.mark.unit
-def test_adapter_lm_context_without_manager_resolves_default(monkeypatch):
+@pytest.mark.asyncio
+async def test_adapter_lm_context_without_manager_resolves_default(monkeypatch):
     """Standalone-agent path: with NO config_manager passed, the helper must
     resolve the process-default manager instead of silently degrading — the
     original wiring let get_config(config_manager=None) raise into the broad
@@ -193,13 +202,15 @@ def test_adapter_lm_context_without_manager_resolves_default(monkeypatch):
         lambda: cm,
     )
 
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
-        with adapter_lm_context("acme:acme", "profile_selection"):
-            assert dspy.settings.lm.model == "openai/profile_sft_v2"
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
+        context = await adapter_lm_context("acme:acme", "profile_selection")
+    with context:
+        assert dspy.settings.lm.model == "openai/profile_sft_v2"
 
 
 @pytest.mark.unit
-def test_profile_selection_agent_routes_to_its_adapter(monkeypatch):
+@pytest.mark.asyncio
+async def test_profile_selection_agent_routes_to_its_adapter(monkeypatch):
     """ProfileSelectionAgent._adapter_lm_context delegates to adapter_lm_context
     with its agent_type, the dispatcher-injected tenant AND the dispatcher-
     injected config_manager — without the manager the helper cannot build the
@@ -216,13 +227,13 @@ def test_profile_selection_agent_routes_to_its_adapter(monkeypatch):
 
     captured = {}
 
-    def fake_ctx(tenant_id, agent_type, config_manager=None):
+    async def fake_ctx(tenant_id, agent_type, config_manager=None):
         captured["args"] = (tenant_id, agent_type, config_manager)
         return nullcontext()
 
     monkeypatch.setattr("cogniverse_agents.adapter_loader.adapter_lm_context", fake_ctx)
 
-    with agent._adapter_lm_context():
+    with await agent._adapter_lm_context():
         pass
     assert captured["args"] == (
         "acme:acme",
@@ -232,7 +243,8 @@ def test_profile_selection_agent_routes_to_its_adapter(monkeypatch):
 
 
 @pytest.mark.unit
-def test_profile_selection_binds_adapter_with_injected_config_manager():
+@pytest.mark.asyncio
+async def test_profile_selection_binds_adapter_with_injected_config_manager():
     """PRODUCTION SHAPE, end to end through the override: the dispatcher
     injects _config_manager + _artifact_tenant_id; with an active adapter the
     override must bind the adapter LM through the REAL helper + REAL config
@@ -254,9 +266,10 @@ def test_profile_selection_binds_adapter_with_injected_config_manager():
     agent.deps = Mock()
 
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=registry):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
+        context = await agent._adapter_lm_context()
         with dspy.context(lm=ambient):
-            with agent._adapter_lm_context():
+            with context:
                 bound = dspy.settings.lm
 
     assert bound is not ambient, "adapter never bound — ran on the base model"
@@ -461,7 +474,7 @@ async def test_call_dspy_carries_adapter_lm_into_worker_thread():
         async def _process_impl(self, input):  # pragma: no cover — not driven
             raise NotImplementedError
 
-        def _adapter_lm_context(self):
+        async def _adapter_lm_context(self):
             return dspy.context(lm=sentinel)
 
     agent = object.__new__(_Agent)
@@ -478,14 +491,15 @@ async def test_call_dspy_carries_adapter_lm_into_worker_thread():
 
 
 @pytest.mark.unit
-def test_base_agent_adapter_lm_context_defaults_to_noop():
+@pytest.mark.asyncio
+async def test_base_agent_adapter_lm_context_defaults_to_noop():
     """A non-overriding agent's _adapter_lm_context is a nullcontext, so
     call_dspy is unaffected for every agent that doesn't opt in."""
     from contextlib import nullcontext
 
     from cogniverse_core.agents.base import AgentBase
 
-    ctx = AgentBase._adapter_lm_context(Mock())
+    ctx = await AgentBase._adapter_lm_context(Mock())
     assert isinstance(ctx, nullcontext)
 
 
@@ -573,102 +587,101 @@ def test_adapter_refresh_does_not_double_query_the_registry(monkeypatch):
     )
 
 
+_DOWN = (
+    "adapter registry lookup failed for tenant {tenant!r}, agent type "
+    "{agent_type!r}: ConnectionError('vespa down')"
+)
+
+
+def _dead_registry():
+    dead = Mock()
+    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
+    return dead
+
+
 @pytest.mark.unit
-def test_adapter_lm_context_outage_reuses_last_known_adapter():
-    """A registry outage must not silently revert a tenant with a known
-    active adapter to the base model — the last successful lookup is reused."""
+@pytest.mark.asyncio
+async def test_adapter_lm_context_answer_is_kept_within_the_ttl():
+    """A successful answer serves later calls without a registry read, so an
+    outage inside the TTL does not reach a call that already has its answer."""
     import dspy
 
-    from cogniverse_agents import adapter_loader
     from cogniverse_agents.adapter_loader import adapter_lm_context
 
-    adapter_loader._LAST_KNOWN_ADAPTERS.clear()
     adapter = Mock()
     adapter.name = "profile_sft_v2"
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
     cm = _real_config_manager()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
-        with adapter_lm_context(
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
+        await adapter_lm_context(
             "outage:tenant", "profile_selection", config_manager=cm
-        ):
-            pass
+        )
+    ok.get_active_adapter.side_effect = ConnectionError("vespa down")
 
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        with dspy.context(lm=ambient):
-            with adapter_lm_context(
-                "outage:tenant", "profile_selection", config_manager=cm
-            ):
-                bound = dspy.settings.lm
+    context = await adapter_lm_context(
+        "outage:tenant", "profile_selection", config_manager=cm
+    )
+    with dspy.context(lm=ambient):
+        with context:
+            bound = dspy.settings.lm
 
-    assert bound is not ambient, "outage reverted a known-adapter tenant to base"
     assert bound.model == "openai/profile_sft_v2"
+    assert ok.get_active_adapter.call_count == 1
 
 
 @pytest.mark.unit
-def test_adapter_lm_context_outage_without_history_degrades_with_error(caplog):
-    """First-ever lookup failing → base model, but at ERROR level so the
-    degradation is operationally visible."""
-    import logging
-
-    import dspy
-
-    from cogniverse_agents import adapter_loader
+@pytest.mark.asyncio
+async def test_adapter_lm_context_outage_raises_naming_the_tenant():
+    """A cold lookup during an outage raises; it never reads as "no adapter"."""
     from cogniverse_agents.adapter_loader import adapter_lm_context
 
-    adapter_loader._LAST_KNOWN_ADAPTERS.clear()
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        with dspy.context(lm=ambient):
-            with caplog.at_level(
-                logging.ERROR, logger="cogniverse_agents.adapter_loader"
-            ):
-                with adapter_lm_context("cold:tenant", "profile_selection"):
-                    assert dspy.settings.lm is ambient
-    assert any("vespa down" in r.getMessage() for r in caplog.records)
+    with patch(
+        "cogniverse_core.adapters.AdapterRegistry", return_value=_dead_registry()
+    ):
+        with pytest.raises(AdapterLookupError) as raised:
+            await adapter_lm_context("cold:tenant", "profile_selection")
+
+    assert str(raised.value) == _DOWN.format(
+        tenant="cold:tenant", agent_type="profile_selection"
+    )
+    assert type(raised.value.__cause__) is ConnectionError
 
 
 @pytest.mark.unit
-def test_adapter_lm_context_outage_after_known_absence_stays_base_quietly(caplog):
-    """A successful "no active adapter" answer is remembered: a later outage
-    keeps serving the base model without an error-level alarm."""
-    import logging
-
+@pytest.mark.asyncio
+async def test_known_absence_is_kept_and_an_outage_after_it_raises():
+    """A "no active adapter" answer is kept for the TTL like any other; once
+    it expires, an outage raises rather than reusing it."""
     import dspy
 
-    from cogniverse_agents import adapter_loader
     from cogniverse_agents.adapter_loader import adapter_lm_context
 
-    adapter_loader._LAST_KNOWN_ADAPTERS.clear()
-    none_reg = Mock()
-    none_reg.get_active_adapter.return_value = None
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=none_reg):
-        with adapter_lm_context("absent:tenant", "profile_selection"):
-            pass
-
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
+    clock = {"now": 0.0}
+    registry = Mock()
+    registry.get_active_adapter.return_value = None
+    adapter_loader._RESOLVER = ActiveAdapterResolver(
+        registry_factory=lambda: registry, clock=lambda: clock["now"]
+    )
     ambient = Mock()
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        with dspy.context(lm=ambient):
-            with caplog.at_level(
-                logging.ERROR, logger="cogniverse_agents.adapter_loader"
-            ):
-                with adapter_lm_context("absent:tenant", "profile_selection"):
-                    assert dspy.settings.lm is ambient
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    context = await adapter_lm_context("absent:tenant", "profile_selection")
+    with dspy.context(lm=ambient):
+        with context:
+            assert dspy.settings.lm is ambient
+
+    registry.get_active_adapter.side_effect = ConnectionError("vespa down")
+    clock["now"] += adapter_loader.ACTIVE_ADAPTER_TTL_S
+    with pytest.raises(AdapterLookupError) as raised:
+        await adapter_lm_context("absent:tenant", "profile_selection")
+    assert str(raised.value) == _DOWN.format(
+        tenant="absent:tenant", agent_type="profile_selection"
+    )
+    assert registry.get_active_adapter.call_count == 2
 
 
 @pytest.mark.unit
-def test_text_analysis_adapter_outage_reuses_last_known():
-    """A registry outage during the periodic adapter re-check must not flip a
-    finetuned tenant back to the base model — the last successful answer is
-    reused until the registry recovers."""
+def test_text_analysis_adapter_lookup_reads_the_entity_extraction_adapter():
     from cogniverse_agents.text_analysis_agent import TextAnalysisAgent
 
     agent = object.__new__(TextAnalysisAgent)
@@ -678,99 +691,101 @@ def test_text_analysis_adapter_outage_reuses_last_known():
     adapter.name = "entity_sft_v9"
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
         assert agent._active_adapter_model() == "entity_sft_v9"
-
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
         assert agent._active_adapter_model() == "entity_sft_v9"
+    ok.get_active_adapter.assert_called_once_with("acme:acme", "entity_extraction")
 
 
 @pytest.mark.unit
-def test_text_analysis_adapter_outage_without_history_returns_none():
+def test_text_analysis_adapter_outage_raises_naming_the_tenant():
     from cogniverse_agents.text_analysis_agent import TextAnalysisAgent
 
     agent = object.__new__(TextAnalysisAgent)
     agent.tenant_id = "acme:acme"
 
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        assert agent._active_adapter_model() is None
-
-
-@pytest.mark.unit
-def test_get_active_adapter_path_outage_reuses_last_known():
-    """A registry outage must not silently revert a tenant with a known active
-    adapter to the base model — the last successful path resolution is reused
-    (mirrors adapter_lm_context), not flattened to None = 'no adapter'."""
-    from cogniverse_agents import adapter_loader
-
-    adapter_loader._LAST_KNOWN_ADAPTERS.clear()
-    ok = Mock()
-    ok.get_active_adapter.return_value = _adapter("file:///models/routing_lora")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
-        first = get_active_adapter_path(
-            "outage:pathtenant", "routing", adapter_cache_dir="/cache"
-        )
-    assert first == "/models/routing_lora"
-
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        during_outage = get_active_adapter_path(
-            "outage:pathtenant", "routing", adapter_cache_dir="/cache"
-        )
-    assert during_outage == "/models/routing_lora", (
-        "outage reverted a known-adapter tenant to the base model"
+    with patch(
+        "cogniverse_core.adapters.AdapterRegistry", return_value=_dead_registry()
+    ):
+        with pytest.raises(AdapterLookupError) as raised:
+            agent._active_adapter_model()
+    assert str(raised.value) == _DOWN.format(
+        tenant="acme:acme", agent_type="entity_extraction"
     )
 
 
 @pytest.mark.unit
-def test_get_active_adapter_path_outage_without_history_returns_none():
-    """First-ever lookup during an outage has no prior state — degrade to the
-    base model (None), same graceful fallback as adapter_lm_context."""
-    from cogniverse_agents import adapter_loader
+@pytest.mark.asyncio
+async def test_text_analysis_lookup_refuses_the_event_loop():
+    """Built on the loop, the agent would block it on the registry read; the
+    lookup refuses instead, so every caller builds it on a worker thread."""
+    from cogniverse_agents.text_analysis_agent import TextAnalysisAgent
 
-    adapter_loader._LAST_KNOWN_ADAPTERS.clear()
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        assert (
-            get_active_adapter_path(
-                "cold:pathtenant", "routing", adapter_cache_dir="/c"
-            )
-            is None
-        )
+    agent = object.__new__(TextAnalysisAgent)
+    agent.tenant_id = "acme:acme"
+    ok = Mock()
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
+        with pytest.raises(RuntimeError) as raised:
+            agent._active_adapter_model()
+    assert str(raised.value) == (
+        "active-adapter lookup for tenant 'acme:acme', agent type "
+        "'entity_extraction' called on an event loop thread; await "
+        "resolve_async instead"
+    )
+    assert ok.get_active_adapter.call_count == 0
 
 
 @pytest.mark.unit
-def test_get_adapter_metadata_outage_reuses_last_known():
-    """A registry outage must not silently drop a known adapter's metadata to
-    None — the last successful lookup is reused."""
-    from cogniverse_agents import adapter_loader
-    from cogniverse_agents.adapter_loader import get_adapter_metadata
+def test_get_active_adapter_path_outage_raises_naming_the_tenant():
+    with patch(
+        "cogniverse_core.adapters.AdapterRegistry", return_value=_dead_registry()
+    ):
+        with pytest.raises(AdapterLookupError) as raised:
+            get_active_adapter_path(
+                "outage:pathtenant", "routing", adapter_cache_dir="/cache"
+            )
+    assert str(raised.value) == _DOWN.format(
+        tenant="outage:pathtenant", agent_type="routing"
+    )
+    assert type(raised.value.__cause__) is ConnectionError
 
-    adapter_loader._LAST_KNOWN_ADAPTERS.clear()
-    adapter = Mock()
-    adapter.adapter_id = "ad-1"
-    adapter.name = "routing_sft_v3"
-    adapter.version = "3.0.0"
-    adapter.base_model = "qwen"
-    adapter.training_method = "lora"
-    adapter.adapter_path = "/models/routing_lora"
-    adapter.metrics = {"f1": 0.9}
+
+@pytest.mark.unit
+def test_get_adapter_metadata_returns_the_active_adapter_and_raises_on_outage():
+    from cogniverse_agents.adapter_loader import get_adapter_metadata
+    from cogniverse_core.adapters.models import AdapterMetadata
+
+    adapter = AdapterMetadata(
+        adapter_id="ad-1",
+        tenant_id="outage:metatenant",
+        name="routing_sft_v3",
+        version="3.0.0",
+        base_model="qwen",
+        model_type="llm",
+        agent_type="routing",
+        training_method="sft",
+        adapter_path="/models/routing_lora",
+        metrics={"f1": 0.9},
+    )
     ok = Mock()
     ok.get_active_adapter.return_value = adapter
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=ok):
-        first = get_adapter_metadata("outage:metatenant", "routing")
-    assert first["name"] == "routing_sft_v3"
+    with patch("cogniverse_core.adapters.AdapterRegistry", return_value=ok):
+        assert get_adapter_metadata("outage:metatenant", "routing") == {
+            "adapter_id": "ad-1",
+            "name": "routing_sft_v3",
+            "version": "3.0.0",
+            "base_model": "qwen",
+            "training_method": "sft",
+            "adapter_path": "/models/routing_lora",
+            "metrics": {"f1": 0.9},
+        }
 
-    dead = Mock()
-    dead.get_active_adapter.side_effect = ConnectionError("vespa down")
-    with patch("cogniverse_finetuning.registry.AdapterRegistry", return_value=dead):
-        during_outage = get_adapter_metadata("outage:metatenant", "routing")
-    assert during_outage is not None and during_outage["name"] == "routing_sft_v3", (
-        "outage dropped a known adapter's metadata to None"
+    adapter_loader._RESOLVER = ActiveAdapterResolver()
+    with patch(
+        "cogniverse_core.adapters.AdapterRegistry", return_value=_dead_registry()
+    ):
+        with pytest.raises(AdapterLookupError) as raised:
+            get_adapter_metadata("outage:metatenant", "routing")
+    assert str(raised.value) == _DOWN.format(
+        tenant="outage:metatenant", agent_type="routing"
     )

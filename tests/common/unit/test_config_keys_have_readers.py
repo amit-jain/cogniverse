@@ -29,6 +29,7 @@ COMMON_RATCHET_KEYS = {
     "annotation_lookback_hours",
     "annotation_thresholds",
     "base_path",
+    "bge",
     "blocked_patterns",
     "boundary_high",
     "boundary_low",
@@ -48,8 +49,7 @@ COMMON_RATCHET_KEYS = {
     "min_annotations_for_update",
     "min_days_between_optimizations",
     "modal_visual_judge",
-    "ollama_bge",
-    "ollama_mxbai",
+    "mxbai",
     "output_rails",
     "persist_scores",
     "poll_interval_minutes",
@@ -81,9 +81,9 @@ EXPECTED_RATCHET_KEYS = {
 }
 
 EXPECTED_KEY_COUNTS = {
-    CONFIG_PATHS[0]: 248,
-    CONFIG_PATHS[1]: 232,
-    CONFIG_PATHS[2]: 204,
+    CONFIG_PATHS[0]: 257,
+    CONFIG_PATHS[1]: 240,
+    CONFIG_PATHS[2]: 209,
 }
 
 EXPECTED_AGENT_MAPPINGS = {
@@ -91,8 +91,8 @@ EXPECTED_AGENT_MAPPINGS = {
     "DOCUMENT": "document_agent",
     "IMAGE": "image_search_agent",
     "AUDIO": "audio_analysis_agent",
-    "CODE": "coding_agent",
-    "WIKI": "document_agent",
+    "CODE": "code_search_agent",
+    "WIKI": "wiki_search_agent",
 }
 
 
@@ -107,13 +107,19 @@ DYNAMIC_MAPPING_PATHS = {
 }
 
 
+# Keys whose value is sent as-is to another service (an LLM request body):
+# what is inside is that service's vocabulary, which no code here reads.
+FORWARDED_PAYLOAD_KEYS = {"extra_body"}
+
+
 def _all_keys(node, seen: set[str], path: tuple[str, ...] = ()) -> set[str]:
     if isinstance(node, dict):
         names_are_data = path in DYNAMIC_MAPPING_PATHS
         for key, value in node.items():
             if not names_are_data:
                 seen.add(key)
-            _all_keys(value, seen, path + (key,))
+            if key not in FORWARDED_PAYLOAD_KEYS:
+                _all_keys(value, seen, path + (key,))
     elif isinstance(node, list):
         for item in node:
             _all_keys(item, seen, path)
@@ -169,3 +175,12 @@ def test_shipped_configs_pass_system_tenant_startup_parse(path: Path):
         agent = parsed.agents_config[agent_name]
         assert agent["enabled"] is True
         assert modality in agent["modalities"]
+
+
+@pytest.mark.unit
+@pytest.mark.ci_fast
+@pytest.mark.parametrize("path", CONFIG_PATHS, ids=lambda p: p.name)
+def test_system_base_url_is_the_primary_llm_endpoint(path: Path):
+    config = load_shipped_config(path)
+
+    assert config["base_url"] == config["llm_config"]["primary"]["api_base"]

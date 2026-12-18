@@ -6,13 +6,15 @@ This document describes how agents communicate with each other in the Cogniverse
 
 ## Agent Inventory
 
-Cogniverse has 23 agents, declared under `agents.*` in `configs/config.json` and implemented in `libs/agents/cogniverse_agents/`. Ports below are the `url` each agent is registered with in `config.json` (the port actually used when the unified runtime dispatches to it); a few agents also define a different default port in their own `__init__`, used only when that agent's module is launched as a standalone process — those are noted.
+Cogniverse has 25 agents, declared under `agents.*` in `configs/config.json` and implemented in `libs/agents/cogniverse_agents/`. Ports below are the `url` each agent is registered with in `config.json` (the port actually used when the unified runtime dispatches to it); a few agents also define a different default port in their own `__init__`, used only when that agent's module is launched as a standalone process — those are noted.
 
 ### Search & Analysis Agents
 
 | Agent | Port | Enabled | Description |
 |---|---|---|---|
 | `search_agent` | 8002 | yes | Multi-modal retrieval agent (video/image/text/audio/document) against Vespa, with DSPy query rewriting, multi-query and multi-profile RRF ensemble fusion, and optional RLM synthesis over large result sets |
+| `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance |
+| `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
 | `image_search_agent` | 8006 (code default 8005 standalone) | yes | ColPali multi-vector image similarity search against Vespa, with semantic and hybrid (BM25+ColPali) modes plus image-to-image lookup |
 | `document_agent` | 8008 (code default 8007 standalone) | yes | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection |
 | `text_analysis_agent` | 8003 (code `DEFAULT_PORT` 8005 standalone) | yes | Runtime-configurable DSPy text analysis agent (sentiment/summary/entities) with per-tenant persisted config and a FastAPI `/analyze` endpoint |
@@ -92,12 +94,12 @@ All agents communicate using standardized A2A Task messages:
 
 There are two ways agents are reached, and each exposes a different endpoint surface.
 
-**Standalone agent process**: only 4 of the 23 agents define their own FastAPI app (`app = FastAPI(...)`) and can run as an independent process — `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`, and `text_analysis_agent.py`. The other 19 have no standalone app in this codebase and are only reachable through the unified runtime.
+**Standalone agent process**: only 4 of the 25 agents define their own FastAPI app (`app = FastAPI(...)`) and can run as an independent process — `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py`, and `text_analysis_agent.py`. The other 21 have no standalone app in this codebase and are only reachable through the unified runtime.
 
 - `search_agent.py`, `summarizer_agent.py`, `detailed_report_agent.py` each expose: `GET /health`, `GET /agent.json`, `POST /process`
 - `text_analysis_agent.py` exposes: `GET /health`, `GET /agent.json`, `POST /analyze` (not `/process`) — it mixes in `A2AEndpointsMixin` but does not call `setup_a2a_endpoints()`
 
-**Unified runtime** (the common deployment: all 23 agents run in-process inside `libs/runtime/cogniverse_runtime/main.py`, reached through the shared `AgentDispatcher` via the `/agents` router):
+**Unified runtime** (the common deployment: all 25 agents run in-process inside `libs/runtime/cogniverse_runtime/main.py`, reached through the shared `AgentDispatcher` via the `/agents` router):
 
 1. **`POST /agents/{agent_name}/process`** - Main task processing endpoint
 2. **`GET /agents/{agent_name}/card`** - Agent card with capabilities

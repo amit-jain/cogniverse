@@ -21,7 +21,7 @@ flowchart TD
         finetuning["cogniverse-finetuning"]
     end
 
-    subgraph TOOLS["Standalone Operator Tooling (zero internal deps, talk to runtime over HTTP)"]
+    subgraph TOOLS["Operator Tooling (talks to runtime over HTTP)"]
         cli["cogniverse-cli"]
         messaging["cogniverse-messaging"]
     end
@@ -45,8 +45,10 @@ flowchart TD
 
     runtime --> sdk
     runtime --> core
-    runtime -.->|optional| vespa
-    runtime -.->|optional| agents
+    runtime --> vespa
+    runtime --> agents
+    cli --> foundation
+    cli --> agents
     finetuning --> sdk
     finetuning --> core
     finetuning --> agents
@@ -61,6 +63,7 @@ flowchart TD
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
+    synthetic --> vespa
 
     core --> sdk
     core --> foundation
@@ -85,7 +88,7 @@ flowchart TD
     class foundation,sdk foundLayer
 ```
 
-`cogniverse-cli` (`libs/cli/`, see [modules/cli.md](../modules/cli.md)) and `cogniverse-messaging` (`libs/messaging/`, see [modules/messaging.md](../modules/messaging.md)) have no internal cogniverse dependencies — they're operator-facing HTTP clients of the runtime (CLI for local dev/ops, a Telegram bot gateway) and aren't part of the bottom-up layering below, but are worth a skim after Step 8.
+`cogniverse-cli` (`libs/cli/`, see [modules/cli.md](../modules/cli.md)) and `cogniverse-messaging` (`libs/messaging/`, see [modules/messaging.md](../modules/messaging.md)) are operator-facing HTTP clients of the runtime (CLI for local dev/ops, a Telegram bot gateway) and aren't part of the bottom-up layering below, but are worth a skim after Step 8. Both declare `cogniverse-foundation`; the CLI also declares `cogniverse-agents` for the graph extraction `cogniverse index` runs locally.
 
 ---
 
@@ -158,7 +161,7 @@ flowchart TD
 - `libs/agents/cogniverse_agents/search_agent.py` — SearchAgent
 - `libs/agents/cogniverse_agents/orchestrator_agent.py` — OrchestratorAgent (A2A entry point with DSPy planning)
 
-**Full roster (23 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 14 group as follows:
+**Full roster (25 agents, all in `libs/agents/cogniverse_agents/`)**. The 9 knowledge/federation agents are covered separately in [Knowledge Subsystem → Knowledge Agents](#5-knowledge-agents-9); the remaining 16 group as follows:
 
 *Generation + Routing*:
 - `gateway_agent.py` — LLM-free entry triage (GLiNER + deterministic rules), hands off to the orchestrator or a direct execution agent
@@ -171,6 +174,7 @@ flowchart TD
 
 *Search & Analysis*:
 - `search_agent.py` — multi-modal Vespa retrieval with query rewriting and RRF ensemble fusion
+- `code_search_agent` / `wiki_search_agent` — `SearchAgent` instances searching the tenant's code (`code_lateon_mv`) and wiki (`wiki_semantic`) profiles
 - `image_search_agent.py` — ColPali multi-vector image similarity search (semantic/hybrid)
 - `document_agent.py` — ColPali visual + ColBERT/BM25 text document search with auto strategy selection
 - `text_analysis_agent.py` — runtime-configurable DSPy sentiment/summary/entity analysis

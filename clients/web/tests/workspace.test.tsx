@@ -132,15 +132,22 @@ describe('resultGroupsOf', () => {
           profile: 'video_colpali_smol500_mv_frame',
           profiles: [],
           search_mode: 'single_profile',
+          modality: 'video',
           degraded_profiles: [],
         },
       }),
-    ).toEqual([
+    ).toStrictEqual([
       {
         agent: 'search_agent',
         spanId: '00000000000000ab',
         items: resultsOf({ result: { results: [VIDEO_HIT] } }),
-        facts: { profile: 'video_colpali_smol500_mv_frame', profiles: [], searchMode: 'single_profile', degraded: [] },
+        facts: {
+          profile: 'video_colpali_smol500_mv_frame',
+          profiles: [],
+          searchMode: 'single_profile',
+          modality: 'video',
+          degraded: [],
+        },
         hits: [VIDEO_HIT],
       },
     ]);

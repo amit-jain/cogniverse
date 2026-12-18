@@ -71,7 +71,7 @@ async def test_optional_rlm_keeps_concurrent_requests_running(agent_kind, fail):
         return True, [], 0.9
 
     async def generate(*args):
-        return "print(17)", "python solution.py"
+        return "print(17)", "seventeen.py"
 
     async def execute(*args):
         return {"stdout": "17\n", "stderr": "", "exit_code": 0}

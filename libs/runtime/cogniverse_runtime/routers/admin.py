@@ -27,6 +27,12 @@ from cogniverse_agents.optimizer.profile_selection_ground_truth import (
     canonicalize_profile_selection_ground_truth_rows,
     serialize_profile_selection_ground_truth_rows,
 )
+from cogniverse_agents.optimizer.question_bank import (
+    QUESTION_BANK_BLOB_KEY,
+    QUESTION_BANK_BLOB_KIND,
+    canonicalize_question_bank_rows,
+    serialize_question_bank_rows,
+)
 from cogniverse_core.common.tenant_utils import (
     TenantDeletedError,
     canonical_tenant_id,
@@ -1357,13 +1363,13 @@ async def _resolve_outbound_queue():
     expose ``enqueue``/``drain``. Env reads for ``REDIS_URL`` happen at the
     runtime startup boundary (main.py); this never touches env directly.
     """
-    from cogniverse_runtime.messaging import get_outbound_queue
+    from cogniverse_core.messaging import get_outbound_queue
 
     redis_url = ""
     if _config_manager is not None:
         redis_url = _config_manager.get_system_config().redis_url
     if redis_url:
-        from cogniverse_runtime.messaging_redis import get_redis_outbound_queue
+        from cogniverse_core.messaging_redis import get_redis_outbound_queue
 
         return await get_redis_outbound_queue(redis_url)
     return get_outbound_queue()
@@ -1378,7 +1384,7 @@ async def send_message(request: SendMessageRequest) -> Dict[str, int]:
     tenant has no linked chats). A backend outage while resolving surfaces as
     503 so callers can retry — it is never read as "no linked chats".
     """
-    from cogniverse_runtime.messaging import OutboundMessage
+    from cogniverse_core.messaging import OutboundMessage
 
     try:
         chat_ids = await asyncio.to_thread(
@@ -1427,12 +1433,25 @@ async def drain_outbound_messages() -> Dict[str, Any]:
     }
 
 
-_ADMIN_TYPE_TO_NAMESPACE: Dict[str, str] = {
-    "preference": "_user_memories",
-    "strategy": "_strategy_store",
-}
+_ADMIN_MEMORY_TYPES = ("preference", "strategy")
 
-_ADMIN_ALL_NAMESPACES = ["_user_memories", "_strategy_store"]
+
+def _admin_clear_namespaces(
+    memory_type: str, config_manager: ConfigManager, tenant_id: str
+) -> List[str]:
+    """Namespaces a clear of ``memory_type`` ("preference", "strategy" or
+    "all") empties: the user namespace and/or the strategy namespace of every
+    agent the tenant has an agent config for."""
+    from cogniverse_agents.optimizer.strategy_learner import (
+        tenant_strategy_namespaces,
+    )
+
+    namespaces: List[str] = []
+    if memory_type in ("preference", "all"):
+        namespaces.append("_user_memories")
+    if memory_type in ("strategy", "all"):
+        namespaces.extend(tenant_strategy_namespaces(config_manager, tenant_id))
+    return namespaces
 
 
 @router.delete("/memories/{tenant_id}/{memory_id}")
@@ -1469,21 +1488,17 @@ async def admin_clear_memories(
     type: Optional[str] = Query(
         default=None, description="Memory type to clear: preference, strategy, or all"
     ),
+    config_manager: ConfigManager = Depends(get_config_manager_dependency),
 ):
-    """Admin: clear memories by type. Can clear system memories (strategies)."""
+    """Admin: clear memories by type. Strategies are cleared from every
+    agent's strategy namespace; a failed read of any namespace raises."""
     from cogniverse_core.memory.manager import Mem0MemoryManager
 
     tenant_id = canonical_tenant_or_400(tenant_id)
 
-    if type and type != "all":
-        ns = _ADMIN_TYPE_TO_NAMESPACE.get(type)
-        if ns is None:
-            raise HTTPException(status_code=400, detail=f"Unknown memory type: {type}")
-        namespaces = [ns]
-        cleared_type = type
-    else:
-        namespaces = list(_ADMIN_ALL_NAMESPACES)
-        cleared_type = "all"
+    cleared_type = type if type and type != "all" else "all"
+    if cleared_type != "all" and cleared_type not in _ADMIN_MEMORY_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unknown memory type: {type}")
 
     def _clear() -> None:
         mgr = Mem0MemoryManager(tenant_id)
@@ -1491,7 +1506,9 @@ async def admin_clear_memories(
             raise HTTPException(
                 status_code=503, detail="Memory backend not initialised"
             )
-        for namespace in namespaces:
+        for namespace in _admin_clear_namespaces(
+            cleared_type, config_manager, tenant_id
+        ):
             mgr.clear_agent_memory(tenant_id=tenant_id, agent_name=namespace)
 
     await asyncio.to_thread(_clear)
@@ -1946,6 +1963,56 @@ async def set_golden_set_ground_truth(
 
     logger.info(
         "Updated + persisted golden_set_ground_truth for tenant=%s with %d rows",
+        key,
+        len(canonical_rows),
+    )
+    return GoldenSetGroundTruthResponse(
+        tenant_id=key,
+        row_count=len(canonical_rows),
+        version=version,
+        active=state["active"],
+    )
+
+
+@router.put(
+    "/tenants/{tenant_id}/question_bank",
+    response_model=GoldenSetGroundTruthResponse,
+)
+async def set_question_bank(
+    tenant_id: str, rows: List[Dict[str, Any]]
+) -> GoldenSetGroundTruthResponse:
+    """Persist the tenant's question bank as the active blob."""
+
+    try:
+        canonical_rows = canonicalize_question_bank_rows(rows)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    key = canonical_tenant_or_400(tenant_id)
+    content = serialize_question_bank_rows(canonical_rows)
+    try:
+        am = _build_artifact_manager(key)
+        _, version = await am.save_blob_versioned(
+            QUESTION_BANK_BLOB_KIND,
+            QUESTION_BANK_BLOB_KEY,
+            content,
+            consumed_example_ids=["admin_upload:question_bank"],
+            decision="promote",
+            scored=False,
+            score=None,
+            base_score=None,
+            candidate_score=None,
+        )
+        state = await am.activate_version_guarded(
+            QUESTION_BANK_BLOB_KIND, QUESTION_BANK_BLOB_KEY, version
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _store_unavailable("question_bank", exc, tenant_id) from exc
+
+    logger.info(
+        "Updated + persisted question_bank for tenant=%s with %d rows",
         key,
         len(canonical_rows),
     )

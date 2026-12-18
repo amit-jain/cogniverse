@@ -177,9 +177,11 @@ async def _run() -> int:
     )
     write = _make_writer(protocol_out)
     try:
+        from cogniverse_foundation.config.entrypoint_env import (
+            resolve_library_env_defaults,
+        )
         from cogniverse_runtime.entrypoint_env import (
             configure_runtime_library_defaults,
-            resolve_library_env_defaults,
         )
 
         configure_runtime_library_defaults(resolve_library_env_defaults())

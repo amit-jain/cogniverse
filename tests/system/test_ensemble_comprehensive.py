@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
 from cogniverse_foundation.config.unified_config import BackendConfig
+from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
 from tests.utils.vespa_test_helpers import load_raw_schema_json, shipped_profile
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,10 @@ CHUNK_PROFILE = shipped_profile(
     profile_type="video", embedding_type="multi_vector", process_type="video_chunks"
 )
 SINGLE_VECTOR_PROFILE = shipped_profile(
-    profile_type="video", embedding_type="single_vector", model_loader="embeddinggemma2"
+    profile_type="video",
+    embedding_type="single_vector",
+    model_loader="embeddinggemma2",
+    modalities=("video", "audio"),
 )
 REAL_PROFILES = {
     profile.profile_name: profile

@@ -190,7 +190,7 @@ def test_alternating_processes_each_read_every_earlier_turn(
     for index, query in enumerate(QUERIES):
         # Each turn read exactly the turns answered before it, whichever
         # process answered them and whether or not their saves had landed.
-        assert served[index]["seen"] == expected_turns
+        assert served[index]["seen"] == expected_turns, served[index]["conversation"]
         assert served[index]["conversation"] == {
             "state": CONVERSATION_HISTORY_LOADED,
             "turn_count": len(expected_turns),

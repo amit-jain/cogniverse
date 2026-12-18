@@ -632,9 +632,9 @@ def test_ordinary_collection_does_not_request_exact_lm_fixture(monkeypatch, tmp_
 
     root_conftest.pytest_collection_modifyitems([item])
 
-    fixture_marker = root_conftest.ensure_host_ollama._fixture_function_marker
+    fixture_marker = root_conftest.ensure_served_llms._fixture_function_marker
     assert fixture_marker.autouse is False
-    assert "ensure_host_ollama" not in item.fixturenames
+    assert "ensure_served_llms" not in item.fixturenames
     assert provision_calls == []
 
 
@@ -692,7 +692,7 @@ def test_requires_lm_provisions_only_exact_primary(monkeypatch, tmp_path):
     monkeypatch.setattr(hermetic_llm, "ensure_llm", provision)
     monkeypatch.setattr(hermetic_llm, "activate_llms", activate)
 
-    fixture = root_conftest.ensure_host_ollama.__wrapped__(
+    fixture = root_conftest.ensure_served_llms.__wrapped__(
         Request(),
         str(config_path),
     )
@@ -745,7 +745,7 @@ def test_primary_only_activation_rejects_missing_primary_config(monkeypatch, tmp
 
     monkeypatch.setattr(hermetic_llm, "activate_llms", activate)
 
-    fixture = root_conftest.ensure_host_ollama.__wrapped__(
+    fixture = root_conftest.ensure_served_llms.__wrapped__(
         Request(),
         str(source_config),
     )
@@ -787,8 +787,54 @@ def test_teacher_marker_requests_distinct_primary_and_teacher_roles(
 
     root_conftest.pytest_collection_modifyitems([item])
 
-    assert item.fixturenames == ["ensure_host_ollama"]
+    assert item.fixturenames == ["ensure_served_llms"]
     assert item._cogniverse_lm_roles == frozenset({"primary", "teacher"})
+
+
+def test_a_test_owning_the_teacher_lease_requests_no_lm_and_runs_first(
+    monkeypatch,
+    tmp_path,
+):
+    """A test that scales the teacher itself must not get the session lease,
+    and must run before an LM test sets that lease up."""
+    import tests.conftest as root_conftest
+
+    class FixtureInfo:
+        initialnames = ()
+
+    def make_item(name: str, *markers):
+        class Item:
+            path = tmp_path / "tests" / "utils" / f"{name}.py"
+            nodeid = name
+            fixturenames: list[str] = []
+            own_markers = [marker.mark for marker in markers]
+            _fixtureinfo = FixtureInfo()
+
+            def get_closest_marker(self, marker_name):
+                return next(
+                    (m for m in self.own_markers if m.name == marker_name),
+                    None,
+                )
+
+            def add_marker(self, marker):
+                self.own_markers.append(marker.mark)
+
+        return Item()
+
+    monkeypatch.setattr(root_conftest, "_whisper_local_installed", lambda: True)
+    plain = make_item("plain")
+    lm = make_item("lm", pytest.mark.requires_lm)
+    teacher = make_item("teacher", pytest.mark.requires_teacher_model)
+    owner = make_item("owner", pytest.mark.requires_teacher_model(owns_lease=True))
+    items = [plain, lm, teacher, owner]
+
+    root_conftest.pytest_collection_modifyitems(items)
+
+    assert [item.nodeid for item in items] == ["owner", "plain", "lm", "teacher"]
+    assert owner.fixturenames == []
+    assert getattr(owner, "_cogniverse_lm_roles", None) is None
+    assert teacher._cogniverse_lm_roles == frozenset({"primary", "teacher"})
+    assert lm._cogniverse_lm_roles == frozenset({"primary"})
 
 
 def test_requires_lm_provisioning_precedes_local_lm_fixture(monkeypatch, tmp_path):
@@ -820,7 +866,7 @@ def test_requires_lm_provisioning_precedes_local_lm_fixture(monkeypatch, tmp_pat
 
     root_conftest.pytest_collection_modifyitems([item])
 
-    assert item.fixturenames == ["ensure_host_ollama", "real_dspy_lm"]
+    assert item.fixturenames == ["ensure_served_llms", "real_dspy_lm"]
     assert item._cogniverse_lm_roles == frozenset({"primary"})
 
 
@@ -828,17 +874,17 @@ def test_direct_lm_fixture_requests_primary_role_only(
     monkeypatch,
     tmp_path,
 ):
-    """A direct request to ``ensure_host_ollama`` pins the primary role only;
+    """A direct request to ``ensure_served_llms`` pins the primary role only;
     teacher stays parked on the dead sentinel unless another consumer asks for
     it."""
     import tests.conftest as root_conftest
 
     class FixtureInfo:
-        initialnames = ("ensure_host_ollama",)
+        initialnames = ("ensure_served_llms",)
 
     class Item:
         path = tmp_path / "tests" / "runtime" / "integration" / "test_compile.py"
-        fixturenames = ["ensure_host_ollama"]
+        fixturenames = ["ensure_served_llms"]
         own_markers: list = []
         _fixtureinfo = FixtureInfo()
 
@@ -853,7 +899,7 @@ def test_direct_lm_fixture_requests_primary_role_only(
 
     root_conftest.pytest_collection_modifyitems([item])
 
-    assert item.fixturenames == ["ensure_host_ollama"]
+    assert item.fixturenames == ["ensure_served_llms"]
     assert item._cogniverse_lm_roles == frozenset({"primary"})
 
 
@@ -866,7 +912,7 @@ def test_transitive_lm_fixture_requests_only_primary(monkeypatch, tmp_path):
 
     class Item:
         path = tmp_path / "tests" / "agents" / "integration" / "test_summary.py"
-        fixturenames = ["dspy_lm", "_dspy_lm_instance", "ensure_host_ollama"]
+        fixturenames = ["dspy_lm", "_dspy_lm_instance", "ensure_served_llms"]
         own_markers: list = []
         _fixtureinfo = FixtureInfo()
 
@@ -884,7 +930,7 @@ def test_transitive_lm_fixture_requests_only_primary(monkeypatch, tmp_path):
     assert item.fixturenames == [
         "dspy_lm",
         "_dspy_lm_instance",
-        "ensure_host_ollama",
+        "ensure_served_llms",
     ]
     assert item._cogniverse_lm_roles == frozenset({"primary"})
 
@@ -907,7 +953,7 @@ def test_transitive_teacher_lm_consumer_requests_teacher_role(monkeypatch, tmp_p
         fixturenames = [
             "dspy_lm",
             "_dspy_lm_instance",
-            "ensure_host_ollama",
+            "ensure_served_llms",
             "teacher_consumer",
         ]
         own_markers: list = []
@@ -1041,7 +1087,7 @@ def test_stale_bright_stack_skip_requests_runtime_provisioning(
         assert item.get_closest_marker("skipif") is None
         assert item.get_closest_marker("requires_lm") == pytest.mark.requires_lm.mark
         assert item._cogniverse_lm_roles == frozenset({"primary"})
-        assert item.fixturenames == ["ensure_host_ollama"]
+        assert item.fixturenames == ["ensure_served_llms"]
 
 
 def test_agent_vespa_fixture_injects_exact_inference_url(monkeypatch):
@@ -1197,13 +1243,27 @@ def test_root_lm_fixture_uses_exact_gemma_provisioner(monkeypatch, tmp_path):
     class Session:
         items = [Item()]
 
+    finalizers: list = []
+
     class Request:
         session = Session()
 
+        def addfinalizer(self, finalizer):
+            finalizers.append(finalizer)
+
+    events: list[str] = []
+
     def provision(model=GEMMA, deadline_s=900.0):
         provision_calls.append((model, deadline_s))
+        events.append(f"resolve {model}")
         port = 29110 if model == GEMMA else 29111
         return f"http://127.0.0.1:{port}/v1"
+
+    import tests.utils.teacher_lease as teacher_lease
+
+    monkeypatch.setattr(
+        teacher_lease, "lease_teacher_for_session", lambda: events.append("lease")
+    )
 
     def activate(primary_api_base, teacher_api_base, *, source_config):
         activation_calls.append((primary_api_base, teacher_api_base, source_config))
@@ -1220,7 +1280,7 @@ def test_root_lm_fixture_uses_exact_gemma_provisioner(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", record_run)
 
-    fixture = root_conftest.ensure_host_ollama.__wrapped__(
+    fixture = root_conftest.ensure_served_llms.__wrapped__(
         Request(),
         str(config_path),
     )
@@ -1238,6 +1298,8 @@ def test_root_lm_fixture_uses_exact_gemma_provisioner(monkeypatch, tmp_path):
             )
         ]
         assert process_commands == []
+        assert events == [f"resolve {GEMMA}", "lease", f"resolve {TEACHER_GEMMA}"]
+        assert finalizers == [teacher_lease.release_session_teacher]
         assert root_conftest.os.environ["TEST_LLM_MODEL"] == GEMMA
         assert (
             root_conftest.os.environ["TEST_LLM_API_BASE"] == "http://127.0.0.1:29110/v1"
@@ -1272,7 +1334,7 @@ def test_lm_runtime_gate_fails_instead_of_skipping(monkeypatch):
 
     assert str(error.value) == (
         "Exact configured LLM endpoint not reachable. Probed "
-        "http://127.0.0.1:29110/api/tags, http://127.0.0.1:29110/v1/models "
+        "http://127.0.0.1:29110/v1/models "
         "(endpoint from TEST_LLM_API_BASE)"
     )
 
@@ -1365,7 +1427,10 @@ def test_ingestion_collection_uses_exact_marker_without_mutating_other_markers(
     ingestion_conftest.pytest_collection_modifyitems(config, [item])
     inference_plugin.pytest_collection_modifyitems(config, [item])
 
+    # Every shipped ColPali video profile asks the voice detector before
+    # transcribing, so clap_embed comes with vllm_colpali.
     assert config._cogniverse_required_inference_services == {
+        "clap_embed",
         "vllm_asr",
         "vllm_colpali",
     }
@@ -1412,9 +1477,13 @@ def test_isolated_multi_profile_collection_requests_every_profile_service(
     ingestion_conftest.pytest_collection_modifyitems(config, [item])
     inference_plugin.pytest_collection_modifyitems(config, [item])
 
+    # The 30-second vllm_omni_embed profile also has vllm_llm_pro describe
+    # each chunk.
     assert config._cogniverse_required_inference_services == {
+        "clap_embed",
         "vllm_asr",
         "vllm_colpali",
+        "vllm_llm_pro",
         "vllm_omni_embed",
     }
 

@@ -17,10 +17,12 @@ import cogniverse_cli.images as images_mod
 import pytest
 import yaml
 from cogniverse_cli.images import (
+    LLM_STUDENT_SERVICE,
     _read_third_party_images,
     build_images,
     detect_torch_backend,
     dev_image_set_values,
+    dev_image_tags,
     dev_version,
     enabled_sidecars,
     has_workspace_source,
@@ -40,7 +42,9 @@ DEV_VERSIONS = {
     "gliner": "0.1.dev14+gddd444ddd",
     "clap_embed": "0.1.dev15+geee555eee",
     "face_embed": "0.1.dev16+gfff666fff",
+    "gliclass": "0.1.dev17+gggg777ggg",
     "vllm_audio": "0.1.dev18+ghhh888hhh",
+    "finetuning": "0.1.dev20+gjjj000jjj",
 }
 DEV_TAGS = {image: version.replace("+", "-") for image, version in DEV_VERSIONS.items()}
 UNIFORM_DEV_VERSIONS = dict.fromkeys(DEV_VERSIONS, DEV_VERSION)
@@ -55,6 +59,7 @@ def _make_project_root(
     colbert_pylate: bool = False,
     code_colbert_pylate: bool = False,
     web: bool = True,
+    gpu_run: bool = False,
 ) -> Path:
     """A project root with just the chart files images.py reads: Chart.yaml
     (appVersion) and values.yaml (web and inference.<svc> enabled
@@ -73,6 +78,20 @@ def _make_project_root(
             "code_colbert_pylate": {"enabled": code_colbert_pylate},
         },
     }
+    if gpu_run:
+        values["inference"]["gliclass"] = {
+            "enabled": True,
+            "image": {"repository": "cogniverse/gliclass", "tag": "0.1.0"},
+        }
+        values["argo"] = {
+            "enabled": True,
+            "optimization": {
+                "gpuRun": {
+                    "enabled": True,
+                    "image": {"repository": "cogniverse/finetuning-rocm"},
+                }
+            },
+        }
     (chart_dir / "values.yaml").write_text(yaml.safe_dump(values))
     return tmp_path
 
@@ -115,82 +134,94 @@ class TestPerImageDevVersion:
         "gliner",
         "clap_embed",
         "face_embed",
+        "gliclass",
         "vllm_audio",
+        "finetuning",
     }
     INPUT_CASES = [
         (
             "libs/runtime/Dockerfile",
             "libs/runtime/Dockerfile",
             "FROM scratch\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "pyproject.toml",
             "pyproject.toml",
             "[project]\nname = 'demo'\nversion = '0.1.0'\n# changed\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
-        ("uv.lock", "uv.lock", "lock-version = 2\n", {"runtime"}),
+        (
+            "uv.lock",
+            "uv.lock",
+            "lock-version = 2\n",
+            {"runtime", "finetuning"},
+        ),
         (
             "libs/sdk",
             "libs/sdk/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/foundation",
             "libs/foundation/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/evaluation",
             "libs/evaluation/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/core",
             "libs/core/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/synthetic",
             "libs/synthetic/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/vespa",
             "libs/vespa/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/agents",
             "libs/agents/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "libs/telemetry-phoenix",
             "libs/telemetry-phoenix/input.py",
             "VALUE = 'changed'\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
-        ("libs/runtime", "libs/runtime/input.py", "VALUE = 'changed'\n", {"runtime"}),
+        (
+            "libs/runtime",
+            "libs/runtime/input.py",
+            "VALUE = 'changed'\n",
+            {"runtime", "finetuning"},
+        ),
         (
             "configs/schemas",
             "configs/schemas/input.json",
             "{}\n",
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "configs/config.json",
             "configs/config.json",
             '{"changed": true}\n',
-            {"runtime"},
+            {"runtime", "finetuning"},
         ),
         (
             "configs/agent_policies",
@@ -282,6 +313,36 @@ class TestPerImageDevVersion:
             "VALUE = 'changed'\n",
             {"face_embed"},
         ),
+        (
+            "deploy/finetuning/Dockerfile",
+            "deploy/finetuning/Dockerfile",
+            "FROM busybox\n",
+            {"finetuning"},
+        ),
+        (
+            "libs/finetuning",
+            "libs/finetuning/input.py",
+            "VALUE = 'changed'\n",
+            {"finetuning"},
+        ),
+        (
+            "deploy/gliclass/Dockerfile",
+            "deploy/gliclass/Dockerfile",
+            "FROM busybox\n",
+            {"gliclass"},
+        ),
+        (
+            "deploy/gliclass/requirements.txt",
+            "deploy/gliclass/requirements.txt",
+            "package==1\n",
+            {"gliclass"},
+        ),
+        (
+            "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
+            "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
+            "VALUE = 'changed'\n",
+            {"gliclass"},
+        ),
     ]
 
     @staticmethod
@@ -352,14 +413,16 @@ class TestPerImageDevVersion:
 
         assert self._versions(repo_root) == before
 
-    def test_runtime_commit_changes_only_runtime_tag(self, tmp_path: Path) -> None:
+    def test_runtime_commit_changes_the_runtime_and_trainer_tags(
+        self, tmp_path: Path
+    ) -> None:
         repo_root = self._seed_git_repo(tmp_path)
         before = self._versions(repo_root)
 
         self._commit(repo_root, "libs/runtime/module.py", "RUNTIME = 'changed'\n")
         after = self._versions(repo_root)
 
-        assert self._changed_images(before, after) == {"runtime"}
+        assert self._changed_images(before, after) == {"runtime", "finetuning"}
 
     def test_web_tag_follows_its_own_context_ignore_rules(self, tmp_path: Path) -> None:
         """The web image builds from clients/web, so its source counts even
@@ -392,14 +455,16 @@ class TestPerImageDevVersion:
 
         assert self._versions(repo_root) == before
 
-    def test_core_commit_changes_the_runtime_tag(self, tmp_path: Path) -> None:
+    def test_core_commit_changes_the_runtime_and_trainer_tags(
+        self, tmp_path: Path
+    ) -> None:
         repo_root = self._seed_git_repo(tmp_path)
         before = self._versions(repo_root)
 
         self._commit(repo_root, "libs/core/module.py", "CORE = 'changed'\n")
         after = self._versions(repo_root)
 
-        assert self._changed_images(before, after) == {"runtime"}
+        assert self._changed_images(before, after) == {"runtime", "finetuning"}
 
     def test_pylate_deploy_commit_changes_only_pylate_tag(self, tmp_path: Path) -> None:
         repo_root = self._seed_git_repo(tmp_path)
@@ -1286,6 +1351,268 @@ class TestDeviceImageBuilds:
         )
 
 
+def _with_router(root: Path, device: str, repository: str) -> Path:
+    chart_dir = root / "charts" / "cogniverse"
+    values = yaml.safe_load((chart_dir / "values.yaml").read_text())
+    values["inference"]["gliclass"] = {
+        "enabled": True,
+        "device": device,
+        "image": {"repository": repository, "tag": "0.1.0"},
+    }
+    (chart_dir / "values.yaml").write_text(yaml.safe_dump(values))
+    return root
+
+
+class TestRouterImageBuilds:
+    """The router's image carries the torch build for its device, so the
+    service's device picks both the repository and the build argument."""
+
+    @pytest.mark.parametrize(
+        ("device", "repository"),
+        [("cpu", "cogniverse/gliclass"), ("rocm", "cogniverse/gliclass-rocm")],
+    )
+    @patch("cogniverse_cli.images.subprocess.run")
+    def test_the_router_builds_the_image_of_its_device(
+        self, mock_run: MagicMock, tmp_path: Path, device: str, repository: str
+    ) -> None:
+        _completed(mock_run)
+        root = _with_router(_make_project_root(tmp_path), device, repository)
+
+        built = build_images(root, torch_backend="cpu", versions=DEV_VERSIONS)
+
+        router_tag = f"{repository}:{DEV_TAGS['gliclass']}"
+        assert built == [
+            f"cogniverse/runtime-cpu:{DEV_TAGS['runtime']}",
+            f"cogniverse/web:{DEV_TAGS['web']}",
+            f"cogniverse/gliner:{DEV_TAGS['gliner']}",
+            router_tag,
+        ]
+        assert [
+            call[0][0] for call in mock_run.call_args_list if router_tag in call[0][0]
+        ] == [
+            [
+                "docker",
+                "build",
+                "-f",
+                "deploy/gliclass/Dockerfile",
+                "--build-arg",
+                f"TORCH_BACKEND={device}",
+                "-t",
+                router_tag,
+                ".",
+            ]
+        ]
+        assert dev_image_set_values(
+            root, torch_backend="cpu", versions=DEV_VERSIONS
+        ) == {
+            "runtime.imagesByBackend.cpu.tag": DEV_TAGS["runtime"],
+            "web.image.tag": DEV_TAGS["web"],
+            "inference.gliner.image.tag": DEV_TAGS["gliner"],
+            f"inference.gliclass.imagesByDevice.{device}.tag": DEV_TAGS["gliclass"],
+        }
+
+    def test_a_router_on_the_gpu_with_the_cpu_image_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        from cogniverse_cli.images import device_image_services
+
+        root = _with_router(_make_project_root(tmp_path), "rocm", "cogniverse/gliclass")
+
+        with pytest.raises(RuntimeError) as excinfo:
+            device_image_services(root, None)
+
+        assert str(excinfo.value) == (
+            "inference.gliclass runs on device 'rocm' but resolves image "
+            "'cogniverse/gliclass'; the rocm build is 'cogniverse/gliclass-rocm'."
+        )
+
+
+class TestTrainerImage:
+    """The trainer an ``argo.optimization.gpuRun`` step runs is built, tagged
+    and verified with the deploy that enables it, on the rocm backend only."""
+
+    TRAINER_TAG = f"cogniverse/finetuning-rocm:{DEV_TAGS['finetuning']}"
+    REPO_ROOT = Path(__file__).resolve().parents[3]
+
+    @patch("cogniverse_cli.images.subprocess.run")
+    def test_gpu_run_builds_the_trainer_with_its_own_version(
+        self, mock_run: object, tmp_path: Path
+    ) -> None:
+        _completed(mock_run)
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        tags = build_images(root, torch_backend="rocm", versions=DEV_VERSIONS)
+
+        assert tags == [
+            f"cogniverse/runtime-rocm:{DEV_TAGS['runtime']}",
+            f"cogniverse/web:{DEV_TAGS['web']}",
+            self.TRAINER_TAG,
+            f"cogniverse/gliner:{DEV_TAGS['gliner']}",
+            f"cogniverse/gliclass:{DEV_TAGS['gliclass']}",
+        ]
+        trainer_build = next(
+            call.args[0]
+            for call in mock_run.call_args_list  # type: ignore[attr-defined]
+            if self.TRAINER_TAG in call.args[0]
+        )
+        assert trainer_build == [
+            "docker",
+            "build",
+            "-f",
+            "deploy/finetuning/Dockerfile",
+            "--build-arg",
+            f"SETUPTOOLS_SCM_PRETEND_VERSION={DEV_VERSIONS['finetuning']}",
+            "-t",
+            self.TRAINER_TAG,
+            ".",
+        ]
+
+    @patch("cogniverse_cli.images.subprocess.run")
+    def test_families_limit_the_build_to_the_trainer(
+        self, mock_run: object, tmp_path: Path
+    ) -> None:
+        _completed(mock_run)
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        tags = build_images(
+            root,
+            torch_backend="rocm",
+            versions=DEV_VERSIONS,
+            families=frozenset({"finetuning"}),
+        )
+
+        assert tags == [self.TRAINER_TAG]
+        assert (
+            [
+                call.args[0][-2]
+                for call in mock_run.call_args_list  # type: ignore[attr-defined]
+                if call.args[0][:2] == ["docker", "build"]
+            ]
+            == [self.TRAINER_TAG]
+        )
+
+    def test_a_trainer_repository_without_a_build_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+        overlay = tmp_path / "values.cuda-trainer.yaml"
+        overlay.write_text(
+            yaml.safe_dump(
+                {
+                    "argo": {
+                        "optimization": {
+                            "gpuRun": {
+                                "image": {"repository": "cogniverse/finetuning-cuda"}
+                            }
+                        }
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RuntimeError) as excinfo:
+            dev_image_tags(
+                root,
+                torch_backend="cuda",
+                values_files=[overlay],
+                versions=DEV_VERSIONS,
+            )
+
+        assert str(excinfo.value) == (
+            "argo.optimization.gpuRun.image.repository 'cogniverse/finetuning-cuda' "
+            "has no trainer build; the trainer builds are "
+            "['cogniverse/finetuning-rocm']"
+        )
+
+    @pytest.mark.parametrize(
+        "router",
+        [{"enabled": False}, {"enabled": True, "externalUrl": "https://router.test"}],
+    )
+    def test_without_an_in_cluster_router_service_no_trainer_is_built(
+        self, tmp_path: Path, router: dict
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+        overlay = tmp_path / "values.router.yaml"
+        overlay.write_text(yaml.safe_dump({"inference": {"gliclass": router}}))
+
+        tags = dev_image_tags(
+            root, torch_backend="rocm", values_files=[overlay], versions=DEV_VERSIONS
+        )
+
+        assert [t for t in tags if t.startswith("cogniverse/finetuning")] == []
+
+    def test_the_trainer_does_not_follow_the_runtime_backend(
+        self, tmp_path: Path
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        tags = dev_image_tags(root, torch_backend="cpu", versions=DEV_VERSIONS)
+
+        assert [t for t in tags if t.startswith("cogniverse/finetuning")] == [
+            self.TRAINER_TAG
+        ]
+
+    def test_the_set_values_point_the_gpu_run_at_the_trainer_tag(
+        self, tmp_path: Path
+    ) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        overrides = dev_image_set_values(
+            root, torch_backend="rocm", versions=DEV_VERSIONS
+        )
+
+        assert overrides == {
+            "runtime.imagesByBackend.rocm.tag": DEV_TAGS["runtime"],
+            "web.image.tag": DEV_TAGS["web"],
+            "argo.optimization.gpuRun.image.tag": DEV_TAGS["finetuning"],
+            "inference.gliner.image.tag": DEV_TAGS["gliner"],
+            "inference.gliclass.imagesByDevice.cpu.tag": DEV_TAGS["gliclass"],
+        }
+
+    def test_verification_names_a_missing_trainer_image(self, tmp_path: Path) -> None:
+        root = _make_project_root(tmp_path, gpu_run=True)
+
+        with pytest.raises(RuntimeError) as excinfo:
+            images_mod.verify_local_images_cover_deploy(
+                root,
+                None,
+                built_tags=[
+                    f"cogniverse/runtime-rocm:{DEV_TAGS['runtime']}",
+                    f"cogniverse/web:{DEV_TAGS['web']}",
+                    f"cogniverse/gliclass:{DEV_TAGS['gliclass']}",
+                ],
+                versions=DEV_VERSIONS,
+                torch_backend="rocm",
+            )
+
+        assert str(excinfo.value) == (
+            "Deploy enables first-party images that were not built: finetuning -> "
+            f"{self.TRAINER_TAG}. Build with the same values files helm receives."
+        )
+
+    def test_the_rocm_overlay_enables_the_trainer_and_k3s_alone_does_not(
+        self,
+    ) -> None:
+        chart = self.REPO_ROOT / "charts" / "cogniverse"
+        k3s = chart / "values.k3s.yaml"
+        rocm = chart / "values.rocm.yaml"
+
+        def trainer_tags(backend, values_files):
+            return [
+                tag
+                for tag in dev_image_tags(
+                    self.REPO_ROOT,
+                    torch_backend=backend,
+                    values_files=values_files,
+                    versions=DEV_VERSIONS,
+                )
+                if tag.startswith("cogniverse/finetuning")
+            ]
+
+        assert trainer_tags("rocm", [k3s, rocm]) == [self.TRAINER_TAG]
+        assert trainer_tags("cpu", [k3s]) == []
+
+
 class TestDevImageSetValues:
     """The chart --set overrides that point first-party images at the built tag."""
 
@@ -1857,9 +2184,9 @@ class TestDetectTorchBackend:
 
 class TestReadThirdPartyImages:
     """`_read_third_party_images` walks the values file the way the chart
-    resolves images: vespa/phoenix, semantic-router, optional llm.builtin,
-    then each enabled inference.<svc> including imagesByDevice; pullPolicy
-    Never and enabled:false are skipped."""
+    resolves images: vespa/phoenix, semantic-router, then each enabled
+    inference.<svc> including imagesByDevice; pullPolicy Never, enabled:false
+    and, under skip_llm_student, the chat-model student are skipped."""
 
     @pytest.mark.parametrize(
         "device_overlay", ["values.cpu.yaml", "values.rocm.yaml", "values.cuda.yaml"]
@@ -1875,13 +2202,13 @@ class TestReadThirdPartyImages:
         data = {
             "vespa": {"image": {"repository": "vespaengine/vespa", "tag": "8.1"}},
             "phoenix": {"image": {"repository": "arizephoenix/phoenix", "tag": "5.0"}},
-            "llm": {
-                "builtin": {
-                    "image": {"repository": "vllm/vllm-openai-cpu", "tag": "0.6"}
-                }
-            },
             "semanticRouter": {"enabled": False},
             "inference": {
+                # The chat-model student pre-pulls like any enabled service.
+                "vllm_llm_student": {
+                    "enabled": True,
+                    "image": {"repository": "vllm/vllm-openai-cpu", "tag": "0.6"},
+                },
                 # Locally-built image (pullPolicy Never) -> never pulled.
                 "gliner": {
                     "enabled": True,
@@ -1915,13 +2242,15 @@ class TestReadThirdPartyImages:
     def test_resolves_core_device_and_skips_never_and_disabled(
         self, tmp_path: Path
     ) -> None:
-        result = _read_third_party_images([self._values_file(tmp_path)], skip_llm=False)
+        result = _read_third_party_images(
+            [self._values_file(tmp_path)], skip_llm_student=False
+        )
         assert result == [
             "vespaengine/vespa:8.1",
             "arizephoenix/phoenix:5.0",
-            "vllm/vllm-openai-cpu:0.6",
             "cogniverse/clap-rocm:r1",
             "cogniverse/clap:base",
+            "vllm/vllm-openai-cpu:0.6",
         ]
         # pullPolicy Never (gliner) and enabled:false (face_embed) never appear.
         assert "cogniverse/gliner:dev" not in result
@@ -1929,14 +2258,95 @@ class TestReadThirdPartyImages:
         # The non-selected device variant (cpu) is not pulled.
         assert "cogniverse/clap-cpu:c1" not in result
 
-    def test_skip_llm_omits_builtin_llm_image(self, tmp_path: Path) -> None:
-        result = _read_third_party_images([self._values_file(tmp_path)], skip_llm=True)
+    def test_skip_llm_student_omits_the_student_image(self, tmp_path: Path) -> None:
+        result = _read_third_party_images(
+            [self._values_file(tmp_path)], skip_llm_student=True
+        )
         assert result == [
             "vespaengine/vespa:8.1",
             "arizephoenix/phoenix:5.0",
             "cogniverse/clap-rocm:r1",
             "cogniverse/clap:base",
         ]
+
+    def test_skip_llm_student_keeps_an_image_another_service_runs(
+        self, tmp_path: Path
+    ) -> None:
+        """Skipping the student drops the service, not the image: a second
+        enabled service on the same image still needs it pulled."""
+        vf = tmp_path / "shared.yaml"
+        shared = {"repository": "vllm/vllm-openai-cpu", "tag": "0.6"}
+        vf.write_text(
+            yaml.safe_dump(
+                {
+                    "semanticRouter": {"enabled": False},
+                    "inference": {
+                        "denseon": {"enabled": True, "image": shared},
+                        LLM_STUDENT_SERVICE: {
+                            "enabled": True,
+                            "image": {"repository": "vllm/student", "tag": "1"},
+                        },
+                        "vllm_asr": {"enabled": True, "image": shared},
+                    },
+                }
+            )
+        )
+        assert _read_third_party_images([vf], skip_llm_student=True) == [
+            "vllm/vllm-openai-cpu:0.6"
+        ]
+        assert _read_third_party_images([vf], skip_llm_student=False) == [
+            "vllm/vllm-openai-cpu:0.6",
+            "vllm/student:1",
+        ]
+
+    @pytest.mark.parametrize(
+        "device_overlay", ["values.cpu.yaml", "values.rocm.yaml", "values.cuda.yaml"]
+    )
+    def test_the_chart_student_images_come_from_the_inference_walk(
+        self, device_overlay: str, tmp_path: Path
+    ) -> None:
+        """With every other inference service off (each shares the student's
+        vLLM image in the shipped chart, which would mask the student), the
+        student's device and base images are exactly what skipping it
+        removes from the pre-pull set."""
+        chart = Path(__file__).resolve().parents[3] / "charts" / "cogniverse"
+        files = [
+            chart / "values.yaml",
+            chart / "values.k3s.yaml",
+            chart / device_overlay,
+        ]
+        merged: dict = {}
+        for values_file in files:
+            images_mod._deep_merge(merged, yaml.safe_load(values_file.read_text()))
+        only_student = tmp_path / "only-student.yaml"
+        only_student.write_text(
+            yaml.safe_dump(
+                {
+                    "inference": {
+                        name: {"enabled": False}
+                        for name in merged["inference"]
+                        if name != LLM_STUDENT_SERVICE
+                    }
+                }
+            )
+        )
+        student = merged["inference"][LLM_STUDENT_SERVICE]
+        student_images = [
+            f"{block['repository']}:{block['tag']}"
+            for block in (
+                (student.get("imagesByDevice") or {}).get(student["device"]),
+                student["image"],
+            )
+            if block
+        ]
+
+        kept = _read_third_party_images([*files, only_student], skip_llm_student=False)
+        skipped = _read_third_party_images(
+            [*files, only_student], skip_llm_student=True
+        )
+
+        assert [image for image in kept if image not in skipped] == student_images
+        assert [image for image in skipped if image not in kept] == []
 
     def test_semantic_router_images_included_when_enabled(self, tmp_path: Path) -> None:
         vf = tmp_path / "sr.yaml"
@@ -1955,7 +2365,7 @@ class TestReadThirdPartyImages:
                 }
             )
         )
-        assert _read_third_party_images([vf], skip_llm=True) == [
+        assert _read_third_party_images([vf]) == [
             "envoyproxy/envoy:1.29",
             "cogniverse/sr:2.0",
         ]
@@ -1971,7 +2381,7 @@ class TestReadThirdPartyImages:
                 }
             )
         )
-        assert _read_third_party_images([vf], skip_llm=True) == ["shared/img:1"]
+        assert _read_third_party_images([vf]) == ["shared/img:1"]
 
     def test_missing_tag_defaults_to_latest(self, tmp_path: Path) -> None:
         vf = tmp_path / "notag.yaml"
@@ -1983,9 +2393,7 @@ class TestReadThirdPartyImages:
                 }
             )
         )
-        assert _read_third_party_images([vf], skip_llm=True) == [
-            "vespaengine/vespa:latest"
-        ]
+        assert _read_third_party_images([vf]) == ["vespaengine/vespa:latest"]
 
 
 class TestPullAndImportThirdParty:
@@ -2014,7 +2422,7 @@ class TestPullAndImportThirdParty:
             )
         )
 
-        pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+        pull_and_import_third_party("cogniverse", [vf])
 
         calls = [c.args[0] for c in mock_run.call_args_list]  # type: ignore[attr-defined]
         assert calls == [
@@ -2064,7 +2472,7 @@ class TestPullAndImportThirdParty:
         )  # type: ignore[attr-defined]
 
         with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+            pull_and_import_third_party("cogniverse", [vf])
 
         assert exc_info.value.cmd == failed_command
         assert [call.args[0] for call in mock_run.call_args_list] == [failed_command]  # type: ignore[attr-defined]
@@ -2105,7 +2513,7 @@ class TestPullAndImportThirdParty:
         ]
 
         with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+            pull_and_import_third_party("cogniverse", [vf])
 
         assert exc_info.value.cmd == failed_command
         import_commands = [
@@ -2132,7 +2540,7 @@ class TestPullAndImportThirdParty:
         vf = tmp_path / "empty.yaml"
         vf.write_text(yaml.safe_dump({"semanticRouter": {"enabled": False}}))
 
-        pull_and_import_third_party("cogniverse", [vf], skip_llm=True)
+        pull_and_import_third_party("cogniverse", [vf])
 
         mock_run.assert_not_called()  # type: ignore[attr-defined]
 
@@ -2156,7 +2564,7 @@ class TestDeviceOverlaySidecarTags:
 
         assert "code_colbert_pylate" not in defaults
         assert "colbert_pylate" in defaults
-        assert with_rocm == ["colbert_pylate", "code_colbert_pylate"]
+        assert with_rocm == ["clap_embed", "colbert_pylate", "code_colbert_pylate"]
 
     def test_overrides_cover_every_sidecar_the_overlay_enables(self) -> None:
         overrides = dev_image_set_values(
@@ -2173,6 +2581,7 @@ class TestDeviceOverlaySidecarTags:
             overrides["inference.code_colbert_pylate.image.tag"]
             == f"{DEV_TAGS['pylate']}-rocm"
         )
+        assert overrides["inference.clap_embed.image.tag"] == DEV_TAGS["clap_embed"]
 
     def test_omitting_the_overlay_leaves_its_sidecar_on_the_placeholder_tag(
         self,
@@ -2194,7 +2603,11 @@ class TestDeviceOverlaySidecarTags:
         sidecar, so the overlay `cogniverse up` deploys must put its image in
         the build set, tagged with the image family's own version, on the
         repository the chart renders."""
-        from cogniverse_cli.images import LOCAL_IMAGE_BUILDS, first_party_services
+        from cogniverse_cli.images import (
+            LOCAL_IMAGE_BUILDS,
+            device_image_services,
+            first_party_services,
+        )
 
         k3s = [self._chart("values.k3s.yaml")]
 
@@ -2202,6 +2615,10 @@ class TestDeviceOverlaySidecarTags:
             "clap_embed",
             "colbert_pylate",
         ]
+        assert device_image_services(self.REPO_ROOT, k3s) == {
+            "vllm_asr": "cpu",
+            "gliclass": "cpu",
+        }
         overrides = dev_image_set_values(
             self.REPO_ROOT,
             torch_backend="cpu",
@@ -2523,8 +2940,7 @@ class TestMinioImagesArePrePulled:
     def test_pre_pull_set_carries_both_pinned_minio_images(self) -> None:
         minio = self._chart_minio()
         images = _read_third_party_images(
-            [self.CHART / "values.yaml", self.CHART / "values.k3s.yaml"],
-            skip_llm=True,
+            [self.CHART / "values.yaml", self.CHART / "values.k3s.yaml"]
         )
 
         repositories = (minio["image"]["repository"], minio["mcImage"]["repository"])

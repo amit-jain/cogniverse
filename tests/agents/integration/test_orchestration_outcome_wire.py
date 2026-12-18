@@ -56,6 +56,8 @@ class _Runtime:
         self.calls: list[tuple[str, str, str]] = []
         self.contexts: list[dict] = []
         self.memory_writes: list[tuple[str, str]] = []
+        self.failure_writes: list[tuple[str, str]] = []
+        self.together = asyncio.Barrier(2)
         self.memory_release = threading.Event()
         self.memory_release.set()
         self.entered = asyncio.Event()
@@ -63,7 +65,7 @@ class _Runtime:
         self.client: httpx.AsyncClient | None = None
         self.dispatcher: AgentDispatcher | None = None
         self.agent: OrchestratorAgent | None = None
-        self.plan_hints: list[str] = []
+        self.plan_outcomes: list[str] = []
         self.recall_error: Exception | None = None
         self.planning_started = threading.Event()
         self.recall_waits_for_planning = False
@@ -86,6 +88,10 @@ async def runtime(monkeypatch):
             raise HTTPException(503, "child interrupted after acceptance")
         if query == "all-failed" or (query == "mixed" and name == "second"):
             raise HTTPException(503, "child unavailable")
+        if query.endswith("-together") and name == "second":
+            await asyncio.wait_for(state.together.wait(), 10)
+        if query.startswith("empty") and name == "second":
+            return {"status": "success", "agent": name, "results": []}
         return {"status": "success", "answer": f"{name}:{query}"}
 
     config_manager = create_default_config_manager()
@@ -110,7 +116,7 @@ async def runtime(monkeypatch):
             available_agents,
             **planning,
         ):
-            state.plan_hints.append(gateway_context)
+            state.plan_outcomes.append(planning["past_outcomes"])
             return OrchestrationPlan(
                 query=query,
                 reasoning="two required sources",
@@ -131,7 +137,7 @@ async def runtime(monkeypatch):
                 agent_observations_sink=kwargs["agent_observations_sink"],
             )
             kwargs["agent_results_sink"].update(executed)
-            return AccumulatedEvidence(iterations_executed=1, exit_reason="max_iter")
+            return AccumulatedEvidence(iterations_executed=1, exit_reason="sufficient")
 
         def _ensure_memory_for_tenant(self, tenant_id):
             return None
@@ -154,6 +160,9 @@ async def runtime(monkeypatch):
         def remember_success(self, query, summary):
             assert state.memory_release.wait(10) is True
             state.memory_writes.append((query, summary))
+
+        def remember_failure(self, query, reason):
+            state.failure_writes.append((query, reason))
 
         async def _semantic_router_lm_context(self, tenant_id):
             return nullcontext()
@@ -240,6 +249,7 @@ async def test_every_step_failing_is_not_an_answer(runtime):
         "message": CHILD_ERROR,
     }
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
     assert runtime.calls == [
         ("first", "all-failed", TENANT),
         ("second", "all-failed", TENANT),
@@ -258,6 +268,7 @@ async def test_one_step_failing_keeps_the_other_step_s_answer(runtime):
     assert output["results"]["first"] == {"status": "success", "answer": "first:mixed"}
     assert output["results"]["second"] == {"status": "error", "message": CHILD_ERROR}
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
 
 
 @pytest.mark.asyncio
@@ -268,6 +279,39 @@ async def test_every_step_succeeding_is_a_success_and_is_remembered(runtime):
     assert result["answer"] == ("first:fine\n\nsecond:fine")
     assert result["orchestration_result"]["final_output"]["status"] == "success"
     assert runtime.memory_writes == [("fine", REMEMBERED_PLAN)]
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_came_back_empty_is_remembered_as_a_failure(runtime):
+    result = await _process(runtime, "empty")
+
+    assert result["orchestration_result"]["final_output"]["results"]["second"] == {
+        "status": "success",
+        "agent": "second",
+        "results": [],
+    }
+    assert runtime.memory_writes == []
+    assert runtime.failure_writes == [("empty", "no results from second")]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_each_remember_their_own_outcome(runtime):
+    empty, fine = await asyncio.wait_for(
+        asyncio.gather(
+            _post(runtime, "empty-together"), _post(runtime, "fine-together")
+        ),
+        20,
+    )
+    assert await drain_background_memory_writes(10.0) is True
+
+    assert (empty["status"], fine["status"]) == ("success", "success")
+    assert runtime.memory_writes == [
+        (
+            "fine-together",
+            "Executed 2/2 steps (2 successful). Agents: first, second. Plan: two required sources",
+        )
+    ]
+    assert runtime.failure_writes == [("empty-together", "no results from second")]
 
 
 @pytest.mark.asyncio
@@ -368,6 +412,7 @@ async def test_a_failed_orchestration_is_a_failed_a2a_task(runtime):
         ),
     }
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
 
 
 @pytest.mark.asyncio
@@ -384,6 +429,7 @@ async def test_a_partial_orchestration_carries_its_answer_to_a2a(runtime):
     assert payload["orchestration_result"]["final_output"]["status"] == "partial"
     assert payload["answer"] == "first:mixed"
     assert runtime.memory_writes == []
+    assert runtime.failure_writes == []
 
 
 @pytest.mark.asyncio
@@ -391,10 +437,7 @@ async def test_a_remembered_plan_reaches_the_next_plan_for_the_tenant(runtime):
     await _process(runtime, "fine")
     await _process(runtime, "fine")
 
-    assert runtime.plan_hints == [
-        "",
-        f"past_successful_plans=1. {REMEMBERED_PLAN}",
-    ]
+    assert runtime.plan_outcomes == ["", f"1. {REMEMBERED_PLAN}"]
 
 
 @pytest.mark.asyncio
@@ -403,9 +446,7 @@ async def test_two_remembered_plans_are_both_offered(runtime):
     await _process(runtime, "fine")
     await _process(runtime, "fine")
 
-    assert runtime.plan_hints[2] == (
-        f"past_successful_plans=1. {REMEMBERED_PLAN} | 2. {REMEMBERED_PLAN}"
-    )
+    assert runtime.plan_outcomes[2] == (f"1. {REMEMBERED_PLAN}\n\n2. {REMEMBERED_PLAN}")
 
 
 @pytest.mark.asyncio
@@ -417,7 +458,7 @@ async def test_recall_runs_while_the_tenants_agents_are_read(runtime):
     result = await asyncio.wait_for(_process(runtime, "fine"), 15)
 
     assert result["status"] == "success"
-    assert runtime.plan_hints == [""]
+    assert runtime.plan_outcomes == [""]
 
 
 @pytest.mark.asyncio
@@ -430,5 +471,5 @@ async def test_an_unreachable_memory_fails_the_request_before_planning(runtime):
         await runtime.agent.process(OrchestratorInput(query="fine", tenant_id=TENANT))
 
     assert str(failure.value) == "mem0 vector store refused"
-    assert runtime.plan_hints == []
+    assert runtime.plan_outcomes == []
     assert runtime.calls == []

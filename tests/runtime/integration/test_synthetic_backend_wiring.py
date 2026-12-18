@@ -64,8 +64,8 @@ def test_deployable_synthetic_config_has_exact_routing_contract():
         "DOCUMENT": "document_agent",
         "IMAGE": "image_search_agent",
         "AUDIO": "audio_analysis_agent",
-        "CODE": "coding_agent",
-        "WIKI": "document_agent",
+        "CODE": "code_search_agent",
+        "WIKI": "wiki_search_agent",
     }
 
 
@@ -141,7 +141,7 @@ async def test_runtime_synthetic_config_is_isolated_across_concurrent_tenants():
 class TestLifespanWiresSyntheticBackend:
     @pytest.mark.asyncio
     async def test_synthetic_service_configured_with_backend(
-        self, monkeypatch, ensure_host_ollama, workflow_state_redis_url
+        self, monkeypatch, ensure_served_llms, workflow_state_redis_url
     ):
         # Keep the boot light: skip the sandbox connect and the memory
         # lifecycle scheduler; neither is needed for the synthetic wiring.
@@ -174,8 +174,8 @@ class TestLifespanWiresSyntheticBackend:
                 "DOCUMENT": "document_agent",
                 "IMAGE": "image_search_agent",
                 "AUDIO": "audio_analysis_agent",
-                "CODE": "coding_agent",
-                "WIKI": "document_agent",
+                "CODE": "code_search_agent",
+                "WIKI": "wiki_search_agent",
             }
             assert {
                 modality: service.agent_inferrer.infer_from_modality(modality)
@@ -192,8 +192,8 @@ class TestLifespanWiresSyntheticBackend:
                 "DOCUMENT": "document_agent",
                 "IMAGE": "image_search_agent",
                 "AUDIO": "audio_analysis_agent",
-                "CODE": "coding_agent",
-                "WIKI": "document_agent",
+                "CODE": "code_search_agent",
+                "WIKI": "wiki_search_agent",
             }
             extraction = await service.entity_extractor(
                 "Marie Curie discovered radium",

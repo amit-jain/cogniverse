@@ -13,17 +13,28 @@ import json
 import socket
 import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 
 import dspy
 
 
-def _handler(content: str):
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    # The default backlog of 5 resets connections when a test opens more at
+    # once.
+    request_queue_size = 128
+
+
+def _handler(content, requests):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 (http.server API)
-            self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            request = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            )
+            requests.append(request)
+            answer = content(request) if callable(content) else content
             body = json.dumps(
                 {
                     "id": "chatcmpl-recorded",
@@ -33,7 +44,7 @@ def _handler(content: str):
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": content},
+                            "message": {"role": "assistant", "content": answer},
                             "finish_reason": "stop",
                         }
                     ],
@@ -69,10 +80,14 @@ RECORDED_REFUSAL = "I'm sorry, I cannot help with that request."
 
 
 @contextmanager
-def recorded_completion_lm(content: str):
-    """Yield a ``dspy.LM`` whose endpoint answers every call with ``content``."""
+def recorded_completion_lm(content, requests: list | None = None):
+    """Yield a ``dspy.LM`` whose endpoint answers every call with ``content``,
+    or with ``content(request body)`` when it is callable. Each request body
+    the endpoint received is appended to ``requests``."""
     port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), _handler(content))
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port), _handler(content, [] if requests is None else requests)
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -89,13 +104,21 @@ def recorded_completion_lm(content: str):
         thread.join(timeout=10)
 
 
-def _gliner_handler(entities: list[dict]):
+def _gliner_handler(
+    entities: list[dict], answers: dict[str, list[dict]], on_request=None
+):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 (http.server API)
-            self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
-            body = json.dumps({"entities": entities}).encode()
+            if on_request is not None:
+                on_request()
+            request = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            )
+            body = json.dumps(
+                {"entities": answers.get(request["text"], entities)}
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -122,7 +145,7 @@ def recorded_gliner_extractor(entities: list[dict], *, model_name: str):
     from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
 
     port = _free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), _gliner_handler(entities))
+    server = ThreadingHTTPServer(("127.0.0.1", port), _gliner_handler(entities, {}))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{port}"
@@ -134,6 +157,164 @@ def recorded_gliner_extractor(entities: list[dict], *, model_name: str):
             url=url, model_name=model_name, timeout=10.0
         )
         yield extractor
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+GLICLASS_MODEL = "knowledgator/gliclass-v4-edge"
+GLICLASS_REVISION = "885af1af8a07edf4ed34df83ca0d995ed8201283"
+
+
+def _gliclass_handler(
+    answers_by_text, requests, unavailable_adapters, several, wants, on_request=None
+):
+    from cogniverse_core.common.router_vocabulary import (
+        STEPS_CRITERIA,
+        WANTS_CRITERIA,
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802 (http.server API)
+            if on_request is not None:
+                on_request()
+            request = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            )
+            requests.append(request)
+            named = [q["adapter"] for q in request["questions"] if q["adapter"]]
+            refused = [a for a in named if a["id"] in unavailable_adapters]
+            if refused:
+                status, body = (
+                    424,
+                    {
+                        "error": "adapter_unavailable",
+                        "adapter_id": refused[0]["id"],
+                        "adapter_uri": refused[0]["uri"],
+                        "reason": unavailable_adapters[refused[0]["id"]],
+                    },
+                )
+            else:
+                answers = []
+                for question in request["questions"]:
+                    labels = list(question["labels"])
+                    if labels == list(STEPS_CRITERIA):
+                        predictions = [
+                            {
+                                "one": 1.0 - several.get(text, 0.0),
+                                "several": several.get(text, 0.0),
+                            }
+                            for text in request["queries"]
+                        ]
+                    elif labels == list(WANTS_CRITERIA):
+                        predictions = [
+                            {
+                                "answer": wants.get(text, 0.0),
+                                "items": 1.0 - wants.get(text, 0.0),
+                            }
+                            for text in request["queries"]
+                        ]
+                    else:
+                        predictions = [
+                            {label: answers_by_text[text][label] for label in labels}
+                            for text in request["queries"]
+                        ]
+                    adapter = question["adapter"]
+                    answers.append(
+                        {
+                            "predictions": predictions,
+                            "adapter_id": adapter["id"] if adapter else None,
+                        }
+                    )
+                status, body = (
+                    200,
+                    {
+                        "answers": answers,
+                        "model": GLICLASS_MODEL,
+                        "model_revision": GLICLASS_REVISION,
+                    },
+                )
+            payload = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            return
+
+    return Handler
+
+
+@contextmanager
+def recorded_gliclass_router(
+    answers, *, unavailable_adapters=None, several=None, wants=None, on_request=None
+):
+    """Yield ``(client, requests)``: the production ``RemoteGliclassClient``
+    over a router service answering every question of a request, and the
+    list of request bodies the service received. A source question is
+    answered per text with ``answers[text]`` (label probabilities, returned
+    for the labels the question names, in its order); the one-search or
+    several-steps question with ``several[text]`` as the probability of
+    several steps, 0.0 for a text it does not name; the answer-or-items
+    question with ``wants[text]`` as the probability of a question to answer,
+    0.0 for a text it does not name. A request naming an
+    adapter id in ``unavailable_adapters`` is answered with the service's
+    424. ``on_request`` is called as each request arrives, before it is
+    read."""
+    from cogniverse_core.common.models.model_loaders import RemoteGliclassClient
+
+    requests: list = []
+    port = _free_port()
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port),
+        _gliclass_handler(
+            answers,
+            requests,
+            unavailable_adapters or {},
+            several or {},
+            wants or {},
+            on_request,
+        ),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield RemoteGliclassClient(f"http://127.0.0.1:{port}", GLICLASS_MODEL), requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@contextmanager
+def recorded_gliner_client(
+    entities: list[dict],
+    *,
+    model_name: str,
+    answers: dict[str, list[dict]] | None = None,
+    on_request=None,
+):
+    """Yield the production ``RemoteGlinerClient`` over a GLiNER service that
+    answers a prediction for a text in ``answers`` with that text's entities
+    and every other prediction with ``entities``. ``on_request`` is called as
+    each request arrives, before it is read."""
+    from cogniverse_core.common.models.model_loaders import RemoteGlinerClient
+
+    port = _free_port()
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port), _gliner_handler(entities, answers or {}, on_request)
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield RemoteGlinerClient(
+            f"http://127.0.0.1:{port}", model_name=model_name, timeout=10.0
+        )
     finally:
         server.shutdown()
         server.server_close()

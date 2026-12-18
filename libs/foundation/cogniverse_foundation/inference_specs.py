@@ -7,10 +7,14 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Mapping
 
-# Image tag every vLLM service runs: the official vllm-openai, vllm-openai-cpu
-# and vllm-openai-rocm images built from this vLLM commit. The CPU and CUDA tags
-# are multi-arch (amd64 and arm64).
+# Image tag every CPU and CUDA vLLM service runs: the official vllm-openai and
+# vllm-openai-cpu images built from this vLLM commit, multi-arch (amd64 and
+# arm64).
 VLLM_IMAGE_TAG = "nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2"
+# The vllm-openai-rocm release every ROCm vLLM service runs: it serves Gemma
+# 4's attention on the RDNA kernels (ROCM_RDNA_ATTN), and its ROCm runtime
+# keeps no thread polling an idle GPU.
+VLLM_ROCM_IMAGE_TAG = "v0.35.0"
 
 
 class EndpointAuth(StrEnum):
@@ -47,6 +51,9 @@ class InferenceServiceSpec:
     min_containers: int = 0
     # False for a service the local cluster serves and Modal never deploys.
     modal_deployable: bool = True
+    # The draft model a chat service speculates with, pinned like the model.
+    draft_model_id: str | None = None
+    draft_model_revision: str | None = None
 
     def __post_init__(self) -> None:
         if not self.model_revision or self.model_revision in {
@@ -56,6 +63,17 @@ class InferenceServiceSpec:
         }:
             raise ValueError(
                 f"{self.name}: model_revision must identify an immutable artifact"
+            )
+        if self.draft_model_id is not None and (
+            not self.draft_model_revision
+            or self.draft_model_revision in {"main", "master", "latest"}
+        ):
+            raise ValueError(
+                f"{self.name}: draft_model_revision must identify an immutable artifact"
+            )
+        if self.draft_model_id is None and self.draft_model_revision is not None:
+            raise ValueError(
+                f"{self.name}: draft_model_revision names no draft_model_id"
             )
         if not self.modal_deployable:
             if self.gpu_candidates:
@@ -165,6 +183,17 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
             requires_hf_token=True,
             context_window=4096,
         ),
+        "vllm_llm_pro": InferenceServiceSpec(
+            name="vllm_llm_pro",
+            model_id="google/gemma-4-12B-it-qat-w4a16-ct",
+            model_revision="1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
+            output_dimension=None,
+            gpu_candidates=(),
+            context_window=16384,
+            modal_deployable=False,
+            draft_model_id="google/gemma-4-12B-it-assistant",
+            draft_model_revision="3b0b0a4a3b31b5556516329227fb55f275c23c9f",
+        ),
         "vllm_asr": _spec(
             "vllm_asr",
             "openai/whisper-large-v3-turbo",
@@ -190,11 +219,28 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
             "T4",
             "L4",
         ),
+        "gliclass": InferenceServiceSpec(
+            name="gliclass",
+            model_id="knowledgator/gliclass-v4-edge",
+            model_revision="885af1af8a07edf4ed34df83ca0d995ed8201283",
+            output_dimension=None,
+            gpu_candidates=(),
+            modal_deployable=False,
+        ),
         "vllm_omni_embed": InferenceServiceSpec(
             name="vllm_omni_embed",
             model_id="google/embeddinggemma-2",
             model_revision="914f7f89142e33e77833254d9c9b90c3cef7303b",
             output_dimension=768,
+            gpu_candidates=(),
+            context_window=8192,
+            modal_deployable=False,
+        ),
+        "pplx_embed": InferenceServiceSpec(
+            name="pplx_embed",
+            model_id="perplexity-ai/pplx-embed-v1-0.6b",
+            model_revision="2c4d510dd4a732063c31a0f70193e35067b51fd8",
+            output_dimension=1024,
             gpu_candidates=(),
             context_window=8192,
             modal_deployable=False,

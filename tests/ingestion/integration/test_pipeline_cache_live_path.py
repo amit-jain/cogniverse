@@ -9,10 +9,15 @@ image files to its own disk so downstream steps can open them.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import subprocess
+import threading
+import time
 import types
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
@@ -21,9 +26,19 @@ import pytest
 
 from cogniverse_core.common.cache.base import CacheConfig, CacheManager
 from cogniverse_core.common.cache.pipeline_cache import PipelineArtifactCache
+from cogniverse_core.ingestion.exceptions import (
+    ContentProcessingError,
+    is_transient_failure,
+)
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion.processing_strategy_set import ProcessingStrategySet
+from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
+from cogniverse_runtime.ingestion.processors.chunk_description_processor import (
+    ChunkDescriptionProcessor,
+)
+from cogniverse_runtime.ingestion.strategies import ChunkDescriptionStrategy
 from tests.system.minio_test_manager import MinIOTestManager
+from tests.utils.voice_detection_http import SCRIPTED_RULE, ScriptedVoiceDetector
 
 pytestmark = pytest.mark.integration
 
@@ -64,18 +79,24 @@ def _s3_backend(instance, bucket):
 TRANSCRIPT = {
     "text": "hello world",
     "segments": [{"start": 0.0, "end": 1.0, "text": "hello world"}],
+    "voice_rule": None,
 }
 DESCRIPTIONS = {"frame_descriptions": {"0": "a frame"}, "model": "vlm"}
 
 
 def _make_pipeline(
-    cache_dir: Path, output_dir: Path, extra_backends: list | None = None
+    cache_dir: Path,
+    output_dir: Path,
+    extra_backends: list | None = None,
+    audio: AudioProcessor | None = None,
 ) -> VideoIngestionPipeline:
     """A real pipeline instance wired to a shared filesystem cache backend.
 
     Two pipelines built with the same ``cache_dir`` but different
     ``output_dir`` model two pods sharing one cache tier. ``extra_backends``
     appends lower-priority tiers (e.g. an S3/MinIO L2) shared across pods.
+    ``audio`` is the pipeline's audio processor: one transcribing in-process,
+    with no voice detector, when none is given.
     """
     manager = CacheManager(
         CacheConfig(
@@ -122,7 +143,8 @@ def _make_pipeline(
     # it here would mask the AttributeError the live path hit in e2e.
     pipe.processor_manager = _FakeProcessorManager(
         vlm=types.SimpleNamespace(vlm_endpoint="http://vlm"),
-        audio=types.SimpleNamespace(model="base"),
+        audio=audio
+        or AudioProcessor(logging.getLogger("test_pipeline_cache"), model="base"),
     )
     return pipe
 
@@ -244,17 +266,54 @@ async def test_transcript_hit_skips_transcription_on_fresh_pod(tmp_path, video):
 
 
 @pytest.mark.asyncio
-async def test_failed_transcript_is_not_cached(tmp_path, video):
+async def test_cache_outage_fails_the_step_instead_of_recomputing(tmp_path, video):
+    import socket
+
+    from cogniverse_core.common.cache import CacheBackendError
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_port = s.getsockname()[1]
+    pss = ProcessingStrategySet()
+    audio_proc = _FakeAudioProcessor()
+    pm = _FakeProcessorManager(audio=audio_proc)
+    pipe = _make_pipeline(
+        tmp_path / "cache",
+        tmp_path / "pod1",
+        extra_backends=[
+            {
+                "backend_type": "s3",
+                "endpoint": f"http://127.0.0.1:{dead_port}",
+                "access_key": "k",
+                "secret_key": "s",
+                "bucket": "never-created",
+                "key_prefix": "pipeline/",
+                "priority": 1,
+            }
+        ],
+    )
+    expected_key = pipe.cache._generate_artifact_key(
+        pipe.cache._generate_video_key(str(video)),
+        "transcript",
+        model="base",
+        lang="auto",
+    )
+
+    with pytest.raises(CacheBackendError) as exc_info:
+        await pss._process_transcription(_TranscriptionStrategy(), video, pm, pipe, {})
+
+    assert exc_info.value.backend == "S3CacheBackend"
+    assert exc_info.value.key == expected_key
+    assert f"127.0.0.1:{dead_port}" in str(exc_info.value)
+    assert audio_proc.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_transcript_is_cached_and_served(tmp_path, video):
     pipe = _make_pipeline(tmp_path / "cache", tmp_path / "pod1")
 
-    # transcribe_audio returns an ``error`` dict when ASR is unreachable;
-    # it must not be cached, so a later ingest re-transcribes instead of
-    # serving the stale failure.
-    failed = {"error": "asr down", "full_text": "", "segments": []}
-    await pipe.set_cached_transcript(video, failed)
     assert await pipe.get_cached_transcript(video) is None
 
-    # a successful transcript is cached and served
     await pipe.set_cached_transcript(video, TRANSCRIPT)
     assert await pipe.get_cached_transcript(video) == TRANSCRIPT
 
@@ -275,6 +334,104 @@ async def test_descriptions_hit_skips_vlm_on_fresh_pod(tmp_path, video):
     r2 = await pss._process_description(strat, video, pm, pipe2, {"keyframes": {}})
     assert strat.calls == 1  # cache hit, VLM not re-run
     assert r2["descriptions"] == DESCRIPTIONS
+
+
+@pytest.fixture
+def chat_endpoint():
+    """A vision chat endpoint answering each request with how many images it
+    held and which request it was."""
+    posts: list[int] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, payload: dict) -> None:
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            self._send({"data": [{"id": "describer"}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            images = len(body["messages"][0]["content"]) - 1
+            posts.append(images)
+            written = f"{images} frames, request {len(posts)}"
+            self._send({"choices": [{"message": {"content": written}}]})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", posts
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+@pytest.mark.asyncio
+async def test_chunk_descriptions_are_served_from_the_cache_to_a_fresh_pod(
+    tmp_path, chat_endpoint
+):
+    url, posts = chat_endpoint
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-f", "lavfi", "-i", "color=blue:size=64x64:rate=5:duration=4"]
+        + ["-y", str(clip)],
+        capture_output=True,
+        check=True,
+    )
+    cache_dir = tmp_path / "cache"
+    results = {
+        "single_vector_processing": {
+            "segments": [{"segment_id": 0, "start_time": 0.0, "end_time": 4.0}]
+        }
+    }
+    pss = ProcessingStrategySet()
+    strategy = ChunkDescriptionStrategy(inference_service="vllm_llm_pro")
+
+    async def describe(pod: str, frames: int):
+        pipe = _make_pipeline(cache_dir, tmp_path / pod)
+        pipe.processor_manager = _FakeProcessorManager(
+            chunk_description=ChunkDescriptionProcessor(
+                logging.getLogger("test_pipeline_cache"),
+                endpoint=url,
+                service_name="vllm_llm_pro",
+                frames=frames,
+            )
+        )
+        described = await pss._process_description(
+            strategy, clip, pipe.processor_manager, pipe, results
+        )
+        return described["descriptions"]
+
+    first = await describe("pod1", 4)
+    fresh_pod = await describe("pod2", 4)
+    other_frame_count = await describe("pod3", 2)
+
+    assert first == {
+        "video_id": "clip",
+        "descriptions": {"0": "4 frames, request 1"},
+    }
+    assert fresh_pod == first
+    assert other_frame_count == {
+        "video_id": "clip",
+        "descriptions": {"0": "2 frames, request 2"},
+    }
+    assert posts == [4, 2]
+
+    # Frame descriptions from the same endpoint are another cache entry.
+    frames_pipe = _make_pipeline(cache_dir, tmp_path / "pod4")
+    frames_pipe.processor_manager = _FakeProcessorManager(
+        vlm=types.SimpleNamespace(vlm_endpoint=url)
+    )
+    assert await frames_pipe.get_cached_descriptions(clip) is None
 
 
 @pytest.mark.requires_docker
@@ -312,3 +469,175 @@ async def test_keyframes_wiring_hits_shared_l2_on_fresh_pod(minio, tmp_path, vid
     s3 = pipe2.cache.cache.backends[1]
     assert s3.__class__.__name__ == "S3CacheBackend"
     assert (await s3.get_stats())["hits"] >= 1
+
+
+OTHER_RULE = "00000000000000bb"
+
+
+def _detected(detector: ScriptedVoiceDetector) -> AudioProcessor:
+    """The audio processor of a profile whose voice detector is ``detector``."""
+    return AudioProcessor(
+        logging.getLogger("test_pipeline_cache"),
+        model="base",
+        endpoint="http://speech-to-text.invalid:8000",
+        voice_endpoint=detector.url,
+    )
+
+
+def _made_under(rule: str, text: str) -> dict:
+    return {"text": text, "segments": [], "voice_rule": rule}
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_is_served_only_while_the_detector_holds_its_rule(
+    tmp_path, video
+):
+    """The detector keeps its address and changes its rule: the pipeline's
+    lookup misses the transcript the old rule made and serves it again once
+    the detector is back on that rule."""
+    old, new = (
+        _made_under(SCRIPTED_RULE, "old limits"),
+        _made_under(OTHER_RULE, "new limits"),
+    )
+    with ScriptedVoiceDetector() as detector:
+        pipe = _make_pipeline(
+            tmp_path / "cache", tmp_path / "pod1", audio=_detected(detector)
+        )
+        missed = await pipe.get_cached_transcript(video)
+        await pipe.set_cached_transcript(video, old)
+        served = await pipe.get_cached_transcript(video)
+        detector.rule = OTHER_RULE
+        after_change = await pipe.get_cached_transcript(video)
+        await pipe.set_cached_transcript(video, new)
+        under_new = await pipe.get_cached_transcript(video)
+        detector.rule = SCRIPTED_RULE
+        back = await pipe.get_cached_transcript(video)
+
+        assert (missed, served, after_change, under_new, back) == (
+            None,
+            old,
+            None,
+            new,
+            old,
+        )
+        # One rule request per lookup; storing asks the transcript, not the detector.
+        assert detector.rule_requests == [None] * 5
+        assert detector.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_rule_transcribes_again_and_keeps_both_transcripts(
+    tmp_path, video
+):
+    class _Transcribing:
+        """Transcribes as the detector's rule at the time dictates."""
+
+        def __init__(self, detector):
+            self.detector = detector
+            self.calls = 0
+
+        def transcribe_audio(self, video_path, output_dir, _cache):
+            self.calls += 1
+            return _made_under(self.detector.rule, f"run {self.calls}")
+
+    pss = ProcessingStrategySet()
+    strat = _TranscriptionStrategy()
+    with ScriptedVoiceDetector() as detector:
+        pipe = _make_pipeline(
+            tmp_path / "cache", tmp_path / "pod1", audio=_detected(detector)
+        )
+        transcribing = _Transcribing(detector)
+        pm = _FakeProcessorManager(audio=transcribing)
+        first = await pss._process_transcription(strat, video, pm, pipe, {})
+        hit = await pss._process_transcription(strat, video, pm, pipe, {})
+        detector.rule = OTHER_RULE
+        changed = await pss._process_transcription(strat, video, pm, pipe, {})
+        hit_again = await pss._process_transcription(strat, video, pm, pipe, {})
+
+    assert [r["transcript"] for r in (first, hit, changed, hit_again)] == [
+        _made_under(SCRIPTED_RULE, "run 1"),
+        _made_under(SCRIPTED_RULE, "run 1"),
+        _made_under(OTHER_RULE, "run 2"),
+        _made_under(OTHER_RULE, "run 2"),
+    ]
+    assert transcribing.calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "transient"), [(503, True), (404, False)])
+async def test_a_detector_naming_no_rule_fails_the_step_without_a_lookup(
+    tmp_path, video, status, transient
+):
+    pss = ProcessingStrategySet()
+    audio_proc = _FakeAudioProcessor()
+    pm = _FakeProcessorManager(audio=audio_proc)
+    with ScriptedVoiceDetector() as detector:
+        pipe = _make_pipeline(
+            tmp_path / "cache", tmp_path / "pod1", audio=_detected(detector)
+        )
+        await pipe.set_cached_transcript(video, _made_under(SCRIPTED_RULE, "cached"))
+        detector.rule_fail_status = status
+
+        with pytest.raises(ContentProcessingError) as raised:
+            await pss._process_transcription(
+                _TranscriptionStrategy(), video, pm, pipe, {}
+            )
+
+        assert (raised.value.args[0], raised.value.context) == (
+            "Required transcription failed: the voice detector at "
+            f"{detector.url}/detect/voice/rule named no rule: HTTP {status}: "
+            '{"detail":"detector failing"}',
+            {
+                "content_path": str(video),
+                "stage": "voice_detection",
+                "profile": "testprof",
+            },
+        )
+        assert is_transient_failure(raised.value) is transient
+        # No rule, so neither the cached transcript nor a new one.
+        assert audio_proc.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_lookups_wait_for_the_rule_off_the_event_loop(tmp_path):
+    """Eight lookups while the detector takes 0.5 s to name its rule: each
+    gets its own video's transcript and the loop keeps running meanwhile."""
+    videos = []
+    for index in range(8):
+        path = tmp_path / f"v{index}.mp4"
+        path.write_bytes(bytes([index]))
+        videos.append(path)
+    with ScriptedVoiceDetector() as detector:
+        pipe = _make_pipeline(
+            tmp_path / "cache", tmp_path / "pod1", audio=_detected(detector)
+        )
+        for index, path in enumerate(videos):
+            await pipe.set_cached_transcript(
+                path, _made_under(SCRIPTED_RULE, f"video {index}")
+            )
+        detector.rule_delay_s = 0.5
+        gaps = []
+
+        async def tick():
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        ticking = asyncio.create_task(tick())
+        started = time.monotonic()
+        served = await asyncio.gather(
+            *(pipe.get_cached_transcript(path) for path in videos)
+        )
+        waited = time.monotonic() - started
+        ticking.cancel()
+
+        assert served == [
+            _made_under(SCRIPTED_RULE, f"video {index}") for index in range(8)
+        ]
+        assert detector.rule_requests == [None] * 8
+        # Together, not one 0.5 s wait after another, and no tick held up.
+        assert 0.5 <= waited < 2.0
+        assert max(gaps) < 0.25

@@ -78,11 +78,13 @@ flowchart TB
 
     GLiNER --> Classify["<span style='color:#000'>_classify_modality / _classify_generation_type<br/>modality: video/text/audio/image/document/both<br/>generation_type: raw_results/summary/detailed_report</span>"]
 
-    Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>confidence &lt; fast_path_confidence_threshold (0.4)<br/>OR modality == both<br/>OR generation_type == detailed_report<br/>OR analysis/synthesis verbs present<br/>OR multi-step markers / 3+ commas / 2+ 'and'</span>"}
+    Classify --> IsComplex{"<span style='color:#000'>_is_complex?<br/>confidence &lt; fast_path_confidence_threshold (0.4)<br/>OR modality == both<br/>OR generation_type == detailed_report<br/>OR the router judges several steps</span>"}
 
     IsComplex -->|No: simple| RouteMap["<span style='color:#000'>SIMPLE_ROUTE_MAP[(modality, generation_type)]<br/>e.g. (video, raw_results) → search_agent<br/>(*, summary) → summarizer_agent<br/>(*, detailed_report) → detailed_report_agent</span>"]
 
-    IsComplex -->|Yes: complex| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
+    IsComplex -->|Yes: several steps,<br/>one source, fast path on| Planned["<span style='color:#000'>Search as typed<br/>then SearchPlanAgent plans further searches<br/>from what it found, run together and fused</span>"]
+
+    IsComplex -->|Yes: otherwise| Orchestrator["<span style='color:#000'>OrchestratorAgent<br/>DSPy planning + A2A HTTP fan-out</span>"]
 
     RouteMap --> ExecAgent["<span style='color:#000'>Execution Agent<br/>(search_agent, summarizer_agent, ...)</span>"]
 
@@ -92,6 +94,7 @@ flowchart TB
     style IsComplex fill:#ffcc80,stroke:#ef6c00,color:#000
     style RouteMap fill:#b0bec5,stroke:#546e7a,color:#000
     style Orchestrator fill:#ce93d8,stroke:#7b1fa2,color:#000
+    style Planned fill:#ce93d8,stroke:#7b1fa2,color:#000
     style ExecAgent fill:#a5d6a7,stroke:#388e3c,color:#000
 ```
 
@@ -221,6 +224,16 @@ class RoutingConfigUnified:
     gliner_model: str = "urchade/gliner_large-v2.1"
     gliner_threshold: float = 0.3
     gliner_device: str = "cpu"
+    # Route this tenant's queries with the router when the deployment runs the
+    # gliclass inference service: the dispatcher binds the gateway to the
+    # tenant's sources, its active gateway_router adapter (else __system__'s)
+    # and that adapter's router_thresholds; re-resolved on the gateway's
+    # artifact reload. False, no gliclass service or no calibrated adapter:
+    # GLiNER decides among the tenant's sources.
+    router_enabled: bool = True
+    # Rewrite each dispatched search's query with the search agent's
+    # optimizer before searching it; False searches it as asked.
+    search_query_rewrite: bool = False
 
     # Optimization settings — consumed by scripts/auto_optimization_trigger.py
     enable_auto_optimization: bool = True
@@ -279,7 +292,35 @@ config_dict = config.to_dict()
   deterministic fallback when GLiNER misses or is unavailable
 - Rule-based modality (`_classify_modality`) and generation-type (`_classify_generation_type`) classification
 - `SIMPLE_ROUTE_MAP[(modality, generation_type)]` direct dispatch for simple queries
-- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage)
+- Sources: a tenant's sources are the types of its servable profiles, in `ROUTER_SOURCES` order
+  (`video`, `image`, `audio`, `document`, `code`, `wiki`), from `served_sources(config_manager,
+  tenant_id)` (`sources_of_profiles(profiles)` over profiles already read); the router labels and
+  the orchestrator's planning both read them. Each source has one
+  retrieval agent (`RETRIEVAL_AGENT_OF_SOURCE`, inverted as `SOURCE_OF_AGENT`): `search_agent`,
+  `image_search_agent`, `audio_analysis_agent`, `document_agent`, `code_search_agent` and
+  `wiki_search_agent`; the last two run the search agent's search on the tenant's default `code` and
+  `wiki` profile
+- Router: the agent holds a `RouterBinding` (`set_router`: the GLiClass router client, the tenant's
+  sources with their `ROUTER_CRITERIA` text, the source adapter `(id, uri)`, the `bind`/`top2_floor`
+  thresholds calibrated with it, and the steps adapter `(id, uri)`). `_ask_router` sends the router one
+  request per query carrying the source question (when the router chooses the tenant's source) and the
+  steps question, each under its own adapter. The router decides the source (`decide_source`): a top probability at
+  or above `bind` binds that source (`bound`) and it is searched alone; otherwise the top source is
+  routed (`top2` when the second probability reaches `top2_floor`, else `unsure`) and the router's
+  next-ranked source other than the wiki is searched beside it (`source_searched_beside`). A tenant with one source routes there without the source question (`single_source`). With the
+  router off or no calibrated source adapter (`router_off`), or the router unable to answer
+  (`router_unavailable`, or `adapter_unavailable` on the service's 424 for either question's adapter), GLiNER and `MODALITY_KEYWORDS` decide among the tenant's
+  sources; with no signal it is the tenant's first source at zero confidence, which goes to the
+  orchestrator. GLiNER still decides the generation type
+- Steps: in the same request the gateway asks whether one search answers the query or it needs several
+  steps (`STEPS_INSTRUCTION`, `STEPS_CRITERIA` in `router_vocabulary.py`), under `__system__`'s active
+  `gateway_steps` adapter, or the router's base model when none is active. `steps_decision` is `several`
+  when that label has the higher probability, else `one`; `router_off` when the tenant turned the router
+  off or the deployment runs no gliclass service, and `router_unavailable` or `adapter_unavailable` when
+  the call fails. Only `several` makes a query complex; a tenant with one source is asked too
+- Several steps: a query the router judges to need several steps is routed to `search_plan_agent` when the tenant's fast path is on, one source was routed (not `both`) and no detailed report was asked for: the dispatcher searches it as typed in its routed source (the fast path's own search, with the sources searched beside it), then `SearchPlanAgent` reads what that found, the tenant's sources with `ROUTER_CRITERIA`, and the outcomes it remembered for similar requests, and in one LM call under `StructuredJSONAdapter` answers `wants` (`list` or `written`) and up to `MAX_PLANNED_SEARCHES` further searches, each a query and a source. The dispatcher runs those searches together, each as written, and fuses them with the first search by reciprocal rank (`fuse_hits`) under `results`. When `wants` is `written`, the wiki's hits beside the first search are fused in too and only hits an answer may cite are ranked (`fuse_hits(..., citable_only=True)`), so `results` holds up to `WIKI_BESIDE_TOP_K` more hits, every one read by the writer. An item several searches returned appears once, as first met; when they found it at different text (two windows of one document), the hit carries each under `passages`. The reply's `plan` is `{status: planned, wants, searches: [{query, source, results_count | degraded}], refused}` (`refused`: searches in a source the tenant does not serve), or `{status: unavailable, reason}` with the first search's reply unchanged when the planner fails, answers outside its schema or overruns `SEARCH_PLAN_BUDGET_S`. Each plan is recorded on a `cogniverse.search_plan` span and its outcome in the agent's memory. When `wants` is `written`, `CitedAnswerAgent` writes the answer from the fused hits it may cite (`citable_hits`: every hit but the wiki index and a wiki page whose `origin` is not `saved`) in one LM call under `StructuredJSONAdapter`: sentences that each cite those hits by number, and `missing`, the part of the request the hits leave unanswered. The writer reads the first `ANSWER_ITEM_TEXT_CHARS` characters of each hit's text, or of each of its `passages`. A sentence that cites nothing, or a number outside the hits given, fails the answer (`UncitedAnswerError`). The reply's `written` is `{status: written, text, sentences: [{text, cites}], sources: [{n, source, id, title}], missing}`, `{status: unanswered, missing}` when the hits answer no part of the request or none of them may be cited, `{status: not_found}` when there are no hits (the writer is not called), or `{status: unavailable, reason}` with the hits unchanged when the writer fails, is uncited or overruns `CITED_ANSWER_BUDGET_S`. A non-empty `missing` gets one more plan, which reads it, one more set of searches and one more answer; an answer still missing a piece after that names it. A written reply's `answer` is the text, `Sources:` and each cited hit as `[n] [source] title`. Each reply the writer gives is recorded on a `cogniverse.cited_answer` span with its items and its `check`: `accepted`, or why the citation check rejected it. The quality monitor scores the writer on the accepted share, and a triggered optimization run gives it worked examples from those recorded answers.
+- Answer first: a one-search query that asks a question gets a written answer with no plan. In the same request the gateway asks whether the query is a question to answer or a description of items to find (`WANTS_INSTRUCTION`, `WANTS_CRITERIA`), under `__system__`'s active `gateway_wants` adapter, or the router's base model when none is active; `wants_decision` is `answer` when that label has the higher probability, else `items`, and the failure names of `steps_decision` otherwise. For `answer` on a query routed to its source's retrieval agent, the dispatcher fuses the routed search with the wiki's hits beside it under `results` and `CitedAnswerAgent` writes `written` from them. `SearchPlanAgent` plans further searches only for what that answer reports `missing` (one round, as in the several-steps lane), and `plan` is in the reply only then. A writer or planner failure leaves the hits, or the first answer, standing.
+- Returns `GatewayOutput` with `complexity`, `modality`, `generation_type`, `routed_to`, `confidence`, `fast_path_confidence_threshold`, `gliner_threshold`, `entity_extraction_failed` (True on a GLiNER outage), `router_decision` (None when the tenant serves no source), `router_probabilities`, `steps_decision`, `steps_several_probability`, `wants_decision` and `wants_answer_probability`; the `cogniverse.routing` span output adds `router_decision`, `router_adapter_id`, `router_probabilities`, `steps_decision`, `steps_adapter_id`, `steps_several_probability`, `wants_decision`, `wants_adapter_id` and `wants_answer_probability`
 - No circuit breaker in this class — GLiNER failures are handled by falling through to the keyword classifier,
   not by a circuit-breaker/retry wrapper
 
@@ -291,9 +332,12 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 
     Process:
     1. Extract entities with GLiNER (or keyword fallback)
-    2. Classify modality and generation_type from entity/keyword labels
-    3. Determine complexity via _is_complex()
-    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP or "orchestrator_agent")
+    2. Decide the modality with the router when one is bound, else from
+       entity/keyword labels; classify generation_type from the entities
+    3. Determine complexity via _is_complex() (a source the router did not bind is not
+       complex for its probability alone)
+    4. Return routing decision with target agent name (SIMPLE_ROUTE_MAP, "search_plan_agent"
+       for a several-step query searched first, or "orchestrator_agent")
     """
 ```
 
@@ -304,14 +348,13 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 #    — i.e. neither GLiNER nor the keyword fallback could classify the query
 # 2. modality == "both" (entities/keywords span more than one modality)
 # 3. generation_type == "detailed_report" (always needs search -> analysis -> report)
-# 4. Query contains an analysis/synthesis verb (analyze, compare, summarize, evaluate, ...)
-# 5. Query contains a multi-step marker (then, after that, first...next, ...)
-# 6. Query has multiple clauses (3+ commas or 2+ "and")
+# 4. steps_decision == "several" (the router judged the query to need several steps)
+# 5. The tenant's fast path is off (enable_fast_path False)
 ```
 
 **Performance**:
 
-- No LLM call — GLiNER (or keyword fallback) only, targeting <100ms
+- No LLM call — GLiNER (or keyword fallback) and one router request answering two questions
 - `fast_path_confidence_threshold`: 0.4 (on `GatewayDeps`, configurable)
 - Simple queries route directly via `SIMPLE_ROUTE_MAP`; complex queries go to `OrchestratorAgent`
 
@@ -320,10 +363,50 @@ async def _process_impl(self, input: GatewayInput) -> GatewayOutput:
 | Modality | raw_results | summary | detailed_report |
 |---|---|---|---|
 | video | `search_agent` | `summarizer_agent` | `detailed_report_agent` |
-| text | `search_agent` | `summarizer_agent` | `detailed_report_agent` |
-| audio | `audio_analysis_agent` | `summarizer_agent` | `detailed_report_agent` |
 | image | `image_search_agent` | `summarizer_agent` | `detailed_report_agent` |
+| audio | `audio_analysis_agent` | `summarizer_agent` | `detailed_report_agent` |
 | document | `document_agent` | `summarizer_agent` | `detailed_report_agent` |
+| code | `code_search_agent` | `summarizer_agent` | `detailed_report_agent` |
+| wiki | `wiki_search_agent` | `summarizer_agent` | `detailed_report_agent` |
+
+**Simple-path reply** (`AgentDispatcher._execute_gateway_task`): the routed agent's reply is the
+gateway's reply (`agent` is `gateway_agent`), with that reply again under `downstream_result` and the
+triage under `gateway`. A query routed to a search source other than the wiki is also searched in the
+sources beside it that the tenant serves (`served_sources`): the paired source, which is the
+router's next-ranked source when the router did not bind the routed one, then the wiki.
+
+- A `raw_results` query runs the searches beside the routed one at the same time as it, each held to
+  the tenant's grounding search budget (`answer_grounding_search_timeout_seconds`). A routed search
+  that fails raises once the searches beside it are cancelled. A search beside it that fails or
+  overruns the budget leaves `{"degraded": "<source> search failed: <Type>: <message>"}` or
+  `{"degraded": "<source> search timed out after <budget> s"}`, logged as a warning, and the routed
+  hits unchanged.
+  - The paired source's reply is under `searched_with` as `{"source": "<source>", ...its reply}`, and
+    its hits are merged into the reply's (`interleave_hits`): `results` alternates rank by rank between
+    the routed hits and the paired hits (routed 1, paired 1, routed 2, ...; the longer list continues
+    once the shorter runs out) up to `top_k`, each hit tagged with `source` and the `span_id` of the
+    search that returned it, and `results_count` and `message` (`Found N results for '<query>'`, or
+    `No results found for '<query>'`) count the merged list. A degraded paired search leaves the routed reply as it is, with `searched_with`
+    `{"source": "<source>", "degraded": ...}`.
+  - The wiki's top three hits are under `wiki`: `{"agent": "wiki_search_agent", "profile", "results",
+    "results_count"}` in the search's own hit shape, or the degraded form. The wiki search beside the
+    routed one, like a wiki search a plan adds, finds only the pages an answer may cite
+    (`CITABLE_WIKI_FILTERS`: `origin` `saved`), so the index page and filed replies never take a
+    slot; a query routed to the wiki searches every page, ranked as every wiki search ranks them:
+    the pages saved on purpose first, then filed replies, then the index page.
+
+  The stamped `answer` (and the saved conversation turn) lists the merged hits, each after its
+  `[<source>]`, then `Partial results: <reason>.` for a degraded paired search, then the wiki section;
+  the wiki auto-file hook files a written answer only (`written.text` with the ids of the items it
+  cites), never the listed hits. Before filing, the router service's base model is asked `SUPPORT_INSTRUCTION`
+  (`SUPPORT_CRITERIA`, `SUPPORT_TEXT` in `router_vocabulary.py`) of each sentence beside each item it
+  cites.
+- A summary or report grounds on the routed source and the sources beside it (`detected_modalities`
+  is `[<source>, <paired source>, "wiki"]`, each only when served) and carries neither block.
+
+A query routed to the wiki, a query whose source the router bound for a tenant without a wiki, a
+tenant that serves neither the paired source nor a wiki, and an orchestrated query get the routed
+reply alone.
 
 ---
 
@@ -423,6 +506,9 @@ iterables are rejected at the routing boundary.
 
 `routing/dspy_routing_signatures.py` hosts the DSPy `Signature` classes these modules use, plus
 `create_routing_signature(complexity_level)` and `validate_signature_output()` helpers.
+`QueryReformulationSignature` and `UnifiedExtractionReformulationSignature` type `query_variants` as
+`List[Dict[str, str]]` and `entities`/`relationships` as `List[Dict[str, Any]]`; a list the adapter
+cannot parse is a malformed answer (`schema_refused`).
 
 ---
 
@@ -484,7 +570,7 @@ def predict_benefit(self, fusion_context: Dict[str, float]) -> float:
     """
 ```
 
-`quality_monitor.py` (`libs/evaluation/cogniverse_evaluation/`) is the actual runtime consumer of
+`quality_monitor.py` (`libs/runtime/cogniverse_runtime/`) is the actual runtime consumer of
 `TrainingDecisionModel`; it consults the model only once trained, and leaves the threshold verdicts
 standing while it is not.
 
@@ -514,19 +600,29 @@ can override the individual threshold kwargs.
 
 `routing/annotation_queue.py`'s `AnnotationQueue(redis, key_prefix=..., clock=...)` tracks requests
 through `pending -> assigned -> completed` states in Redis, so every runtime process serves the same
-queue: each request is a hash, one sorted set per status indexes them, and every transition runs in
-one Lua script that checks the current status first. Its methods are coroutines: `enqueue`,
-`enqueue_batch` (all or none; `AnnotationQueueFullError` past `max_open` pending plus assigned
-requests), `get`, `assign`, `begin_completion` / `finish_completion` / `abandon_completion` (a claim
-that lets exactly one of concurrent completions persist a label; `complete` runs both steps),
-`snapshot(limit)` (statistics and the first `limit` pending, assigned and expired requests, read in one
+queue. Every request belongs to one tenant: `for_tenant(tenant_id)` (simple or `org:tenant` form,
+`ValueError` when malformed) gives the tenant's `TenantAnnotationQueue`, which reads and moves only
+that tenant's requests — a span of another tenant is not found — and `delete_tenant(tenant_id)`
+marks a tenant deleted and removes every request of it, returning how many. The mark
+(`<key_prefix>:deleted-tenant:<tenant>`) is set in the script that removes the first batch and read in
+the enqueue script, so from then on `enqueue_batch` raises `AnnotationTenantDeletedError` and writes
+nothing; `clear_tenant_deleted(tenant_id)` removes it (False when the tenant was not marked). Each tenant's requests live under keys of
+their own (`<key_prefix>:tenant:<tenant>:...`): each request is a hash, one sorted set per status
+indexes them, and every transition runs in one Lua script that checks the current status first, so a
+tenant's reads never touch another tenant's entries. The tenant queue's methods are coroutines:
+`enqueue`, `enqueue_batch` (all or none; `ValueError` for a request naming no tenant or another
+tenant, `AnnotationQueueFullError` past `max_open` pending plus assigned requests of the tenant),
+`get`, `assign`, `begin_completion` / `finish_completion` / `abandon_completion` (a claim that lets
+exactly one of concurrent completions persist a label; `complete` runs both steps), `snapshot(limit)`
+(the tenant's statistics and its first `limit` pending, assigned and expired requests, read in one
 script that first expires assigned requests past their deadline and removes finished requests past
 `retention_seconds`) and `statistics`. A Redis failure raises `AnnotationQueueUnavailableError`.
+`AnnotationAgent` stamps its tenant on every request it identifies.
 Enqueued timestamps must include a timezone offset and are normalized to UTC;
 assignment, deadline, and completion timestamps are also stored in UTC. `assign(..., sla_hours=None)`
 uses the priority default, while an explicit value, including `0`, is honored.
 `routing/annotation_storage.py`'s `AnnotationStorage` persists completed annotations under a
-per-agent-type Phoenix annotation name (`{agent_type}_annotation`; routing keeps `routing_annotation`,
+per-agent-type Phoenix annotation name (`review_annotation_name(agent_type)`, i.e. `{agent_type}_annotation`; routing keeps `routing_annotation`,
 and `RoutingAnnotationStorage` remains as an alias);
 `routing/orchestration_annotation_storage.py`'s `OrchestrationAnnotationStorage` does the same for
 orchestration-workflow-level annotations, under `ORCHESTRATION_ANNOTATION_NAME`
@@ -747,7 +843,7 @@ There is no pluggable "strategy" class hierarchy (no `GLiNERStrategy`/`LLMStrate
 
 | Decision | Component | Mechanism | LLM call? |
 |---|---|---|---|
-| Simple vs. complex query | `GatewayAgent._is_complex` | Rule-based (confidence threshold, modality, generation type, keyword/clause heuristics) | No |
+| Simple vs. complex query | `GatewayAgent._is_complex` | Confidence threshold, modality, generation type, and the router's one-search-or-several-steps judgement | No |
 | Simple-query target agent | `SIMPLE_ROUTE_MAP` | Static `(modality, generation_type) -> agent name` lookup | No |
 | Backend search profile | `ProfileSelectionAgent` | DSPy `ChainOfThought` with a keyword/word-count heuristic fallback | Yes (fallback: no) |
 | Backend search profile (learned) | `ProfilePerformanceOptimizer` | XGBoost model trained on Phoenix evaluation data (query features → best profile by NDCG) | No |
@@ -991,8 +1087,10 @@ breaker-open state.
 ```python
 # GatewayAgent classification:
 # - No modality signal at all (confidence < fast_path_confidence_threshold) -> complexity=="complex"
-# - "both" modality, detailed_report generation_type, or analysis/multi-step language -> complexity=="complex"
-# A "complex" classification routes to OrchestratorAgent rather than guessing a target agent.
+# - "both" modality, detailed_report generation_type, or steps_decision "several" -> complexity=="complex"
+# A "complex" classification routes to OrchestratorAgent rather than guessing a target agent,
+# except a several-step query in one source on the fast path, which is searched as typed and
+# planned from its results (routed_to == "search_plan_agent").
 ```
 
 ### Monitoring
@@ -1107,7 +1205,7 @@ For detailed information on related modules:
 
 **Key Takeaways**:
 
-- `GatewayAgent` never calls an LLM; complexity is decided by rule-based thresholds and keyword heuristics
+- `GatewayAgent` never calls an LLM; complexity is decided by thresholds and the router's several-steps judgement
 - `OrchestratorAgent`'s iterative retrieval loop — not `QueryEnhancementAgent` — owns `ComposableQueryAnalysisModule`
 - There is no in-process per-modality cache, GRPO loop, or confidence calibrator in this module today
 - Routing/orchestration quality improves via an offline annotation + XGBoost + DSPy-recompilation pipeline, not

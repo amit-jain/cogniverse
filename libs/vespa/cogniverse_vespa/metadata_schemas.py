@@ -191,6 +191,8 @@ def create_adapter_registry_schema() -> Schema:
         adapter_uri: Cloud storage URI (s3://, gs://, hf://, file://)
         status: Adapter status - "active", "inactive", "deprecated" (fast-search)
         is_active: Boolean (0/1) for quick active adapter lookup (fast-search)
+        activated_at_ns: Epoch nanoseconds of the last activation; the newest
+            active adapter is the one served
         metrics: JSON string with training metrics
         training_config: JSON string with training configuration
         experiment_run_id: MLflow experiment run ID

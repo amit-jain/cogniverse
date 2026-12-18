@@ -31,10 +31,16 @@ RUNTIME_REPOS_BY_BACKEND = {
 # The web client: a Node server and the built browser client, one image for
 # every backend.
 WEB_REPO = "cogniverse/web"
+# The trainer images an argo.optimization.gpuRun step can run, keyed by the
+# repository its values name: the runtime and finetuning packages on the
+# ROCm torch the base image ships. Built when the deploy enables gpuRun.
+TRAINER_BUILDS = {"cogniverse/finetuning-rocm": "deploy/finetuning/Dockerfile"}
 # GLiNER sidecar — backend-agnostic CPU-only NER server. Its
 # chart image uses pullPolicy: Never, so k3d must have it built+imported or
 # the pod ErrImageNeverPulls on a fresh deploy. One image, all backends.
 GLINER_REPO = "cogniverse/gliner"
+# The inference service that serves the chat model in-cluster.
+LLM_STUDENT_SERVICE = "vllm_llm_student"
 # Optional embedder sidecars — each backs a real opt-in feature (acoustic
 # search, face re-ID, text-to-video retrieval). Built only when their
 # inference.<svc>.enabled resolves true in the deploy values, so a default
@@ -73,9 +79,21 @@ _VLLM_AUDIO_BUILD = (
     "deploy/vllm_audio/Dockerfile",
     ".",
 )
+# The GLiClass router carries the torch build of its device: the slim CPU
+# wheel, or the official ROCm userspace on the GPU.
+_ROUTER_BUILD = (
+    {
+        "cpu": "cogniverse/gliclass",
+        "cuda": "cogniverse/gliclass-cuda",
+        "rocm": "cogniverse/gliclass-rocm",
+    },
+    "deploy/gliclass/Dockerfile",
+    ".",
+)
 DEVICE_IMAGE_BUILDS = {
     "vllm_asr": _VLLM_AUDIO_BUILD,
     "vllm_omni_embed": _VLLM_AUDIO_BUILD,
+    "gliclass": _ROUTER_BUILD,
 }
 # colpali and the DenseOn dense embedder are served by stock vLLM, not
 # built here:
@@ -103,7 +121,9 @@ IMAGE_DOCKERFILES = {
     "gliner": "deploy/gliner/Dockerfile",
     "clap_embed": "deploy/clap_embed/Dockerfile",
     "face_embed": "deploy/face_embed/Dockerfile",
+    "gliclass": "deploy/gliclass/Dockerfile",
     "vllm_audio": "deploy/vllm_audio/Dockerfile",
+    "finetuning": "deploy/finetuning/Dockerfile",
 }
 
 # Build context of each image that does not build from the repository root.
@@ -150,8 +170,23 @@ IMAGE_INPUT_PATHS = {
         "libs/cli/cogniverse_cli/modal_inference/servers/face.py",
         ".dockerignore",
     ),
+    "gliclass": (
+        IMAGE_DOCKERFILES["gliclass"],
+        "deploy/gliclass/requirements.txt",
+        "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
+        ".dockerignore",
+    ),
     "vllm_audio": (
         IMAGE_DOCKERFILES["vllm_audio"],
+        ".dockerignore",
+    ),
+    "finetuning": (
+        IMAGE_DOCKERFILES["finetuning"],
+        *_APP_WORKSPACE_INPUTS,
+        "libs/runtime",
+        "libs/finetuning",
+        "configs/schemas",
+        "configs/config.json",
         ".dockerignore",
     ),
 }
@@ -387,14 +422,40 @@ def _component_enabled(values: dict, component: str) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True
 
 
+def _gpu_run_trainer_repository(values: dict) -> str | None:
+    """The trainer repository a deployed GPU run names, or None when none is
+    deployed; one without a build is refused. A GPU run deploys, as the chart's
+    ``cogniverse.gpuRunEnabled`` renders it, when ``argo.optimization.gpuRun``
+    is enabled and the gliclass service whose model cache it reads runs in the
+    cluster."""
+    argo = values.get("argo") or {}
+    gpu_run = (argo.get("optimization") or {}).get("gpuRun") or {}
+    router = (values.get("inference") or {}).get("gliclass") or {}
+    if (
+        argo.get("enabled") is not True
+        or gpu_run.get("enabled") is not True
+        or router.get("enabled") is not True
+        or router.get("externalUrl")
+    ):
+        return None
+    repository = (gpu_run.get("image") or {}).get("repository")
+    if repository not in TRAINER_BUILDS:
+        raise RuntimeError(
+            f"argo.optimization.gpuRun.image.repository {repository!r} has no "
+            f"trainer build; the trainer builds are {sorted(TRAINER_BUILDS)}"
+        )
+    return repository
+
+
 def _app_image_tags(
     project_root: Path,
     torch_backend: str,
     values_files: list[Path] | None,
     versions: dict[str, str],
 ) -> dict[str, str]:
-    """The runtime image and the web image when enabled, keyed by image
-    family, mapped to the tag the deploy renders."""
+    """The runtime image, the web image when enabled and the trainer when
+    ``argo.optimization.gpuRun`` is enabled, keyed by image family, mapped to
+    the tag the deploy renders."""
     values = _merged_values(project_root, values_files)
     tags = {
         "runtime": _dev_tag(
@@ -403,6 +464,9 @@ def _app_image_tags(
     }
     if _component_enabled(values, "web"):
         tags["web"] = _dev_tag(WEB_REPO, versions["web"])
+    trainer = _gpu_run_trainer_repository(values)
+    if trainer is not None:
+        tags["finetuning"] = _dev_tag(trainer, versions["finetuning"])
     return tags
 
 
@@ -462,8 +526,8 @@ def device_image_services(
     image, mapped to the device they run on.
 
     A service pointed at an upstream image is not built. One pointed at
-    another device's repository is refused: that image derives from the wrong
-    vLLM build for the pod's device.
+    another device's repository is refused: that image is built for another
+    device than the pod's.
     """
     inference = _merged_inference(project_root, values_files)
     first_party = first_party_services(project_root, values_files)
@@ -507,6 +571,18 @@ def _image_family_for_dockerfile(dockerfile: str) -> str:
     )
 
 
+def _workspace_build_args(
+    image: str, torch_backend: str, versions: dict[str, str]
+) -> list[str]:
+    """Build args of an image built from the workspace packages: the version
+    hatch-vcs stamps them with and, for the runtime, the torch backend (the
+    trainer's base image fixes its own)."""
+    args = ["--build-arg", f"SETUPTOOLS_SCM_PRETEND_VERSION={versions[image]}"]
+    if image == "runtime":
+        args = ["--build-arg", f"TORCH_BACKEND={torch_backend}", *args]
+    return args
+
+
 def _resolved_builds(
     project_root: Path,
     torch_backend: str,
@@ -531,12 +607,7 @@ def _resolved_builds(
         build_args = (
             []
             if image == "web"
-            else [
-                "--build-arg",
-                f"TORCH_BACKEND={torch_backend}",
-                "--build-arg",
-                f"SETUPTOOLS_SCM_PRETEND_VERSION={versions[image]}",
-            ]
+            else _workspace_build_args(image, torch_backend, versions)
         )
         builds.append(
             (tag, IMAGE_DOCKERFILES[image], image_build_context(image), build_args)
@@ -691,6 +762,7 @@ def build_images(
     torch_backend: str | None = None,
     values_files: list[Path] | None = None,
     versions: dict[str, str] | None = None,
+    families: frozenset[str] | None = None,
 ) -> list[str]:
     """Build absent cogniverse-owned images under their input-derived tags.
 
@@ -706,9 +778,13 @@ def build_images(
     passing the overlays helm receives is what brings an enabled sidecar into
     the build; omitting them builds the chart-default set only. The PyLate
     image is shared by colbert_pylate and code_colbert_pylate and builds once.
-    Whisper and EmbeddingGemma 2 build the ``DEVICE_IMAGE_BUILDS`` image for
-    their device. ColPali
+    Whisper, EmbeddingGemma 2 and the GLiClass router build the
+    ``DEVICE_IMAGE_BUILDS`` image for their device. ColPali
     and DenseOn are served by stock vLLM and pulled directly.
+
+    The trainer image builds when ``argo.optimization.gpuRun`` is enabled.
+    ``families`` limits the build, and the returned tags, to those image
+    families (``IMAGE_DOCKERFILES`` keys).
 
     Raises when those values enable a first-party (``cogniverse/*``) service
     that has no ``LOCAL_IMAGE_BUILDS`` spec, rather than leaving its pod to
@@ -716,7 +792,11 @@ def build_images(
     """
     backend = torch_backend or detect_torch_backend()
     resolved = _resolved_versions(project_root, versions)
-    builds = _resolved_builds(project_root, backend, values_files, resolved)
+    builds = [
+        build
+        for build in _resolved_builds(project_root, backend, values_files, resolved)
+        if families is None or _image_family_for_dockerfile(build[1]) in families
+    ]
     with _image_cache_lock("build"):
         host_inventory = subprocess.run(
             ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
@@ -770,6 +850,10 @@ def dev_image_set_values(
     }
     if "web" in app_images:
         overrides["web.image.tag"] = _docker_tag(resolved["web"])
+    if "finetuning" in app_images:
+        overrides["argo.optimization.gpuRun.image.tag"] = _docker_tag(
+            resolved["finetuning"]
+        )
     overrides["inference.gliner.image.tag"] = _docker_tag(resolved["gliner"])
     for svc in enabled_sidecars(project_root, values_files):
         _, dockerfile, _ = LOCAL_IMAGE_BUILDS[svc]
@@ -964,15 +1048,16 @@ def prune_superseded_images(
 
 
 def _read_third_party_images(
-    values_files: Sequence[Path], skip_llm: bool = False
+    values_files: Sequence[Path], skip_llm_student: bool = False
 ) -> list[str]:
     """Read third-party image references from a set of Helm values files.
 
     The files merge in helm's own order (chart defaults first, each overlay on
     top), so an image declared only in the chart defaults resolves the same way
-    here as it does at install. Walks top-level vespa/phoenix/minio/llm.builtin
-    and every enabled ``inference.<svc>`` block including device-specific
-    overrides.
+    here as it does at install. Walks top-level vespa/phoenix/minio, the
+    semantic router, and every enabled ``inference.<svc>`` block including
+    device-specific overrides. ``skip_llm_student`` leaves out the chat-model
+    student, for a deploy that disables it outside the values files.
     """
     values: dict = {}
     for values_file in values_files:
@@ -1011,16 +1096,15 @@ def _read_third_party_images(
         _add_image(semantic_router.get("envoy", {}).get("image"))
         _add_image(semantic_router.get("router", {}).get("image"))
 
-    if not skip_llm:
-        _add_image(values.get("llm", {}).get("builtin", {}).get("image"))
-
     # Mirror the chart's image-resolution order:
     # imagesByDevice[device] -> image
     inference = values.get("inference", {}) or {}
-    for svc_cfg in inference.values():
+    for svc_name, svc_cfg in inference.items():
         if not isinstance(svc_cfg, dict):
             continue
         if svc_cfg.get("enabled") is False:
+            continue
+        if skip_llm_student and svc_name == LLM_STUDENT_SERVICE:
             continue
         device = svc_cfg.get("device")
         by_device = svc_cfg.get("imagesByDevice") or {}
@@ -1042,7 +1126,7 @@ def pull_and_import_third_party(
     cluster_name: str,
     values_files: Sequence[Path],
     *,
-    skip_llm: bool = False,
+    skip_llm_student: bool = False,
 ) -> None:
     """Pull third-party images locally and import into k3d.
 
@@ -1050,7 +1134,7 @@ def pull_and_import_third_party(
     hardcoding them. This avoids slow in-cluster pulls that cause
     pod startup timeouts.
     """
-    images = _read_third_party_images(values_files, skip_llm=skip_llm)
+    images = _read_third_party_images(values_files, skip_llm_student=skip_llm_student)
     if not images:
         return
 

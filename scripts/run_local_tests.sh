@@ -13,15 +13,6 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-# Check if Ollama is running (for LLM tests)
-if curl -s http://localhost:11434/api/tags > /dev/null 2>&1; then
-    echo -e "${GREEN}✓ Ollama is running${NC}"
-    OLLAMA_AVAILABLE=1
-else
-    echo -e "${YELLOW}⚠ Ollama is not running - some tests will be skipped${NC}"
-    OLLAMA_AVAILABLE=0
-fi
-
 # Check for GLiNER models
 python -c "from gliner import GLiNER" > /dev/null 2>&1
 if [ $? -eq 0 ]; then
@@ -38,10 +29,6 @@ echo ""
 
 # Build marker expression based on available services
 MARKERS="not benchmark"  # Exclude benchmark by default
-
-if [ $OLLAMA_AVAILABLE -eq 0 ]; then
-    MARKERS="$MARKERS and not requires_ollama"
-fi
 
 if [ $GLINER_AVAILABLE -eq 0 ]; then
     MARKERS="$MARKERS and not requires_gliner"

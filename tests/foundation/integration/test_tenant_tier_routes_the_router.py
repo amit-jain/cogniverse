@@ -52,6 +52,9 @@ pytestmark = pytest.mark.integration
 SR_CONFIG = Path(__file__).resolve().parent / "_sr_stack" / "sr-config.yaml"
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
+# The recipe the ``auto`` alias enters on.
+AUTO_RECIPE = "default"
+
 TENANT_ID = "tierjoin:production"
 CREATED_AT = 1757000000000
 PROMPT = "summarise this paragraph"
@@ -67,7 +70,7 @@ def _decisions_by_tier() -> dict[str, dict]:
     actually loaded instead of being restated as a literal here.
     """
     config = yaml.safe_load(SR_CONFIG.read_text())
-    routing = config["routing"]
+    (routing,) = [r for r in config["recipes"] if r["name"] == AUTO_RECIPE]
     role_by_group = {
         subject["name"]: binding["role"]
         for binding in routing["signals"]["role_bindings"]
@@ -76,15 +79,12 @@ def _decisions_by_tier() -> dict[str, dict]:
     }
     by_tier: dict[str, dict] = {}
     for decision in routing["decisions"]:
-        conditions = decision["rules"]["conditions"]
-        roles = {c["name"] for c in conditions if c["type"] == "authz"}
-        # The tier's own decision is the one gated on the tier alone; the
-        # content-gated siblings need a classifier verdict this prompt does
-        # not carry.
-        if len(conditions) != 1 or not roles:
-            continue
-        (role,) = roles
-        tier = next(g for g, r in role_by_group.items() if r == role)
+        # Every decision is gated on one tier and nothing else.
+        (condition,) = decision["rules"]["conditions"]
+        assert condition["type"] == "authz"
+        role = condition["name"]
+        (tier,) = [g for g, r in role_by_group.items() if r == role]
+        assert tier not in by_tier
         model_ref = decision["modelRefs"][0]
         by_tier[tier] = {
             "decision": decision["name"],
@@ -249,8 +249,10 @@ def _route_one_completion(
     """One completion through the production seam, answered in process only
     from ``in_process_cache``.
 
-    Returns the stub's reflection and the router's own account of the
-    response: the path it was served from, the cache-hit flag and the decision.
+    Returns the stub's reflection and both ends of the exchange with the
+    router: the identity headers the request carried, and the router's own
+    account of the response - the path it was served from and the recipe,
+    decision and model it selected.
     """
     endpoint = LLMEndpointConfig(model="openai/auto", api_base="http://unused:1/v1")
     with routed_lm_context_for(
@@ -260,14 +262,17 @@ def _route_one_completion(
         lm.response_cache = in_process_cache
         out = lm(prompt)
         headers = lm.history[-1]["response"]._hidden_params["additional_headers"]
+        sent = dict(lm.kwargs["extra_headers"])
     item = out[0] if isinstance(out, list) else out
     content = (
         item.get("text") or item.get("content") if isinstance(item, dict) else item
     )
     return json.loads(content), {
+        "sent": sent,
         "response_path": headers["llm_provider-x-vsr-response-path"],
-        "cache_hit": headers.get("llm_provider-x-vsr-cache-hit"),
+        "recipe": headers["llm_provider-x-vsr-selected-recipe"],
         "decision": headers["llm_provider-x-vsr-selected-decision"],
+        "model": headers["llm_provider-x-vsr-selected-model"],
     }
 
 
@@ -325,33 +330,40 @@ async def test_the_stored_tier_decides_the_router(tier_stack, tier_events):
         for index in range(len(tiers))
     ]
 
+    # What reached the backend: the tier's model and reasoning flag, the
+    # prompt, and neither identity header - the router drops them.
     assert [
         {
-            "tier": reflection["routing_headers"]["x-authz-user-groups"],
             "model": reflection["served_model"],
             "reasoning": reflection["reasoning"],
-            "user_id": reflection["routing_headers"]["x-authz-user-id"],
+            "identity": {
+                name: value
+                for name, value in reflection["routing_headers"].items()
+                if name.startswith("x-authz-")
+            },
             "echo": reflection["echo"],
         }
         for reflection in reflections
     ] == [
         {
-            "tier": tier,
             "model": expected_by_tier[tier]["model"],
             "reasoning": expected_by_tier[tier]["reasoning"],
-            "user_id": TENANT_ID,
+            "identity": {},
             "echo": prompt,
         }
         for tier, prompt in zip(tiers, prompts)
     ]
 
-    # The router's response headers: every leg names its tier's decision, and
-    # only the repeated first request comes from the cache.
+    # Both ends of the exchange with the router: every leg carries the stored
+    # tier and the tenant identity and is answered with its tier's decision,
+    # and only the repeated first request comes from the cache.
     assert served == [
         {
+            "sent": {"x-authz-user-id": TENANT_ID, "x-authz-user-groups": tier},
             "response_path": "cache" if index == cached_leg else "upstream",
-            "cache_hit": "true" if index == cached_leg else None,
+            "recipe": AUTO_RECIPE,
             "decision": expected_by_tier[tier]["decision"],
+            "model": expected_by_tier[tier]["model"],
         }
         for index, tier in enumerate(tiers)
     ]
@@ -456,8 +468,10 @@ async def test_a_repeat_answered_in_process_never_reaches_the_router(
     assert deltas == [{"routed": 1, "cache_hits": 0}, {"routed": 0, "cache_hits": 0}]
     assert legs[0][0]["echo"] == IN_PROCESS_PROMPT
     assert legs[0][1] == {
+        "sent": {"x-authz-user-id": TENANT_ID, "x-authz-user-groups": tier},
         "response_path": "upstream",
-        "cache_hit": None,
+        "recipe": AUTO_RECIPE,
         "decision": _decisions_by_tier()[tier]["decision"],
+        "model": _decisions_by_tier()[tier]["model"],
     }
     assert legs[1] == legs[0]

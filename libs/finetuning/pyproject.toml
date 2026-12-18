@@ -10,7 +10,6 @@ authors = [
 ]
 
 dependencies = [
-    "cogniverse-sdk",
     "cogniverse-core",
     "cogniverse-agents",
     "cogniverse-synthetic",       # Reuse existing synthetic data generation
@@ -18,8 +17,8 @@ dependencies = [
     # Note: Uses telemetry provider abstraction, not direct Phoenix dependency
 
     # Fine-tuning core libraries
-    "peft==0.17.1",           # LoRA/PEFT adapters
-    "transformers==4.56.2",   # Hugging Face transformers
+    "peft==0.20.0",           # LoRA/PEFT adapters
+    "transformers==5.3.0",   # Hugging Face transformers
     "datasets==4.8.4",        # Dataset loading and processing
     "accelerate==1.13.0",      # Training acceleration
     "trl==1.1.0",            # DPO, PPO, RLHF trainers (SFTTrainer, DPOTrainer)
@@ -30,7 +29,10 @@ dependencies = [
     "scipy==1.17.1",
 
     # Embedding fine-tuning
-    "sentence-transformers==5.1.1",  # Contrastive learning for embeddings
+    "sentence-transformers==5.3.0",  # Contrastive learning for embeddings
+
+    # Zero-shot classifier routers (LoRA on GLiClass)
+    "gliclass==0.1.22",
 
     # Experiment tracking
     "mlflow==3.11.1",
@@ -46,7 +48,6 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-cogniverse-sdk = { workspace = true }
 cogniverse-core = { workspace = true }
 cogniverse-agents = { workspace = true }
 cogniverse-synthetic = { workspace = true }

@@ -221,7 +221,6 @@ PORTS = {
     "web": 51400,
     "phoenix": 51006,
     "otel_grpc": 51317,
-    "llm": 51434,
     "vllm_asr": 51998,
 }
 
@@ -461,39 +460,10 @@ def _refuse_release_larger_than_the_node(documents: list[dict]) -> None:
     """
     import re as _re
 
-    def _gib(value):
-        if not value:
-            return 0.0
-        text = str(value)
-        for suffix, scale in (("Gi", 1.0), ("Mi", 1 / 1024), ("Ki", 1 / 1024**2)):
-            if text.endswith(suffix):
-                return float(text[: -len(suffix)]) * scale
-        return float(text) / 1024**3
+    from tests.utils.release_memory import workload_requests_gib
 
-    requested = 0.0
-    for document in documents:
-        if not document or document.get("kind") not in {
-            "Deployment",
-            "StatefulSet",
-            "DaemonSet",
-        }:
-            continue
-        spec = document["spec"]["template"]["spec"]
-        replicas = document["spec"].get("replicas", 1) or 1
-        running = sum(
-            _gib(((c.get("resources") or {}).get("requests") or {}).get("memory"))
-            for c in spec.get("containers", [])
-        )
-        # A pod reserves max(largest init container, sum of run containers):
-        # init containers finish before the others start.
-        init = max(
-            [
-                _gib(((c.get("resources") or {}).get("requests") or {}).get("memory"))
-                for c in spec.get("initContainers", [])
-            ]
-            or [0.0]
-        )
-        requested += max(running, init) * replicas
+    by_workload = workload_requests_gib(documents)
+    requested = sum(by_workload.values())
 
     meminfo = Path("/proc/meminfo").read_text()
     total_kb = int(_re.search(r"MemTotal:\s+(\d+) kB", meminfo).group(1))
@@ -501,9 +471,11 @@ def _refuse_release_larger_than_the_node(documents: list[dict]) -> None:
     if requested > node_gib:
         raise RuntimeError(
             f"this release requests {requested:.2f}Gi of memory but the node has "
-            f"{node_gib:.2f}Gi, so it cannot schedule. Serving the chat models "
-            "from Modal returns 44Gi and is how this host fits: rerun with "
-            "COGNIVERSE_LLM_SERVING=modal."
+            f"{node_gib:.2f}Gi, so it cannot schedule. Largest requests: "
+            + ", ".join(
+                f"{name} {gib:g}Gi"
+                for name, gib in sorted(by_workload.items(), key=lambda kv: -kv[1])[:5]
+            )
         )
 
 
@@ -1033,7 +1005,6 @@ def deployed_stack(k3d_cluster):
         ("svc/cogniverse-web", f"{PORTS['web']}:4000"),
         ("svc/cogniverse-phoenix", f"{PORTS['phoenix']}:6006"),
         ("svc/cogniverse-phoenix", f"{PORTS['otel_grpc']}:4317"),
-        ("svc/cogniverse-llm", f"{PORTS['llm']}:11434"),
         ("svc/cogniverse-vllm-asr", f"{PORTS['vllm_asr']}:8000"),
     ]
     for svc, ports in pf_specs:
@@ -1088,7 +1059,6 @@ def deployed_stack(k3d_cluster):
         "web_url": f"http://localhost:{PORTS['web']}",
         "vespa_url": f"http://localhost:{PORTS['vespa_http']}",
         "phoenix_url": f"http://localhost:{PORTS['phoenix']}",
-        "llm_url": f"http://localhost:{PORTS['llm']}",
         "vllm_asr_url": f"http://localhost:{PORTS['vllm_asr']}",
     }
 

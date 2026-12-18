@@ -1,0 +1,64 @@
+{{- /*
+Mirrors the open router corpus's query sources from where each is published
+(the Hugging Face Hub or Zenodo) into MinIO on every install and upgrade, so
+the __system__ router adapter trains in the cluster, whose pods run
+Hub-offline. Idempotent: a source whose mirrored bytes already match its
+pinned sha256 is left as it is.
+*/}}
+{{- $gpuRunValues := .Values.argo.optimization.gpuRun }}
+{{- if and (include "cogniverse.gpuRunEnabled" .) (has "router-adapter" $gpuRunValues.modes) }}
+{{- $fullName := include "cogniverse.fullname" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullName }}-open-corpus-mirror
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: open-corpus-mirror
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: mirror
+        image: "{{ $gpuRunValues.image.repository }}:{{ $gpuRunValues.image.tag }}"
+        imagePullPolicy: {{ $gpuRunValues.image.pullPolicy }}
+        command:
+        - python
+        - -m
+        - cogniverse_finetuning.dataset.open_router_corpus
+        - --to
+        - {{ include "cogniverse.openCorpusUri" . | quote }}
+        - --cache-dir
+        - /tmp/open-router-corpus
+        env:
+        - name: HF_HOME
+          value: /tmp/hf-home
+        - name: MINIO_ENDPOINT
+          value: "http://{{ $fullName }}-minio:{{ .Values.minio.service.apiPort }}"
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $fullName }}-minio
+              key: rootUser
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $fullName }}-minio
+              key: rootPassword
+        # Measured peak 1.12 GiB RSS and 0.4 cores for a cold mirror of the
+        # twelve query sources; requests are that x1.25.
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1434Mi
+          limits:
+            cpu: "2"
+            memory: 1434Mi
+{{- end }}

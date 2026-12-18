@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Panel, useAction, useLoad } from './common';
+import { Alert, Panel, messageOf, useAction, useLoad } from './common';
 import { jsonText, parseJsonObject } from './forms';
 import { runtimeJson, seg } from './http';
 import { TenantChooser } from './tenants';
@@ -28,13 +28,52 @@ interface MemoryHealth {
 }
 
 const USER_MEMORIES = '_user_memories';
-const SYSTEM_SUGGESTIONS = [USER_MEMORIES, '_strategy_store'];
 /** The most memories the list route returns in one read. */
 const LIST_LIMIT = 200;
 const DEFAULT_LIMIT = 20;
 
+/** The namespace holding the strategies learned for ``agent``. */
+function strategyNamespace(agent: string): string {
+  return `_strategy_store_${agent}`;
+}
+
+/** The namespaces offered for the runtime's agents, in its order: the
+ * user's memories, then each agent's own namespace and its strategy
+ * namespace. */
+export async function loadNamespaceSuggestions(signal?: AbortSignal): Promise<string[]> {
+  let agents: string[];
+  try {
+    agents = (await runtimeJson<{ agents: string[] }>('/agents/', { signal })).agents;
+  } catch (error) {
+    throw new Error(`No namespace suggestions: the agent list could not be read: ${messageOf(error)}`);
+  }
+  return [USER_MEMORIES, ...agents.flatMap((agent) => [agent, strategyNamespace(agent)])];
+}
+
 function memoriesPath(tenant: string): string {
   return `/admin/tenant/${seg(tenant)}/memories`;
+}
+
+export function memoryStats(tenant: string, namespace: string, signal?: AbortSignal): Promise<MemoryStats> {
+  return runtimeJson<MemoryStats>(`${memoriesPath(tenant)}/stats?agent_name=${seg(namespace)}`, { signal });
+}
+
+export function memoryHealth(tenant: string, namespace: string, signal?: AbortSignal): Promise<MemoryHealth> {
+  return runtimeJson<MemoryHealth>(`${memoriesPath(tenant)}/health?agent_name=${seg(namespace)}`, { signal });
+}
+
+export function listMemories(
+  tenant: string,
+  namespace: string,
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<Memory[]> {
+  const params = new URLSearchParams({ agent_name: namespace, limit: String(limit) });
+  if (query) params.set('q', query);
+  return runtimeJson<{ memories: Memory[] }>(`${memoriesPath(tenant)}?${params}`, { signal }).then(
+    (body) => body.memories,
+  );
 }
 
 export function MemoryView() {
@@ -78,10 +117,19 @@ export function MemoryView() {
 }
 
 function NamespaceChooser({ namespace, onChoose }: { namespace: string; onChoose: (namespace: string) => void }) {
-  const agents = useLoad(
-    (signal) => runtimeJson<{ agents: string[] }>('/agents/', { signal }).then((body) => body.agents),
-    [],
-  );
+  const suggestions = useLoad(loadNamespaceSuggestions, []);
+  return <NamespaceForm namespace={namespace} suggestions={suggestions} onChoose={onChoose} />;
+}
+
+export function NamespaceForm({
+  namespace,
+  suggestions,
+  onChoose,
+}: {
+  namespace: string;
+  suggestions: { data?: string[]; error?: string };
+  onChoose: (namespace: string) => void;
+}) {
   const [draft, setDraft] = useState(namespace);
   return (
     <Panel title="Namespace">
@@ -95,15 +143,22 @@ function NamespaceChooser({ namespace, onChoose }: { namespace: string; onChoose
       >
         <label>
           Namespace
-          <input required list="memory-namespaces" value={draft} onChange={(e) => setDraft(e.target.value)} />
-          <datalist id="memory-namespaces">
-            {[...SYSTEM_SUGGESTIONS, ...(agents.data ?? [])].map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
+          <input
+            required
+            list={suggestions.data ? 'memory-namespaces' : undefined}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          {suggestions.data && (
+            <datalist id="memory-namespaces">
+              {suggestions.data.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          )}
         </label>
         <button type="submit">Show</button>
-        {agents.error && <Alert>Agent suggestions are unavailable: {agents.error}</Alert>}
+        {suggestions.error && <Alert>{suggestions.error}</Alert>}
       </form>
     </Panel>
   );
@@ -120,24 +175,10 @@ function Memories({
 }) {
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(DEFAULT_LIMIT);
-  const stats = useLoad(
-    (signal) =>
-      runtimeJson<MemoryStats>(`${memoriesPath(tenant)}/stats?agent_name=${seg(namespace)}`, { signal }),
-    [tenant, namespace],
-  );
-  const health = useLoad(
-    (signal) =>
-      runtimeJson<MemoryHealth>(`${memoriesPath(tenant)}/health?agent_name=${seg(namespace)}`, { signal }),
-    [tenant, namespace],
-  );
+  const stats = useLoad((signal) => memoryStats(tenant, namespace, signal), [tenant, namespace]);
+  const health = useLoad((signal) => memoryHealth(tenant, namespace, signal), [tenant, namespace]);
   const memories = useLoad(
-    (signal) => {
-      const params = new URLSearchParams({ agent_name: namespace, limit: String(limit) });
-      if (query) params.set('q', query);
-      return runtimeJson<{ memories: Memory[] }>(`${memoriesPath(tenant)}?${params}`, { signal }).then(
-        (body) => body.memories,
-      );
-    },
+    (signal) => listMemories(tenant, namespace, query, limit, signal),
     [tenant, namespace, query, limit],
   );
   const writable = stats.data?.writable ?? false;

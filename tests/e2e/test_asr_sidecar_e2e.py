@@ -1,5 +1,6 @@
 """Real ASR sidecar e2e — drives ``AudioProcessor`` remote path against
-the cluster's ``cogniverse-vllm-asr`` pod.
+the cluster's ``cogniverse-vllm-asr`` pod, each chunk heard first by the
+voice detector on ``cogniverse-clap-embed``.
 
 Replaces the in-tree ``ThreadingHTTPServer`` stub that mimicked vLLM's
 contract: this test hits the actual vLLM whisper deployment so model
@@ -7,7 +8,8 @@ behavior, multipart parsing, and OpenAI-compatible response handling
 are all exercised end-to-end.
 
 Requires:
-- ``cogniverse up`` running with ``inference.vllm_asr.enabled=true``.
+- ``cogniverse up`` running with ``inference.vllm_asr.enabled=true`` and
+  ``inference.clap_embed.enabled=true``.
 - ``kubectl`` reachable in PATH.
 
 Service exposure: the chart leaves ``cogniverse-vllm-asr`` as ClusterIP
@@ -17,18 +19,24 @@ Service exposure: the chart leaves ``cogniverse-vllm-asr`` as ClusterIP
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import socket
 import subprocess
 import time
-import wave
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import httpx
-import numpy as np
 import pytest
 
+from cogniverse_core.common.models.voice_detection import voice_detection_rule
+from cogniverse_core.common.models.whisper_transcription import (
+    pcm16_wav_samples,
+    split_for_whisper,
+)
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
 from tests.e2e.cluster import KUBECTL_CONTEXT
 
@@ -41,12 +49,12 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="session")
-def asr_sidecar_url():
-    """Open a kubectl port-forward to ``svc/cogniverse-vllm-asr`` so the
-    test can POST audio multipart at it."""
+@contextmanager
+def _forwarded(service: str, ready_path: str) -> Iterator[str]:
+    """A ``kubectl port-forward`` to ``service`` port 8000; yields its local
+    URL once ``ready_path`` answers 200."""
     if shutil.which("kubectl") is None:
-        pytest.fail("kubectl is required to reach the cluster ASR sidecar")
+        pytest.fail(f"kubectl is required to reach {service}")
 
     probe = subprocess.run(
         [
@@ -57,7 +65,7 @@ def asr_sidecar_url():
             "cogniverse",
             "get",
             "svc",
-            "cogniverse-vllm-asr",
+            service,
             "-o",
             "name",
         ],
@@ -67,7 +75,7 @@ def asr_sidecar_url():
     )
     if probe.returncode != 0:
         pytest.fail(
-            "cogniverse-vllm-asr service is absent from namespace cogniverse: "
+            f"{service} service is absent from namespace cogniverse: "
             f"{probe.stderr.strip()[:500]}"
         )
 
@@ -80,7 +88,7 @@ def asr_sidecar_url():
             "-n",
             "cogniverse",
             "port-forward",
-            "svc/cogniverse-vllm-asr",
+            f"svc/{service}",
             f"{local_port}:8000",
         ],
         stdout=subprocess.DEVNULL,
@@ -91,17 +99,16 @@ def asr_sidecar_url():
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
-                resp = httpx.get(f"{url}/v1/models", timeout=2.0)
+                resp = httpx.get(f"{url}{ready_path}", timeout=2.0)
                 if resp.status_code == 200:
                     break
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError):
                 pass
             time.sleep(1)
         else:
-            proc.terminate()
             pytest.fail(
-                f"port-forward to cogniverse-vllm-asr did not become reachable "
-                f"on {url} within 30s"
+                f"port-forward to {service} did not become reachable on {url} "
+                "within 30s"
             )
         yield url
     finally:
@@ -112,39 +119,50 @@ def asr_sidecar_url():
             proc.kill()
 
 
-def _silent_wav(path: Path, seconds: float = 1.0, sample_rate: int = 16000) -> None:
-    """Write a mono 16-bit WAV file of the requested duration. Whisper
-    accepts silence and returns an empty transcript with no error,
-    which is exactly what we want — the test asserts wiring + response
-    shape, not transcription accuracy."""
-    samples = np.zeros(int(sample_rate * seconds), dtype=np.int16)
-    with wave.open(str(path), "w") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(sample_rate)
-        wav.writeframes(samples.tobytes())
+@pytest.fixture(scope="session")
+def asr_sidecar_url():
+    with _forwarded("cogniverse-vllm-asr", "/v1/models") as url:
+        yield url
 
 
-def test_audio_processor_remote_against_cluster_sidecar(asr_sidecar_url, tmp_path):
-    """End-to-end: AudioProcessor(endpoint=...) → cluster vLLM ASR pod."""
-    audio_path = tmp_path / "silence.wav"
-    _silent_wav(audio_path, seconds=1.0)
+@pytest.fixture(scope="session")
+def voice_detector_url():
+    with _forwarded("cogniverse-clap-embed", "/health") as url:
+        yield url
+
+
+# 126 s of narration: five chunks of clear speech.
+SPEECH_CLIP = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "testset"
+    / "evaluation"
+    / "sample_videos"
+    / "v_-IMXSEIabMM.mp4"
+)
+MODEL = "openai/whisper-large-v3-turbo"
+
+
+def test_audio_processor_remote_against_cluster_sidecar(
+    asr_sidecar_url, voice_detector_url, tmp_path
+):
+    """End-to-end: ``AudioProcessor`` asks the cluster's voice detector about
+    each chunk of a narrated clip and transcribes all five on the cluster's
+    vLLM ASR pod."""
+    samples = pcm16_wav_samples(AudioProcessor._extract_audio_wav(SPEECH_CLIP))
+    chunks = split_for_whisper(samples)
     started = time.perf_counter()
 
     processor = AudioProcessor(
         logging.getLogger("test"),
-        model="openai/whisper-large-v3-turbo",
+        model=MODEL,
         language="en",
         endpoint=asr_sidecar_url,
+        voice_endpoint=voice_detector_url,
     )
-    transcript = processor.transcribe_audio(audio_path, output_dir=tmp_path)
+    transcript = processor.transcribe_audio(SPEECH_CLIP, output_dir=tmp_path)
     elapsed = time.perf_counter() - started
 
-    assert "error" not in transcript, (
-        f"remote transcription must succeed; got error: {transcript.get('error')!r}"
-    )
-    # AudioProcessor's remote transcript shape; the text, segments and
-    # language are what Whisper makes of one second of silence.
     assert set(transcript) == {
         "video_id",
         "video_path",
@@ -154,17 +172,42 @@ def test_audio_processor_remote_against_cluster_sidecar(asr_sidecar_url, tmp_pat
         "full_text",
         "segments",
         "transcription_time",
+        "voice_chunks",
         "dropped_chunks",
+        "voice_rule",
     }, transcript
+    assert transcript["voice_rule"] == voice_detection_rule(voice_detector_url, {})
+    assert len(chunks) == 5
+    assert transcript["voice_chunks"] == [
+        {
+            "chunk_index": chunk.index,
+            "start_s": chunk.start_s,
+            "end_s": chunk.end_s,
+            "heard": "speech",
+        }
+        for chunk in chunks
+    ]
     assert transcript["dropped_chunks"] == [], transcript
-    assert transcript["video_id"] == "silence"
-    assert transcript["video_path"] == str(audio_path)
-    assert isinstance(transcript["full_text"], str)
-    assert isinstance(transcript["segments"], list)
-    assert isinstance(transcript["duration"], (int, float)), transcript
-    assert transcript.get("language"), "language field must be populated"
-    assert transcript["model"] == "openai/whisper-large-v3-turbo", transcript
+    assert transcript["video_id"] == SPEECH_CLIP.stem
+    assert transcript["video_path"] == str(SPEECH_CLIP)
+    assert transcript["language"] == "en"
+    assert transcript["model"] == MODEL, transcript
+    assert transcript["duration"] == len(samples) / 16000
+    # Every chunk's words are in the transcript, timed inside the chunk.
+    for chunk in chunks:
+        inside = [
+            segment
+            for segment in transcript["segments"]
+            if chunk.start_s <= segment["start"] < chunk.end_s
+        ]
+        assert inside != [], chunk.index
+        assert all(
+            chunk.start_s <= segment["end"] <= chunk.end_s + 1e-6 for segment in inside
+        )
+    assert transcript["full_text"] == " ".join(
+        segment["text"] for segment in transcript["segments"]
+    )
     assert 0.0 <= transcript["transcription_time"] <= elapsed, transcript
 
-    written = tmp_path / "transcripts" / "silence_transcript.json"
-    assert written.exists(), "AudioProcessor must persist the transcript JSON to disk"
+    written = tmp_path / "transcripts" / f"{SPEECH_CLIP.stem}_transcript.json"
+    assert json.loads(written.read_text()) == transcript

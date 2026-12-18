@@ -45,7 +45,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_lm, pytest.mark.loca
 
 
 @pytest.fixture(scope="module", autouse=True)
-def configure_dspy(ensure_host_ollama):
+def configure_dspy(ensure_served_llms):
     lm = dspy.LM(
         resolve_prefixed_model(),
         api_base=resolve_base_url(),

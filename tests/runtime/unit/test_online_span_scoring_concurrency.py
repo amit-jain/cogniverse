@@ -21,7 +21,7 @@ import asyncio
 
 import pytest
 
-from cogniverse_evaluation.online_evaluator import OnlineEvaluator
+from cogniverse_runtime.online_evaluator import OnlineEvaluator
 from cogniverse_runtime.optimization_cli import (
     _ONLINE_EVAL_CONCURRENCY,
     _score_spans_bounded,

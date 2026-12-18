@@ -6,7 +6,9 @@ via ``httpx.ASGITransport`` and exercises the pure-helper classifiers.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 
 import httpx
 import pytest
@@ -19,6 +21,8 @@ from cogniverse_runtime.job_executor import (
     _execute_action,
     _is_pure_delivery,
 )
+from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
+from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)
@@ -304,6 +308,71 @@ async def test_deliver_to_wiki_server_error_raises():
             )
 
 
+def test_the_wiki_save_budget_covers_a_first_saves_schema_deploy():
+    assert je.WIKI_SAVE_TIMEOUT_S == 420.0
+    assert je.WIKI_SAVE_TIMEOUT_S == (
+        DEPLOY_REQUEST_TIMEOUT_S[1] + SCHEMA_CONVERGENCE_TIMEOUT_S
+    )
+
+
+async def _slow_wiki_save(monkeypatch, budget_s: float, answer_after_s: float):
+    saved = []
+    release = asyncio.Event()
+
+    async def answer_late(reader, writer):
+        saved.append(await reader.read(65536))
+        try:
+            await asyncio.wait_for(release.wait(), timeout=answer_after_s)
+        except asyncio.TimeoutError:
+            pass
+        body = b'{"slug": "weekly-1"}'
+        writer.write(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+            b"content-length: %d\r\nconnection: close\r\n\r\n%s" % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer_late, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(je, "WIKI_SAVE_TIMEOUT_S", budget_s)
+    try:
+        async with httpx.AsyncClient() as client:
+            await asyncio.wait_for(
+                je._deliver_to_wiki(
+                    client,
+                    f"http://127.0.0.1:{port}",
+                    "acme:acme",
+                    "weekly news",
+                    "FINAL RESULT",
+                ),
+                timeout=10.0,
+            )
+    finally:
+        release.set()
+        server.close()
+        await server.wait_closed()
+    return saved
+
+
+async def test_a_wiki_save_slower_than_a_plain_write_is_delivered(monkeypatch, caplog):
+    with caplog.at_level(logging.INFO, logger="cogniverse_runtime.job_executor"):
+        saved = await _slow_wiki_save(monkeypatch, budget_s=5.0, answer_after_s=0.5)
+
+    assert len(saved) == 1
+    assert saved[0].startswith(b"POST /wiki/save ")
+    assert [r.getMessage() for r in caplog.records] == [
+        "Delivered to wiki: slug=weekly-1"
+    ]
+
+
+async def test_a_wiki_save_past_its_budget_fails_the_delivery(monkeypatch):
+    started = time.monotonic()
+    with pytest.raises(httpx.ReadTimeout):
+        await _slow_wiki_save(monkeypatch, budget_s=0.3, answer_after_s=5.0)
+    assert 0.3 <= time.monotonic() - started < 3.0
+
+
 async def _call_agent_against(response_body: dict) -> str:
     app = FastAPI()
 
@@ -314,6 +383,47 @@ async def _call_agent_against(response_body: dict) -> str:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await je._call_agent(client, "http://test", "acme:acme", "find papers")
+
+
+def test_the_orchestrator_call_budget_covers_its_measured_latency():
+    assert je.ORCHESTRATOR_CALL_TIMEOUT_S == 480.0
+
+
+async def test_a_hung_orchestrator_fails_the_call_naming_the_timeout(
+    monkeypatch, caplog
+):
+    release = asyncio.Event()
+    accepted = []
+
+    async def never_answer(reader, writer):
+        accepted.append(await reader.read(65536))
+        await release.wait()
+        writer.close()
+
+    server = await asyncio.start_server(never_answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setattr(je, "ORCHESTRATOR_CALL_TIMEOUT_S", 0.3)
+    started = time.monotonic()
+    try:
+        with caplog.at_level(logging.ERROR, logger="cogniverse_runtime.job_executor"):
+            async with httpx.AsyncClient() as client:
+                with pytest.raises(httpx.ReadTimeout):
+                    await asyncio.wait_for(
+                        je._call_agent(client, url, "acme:acme", "find papers"),
+                        timeout=10.0,
+                    )
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        server.close()
+        await server.wait_closed()
+
+    assert accepted[0].startswith(b"POST /agents/orchestrator_agent/process ")
+    assert 0.3 <= elapsed < 3.0, elapsed
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Agent call to {url}/agents/orchestrator_agent/process failed: ReadTimeout('')"
+    ]
 
 
 async def test_call_agent_returns_message_field():

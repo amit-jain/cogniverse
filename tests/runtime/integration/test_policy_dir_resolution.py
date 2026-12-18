@@ -23,9 +23,9 @@ def _write_minimal_policy(path: Path) -> None:
         """
 network_policies:
   egress:
-    - host: localhost
-      port: 11434
-      comment: ollama
+    - host: cogniverse-vllm-llm-student
+      port: 8000
+      comment: chat LLM
   deny_all_other: true
 """,
         encoding="utf-8",

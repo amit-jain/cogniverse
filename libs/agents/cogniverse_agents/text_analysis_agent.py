@@ -30,10 +30,6 @@ from cogniverse_foundation.telemetry.context import request_trace_context
 
 logger = logging.getLogger(__name__)
 
-# Distinguishes "never successfully asked the registry" from a remembered
-# answer of None (no active adapter) in the outage-reuse path.
-_ADAPTER_UNKNOWN = object()
-
 # Default A2A metadata: seeds the persisted per-tenant AgentConfig on first
 # run and backs /health + /agent.json before any agent instance is warm.
 AGENT_NAME = "text_analysis_agent"
@@ -170,43 +166,17 @@ class TextAnalysisAgent(
         Closes the finetuning->inference loop: a LoRA adapter trained for this
         tenant's entity extraction is served by vLLM under its registry name, so
         returning that name makes analyze_text() run against the fine-tuned
-        model. No active adapter (the common case) → None → base model. A
-        registry OUTAGE reuses the last successful answer for this agent; only
-        an outage with no prior answer degrades to the base model (import
-        failures always do) rather than breaking agent construction.
+        model. No active adapter (the common case) → None → base model. The
+        lookup blocks, so the agent is built and analyze_text runs on a worker
+        thread; a registry outage raises ``AdapterLookupError``.
         """
         tenant_id = getattr(self, "tenant_id", None)
         if not tenant_id:
             return None
-        try:
-            from cogniverse_finetuning.registry import AdapterRegistry
-        except ImportError:
-            return None
-        try:
-            adapter = AdapterRegistry().get_active_adapter(
-                tenant_id, "entity_extraction"
-            )
-        except Exception as exc:  # noqa: BLE001 — outage, not absence
-            last = getattr(self, "_last_known_adapter_name", _ADAPTER_UNKNOWN)
-            if last is not _ADAPTER_UNKNOWN:
-                logger.warning(
-                    "active-adapter lookup failed for %s/entity_extraction: %r "
-                    "— reusing last known answer %r",
-                    tenant_id,
-                    exc,
-                    last,
-                )
-                return last
-            logger.error(
-                "active-adapter lookup failed for %s/entity_extraction: %r — "
-                "no known prior state, base model",
-                tenant_id,
-                exc,
-            )
-            return None
-        name = adapter.name if adapter else None
-        self._last_known_adapter_name = name
-        return name
+        from cogniverse_agents.adapter_loader import active_adapter_resolver
+
+        adapter = active_adapter_resolver().resolve(tenant_id, "entity_extraction")
+        return adapter.name if adapter else None
 
     _ADAPTER_RECHECK_INTERVAL_S = 300.0
 
@@ -429,9 +399,9 @@ async def analyze_text_endpoint(http_request: Request, request: AnalyzeRequest):
 
     try:
         with request_trace_context(http_request.headers):
-            agent = get_agent(request.tenant_id)
-            # analyze_text runs a blocking DSPy LM call; off-load to a worker so the
-            # event loop stays responsive (matches the dispatcher path).
+            # Building the agent reads the adapter registry and analyze_text is a
+            # blocking DSPy LM call; both run on a worker thread.
+            agent = await asyncio.to_thread(get_agent, request.tenant_id)
             result = await asyncio.to_thread(
                 agent.analyze_text, request.text, request.analysis_type
             )
@@ -449,7 +419,7 @@ async def analyze_text_endpoint(http_request: Request, request: AnalyzeRequest):
 
 if __name__ == "__main__":
     from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
-    from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults
+    from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults
 
     _runtime_defaults = resolve_library_env_defaults()
     configure_tenant_cache_capacity(_runtime_defaults["tenant_cache_capacity"])

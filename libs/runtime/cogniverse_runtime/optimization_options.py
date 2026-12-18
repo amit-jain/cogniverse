@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from cogniverse_synthetic.schemas import SAMPLING_STRATEGIES
 
 SYNTHETIC_MODE = "synthetic"
+ROUTER_ADAPTER_MODE = "router-adapter"
 # Modes that optimize the routing and orchestration modules: ``routing``
 # tunes the routing gateway's thresholds, entity extractor and profile
 # selector; ``workflow`` the orchestration templates; ``unified`` both.
@@ -88,7 +89,60 @@ class ModuleRunOptions(BaseModel):
         return self
 
 
-RunOptions = Union[SyntheticRunOptions, ModuleRunOptions]
+# The LoRA rate of a router-adapter run that names none. Measured on the 430
+# realistic questions with the shipped corpus: 331 and 310 first picks right
+# at 5e-5, 269 at 2e-4.
+ROUTER_ADAPTER_LEARNING_RATE = 5e-5
+
+
+class RouterAdapterRunOptions(BaseModel):
+    """How a router-adapter run trains a GLiClass router adapter: the
+    tenant's source adapter, or with ``question="steps"`` or ``"wants"`` the
+    steps or wants adapter every tenant is served by, which only
+    ``__system__`` trains. An unset
+    field other than ``learning_rate`` keeps the trainer's own default
+    (``OrchestrationConfig``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: Literal["source", "steps", "wants"] = Field(
+        "source",
+        description=(
+            "Which question the adapter answers: the source to search, "
+            "whether a query needs one search or several steps, or whether "
+            "it asks for an answer or describes items to find"
+        ),
+    )
+    min_router_examples: Optional[int] = Field(
+        None,
+        ge=2,
+        le=100000,
+        description=(
+            "Examples the run trains from; generated router queries make up "
+            "what the reviewed decisions fall short of"
+        ),
+    )
+    router_holdout_fraction: Optional[float] = Field(
+        None,
+        gt=0,
+        lt=1,
+        description="Share of the reviewed examples' groups held out for scoring",
+    )
+    epochs: Optional[int] = Field(None, ge=1, le=50)
+    batch_size: Optional[int] = Field(None, ge=1, le=256)
+    learning_rate: float = Field(
+        ROUTER_ADAPTER_LEARNING_RATE, gt=0, le=1, description="LoRA"
+    )
+    head_learning_rate: Optional[float] = Field(
+        None, gt=0, le=1, description="Classification heads"
+    )
+    lora_r: Optional[int] = Field(None, ge=1, le=256)
+    lora_alpha: Optional[int] = Field(None, ge=1, le=512)
+    lora_dropout: Optional[float] = Field(None, ge=0, lt=1)
+    seed: Optional[int] = Field(None, ge=0)
+
+
+RunOptions = Union[SyntheticRunOptions, ModuleRunOptions, RouterAdapterRunOptions]
 
 
 def options_model(mode: str) -> Optional[type[BaseModel]]:
@@ -98,6 +152,8 @@ def options_model(mode: str) -> Optional[type[BaseModel]]:
         return SyntheticRunOptions
     if mode in MODULE_MODES:
         return ModuleRunOptions
+    if mode == ROUTER_ADAPTER_MODE:
+        return RouterAdapterRunOptions
     return None
 
 

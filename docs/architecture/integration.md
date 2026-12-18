@@ -98,9 +98,6 @@ The workspace has 12 packages total (`libs/*`); all are shown above. `cogniverse
 - `test_wiki_e2e.py`, `test_provenance_e2e.py`, `test_trust_ranking_e2e.py`, `test_pinning_quotas_e2e.py` - memory/knowledge layer
 - See `tests/e2e/` for the complete set
 
-Note: `tests/agents/e2e/` contains only test configuration (`test_config.py`) — the real
-agent end-to-end suite lives in `tests/e2e/`.
-
 ---
 
 ## Integration Test Patterns
@@ -414,9 +411,9 @@ memory_manager = Mem0MemoryManager(tenant_id=tenant_id)
 memory_manager.initialize(
     backend_host="http://localhost",
     backend_port=8080,
-    llm_model="qwen2.5:0.5b",
+    llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8001",
     config_manager=config_manager,
     schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),

@@ -290,7 +290,8 @@ class TestListMemories:
         assert "owned" in mem
 
     def test_search_query_calls_search_memory(self, tenant_client):
-        client, _ = tenant_client
+        client, cm = tenant_client
+        cm.list_agent_names.return_value = ["search_agent", "summarizer_agent"]
         raw = [{"id": "m1", "memory": "strategy A", "metadata": {}}]
         mgr = self._mock_mgr(raw)
 
@@ -300,10 +301,16 @@ class TestListMemories:
             resp = client.get("/acme/memories?q=strategy&limit=10")
 
         assert resp.status_code == 200
-        assert mgr.search_memory.call_count >= 2
+        assert [c.kwargs["agent_name"] for c in mgr.search_memory.call_args_list] == [
+            "_user_memories",
+            "_strategy_store_search_agent",
+            "_strategy_store_summarizer_agent",
+        ]
+        cm.list_agent_names.assert_called_once_with("acme:acme")
 
     def test_no_query_calls_get_all(self, tenant_client):
-        client, _ = tenant_client
+        client, cm = tenant_client
+        cm.list_agent_names.return_value = ["search_agent"]
         mgr = self._mock_mgr([])
 
         with patch(
@@ -312,7 +319,9 @@ class TestListMemories:
             resp = client.get("/acme/memories")
 
         assert resp.status_code == 200
-        assert mgr.get_all_memories.call_count >= 2
+        assert [
+            c.kwargs["agent_name"] for c in mgr.get_all_memories.call_args_list
+        ] == ["_user_memories", "_strategy_store_search_agent"]
 
     def test_agent_name_scopes_list_to_that_agent(self, tenant_client):
         """agent_name filters to one agent's mem0 store (agent_id=agent_name),
@@ -344,7 +353,8 @@ class TestListMemories:
         assert mgr.search_memory.call_args.kwargs["agent_name"] == "search_agent"
 
     def test_type_filter_restricts_namespace(self, tenant_client):
-        client, _ = tenant_client
+        client, cm = tenant_client
+        cm.list_agent_names.return_value = ["search_agent"]
         raw = [{"id": "s1", "memory": "Use chunk retrieval", "metadata": {}}]
         mgr = self._mock_mgr(raw)
 
@@ -358,7 +368,9 @@ class TestListMemories:
         assert data["count"] == 1
         assert data["memories"][0]["type"] == "strategy"
         assert data["memories"][0]["owned"] is False
-        assert mgr.get_all_memories.call_count == 1
+        assert [
+            c.kwargs["agent_name"] for c in mgr.get_all_memories.call_args_list
+        ] == ["_strategy_store_search_agent"]
 
     def test_unknown_type_returns_400(self, tenant_client):
         client, _ = tenant_client
@@ -1147,6 +1159,22 @@ class TestWorkflowSettingsFromEnvironment:
     def test_service_account_defaults_when_missing(self, monkeypatch):
         monkeypatch.delenv("RUNTIME_SERVICE_ACCOUNT", raising=False)
         assert WorkflowSettings.from_environment().service_account == "default"
+
+    @pytest.mark.parametrize(
+        ("value", "modes"),
+        [
+            ("router-adapter", frozenset({"router-adapter"})),
+            (" router-adapter, other ,", frozenset({"router-adapter", "other"})),
+            ("", frozenset()),
+            (None, frozenset()),
+        ],
+    )
+    def test_reads_the_gpu_modes(self, monkeypatch, value, modes):
+        if value is None:
+            monkeypatch.delenv("OPTIMIZATION_GPU_MODES", raising=False)
+        else:
+            monkeypatch.setenv("OPTIMIZATION_GPU_MODES", value)
+        assert WorkflowSettings.from_environment().gpu_modes == modes
 
     def test_round_trip_configured_then_post_submits(self, tenant_client):
         client, _cm = tenant_client
@@ -1997,7 +2025,7 @@ class TestCancelManualOptimize:
         assert resp.status_code == 200, resp.text
         assert (
             captured["url"]
-            == "http://argo.test:2746/api/v1/workflows/cogniverse/wf-running/terminate"
+            == "http://argo.test:2746/api/v1/workflows/cogniverse/wf-running/stop"
         )
         assert captured["json"] == {"name": "wf-running"}
         data = resp.json()
@@ -2237,7 +2265,7 @@ class TestOptimizeTenantIsolation:
         assert resp.json()["detail"] == "Workflow not found"
         assert put_calls == []
 
-    def test_cancel_matching_tenant_terminates(self, argo_configured_client):
+    def test_cancel_matching_tenant_stops(self, argo_configured_client):
         client = argo_configured_client
         wf = self._workflow(tenant_param="acme:acme")
         put_calls: List[str] = []
@@ -2249,9 +2277,9 @@ class TestOptimizeTenantIsolation:
         assert resp.status_code == 200
         assert resp.json()["phase"] == "Failed"
         assert len(put_calls) == 1
-        assert put_calls[0].endswith("/wf-abc/terminate")
+        assert put_calls[0].endswith("/wf-abc/stop")
 
-    def test_cancel_no_tenant_tag_404_without_terminate(self, argo_configured_client):
+    def test_cancel_no_tenant_tag_404_without_stop(self, argo_configured_client):
         client = argo_configured_client
         wf = self._workflow()
         put_calls: List[str] = []

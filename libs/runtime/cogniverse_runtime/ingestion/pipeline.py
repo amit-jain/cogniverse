@@ -43,11 +43,12 @@ from cogniverse_core.events import (
     create_progress_event,
     create_status_event,
 )
-from cogniverse_foundation.config.utils import get_config
-from cogniverse_runtime.ingestion.exceptions import (
+from cogniverse_core.ingestion.exceptions import (
     PipelineException,
+    is_transient_failure,
     wrap_content_error,
 )
+from cogniverse_foundation.config.utils import get_config
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.processors.embedding_generator import (
     create_embedding_generator,
@@ -92,12 +93,34 @@ class PipelineConfig:
     search_backend: str = "byaldi"  # "byaldi" or "vespa"
 
     @classmethod
-    def from_config(cls, tenant_id: str, config_manager) -> "PipelineConfig":
-        """Load pipeline config from main config file"""
-        config = get_config(tenant_id=tenant_id, config_manager=config_manager)
-        pipeline_config = config.get("pipeline_config", {})
+    def from_config(
+        cls, tenant_id: str, config_manager, profile_name: Optional[str] = None
+    ) -> "PipelineConfig":
+        """The pipeline settings of ``tenant_id``'s config for
+        ``profile_name`` (``from_app_config``)."""
+        return cls.from_app_config(
+            get_config(tenant_id=tenant_id, config_manager=config_manager),
+            profile_name,
+        )
 
-        # Get output directory from OutputManager
+    @classmethod
+    def from_app_config(
+        cls, config: Any, profile_name: Optional[str] = None
+    ) -> "PipelineConfig":
+        """The pipeline settings of a loaded config: its top-level
+        ``pipeline_config``, with ``profile_name``'s own ``pipeline_config``
+        taking precedence key by key.
+
+        Raises:
+            ValueError: ``profile_name`` names no profile in ``config``.
+        """
+        pipeline_config = dict(config.get("pipeline_config", {}))
+        if profile_name is not None:
+            profiles = config.get("backend", {}).get("profiles", {})
+            if profile_name not in profiles:
+                raise ValueError(f"Profile '{profile_name}' not found in config")
+            pipeline_config.update(profiles[profile_name].get("pipeline_config", {}))
+
         from cogniverse_core.common.utils.output_manager import get_output_manager
 
         output_manager = get_output_manager()
@@ -222,7 +245,9 @@ class VideoIngestionPipeline:
 
         Args:
             tenant_id: Tenant identifier (REQUIRED - no default)
-            config: Pipeline configuration
+            config: Pipeline configuration; None: the pipeline settings
+                of the application config for ``schema_name``
+                (``PipelineConfig.from_app_config``)
             app_config: Application configuration
             config_manager: ConfigManager instance (required if app_config not provided)
             schema_loader: SchemaLoader instance (optional, for backend operations)
@@ -249,17 +274,6 @@ class VideoIngestionPipeline:
         self._retained_scratch: list[Path] = []
         self.job_id: Optional[str] = None  # Set when processing starts
 
-        if config is None:
-            if config_manager is None:
-                raise ValueError(
-                    "config_manager is required when config is not provided"
-                )
-            self.config = PipelineConfig.from_config(
-                tenant_id=tenant_id, config_manager=config_manager
-            )
-        else:
-            self.config = config
-
         if app_config is None:
             if config_manager is None:
                 raise ValueError(
@@ -270,6 +284,12 @@ class VideoIngestionPipeline:
             )
         else:
             self.app_config = app_config
+
+        self.config = (
+            PipelineConfig.from_app_config(self.app_config, schema_name)
+            if config is None
+            else config
+        )
         self.schema_name = schema_name
         self.debug_mode = debug_mode
         self.original_filename: str = ""
@@ -541,14 +561,13 @@ class VideoIngestionPipeline:
             "max_frames": self.config.max_frames_per_video,
         }
 
-    def _transcript_cache_kwargs(self) -> dict[str, Any]:
-        audio_processor = self.processor_manager.get_processor("audio")
-        model_size = getattr(audio_processor, "model", None) or "base"
-        return {"model_size": model_size, "language": None}
-
     def _descriptions_cache_kwargs(self) -> dict[str, Any]:
-        vlm_processor = self.processor_manager.get_processor("vlm")
-        model_name = getattr(vlm_processor, "vlm_endpoint", None) or "vlm"
+        chunk_processor = self.processor_manager.get_processor("chunk_description")
+        if chunk_processor is not None:
+            model_name = chunk_processor.cache_identity
+        else:
+            vlm_processor = self.processor_manager.get_processor("vlm")
+            model_name = getattr(vlm_processor, "vlm_endpoint", None) or "vlm"
         return {"model_name": model_name, "batch_size": self.config.vlm_batch_size}
 
     @staticmethod
@@ -676,23 +695,32 @@ class VideoIngestionPipeline:
         )
 
     async def get_cached_transcript(self, video_path: Path) -> dict[str, Any] | None:
+        """The transcript cached for ``video_path`` under the rule the audio
+        processor's voice detector answers under now.
+
+        Raises:
+            ContentProcessingError: the detector named no rule (stage
+                ``voice_detection``).
+        """
         if not self.cache:
             return None
+        audio_processor = self.processor_manager.get_processor("audio")
+        voice_rule = await asyncio.to_thread(audio_processor.voice_rule, video_path)
         return await self.cache.get_transcript(
-            str(video_path), **self._transcript_cache_kwargs()
+            str(video_path), **audio_processor.transcript_cache_key(voice_rule)
         )
 
     async def set_cached_transcript(
         self, video_path: Path, transcript_data: dict[str, Any]
     ) -> None:
-        # Don't cache a failed transcription — ``transcribe_audio`` returns an
-        # ``error`` key with empty text/segments when the ASR call fails;
-        # caching it would serve the stale failure on re-ingest even after ASR
-        # recovers.
-        if not self.cache or not transcript_data or transcript_data.get("error"):
+        """Cache ``transcript_data`` under the ``voice_rule`` it names."""
+        if not self.cache or not transcript_data:
             return
+        audio_processor = self.processor_manager.get_processor("audio")
         await self.cache.set_transcript(
-            str(video_path), transcript_data, **self._transcript_cache_kwargs()
+            str(video_path),
+            transcript_data,
+            **audio_processor.transcript_cache_key(transcript_data["voice_rule"]),
         )
 
     async def get_cached_descriptions(self, video_path: Path) -> dict[str, Any] | None:
@@ -776,6 +804,10 @@ class VideoIngestionPipeline:
         video_data["segments"] = processing_data["segments"]
         video_data["processing_metadata"] = processing_data["metadata"]
         video_data["full_transcript"] = processing_data["full_transcript"]
+        if "transcript" in results["results"]:
+            video_data["transcript"] = results["results"]["transcript"]
+        if "descriptions" in results["results"]:
+            video_data["descriptions"] = results["results"]["descriptions"]
         self.logger.info(
             f"Using single vector processing data with {len(video_data['segments'])} segments"
         )
@@ -838,13 +870,13 @@ class VideoIngestionPipeline:
     @staticmethod
     def _embedding_run_status(
         processing_results: dict[str, Any],
-    ) -> tuple[str, str | None, list[str]]:
+    ) -> tuple[str, str | None, list[dict[str, str]]]:
         """Derive (status, error, errors) from the embedding stage result.
 
-        A run that loses any segment or feed is a data-loss failure; returning
-        ``completed`` would make the missing search documents indistinguishable
-        from a correct ingest. No embedding stage (embeddings disabled) is a
-        success.
+        ``completed``: every document fed. ``partial``: some segments failed
+        (each named in ``errors``) and at least one document fed. ``failed``:
+        nothing fed, or documents lost with no segment named. No embedding
+        stage (embeddings disabled) is ``completed``.
         """
         if "embeddings" not in processing_results:
             return "completed", None, []
@@ -889,12 +921,20 @@ class VideoIngestionPipeline:
         errors_value = embed["errors"]
         if type(errors_value) is not list:
             return malformed(
-                "field 'errors' must be a list of strings, "
+                "field 'errors' must be a list of segment failures, "
                 f"got {type(errors_value).__name__}"
             )
+        record_fields = {"segment_id", "error_type", "error"}
         for index, value in enumerate(errors_value):
-            if type(value) is not str or not value.strip():
-                return malformed(f"field 'errors[{index}]' must be a non-empty string")
+            if (
+                type(value) is not dict
+                or set(value) != record_fields
+                or any(type(v) is not str or not v.strip() for v in value.values())
+            ):
+                return malformed(
+                    f"field 'errors[{index}]' must be an object of non-empty "
+                    "strings segment_id, error_type and error"
+                )
 
         total = counts["total_documents"]
         processed = counts["documents_processed"]
@@ -917,12 +957,19 @@ class VideoIngestionPipeline:
                 f"embedding stage fed 0 of {total} documents to the backend",
                 errors,
             )
-        if errors:
-            noun = "error" if len(errors) == 1 else "errors"
+        if errors and fed == 0:
+            noun = "segment" if len(errors) == 1 else "segments"
             return (
                 "failed",
-                f"embedding stage reported {len(errors)} {noun} after feeding "
-                f"{fed} of {total} documents",
+                f"embedding stage fed no documents; {len(errors)} {noun} failed",
+                errors,
+            )
+        if errors:
+            noun = "segment" if len(errors) == 1 else "segments"
+            return (
+                "partial",
+                f"embedding stage fed {fed} of {total} documents; "
+                f"{len(errors)} {noun} failed",
                 errors,
             )
         if total > 0 and fed != total:
@@ -1128,6 +1175,7 @@ class VideoIngestionPipeline:
             results["error"] = str(e)
             results["error_type"] = type(e).__name__
             results["error_context"] = getattr(e, "context", {})
+            results["transient"] = is_transient_failure(e)
 
             # Emit error event
             if self.job_id:
@@ -1157,6 +1205,7 @@ class VideoIngestionPipeline:
             results["error"] = str(wrapped_error)
             results["error_type"] = type(wrapped_error).__name__
             results["error_context"] = wrapped_error.context
+            results["transient"] = is_transient_failure(e)
 
             # Emit error event
             if self.job_id:
@@ -1356,6 +1405,7 @@ class VideoIngestionPipeline:
                         "error_type": type(e).__name__,
                         "error_context": getattr(e, "context", {}),
                         "status": "failed",
+                        "transient": is_transient_failure(e),
                     }
                 except Exception as e:
                     wrapped_error = wrap_content_error(
@@ -1370,6 +1420,7 @@ class VideoIngestionPipeline:
                         "error_type": type(wrapped_error).__name__,
                         "error_context": wrapped_error.context,
                         "status": "failed",
+                        "transient": is_transient_failure(e),
                     }
 
         # Create tasks for all videos
@@ -1393,10 +1444,21 @@ class VideoIngestionPipeline:
         successful = sum(
             1 for r in results if isinstance(r, dict) and r.get("status") == "completed"
         )
+        partial = sum(
+            1 for r in results if isinstance(r, dict) and r.get("status") == "partial"
+        )
         failed = len(results) - successful
         cancelled = sum(
             1 for r in results if isinstance(r, dict) and r.get("status") == "cancelled"
         )
+        if cancelled > 0:
+            batch_status = "cancelled"
+        elif failed == 0:
+            batch_status = "completed"
+        elif successful + partial > 0:
+            batch_status = "partial"
+        else:
+            batch_status = "failed"
 
         self.logger.info(
             f"Concurrent processing completed: {successful}/{len(video_files)} successful in {total_time:.1f}s"
@@ -1419,21 +1481,7 @@ class VideoIngestionPipeline:
                     message=f"Ingestion cancelled: {successful} completed, {cancelled} cancelled",
                 )
             )
-        elif failed > 0:
-            await self._emit_event(
-                create_complete_event(
-                    task_id=self.job_id,
-                    tenant_id=self.tenant_id,
-                    result={
-                        "successful": successful,
-                        "failed": failed,
-                        "total": len(video_files),
-                    },
-                    summary=f"Ingestion completed with errors: {successful}/{len(video_files)} successful",
-                    execution_time_seconds=total_time,
-                )
-            )
-        else:
+        elif failed == 0:
             await self._emit_event(
                 create_complete_event(
                     task_id=self.job_id,
@@ -1448,16 +1496,14 @@ class VideoIngestionPipeline:
                 )
             )
 
-        # Return structured result with job_id
+        # A batch with failed videos ends without a completion event: its
+        # terminal status reports it.
         return {
             "job_id": self.job_id,
-            "status": (
-                "cancelled"
-                if cancelled > 0
-                else ("completed" if failed == 0 else "completed_with_errors")
-            ),
+            "status": batch_status,
             "total_videos": len(video_files),
             "successful": successful,
+            "partial": partial,
             "failed": failed,
             "cancelled": cancelled,
             "execution_time_seconds": total_time,

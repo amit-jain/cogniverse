@@ -4,19 +4,22 @@ This exercises the actual system boundary: cogniverse's own
 ``apply_semantic_routing`` + ``create_dspy_lm`` path, sending real chat
 completions through Envoy -> vLLM Semantic Router -> a reflecting stub backend.
 It does NOT mock the router — the assertions read what the stub reflects back
-about the request the router actually forwarded, so they prove the router's
-decisions (tenant-tier gating, content-driven model + reasoning selection,
-header forwarding) end to end.
+about the request the router actually forwarded, and the router's own
+``x-vsr-*`` response headers name the recipe, decision and model it selected,
+so they prove the router's decisions (tenant-tier gating, model + reasoning
+selection, header handling) end to end.
 
 The ``semantic_router_stack`` fixture (``conftest.py``) launches and tears down
 the whole stack itself via ``docker run`` — no compose file, no manual startup.
 
 Routing model: cogniverse sends the tenant identity (x-authz-user-id) + tier
-(x-authz-user-groups); the router gates the model set by tier (authz) and
-classifies the prompt's domain to pick the model + reasoning:
-  * free tier              -> basic-chat, no reasoning
-  * pro tier + technical   -> pro-reasoning, reasoning ON
-  * pro tier + non-technical -> pro-reasoning, reasoning OFF
+(x-authz-user-groups); the router picks the model + reasoning from the tier
+alone, whatever the prompt says:
+  * base tier -> ``base-default``: basic-chat, no reasoning
+  * free tier -> ``free-default``: basic-chat, no reasoning
+  * pro tier  -> ``pro-default``: pro-reasoning, reasoning allowed
+
+The identity headers stop at the router: no model backend receives them.
 
 Picking a model means the router rebuilds the request body from its own
 parsed struct, so every field cogniverse sends has to survive that round
@@ -105,32 +108,74 @@ def _base_tier_config(base_url: str) -> SemanticRouterConfig:
     return SemanticRouterConfig(enabled=True, semantic_router_url=base_url)
 
 
-def _call(base_url: str, tenant_id: str, prompt: str) -> dict:
-    """Route a real completion through the router; return the stub's reflection."""
+_ROUTER_RECEIPT_HEADERS = {
+    "recipe": "x-vsr-selected-recipe",
+    "decision": "x-vsr-selected-decision",
+    "model": "x-vsr-selected-model",
+    "path": "x-vsr-response-path",
+}
+
+
+def _routed_call(
+    base_url: str,
+    tenant_id: str,
+    prompt: str,
+    *,
+    tier: RouterTier | None = None,
+) -> tuple[dict, dict]:
+    """Route a real completion through the production seam.
+
+    Returns the stub's reflection and the router's receipt for the call: the
+    recipe, decision and model it selected and the path the answer came by.
+    """
     endpoint = LLMEndpointConfig(model="openai/auto", api_base="http://unused:1/v1")
     routed = apply_semantic_routing(
         endpoint=endpoint,
         config=_semantic_router_config(base_url),
         tenant_id=tenant_id,
-        tier=_tier_for(tenant_id),
+        tier=tier if tier is not None else _tier_for(tenant_id),
         call_site="summarizer_agent",
     )
     lm = create_dspy_lm(routed)
     lm.cache = False
     out = lm(prompt)
+    answered = lm.history[-1]["response"]._hidden_params["additional_headers"]
     item = out[0] if isinstance(out, list) else out
     # In reasoning mode dspy returns a dict ({"text", "reasoning"}) rather than
     # a bare string; the stub's reflection payload is the message content.
     content = (
         item.get("text") or item.get("content") if isinstance(item, dict) else item
     )
-    return json.loads(content)
+    receipt = {
+        name: answered[f"llm_provider-{header}"]
+        for name, header in _ROUTER_RECEIPT_HEADERS.items()
+    }
+    return json.loads(content), receipt
+
+
+def _call(base_url: str, tenant_id: str, prompt: str) -> dict:
+    """Route a real completion through the router; return the stub's reflection."""
+    reflected, _ = _routed_call(base_url, tenant_id, prompt)
+    return reflected
+
+
+def _identity_headers(reflected: dict) -> dict:
+    """The caller-identity headers the backend received with the request."""
+    return {
+        name: value
+        for name, value in reflected["routing_headers"].items()
+        if name.startswith("x-authz-")
+    }
 
 
 _TECHNICAL = (
     "Write a recursive algorithm to balance a binary search tree and "
     "analyze its worst-case time complexity"
 )
+_NON_TECHNICAL = "what's a fun weekend activity?"
+
+# The recipe the ``auto`` alias enters on.
+_AUTO_RECIPE = "default"
 
 _STACK_ROUTER_CONFIG = Path(__file__).parent / "_sr_stack" / "sr-config.yaml"
 
@@ -142,7 +187,12 @@ def _response_cache_plugin() -> dict:
     changed header name or mode reaches these tests instead of being asserted
     against a copy of the old contract.
     """
-    decisions = yaml.safe_load(_STACK_ROUTER_CONFIG.read_text())["routing"]["decisions"]
+    decisions = [
+        decision
+        for recipe in yaml.safe_load(_STACK_ROUTER_CONFIG.read_text())["recipes"]
+        for decision in recipe["decisions"]
+    ]
+    assert len(decisions) == 15
     policies = [
         plugin["configuration"]
         for decision in decisions
@@ -200,56 +250,73 @@ def test_the_shipped_default_tier_matches_a_decision(sr_base_url):
     """The tier a stock deployment emits must reach a routing decision.
 
     A tenant with no stored tier carries ``DEFAULT_ROUTER_TIER``, which is
-    every tenant until an operator sets one. Before the chart bound a group
-    for it, that tier matched no decision: the router classified
-    the request, logged ``No decision matched``, discarded the result and fell
-    through to ``providers.defaults.default_model``.
+    every tenant until an operator sets one. A tier no group is bound for
+    matches no decision: the router logs ``No decision matched`` and serves
+    ``providers.defaults.model``, which is also basic-chat, so the decision
+    the router names is the observable that tells the two apart.
     """
-    endpoint = LLMEndpointConfig(model="openai/auto", api_base="http://unused:1/v1")
-    routed = apply_semantic_routing(
-        endpoint=endpoint,
-        config=_base_tier_config(sr_base_url),
-        tenant_id="unmapped-tenant",
+    assert resolve_semantic_router_headers(
+        _base_tier_config(sr_base_url), "unmapped-tenant", DEFAULT_ROUTER_TIER
+    ) == {"x-authz-user-id": "unmapped-tenant", "x-authz-user-groups": "default"}
+    reflected, receipt = _routed_call(
+        sr_base_url,
+        "unmapped-tenant",
+        "summarise this paragraph",
         tier=DEFAULT_ROUTER_TIER,
-        call_site="summarizer_agent",
     )
-    lm = create_dspy_lm(routed)
-    lm.cache = False
-    out = lm("summarise this paragraph")
-    item = out[0] if isinstance(out, list) else out
-    content = (
-        item.get("text") or item.get("content") if isinstance(item, dict) else item
-    )
-    reflected = json.loads(content)
 
-    assert reflected["routing_headers"]["x-authz-user-groups"] == "default"
+    assert receipt == {
+        "recipe": _AUTO_RECIPE,
+        "decision": "base-default",
+        "model": "basic-chat",
+        "path": "upstream",
+    }
     assert reflected["served_model"] == "basic-chat"
     assert reflected["reasoning"] is False
 
 
-def test_both_authz_headers_reach_the_router(sr_base_url):
-    reflected = _call(sr_base_url, "pro-tenant", "hello there")
-    headers = reflected["routing_headers"]
-    assert headers["x-authz-user-id"] == "pro-tenant"
-    assert headers["x-authz-user-groups"] == "pro"
+def test_the_tier_header_selects_the_decision_and_no_identity_reaches_the_backend(
+    sr_base_url,
+):
+    """The router reads the tier from ``x-authz-user-groups`` and drops both
+    identity headers before the request leaves for a model backend."""
+    assert resolve_semantic_router_headers(
+        _semantic_router_config(sr_base_url), "pro-tenant", _tier_for("pro-tenant")
+    ) == {"x-authz-user-id": "pro-tenant", "x-authz-user-groups": "pro"}
+    reflected, receipt = _routed_call(sr_base_url, "pro-tenant", "hello there")
+    assert receipt["decision"] == "pro-default"
+    assert _identity_headers(reflected) == {}
 
 
-def test_free_tier_routes_to_basic_model_without_reasoning(sr_base_url):
-    reflected = _call(sr_base_url, "free-tenant", _TECHNICAL)
+@pytest.mark.parametrize("prompt", [_TECHNICAL, _NON_TECHNICAL])
+def test_free_tier_routes_to_basic_model_without_reasoning(sr_base_url, prompt):
+    reflected, receipt = _routed_call(sr_base_url, "free-tenant", prompt)
+    assert receipt == {
+        "recipe": _AUTO_RECIPE,
+        "decision": "free-default",
+        "model": "basic-chat",
+        "path": "upstream",
+    }
     assert reflected["served_model"] == "basic-chat"
     assert reflected["reasoning"] is False
 
 
-def test_pro_tier_technical_routes_to_reasoning_model(sr_base_url):
-    reflected = _call(sr_base_url, "pro-tenant", _TECHNICAL)
+@pytest.mark.parametrize("prompt", [_TECHNICAL, _NON_TECHNICAL])
+def test_pro_tier_routes_to_the_reasoning_model_whatever_the_prompt(
+    sr_base_url, prompt
+):
+    """One decision serves every pro free-form call with reasoning allowed:
+    a prompt full of technical terms and one with none select the same one."""
+    reflected, receipt = _routed_call(sr_base_url, "pro-tenant", prompt)
+    assert receipt == {
+        "recipe": _AUTO_RECIPE,
+        "decision": "pro-default",
+        "model": "pro-reasoning",
+        "path": "upstream",
+    }
     assert reflected["served_model"] == "pro-reasoning"
     assert reflected["reasoning"] is True
-
-
-def test_pro_tier_non_technical_keeps_reasoning_off(sr_base_url):
-    reflected = _call(sr_base_url, "pro-tenant", "what's a fun weekend activity?")
-    assert reflected["served_model"] == "pro-reasoning"
-    assert reflected["reasoning"] is False
+    assert reflected["echo"] == prompt
 
 
 def _teacher_route_match() -> tuple[str, str]:
@@ -413,31 +480,35 @@ def test_the_semantic_cache_never_answers_one_tenant_from_another(sr_base_url):
     and an identical prompt means an identical request fingerprint, so the
     partition is the only thing keeping the two apart.
 
-    The stub reflects the identity header it was called with, so a crossed
-    answer shows up as the wrong tenant id coming back - which is a tenant
-    isolation failure, not a latency question.
+    The stub numbers the calls that reached it, so a crossed answer shows up
+    as the second tenant getting the first tenant's call back from the cache -
+    which is a tenant isolation failure, not a latency question.
     """
     prompt = "summarise the quarterly outlook for the northern region"
 
-    first = _call(sr_base_url, "free-tenant", prompt)
-    second = _call(sr_base_url, "another-free-tenant", prompt)
+    first, first_receipt = _routed_call(sr_base_url, "free-tenant", prompt)
+    second, second_receipt = _routed_call(sr_base_url, "another-free-tenant", prompt)
 
-    assert first["routing_headers"]["x-authz-user-id"] == "free-tenant"
-    assert second["routing_headers"]["x-authz-user-id"] == "another-free-tenant"
     # Same tier, so the decision (and its model) must be identical - the point
     # is that identity did not leak, not that routing differed.
+    expected_receipt = {
+        "recipe": _AUTO_RECIPE,
+        "decision": "free-default",
+        "model": "basic-chat",
+        "path": "upstream",
+    }
+    assert first_receipt == expected_receipt
+    assert second_receipt == expected_receipt
+    assert second["call_index"] != first["call_index"]
     assert first["served_model"] == second["served_model"] == "basic-chat"
 
 
 def test_concurrent_completions_each_get_their_own_routing(sr_base_url):
     """Queued routing decisions must still complete, not time out mid-decision.
 
-    The router classifies on CPU inside the ext_proc call, so concurrent
-    requests queue behind one another there. Envoy cancels the routing stream
-    at its per-message deadline and answers 504 without ever reaching the
-    backend, which is invisible to a one-request-at-a-time suite. The free
-    tier is gated by authz alone, so every one of these routes to the same
-    model whatever the classifier makes of the prompt.
+    Every request's routing decision is one ext_proc exchange. Envoy cancels
+    an exchange at its per-message deadline and answers 504 without ever
+    reaching the backend, which is invisible to a one-request-at-a-time suite.
     """
     prompts = [f"tell me something interesting about topic {i}" for i in range(8)]
     with ThreadPoolExecutor(max_workers=len(prompts)) as pool:
@@ -545,7 +616,7 @@ class TestTheResponseCacheReusesOnlyAnIdenticalRequest:
 
         assert _served_from(first) == "upstream"
         assert _served_from(second) == "cache"
-        assert second.headers["x-vsr-cache-hit"] == "true"
+        assert second.headers["x-vsr-selected-decision"] == "free-default"
         assert _reflected(second) == _reflected(first)
 
     def test_one_trailing_digit_apart_is_eight_separate_upstream_calls(
@@ -587,28 +658,30 @@ class TestTheResponseCacheReusesOnlyAnIdenticalRequest:
         self, sr_base_url
     ):
         """Same tier, so the same decision and the same cache; the partition is
-        the tenant identity, and the stub reflects the identity it was called
-        with, so a crossed answer names the wrong tenant."""
+        the tenant identity, and the stub numbers the calls that reached it,
+        so a crossed answer repeats the first tenant's call."""
         body = _chat_body("compare last year's rainfall across the northern districts")
 
         first = _post(sr_base_url, "free-tenant", body)
         second = _post(sr_base_url, "another-free-tenant", body)
 
-        assert _reflected(first)["routing_headers"]["x-authz-user-id"] == "free-tenant"
+        assert first.request.headers["x-authz-user-id"] == "free-tenant"
+        assert second.request.headers["x-authz-user-id"] == "another-free-tenant"
+        # The tier the two share, pinned on the wire and in the decision the
+        # router names: "same decision, same cache, different partition" is
+        # read off the exchange rather than assumed. basic-chat is also what
+        # the base tier serves, so served_model alone cannot tell a shared
+        # tier from a dropped tier header.
         assert (
-            _reflected(second)["routing_headers"]["x-authz-user-id"]
-            == "another-free-tenant"
-        )
-        # The tier the two share, pinned on the wire: both requests carry it,
-        # so "same decision, same cache, different partition" is read off the
-        # request rather than assumed. basic-chat is also what the base tier
-        # serves, so served_model alone cannot tell a shared tier from a
-        # dropped tier header.
-        assert (
-            _reflected(first)["routing_headers"]["x-authz-user-groups"]
-            == _reflected(second)["routing_headers"]["x-authz-user-groups"]
+            first.request.headers["x-authz-user-groups"]
+            == second.request.headers["x-authz-user-groups"]
             == _TIERS["free-tenant"]
             == _TIERS["another-free-tenant"]
+        )
+        assert (
+            first.headers["x-vsr-selected-decision"]
+            == second.headers["x-vsr-selected-decision"]
+            == "free-default"
         )
         assert _served_from(second) == "upstream"
         assert _reflected(second)["call_index"] != _reflected(first)["call_index"]
@@ -752,10 +825,8 @@ def _post_bounded(base_url: str, tenant_id: str, prompt: str) -> requests.Respon
 
 
 class TestTheClassificationEntrypointRoutesOnTierAlone:
-    """The bounded-output entry must reach a decision, pick the tier's model,
-    and keep the tier gate - all without the domain classifier the ``auto``
-    alias runs. A prompt the classifier would call technical is used for every
-    tier so a recipe that leaked a domain condition changes the answer."""
+    """The bounded-output entry must reach a decision of its own recipe, pick
+    that recipe's model for the tier, and keep the tier gate."""
 
     def test_free_tier_gets_the_basic_model(self, sr_base_url):
         reflected = _call_bounded(sr_base_url, "free-tenant", _TECHNICAL)
@@ -763,23 +834,27 @@ class TestTheClassificationEntrypointRoutesOnTierAlone:
         assert reflected["reasoning"] is False
 
     def test_pro_tier_stays_on_the_basic_model_with_reasoning_off(self, sr_base_url):
-        """The same prompt on the auto alias routes pro-reasoning WITH
-        reasoning; through the entrypoint a bounded call stays on the basic
-        model for every tier, so it never crosses to the teacher and never
-        pays for a reasoning trace."""
+        """The auto alias serves a pro tenant pro-reasoning WITH reasoning;
+        through the entrypoint a bounded call stays on the basic model for
+        every tier, so it never crosses to the teacher and never pays for a
+        reasoning trace."""
         reflected = _call_bounded(sr_base_url, "pro-tenant", _TECHNICAL)
         assert reflected["served_model"] == "basic-chat"
         assert reflected["reasoning"] is False
 
-    def test_the_authz_headers_still_reach_the_backend(self, sr_base_url):
-        reflected = _call_bounded(sr_base_url, "pro-tenant", "rewrite: red jacket")
-        assert reflected["routing_headers"]["x-authz-user-id"] == "pro-tenant"
-        assert reflected["routing_headers"]["x-authz-user-groups"] == "pro"
+    def test_the_tier_selects_the_recipes_own_decision(self, sr_base_url):
+        response = _post_bounded(sr_base_url, "pro-tenant", "rewrite: red jacket")
+        assert response.request.headers["x-authz-user-id"] == "pro-tenant"
+        assert response.request.headers["x-authz-user-groups"] == "pro"
+        assert response.headers["x-vsr-selected-recipe"] == "classification"
+        assert response.headers["x-vsr-selected-decision"] == "classification-pro"
+        assert response.headers["x-vsr-selected-model"] == "basic-chat"
+        assert _identity_headers(_reflected(response)) == {}
 
     def test_the_same_request_is_answered_from_the_cache(self, sr_base_url):
-        """Naming a catalog model directly would also skip classification, but
-        it matches no decision and therefore runs no plugin. The entrypoint
-        keeps the decision, so the response cache still applies."""
+        """Naming a catalog model directly matches no decision and therefore
+        runs no plugin. The entrypoint keeps the decision, so the response
+        cache still applies."""
         prompt = "rewrite: a person lifting weights in a gym, bounded cache probe"
         first = _post_bounded(sr_base_url, "free-tenant", prompt)
         second = _post_bounded(sr_base_url, "free-tenant", prompt)
@@ -793,10 +868,12 @@ class TestTheClassificationEntrypointRoutesOnTierAlone:
         second = _post_bounded(sr_base_url, "another-free-tenant", prompt)
         assert _served_from(first) == "upstream"
         assert _served_from(second) == "upstream"
-        assert _reflected(first)["routing_headers"]["x-authz-user-id"] == "free-tenant"
+        assert first.request.headers["x-authz-user-id"] == "free-tenant"
+        assert second.request.headers["x-authz-user-id"] == "another-free-tenant"
         assert (
-            _reflected(second)["routing_headers"]["x-authz-user-id"]
-            == "another-free-tenant"
+            first.headers["x-vsr-selected-decision"]
+            == second.headers["x-vsr-selected-decision"]
+            == "classification-free"
         )
         assert _reflected(first)["call_index"] != _reflected(second)["call_index"]
 

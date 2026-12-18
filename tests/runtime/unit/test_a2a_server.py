@@ -50,6 +50,25 @@ def mock_dispatcher():
 
 
 @pytest.fixture
+def unserved_tenant_dispatcher():
+    """AgentDispatcher over a real config manager whose tenants store no
+    profile and deploy no schema, so a gateway route reads that the tenant
+    serves no wiki."""
+    from cogniverse_foundation.config.manager import ConfigManager
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    store = InMemoryConfigStore()
+    store.initialize()
+    registry = MagicMock()
+    registry.refresh = AsyncMock()
+    return AgentDispatcher(
+        agent_registry=registry,
+        config_manager=ConfigManager(store=store),
+        schema_loader=MagicMock(),
+    )
+
+
+@pytest.fixture
 def a2a_app(mock_dispatcher):
     """Build a standalone A2A Starlette app for testing."""
     executor = CogniverseAgentExecutor(dispatcher=mock_dispatcher)
@@ -1254,13 +1273,14 @@ class TestGatewayComplexHandoff:
             "modality": "video",
             "generation_type": "detailed_report",
             "confidence": 0.83,
+            "router_decision": None,
         }
         # ...and the orchestration result flows back to the caller.
         assert result["agent"] == "orchestrator_agent"
         assert result["answer"] == "orchestrated"
 
     async def test_simple_query_routes_downstream_not_orchestration(
-        self, mock_dispatcher
+        self, unserved_tenant_dispatcher
     ):
         from cogniverse_agents.gateway_agent import GatewayOutput
 
@@ -1275,8 +1295,10 @@ class TestGatewayComplexHandoff:
             gliner_threshold=0.3,
             reasoning="single-modal keyword lookup",
         )
-        mock_dispatcher._get_or_build_gateway_agent = self._gateway_returning(gw_output)
-        self._isolate(mock_dispatcher)
+        unserved_tenant_dispatcher._get_or_build_gateway_agent = (
+            self._gateway_returning(gw_output)
+        )
+        self._isolate(unserved_tenant_dispatcher)
 
         orchestration_called = False
 
@@ -1285,7 +1307,7 @@ class TestGatewayComplexHandoff:
             orchestration_called = True
             return {}
 
-        mock_dispatcher._execute_orchestration_task = _no_orchestration
+        unserved_tenant_dispatcher._execute_orchestration_task = _no_orchestration
 
         async def _fake_downstream(
             *,
@@ -1297,12 +1319,13 @@ class TestGatewayComplexHandoff:
             enrichment=None,
             image_b64=None,
             context=None,
+            modality=None,
         ):
             return {"status": "success", "agent": agent_name, "results": []}
 
-        mock_dispatcher._execute_downstream_agent = _fake_downstream
+        unserved_tenant_dispatcher._execute_downstream_agent = _fake_downstream
 
-        result = await mock_dispatcher._execute_gateway_task(
+        result = await unserved_tenant_dispatcher._execute_gateway_task(
             "find the red car clip", {"tenant_id": "acme:prod"}, "acme:prod"
         )
 
@@ -1312,7 +1335,7 @@ class TestGatewayComplexHandoff:
         assert result["gateway"]["routed_to"] == "video_search_agent"
 
     async def test_simple_path_threads_request_context_downstream(
-        self, mock_dispatcher
+        self, unserved_tenant_dispatcher
     ):
         from cogniverse_agents.gateway_agent import GatewayOutput
 
@@ -1327,8 +1350,10 @@ class TestGatewayComplexHandoff:
             gliner_threshold=0.3,
             reasoning="simple lookup",
         )
-        mock_dispatcher._get_or_build_gateway_agent = self._gateway_returning(gw_output)
-        self._isolate(mock_dispatcher)
+        unserved_tenant_dispatcher._get_or_build_gateway_agent = (
+            self._gateway_returning(gw_output)
+        )
+        self._isolate(unserved_tenant_dispatcher)
 
         captured = {}
 
@@ -1342,17 +1367,18 @@ class TestGatewayComplexHandoff:
             enrichment=None,
             image_b64=None,
             context=None,
+            modality=None,
         ):
             captured["context"] = context
             return {"status": "success", "agent": agent_name, "results": []}
 
-        mock_dispatcher._execute_downstream_agent = _spy_downstream
+        unserved_tenant_dispatcher._execute_downstream_agent = _spy_downstream
 
         ctx = {
             "tenant_id": "acme:prod",
             "_artefact_overlay": {"served_from": "canary", "variant_id": "v1"},
         }
-        await mock_dispatcher._execute_gateway_task(
+        await unserved_tenant_dispatcher._execute_gateway_task(
             "find the red car clip", ctx, "acme:prod"
         )
 

@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.charts.test_rocm_startup_budget import COLPALI_IN_PLACE_OF_PRO
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 
@@ -80,9 +82,18 @@ def test_non_pylate_rocm_services_keep_tunableop_env():
         assert env[name]["PYTORCH_TUNABLEOP_ENABLED"] == "1", name
         assert env[name]["PYTORCH_TUNABLEOP_TUNING"] == "1", name
         assert env[name]["PYTORCH_TUNABLEOP_FILENAME"].endswith("_%d.csv"), name
-    # The Tomoro encoder keeps applying its tuned shapes but tunes no new
-    # ones: its batched step lengths vary, and tuning one stalls the engine.
-    assert env["cogniverse-vllm-colpali"] == {
+    # The eager-mode pro model meets a new GEMM shape with every new prompt
+    # length, so it applies tuned shapes and tunes none.
+    assert env["cogniverse-vllm-llm-pro"] == {
+        "PYTORCH_TUNABLEOP_ENABLED": "1",
+        "PYTORCH_TUNABLEOP_TUNING": "0",
+        "PYTORCH_TUNABLEOP_FILENAME": "/root/.cache/huggingface/tunableop_vllm-llm-pro_%d.csv",
+    }
+    # The Tomoro encoder, served in the pro model's place, keeps applying its
+    # tuned shapes but tunes no new ones: its batched step lengths vary, and
+    # tuning one stalls the engine.
+    colpali = _tunableop_env(*ENABLE_BOTH_PYLATES, *COLPALI_IN_PLACE_OF_PRO)
+    assert colpali["cogniverse-vllm-colpali"] == {
         "PYTORCH_TUNABLEOP_ENABLED": "1",
         "PYTORCH_TUNABLEOP_TUNING": "0",
         "PYTORCH_TUNABLEOP_FILENAME": "/root/.cache/huggingface/tunableop_vllm-colpali_%d.csv",

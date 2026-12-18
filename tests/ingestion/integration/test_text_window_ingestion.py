@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import numpy as np
 import pytest
 import requests
 from vespa.application import Vespa
@@ -103,6 +102,7 @@ def window_backend():
                 config["profiles"]["document_text_semantic"],
                 tenant,
                 http_port,
+                cm,
             )
     finally:
         subprocess.run(["docker", "rm", "-f", name], check=True, capture_output=True)
@@ -145,6 +145,25 @@ def rows(app, schema, source, identity_field="document_id"):
     )
 
 
+def search_service(config_manager, tenant, encoder):
+    """The SearchService the search route builds for ``tenant``, with the
+    profiles' query encoder bound to the served model."""
+    from cogniverse_agents.search.service import SearchService
+    from cogniverse_foundation.config.utils import get_config
+
+    system = config_manager.get_system_config()
+    system.inference_service_urls = {
+        **system.inference_service_urls,
+        "colbert_pylate": encoder.endpoint_url,
+    }
+    config_manager.set_system_config(system)
+    return SearchService(
+        config=get_config(tenant_id=tenant, config_manager=config_manager),
+        config_manager=config_manager,
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    )
+
+
 def model_windows(encoder, text):
     """The served model's own split of ``text``, and its document window."""
     response = requests.post(
@@ -163,7 +182,7 @@ def model_windows(encoder, text):
 def test_document_windows_cover_the_source_and_suffix_search_ranks_it(
     window_backend, window_encoder
 ):
-    backend, schema, app, profile, tenant, _ = window_backend
+    backend, schema, app, profile, tenant, _, config_manager = window_backend
     gen = generator(backend, profile, window_encoder)
     prefix = "background " * 650
     sources = {
@@ -196,22 +215,13 @@ def test_document_windows_cover_the_source_and_suffix_search_ranks_it(
         assert [row["document_id"] for row in stored] == [source] * len(spans)
         assert "".join(row["full_text"] for row in stored) == text
 
+    service = search_service(config_manager, tenant, window_encoder)
     for query, expected in [
         ("harvesting apples with a tractor", "orchard"),
         ("astronauts flying a rocket to the moon", "orbit"),
     ]:
-        embeddings = np.asarray(
-            window_encoder.encode([query], is_query=True)[0], dtype=np.float32
-        )
-        results = backend.search(
-            {
-                "query": query,
-                "type": profile["type"],
-                "query_embeddings": embeddings,
-                "profile": "document_text_semantic",
-                "tenant_id": tenant,
-                "top_k": 2,
-            }
+        results = service.search(
+            query=query, profile="document_text_semantic", tenant_id=tenant, top_k=2
         )
         assert [hit.document.metadata["source_id"] for hit in results] == [
             expected,
@@ -221,7 +231,7 @@ def test_document_windows_cover_the_source_and_suffix_search_ranks_it(
 
 
 def test_concurrent_long_sources_keep_their_own_windows(window_backend, window_encoder):
-    backend, schema, app, profile, tenant, _ = window_backend
+    backend, schema, app, profile, tenant, _, _ = window_backend
     gen = generator(backend, profile, window_encoder)
     sources = {
         "parallelone": "background " * 650 + "orchard tractors harvest apples",
@@ -309,8 +319,13 @@ def test_window_service_failure_fails_the_document_instead_of_truncating():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing failed for model "
-            f"{MODEL!r} at {endpoint}"
+            {
+                "segment_id": "faulted_faulted",
+                "error_type": "HTTPError",
+                "error": (
+                    f"remote ColBERT windowing failed for model {MODEL!r} at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -339,8 +354,15 @@ def test_partial_window_coverage_fails_the_document():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing returned spans covering "
-            f"0..100 of {len(text)} characters from model {MODEL!r} at {endpoint}"
+            {
+                "segment_id": "clipped_clipped",
+                "error_type": "RuntimeError",
+                "error": (
+                    "remote ColBERT windowing returned spans covering "
+                    f"0..100 of {len(text)} characters from model {MODEL!r} "
+                    f"at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -369,8 +391,15 @@ def test_gapped_window_coverage_fails_the_document():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing returned spans that break at "
-            f"100..200 between index 0 and 1 from model {MODEL!r} at {endpoint}"
+            {
+                "segment_id": "gapped_gapped",
+                "error_type": "RuntimeError",
+                "error": (
+                    "remote ColBERT windowing returned spans that break at "
+                    f"100..200 between index 0 and 1 from model {MODEL!r} "
+                    f"at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -399,8 +428,15 @@ def test_overlapping_window_coverage_fails_the_document():
             result.documents_fed,
         ) == (1, 0, 0)
         assert result.errors == [
-            "Document 0: remote ColBERT windowing returned spans that break at "
-            f"200..100 between index 0 and 1 from model {MODEL!r} at {endpoint}"
+            {
+                "segment_id": "overlapped_overlapped",
+                "error_type": "RuntimeError",
+                "error": (
+                    "remote ColBERT windowing returned spans that break at "
+                    f"200..100 between index 0 and 1 from model {MODEL!r} "
+                    f"at {endpoint}"
+                ),
+            }
         ]
 
 
@@ -443,7 +479,7 @@ def test_cjk_windows_fit_the_models_token_cap(window_encoder):
 def test_lateon_windows_carry_their_chunk_fields_and_rank_by_source(
     window_backend, window_encoder
 ):
-    backend, _, app, _, tenant, http_port = window_backend
+    backend, _, app, _, tenant, http_port, config_manager = window_backend
     profile = json.loads(Path("configs/config.json").read_text())["backend"][
         "profiles"
     ]["lateon_mv"]
@@ -479,22 +515,13 @@ def test_lateon_windows_carry_their_chunk_fields_and_rank_by_source(
         assert [row["text_id"] for row in stored] == [source] * len(spans)
         assert "".join(row["full_text"] for row in stored) == text
 
+    service = search_service(config_manager, tenant, window_encoder)
     for query, expected_source in [
         ("harvesting apples with a tractor", "mvorchard"),
         ("astronauts flying a rocket to the moon", "mvorbit"),
     ]:
-        embeddings = np.asarray(
-            window_encoder.encode([query], is_query=True)[0], dtype=np.float32
-        )
-        results = backend.search(
-            {
-                "query": query,
-                "type": profile["type"],
-                "query_embeddings": embeddings,
-                "profile": "lateon_mv",
-                "tenant_id": tenant,
-                "top_k": 2,
-            }
+        results = service.search(
+            query=query, profile="lateon_mv", tenant_id=tenant, top_k=2
         )
         other = "mvorbit" if expected_source == "mvorchard" else "mvorchard"
         assert [hit.document.metadata["source_id"] for hit in results] == [

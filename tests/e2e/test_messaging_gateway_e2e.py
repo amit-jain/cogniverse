@@ -18,7 +18,7 @@ from cogniverse_messaging.runtime_client import RuntimeClient
 from cogniverse_messaging.telegram_handler import format_agent_response
 
 from tests.e2e.conftest import (
-    assert_orchestrated,
+    assert_complex_reply,
     assert_telegram_chunks,
     expected_gateway_routing,
 )
@@ -41,6 +41,7 @@ SEARCH_RESPONSE_FIELDS = {
     "profile",
     "profiles",
     "degraded_profiles",
+    "modality",
     "query_rewrite",
     "search_mode",
     "span_id",
@@ -74,6 +75,8 @@ def _assert_search_response(
         assert response["original_query"] == query, response
     assert response["status"] == "success", response
     assert response["agent"] == "search_agent", response
+    # Both dispatches search the tenant's video corpus.
+    assert response["modality"] == "video", response
     # The search span a client rates the results on: the cluster runs with
     # telemetry on, so it is always the span's 16-hex-digit id.
     assert re.fullmatch(r"[0-9a-f]{16}", response["span_id"]), response
@@ -104,14 +107,17 @@ def _assert_gateway_response(response: dict, query: str) -> None:
         "confidence",
         "fast_path_confidence_threshold",
         "gliner_threshold",
+        "router_decision",
+        "steps_decision",
+        "wants_decision",
     }, gw
-    assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(query, gw)
+    assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
     if gw["complexity"] == "simple":
         assert response["agent"] == "gateway_agent", response
         assert response["downstream_result"]["status"] == "success", response
         assert gw["confidence"] >= gw["fast_path_confidence_threshold"], gw
     else:
-        assert_orchestrated(response, query, gw)
+        assert_complex_reply(response, query, gw)
 
 
 async def _assert_runtime_ready() -> None:

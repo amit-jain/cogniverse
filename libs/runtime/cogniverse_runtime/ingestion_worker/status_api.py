@@ -8,8 +8,12 @@ public URLs are:
 Events replay from the start of the job (so a late-connecting client
 sees the full history), then long-poll the Redis stream for new
 events. The connection closes when a terminal event (``complete``,
-``failed`` or ``cancelled``) is observed, or after ``timeout_seconds`` of
-inactivity.
+``partial``, ``failed`` or ``cancelled``) is observed, or after
+``timeout_seconds`` of inactivity.
+
+Once the status stream has expired, both routes answer from the ingest's
+terminal record (``queue.read_terminal_record``); an ingest with neither
+is a 404.
 """
 
 from __future__ import annotations
@@ -23,9 +27,9 @@ import re
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from cogniverse_core.redis_client import get_redis
 from cogniverse_runtime.http_errors import failure_response
 from cogniverse_runtime.ingestion_worker import queue
-from cogniverse_runtime.ingestion_worker.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
 
@@ -57,11 +61,24 @@ def _redis_url() -> str:
     return url
 
 
+def _no_status(ingest_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=404,
+        detail=f"No status events for ingest_id={ingest_id!r}",
+    )
+
+
 def _format_sse(event: dict, message_id: str) -> str:
     """Format one Server-Sent-Event frame with id + data fields. The
     id lets the browser EventSource auto-resume on reconnect via the
     ``Last-Event-ID`` header."""
     return f"id: {message_id}\ndata: {json.dumps(event)}\n\n"
+
+
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",  # disable nginx response buffering
+}
 
 
 @router.get("/{ingest_id}/events")
@@ -84,7 +101,8 @@ async def stream_events(
 ) -> StreamingResponse:
     """SSE endpoint streaming the per-ingest event history then live
     updates. Terminal events end the stream; otherwise it ends after
-    ``timeout_seconds`` of no new events."""
+    ``timeout_seconds`` of no new events. With the stream expired, the
+    terminal record is the one event sent; with neither, 404."""
     if last_event_id is not None and not re.fullmatch(r"\d+-\d+", last_event_id):
         # A malformed id would make XREAD raise INSIDE the already-200
         # generator, killing the stream mid-flight instead of failing the
@@ -93,16 +111,28 @@ async def stream_events(
             status_code=400,
             detail="last-event-id must be a Redis stream id like 1712000000000-0",
         )
+    # Every read that decides the answer runs before the 200 stream starts,
+    # so an outage or an unknown id fails the request instead of a stream.
+    record = None
     try:
         redis = await get_redis(_redis_url())
-        # The client connects lazily; ping now so an outage fails the
-        # request cleanly BEFORE the 200 stream starts instead of killing
-        # the SSE stream mid-flight.
-        await redis.ping()
+        if not await queue.status_stream_exists(redis, ingest_id):
+            record = await queue.read_terminal_record(redis, ingest_id)
+            if record is None:
+                raise _no_status(ingest_id)
     except HTTPException:
         raise
     except Exception as exc:
         raise _status_store_unavailable(exc, ingest_id) from exc
+
+    if record is not None:
+
+        async def replay_record():
+            yield f"data: {json.dumps(record)}\n\n"
+
+        return StreamingResponse(
+            replay_record(), media_type="text/event-stream", headers=_SSE_HEADERS
+        )
 
     async def gen():
         last_id = last_event_id or "0-0"
@@ -130,12 +160,7 @@ async def stream_events(
                     break
 
     return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",  # disable nginx response buffering
-        },
+        gen(), media_type="text/event-stream", headers=_SSE_HEADERS
     )
 
 
@@ -143,26 +168,30 @@ async def stream_events(
 async def get_status(ingest_id: str) -> dict:
     """Snapshot the latest event on the status stream — point-read
     alternative to the SSE stream for callers that don't speak
-    EventSource. Returns the latest event plus the full history."""
+    EventSource. Returns the latest event plus the full history; with the
+    stream expired, the terminal record is the whole history."""
     try:
         redis = await get_redis(_redis_url())
-        events = await queue.read_status_since(redis, ingest_id)
+        history = [
+            event for _, event in await queue.read_status_since(redis, ingest_id)
+        ]
+        if not history:
+            record = await queue.read_terminal_record(redis, ingest_id)
+            if record is not None:
+                history = [record]
     except HTTPException:
         raise
     except Exception as exc:
         # Redis down is a dependency outage, not a server bug — 503 so
         # callers can retry, never an opaque 500.
         raise _status_store_unavailable(exc, ingest_id) from exc
-    if not events:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No status events for ingest_id={ingest_id!r}",
-        )
-    _, latest = events[-1]
+    if not history:
+        raise _no_status(ingest_id)
+    latest = history[-1]
     return {
         "ingest_id": ingest_id,
         "state": latest.get("state", "unknown"),
-        "events_count": len(events),
+        "events_count": len(history),
         "latest": latest,
-        "history": [event for _, event in events],
+        "history": history,
     }

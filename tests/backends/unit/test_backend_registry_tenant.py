@@ -14,6 +14,10 @@ from cogniverse_core.registries.backend_registry import (
 )
 from cogniverse_foundation.config.utils import create_default_config_manager
 from cogniverse_sdk.interfaces.backend import IngestionBackend, SearchBackend
+from tests.utils.backend_registry_state import (
+    restore_backend_tables,
+    save_backend_tables,
+)
 
 
 class MockSearchBackend(SearchBackend):
@@ -44,8 +48,16 @@ class MockSearchBackend(SearchBackend):
     def health_check(self) -> bool:
         return True
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
+
     def get_statistics(self) -> dict:
         return {}
+
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ):
+        return iter([])
 
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True
@@ -103,12 +115,14 @@ def test_the_search_interface_declares_no_profile_mutation():
     per request; the interface holds nothing a profile write must update."""
     assert sorted(SearchBackend.__abstractmethods__) == [
         "batch_get_documents",
+        "count_sources",
         "export_embeddings",
         "get_document",
         "get_embedding_requirements",
         "get_statistics",
         "health_check",
         "initialize",
+        "iter_documents",
         "search",
     ]
 
@@ -134,9 +148,7 @@ class TestBackendRegistrySearchShared:
         """Save original backends and clear instances before each test"""
         registry = get_backend_registry()
         # Save original backend registrations (e.g., Vespa auto-registered on import)
-        self._saved_ingestion = registry._ingestion_backends.copy()
-        self._saved_search = registry._search_backends.copy()
-        self._saved_full = registry._full_backends.copy()
+        self._saved_tables = save_backend_tables()
         # Clear instances but keep backend registrations
         self._saved_shared_registry = BackendRegistry._shared_schema_registry
         registry.clear_instances()
@@ -147,9 +159,7 @@ class TestBackendRegistrySearchShared:
         registry = get_backend_registry()
         registry.clear_instances()
         # Restore original backend registrations (don't delete real backends!)
-        registry._ingestion_backends = self._saved_ingestion
-        registry._search_backends = self._saved_search
-        registry._full_backends = self._saved_full
+        restore_backend_tables(self._saved_tables)
         BackendRegistry._shared_schema_registry = self._saved_shared_registry
 
     def test_search_backend_shared_instance(self, config_manager, schema_loader):
@@ -279,9 +289,7 @@ class TestBackendRegistryIngestionTenantIsolation:
     def setup_method(self):
         """Save original backends and clear instances before each test"""
         registry = get_backend_registry()
-        self._saved_ingestion = registry._ingestion_backends.copy()
-        self._saved_search = registry._search_backends.copy()
-        self._saved_full = registry._full_backends.copy()
+        self._saved_tables = save_backend_tables()
         self._saved_shared_registry = BackendRegistry._shared_schema_registry
         registry.clear_instances()
         BackendRegistry._shared_schema_registry = None
@@ -290,9 +298,7 @@ class TestBackendRegistryIngestionTenantIsolation:
         """Restore original backends and clear instances after each test"""
         registry = get_backend_registry()
         registry.clear_instances()
-        registry._ingestion_backends = self._saved_ingestion
-        registry._search_backends = self._saved_search
-        registry._full_backends = self._saved_full
+        restore_backend_tables(self._saved_tables)
         BackendRegistry._shared_schema_registry = self._saved_shared_registry
 
     def test_tenant_id_required_for_ingestion_backend(self):
@@ -350,8 +356,16 @@ class TestBackendRegistryIngestionTenantIsolation:
             def health_check(self) -> bool:
                 return True
 
+            def count_sources(self, profile: str, tenant_id: str) -> int:
+                raise AssertionError("the registry tests never count sources")
+
             def get_statistics(self) -> dict:
                 return {}
+
+            def iter_documents(
+                self, schema=None, fields=None, filters=None, max_documents=None
+            ):
+                return iter([])
 
             def export_embeddings(
                 self,
@@ -433,9 +447,7 @@ class TestBackendRegistrySingleton:
     def setup_method(self):
         """Save original backends and clear instances before each test"""
         registry = get_backend_registry()
-        self._saved_ingestion = registry._ingestion_backends.copy()
-        self._saved_search = registry._search_backends.copy()
-        self._saved_full = registry._full_backends.copy()
+        self._saved_tables = save_backend_tables()
         self._saved_shared_registry = BackendRegistry._shared_schema_registry
         registry.clear_instances()
         BackendRegistry._shared_schema_registry = None
@@ -444,9 +456,7 @@ class TestBackendRegistrySingleton:
         """Restore original backends and clear instances after each test"""
         registry = get_backend_registry()
         registry.clear_instances()
-        registry._ingestion_backends = self._saved_ingestion
-        registry._search_backends = self._saved_search
-        registry._full_backends = self._saved_full
+        restore_backend_tables(self._saved_tables)
         BackendRegistry._shared_schema_registry = self._saved_shared_registry
 
     def test_get_backend_registry_returns_singleton(self):
@@ -455,6 +465,22 @@ class TestBackendRegistrySingleton:
         registry2 = get_backend_registry()
 
         assert registry1 is registry2
+
+    def test_every_accessor_hands_out_one_registry_after_a_reset(self):
+        original = BackendRegistry._instance
+        try:
+            BackendRegistry._instance = None
+            via_function = get_backend_registry()
+            identities = (
+                via_function is BackendRegistry.get_instance(),
+                via_function is BackendRegistry(),
+                via_function is BackendRegistry._instance,
+                via_function is original,
+            )
+        finally:
+            BackendRegistry._instance = original
+
+        assert identities == (True, True, True, False)
 
     def test_singleton_preserves_shared_search_cache(
         self, config_manager, schema_loader
@@ -498,9 +524,7 @@ class TestSharedSchemaRegistryEndpointScoping:
 
     def setup_method(self):
         registry = get_backend_registry()
-        self._saved_ingestion = registry._ingestion_backends.copy()
-        self._saved_search = registry._search_backends.copy()
-        self._saved_full = registry._full_backends.copy()
+        self._saved_tables = save_backend_tables()
         self._saved_shared_registry = BackendRegistry._shared_schema_registry
         registry.clear_instances()
         BackendRegistry._shared_schema_registry = None
@@ -508,9 +532,7 @@ class TestSharedSchemaRegistryEndpointScoping:
     def teardown_method(self):
         registry = get_backend_registry()
         registry.clear_instances()
-        registry._ingestion_backends = self._saved_ingestion
-        registry._search_backends = self._saved_search
-        registry._full_backends = self._saved_full
+        restore_backend_tables(self._saved_tables)
         BackendRegistry._shared_schema_registry = self._saved_shared_registry
 
     def _search_backend_at(self, registry, port, config_manager, schema_loader):

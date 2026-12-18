@@ -39,11 +39,18 @@ class CircuitState(Enum):
 
 
 class CircuitOpenError(RuntimeError):
-    """Raised while a breaker is OPEN — the call was not attempted."""
+    """Raised while a breaker is OPEN — the call was not attempted.
 
-    def __init__(self, name: str):
-        super().__init__(f"Circuit '{name}' is open; call rejected")
+    ``retry_after_s`` is how long until the breaker admits a trial call; 0
+    while a trial is already in flight.
+    """
+
+    def __init__(self, name: str, retry_after_s: float):
+        super().__init__(
+            f"Circuit '{name}' is open; call rejected, retry after {retry_after_s:.1f}s"
+        )
         self.name = name
+        self.retry_after_s = retry_after_s
 
 
 @dataclass
@@ -125,10 +132,13 @@ class CircuitBreaker:
         with self._lock:
             self._maybe_half_open()
             if self._state is CircuitState.OPEN:
-                raise CircuitOpenError(self.config.name)
+                raise CircuitOpenError(
+                    self.config.name,
+                    self.config.reset_timeout_s - (self._now() - self._opened_at),
+                )
             if self._state is CircuitState.HALF_OPEN:
                 if self._half_open_calls >= self.config.half_open_max_calls:
-                    raise CircuitOpenError(self.config.name)
+                    raise CircuitOpenError(self.config.name, 0.0)
                 self._half_open_calls += 1
             return self._generation, self._state is CircuitState.HALF_OPEN
 

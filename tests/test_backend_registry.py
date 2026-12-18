@@ -116,11 +116,19 @@ class MockSearchBackend(SearchBackend):
     def batch_get_documents(self, document_ids: List[str]) -> List[Optional[Document]]:
         return [self.get_document(doc_id) for doc_id in document_ids]
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
+
     def get_statistics(self) -> Dict[str, Any]:
         return {"document_count": 100, "backend": "mock_search"}
 
     def health_check(self) -> bool:
         return True
+
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ):
+        return iter([])
 
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True
@@ -207,6 +215,9 @@ class MockFullBackend(Backend):
     def batch_get_documents(self, document_ids: List[str]) -> List[Optional[Document]]:
         return [self.documents.get(doc_id) for doc_id in document_ids]
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        raise AssertionError("the registry tests never count sources")
+
     def get_statistics(self) -> Dict[str, Any]:
         return {
             "document_count": len(self.documents),
@@ -216,6 +227,11 @@ class MockFullBackend(Backend):
 
     def health_check(self) -> bool:
         return True
+
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ):
+        return iter([])
 
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True

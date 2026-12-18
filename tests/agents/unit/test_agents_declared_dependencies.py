@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.package_deps import modules_importing
+
 REPO = Path(__file__).resolve().parents[3]
 
 pytestmark = [pytest.mark.unit]
@@ -108,4 +110,49 @@ def test_the_lock_pins_the_model_wheel_to_the_group_only():
     ]
     assert workspace["metadata"]["requires-dev"]["runtime-models"] == [
         {"name": "en-core-web-sm", "url": SPACY_MODEL_URL}
+    ]
+
+
+_SERVABILITY_NAMES = (
+    "PROFILE_TYPE_ORDER",
+    "_PROFILE_TYPE_ORDER",
+    "ProfileServability",
+    "servable_tenant_profiles",
+    "tenant_profile_servability",
+    "tenant_usable_profile_names",
+)
+
+
+def test_profile_servability_lives_in_synthetic_not_agents():
+    import cogniverse_agents.profile_selection_agent as agent_module
+    import cogniverse_synthetic.utils.profile_servability as servability
+
+    assert [n for n in _SERVABILITY_NAMES if hasattr(agent_module, n)] == []
+    assert [n for n in _SERVABILITY_NAMES if hasattr(servability, n)] == [
+        "PROFILE_TYPE_ORDER",
+        "ProfileServability",
+        "servable_tenant_profiles",
+        "tenant_profile_servability",
+        "tenant_usable_profile_names",
+    ]
+    assert modules_importing("synthetic", "cogniverse_agents") == []
+
+
+def test_agents_reads_the_adapter_registry_from_core():
+    assert modules_importing("agents", "cogniverse_finetuning") == []
+    assert sorted(
+        {
+            site.rsplit(":", 1)[0]
+            for site in modules_importing("agents", "cogniverse_core.adapters")
+        }
+    ) == ["agents/cogniverse_agents/adapter_loader.py"]
+    assert sorted(
+        {
+            site.rsplit(":", 1)[0]
+            for site in modules_importing("agents", "cogniverse_agents.adapter_loader")
+        }
+    ) == [
+        "agents/cogniverse_agents/__init__.py",
+        "agents/cogniverse_agents/profile_selection_agent.py",
+        "agents/cogniverse_agents/text_analysis_agent.py",
     ]

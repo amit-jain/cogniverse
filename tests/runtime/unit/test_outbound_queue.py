@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 
-from cogniverse_runtime.messaging import (
+from cogniverse_core.messaging import (
     OutboundMessage,
     OutboundQueue,
     get_outbound_queue,

@@ -242,7 +242,7 @@ class EmbeddingGemma2QueryEncoder(QueryEncoder):
                 "model_name": model_name,
                 "embedding_type": "single_vector",
                 "model_loader": "embeddinggemma2",
-                "modalities": ["video", "audio"],
+                "modalities": ["video", "audio", "image"],
                 "remote_inference_url": inference_service_url,
             },
             logger,
@@ -250,6 +250,60 @@ class EmbeddingGemma2QueryEncoder(QueryEncoder):
 
     def encode(self, query: str) -> np.ndarray:
         return self._loader.embed_text(query)
+
+    def encode_image(self, image) -> np.ndarray:
+        """A query photo's vector, embedded as the stored photos are. ``image``
+        is a PIL image, sent as PNG."""
+        import io
+
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return self._loader.embed_image_bytes(buffer.getvalue(), "image/png")
+
+    def get_embedding_dim(self) -> int:
+        return self.embedding_dim
+
+
+class PplxEmbedQueryEncoder(QueryEncoder):
+    """Encode a query into pplx-embed's 8-bit vector, the form its documents
+    are stored in. Remote only, on the ``pplx_embed`` service."""
+
+    multi_vector = False
+
+    def __init__(
+        self,
+        inference_service_url: str,
+        model_name: str = "perplexity-ai/pplx-embed-v1-0.6b",
+        embedding_dim: int = 1024,
+    ):
+        from cogniverse_core.common.models.model_loaders import (
+            PPLX_EMBED_LOADER,
+            PPLX_EMBED_SERVICE,
+            get_or_load_model,
+        )
+        from cogniverse_foundation.inference_specs import get_inference_service_spec
+
+        served = get_inference_service_spec(PPLX_EMBED_SERVICE).output_dimension
+        if embedding_dim != served:
+            raise ValueError(
+                f"{PPLX_EMBED_SERVICE} serves {served}-dim vectors but the "
+                f"profile indexes {embedding_dim}"
+            )
+        self.model_name = model_name
+        self.embedding_dim = embedding_dim
+        self.inference_service_url = inference_service_url
+        self._model, _ = get_or_load_model(
+            model_name,
+            {
+                "model_name": model_name,
+                "model_loader": PPLX_EMBED_LOADER,
+                "remote_inference_url": inference_service_url,
+            },
+            logger,
+        )
+
+    def encode(self, query: str) -> np.ndarray:
+        return self._model.encode([query], is_query=True)[0]
 
     def get_embedding_dim(self) -> int:
         return self.embedding_dim
@@ -493,7 +547,7 @@ class SharedQueryEncoder:
             return _caused_by(
                 EncoderUnavailableError(
                     profile=self.profile,
-                    service=getattr(exc, "service", None) or self.service,
+                    service=self.service or getattr(exc, "service", None),
                     endpoint=None,
                     detail=type(exc).__name__,
                 ),
@@ -736,6 +790,21 @@ class QueryEncoderFactory:
                 model_name=model_name,
                 embedding_dim=(profile_config.get("schema_config") or {}).get(
                     "embedding_dim", 768
+                ),
+            )
+
+        if model_loader == "pplx_embed":
+            if not inference_url:
+                raise EncoderNotConfiguredError(
+                    f"Profile {profile!r} uses pplx-embed, which is served only "
+                    "remotely; set inference_services.embedding to pplx_embed.",
+                    profile=profile,
+                )
+            return PplxEmbedQueryEncoder(
+                inference_url,
+                model_name=model_name,
+                embedding_dim=(profile_config.get("schema_config") or {}).get(
+                    "embedding_dim", 1024
                 ),
             )
 

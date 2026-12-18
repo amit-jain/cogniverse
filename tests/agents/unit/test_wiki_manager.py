@@ -16,6 +16,7 @@ from cogniverse_agents.wiki.wiki_schema import (
     WikiPage,
     entity_titles,
     generate_slug,
+    question_key,
 )
 
 
@@ -85,6 +86,7 @@ class TestWikiPage:
             entities=["ML", "AI"],
             sources=["doc1"],
             cross_references=[],
+            origin="filed",
         )
         assert page.tenant_id == "acme:production"
         assert page.page_type == "topic"
@@ -100,6 +102,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         assert page.doc_id == "wiki_topic_acme_production_machine_learning"
 
@@ -114,6 +117,7 @@ class TestWikiPage:
             cross_references=[],
             query="what is ML?",
             agent_used="video_search",
+            origin="filed",
         )
         assert page.query == "what is ML?"
         assert page.agent_used == "video_search"
@@ -127,6 +131,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="saved",
         )
         # Session doc_id uses timestamp digits
         assert page.doc_id.startswith("wiki_session_acme_production_")
@@ -142,6 +147,7 @@ class TestWikiPage:
             entities=["ML", "AI"],
             sources=["doc1", "doc2"],
             cross_references=["deep_learning"],
+            origin="filed",
         )
         fields = _schema_fields(page)
         assert fields["doc_id"] == page.doc_id
@@ -161,6 +167,7 @@ class TestWikiPage:
             entities=["ML", "AI"],
             sources=["doc1"],
             cross_references=["dl"],
+            origin="filed",
         )
         fields = _schema_fields(page)
         # Lists must be JSON strings
@@ -180,6 +187,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         assert page.query is None
         assert page.agent_used is None
@@ -197,6 +205,7 @@ class TestWikiPage:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         assert page.created_at
         assert page.updated_at
@@ -297,36 +306,110 @@ class TestWikiManagerSchemaValidation:
 
 
 @pytest.mark.unit
-class TestAutoFileThreshold:
-    def _make_manager(self):
+class TestFileAnswerFailures:
+    def _manager(self):
         from cogniverse_agents.wiki.wiki_manager import WikiManager
 
         backend = MagicMock()
-        return WikiManager(
-            backend_resolver=lambda: backend,
-            tenant_id="acme:production",
-            schema_name="wiki_pages_acme_production",
+        return (
+            WikiManager(
+                backend_resolver=lambda: backend,
+                tenant_id="acme:production",
+                schema_name="wiki_pages_acme_production",
+            ),
+            backend,
         )
 
-    def test_fires_for_many_entities(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A", "B", "C"], "search_agent", 1) is True
+    def test_an_embedder_failure_writes_nothing(self):
+        mgr, backend = self._manager()
 
-    def test_fires_for_report_agent(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A"], "detailed_report_agent", 1) is True
+        with (
+            patch.object(
+                mgr, "_generate_embedding", side_effect=RuntimeError("embedder down")
+            ),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            mgr.file_answer("what is ML?", "An answer.", ["doc-1"], "gateway_agent")
 
-    def test_fires_for_deep_research(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A"], "deep_research_agent", 1) is True
+        assert str(raised.value) == "embedder down"
+        assert backend.mock_calls == []
 
-    def test_fires_for_long_conversation(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file([], "search_agent", 4) is True
+    def test_an_index_failure_names_the_page_that_was_filed(self):
+        mgr, backend = self._manager()
 
-    def test_skips_casual_query(self):
-        mgr = self._make_manager()
-        assert mgr._should_auto_file(["A"], "search_agent", 1) is False
+        with (
+            patch.object(mgr, "_generate_embedding", return_value=[0.1] * 768),
+            patch.object(mgr, "_rebuild_index", side_effect=RuntimeError("feed 500")),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            mgr.file_answer("what is ML?", "An answer.", ["doc-1"], "gateway_agent")
+
+        assert str(raised.value) == (
+            "Wiki session page wiki_session_acme_production_q95291e102ceec4947165 "
+            "was filed but the index rebuild failed (index will self-heal on the "
+            "next save): feed 500"
+        )
+        (put,) = backend.put_document.call_args_list
+        assert put.args[0].id == "wiki_session_acme_production_q95291e102ceec4947165"
+        assert put.args[0].text_content == "An answer."
+        assert put.args[0].metadata["origin"] == "filed"
+        assert put.args[0].metadata["sources"] == '["doc-1"]'
+
+
+@pytest.mark.unit
+class TestFiledSessionIdentity:
+    """A filed session page is the one page its question has."""
+
+    def _filed(self, query, tenant_id="acme:production"):
+        return WikiPage(
+            tenant_id=tenant_id,
+            page_type="session",
+            origin="filed",
+            title=f"Session — {query[:60]}",
+            content="An answer.",
+            entities=[],
+            sources=["doc-1"],
+            cross_references=[],
+            query=query,
+        )
+
+    def test_the_id_is_made_from_the_question(self):
+        assert question_key("what is ML?") == "95291e102ceec4947165"
+        assert self._filed("what is ML?").doc_id == (
+            "wiki_session_acme_production_q95291e102ceec4947165"
+        )
+
+    def test_case_and_spacing_do_not_make_another_question(self):
+        assert (
+            self._filed("  What is  ML?\n").doc_id == self._filed("what is ML?").doc_id
+        )
+
+    def test_other_words_make_another_question(self):
+        assert question_key("what is ML") == "32d7ddbdcb50e05281ed"
+        assert self._filed("what is ML").doc_id != self._filed("what is ML?").doc_id
+
+    def test_each_tenant_has_its_own_page_for_a_question(self):
+        assert self._filed("what is ML?", "other:tenant").doc_id == (
+            "wiki_session_other_tenant_q95291e102ceec4947165"
+        )
+
+    @pytest.mark.parametrize("query", [None, "", "  \n"])
+    def test_a_filed_session_without_its_question_is_refused(self, query):
+        with pytest.raises(ValueError) as refused:
+            WikiPage(
+                tenant_id="acme:production",
+                page_type="session",
+                origin="filed",
+                title="Session — q",
+                content="c",
+                entities=[],
+                sources=[],
+                cross_references=[],
+                query=query,
+            )
+        assert str(refused.value) == (
+            "a filed wiki session page needs the question it answers"
+        )
 
 
 @pytest.mark.unit
@@ -504,7 +587,9 @@ class TestTopicMergeIdempotency:
             ) as mock_feed,
         ):
             page = mgr._get_or_create_topic(
-                entity="Machine Learning", new_content=response, sources=[]
+                entity="Machine Learning",
+                new_content=response,
+                sources=[],
             )
 
         # Not duplicated, and update_count NOT re-incremented.
@@ -1011,8 +1096,10 @@ class TestWikiPageEnumeration:
     def test_rebuild_index_lists_pages_without_embeddings(self, monkeypatch):
         calls = {}
 
-        def fake_post(endpoint, params, timeout=10.0):
+        def fake_post(endpoint, params, *, timeout_s, correlation_id):
             calls["params"] = params
+            calls["timeout_s"] = timeout_s
+            calls["correlation_id"] = correlation_id
             return _PagesResponse([_TOPIC, _SESSION, _INDEX])
 
         monkeypatch.setattr(
@@ -1023,6 +1110,8 @@ class TestWikiPageEnumeration:
         mgr._rebuild_index()
 
         assert calls["params"]["ranking"] == "unranked"
+        assert calls["timeout_s"] == 10.0
+        assert calls["correlation_id"] == "wiki_manager:t:t"
         assert not any(k.startswith("input.query") for k in calls["params"])
         assert 'tenant_id contains "t:t"' in calls["params"]["yql"]
 
@@ -1037,7 +1126,9 @@ class TestWikiPageEnumeration:
     def test_lint_counts_pages_via_enumeration(self, monkeypatch):
         monkeypatch.setattr(
             "cogniverse_agents.search.vespa_query.vespa_search_post",
-            lambda *a, **k: _PagesResponse([_TOPIC, _SESSION, _INDEX]),
+            lambda endpoint, params, *, timeout_s, correlation_id: _PagesResponse(
+                [_TOPIC, _SESSION, _INDEX]
+            ),
         )
         report = _wired_manager().lint()
 
@@ -1086,7 +1177,10 @@ class TestWikiFailureContract:
         mgr = _wired_manager(backend)
         with pytest.raises(ConnectionError):
             mgr.save_session(
-                query="q", response="r", entities=[], agent_name="search_agent"
+                query="q",
+                response="r",
+                entities=[],
+                agent_name="search_agent",
             )
 
     def test_search_raises_on_outage(self, monkeypatch):
@@ -1103,10 +1197,16 @@ class TestWikiFailureContract:
         backend.search.return_value = []
         mgr = _wired_manager(backend)
         mgr.search("colpali")
-        query_dict = backend.search.call_args.args[0]
-        assert "schema" not in query_dict
-        assert query_dict["type"] == "wiki"
-        assert query_dict["strategy"] == "hybrid"
+        query_dict = dict(backend.search.call_args.args[0])
+        embedding = query_dict.pop("query_embeddings")
+        assert query_dict == {
+            "query": "colpali",
+            "type": "wiki",
+            "top_k": 5,
+            "tenant_id": "t:t",
+        }
+        assert str(embedding.dtype) == "float32"
+        assert embedding.ndim == 1
 
     def test_get_topic_outage_raises_not_none(self):
         backend = MagicMock()
@@ -1150,6 +1250,7 @@ class TestWikiPageDocumentMapping:
             update_count=3,
             created_at="2026-01-01T10:00:00+00:00",
             updated_at="2026-01-02T11:30:00+00:00",
+            origin="filed",
         )
 
         fields = page.to_document().to_schema_fields(self._mapping())
@@ -1158,6 +1259,7 @@ class TestWikiPageDocumentMapping:
             "doc_id": "wiki_topic_acme_acme_vespa_schemas",
             "tenant_id": "acme:acme",
             "page_type": "topic",
+            "origin": "filed",
             "title": "Vespa Schemas",
             "content": "A schema declares fields.",
             "slug": "vespa_schemas",
@@ -1180,6 +1282,7 @@ class TestWikiPageDocumentMapping:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         fields = page.to_document().to_schema_fields(self._mapping())
         assert "query" not in fields
@@ -1194,6 +1297,7 @@ class TestWikiPageDocumentMapping:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         doc = page.to_document()
         doc.add_embedding("embedding", [0.1, 0.2])
@@ -1276,7 +1380,9 @@ class TestTopicMergeConcurrency:
             def worker(content, source):
                 gate.wait()
                 mgr._get_or_create_topic(
-                    entity="Paris", new_content=content, sources=[source]
+                    entity="Paris",
+                    new_content=content,
+                    sources=[source],
                 )
 
             t1 = threading.Thread(target=worker, args=("ALPHA", "s_a"))
@@ -1408,6 +1514,7 @@ class TestFedDocumentTimestamps:
             entities=[],
             sources=[],
             cross_references=[],
+            origin="filed",
         )
         page.created_at = "2026-05-25T10:30:00+00:00"
         page.updated_at = "2026-05-25T10:30:00+00:00"
@@ -1479,3 +1586,31 @@ class TestEntityTitleContract:
 
     def test_empty_entities_project_to_empty(self):
         assert entity_titles([]) == []
+
+
+@pytest.mark.unit
+class TestWikiPageOrigin:
+    def _page(self, origin):
+        return WikiPage(
+            tenant_id="acme:acme",
+            page_type="session",
+            origin=origin,
+            query="q",
+            title="Session — q",
+            content="c",
+            entities=[],
+            sources=[],
+            cross_references=[],
+        )
+
+    @pytest.mark.parametrize("origin", ["saved", "filed"])
+    def test_a_known_origin_is_written_to_the_document(self, origin):
+        assert self._page(origin).to_document().metadata["origin"] == origin
+
+    @pytest.mark.parametrize("origin", ["", "session", None])
+    def test_an_unknown_origin_is_refused(self, origin):
+        with pytest.raises(ValueError) as refused:
+            self._page(origin)
+        assert str(refused.value) == (
+            f"wiki page origin must be one of ('saved', 'filed'), got {origin!r}"
+        )

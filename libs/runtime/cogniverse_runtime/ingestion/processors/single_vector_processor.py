@@ -21,6 +21,11 @@ from typing import Any, Literal
 
 import cv2
 
+from cogniverse_core.common.models.model_loaders import (
+    MIN_SEGMENT_SECONDS,
+    SEGMENT_OVERLAP_SECONDS,
+    SEGMENT_SECONDS,
+)
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
 
 from ..processor_base import BaseProcessor
@@ -48,6 +53,24 @@ class VideoSegment:
             "transcript_text": self.transcript_text,
             "metadata": self.metadata or {},
         }
+
+
+def _overlaps(segment: dict[str, Any], start_time: float, end_time: float) -> bool:
+    start = segment.get("start", 0)
+    return segment.get("end", start) > start_time and start < end_time
+
+
+def spoken_between(
+    segments: list[dict[str, Any]], start_time: float, end_time: float
+) -> str:
+    """The text of the transcript segments that overlap a time range, in the
+    order spoken."""
+    return " ".join(
+        text
+        for segment in sorted(segments, key=lambda s: s.get("start", 0))
+        if _overlaps(segment, start_time, end_time)
+        and (text := segment.get("text", "").strip())
+    )
 
 
 def _transcript_fingerprint(transcript_data: dict[str, Any] | None) -> str:
@@ -99,9 +122,9 @@ class SingleVectorVideoProcessor(BaseProcessor):
         self,
         logger: logging.Logger,
         strategy: Literal["chunks", "windows", "global"] = "chunks",
-        segment_duration: float = 6.0,
-        segment_overlap: float = 1.0,
-        min_segment_duration: float = 2.0,
+        segment_duration: float = SEGMENT_SECONDS,
+        segment_overlap: float = SEGMENT_OVERLAP_SECONDS,
+        min_segment_duration: float = MIN_SEGMENT_SECONDS,
         cache: Any | None = None,
         **kwargs,
     ):
@@ -312,10 +335,8 @@ class SingleVectorVideoProcessor(BaseProcessor):
             transcript_segments = self._align_transcript_segments(
                 transcript_data["segments"], start_time, end_time
             )
-            transcript_text = " ".join(
-                text
-                for seg in sorted(transcript_segments, key=lambda s: s.get("start", 0))
-                if (text := seg.get("text", "").strip())
+            transcript_text = spoken_between(
+                transcript_data["segments"], start_time, end_time
             )
 
         # Create segment
@@ -341,8 +362,7 @@ class SingleVectorVideoProcessor(BaseProcessor):
             seg_start = seg.get("start", 0)
             seg_end = seg.get("end", seg_start)
 
-            # Check overlap
-            if seg_end > start_time and seg_start < end_time:
+            if _overlaps(seg, start_time, end_time):
                 aligned_seg = seg.copy()
                 # Add relative timestamps
                 aligned_seg["relative_start"] = max(0, seg_start - start_time)

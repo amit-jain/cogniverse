@@ -89,19 +89,40 @@ inference:
         cpu: "1"
         memory: "4Gi"
 
-# ---------------------------------------------------------------------------
-# LLM (chat / DSPy reasoning) — Step 3 of the plan adds ``llm.engine`` so
-# this block can flip Ollama → vLLM here. Until that step lands, keep the
-# existing builtin Ollama config below; uncomment+populate when Step 3
-# template support is in place.
-# ---------------------------------------------------------------------------
-# llm:
-#   engine: vllm-cuda          # added in Step 3
-#   model: qwen3:4b
-#   imagesByDevice:
-#     cuda:
-#       repository: vllm/vllm-openai
-#       tag: latest
+  # Hears each chunk before vllm_asr transcribes it; the default video
+  # profile binds ``inference_services.voice_detection`` here. CPU only.
+  clap_embed:
+    enabled: true
+
+  # The chat model (DSPy, agents, judges) on the GPU.
+  vllm_llm_student:
+    device: cuda
+    gpuCount: 1
+    imagesByDevice:
+      cuda:
+        repository: vllm/vllm-openai
+        tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+        pullPolicy: IfNotPresent
+    resources:
+      limits:
+        cpu: "4"
+        memory: "16Gi"
+      requests:
+        cpu: "2"
+        memory: "16Gi"
+
+  # The default video profile binds ``inference_services.description`` here:
+  # it describes each 30-second chunk at ingest. It also writes the cited
+  # answers.
+  vllm_llm_pro:
+    enabled: true
+    device: cuda
+    gpuCount: 1
+    imagesByDevice:
+      cuda:
+        repository: vllm/vllm-openai
+        tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+        pullPolicy: IfNotPresent
 
 # ---------------------------------------------------------------------------
 # Runtime — scale beyond a single replica once the ingestion path lives in
@@ -112,4 +133,5 @@ runtime: {}
 
 config:
   defaultProfiles:
-    video: video_colpali_smol500_mv_frame
+    video: video_embeddinggemma2_sv_chunk_30s
+    image: image_colpali_mv

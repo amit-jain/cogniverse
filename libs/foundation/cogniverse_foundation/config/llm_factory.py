@@ -90,7 +90,7 @@ def resolve_inference_api_key(api_base: str | None, api_key: str | None) -> str 
     if api_key is not None:
         return api_key
     # The OpenAI client refuses to construct without a key even though
-    # self-hosted OAI-compat servers (vLLM, Ollama) ignore it. A real
+    # self-hosted OAI-compat servers (vLLM) ignore it. A real
     # endpoint that enforces auth rejects the placeholder server-side
     # with a clear 401 instead of a client-side construction error.
     return "not-required"

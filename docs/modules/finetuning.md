@@ -44,11 +44,12 @@ threshold is met, synthetic generation is optional, but every generated item
 must pass through the approval workflow. High-confidence items may be
 auto-approved by that workflow; lower-confidence items wait for a human decision.
 
-Local SFT and DPO attempt LoRA first. If PEFT cannot attach to the selected model,
-those trainers log the failure and continue with full-model fine-tuning. The
-embedding trainer similarly attempts LoRA and continues with the unwrapped
-sentence-transformers model when attachment fails. Callers must therefore size
-compute and storage for the full-model fallback.
+With `use_lora=True` (the default), the local SFT, DPO and embedding trainers
+attach LoRA adapters through PEFT. If PEFT cannot attach them to the selected
+model (for example, no module matches `target_modules`), the trainer raises
+`LoRAApplicationError` naming the base model and the targets, chained to the
+PEFT error, before any training starts. Full-model fine-tuning happens only with
+`use_lora=False`.
 
 ## Architecture
 
@@ -99,25 +100,35 @@ libs/finetuning/
     │   ├── embedding_extractor.py
     │   ├── formatters.py
     │   ├── method_selector.py
+    │   ├── open_router_corpus.json
+    │   ├── open_router_corpus.py
+    │   ├── open_router_phrases.json
+    │   ├── open_router_search_phrases.json
+    │   ├── open_router_written.json
     │   ├── output_projection.py
     │   ├── preference_extractor.py
+    │   ├── router_dataset.py
+    │   ├── router_gate_questions.json
+    │   ├── router_steps.py
+    │   ├── router_steps_gate_questions.json
+    │   ├── router_steps_written.json
+    │   ├── router_wants.py
+    │   ├── router_wants_gate_questions.json
+    │   ├── router_wants_written.json
     │   ├── synthetic_reader.py
     │   ├── trace_converter.py
     │   └── utils.py
     ├── evaluation/
     │   ├── __init__.py
-    │   └── adapter_evaluator.py
-    ├── registry/
-    │   ├── __init__.py
-    │   ├── adapter_registry.py
-    │   ├── inference.py
-    │   ├── models.py
-    │   └── storage.py
+    │   ├── adapter_evaluator.py
+    │   └── promotion.py
     └── training/
         ├── __init__.py
         ├── backend.py
+        ├── classifier_trainer.py
         ├── dpo_trainer.py
         ├── embedding_finetuner.py
+        ├── errors.py
         ├── modal_app.py
         ├── modal_runner.py
         └── sft_trainer.py
@@ -354,10 +365,228 @@ async def export_routing_instructions(
     dataset.save("routing-instructions.jsonl", format="jsonl")
 ```
 
+### Router examples
+
+`dataset/router_dataset.py` holds router training examples:
+`RouterExample(query, label, source, group, style, origin)` with `source` one of
+`real`, `annotated`, `generated`, `open`.
+
+```text
+async routed_examples(provider, project, labels, start_time=None, end_time=None) -> list[RouterExample]
+group_split(examples, holdout_fraction, seed) -> tuple[list[RouterExample], list[RouterExample]]
+router_training_split(reviewed, generated, opened, holdout_fraction, validation_fraction, seed) -> tuple[train, validation, holdout]
+style_mix(examples) -> dict[str, dict[QueryStyle, int]]
+read_router_gate(path=None) -> list[GateQuestion]
+read_steps_gate(path=None) -> list[StepsGateQuestion]
+read_wants_gate(path=None) -> list[WantsGateQuestion]
+```
+
+`routed_examples` reads `cogniverse.routing` spans and their `routing_annotation`
+reviews: a review naming a `suggested_agent` labels the query with that agent's
+source (`SOURCE_OF_AGENT` in `gateway_agent.py`, one retrieval agent per
+source); an approved review without one, with the source of the agent the
+decision chose.
+Unreviewed and undecided decisions, rejected ones without a suggestion, and
+labels outside `labels` give no example; store failures raise. `group_split`
+holds out whole groups per label until each label's holdout reaches the
+fraction; a label with one group stays in training. `router_training_split`
+takes the holdout, then the validation set from what remains, as group splits
+of the reviewed examples (of the generated ones when there are none, else of
+the open ones); generated examples beside reviewed ones only train.
+
+`read_router_gate` reads the gate questions a `__system__` run promotes on,
+`GateQuestion(query, source)` in file order, from
+`dataset/router_gate_questions.json` when `path` is None:
+`{"questions": [{"source": ..., "query": ...}, ...]}`. The shipped file holds
+20 questions per router source, phrased as users phrase searches and sharing
+none with `tests/e2e/data/query_path/queries.json`. A file that cannot be
+read, holds no questions, or has a question with other keys, a source
+outside `ROUTER_SOURCES`, no text, or the text of an earlier one (ignoring
+case and spacing) raises `ValueError` naming the file.
+
+`read_steps_gate` reads the gate questions a steps adapter is promoted on the
+same way, `StepsGateQuestion(query, steps)` from
+`dataset/router_steps_gate_questions.json`:
+`{"questions": [{"steps": "one" | "several", "query": ...}, ...]}`. The
+shipped file holds 20 plain searches and 20 requests that need several steps,
+sharing none with the realistic set or the recorded requests.
+`read_wants_gate` reads a wants adapter's, `WantsGateQuestion(query, wants)`
+from `dataset/router_wants_gate_questions.json`:
+`{"questions": [{"wants": "answer" | "items", "query": ...}, ...]}`. The
+shipped file holds 30 requests for an answer and 30 searches for items,
+sharing none with the realistic set or the recorded wants and steps requests.
+
+`dataset/router_steps.py` builds the examples of the steps question (does one
+search answer a query, or does it need several steps):
+
+```text
+async write_router_steps(examples, writer, judge, several, two_part, seed) -> list[RouterExample]
+save_written_steps(rows, path)
+load_written_steps(path=None, manifest=None) -> list[RouterExample]
+steps_examples(written, opened, seed) -> list[RouterExample]
+```
+
+`write_router_steps` asks `writer` (prompt in, text out) for `several`
+several-steps requests, each about two open-corpus items of one source
+(`several_steps_prompt`, whose task and form turn with the position), and
+`two_part` searches for two items (`two_part_search_prompt`), which stay one
+search. A several-steps request is kept only when `judge` answers
+`steps_check_prompt` with `B`; an empty, many-line or repeated reply is
+dropped; a writer or judge failure raises naming the item. Each kept request
+is a `RouterExample` labelled `several` or `one` in its first item's group,
+with origin `several:<group>` or `two_part:<group>`.
+`dataset/router_steps_written.json` records the student LM's requests (1337
+several-steps, 400 two-part); `load_written_steps` replays them and refuses a
+row from a source outside the manifest, with another label, or whose origin
+names the other kind. `steps_examples` returns the written requests followed
+by one-search queries drawn from the open router corpus until both labels have
+as many examples: the sources in turn, each shuffled from `seed`, skipping a
+query a written request repeats (`draw_open_queries`); too few open queries
+raise `ValueError`.
+
+`dataset/router_wants.py` builds the examples of the wants question (does a
+query ask for an answer, or describe items to find):
+
+```text
+async write_router_wants(examples, writer, judge, questions, two_questions, find_and_tell, seed) -> list[RouterExample]
+save_written_wants(rows, path)
+load_written_wants(path=None, manifest=None) -> list[RouterExample]
+wants_examples(written, steps_written, opened, several_steps, open_questions, seed) -> list[RouterExample]
+```
+
+`write_router_wants` asks `writer` for `questions` questions about one
+open-corpus item (`question_prompt`), `two_questions` questions about two
+items (`two_question_prompt`) and `find_and_tell` requests that ask for an
+item and to be told something about it (`find_and_tell_prompt`); each
+prompt's form turns with the position. A request is kept only when `judge`
+answers `wants_check_prompt` with `A`; an empty, many-line or repeated reply
+is dropped; a writer or judge failure raises naming the item. Each kept
+request is a `RouterExample` labelled `answer` in its first item's group,
+with origin `question:<group>`, `two_question:<group>` or
+`find_and_tell:<group>`. `dataset/router_wants_written.json` records the
+student LM's requests (772 questions, 431 two-item questions, 428
+find-and-tell); `load_written_wants` replays them and refuses a row from a
+source outside the manifest, with another label, or whose origin names no
+kind of written request. `wants_examples` returns the requests for an answer
+(the written ones, `several_steps` of the recorded several-steps requests
+shuffled from `seed`, and `open_questions` open-corpus queries phrased as
+questions) followed by as many items to find (the recorded two-part searches,
+then open-corpus queries not phrased as questions). Open queries are drawn by
+`draw_open_queries`, a request another one repeats is taken once, and too
+few several-steps requests or open queries raise `ValueError`.
+
+`dataset/open_router_corpus.py` reads `open` examples from public datasets
+listed in `dataset/open_router_corpus.json`. Each source names where its file
+is published, either a Hugging Face dataset (`hf_id`) at a 40-hex commit
+`revision` or a Zenodo record (`zenodo_record`, a published record's number),
+and its text `license`, the index `label`,
+one parquet, JSON, JSON Lines or CSV `file` (a JSON object keyed by item id,
+the key read as column `key`; CSV cells read as text) and the file's `sha256`, the `group_field`, and `limit`,
+`where` and `per_group` (at most that many rows of one group, the first in file
+order) for which rows to take. A query source names the `text_field` holding query text and `per_row`
+texts to take; when the field holds a list of records, `text_key` names the
+key holding each record's text, and a record without a text there raises
+naming the source and row. A content source names `item_fields`, mapping the generator's
+item fields (`description`, `transcript`, `topic`) to a column or a list of
+columns joined by newlines (a list cell joined by commas). With
+`row_license_field`, a row is taken only when its own license (a Creative
+Commons URL or id) is in `ALLOWED_LICENSES`; `attribution_field` credits each
+row in its origin as ` by <value>`. A query source's `drop_words` are removed
+from each text as whole words, case-insensitively and with any punctuation
+around them (`query_text(source, text)`), for a word nearly every query of the
+source carries: the `cosqa` code-search queries drop `python`. The `k8s_docs`
+source takes one question per Kubernetes documentation page. The `qmsum_ami`
+and `qmsum_icsi` wiki sources take the first three questions asked about each
+AMI and ICSI meeting in QMSum (MIT; the meetings are CC BY 4.0); its
+parliamentary committee meetings are left out. The manifest's
+optional `phrases`, `written` and `search_phrases` name recorded query files, relative to the
+manifest.
+A fetched file whose sha256 differs from the pinned one is refused with both
+digests, whichever `fetch` returned it; `file_sha256(path)` computes it.
+`published_fetch`, the default `fetch`, downloads from the Hub at the pinned
+revision, or from the Zenodo record (`ZENODO_FILE_URL`) into
+`<cache_dir>/zenodo/<record>/<file>`, reusing a cached copy with the pinned
+bytes; a Zenodo download lands under a partial name and replaces the file
+only when complete, and an HTTP error or an unreachable Zenodo raises.
+
+The query sources can be read from a mirror in object storage instead of
+where they are published. `write_open_router_mirror(storage_uri)` uploads
+each query source's file to `mirror_uri(storage_uri, source)` =
+`<storage_uri>/<hf_id>/<revision>/<file>` (`<storage_uri>/zenodo/<record>/<file>`
+for a Zenodo source) after checking it against its pin,
+and reports each source as `uploaded`, or `present` when the mirrored bytes
+already match; content sources are not mirrored. `mirror_fetch(storage_uri)`
+is a `fetch` that downloads a source's file from there into
+`<cache_dir>/mirror/...`, reusing a cached copy with the pinned bytes and
+serializing downloads within the process. A missing object or an unreachable
+store raises. `python -m cogniverse_finetuning.dataset.open_router_corpus --to
+s3://<bucket>/<prefix>` runs the writer with the MinIO connection from
+`MINIO_ENDPOINT`, `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`.
+
+```text
+read_open_router_manifest(path=None) -> list[OpenRouterSource]
+file_sha256(path) -> str
+mirror_uri(storage_uri, source) -> str
+mirror_fetch(storage_uri) -> Fetch
+published_fetch(source, cache_dir) -> str
+write_open_router_mirror(storage_uri, manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> dict[str, str]
+load_open_router_corpus(manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> list[RouterExample]
+open_router_phrase_items(examples, items_per_label) -> list[RouterExample]
+async write_open_router_phrases(items, generator) -> list[RouterExample]
+open_router_content_items(manifest=None, cache_dir="outputs/open_router_corpus", fetch=published_fetch) -> list[dict]
+async write_open_router_queries(items, generator) -> list[RouterExample]
+search_phrase_prompt(item, position) -> str
+async write_open_router_search_phrases(items, writer) -> list[RouterExample]
+save_recorded_router_queries(rows, path)
+load_recorded_router_queries(path, manifest=None) -> list[RouterExample]
+```
+
+The manifest read refuses a source that names both or neither of a Hugging
+Face dataset and a Zenodo record, names a Zenodo record other than by a
+positive number, is unpinned, has no license, is
+licensed outside `ALLOWED_LICENSES` (CC0, CC BY 3.0/4.0, MIT, Apache-2.0, and
+C-UDA 1.0, whose Results, models trained on the data included, carry no
+restriction), is labelled outside the router sources (`ROUTER_SOURCES`), names both or neither of `text_field`
+and `item_fields`, names `text_key` without `text_field`, or maps an item
+field outside the three. The load reads
+only the query sources: the first `limit` taken rows, up to `per_row` texts
+each, grouped by source and `group_field`, a query repeated within a label
+kept once, `RuntimeError` naming the source when its file cannot be fetched;
+then it appends the recorded `phrases`, `written` and `search_phrases`
+queries. `write_open_router_search_phrases` asks `writer` (prompt in, text
+out) for one 4 to 10 word search phrase per captioned video or image item,
+the angle it leads with (action, framing, order of events, layout) turning
+with the item's position; a writer failure or a phrase outside the word
+range raises naming the item. The shipped file holds 300 clip and 300 photo
+phrases written from `vatex` and `coco` rows past each source's `limit`.
+`open_router_phrase_items` picks the first example of up to
+`items_per_label` items per label, taking items in turn from each source of
+the label; `write_open_router_phrases` has a `RouterQueryGenerator` write
+queries for them and keeps the short phrases, each in its item's group; the
+open datasets hold almost none. `open_router_content_items` turns each taken
+row of the content sources into a generator item (`source_id`
+`<source>:<group>`, the source's name and label as profile, the mapped
+fields, the row's `origin`); `write_open_router_queries` keeps every query
+kind the generator writes for them. `save_recorded_router_queries` records
+either set; `load_recorded_router_queries` refuses a query whose group names
+a source the manifest does not list. The shipped recordings
+(`dataset/open_router_phrases.json`, `dataset/open_router_written.json`) were
+written by the student LM; `scripts/record_open_router_queries.py phrases
+--items-per-label N --api-base URL` and `... written --api-base URL`
+re-record them, saving after every batch and skipping items already written.
+The shipped manifest covers video (NExT-QA, VATEX), image (COCO Captions,
+GQA), document (ViDoRe v3 and v2 English queries) and audio (FSD50K clips
+under CC0 or CC BY, credited to their uploader; LibriTTS-R speaker
+descriptions with transcripts; VoxPopuli English transcripts; and, as a query
+source, the first 400 whole-clip sound captions of TACOS, Zenodo record
+15379789, whose captions are CC BY 4.0 while its audio is not read).
+
 ### Preference pairs
 
 ```text
-classify_preference_annotation(annotation_row: pandas.Series) -> Optional[str]
+classify_preference_annotation(
+    annotation_row: pandas.Series, agent_type: str
+) -> Optional[str]
 
 PreferencePair(
     prompt: str,
@@ -381,6 +610,16 @@ async PreferencePairExtractor.extract(
     end_time: Optional[datetime] = None,
 ) -> PreferenceDataset
 ```
+
+The agent's own review annotation (`review_annotation_name(agent_type)`, e.g.
+`routing_annotation`) is read by its label alone: `correct`/`correct_routing`
+approve, `wrong`/`wrong_routing` reject, `ambiguous`/`insufficient_info` give
+none, and any other label raises `ValueError`; its score is the reviewer's
+confidence. Any other annotation counts only when its label is an approval
+status (`approved`/`auto_approved`/`rejected`), read with its 0/1 rating
+(`PREFERENCE_CHOSEN_THRESHOLD`): a disagreeing pair and the pending statuses
+give none. Online evaluator scores, relevance labels, another agent's reviews
+and label-less scores are not verdicts.
 
 Labels and numeric scores must agree when both exist. A usable span needs at
 least one approved and one rejected annotation with canonical, different
@@ -716,6 +955,10 @@ RemoteTrainingBackend(
 
 The remote backend rejects every provider other than `modal`.
 
+`LocalTrainingBackend.train_classifier(dataset, validation, labels, base_model,
+output_dir, config)` trains a GLiClass router adapter (see Classifier training); it exists
+only on the local backend.
+
 ### Modal surface
 
 `ModalJobConfig` has the same five fields and source defaults as
@@ -744,6 +987,10 @@ train_embedding_remote(dataset: list[dict], base_model: str, config: dict) -> di
 The runner invokes deployed Modal functions directly, receives a gzipped tar
 archive as bytes, and extracts its `adapter/` directory under the requested local
 output directory. Each Modal call writes to a unique temporary workspace.
+The Modal image (`modal_app.IMAGE_PACKAGES`) pins every package to its
+`uv.lock` version and builds the SFT and DPO trainers the same way as the local
+trainers below. The SFT and DPO functions report `train_samples`, the number
+of training rows.
 
 Deploy the app with:
 
@@ -813,6 +1060,11 @@ logging_steps: int = 100
 The active trainer API accepts a configuration dictionary and returns a
 dictionary; the config/result dataclasses document the complete typed surface.
 
+The trainer builds trl's `SFTConfig` from the dictionary: `max_seq_length`
+becomes `max_length`, `dataset_text_field` is passed through, and `fp16` is the
+only precision switch (`bf16=False`). The tokenizer is passed to `SFTTrainer`
+as `processing_class`.
+
 ### DPO
 
 `DPOFinetuner(base_model: str, output_dir: str)` exposes
@@ -833,7 +1085,6 @@ gradient_accumulation_steps: int = 4
 learning_rate: float = 0.00005
 warmup_steps: int = 100
 max_seq_length: int = 512
-max_prompt_length: int = 256
 fp16: bool = True
 output_dir: str = "outputs/dpo_adapters"
 save_steps: int = 500
@@ -842,8 +1093,13 @@ logging_steps: int = 100
 ```
 
 `DPOResult` contains `adapter_path`, `metrics`, `base_model`, and `lora_config`.
-DPO loads a trainable model and a frozen reference model. LoRA, when successful,
-is applied only to the trainable model.
+DPO loads a trainable model and a frozen reference model. LoRA is applied only
+to the trainable model.
+
+The trainer builds trl's `DPOConfig` from the dictionary: `beta` is passed
+through, `max_seq_length` becomes `max_length`, and `fp16` is the only
+precision switch (`bf16=False`). The tokenizer is passed to `DPOTrainer` as
+`processing_class`.
 
 ### Embedding training
 
@@ -875,6 +1131,61 @@ local implementation passes epochs and warmup steps into `SentenceTransformer.fi
 the typed `learning_rate`, `evaluation_steps`, and `save_steps` values are not
 forwarded by that implementation.
 
+### Classifier training
+
+`training/classifier_trainer.py` trains the GLiClass source router with peft
+LoRA. `RouterLabels(instruction, criteria)` holds the instruction and each
+label's criterion text in label order; `labels.subset(names)` keeps those
+labels in that order and refuses a name it does not hold.
+
+```text
+ClassifierFinetuner(base_model: str, output_dir: str)
+async train(examples: Sequence[RouterExample], labels: RouterLabels, config: Dict, validation: Sequence[RouterExample]) -> Dict
+ClassifierFinetuner.predict(model_dir, adapter_dir, queries, labels, device="cpu") -> List[Dict[str, float]]
+ClassifierFinetuner.predict_sets(model_dir, adapter_dir, queries, label_sets, labels, device="cpu") -> List[Dict[str, float]]
+ClassifierFinetuner.load(model_dir, adapter_dir, device="cpu")
+random_label_set(needed, labels, rng) -> tuple[str, ...]
+holdout_label_sets(examples, labels, serving, seed) -> list[tuple[str, ...]]
+```
+
+Serving scores a tenant's sources, a subset of the labels, so training
+scores the same way. With `serving_labels` in the config (a tenant's
+sources), every batch and validation example is scored over those labels and
+an example labelled outside them is refused. Without it each batch is scored
+over `random_label_set`: the batch's labels and random others, in label
+order, at least two, every size up to all labels equally likely; validation
+examples get one such set each from `seed + 1` (`holdout_label_sets`).
+Both score `SCORING_BATCH` (16) queries per forward pass.
+`predict_sets` loads the model once and scores each query over its own label
+set.
+
+LoRA (`lora_r`, `lora_alpha`, `lora_dropout`) wraps every `query_proj`,
+`key_proj`, `value_proj` and `dense` linear inside `encoder_model` (six per
+DeBERTa layer); every module outside the encoder (text and class projectors,
+scorer, calibrator) trains fully as `modules_to_save`, and the logit scale
+keeps its pretrained value. The base model loads in float32 whatever dtype
+its config declares. AdamW uses `learning_rate` for LoRA and
+`head_learning_rate` for the heads; `epochs`, `batch_size`, `seed` and
+`device` complete the config. A batch is scored as serving scores it:
+`search: <query>` after the labels and instruction, cross-entropy over the
+logits of the batch's label set. Every epoch, and the starting weights as epoch 0, are scored
+on `validation`; the saved adapter is the trained epoch with the highest
+accuracy, then the lowest mean cross-entropy, then the earliest (epoch 0 only
+when `epochs` is 0). An empty `validation`, a
+validation label outside `labels`, or a validation group that also trains
+raises `ValueError`. The adapter is saved under `<output_dir>/adapter` with
+`router_labels.json`; `train` returns `adapter_path` and `metrics`
+(`epochs` rows `{epoch, train_loss}`, `validation` rows
+`{epoch, accuracy, loss}`, `best_epoch`, `wrapped_linears`,
+`trainable_params`, `head_params`). Target
+modules peft cannot attach raise `LoRAApplicationError`. `init_adapter_dir`
+in the config continues a saved adapter instead of starting new LoRA weights;
+its `lora_r`/`lora_alpha` and `router_labels.json` must match the run's, else
+`ValueError`. Trainings and model
+loads in one process take turns, because weight init and dropout draw from
+torch's process-wide generator; `predict` and `load` block while a training
+runs.
+
 ### Dataset validation
 
 Before dispatch, the orchestrator requires a non-empty list and required keys:
@@ -888,92 +1199,18 @@ approval validation provide the stronger content checks before formatting.
 
 ## Adapter Registry and Storage
 
-### Registry model
-
-`AdapterMetadata` fields are:
-
-```text
-adapter_id: str
-tenant_id: str
-name: str
-version: str
-base_model: str
-model_type: Literal["llm", "embedding"]
-agent_type: Optional[str]
-training_method: Literal["sft", "dpo", "embedding", "sft_multi_turn"]
-adapter_path: str
-adapter_uri: Optional[str] = None
-status: Literal["active", "inactive", "deprecated"] = "inactive"
-is_active: bool = False
-metrics: Dict[str, Any] = {}
-training_config: Dict[str, Any] = {}
-experiment_run_id: Optional[str] = None
-created_at: datetime = current UTC time
-updated_at: datetime = current UTC time
-```
-
-It exposes `to_vespa_doc()`, `from_vespa_doc(doc)`, and `get_effective_uri()`.
-`generate_adapter_id()` creates registry identifiers.
-
-`AdapterRegistry(store: Optional[Any] = None)` exposes:
-
-```text
-register_adapter(tenant_id, name, version, base_model, model_type,
-                 training_method, adapter_path, agent_type=None,
-                 adapter_uri=None, metrics=None, training_config=None,
-                 experiment_run_id=None) -> str
-get_adapter(adapter_id) -> Optional[AdapterMetadata]
-list_adapters(tenant_id, agent_type=None, status=None, model_type=None)
-get_active_adapter(tenant_id, agent_type)
-activate_adapter(adapter_id)
-deactivate_adapter(adapter_id)
-deprecate_adapter(adapter_id)
-delete_adapter(adapter_id)
-get_latest_version(tenant_id, name, agent_type=None)
-get_stats()
-health_check()
-```
-
-```python
-from cogniverse_finetuning.registry import AdapterRegistry
-
-
-def register_routing_adapter(
-    registry: AdapterRegistry,
-    adapter_path: str,
-) -> str:
-    return registry.register_adapter(
-        tenant_id="acme",
-        name="sft_routing",
-        version="1.0.0",
-        base_model="HuggingFaceTB/SmolLM-135M",
-        model_type="llm",
-        training_method="sft",
-        adapter_path=adapter_path,
-        agent_type="routing",
-        metrics={"train_loss": 0.42},
-    )
-```
-
-### Storage
-
-`AdapterStorage` defines `upload(local_path, destination_uri)`,
-`download(source_uri, local_path)`, and `exists(uri)`. Implementations are
-`LocalStorage`, `HuggingFaceStorage(token=None)`, `S3Storage` (configured via
-`S3StorageConfig`), and `ModalVolumeStorage`.
-
-```text
-get_storage_backend(uri: str, **kwargs) -> AdapterStorage
-upload_adapter(local_path: str, destination_uri: str,
-               token: Optional[str] = None) -> str
-download_adapter(source_uri: str, local_path: str) -> str
-adapter_exists(uri: str) -> bool
-```
-
-The adapter storage factory implements plain paths/`file://`, `hf://`,
-`s3://`, and `modal://`. `get_storage_backend()` resolves S3 and Modal
-settings from `kwargs` and environment variables; other schemes raise
-`ValueError`.
+Trained adapters are registered, uploaded and resolved through
+`cogniverse_core.adapters`; its registry model, storage backends and
+inference helpers are documented in [core](core.md#adapters-adapters).
+With `adapter_storage_uri` set, a run uploads its adapter directory to
+`<adapter_storage_uri>/<tenant_id>/<run directory>`, where the run directory
+is the one the run created under `output_dir`
+(`<method>_<agent or modality>_<timestamp>`), and registers that URI. An
+adapter outside a run directory under `output_dir` raises `ValueError`. An adapter another
+process trained, such as the active or shared router adapter a classifier run
+scores, is read through `resolve_adapter_path(adapter.get_effective_uri(),
+adapter_cache_dir)`; one that cannot be read raises `RuntimeError` naming the
+adapter, tenant and URI.
 
 When PEFT LoRA is active, `save_pretrained` uses safe serialization by default:
 
@@ -982,45 +1219,11 @@ adapter-directory/
 ├── adapter_config.json
 ├── adapter_model.safetensors
 ├── tokenizer.json
-├── tokenizer_config.json
-└── special_tokens_map.json
+└── tokenizer_config.json
 ```
 
-Tokenizer contents vary by model. A full-model fallback may instead write model
-weights such as `model.safetensors`; it is not a LoRA adapter artifact.
-
-### Inference helpers
-
-`AdapterInfo` contains `adapter_id`, `name`, `version`, `base_model`,
-`adapter_uri`, and `adapter_path`.
-
-```text
-get_active_adapter_for_inference(tenant_id, agent_type)
-    -> Optional[AdapterInfo]
-list_available_adapters(tenant_id, agent_type=None, model_type=None)
-    -> list[AdapterInfo]
-resolve_adapter_path(adapter_uri, cache_dir) -> str
-```
-
-Only genuine absence returns `None` or an empty list; registry failures
-propagate. `resolve_adapter_path` returns plain paths and `file://` paths
-directly, and downloads `hf://`, `s3://`, and `modal://` URIs under
-`cache_dir`. `gs://` raises `ValueError`.
-
-vLLM is an external runtime dependency, not a dependency of this package. Its
-LoRA call shape is illustrated here rather than presented as an in-package
-executable example:
-
-```text
-from vllm import LLM
-from vllm.lora.request import LoRARequest
-
-llm = LLM(model=adapter.base_model, enable_lora=True)
-outputs = llm.generate(
-    prompts,
-    lora_request=LoRARequest("routing-adapter", 1, local_adapter_path),
-)
-```
+Tokenizer contents vary by model. A `use_lora=False` run writes model weights
+such as `model.safetensors`; it is not a LoRA adapter artifact.
 
 ## Usage
 
@@ -1125,8 +1328,8 @@ embedding path.
 |---|---|---|---|
 | Identity | `tenant_id` | `str` | required |
 | Identity | `project` | `str` | required |
-| Model | `model_type` | `"llm" \| "embedding"` | required |
-| Model | `agent_type` | routing/profile selection/entity extraction or `None` | `None` |
+| Model | `model_type` | `"llm" \| "embedding" \| "classifier"` | required |
+| Model | `agent_type` | routing/profile selection/entity extraction/`gateway_router`/`gateway_steps`/`gateway_wants` or `None` | `None` |
 | Model | `modality` | video/image/text or `None` | `None` |
 | Model | `base_model` | `str` | `HuggingFaceTB/SmolLM-135M` |
 | Threshold | `min_sft_examples` | `int` | `50` |
@@ -1153,11 +1356,116 @@ embedding path.
 | Registry | `adapter_version` | `str` | `1.0.0` |
 | Storage | `adapter_storage_uri` | `Optional[str]` | `None` |
 | Storage | `hf_token` | `Optional[str]` | `None` |
+| Storage | `adapter_cache_dir` | `str` | `outputs/adapter_cache` |
+| Classifier | `min_router_examples` | `int` | `50` |
+| Classifier | `router_holdout_fraction` | `float` | `0.2` |
+| Classifier | `router_validation_fraction` | `float` | `0.15` |
+| Classifier | `head_learning_rate` | `float` | `1e-5` |
+| Classifier | `lora_r` / `lora_alpha` / `lora_dropout` | `int` / `int` / `float` | `16` / `32` / `0.05` |
+| Classifier | `seed` | `int` | `13` |
+| Classifier | `device` | `Optional[str]` | `None` (CUDA when available); a CUDA device torch cannot see raises before training; the device trained on is `metrics["device"]` |
+| Classifier | `shared_adapter_id` | `Optional[str]` | `None` |
+| Classifier | `router_sources` | `Optional[List[str]]` | `None`; a tenant run's sources (`served_sources`), two or more |
+| Classifier | `open_corpus_manifest` | `Optional[str]` | `None` (the shipped manifest) |
+| Classifier | `open_corpus_cache_dir` | `str` | `outputs/open_router_corpus` |
+| Classifier | `open_corpus_uri` | `Optional[str]` | `None` (each source from where it is published) |
+| Classifier | `router_gate_questions` | `Optional[str]` | `None` (the shipped gate questions) |
+| Classifier | `steps_written` | `Optional[str]` | `None` (the shipped recorded steps requests); `gateway_steps` and `gateway_wants` runs |
+| Classifier | `steps_gate_questions` | `Optional[str]` | `None` (the shipped steps gate questions); `gateway_steps` runs |
+| Classifier | `wants_written` | `Optional[str]` | `None` (the shipped recorded wants requests); `gateway_wants` runs |
+| Classifier | `wants_gate_questions` | `Optional[str]` | `None` (the shipped wants gate questions); `gateway_wants` runs |
+| Classifier | `wants_several_steps` | `int` | `400` several-steps requests trained as requests for an answer; `gateway_wants` runs |
+| Classifier | `wants_open_questions` | `int` | `400` open-corpus questions trained as requests for an answer; `gateway_wants` runs |
 | Output | `output_dir` | `str` | `outputs/adapters` |
 
 For `model_type="llm"`, `agent_type` is required. For
 `model_type="embedding"`, `modality` is required. `multi_turn=True` bypasses
 method selection and always uses the SFT backend.
+
+### Router adapter path
+
+`model_type="classifier"` trains a GLiClass router adapter:
+`agent_type="gateway_router"` the source adapter, `"gateway_steps"` the steps
+adapter and `"gateway_wants"` the wants adapter (below); any other agent
+type, or `backend="remote"`, raises
+`ValueError`. The source adapter carries every router label (`ROUTER_CRITERIA`). A
+tenant run trains and scores over the tenant's `router_sources`
+(`serving_labels`), and refuses fewer than two: a tenant with one source is
+routed there without the router. A `__system__` run trains over random label
+sets. With `shared_adapter_id`, the run starts from that adapter's
+weights and scores the shared adapter in place of the bare base; the id must
+name a `__system__`/`gateway_router` adapter, else `ValueError`, and lands in
+`metrics["shared_adapter_id"]`. A `__system__` run trains the shared adapter
+itself: it reads only `load_open_router_corpus(open_corpus_manifest,
+open_corpus_cache_dir)`, from the mirror under `open_corpus_uri` when it is
+set (`mirror_fetch`) and from where each source is published otherwise, requests no synthetic examples, takes its holdout
+and validation set as group splits of the open examples, and refuses
+`shared_adapter_id`. Before reading the corpus it reads the gate questions
+(`read_router_gate(router_gate_questions)`), so an unreadable gate file fails
+the run before training. After training it scores the candidate and what
+serves today (the active adapter, else the base) on every gate question over
+all router labels (`router_gate_predictions`), counts a question right when its
+source is among the two top-ranked labels (`router_gate_right`), and a candidate that fails
+`check_router_gate` is not promoted. A tenant run:
+
+1. reads the tenant's reviewed routing decisions (`routed_examples`) and its
+   approved generated router queries;
+2. when the two together fall below `min_router_examples`, requests the
+   shortfall from the `router_queries` generator through the approval
+   workflow (batch id `synthetic_gateway_router_<hash>`); items still awaiting
+   review raise `SyntheticApprovalPending`;
+3. splits with `router_training_split`: `router_holdout_fraction` of the
+   reviewed examples by group (of the generated ones when the tenant has no
+   reviewed decisions) is the holdout, `router_validation_fraction` of the
+   rest is the validation set that picks the best epoch, and the remainder
+   plus every generated example trains; an empty holdout or validation set
+   raises `ValueError`;
+4. scores the base, the active `gateway_router` adapter and the candidate on
+   that holdout, each query over its `holdout_label_sets` label set (the
+   tenant's sources; random sets in a `__system__` run, from `seed + 2`), and
+   calls `decide_promotion`, and calibrates the candidate's
+   `router_thresholds` from its holdout probabilities;
+5. registers the adapter (`model_type="classifier"`,
+   `training_method="classifier_lora"`) and activates it only on `promote`.
+   An activation failure raises `RuntimeError` naming the adapter and tenant.
+
+A `gateway_steps` run trains the adapter that answers `STEPS_INSTRUCTION`
+over the two `STEPS_CRITERIA` labels. Every tenant is served by
+`__system__`'s, so a run for another tenant, or with `shared_adapter_id`,
+raises `ValueError`. It reads the steps gate questions
+(`read_steps_gate(steps_gate_questions)`) before anything else, then the open
+router corpus as a `__system__` source run does and the recorded requests
+(`load_written_steps(steps_written)`), and trains on
+`steps_examples(written, opened, seed)`: `router_holdout_fraction` of them by
+group is the holdout, `router_validation_fraction` of the rest picks the best
+epoch, and a holdout or validation set missing a label raises `ValueError`. It
+scores the base, the active `gateway_steps` adapter and the candidate on the
+holdout (`decide_promotion`) and the candidate on the gate questions
+(`check_label_gate` with `STEPS_GATE_MIN_RIGHT`); a candidate failing the
+gate is not promoted. `metrics` holds `counts` (`several`, `two_part`,
+`open`), `train_examples`, `validation_examples`, `holdout_examples`,
+`promotion` and `steps_gate`. The adapter is registered and activated on
+`promote` as a source adapter is.
+
+A `gateway_wants` run trains the adapter that answers `WANTS_INSTRUCTION`
+over the two `WANTS_CRITERIA` labels the same way, for `__system__` only. It
+reads the wants gate questions (`read_wants_gate(wants_gate_questions)`),
+the open router corpus, the recorded steps requests and the recorded wants
+requests (`load_written_wants(wants_written)`), and trains on
+`wants_examples(written, steps_written, opened, wants_several_steps,
+wants_open_questions, seed)`. The candidate is checked on the gate questions
+with `WANTS_GATE_MIN_RIGHT`. `metrics` holds `counts` (`find_and_tell`,
+`question`, `several`, `two_part`, `two_question`, `open`) and `wants_gate`
+beside the fields a steps run reports.
+
+`OrchestrationResult.promotion` carries the decision. For a source run `metrics` adds
+`counts` per source (`real`, `annotated`, `generated`, `open`),
+`generated_requested`, `train_examples`, `validation_examples`,
+`holdout_examples`, `style_mix`, `promotion`, `router_thresholds`,
+`router_gate` (the `RouterGate` of a `__system__` run, `None` for a tenant
+run), `router_sources` and `holdout_accuracy_by_source` (the candidate's
+holdout accuracy per label the holdout holds) to the trainer's metrics; the registered adapter keeps them, so whatever serves the
+adapter reads its thresholds from the registry.
 
 ### Practical starting values
 
@@ -1186,7 +1494,11 @@ Experiment attributes include:
 - available span/annotation/pair counts and formatted dataset size;
 - synthetic usage and approved count;
 - training and validation metrics exposed by the selected trainer;
-- adapter output path.
+- adapter output path;
+- for a classifier run, `promotion.decision`, `promotion.candidate_accuracy`,
+  `promotion.base_accuracy`, `promotion.active_accuracy` (absent when no
+  adapter was active), `promotion.wins`, `promotion.losses`,
+  `promotion.p_value` and, for a `__system__` run, `promotion.gate_passed`.
 
 ```python
 from typing import Any
@@ -1313,6 +1625,73 @@ In production, pass the actual training identities; an empty set is suitable
 only when the adapter's training set is known to be disjoint from the source
 project.
 
+
+### Promotion decision
+
+`evaluation/promotion.py` decides whether a trained adapter replaces what
+serves, from paired per-query correctness on one holdout and, for a shared
+router, on the gate questions:
+
+```text
+decide_promotion(candidate, base, active, alpha=0.05, gate_passed=None) -> PromotionDecision(
+    decision: Literal["promote", "keep", "reject"],
+    candidate_accuracy, base_accuracy, active_accuracy, wins, losses, p_value,
+    gate_passed,
+)
+```
+
+`promote` when the candidate is more accurate than both the base and the active
+adapter, beats the more accurate of them with a one-sided exact McNemar test
+(p < `alpha`) and `gate_passed` is not `False`; `reject` when
+it is less accurate than the base; otherwise `keep`. Sequences of different
+lengths, or an empty holdout, raise `ValueError`.
+
+```text
+check_router_gate(sources, candidate, reference, reference_name, max_source_loss=2) -> RouterGate(
+    passed, reference: Literal["active", "base"],
+    by_source: {source: {"questions": n, <reference_name>: right, "candidate": right}},
+)
+```
+
+`passed` when the candidate gets at least as many gate questions right as the
+reference and no source more than `max_source_loss` fewer. `sources` is each
+question's right source, `candidate`/`reference` whether each got it right;
+`by_source` keeps question order. Sequences of different lengths, or no
+questions, raise `ValueError`.
+
+```text
+check_label_gate(labels, candidate, min_right) -> LabelGate(
+    passed,
+    by_label: {label: {"questions": n, "candidate": right, "needed": n}},
+)
+```
+
+`passed` when the candidate gets at least `min_right` of each label's gate
+questions right: `STEPS_GATE_MIN_RIGHT` is 0.95 of the `one` questions and
+0.9 of the `several` ones (19 and 18 of the shipped 20),
+`WANTS_GATE_MIN_RIGHT` 0.9 of the `answer` questions and 0.95 of the `items`
+ones (27 and 29 of the shipped 30), `needed` the whole number that share
+rounds up to. Sequences of different lengths, no
+questions, a label without a minimum, or a minimum without a question raise
+`ValueError`.
+
+```text
+router_thresholds(predictions, labels, target=0.95) -> RouterThresholds(
+    bind, top2_floor, holdout, bound, bound_right, top2, top2_right,
+)
+```
+
+From a router adapter's probabilities and right labels on the gate questions
+when the run has them, else on its holdout (`holdout` counts those queries):
+`bind` is the
+lowest top probability at which the holdout queries at or above it are at
+least `target` right; among the queries below `bind`, `top2_floor` is the
+lowest second probability at which the right label is among the top two for
+at least `target` of them. Queries tied at one probability are admitted
+together; a threshold no set of queries reaches is `None`. `bound`/`top2`
+count the queries each threshold admits and `*_right` those it got right. An
+empty or unpaired holdout raises `ValueError`.
+
 ## Validation Split and Early Stopping
 
 Local SFT and DPO use no validation split for 100 or fewer records. For more
@@ -1324,10 +1703,13 @@ checkpoint by `eval_loss`, and add `EarlyStoppingCallback` with patience 3 and
 threshold 0.0. `eval_steps` defaults to 500 and must remain compatible with the
 save cadence required by Transformers when loading the best model.
 
-SFT metrics add `eval_loss`, `eval_samples`, `val_examples`, and
-`used_validation_split=True`. DPO additionally exposes `val_pairs`,
-`eval_reward_accuracy`, and `eval_reward_margin`. With no split, metrics contain
-`used_validation_split=False`.
+Both trainers report `train_samples`, the number of rows passed to the
+trainer (the 90% side when split). SFT metrics add `eval_loss`, `eval_samples`
+(the validation row count), `val_examples`, and `used_validation_split=True`.
+DPO additionally exposes `val_pairs`, `eval_reward_accuracy`, and
+`eval_reward_margin`, read from the evaluation's log entry
+(`eval_rewards/accuracies`, `eval_rewards/margins`). With no split, metrics
+contain `used_validation_split=False`.
 
 This automatic split is separate from `DatasetUtils.split_dataset`, which is a
 general explicit train/validation/test utility. Modal SFT and DPO functions do
@@ -1421,9 +1803,10 @@ All entries below are direct package dependencies in `libs/finetuning/pyproject.
 
 | Purpose | Dependencies |
 |---|---|
-| Cogniverse workspace | `cogniverse-sdk`, `cogniverse-core`, `cogniverse-agents`, `cogniverse-synthetic`, `cogniverse-foundation` |
-| Model training | `peft==0.17.1`, `transformers==4.56.2`, `datasets==4.8.4`, `accelerate==1.13.0`, `trl==1.1.0`, `torch==2.8.0`, `scipy==1.17.1` |
-| Embeddings | `sentence-transformers==5.1.1` |
+| Cogniverse workspace | `cogniverse-core`, `cogniverse-agents`, `cogniverse-synthetic`, `cogniverse-foundation` |
+| Model training | `peft==0.20.0`, `transformers==5.3.0`, `datasets==4.8.4`, `accelerate==1.13.0`, `trl==1.1.0`, `torch==2.8.0`, `scipy==1.17.1` |
+| Embeddings | `sentence-transformers==5.3.0` |
+| Classifier routers | `gliclass==0.1.22` |
 | Experiment dependency | `mlflow==3.11.1` |
 | Remote and storage | `modal==1.4.1`, `boto3==1.43.46`, `huggingface-hub>=0.28.0` |
 | Data processing | `pandas==2.3.3`, `pyarrow==23.0.1` |
@@ -1451,13 +1834,10 @@ This inventory names every public top-level definition in the package source.
 | `dataset.trace_converter` | `instruction_template`, `InstructionExample`, `InstructionDataset`, `ConversationTurn`, `ConversationTrajectory`, `TrajectoryDataset`, `TraceToInstructionConverter`, `TraceToTrajectoryConverter` |
 | `dataset.utils` | `DatasetUtils`, `prepare_dataset_splits`, `upload_splits_to_hf_hub` |
 | `evaluation.adapter_evaluator` | `EvaluationMetrics`, `ComparisonResult`, `AdapterEvaluator` |
-| `registry.adapter_registry` | `AdapterRegistry`, `generate_adapter_id` |
-| `registry.inference` | `AdapterInfo`, `get_active_adapter_for_inference`, `list_available_adapters`, `resolve_adapter_path` |
-| `registry.models` | `AdapterMetadata` |
-| `registry.storage` | `AdapterStorage`, `HuggingFaceStorage`, `LocalStorage`, `get_storage_backend`, `upload_adapter`, `download_adapter`, `adapter_exists` |
 | `training.backend` | `TrainingJobConfig`, `TrainingJobResult`, `TrainingBackend`, `LocalTrainingBackend`, `RemoteTrainingBackend` |
 | `training.dpo_trainer` | `DPOConfig`, `DPOResult`, `DPOFinetuner` |
 | `training.embedding_finetuner` | `EmbeddingTrainingConfig`, `EmbeddingTrainingResult`, `EmbeddingFinetuner` |
+| `training.errors` | `LoRAApplicationError` |
 | `training.modal_app` | `train_sft_remote`, `train_dpo_remote`, `train_embedding_remote` |
 | `training.modal_runner` | `ModalJobConfig`, `ModalJobResult`, `ModalTrainingRunner` |
 | `training.sft_trainer` | `SFTConfig`, `SFTResult`, `SFTFinetuner` |
@@ -1484,4 +1864,4 @@ This inventory names every public top-level definition in the package source.
 - `libs/finetuning/cogniverse_finetuning/dataset/`
 - `libs/finetuning/cogniverse_finetuning/training/`
 - `libs/finetuning/cogniverse_finetuning/evaluation/`
-- `libs/finetuning/cogniverse_finetuning/registry/`
+- `libs/core/cogniverse_core/adapters/`

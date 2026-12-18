@@ -11,6 +11,7 @@ import pytest
 from cogniverse_evaluation.core.ground_truth import (
     BackendGroundTruthStrategy,
     DatasetGroundTruthStrategy,
+    GroundTruthExtractionError,
     HybridGroundTruthStrategy,
     SchemaAwareGroundTruthStrategy,
     get_ground_truth_strategy,
@@ -160,11 +161,17 @@ class TestSchemaAwareGroundTruthStrategy:
 
         trace_data = {"query": "test query"}
 
-        result = await strategy.extract_ground_truth(trace_data, backend=backend)
+        with pytest.raises(GroundTruthExtractionError) as info:
+            await strategy.extract_ground_truth(trace_data, backend=backend)
 
-        assert result["expected_items"] == []
-        assert result["confidence"] == 0.0
-        assert result["source"] == "schema_discovery_error"
+        assert info.value.query == "test query"
+        assert type(info.value.__cause__).__name__ == "SchemaDiscoveryError"
+        assert info.value.strategy == "SchemaAwareGroundTruthStrategy"
+        assert str(info.value) == (
+            "SchemaAwareGroundTruthStrategy ground truth extraction for query "
+            "'test query' failed: SchemaDiscoveryError: Could not discover "
+            "schema fields for 'unknown' using any available method"
+        )
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -183,10 +190,16 @@ class TestSchemaAwareGroundTruthStrategy:
                 "metadata": {"schema": "test", "fields": {"id_fields": ["id"]}},
             }
 
-            result = await strategy.extract_ground_truth(trace_data, backend=backend)
+            with pytest.raises(GroundTruthExtractionError) as info:
+                await strategy.extract_ground_truth(trace_data, backend=backend)
 
-            assert result["expected_items"] == []
-            assert result["source"] in ["backend_error", "extraction_error"]
+            assert info.value.query == "test query"
+            assert type(info.value.__cause__).__name__ == "BackendError"
+            assert str(info.value) == (
+                "SchemaAwareGroundTruthStrategy ground truth extraction for "
+                "query 'test query' failed: BackendError: Search failed: "
+                "Backend error"
+            )
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -361,11 +374,17 @@ class TestBackendGroundTruthStrategy:
 
         trace_data = {"query": "test query"}
 
-        result = await strategy.extract_ground_truth(trace_data, backend=backend)
+        with pytest.raises(GroundTruthExtractionError) as info:
+            await strategy.extract_ground_truth(trace_data, backend=backend)
 
-        assert result["expected_items"] == []
-        assert result["confidence"] == 0.0
-        assert "error" in result["source"] or "discovery" in result["source"]
+        assert info.value.query == "test query"
+        assert type(info.value.__cause__).__name__ == "SchemaDiscoveryError"
+        assert info.value.strategy == "BackendGroundTruthStrategy"
+        assert str(info.value) == (
+            "BackendGroundTruthStrategy ground truth extraction for query "
+            "'test query' failed: SchemaDiscoveryError: Could not discover "
+            "schema fields for 'unknown' using any available method"
+        )
 
 
 class TestHybridGroundTruthStrategy:
@@ -430,11 +449,15 @@ class TestHybridGroundTruthStrategy:
 
         trace_data = {"query": "test"}
 
-        result = await strategy.extract_ground_truth(trace_data, backend)
+        # A bare Mock backend answers no schema probe, so both strategies
+        # fail and the hybrid raises rather than returning empty.
+        with pytest.raises(GroundTruthExtractionError) as info:
+            await strategy.extract_ground_truth(trace_data, backend)
 
-        # Should try multiple strategies and merge
-        assert "expected_items" in result
-        assert "source" in result
+        assert info.value.query == "test"
+        assert type(info.value.__cause__).__name__ == "GroundTruthExtractionError"
+        assert info.value.strategy == "HybridGroundTruthStrategy"
+        assert info.value.__cause__.strategy == "BackendGroundTruthStrategy"
 
 
 class TestAdditionalGroundTruthMethods:
@@ -794,11 +817,16 @@ class TestDatasetGroundTruthStrategyExtended:
                     "metadata": {"dataset": "test_dataset"},
                 }
 
-                result = await strategy.extract_ground_truth(trace_data)
+                with pytest.raises(GroundTruthExtractionError) as info:
+                    await strategy.extract_ground_truth(trace_data)
 
-                assert result["expected_items"] == []
-                assert result["confidence"] == 0.0
-                assert result["source"] == "dataset_no_match"
+                assert info.value.query == "test query"
+                assert type(info.value.__cause__).__name__ == "GroundTruthError"
+                assert str(info.value) == (
+                    "DatasetGroundTruthStrategy ground truth extraction for "
+                    "query 'test query' failed: GroundTruthError: get_dataset "
+                    "returned NoneType, expected a DataFrame"
+                )
 
 
 class TestHybridGroundTruthStrategyExtended:
@@ -819,11 +847,18 @@ class TestHybridGroundTruthStrategyExtended:
 
         trace_data = {"query": "test"}
 
-        result = await strategy.extract_ground_truth(trace_data, backend)
+        with pytest.raises(GroundTruthExtractionError) as info:
+            await strategy.extract_ground_truth(trace_data, backend)
 
-        assert result["expected_items"] == []
-        assert result["confidence"] == 0.0
-        assert result["source"] == "all_strategies_failed"
+        assert info.value.query == "test"
+        assert type(info.value.__cause__).__name__ == "GroundTruthExtractionError"
+        assert str(info.value) == (
+            "HybridGroundTruthStrategy ground truth extraction for query 'test' "
+            "failed: GroundTruthExtractionError: BackendGroundTruthStrategy "
+            "ground truth extraction for query 'test' failed: "
+            "SchemaDiscoveryError: Could not discover schema fields for "
+            "'unknown' using any available method"
+        )
 
     @pytest.mark.unit
     @pytest.mark.asyncio

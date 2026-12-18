@@ -23,8 +23,8 @@ from datetime import datetime, timezone
 import pytest
 import redis.asyncio as aioredis
 
-from cogniverse_runtime.messaging import InboundMessage
-from cogniverse_runtime.messaging_redis import (
+from cogniverse_core.messaging import InboundMessage
+from cogniverse_core.messaging_redis import (
     RedisInboundQueueRegistry,
     _list_key,
     _session_id_from_active_key,

@@ -11,14 +11,13 @@ the model backend, and two authz headers are attached per request:
     ``cogniverse_foundation.config.tenant_tiers``
 
 The router's authz signal requires the identity header and refuses to evaluate
-role bindings without it (no silent bypass); it then gates the tenant's
-allowed model set by tier and classifies the request content itself
-(domain/complexity) to pick the model + reasoning mode — so cogniverse sends
-only *who* the tenant is, not *what kind* of request it is. The resolved
-headers are merged onto any ``extra_headers`` already on the endpoint (they
-win on key collision). ``create_dspy_lm`` then forwards them to litellm. When
-routing is disabled the endpoint is returned unchanged, so the
-direct-to-backend path is identical.
+role bindings without it (no silent bypass); it then picks the model +
+reasoning mode from the tier and the router entry the call names, and never
+reads the request content. It drops both headers before the request leaves
+for a model backend. The resolved headers are merged onto any
+``extra_headers`` already on the endpoint (they win on key collision).
+``create_dspy_lm`` then forwards them to litellm. When routing is disabled the
+endpoint is returned unchanged, so the direct-to-backend path is identical.
 """
 
 from __future__ import annotations
@@ -45,31 +44,39 @@ if TYPE_CHECKING:
 
 # Which router entry a call site takes. A bounded call — one whose output is a
 # selection from a fixed vocabulary, a short structured record, or a one-line
-# transformation — enters on the classification entrypoint, where the decision
-# is chosen from the tenant tier alone and no classifier runs. A free-form call
-# enters on the auto alias, where the router classifies the content and may
-# promote the request to the reasoning model.
+# transformation — enters on the classification entrypoint, which serves the
+# basic model with reasoning off to every tier. A free-form call enters on the
+# auto alias, which serves the pro tier the reasoning model with thinking
+# allowed and the other tiers the basic model with reasoning off. A written
+# answer enters on the answer entrypoint, which serves the reasoning model
+# with reasoning off to every tier. Every entry decides from the tenant tier
+# alone.
 CLASSIFICATION_CALL_SITES: frozenset[str] = frozenset(
     {
+        "code_search_agent",
         "entity_extraction_agent",
         "gateway_agent",
         "orchestrator_agent",
         "profile_selection_agent",
         "query_enhancement_agent",
         "search_agent",
+        "search_plan_agent",
+        "wiki_search_agent",
     }
 )
 
-# Short free-form calls made inside a free-form agent. The auto alias chose
-# the same model and reasoning mode for them on every measured request of a
-# tier, so they enter on the short-reasoning entrypoint, whose recipe serves
-# that choice from the tenant tier alone and runs no classifier.
+# Short free-form calls made inside a free-form agent. They enter on the
+# short-reasoning entrypoint, whose recipe serves each tier the model and
+# reasoning mode the auto alias serves it.
 SHORT_REASONING_CALL_SITES: frozenset[str] = frozenset(
     {
         "deep_research_decomposition",
         "deep_research_evaluation",
     }
 )
+
+# Answers written from found items. They enter on the answer entrypoint.
+ANSWER_CALL_SITES: frozenset[str] = frozenset({"cited_answer_agent"})
 
 FREE_FORM_CALL_SITES: frozenset[str] = frozenset(
     {
@@ -100,14 +107,16 @@ FREE_FORM_CALL_SITES: frozenset[str] = frozenset(
 def routed_model_for(config: SemanticRouterConfig, call_site: str) -> str:
     """The router model name ``call_site`` sends.
 
-    A call site outside ``CLASSIFICATION_CALL_SITES`` takes the auto alias, so
-    an agent added without a classification takes the classifying entry rather
-    than silently inheriting a bounded decision that does not fit it.
+    A call site in no named set takes the auto alias, so an agent added
+    without a classification takes the free-form entry rather than silently
+    inheriting a bounded decision that does not fit it.
     """
     if call_site in CLASSIFICATION_CALL_SITES:
         return config.classification_model
     if call_site in SHORT_REASONING_CALL_SITES:
         return config.short_reasoning_model
+    if call_site in ANSWER_CALL_SITES:
+        return config.answer_model
     return config.routed_model
 
 
@@ -209,8 +218,10 @@ def record_served_model(response: object) -> None:
         span.set_attribute(LLM_SERVED_MODEL_ATTRIBUTE, str(model))
 
 
-# The inference service the router serves the pro tier's free-form calls
-# from. Without it deployed, the student serves them.
+# The inference services the router serves the pro tier's free-form calls and
+# every tier's written answers from: the pro pod when it is deployed, else the
+# teacher when it is, else the student.
+PRO_SERVICE = "vllm_llm_pro"
 TEACHER_SERVICE = "vllm_llm_teacher"
 
 
@@ -219,12 +230,15 @@ def pro_tier_endpoint(
     inference_service_urls: Mapping[str, str],
     student: LLMEndpointConfig,
 ) -> Optional[LLMEndpointConfig]:
-    """The endpoint the router serves the pro tier's free-form calls from.
+    """The endpoint the router serves the pro tier's free-form calls and
+    every tier's written answers from.
 
-    The teacher when ``TEACHER_SERVICE`` is deployed and the teacher endpoint
-    is configured, ``student`` when it is not deployed, ``None`` when it is
-    deployed but no teacher endpoint is configured.
+    ``llm_config.pro`` when ``PRO_SERVICE`` is deployed. Otherwise the teacher
+    when ``TEACHER_SERVICE`` is deployed, and ``student`` when neither is.
+    ``None`` when the deployed service has no endpoint configured.
     """
+    if PRO_SERVICE in inference_service_urls:
+        return llm_config.pro
     if TEACHER_SERVICE not in inference_service_urls:
         return student
     return llm_config.teacher
@@ -268,8 +282,10 @@ def create_routed_lm(
     the student: it serves the classification and vision entries on every
     tier and the free-form entries on free and base. On pro the free-form
     entries are served by ``pro_endpoint``, or by the student when that
-    fails; with no ``pro_endpoint`` those endpoints are not known. None are
-    known when ``endpoint`` is the router itself.
+    fails; with no ``pro_endpoint`` those endpoints are not known. The answer
+    entry is served by ``pro_endpoint`` alone on every tier, and a failure
+    there is the call's failure. None are known when ``endpoint`` is the
+    router itself.
     """
     routed = apply_semantic_routing(
         endpoint=endpoint,
@@ -290,6 +306,8 @@ def create_routed_lm(
     )
     if student is None:
         served_by = ()
+    elif routed.model == config.answer_model:
+        served_by = (_serving_endpoint(pro_endpoint),) if pro_endpoint else ()
     elif tier != "pro" or routed.model == config.classification_model:
         served_by = (student,)
     elif pro_endpoint is None:

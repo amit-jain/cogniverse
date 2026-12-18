@@ -71,6 +71,11 @@
         "attribute": ["fast-search"]
       },
       {
+        "name": "activated_at_ns",
+        "type": "long",
+        "indexing": ["summary", "attribute"]
+      },
+      {
         "name": "metrics",
         "type": "string",
         "indexing": ["summary"]

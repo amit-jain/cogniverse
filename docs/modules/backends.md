@@ -86,11 +86,13 @@ libs/vespa/cogniverse_vespa/
 ├── json_schema_parser.py           # JSON schema parsing
 ├── memory_config.py                # Memory configuration
 ├── metadata_schemas.py             # Metadata schema definitions
+├── query_inputs.py                 # Query input tensor construction
 ├── ranking_strategy_extractor.py   # Ranking strategy extraction
 ├── registry/
 │   ├── __init__.py
 │   └── adapter_store.py            # Adapter registry storage
 ├── search_backend.py               # Tenant-scoped search backend (VespaSearchBackend)
+├── search_timeout.py               # SearchTimedOut and the timeout check on Vespa answers
 ├── strategy_aware_processor.py     # Strategy-aware processing
 └── vespa_schema_manager.py         # Multi-tenant schema management
 ```
@@ -564,6 +566,12 @@ ingestion_backend = BackendRegistry.get_ingestion_backend(
     schema_loader=schema_loader
 )
 ingestion_backend.ingest_documents(documents, schema_name="video_colpali_smol500_mv_frame")
+
+# The cross-tenant metadata backend: tenant "system" at the system config's
+# endpoint, of the config's backend_type ("vespa" when unset). Pass the tenant
+# to each schema operation.
+metadata_backend = BackendRegistry.get_metadata_backend(config_manager, schema_loader)
+metadata_backend.schema_exists("image_colpali_mv", tenant_id="acme:acme")
 ```
 
 **Key Features**:
@@ -698,6 +706,43 @@ the requesting tenant has nothing to read. `VespaSearchBackend.search` raises
 tenant, the tenant-scoped schema, the base schema and the profile, before any
 query is issued. Returning an empty result made a never-deployed schema
 indistinguishable from a corpus with no match.
+
+### Queries Out of Time and the Search Breaker
+
+`VespaSearchBackend.search` runs through a breaker per Vespa endpoint
+(`vespa_search:<url>:<port>`, shared by every tenant): 5 counted failures in
+60 s open it for 15 s, during which every search raises `CircuitOpenError`
+without calling Vespa; its `retry_after_s` is the time left. Each search is
+retried up to 3 times first. Counted and retried: httpr transport errors (a
+refused, reset or hung connection), `requests` errors and builtin connection
+and timeout errors,
+and `VespaError` (an error answer, or an answer `_healthy_response_root`
+reads `root.errors` or degraded coverage in).
+
+A query that runs out of its time budget is not an endpoint fault. Vespa
+answers it with HTTP 504 and only code-12 errors, or, when ranking ran out of
+time and it kept the hits ranked so far, with HTTP 200, no errors and coverage
+degraded by timeout alone. `vespa_timed_out`
+(`cogniverse_vespa.search_timeout`) recognises both, and the backend raises
+`SearchTimedOut` after one attempt, with `schema`, `ranking`, `timeout_s` (the
+strategy's budget) and `correlation_id`. It is neither retried nor counted.
+
+The document, image and audio agents and the wiki's page listing build their
+own queries and send them with `vespa_search_post(endpoint, params, *,
+timeout_s, correlation_id)` (`cogniverse_agents.search.vespa_query`). It sends
+`timeout_s` as the query's `timeout`, waits `HTTP_TIMEOUT_MARGIN_S` (5 s)
+longer for the HTTP answer, refuses `params` that carry their own `timeout`,
+and raises `SearchTimedOut` for the same answers with that budget as
+`timeout_s`. The agents take each query's budget from its rank profile:
+`ranking_timeout_s(schema_loader, schema_name, ranking)` reads the schema
+folder of the agent's `FilesystemSchemaLoader` through
+`rank_profile_timeout_s(schema_dir, schema_name, ranking)`
+(`cogniverse_vespa.ranking_strategy_extractor`), the `timeout` the base schema
+declares for that rank profile (2 s when it declares none), the same number the
+search backend sends for the strategy. An agent without that loader raises
+`AgentConfigurationError`, and a schema or rank profile the folder does not
+declare `RankProfileNotDeclaredError`; neither query reaches Vespa. The wiki's
+page listing names no rank profile and runs on 10 s.
 
 ### Query Encoder Faults
 
@@ -1061,6 +1106,17 @@ query_dict = {
 
 results = backend.search(query_dict)
 ```
+
+A query naming no `strategy` ranks with its profile's `default_ranking`, or the
+schema's only rank profile (`cogniverse_foundation.config.utils.rank_profile_for`).
+A named strategy or a `default_ranking` the schema lacks, and a profile with
+several rank profiles and no `default_ranking`, raise `RankingUnavailableError`
+(a `ValueError`) naming the profile and its rank profiles.
+
+A profile's `search_filters` (a field mapped to the one value it holds, e.g.
+`{"origin": "saved"}`) are added to every search through the profile and win
+over a request filter on the same field. `ProfileValidator` refuses a value
+that is not a non-empty string, an integer or a boolean.
 
 #### Benefits
 
@@ -1583,8 +1639,17 @@ without a services tree gets pyvespa's default layout (one container
 cluster, one `cogniverse_content` content cluster with every schema in
 `index` mode); a package that already carries one keeps it. Either way the
 content cluster's `tuning/resource-limits/disk` is `FEED_BLOCK_DISK_LIMIT`
-(0.90), the disk fraction at which the cluster controller blocks feeding,
-unless the package declares its own, and its
+(0.90) and its `tuning/resource-limits/memory` is `FEED_BLOCK_MEMORY_LIMIT`
+(0.65), the fractions at which the cluster controller blocks feeding, unless
+the package declares its own. Proton counts only its own memory against the
+whole pod limit, which it shares with the container, the config server and
+the other Vespa services; every values stack sizes the Vespa pod so their
+measured 3.65 GiB plus 1 GiB fits above the memory limit. Past it the node refuses
+every document write with Vespa's `NO_SPACE` "External feed is blocked due
+to resource exhaustion ... memory" error, which ingestion records per
+document as `FeedRejected`, while search keeps answering. Config-store
+writes, and so the deployment lease and schema deploys, are refused too;
+deleting stored items still works and is how a full index makes room. Its
 `engine/proton/tuning/searchnode/flushstrategy/native/component/maxage`
 is `FLUSH_COMPONENT_MAXAGE_S` (1800 s), which bounds how long a
 document-less DocumentDB retains config operations in its transaction log
@@ -1682,7 +1747,10 @@ against a field that the profile embeds with a service of its own, named under
 the field's name in `inference_services`, takes that service's text encoder:
 `acoustic_query`, scored against `acoustic_embedding`, takes the `clap_embed`
 CLAP text vector on `audio_clap_semantic`. Every other input takes the
-profile's query encoder, the `int8` inputs packing its float output. Each
+profile's query encoder, the `int8` inputs packing its float output — except
+on a profile whose encoder returns the model's own 8-bit values
+(`QueryInputEncoding.cell == "int8"`, `document_text_pplx`), where an int8
+input as wide as the vector takes those values whole. Each
 encoder encodes the query once. A caller's `query_embeddings` array binds to
 every input.
 
@@ -1724,7 +1792,12 @@ ordered by source id, including at the `top_k` cut-off. Each source carries its
 `source_collapse_oversample` (a profile key, default 4) best segments in
 `matched_segments`, highest score first, equal scores by document id; which of
 several segments tied at that window edge are kept is unspecified.
-`segments_in_window` is the source's number of matched segments. Rank profiles
+`segments_in_window` is the source's number of matched segments. The grouping
+clause and the walk of its response are the module functions
+`source_grouping(field_name, top_k, window)`,
+`source_grouping_rows(top_k, window)` and
+`source_group_hits(root, field_name, correlation_id)` in
+`cogniverse_vespa.search_backend`, which `DocumentAgent` also uses. Rank profiles
 without `nearestNeighbor` group every match. A `nearestNeighbor` rank profile
 uses the candidate budget `max(top_k, min(top_k * source_collapse_oversample,
 256))` as `targetHits`, so only that many segments reach grouping. When fewer
@@ -1744,10 +1817,23 @@ must be between 1 and 64, and a source search whose
 `ValueError` without querying Vespa. A response with errors, degraded coverage
 or missing grouping raises `VespaError`.
 
-`export_embeddings()` defaults to the backend's configured schema; an explicit
-`schema` argument overrides it for that call. It walks Vespa's Document v1
-continuation pages. Every page must return HTTP 200; an initial or continuation
-failure raises with the visit route instead of returning an empty or partial export.
+`iter_documents()` and `export_embeddings()` default to the backend's
+configured schema; an explicit `schema` argument overrides it for that call.
+`iter_documents()` walks Vespa's Document v1 continuation pages of
+`VISIT_PAGE_DOCUMENTS` (16) documents, reading only `fields` when given (the
+visit's `fieldSet`), and parses each page as it streams in (ijson), so it holds
+the document being parsed and the one last yielded however many documents Vespa
+puts in a page; a page with no documents and a continuation is walked past.
+Every page must return HTTP 200 and parse in full; a failed or cut-short page
+raises `RuntimeError` naming the visit route and continuation instead of ending
+the read early. `export_embeddings()` collects `iter_documents()` into a list,
+leaving out tensor fields when `include_embeddings` is False.
+
+`delete_item_documents(schema_name, item_id)` deletes every document one
+ingested item is stored as in the tenant's schema — ids equal to `item_id` or
+beginning with it and an underscore, found with
+`VespaSearchBackend.iter_document_ids` — and returns the count. It deploys
+nothing; a failed visit or delete raises and a repeat deletes the rest.
 
 Search retries use the `RetryConfig` supplied to the constructor, including
 after `initialize()` is called. Reconstructed results retain the query content
@@ -1816,14 +1902,33 @@ the schema's available rank profiles (there is no enum). Valid names:
 | `hybrid_float_bm25`, `hybrid_binary_bm25`, `hybrid_bm25_binary`, `hybrid_bm25_float` | Hybrid | Visual + text; embeddings required |
 | `hybrid_*_no_description` variants | Hybrid | Same as above, ignoring the description field |
 
-In the `video_colpali_smol500_mv_frame`, `video_colqwen_omni_mv_chunk_30s` and
-`video_embeddinggemma2_sv_chunk_6s` schemas, `default` inherits `phased`. On the two
+In the `video_colpali_smol500_mv_frame`, `video_colqwen_omni_mv_chunk_30s`,
+`video_embeddinggemma2_sv_chunk_6s` and `video_embeddinggemma2_sv_chunk_30s`
+schemas, `default` inherits `phased`. On the two
 ColQwen3 video schemas its first phase, `max_sim_hamming`, scores every segment
 by binary MaxSim: for each query token, `1 - 2h/320`, where `h` is the Hamming
 distance to the token's nearest patch, summed over the query tokens. The second
 phase reranks the top 100 segments by float MaxSim (`max_sim`). The ColQwen3
 `image_colpali_mv` and `document_visual` schemas rank `default` by
 `max_sim_hamming` alone.
+
+`video_embeddinggemma2_sv_chunk_30s` stores each chunk as the 768 sign bits of
+its vector (`embedding_binary`, 96 bytes) and no float vector. `phased`
+retrieves the nearest chunks by Hamming distance to the query's sign bits and
+reranks the best 100 by the dot product of the float query with each chunk's
+bits unpacked to ±1. The float query is computed per search and never stored.
+Each chunk also stores the description written for it at ingest
+(`segment_description`) and what is spoken in it (`audio_transcript`);
+`bm25_only` and the text half of the two hybrids rank on both and the title.
+`image_embeddinggemma2_sv` stores each image as its 768 sign bits in the same
+way and ranks `phased` identically.
+
+A nearest-neighbour search retrieves at least as many candidates as the rank
+profile's second phase reranks (`rerank_count`, 100 on these profiles),
+however few results are asked for, so the rerank orders the same candidates
+for a top 1 as for a top 100.
+Ingestion stores an embedding format when a rank profile takes it and the
+schema declares its field.
 
 The visual-first hybrids (`hybrid_float_bm25`, `hybrid_binary_bm25`, their
 `_no_description` variants, and `hybrid_semantic_bm25` on `audio_content`)
@@ -2206,7 +2311,7 @@ configs/schemas/
 | `organization_metadata` | Multi-tenant org hierarchy | `org_id`, `org_name`, `status`, `tenant_count` |
 | `tenant_metadata` | Tenant information | `tenant_full_id`, `org_id`, `status`, `schemas_deployed` |
 | `config_metadata` | VespaConfigStore backend | `config_id`, `tenant_id`, `scope`, `config_key`, `config_value` |
-| `adapter_registry` | Trained LoRA adapters | `adapter_id`, `tenant_id`, `base_model`, `status`, `is_active` |
+| `adapter_registry` | Trained LoRA adapters | `adapter_id`, `tenant_id`, `base_model`, `status`, `is_active`, `activated_at_ns` |
 
 ### Loading Schemas from JSON
 
@@ -2493,8 +2598,13 @@ Vespa gives a row deleted between match and summary fill. `get_stats` counts up
 to 1000 adapters and raises `RuntimeError` when more match.
 
 `set_active(adapter_id, tenant_id, agent_type)` verifies that the target
-adapter belongs to that exact tenant and agent type before changing either the
-current or target adapter.
+adapter belongs to that exact tenant and agent type, writes it active with
+`activated_at_ns`, then deactivates every other active adapter of that tenant
+and agent type but the newest activation. `get_active_adapter` returns the
+newest activation, so racing activations leave exactly one adapter active and
+a refused activation write leaves the previous one serving. A refused
+deactivation raises `RuntimeError` naming the adapter still flagged active; the
+new adapter is the one served.
 
 `delete_adapter(adapter_id)` returns `True` for HTTP 200 and `False` only for
 a genuine HTTP 404. Transport failures raise, and returned non-success
@@ -2928,6 +3038,8 @@ for doc in documents:
 
 Vespa-based configuration storage with multi-tenant support, implementing the `ConfigStore` interface. Reads retry transient Vespa failures (connection refused, timeouts, 5xx) with backoff and raise `ConfigStoreUnavailableError` (from `cogniverse_sdk.interfaces.config_store`) once the budget is spent; a clean absence returns `None`. The quality-monitor startup wait retries on that error rather than exiting the sidecar.
 
+`libs/vespa/pyproject.toml` registers it as `vespa` in the `cogniverse.config.stores` entry-point group; `create_default_config_manager()` builds it from there when `backend.type` is `vespa`.
+
 ### Document Structure
 
 `config_value` is stored as a JSON-serialized string (`json.dumps(config_value)`
@@ -3063,6 +3175,15 @@ binarized = np.packbits(np.where(embeddings > 0, 1, 0), axis=1).astype(np.int8)
 # Then hex-encoded for storage
 ```
 
+### A model's own 8-bit vectors
+
+`VespaPyClient.process` stores an int8 embedding array as it is: hex of its
+bytes in the schema's dense int8 field as wide as the vector
+(`tensor<int8>(x[1024])` on `document_text_pplx`). A sign-bit field is one
+eighth as wide, so it never takes such a vector; an int8 vector with no field
+of its width, or with more than one row, raises `ValueError` naming the
+schema's int8 fields. Float arrays keep the conversions above.
+
 ---
 
 ## BackendVectorStore (Mem0 Backend)
@@ -3178,6 +3299,7 @@ print(strategy.query_tensors_needed)    # ["qt"]
 - **needs_binary_embeddings**: Input types contain "int8"
 - **use_nearestneighbor**: Global schemas + visual strategies
 - **first_phase_embedding_field**: The tensor field a visual or hybrid strategy's first phase scores, resolved through profile functions; a text-seeking strategy that has one matches every document and ranks by the query terms
+- **embedding_field**: A tensor field the profile's functions and phases read through `attribute(...)` or `closeness(field, ...)`, a binary one for a `qtb` input and a non-binary one for `q`/`qt`; an attribute of any other type (a string `origin` a profile ranks by) is never one
 
 ---
 

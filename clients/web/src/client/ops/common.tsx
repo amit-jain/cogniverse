@@ -51,7 +51,7 @@ export function useAction() {
   return { pending, error, run, clear: () => setError('') };
 }
 
-export function Alert({ children, tone = 'error' }: { children: ReactNode; tone?: 'error' | 'ok' }) {
+export function Alert({ children, tone = 'error' }: { children: ReactNode; tone?: 'error' | 'warning' | 'ok' }) {
   return (
     <p className={`alert ${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
       {children}

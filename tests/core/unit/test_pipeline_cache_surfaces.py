@@ -118,6 +118,40 @@ async def test_invalidate_video_does_not_wipe_prefix_sibling_profiles(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_transcript_is_kept_under_the_voice_rule_it_was_made_under(cache):
+    video = "/videos/clip.mp4"
+    rules = {
+        None: {"text": "undetected", "segments": []},
+        "00000000000000aa": {"text": "heard under a", "segments": []},
+        "00000000000000bb": {"text": "heard under b", "segments": []},
+        "00000000000000aa+00000000000000bb": {"text": "under both", "segments": []},
+    }
+    for rule, transcript in rules.items():
+        await cache.set_transcript(
+            video, transcript, model_size="base", language="en", voice_rule=rule
+        )
+
+    assert {
+        rule: await cache.get_transcript(
+            video, model_size="base", language="en", voice_rule=rule
+        )
+        for rule in rules
+    } == rules
+    video_key = cache._generate_video_key(video)
+    assert [cache._transcript_key(video, "base", "en", rule) for rule in rules] == [
+        f"{video_key}:transcript:lang=en:model=base",
+        f"{video_key}:transcript:lang=en:model=base:voice=00000000000000aa",
+        f"{video_key}:transcript:lang=en:model=base:voice=00000000000000bb",
+        f"{video_key}:transcript:lang=en:model=base"
+        ":voice=00000000000000aa+00000000000000bb",
+    ]
+    assert cache._transcript_key(video, "base", "en", None) == (
+        f"{video_key}:transcript:lang=en:model=base"
+    )
+    assert await cache.invalidate_video(video) == 4
+
+
+@pytest.mark.asyncio
 async def test_parameter_variants_use_distinct_reversible_canonical_paths(cache):
     video = "/videos/clip.mp4"
     variants = {

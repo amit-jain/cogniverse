@@ -24,6 +24,7 @@ _CREATE_HELPER = "register_tenant_and_wait"
 _ALLOWED_POST_SITES = {
     ("tenants.py", "register_tenant_and_wait"),
     ("conftest.py", "_bootstrap_tenant_and_schemas"),
+    ("query_path_corpus.py", "ensure_tenant"),
 }
 
 

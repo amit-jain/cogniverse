@@ -82,7 +82,7 @@ flowchart TD
 git clone <repository-url> && cd cogniverse
 uv sync
 
-# Start services (Vespa, Phoenix, Ollama)
+# Start services (Vespa, Phoenix, vLLM)
 cogniverse up
 
 # Open the web client
@@ -99,7 +99,7 @@ See [Getting Started](operations/setup-installation.md) for ingestion and config
 |----------|-------------|
 | **Embedding Models** | ColPali, EmbeddingGemma 2, ColQwen, Whisper |
 | **Entity Extraction** | GLiNER (zero-shot NER) |
-| **LLM Inference** | Ollama (Llama, Qwen, SmolLM, Gemma) |
+| **LLM Inference** | vLLM (Gemma 4, Qwen 3) |
 | **Remote Infra** | Modal (inference, training) |
 | **Search Backend** | Vespa (BM25, dense, hybrid ranking) |
 | **Memory** | Mem0 (context persistence) |

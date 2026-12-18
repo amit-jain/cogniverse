@@ -33,18 +33,18 @@ def _reset_cache():
 @pytest.mark.unit
 @pytest.mark.ci_fast
 def test_remote_url_arg_selects_remote_backend():
-    embedder = get_semantic_embedder(remote_url="http://fake.invalid:11434")
+    embedder = get_semantic_embedder(remote_url="http://fake.invalid:8001")
     assert isinstance(embedder, RemoteOpenAIEmbedder)
 
 
 def test_configured_defaults_select_remote_backend():
     configure_semantic_embedder_defaults(
-        remote_url="http://fake.invalid:11434",
+        remote_url="http://fake.invalid:8001",
         model_name="configured-remote-model",
     )
     embedder = get_semantic_embedder()
     assert isinstance(embedder, RemoteOpenAIEmbedder)
-    assert embedder._base_url == "http://fake.invalid:11434"
+    assert embedder._base_url == "http://fake.invalid:8001"
     assert embedder._model == "configured-remote-model"
 
 
@@ -76,12 +76,12 @@ def test_a_model_name_without_a_url_still_raises(monkeypatch):
 
 
 def test_instances_cached_by_backend_and_model():
-    a = get_semantic_embedder(remote_url="http://fake.invalid:11434")
-    b = get_semantic_embedder(remote_url="http://fake.invalid:11434")
+    a = get_semantic_embedder(remote_url="http://fake.invalid:8001")
+    b = get_semantic_embedder(remote_url="http://fake.invalid:8001")
     assert a is b
 
     c = get_semantic_embedder(
-        remote_url="http://fake.invalid:11434", model_name="other-model"
+        remote_url="http://fake.invalid:8001", model_name="other-model"
     )
     assert c is not a
 
@@ -767,7 +767,7 @@ def test_mem0_adapter_registered_provider_resolves(echo_embed_server):
 
 def test_model_name_resolution_prefers_explicit_then_config_then_default():
     configure_semantic_embedder_defaults(
-        remote_url="http://fake.invalid:11434",
+        remote_url="http://fake.invalid:8001",
         model_name="from-config",
     )
 
@@ -783,7 +783,7 @@ def test_model_name_resolution_prefers_explicit_then_config_then_default():
     # Default used when no configured remote model remains.
     reset_semantic_embedder_cache()
     configure_semantic_embedder_defaults(
-        remote_url="http://fake.invalid:11434",
+        remote_url="http://fake.invalid:8001",
         model_name=None,
     )
     e3 = get_semantic_embedder()

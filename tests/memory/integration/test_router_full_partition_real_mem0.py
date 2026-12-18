@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from cogniverse_core import messaging
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_core.messaging_auth import GATEWAY_AGENT_NAME, UserTenantMapper
@@ -24,7 +25,6 @@ from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
-from cogniverse_runtime import messaging
 from cogniverse_runtime.routers import admin, tenant
 from cogniverse_vespa.config.config_store import VespaConfigStore
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
@@ -240,6 +240,7 @@ def test_list_and_clear_category_cover_every_match_past_the_page(wired_routers):
     assert cleared.status_code == 200, cleared.text
     assert cleared.json() == {
         "status": "cleared",
+        "agent_name": _USER_MEMORY_AGENT,
         "category": bulk_cat,
         "deleted": 103,
     }

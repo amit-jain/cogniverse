@@ -10,11 +10,9 @@ Env vars:
 - ``TEST_LLM_MODEL`` — bare model name. It must be set together with
   ``TEST_LLM_API_BASE``.
 - ``TEST_LLM_PROVIDER`` — litellm provider prefix used when building
-  the prefixed model id (``<provider>/<model>``). When unset, defaults
-  to ``openai`` if ``TEST_LLM_API_BASE`` ends in ``/v1`` (pure
-  OAI-compat) and the litellm-routed local-server prefix otherwise.
+  the prefixed model id (``<provider>/<model>``). Defaults to ``openai``.
 - ``TEST_LLM_API_KEY`` — optional. Defaults to ``not-required`` for
-  local LM servers that don't authenticate.
+  endpoints that don't authenticate.
 """
 
 from __future__ import annotations
@@ -89,12 +87,9 @@ def _resolved_llm_config() -> tuple[str, str]:
     return _explicit_llm_config() or _config_llm_defaults()
 
 
-_PROBE_PATHS = ("/api/tags", "/v1/models")
-_DEFAULT_LOCAL_PROVIDER = "openai"
+_PROBE_PATHS = ("/v1/models",)
 _LITELLM_PROVIDERS = (
     "openai",
-    "ollama",
-    "ollama_chat",
     "hosted_vllm",
     "anthropic",
     "azure",
@@ -179,12 +174,7 @@ def resolve_bare_model() -> str:
 
 
 def resolve_provider() -> str:
-    explicit = os.environ.get("TEST_LLM_PROVIDER")
-    if explicit:
-        return explicit
-    if resolve_base_url().rstrip("/").endswith("/v1"):
-        return "openai"
-    return _DEFAULT_LOCAL_PROVIDER
+    return os.environ.get("TEST_LLM_PROVIDER") or "openai"
 
 
 def resolve_prefixed_model() -> str:
@@ -200,16 +190,11 @@ def resolve_api_key() -> str:
 
 
 def is_test_lm_available() -> bool:
-    """Return True if the configured test LM endpoint is reachable.
+    """Return True if the configured test LM endpoint answers ``GET /v1/models``
+    with HTTP 200.
 
-    Probes ``GET /api/tags`` (native LM-server tag listing) and falls
-    back to ``GET /v1/models`` (pure OAI-compat). Either returning
-    HTTP 200 is enough — both are cheap, idempotent.
-
-    Strips a trailing ``/v1`` from the base before probing so callers
-    can pass the full endpoint URL (with or without the suffix) and
-    the OAI probe still resolves to ``/v1/models`` rather than the
-    nonsensical ``/v1/v1/models``.
+    A trailing ``/v1`` on the base is stripped before probing, so a base with
+    or without the suffix probes ``/v1/models`` rather than ``/v1/v1/models``.
     """
     base = _probe_root()
     from tests.utils.vllm_sidecar import _probe_timeout
@@ -239,10 +224,10 @@ def make_dspy_lm() -> dspy.LM:
 
 
 @pytest.fixture
-def dspy_test_lm(ensure_host_ollama):
+def dspy_test_lm(ensure_served_llms):
     """Configure dspy with the provisioned test LM.
 
-    Depends on ``ensure_host_ollama`` so the endpoint is provisioned and
+    Depends on ``ensure_served_llms`` so the endpoint is provisioned and
     exported via ``TEST_LLM_*`` before ``make_dspy_lm`` resolves them —
     a collection-time injected provisioner is set up after function
     fixtures, too late for the env read here. The post-setup gate in
@@ -255,3 +240,22 @@ def dspy_test_lm(ensure_host_ollama):
     dspy.configure(lm=lm)
     yield lm
     dspy.configure(lm=None)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Fail a teacher-role test with the teacher lease's or resolver's error.
+
+    The session leases the on-demand teacher and provisions it when any test
+    needs it but does not fail the session when it cannot, so only the tests
+    that need the teacher fail: each raises the recorded failure here, before
+    its fixtures run. ``--setup-plan`` executes no fixture, so it leases nothing.
+    """
+    if item.config.getoption("setupplan", default=False):
+        return
+    if "teacher" in getattr(item, "_cogniverse_lm_roles", ()):
+        from tests.utils.hermetic_llm import TEACHER_MODEL, ensure_llm
+        from tests.utils.teacher_lease import lease_teacher_for_session
+
+        lease_teacher_for_session()
+        ensure_llm(model=TEACHER_MODEL)

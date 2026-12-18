@@ -13,8 +13,10 @@ import pytest
 
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion.strategies import (
+    UPLOAD_TYPE_EXTENSIONS,
     content_type_for_profile,
     discover_ingestible_files,
+    upload_content_type,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -40,6 +42,35 @@ class TestContentTypeForProfile:
             content_type_for_profile("clap_v2", {"schema_name": "audio_content"})
             == "audio"
         )
+
+
+class TestUploadContentType:
+    @pytest.mark.parametrize(
+        "filename,expected",
+        [
+            ("DUSK.MP4", "video"),
+            ("dusk.webm", "video"),
+            ("frame.JPG", "image"),
+            ("frame.webp", "image"),
+            ("song.flac", "audio"),
+            ("paper.pdf", "document"),
+            ("notes.md", "document"),
+            ("main.tsx", "code"),
+            ("data.xyz", None),
+            ("README", None),
+            (None, None),
+        ],
+    )
+    def test_the_suffix_names_the_type(self, filename, expected):
+        assert upload_content_type(filename) == expected
+
+    def test_no_suffix_belongs_to_two_types(self):
+        """Each suffix names one type, so the first match is the only one."""
+        claims = {}
+        for content_type, suffixes in UPLOAD_TYPE_EXTENSIONS.items():
+            for suffix in suffixes:
+                claims.setdefault(suffix, []).append(content_type)
+        assert {s: types for s, types in claims.items() if len(types) > 1} == {}
 
 
 class TestDiscoverIngestibleFiles:

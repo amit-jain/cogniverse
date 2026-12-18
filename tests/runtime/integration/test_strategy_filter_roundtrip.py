@@ -14,21 +14,24 @@ No mocks at the Mem0/Vespa boundary.
 """
 
 import time
+from pathlib import Path
 from typing import Any, Callable, List
 
 import pytest
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.optimizer.strategy_learner import (
-    STRATEGY_AGENT_NAME,
     Strategy,
     StrategyLearner,
+    strategy_namespace,
 )
 
 # How long a seeded strategy may take to become visible to Vespa. The feed is
 # acknowledged before the document is searchable, and the lag grows with what
 # else is writing to the shared agent_memories_test_unit schema.
 _STRATEGY_VISIBLE_TIMEOUT_S = 60
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 def _seed_strategy(
@@ -59,7 +62,7 @@ def _seed_strategy(
     )
     learner._store_strategy(strategy)
 
-    namespace = f"{STRATEGY_AGENT_NAME}_{agent_name}"
+    namespace = strategy_namespace(agent_name)
     stored = _poll(
         lambda: memory_manager.get_all_memories(
             tenant_id=tenant_id,
@@ -419,3 +422,228 @@ class TestCodingAgentStrategyInjection:
             f"coding_agent strategy leaked to search_agent — per-agent filter "
             f"is broken in the coding_agent → search_agent direction. Got: {texts}"
         )
+
+
+def _agent_config(agent_name: str):
+    from cogniverse_foundation.config.agent_config import (
+        AgentConfig,
+        DSPyModuleType,
+        ModuleConfig,
+    )
+
+    return AgentConfig(
+        agent_name=agent_name,
+        agent_version="1.0.0",
+        agent_description=f"{agent_name} for strategy lookup",
+        agent_url=f"http://localhost:8000/agents/{agent_name}",
+        capabilities=["search"],
+        skills=[],
+        module_config=ModuleConfig(
+            module_type=DSPyModuleType.PREDICT, signature="query -> answer"
+        ),
+    )
+
+
+def _memory_text(agent_name: str, text: str, applies_when: str) -> str:
+    return (
+        f"I prefer the following approach for {agent_name}: {text} "
+        f"I use this when {applies_when}."
+    )
+
+
+@pytest.mark.integration
+class TestWildcardStrategyLookup:
+    """A wildcard lookup reads every agent namespace the tenant configures."""
+
+    def test_wildcard_returns_every_configured_agents_strategies_by_score(
+        self, memory_manager_without_lm, config_manager
+    ):
+        tenant_id = f"wildcard_strat_{int(time.time() * 1000)}"
+        search_text = "rerank video hits with ColBERT when the query names an object"
+        summary_text = "summarize transcripts by grouping sentences per speaker turn"
+        _seed_strategy(
+            memory_manager_without_lm,
+            "search_agent",
+            tenant_id,
+            search_text,
+            applies_when="video search",
+        )
+        _seed_strategy(
+            memory_manager_without_lm,
+            "summarizer_agent",
+            tenant_id,
+            summary_text,
+            applies_when="summarization",
+        )
+        for agent_name in ("search_agent", "summarizer_agent"):
+            config_manager.set_agent_config(
+                tenant_id, agent_name, _agent_config(agent_name)
+            )
+        search_memory = _memory_text("search_agent", search_text, "video search")
+        summary_memory = _memory_text("summarizer_agent", summary_text, "summarization")
+        learner = StrategyLearner(
+            memory_manager=memory_manager_without_lm,
+            tenant_id=tenant_id,
+            config_manager=config_manager,
+        )
+
+        assert config_manager.list_agent_names(tenant_id) == [
+            "search_agent",
+            "summarizer_agent",
+        ]
+
+        by_search = learner.get_strategies_for_agent(
+            query=search_text, agent_name="*", top_k=5
+        )
+        assert [(r["memory"], r["_level"]) for r in by_search] == [
+            (search_memory, "user"),
+            (summary_memory, "user"),
+        ]
+        assert by_search[0]["score"] > by_search[1]["score"]
+
+        by_summary = learner.get_strategies_for_agent(
+            query=summary_text, agent_name=None, top_k=5
+        )
+        assert [r["memory"] for r in by_summary] == [summary_memory, search_memory]
+        assert by_summary[0]["score"] > by_summary[1]["score"]
+
+        top_one = learner.get_strategies_for_agent(
+            query=summary_text, agent_name="*", top_k=1
+        )
+        assert [r["memory"] for r in top_one] == [summary_memory]
+
+    def test_wildcard_raises_when_agent_config_store_is_down(
+        self, memory_manager_without_lm
+    ):
+        import socket
+
+        from cogniverse_foundation.config.manager import ConfigManager
+        from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+        from cogniverse_vespa.config.config_store import VespaConfigStore
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+        dead_config_manager = ConfigManager(
+            store=VespaConfigStore(
+                backend_url="http://127.0.0.1", backend_port=dead_port
+            )
+        )
+        learner = StrategyLearner(
+            memory_manager=memory_manager_without_lm,
+            tenant_id="wildcard_strat_outage",
+            config_manager=dead_config_manager,
+        )
+
+        with pytest.raises(ConfigStoreUnavailableError) as exc_info:
+            learner.get_strategies_for_agent(query="anything", agent_name="*")
+
+        message = str(exc_info.value)
+        assert message.startswith("Failed to read Vespa config visit after 5 attempts")
+        assert f"host='127.0.0.1', port={dead_port}" in message
+        assert (
+            "selection=config_metadata.tenant_id+%3D%3D+"
+            "%22wildcard_strat_outage%3Awildcard_strat_outage%22"
+            "+and+config_metadata.scope+%3D%3D+%22agent%22"
+        ) in message
+
+
+@pytest.mark.integration
+class TestStrategyDistillationResult:
+    """The success shape of the optimization CLI's distillation entry; the
+    failure shape is pinned in tests/runtime/unit/test_batch_optimization_modes.py."""
+
+    @pytest.mark.asyncio
+    async def test_successful_distillation_records_only_the_count(
+        self, memory_manager_without_lm, vespa_instance, shared_denseon
+    ):
+        import json
+        import socket
+
+        import pandas as pd
+
+        from cogniverse_foundation.config.unified_config import (
+            LLMEndpointConfig,
+            SystemConfig,
+        )
+        from cogniverse_runtime.optimization_cli import _distill_strategies
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+        trigger_df = pd.DataFrame(
+            [
+                {
+                    "agent": "search",
+                    "category": "high_scoring",
+                    "query": f"find the red car {i}",
+                    "score": 0.9,
+                    "output": json.dumps({"results": [1, 2, 3]}),
+                }
+                for i in range(5)
+            ]
+        )
+        expected = {
+            "I prefer the following approach for search: Object queries (what, "
+            "show, find) perform well with current search configuration (100% "
+            "score above threshold). I use this when Query contains object "
+            "keywords.",
+            "I prefer the following approach for search: High-scoring searches "
+            "return an average of 3 results. Adjust top_k accordingly. I use "
+            "this when Configuring search result count.",
+        }
+        namespace = strategy_namespace("search")
+
+        def clear_namespace():
+            for row in memory_manager_without_lm.get_all_memories(
+                tenant_id="test", agent_name=namespace
+            ):
+                memory_manager_without_lm.delete_memory(
+                    memory_id=row["id"], tenant_id="test", agent_name=namespace
+                )
+
+        # The namespace is shared with every other test on this tenant that
+        # distills search strategies; start from it empty.
+        clear_namespace()
+        assert (
+            _poll(
+                lambda: memory_manager_without_lm.get_all_memories(
+                    tenant_id="test", agent_name=namespace
+                ),
+                lambda rows: rows == [],
+            )
+            == []
+        )
+
+        try:
+            result = await _distill_strategies(
+                tenant_id=memory_manager_without_lm.tenant_id,
+                trigger_df=trigger_df,
+                system_config=SystemConfig(
+                    backend_url="http://localhost",
+                    backend_port=vespa_instance["http_port"],
+                    inference_service_urls={"denseon": shared_denseon},
+                ),
+                llm_endpoint=LLMEndpointConfig(
+                    model="openai/unused",
+                    api_base=f"http://127.0.0.1:{dead_port}/v1",
+                ),
+                config_manager=None,
+                schemas_dir=SCHEMAS_DIR,
+            )
+
+            assert result == {
+                "strategy_distillation": {
+                    "status": "success",
+                    "strategies_distilled": 2,
+                }
+            }
+            stored = _poll(
+                lambda: memory_manager_without_lm.get_all_memories(
+                    tenant_id="test", agent_name=namespace
+                ),
+                lambda rows: {row["memory"] for row in rows} == expected,
+            )
+            assert {row["memory"] for row in stored} == expected
+        finally:
+            clear_namespace()

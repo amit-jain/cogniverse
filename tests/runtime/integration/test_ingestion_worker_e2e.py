@@ -28,11 +28,11 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
 from cogniverse_runtime.ingestion_worker import queue
 from cogniverse_runtime.ingestion_worker import status_api as ingest_status
 from cogniverse_runtime.ingestion_worker.queue import IngestJob
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker.submit_api import (
     BackpressureError,
     enqueue_ingestion,
@@ -201,7 +201,13 @@ async def _local_path_failure_processor(job: IngestJob) -> dict:
             f"content_path={LOCAL_COPY}, stage=transcription, "
             "profile=video_colpali_smol500_mv_frame)"
         ),
-        "errors": [f"ffmpeg could not open {LOCAL_COPY}"],
+        "errors": [
+            {
+                "segment_id": f"{job.ingest_id}_seg_0",
+                "error_type": "CalledProcessError",
+                "error": f"ffmpeg could not open {LOCAL_COPY}",
+            }
+        ],
         "results": {},
     }
 
@@ -511,7 +517,8 @@ class TestEnqueueAndWorker:
                     f"data found when processing input: '{LOCAL_NAME}' (Context: "
                     f"content_path={LOCAL_NAME}, stage=transcription, "
                     "profile=video_colpali_smol500_mv_frame) "
-                    f"[ffmpeg could not open {LOCAL_NAME}]"
+                    f"[{submission.ingest_id}_seg_0: CalledProcessError: "
+                    f"ffmpeg could not open {LOCAL_NAME}]"
                 ),
                 "error_type": "IngestPipelineError",
             }
@@ -650,13 +657,20 @@ class TestSseEndpoints:
         self, client, env_redis
     ):
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
-        await queue.publish_status(env_redis, ingest_id, {"state": "running"})
+        await queue.publish_status(
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis, ingest_id, {"state": "running"}, tenant_id="acme:acme"
+        )
 
         async def emit_complete():
             await asyncio.sleep(0.2)
             await queue.publish_status(
-                env_redis, ingest_id, {"state": "complete", "result": {"ok": True}}
+                env_redis,
+                ingest_id,
+                {"state": "complete", "result": {"ok": True}},
+                tenant_id="acme:acme",
             )
 
         emitter = asyncio.create_task(emit_complete())
@@ -682,9 +696,14 @@ class TestSseEndpoints:
     async def test_sse_ends_by_itself_at_a_cancelled_job(self, client, env_redis):
         """``cancelled`` is terminal: the server closes the stream there."""
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
         await queue.publish_status(
-            env_redis, ingest_id, {"state": "cancelled", "reason": "operator stop"}
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis,
+            ingest_id,
+            {"state": "cancelled", "reason": "operator stop"},
+            tenant_id="acme:acme",
         )
 
         started = time.monotonic()
@@ -708,9 +727,14 @@ class TestSseEndpoints:
     @pytest.mark.asyncio
     async def test_status_endpoint_returns_history_snapshot(self, client, env_redis):
         ingest_id = f"ing_{uuid.uuid4().hex[:8]}"
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
         await queue.publish_status(
-            env_redis, ingest_id, {"state": "complete", "result": {"x": 1}}
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis,
+            ingest_id,
+            {"state": "complete", "result": {"x": 1}},
+            tenant_id="acme:acme",
         )
 
         r = await client.get(f"/ingestion/{ingest_id}/status")
@@ -751,7 +775,7 @@ class TestStatusApiRedisOutage:
     async def test_status_route_maps_redis_outage_to_503(self, monkeypatch):
         monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:29071/0")
         # A fresh client per URL: drop any cached healthy client.
-        from cogniverse_runtime.ingestion_worker import redis_client
+        from cogniverse_core import redis_client
 
         await redis_client.close_redis()
 
@@ -774,7 +798,7 @@ class TestStatusApiRedisOutage:
     @pytest.mark.asyncio
     async def test_events_route_maps_redis_outage_to_503(self, monkeypatch):
         monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:29071/0")
-        from cogniverse_runtime.ingestion_worker import redis_client
+        from cogniverse_core import redis_client
 
         await redis_client.close_redis()
 
@@ -921,8 +945,12 @@ class TestWaitTimeoutRendering:
 
         ingest_id = f"ingest_{uuid.uuid4().hex}"
         cancelled = {"state": "cancelled", "ingest_id": ingest_id, "reason": "stop"}
-        await queue.publish_status(env_redis, ingest_id, {"state": "queued"})
-        await queue.publish_status(env_redis, ingest_id, cancelled)
+        await queue.publish_status(
+            env_redis, ingest_id, {"state": "queued"}, tenant_id="acme:acme"
+        )
+        await queue.publish_status(
+            env_redis, ingest_id, cancelled, tenant_id="acme:acme"
+        )
 
         outcome = await _wait_for_terminal(env_redis, ingest_id, 30)
 
@@ -945,3 +973,409 @@ class TestWaitTimeoutRendering:
             ),
         ):
             await _wait_for_terminal(env_redis, ingest_id, 1)
+
+
+async def _fed_processor(job: IngestJob) -> dict:
+    await asyncio.sleep(0.05)
+    return {
+        "video_id": job.ingest_id,
+        "results": {
+            "keyframes": {"keyframes": [{"id": 0}, {"id": 1}, {"id": 2}]},
+            "embeddings": {"documents_fed": 7},
+        },
+    }
+
+
+async def _read_sse(client, ingest_id: str) -> tuple[int, list[str], float, dict]:
+    """GET the events route; the status code, every non-blank line, the
+    seconds it took to end, and the JSON body of a non-200 answer. A route
+    that streams keep-alives instead of ending fails the wait."""
+    started = time.monotonic()
+    response = await asyncio.wait_for(
+        client.get(f"/ingestion/{ingest_id}/events?timeout_seconds=30"), timeout=10
+    )
+    elapsed = time.monotonic() - started
+    lines = [line for line in response.text.split("\n") if line]
+    body = response.json() if response.status_code != 200 else {}
+    return response.status_code, lines, elapsed, body
+
+
+class TestTerminalRecordOutlivesStatusStream:
+    """An ingest's outcome stays readable for as long as its done marker
+    dedupes resubmits, not only for the status stream's TTL."""
+
+    PROFILE = "video_colpali_smol500_mv_frame"
+
+    async def _run_then_expire_stream(
+        self, env_redis, redis_container, processor, source_url, terminal_state
+    ):
+        worker_task, stop = await _spawn_worker(redis_container, processor)
+        try:
+            submission = await enqueue_ingestion(
+                env_redis,
+                task_events=TaskEventStore(env_redis),
+                source_url=source_url,
+                filename=UPLOAD_NAME,
+                profile=self.PROFILE,
+                tenant_id="acme",
+            )
+            await _wait_for_state(env_redis, submission.ingest_id, terminal_state)
+        finally:
+            stop.set()
+            await asyncio.wait_for(worker_task, timeout=30)
+        stored = await queue.read_status_since(env_redis, submission.ingest_id)
+        terminal = stored[-1][1]
+        stream_key = f"{queue.STATUS_STREAM_KEY_PREFIX}{submission.ingest_id}"
+        assert await env_redis.delete(stream_key) == 1
+        return submission, terminal
+
+    @pytest.mark.asyncio
+    async def test_completed_ingest_reads_its_outcome_after_the_stream_expired(
+        self, client, env_redis, redis_container
+    ):
+        submission, terminal = await self._run_then_expire_stream(
+            env_redis,
+            redis_container,
+            _fed_processor,
+            "s3://bucket/outlives.mp4",
+            "complete",
+        )
+        ingest_id = submission.ingest_id
+        assert terminal == {
+            "state": "complete",
+            "ingest_id": ingest_id,
+            "result": {
+                "video_id": ingest_id,
+                "keyframes": 3,
+                "documents_fed": 7,
+                "chunks": 7,
+            },
+        }
+
+        status = await client.get(f"/ingestion/{ingest_id}/status")
+        assert status.status_code == 200
+        assert status.json() == {
+            "ingest_id": ingest_id,
+            "state": "complete",
+            "events_count": 1,
+            "latest": terminal,
+            "history": [terminal],
+        }
+
+        code, lines, elapsed, _ = await _read_sse(client, ingest_id)
+        assert (code, lines) == (200, [f"data: {json.dumps(terminal)}"])
+        assert elapsed < 2.0, elapsed
+
+        record_pttl = await env_redis.pttl(
+            f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}"
+        )
+        done_pttl = await env_redis.pttl(f"ingest:done:{submission.sha}")
+        assert 58_000 <= done_pttl <= 60_000, done_pttl
+        assert abs(record_pttl - done_pttl) <= 2_000, (record_pttl, done_pttl)
+
+        resubmit = await enqueue_ingestion(
+            env_redis,
+            task_events=TaskEventStore(env_redis),
+            source_url="s3://bucket/outlives.mp4",
+            filename="Renamed Kangaroo.mp4",
+            profile=self.PROFILE,
+            tenant_id="acme",
+        )
+        assert (resubmit.ingest_id, resubmit.existing, resubmit.state) == (
+            ingest_id,
+            True,
+            "complete",
+        )
+        snapshot = {
+            **terminal,
+            "existing": True,
+            "source_url": "s3://bucket/outlives.mp4",
+            "filename": "Renamed Kangaroo.mp4",
+            "profile": self.PROFILE,
+            "tenant_id": "acme",
+        }
+        status = await client.get(f"/ingestion/{ingest_id}/status")
+        assert status.json() == {
+            "ingest_id": ingest_id,
+            "state": "complete",
+            "events_count": 1,
+            "latest": snapshot,
+            "history": [snapshot],
+        }
+        assert status.json()["latest"]["result"] == terminal["result"]
+        assert await queue.queue_depth(env_redis) == 0
+
+    @pytest.mark.asyncio
+    async def test_failed_ingest_keeps_its_error_after_the_stream_expired(
+        self, client, env_redis, redis_container
+    ):
+        submission, terminal = await self._run_then_expire_stream(
+            env_redis,
+            redis_container,
+            _failing_processor,
+            "s3://bucket/outlives-failed.mp4",
+            "failed",
+        )
+        ingest_id = submission.ingest_id
+        assert terminal == {
+            "state": "failed",
+            "ingest_id": ingest_id,
+            "error": f"intentional failure for {ingest_id}",
+            "error_type": "RuntimeError",
+        }
+
+        status = await client.get(f"/ingestion/{ingest_id}/status")
+        assert status.status_code == 200
+        assert status.json() == {
+            "ingest_id": ingest_id,
+            "state": "failed",
+            "events_count": 1,
+            "latest": terminal,
+            "history": [terminal],
+        }
+        code, lines, elapsed, _ = await _read_sse(client, ingest_id)
+        assert (code, lines) == (200, [f"data: {json.dumps(terminal)}"])
+        assert elapsed < 2.0, elapsed
+
+        record_pttl = await env_redis.pttl(
+            f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}"
+        )
+        assert 58_000 <= record_pttl <= 60_000, record_pttl
+        assert await env_redis.get(f"ingest:done:{submission.sha}") is None
+
+    @pytest.mark.asyncio
+    async def test_events_for_an_unknown_ingest_answer_404_at_once(self, client):
+        ingest_id = f"never_existed_{uuid.uuid4().hex[:8]}"
+        detail = {"detail": f"No status events for ingest_id={ingest_id!r}"}
+
+        code, _, elapsed, body = await _read_sse(client, ingest_id)
+        status = await client.get(f"/ingestion/{ingest_id}/status")
+
+        assert (code, body) == (404, detail)
+        assert elapsed < 2.0, elapsed
+        assert (status.status_code, status.json()) == (404, detail)
+
+    @pytest.mark.asyncio
+    async def test_concurrent_resubmits_after_expiry_read_one_identical_record(
+        self, client, env_redis, redis_container
+    ):
+        submission, terminal = await self._run_then_expire_stream(
+            env_redis,
+            redis_container,
+            _fed_processor,
+            "s3://bucket/outlives-race.mp4",
+            "complete",
+        )
+        ingest_id = submission.ingest_id
+        racers = 8
+        rendezvous = asyncio.Barrier(racers)
+
+        async def _resubmit_then_read():
+            await rendezvous.wait()
+            result = await enqueue_ingestion(
+                env_redis,
+                task_events=TaskEventStore(env_redis),
+                source_url="s3://bucket/outlives-race.mp4",
+                filename=UPLOAD_NAME,
+                profile=self.PROFILE,
+                tenant_id="acme",
+            )
+            status = await client.get(f"/ingestion/{result.ingest_id}/status")
+            return result, status.status_code, status.json()
+
+        outcomes = await asyncio.gather(*(_resubmit_then_read() for _ in range(racers)))
+
+        snapshot = {
+            **terminal,
+            "existing": True,
+            "source_url": "s3://bucket/outlives-race.mp4",
+            "filename": UPLOAD_NAME,
+            "profile": self.PROFILE,
+            "tenant_id": "acme",
+        }
+        expected_status = {
+            "ingest_id": ingest_id,
+            "state": "complete",
+            "events_count": 1,
+            "latest": snapshot,
+            "history": [snapshot],
+        }
+        assert [(r.ingest_id, r.existing, r.state) for r, _, _ in outcomes] == [
+            (ingest_id, True, "complete")
+        ] * racers
+        assert [(code, body) for _, code, body in outcomes] == [
+            (200, expected_status)
+        ] * racers
+        assert [
+            event for _, event in await queue.read_status_since(env_redis, ingest_id)
+        ] == [snapshot]
+        assert await queue.queue_depth(env_redis) == 0
+
+
+def _restricted_redis_url(redis_url: str, user: str) -> str:
+    return redis_url.replace("redis://", f"redis://{user}@", 1)
+
+
+async def _create_acl_user(admin, user: str, key_patterns: list[str]) -> None:
+    await admin.execute_command(
+        "ACL", "SETUSER", user, "reset", "on", "nopass", "+@all", "&*", *key_patterns
+    )
+
+
+class TestTerminalRecordFaults:
+    """A Redis that refuses the terminal record surfaces the refusal: the
+    worker's terminal write raises naming the ingest, writes neither the
+    record nor the terminal event and leaves the job for the reaper to
+    settle, and the status routes answer 503 rather than reading a refused
+    record as no record."""
+
+    @pytest.mark.asyncio
+    async def test_a_refused_terminal_record_leaves_the_job_for_the_reaper(
+        self, env_redis, redis_container
+    ):
+        import redis.asyncio as aioredis
+        from redis.exceptions import NoPermissionError
+
+        from cogniverse_runtime.ingestion_worker import idempotency, reaper, worker
+
+        user = "worker_without_terminal_records"
+        await _create_acl_user(
+            env_redis,
+            user,
+            [
+                f"~{queue.QUEUE_STREAM}",
+                f"~{queue.STATUS_STREAM_KEY_PREFIX}*",
+                f"~{queue.ACTIVE_KEY_PREFIX}*",
+                f"~{queue.TENANT_DELETED_KEY_PREFIX}*",
+                f"~{queue.TENANT_INGESTS_KEY_PREFIX}*",
+                f"~{queue.SETTLEMENT_KEY_PREFIX}*",
+                f"~{idempotency.DONE_KEY_PREFIX}*",
+                f"~{idempotency.INFLIGHT_KEY_PREFIX}*",
+                f"~{idempotency.SUBMITTED_KEY_PREFIX}*",
+                f"~{worker.GRAPH_PENDING_KEY_PREFIX}*",
+                f"~{worker.GRAPH_REDRIVE_KEY_PREFIX}*",
+            ],
+        )
+        restricted = aioredis.from_url(
+            _restricted_redis_url(redis_container, user), decode_responses=True
+        )
+        try:
+            config = WorkerConfig()
+            submission = await enqueue_ingestion(
+                env_redis,
+                task_events=TaskEventStore(env_redis),
+                source_url="s3://bucket/refused-record.mp4",
+                filename=UPLOAD_NAME,
+                profile="video_colpali_smol500_mv_frame",
+                tenant_id="acme",
+            )
+            [job] = await queue.claim(
+                restricted,
+                config.consumer_group,
+                config.consumer_id,
+                block_ms=1000,
+                terminal_ttl_seconds=config.idempotency_ttl,
+            )
+
+            with pytest.raises(queue.TerminalStatusUnpublished) as caught:
+                await worker._process_job(
+                    restricted, job, config, processor=_fed_processor
+                )
+        finally:
+            await restricted.aclose()
+            await env_redis.execute_command("ACL", "DELUSER", user)
+
+        ingest_id = submission.ingest_id
+        assert str(caught.value) == (
+            f"terminal status 'complete' for ingest {ingest_id} was not stored"
+        )
+        assert type(caught.value.__cause__) is NoPermissionError
+        record_key = f"{queue.TERMINAL_RECORD_KEY_PREFIX}{ingest_id}"
+        assert await env_redis.exists(record_key) == 0
+        assert [
+            event["state"]
+            for _, event in await queue.read_status_since(env_redis, ingest_id)
+        ] == ["queued", "running"]
+        terminal = {
+            "state": "complete",
+            "ingest_id": ingest_id,
+            "result": {
+                "video_id": ingest_id,
+                "keyframes": 3,
+                "documents_fed": 7,
+                "chunks": 7,
+            },
+        }
+        # Refused, the job is finished but unsettled: its slot is held, its
+        # entry pending, its terminal event stored for whoever settles it.
+        assert await queue.read_settlement(env_redis, job.message_id) == terminal
+        assert await queue.get_active(env_redis, "acme") == 1
+        pending = await env_redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 1
+        assert await env_redis.get(f"ingest:done:{submission.sha}") == ingest_id
+
+        reran: list = []
+
+        async def _must_not_rerun(job):
+            reran.append(job.ingest_id)
+            return {}
+
+        recovered = await reaper.run_reaper_once(
+            env_redis, config, min_idle_ms=0, processor=_must_not_rerun
+        )
+
+        assert (recovered, reran) == (1, [])
+        assert [
+            event for _, event in await queue.read_status_since(env_redis, ingest_id)
+        ][1:] == [
+            {
+                "state": "running",
+                "ingest_id": ingest_id,
+                "consumer_id": config.consumer_id,
+            },
+            terminal,
+        ]
+        assert await queue.read_terminal_record(env_redis, ingest_id) == terminal
+        assert await queue.read_settlement(env_redis, job.message_id) is None
+        assert await queue.get_active(env_redis, "acme") == 0
+        pending = await env_redis.xpending(queue.QUEUE_STREAM, config.consumer_group)
+        assert pending["pending"] == 0
+        assert await queue.queue_depth(env_redis) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", ["status", "events"])
+    async def test_a_refused_record_read_answers_503(
+        self, client, env_redis, redis_container, monkeypatch, route
+    ):
+        ingest_id = f"ingest_{uuid.uuid4().hex}"
+        await queue.publish_terminal_status(
+            env_redis,
+            ingest_id,
+            {"state": "complete", "ingest_id": ingest_id, "result": {"chunks": 1}},
+            tenant_id="acme:acme",
+            record_ttl_seconds=60,
+        )
+        stream_key = f"{queue.STATUS_STREAM_KEY_PREFIX}{ingest_id}"
+        assert await env_redis.delete(stream_key) == 1
+        user = "status_reader_without_terminal_records"
+        await _create_acl_user(env_redis, user, [f"~{queue.STATUS_STREAM_KEY_PREFIX}*"])
+        await close_redis()
+        monkeypatch.setenv("REDIS_URL", _restricted_redis_url(redis_container, user))
+        try:
+            response = await asyncio.wait_for(
+                client.get(f"/ingestion/{ingest_id}/{route}"), timeout=10
+            )
+        finally:
+            await close_redis()
+            admin = await get_redis(redis_container)
+            await admin.execute_command("ACL", "DELUSER", user)
+
+        assert response.status_code == 503
+        assert response.json() == {
+            "detail": {
+                "error": "ingest_status_store_unavailable",
+                "message": "The ingestion status store did not answer; retry.",
+                "failure": "NoPermissionError",
+                "ingest_id": ingest_id,
+            }
+        }

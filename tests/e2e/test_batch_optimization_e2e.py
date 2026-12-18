@@ -32,6 +32,7 @@ from pathlib import Path
 import httpx
 import pandas as pd
 import pytest
+import yaml
 
 from cogniverse_agents.entity_extraction_agent import (
     ENTITY_TYPES,
@@ -57,6 +58,7 @@ from cogniverse_runtime.optimization_cli import (
     OPTIMIZER_METRIC_IDS,
     PROFILE_GROUND_TRUTH_ABSENT,
     PROFILE_GROUND_TRUTH_PRESENT,
+    PROFILE_LABELS_BLOB_KIND,
     PROFILE_SELECTION_MAX_INCOMPLETE_SHARE,
     PROFILE_SELECTION_RETRIEVAL_ATTEMPTS,
     SIMBA_ARTIFACT_KEY,
@@ -69,6 +71,7 @@ from cogniverse_runtime.optimization_cli import (
 from cogniverse_telemetry_phoenix.provider import PhoenixProvider
 from tests.e2e import batch_optimization
 from tests.e2e.batch_optimization import (
+    ARGO_TERMINAL_PHASES,
     CONFIG_PATH,
     CONTAINER,
     DEPLOYMENT,
@@ -97,7 +100,12 @@ from tests.e2e.batch_optimization import (
     argo_phases_between,
     optimization_cli_document,
 )
-from tests.e2e.cluster import IN_POD_TELEMETRY_PRELUDE, KUBECTL_CONTEXT, TENANT_ID
+from tests.e2e.cluster import (
+    IN_POD_TELEMETRY_PRELUDE,
+    KUBECTL_CONTEXT,
+    ORCHESTRATOR_PROCESS_TIMEOUT_S,
+    TENANT_ID,
+)
 from tests.e2e.conftest import (
     GATEWAY_VIDEO_QUERIES,
     PHOENIX_URL,
@@ -424,7 +432,7 @@ def _selection_summary_in_pod(
             from cogniverse_foundation.config.utils import create_default_config_manager
             from cogniverse_foundation.telemetry.config import SPAN_NAME_QUERY_ENHANCEMENT
             from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-            from cogniverse_runtime.inference_services import parse_inference_service_urls
+            from cogniverse_foundation.config.inference_service import parse_inference_service_urls
             from cogniverse_runtime.optimization_cli import (
                 SIMBA_ARTIFACT_KEY,
                 _apply_training_selection,
@@ -524,7 +532,7 @@ def _selection_summary_in_pod(
             from cogniverse_foundation.config.utils import create_default_config_manager
             from cogniverse_foundation.telemetry.config import SPAN_NAME_PROFILE_SELECTION
             from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-            from cogniverse_runtime.inference_services import parse_inference_service_urls
+            from cogniverse_foundation.config.inference_service import parse_inference_service_urls
             from cogniverse_runtime.optimization_cli import (
                 _apply_training_selection,
                 _load_approved_synthetic_data,
@@ -630,7 +638,7 @@ def _selection_summary_in_pod(
             from cogniverse_agents.optimizer.artifact_manager import ArtifactManager
             from cogniverse_foundation.config.utils import create_default_config_manager
             from cogniverse_foundation.telemetry.manager import get_telemetry_manager
-            from cogniverse_runtime.inference_services import parse_inference_service_urls
+            from cogniverse_foundation.config.inference_service import parse_inference_service_urls
             from cogniverse_agents.optimizer.entity_extraction_ground_truth import (
                 load_entity_extraction_ground_truth_rows,
             )
@@ -779,10 +787,6 @@ PROFILE_QUERIES = _evaluation_query_values("query")
 ENTITY_QUERIES = _evaluation_query_values("ground_truth")
 
 GATEWAY_QUERIES = _evaluation_query_values("query")[:20]
-
-# Live cue-less gateway/orchestrator calls measured 176s, 136s, and 229s here;
-# use the shared 480s endpoint budget from ORCHESTRATOR_PROCESS_TIMEOUT_S.
-GATEWAY_PROCESS_TIMEOUT_S = 480.0
 
 COMPLEX_QUERIES = [
     "Find videos about machine learning, compare them with the PDF research papers, and write a detailed report",
@@ -950,7 +954,7 @@ def _call_agent(
             "context": {"tenant_id": tenant_id, **(context_extra or {})},
             "top_k": 3,
         },
-        timeout=GATEWAY_PROCESS_TIMEOUT_S,
+        timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S,
     )
     assert resp.status_code == 200, (
         f"{agent_name} rejected span-seeding query {query!r}: "
@@ -982,7 +986,7 @@ def _drive_gateway_decision(
             "context": {"tenant_id": tenant_id},
             "top_k": 3,
         },
-        timeout=GATEWAY_PROCESS_TIMEOUT_S,
+        timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S,
     )
     assert resp.status_code == 200, (
         f"gateway rejected span-seeding query {query!r}: "
@@ -1360,7 +1364,9 @@ def gateway_threshold_tenant(_kubectl_cluster_ready) -> GatewayThresholdTenant:
     span_count = int(os.environ.get("BATCH_SPAN_COUNT", "20"))
     assert span_count > 0, "BATCH_SPAN_COUNT must be a positive integer"
     decisions: list[tuple[str, float]] = []
-    with httpx.Client(base_url=RUNTIME, timeout=GATEWAY_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         for i in range(span_count):
             query = GATEWAY_VIDEO_QUERIES[i % len(GATEWAY_VIDEO_QUERIES)]
             resp = client.post(
@@ -1499,7 +1505,9 @@ def simba_selection_tenant(_kubectl_cluster_ready) -> SimbaSelectionTenant:
     holdout_minimum = _served_holdout_minimum_in_pod("query_enhancement")
     target_trainable = SIMBA_SELECTION_TRAINSET_CAP + holdout_minimum + 1
 
-    with httpx.Client(base_url=RUNTIME, timeout=GATEWAY_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         _seed_query_enhancement_rows(client, tenant_id, seeded_queries)
         served, trainable = _wait_for_served_query_enhancement_rows_in_pod(
             tenant_id, len(seeded_queries)
@@ -2117,13 +2125,21 @@ def _run_batch_job(
     # ~2 min solo, more when the cluster is loaded.
     timeout: int | None = None,
 ) -> dict:
-    """Run a batch optimization job inside the k3d pod and return parsed JSON."""
+    """Run a batch optimization job and return its training outcome document.
+
+    A mode that calls the teacher runs as the app runs it: submitted through
+    ``POST /admin/tenant/{id}/optimize``, so its workflow derives any profile
+    labels, makes room for the on-demand teacher, trains and restores
+    serving. Every other mode runs the CLI inside the runtime pod.
+    """
     if lookback_hours is None:
         lookback_hours = _module_lookback_hours()
     if timeout is None:
         timeout = _batch_job_timeout_s()
     if mode in GATED_BATCH_MODES:
         _compile_below_a_perfect_score(tenant_id)
+    if mode in TEACHER_RUN_MODES:
+        return _run_optimization_workflow(mode, tenant_id, lookback_hours, timeout)
     started_at = time.monotonic()
     try:
         result = subprocess.run(
@@ -2152,6 +2168,142 @@ def _run_batch_job(
         result.stdout,
         operation=f"batch job mode={mode!r}, tenant_id={tenant_id!r}",
     )
+
+
+# The modes a release with an on-demand teacher runs under a teacher run.
+TEACHER_RUN_MODES = frozenset(
+    yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[2] / "charts/cogniverse/values.yaml"
+        ).read_text()
+    )["argo"]["optimization"]["teacherRun"]["modes"]
+)
+# The step that trains, inside or outside the teacher run.
+TRAINING_STEP = "run-optimizer"
+
+
+def _profile_label_run() -> str:
+    """A run name of this test's own, so its saved labels are its alone."""
+    return f"e2e-labels-{unique_id('run').replace(':', '-').replace('_', '-')}"
+
+
+def _workflow_json(name: str) -> dict:
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "get",
+            "workflow",
+            name,
+            "-o",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            _subprocess_failure_message(
+                "get_workflow", result, operation=f"read workflow {name}"
+            )
+        )
+    return json.loads(result.stdout)
+
+
+def _workflow_pod_logs(name: str) -> str:
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "logs",
+            "-l",
+            f"workflows.argoproj.io/workflow={name}",
+            "-c",
+            "main",
+            "--prefix",
+            "--tail=40",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return result.stdout + result.stderr
+
+
+def _await_workflow(name: str, timeout: float) -> dict:
+    """The workflow once Argo reports it finished; raises past ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while True:
+        workflow = _workflow_json(name)
+        if workflow.get("status", {}).get("phase") in ARGO_TERMINAL_PHASES:
+            return workflow
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"workflow {name} still {workflow.get('status', {}).get('phase')!r} "
+                f"after {timeout:g}s; step phases: "
+                + json.dumps(
+                    {
+                        n["displayName"]: n.get("phase")
+                        for n in workflow.get("status", {}).get("nodes", {}).values()
+                    }
+                )
+            )
+        time.sleep(10.0)
+
+
+def _training_outcome(workflow: dict, operation: str) -> dict:
+    """The outcome document the workflow's training step wrote.
+
+    A run that did not succeed raises with every step's phase and message and
+    the tail of each step pod's log.
+    """
+    name = workflow["metadata"]["name"]
+    status = workflow["status"]
+    nodes = list(status.get("nodes", {}).values())
+    if status["phase"] != "Succeeded":
+        steps = {
+            n["displayName"]: (n.get("phase"), n.get("message", ""))
+            for n in nodes
+            if n.get("type") == "Pod"
+        }
+        raise RuntimeError(
+            f"{operation}: workflow {name} ended {status['phase']} "
+            f"({status.get('message', '')}); steps: {json.dumps(steps)}\n"
+            f"{_workflow_pod_logs(name)}"
+        )
+    (training,) = [
+        n
+        for n in nodes
+        if n.get("type") == "Pod" and n.get("displayName") == TRAINING_STEP
+    ]
+    (outcome,) = [
+        p["value"]
+        for p in training.get("outputs", {}).get("parameters", [])
+        if p["name"] == "outcome"
+    ]
+    return optimization_cli_document(outcome, operation=operation)
+
+
+def _run_optimization_workflow(
+    mode: str, tenant_id: str, lookback_hours: float, timeout: int
+) -> dict:
+    operation = f"optimization run mode={mode!r}, tenant_id={tenant_id!r}"
+    started_at = time.monotonic()
+    name = _submit_manual_optimization(tenant_id, mode, lookback_hours=lookback_hours)
+    try:
+        workflow = _await_workflow(name, timeout)
+    except TimeoutError:
+        _record_batch_job_duration(mode, time.monotonic() - started_at, timed_out=True)
+        raise
+    _record_batch_job_duration(mode, time.monotonic() - started_at, timed_out=False)
+    return _training_outcome(workflow, operation)
 
 
 def _load_blob_in_pod(kind: str, key: str, tenant_id: str = TENANT_ID) -> str:
@@ -2690,11 +2842,13 @@ def seeded_gateway_traffic():
         "show videos with people talking",
     ]
     # The gateway span is emitted as soon as the gateway CLASSIFIES the
-    # query — the downstream agent's answer is irrelevant here, so keep a
-    # 480s per-query budget and tolerate individual slow dispatches; one
+    # query — the downstream agent's answer is irrelevant here, so keep the
+    # orchestrator's per-query budget and tolerate slow dispatches; one
     # classified query is enough for the job's span analysis.
     seeded = 0
-    with httpx.Client(base_url=RUNTIME, timeout=GATEWAY_PROCESS_TIMEOUT_S) as client:
+    with httpx.Client(
+        base_url=RUNTIME, timeout=ORCHESTRATOR_PROCESS_TIMEOUT_S
+    ) as client:
         for query in queries:
             try:
                 resp = client.post(
@@ -2712,7 +2866,7 @@ def seeded_gateway_traffic():
                 continue
     assert seeded == len(queries), (
         f"Expected all {len(queries)} gateway seeding queries to succeed within "
-        f"{GATEWAY_PROCESS_TIMEOUT_S:.0f}s each; got {seeded}"
+        f"{ORCHESTRATOR_PROCESS_TIMEOUT_S:.0f}s each; got {seeded}"
     )
     # OTLP export is batched; give the exporter time to flush to Phoenix.
     time.sleep(15)
@@ -3295,7 +3449,8 @@ def _generate_and_approve_synthetic_in_pod(
     """Generate synthetic rows for one optimizer and approve them in-pod."""
     approve_count = count
     script = IN_POD_TELEMETRY_PRELUDE + (
-        "import asyncio, json\n"
+        "import asyncio, json, os\n"
+        "from pathlib import Path\n"
         "from cogniverse_agents.approval.approval_storage import ApprovalStorageImpl\n"
         "from cogniverse_agents.approval.human_approval_agent import HumanApprovalAgent\n"
         "from cogniverse_core.approval.interfaces import ReviewDecision\n"
@@ -3317,6 +3472,9 @@ def _generate_and_approve_synthetic_in_pod(
         f"        {tenant_id!r},\n"
         f"        optimizer_types=[{optimizer_type!r}],\n"
         f"        options=SyntheticRunOptions(count={approve_count}),\n"
+        "        schemas_dir=Path(\n"
+        "            os.environ.get('COGNIVERSE_SCHEMAS_DIR', 'configs/schemas')\n"
+        "        ),\n"
         "    )\n"
         f"    outcome = generation['results'][{optimizer_type!r}]\n"
         "    assert outcome['status'] == 'success', outcome\n"
@@ -3392,7 +3550,7 @@ def _usable_profile_names_in_pod(tenant_id: str = TENANT_ID) -> list[str]:
     script = (
         "import json; "
         "from cogniverse_foundation.config.utils import create_default_config_manager; "
-        "from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names; "
+        "from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names; "
         f"print('__USABLE__' + json.dumps(tenant_usable_profile_names(create_default_config_manager(), {tenant_id!r})))"
     )
     result = subprocess.run(
@@ -4175,10 +4333,9 @@ class TestProfileOptimization:
             )
 
 
-# A port nothing in the runtime pod binds. The telemetry endpoint env carries
-# no ":4317", so TelemetryManager.get_provider hands the dataset HTTP client
-# the same host:port and the artifact read lands on a closed socket. Only the
-# one invocation that carries this env sees it; the serving process does not.
+# A port nothing in the runtime pod binds. Both telemetry endpoint variables
+# name it, so the CLI's dataset reads land on a closed socket. Only the one
+# invocation that carries this env sees it; the serving process does not.
 UNREACHABLE_TELEMETRY_ENDPOINT = "127.0.0.1:59599"
 UNREACHABLE_TELEMETRY_HTTP_ENDPOINT = f"http://{UNREACHABLE_TELEMETRY_ENDPOINT}"
 
@@ -4289,11 +4446,33 @@ class TestProfileGroundTruthContract:
         assert presence.returncode == 0, presence.stderr[-2000:]
         assert presence.stdout == f"{PROFILE_GROUND_TRUTH_ABSENT}\n", presence.stdout
 
-        run = _exec_optimization_cli_in_pod("profile", bare, timeout=900)
+        label_run = _profile_label_run()
+        run = _exec_optimization_cli_in_pod(
+            "profile",
+            bare,
+            extra_args=["--stage", "labels", "--run", label_run],
+            timeout=900,
+        )
         assert run.returncode == 0, run.stderr[-2000:]
         document = optimization_cli_document(
-            run.stdout, operation=f"profile mode, tenant_id={bare!r}"
+            run.stdout, operation=f"profile labels, tenant_id={bare!r}"
         )
+        # The label stage saves its refusal, and the training stage of the
+        # same run reports it as its own result and drops the saved labels.
+        train = _exec_optimization_cli_in_pod(
+            "profile",
+            bare,
+            extra_args=["--run", label_run],
+            timeout=900,
+        )
+        assert train.returncode == 0, train.stderr[-2000:]
+        assert (
+            optimization_cli_document(
+                train.stdout, operation=f"profile training, tenant_id={bare!r}"
+            )
+            == document
+        )
+        assert _load_blob_in_pod(PROFILE_LABELS_BLOB_KIND, label_run, bare) == ""
         assert document == {
             "status": ProfileSelectionGroundTruthMissingError.status,
             "reason": ProfileSelectionGroundTruthMissingError.reason,
@@ -4319,7 +4498,10 @@ class TestProfileGroundTruthContract:
             PROFILE_SELECTION_GROUND_TRUTH_BLOB_KIND,
             PROFILE_SELECTION_GROUND_TRUTH_BLOB_KEY,
         )
-        env_overrides = {"TELEMETRY_OTLP_ENDPOINT": UNREACHABLE_TELEMETRY_ENDPOINT}
+        env_overrides = {
+            "TELEMETRY_OTLP_ENDPOINT": UNREACHABLE_TELEMETRY_ENDPOINT,
+            "TELEMETRY_HTTP_ENDPOINT": UNREACHABLE_TELEMETRY_HTTP_ENDPOINT,
+        }
 
         presence = _exec_optimization_cli_in_pod(
             "profile-ground-truth-check",
@@ -4330,12 +4512,17 @@ class TestProfileGroundTruthContract:
         assert presence.returncode == 1, presence.stdout
         assert presence.stdout == ""
 
+        label_run = _profile_label_run()
         run = _exec_optimization_cli_in_pod(
-            "profile", seeded, env_overrides=env_overrides, timeout=900
+            "profile",
+            seeded,
+            env_overrides=env_overrides,
+            extra_args=["--stage", "labels", "--run", label_run],
+            timeout=900,
         )
         assert run.returncode == 1, run.stdout
         document = optimization_cli_document(
-            run.stdout, operation=f"profile mode, tenant_id={seeded!r}"
+            run.stdout, operation=f"profile labels, tenant_id={seeded!r}"
         )
         assert set(document) == {
             "status",
@@ -4473,23 +4660,25 @@ class TestProfileLabelRetrievalOutage:
         assert redirected == services, (redirected, services, deployed)
         assert services == ["vllm_colpali"], services
 
+        label_run = _profile_label_run()
         run = _exec_optimization_cli_in_pod(
             "profile",
             seeded,
             env_overrides={"INFERENCE_SERVICE_URLS": json.dumps(closed)},
+            extra_args=["--stage", "labels", "--run", label_run],
         )
         assert run.returncode == 1, (
             f"redirected inference services {redirected}; stdout={run.stdout[-2000:]}"
         )
         document = optimization_cli_document(
-            run.stdout, operation=f"profile mode, tenant_id={seeded!r}"
+            run.stdout, operation=f"profile labels, tenant_id={seeded!r}"
         )
+        # The label stage reads no spans, so its refusal carries none.
         assert set(document) == {
             "status",
             "reason",
             "retryable",
             "error",
-            "spans_found",
             "label_exclusions",
             "max_incomplete_share",
         }, document
@@ -4520,8 +4709,9 @@ class TestProfileLabelRetrievalOutage:
             "could not be compared across their candidate profiles"
         ), document
 
-        # The run stops before scoring, so nothing is persisted and the served
-        # artifact is untouched.
+        # The run stops before training: no labels are saved for it and the
+        # served artifact is untouched.
+        assert _load_blob_in_pod(PROFILE_LABELS_BLOB_KIND, label_run, seeded) == ""
         assert (
             _blob_version_lineage_in_pod("model", "profile_selection", tenant_id=seeded)
             == lineage_before
@@ -4770,7 +4960,9 @@ class TestBatchJobsReadCorrectSpanTypes:
         from phoenix.client.types.spans import SpanQuery
 
         project_name = f"cogniverse-{TENANT_ID}"
-        window_start = datetime.now(timezone.utc) - timedelta(hours=3)
+        window_start = datetime.now(timezone.utc) - timedelta(
+            hours=_module_lookback_hours()
+        )
         query = SpanQuery().where(f"name == '{span_name}'")
         last_error: Exception | None = None
         for _ in range(3):
@@ -4798,7 +4990,9 @@ class TestBatchJobsReadCorrectSpanTypes:
         from phoenix.client.types.spans import SpanQuery
 
         project_name = f"cogniverse-{TENANT_ID}"
-        window_start = datetime.now(timezone.utc) - timedelta(hours=3)
+        window_start = datetime.now(timezone.utc) - timedelta(
+            hours=_module_lookback_hours()
+        )
         predicate = " or ".join(f"name == '{name}'" for name in span_names)
         query = SpanQuery().where(predicate)
         last_error: Exception | None = None
@@ -5421,9 +5615,7 @@ class TestArtifactLoadingRoundTrip:
             optimized_threshold,
             optimized_gliner,
         ), gw
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # GLiNER only ever tags this query video_content, so the modality and
         # generation type hold under any calibrated GLiNER threshold.
         assert gw["modality"] == "video", gw
@@ -6780,19 +6972,130 @@ def _create_trigger_dataset(name: str, rows: list[dict]) -> None:
     )
 
 
+QUALITY_MONITOR = "deploy/cogniverse-quality-monitor"
+
+
+def _monitor_flag(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1]
+
+
+def _submit_triggered_as_the_monitor(
+    tenant_id: str, dataset_name: str, name_prefix: str
+) -> None:
+    """Submit a triggered run with the quality monitor's own submit function,
+    from its pod, with the Argo endpoint and template it is deployed with."""
+    deployment = json.loads(
+        subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "-n",
+                NAMESPACE,
+                "get",
+                QUALITY_MONITOR,
+                "-o",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    )
+    args = deployment["spec"]["template"]["spec"]["containers"][0]["args"]
+    script = textwrap.dedent(
+        f"""\
+        import asyncio, os
+        from cogniverse_runtime.quality_monitor import (
+            submit_argo_optimization_workflow,
+        )
+
+        accepted = asyncio.run(submit_argo_optimization_workflow(
+            http_client=None,
+            argo_api_url={_monitor_flag(args, "--argo-url")!r},
+            argo_namespace={_monitor_flag(args, "--argo-namespace")!r},
+            tenant_id={tenant_id!r},
+            name_prefix={name_prefix!r},
+            trigger_label="quality-monitor",
+            workflow_template=os.environ["OPTIMIZATION_WORKFLOW_TEMPLATE"],
+            mode="triggered",
+            lookback_hours="4.0",
+            agents="search",
+            trigger_dataset={dataset_name!r},
+        ))
+        print("__ACCEPTED__" + str(accepted))
+        """
+    )
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            KUBECTL_CONTEXT,
+            "-n",
+            NAMESPACE,
+            "exec",
+            "-i",
+            QUALITY_MONITOR,
+            "--",
+            "python",
+            "-",
+        ],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "__ACCEPTED__True" in result.stdout.splitlines(), (
+        result.stdout[-2000:] + result.stderr[-2000:]
+    )
+
+
 def _run_triggered(tenant_id: str, dataset_name: str, timeout: int) -> dict:
+    """A triggered run as the quality monitor starts it; the training step's
+    outcome document."""
     _compile_below_a_perfect_score(tenant_id)
-    run = _exec_optimization_cli_in_pod(
-        "triggered",
-        tenant_id,
-        extra_args=["--agents", "search", "--trigger-dataset", dataset_name],
-        timeout=timeout,
+    prefix = f"e2e-triggered-{unique_id('run').replace(':', '-').replace('_', '-')}"
+    started_at = time.monotonic()
+    _submit_triggered_as_the_monitor(tenant_id, dataset_name, prefix)
+    listed = json.loads(
+        subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                KUBECTL_CONTEXT,
+                "-n",
+                NAMESPACE,
+                "get",
+                "workflows",
+                "-o",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    )["items"]
+    (name,) = [
+        w["metadata"]["name"]
+        for w in listed
+        if w["metadata"].get("generateName") == f"{prefix}-"
+    ]
+    try:
+        workflow = _await_workflow(name, timeout)
+    except TimeoutError:
+        _record_batch_job_duration(
+            "triggered", time.monotonic() - started_at, timed_out=True
+        )
+        raise
+    _record_batch_job_duration(
+        "triggered", time.monotonic() - started_at, timed_out=False
     )
-    document = optimization_cli_document(
-        run.stdout,
-        operation=f"triggered mode, tenant_id={tenant_id!r}, dataset={dataset_name!r}",
+    return _training_outcome(
+        workflow,
+        f"triggered run, tenant_id={tenant_id!r}, dataset={dataset_name!r}",
     )
-    return document
 
 
 @pytest.fixture(scope="function")
@@ -6840,7 +7143,6 @@ def owned_trigger_datasets():
 
 
 @pytest.mark.e2e
-@pytest.mark.requires_teacher_model
 class TestTriggeredOptimizationScoresWhatItActivates:
     """The artifact a triggered run activates is the module it scored.
 
@@ -6929,7 +7231,6 @@ class TestTriggeredOptimizationScoresWhatItActivates:
 
 @pytest.mark.e2e
 @pytest.mark.requires_optimizer_data
-@pytest.mark.requires_teacher_model
 class TestReflectiveOptimizerAcceptsCandidates:
     """An all-failure population recompiles reflectively instead of skipping.
 
@@ -7006,10 +7307,15 @@ OPTIMIZATION_RUN_LISTING_MODE = "profile"
 RUN_PHASE_AGREEMENT_TIMEOUT_S = 120.0
 
 
-def _submit_manual_optimization(tenant_id: str, mode: str) -> str:
+def _submit_manual_optimization(
+    tenant_id: str, mode: str, *, lookback_hours: float | None = None
+) -> str:
+    request = {"mode": mode}
+    if lookback_hours is not None:
+        request["lookback_hours"] = lookback_hours
     resp = httpx.post(
         f"{RUNTIME}/admin/tenant/{tenant_id}/optimize",
-        json={"mode": mode},
+        json=request,
         timeout=120.0,
     )
     assert resp.status_code == 200, resp.text[:500]

@@ -263,7 +263,7 @@ def _sample_state(query: str):
 
 
 def _seed_solver_provider(monkeypatch, df):
-    """Patch the solver's provider + ground-truth + search-service so the
+    """Patch the solver's provider + ground-truth strategy so the
     happy path executes against a populated DataFrame instead of the
     autouse empty-DF mock from conftest."""
     from unittest.mock import AsyncMock, MagicMock
@@ -301,11 +301,6 @@ def _seed_solver_provider(monkeypatch, df):
         lambda *_a, **_kw: fake_strategy,
         raising=False,
     )
-    monkeypatch.setattr(
-        "cogniverse_agents.search.service.SearchService",
-        lambda *_a, **_kw: MagicMock(backend=MagicMock()),
-        raising=False,
-    )
     return mock_provider
 
 
@@ -331,6 +326,7 @@ class TestBatchSolver:
             "total_traces": 1,
             "traces_with_ground_truth": 1,
             "average_confidence": 0.9,
+            "ground_truth_failures": [],
         }
         packed = json.loads(result.output.choices[0].message.content)
         assert packed["query"] == "what is a quark"
@@ -363,6 +359,117 @@ class TestBatchSolver:
             ).search_configs
             == packed["search_configs"]
         )
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_failed_extraction_is_recorded_per_trace_not_scored(
+        self, monkeypatch
+    ):
+        """A trace whose ground-truth extraction fails is recorded by trace id
+        with the error; it contributes no ground truth and no confidence, and
+        the other trace answering the same query keeps its ground truth."""
+        from unittest.mock import AsyncMock
+
+        import pandas as pd
+
+        from cogniverse_evaluation.core.ground_truth import (
+            BackendError,
+            GroundTruthExtractionError,
+        )
+
+        df = _populated_traces_df()
+        failing = df.iloc[[0]].copy()
+        failing["context.span_id"] = "span-c"
+        failing["context.trace_id"] = "trace-c"
+        df = pd.concat([df, failing], ignore_index=True)
+        _seed_solver_provider(monkeypatch, df)
+
+        async def _extract(trace_data, _backend):
+            if trace_data["trace_id"] == "trace-c":
+                raise GroundTruthExtractionError(
+                    "SchemaAwareGroundTruthStrategy",
+                    trace_data["query"],
+                    BackendError("Search failed: vespa refused"),
+                )
+            return {
+                "expected_items": [f"gt-{trace_data['trace_id']}"],
+                "confidence": 0.8,
+                "source": "fixture",
+            }
+
+        monkeypatch.setattr(
+            "cogniverse_evaluation.core.ground_truth.get_ground_truth_strategy",
+            lambda *_a, **_kw: Mock(
+                extract_ground_truth=AsyncMock(side_effect=_extract)
+            ),
+            raising=False,
+        )
+        solver = create_batch_solver(trace_ids=None, config={"tenant_id": "acme:acme"})
+
+        result = await solver(_sample_state("what is a quark"), Mock())
+
+        assert result.metadata["trace_ids"] == ["trace-a", "trace-c"]
+        assert result.metadata["ground_truth_stats"] == {
+            "total_traces": 2,
+            "traces_with_ground_truth": 1,
+            "average_confidence": 0.8,
+            "ground_truth_failures": [
+                {
+                    "trace_id": "trace-c",
+                    "error_type": "GroundTruthExtractionError",
+                    "error": (
+                        "SchemaAwareGroundTruthStrategy ground truth extraction "
+                        "for query 'what is a quark' failed: BackendError: "
+                        "Search failed: vespa refused"
+                    ),
+                }
+            ],
+        }
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_every_extraction_failing_reports_no_confidence(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from cogniverse_evaluation.core.ground_truth import (
+            GroundTruthExtractionError,
+        )
+
+        _seed_solver_provider(monkeypatch, _populated_traces_df())
+
+        async def _extract(trace_data, _backend):
+            raise GroundTruthExtractionError(
+                "DatasetGroundTruthStrategy", trace_data["query"], TimeoutError("t")
+            )
+
+        monkeypatch.setattr(
+            "cogniverse_evaluation.core.ground_truth.get_ground_truth_strategy",
+            lambda *_a, **_kw: Mock(
+                extract_ground_truth=AsyncMock(side_effect=_extract)
+            ),
+            raising=False,
+        )
+        solver = create_batch_solver(
+            trace_ids=["trace-b"], config={"tenant_id": "acme:acme"}
+        )
+
+        result = await solver(_sample_state("explain entanglement"), Mock())
+
+        assert result.metadata["ground_truth_stats"] == {
+            "total_traces": 1,
+            "traces_with_ground_truth": 0,
+            "average_confidence": None,
+            "ground_truth_failures": [
+                {
+                    "trace_id": "trace-b",
+                    "error_type": "GroundTruthExtractionError",
+                    "error": (
+                        "DatasetGroundTruthStrategy ground truth extraction for "
+                        "query 'explain entanglement' failed: TimeoutError: t"
+                    ),
+                }
+            ],
+        }
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -434,6 +541,7 @@ class TestBatchSolver:
             "total_traces": 1,
             "traces_with_ground_truth": 1,
             "average_confidence": 0.9,
+            "ground_truth_failures": [],
         }
         packed = json.loads(result.output.choices[0].message.content)
         assert list(packed["search_configs"]) == ["trace-b"]
@@ -568,3 +676,147 @@ class TestLiveSolver:
         state = _sample_state("what is a quark")
         with pytest.raises(ValueError, match="no trace for query"):
             await solver(state, Mock())
+
+
+class TestBatchSolverReranker:
+    """The batch solver reranks with the callable it is given; it owns no
+    reranker of its own."""
+
+    @pytest.mark.unit
+    def test_reranking_strategy_without_a_reranker_raises(self):
+        with pytest.raises(ValueError) as info:
+            create_batch_solver(
+                trace_ids=["trace-a"],
+                config={"tenant_id": "acme:acme", "reranking_strategy": "learned"},
+            )
+
+        assert str(info.value) == (
+            "reranking_strategy 'learned' requires a reranker callable: pass "
+            "reranker= to create_batch_solver / evaluation_task (the runtime "
+            "provides cogniverse_runtime.trace_reranking.apply_reranking_to_traces)"
+        )
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_given_reranker_reorders_the_scored_traces(self, monkeypatch):
+        _seed_solver_provider(monkeypatch, _populated_traces_df())
+        calls = []
+
+        async def reverse(traces, strategy, cfg):
+            calls.append(([t["trace_id"] for t in traces], strategy, cfg["tenant_id"]))
+            for trace in traces:
+                trace["results"] = list(reversed(trace["results"]))
+            return traces
+
+        solver = create_batch_solver(
+            trace_ids=["trace-a"],
+            config={"tenant_id": "acme:acme", "reranking_strategy": "multi_modal"},
+            reranker=reverse,
+        )
+        result = await solver(_sample_state("what is a quark"), Mock())
+
+        assert calls == [(["trace-a"], "multi_modal", "acme:acme")]
+        packed = json.loads(result.output.choices[0].message.content)
+        assert [
+            r["source_id"] for r in packed["search_configs"]["trace-a"]["results"]
+        ] == [
+            "v2",
+            "v1",
+        ]
+        assert result.metadata["reranking_strategy"] == "multi_modal"
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_strategy_none_needs_no_reranker(self, monkeypatch):
+        _seed_solver_provider(monkeypatch, _populated_traces_df())
+        solver = create_batch_solver(
+            trace_ids=["trace-a"],
+            config={"tenant_id": "acme:acme", "reranking_strategy": "none"},
+        )
+        result = await solver(_sample_state("what is a quark"), Mock())
+
+        packed = json.loads(result.output.choices[0].message.content)
+        assert [
+            r["source_id"] for r in packed["search_configs"]["trace-a"]["results"]
+        ] == [
+            "v1",
+            "v2",
+        ]
+
+
+class TestBatchSolverGroundTruthBackend:
+    """``use_backend_for_ground_truth`` resolves the search backend from
+    core's BackendRegistry."""
+
+    @pytest.mark.unit
+    def test_backend_ground_truth_requires_its_dependencies(self):
+        with pytest.raises(ValueError) as info:
+            create_batch_solver(
+                trace_ids=["trace-a"],
+                config={"tenant_id": "acme:acme", "use_backend_for_ground_truth": True},
+            )
+
+        assert str(info.value) == (
+            "use_backend_for_ground_truth requires 'config_manager' and "
+            "'schemas_dir' in the evaluation config"
+        )
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_backend_comes_from_the_backend_registry(self, monkeypatch, tmp_path):
+        from unittest.mock import AsyncMock
+
+        from cogniverse_core.registries.backend_registry import (
+            BackendRegistry,
+            _on_backend_evicted,
+        )
+        from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+        from cogniverse_foundation.caching import TenantLRUCache
+        from cogniverse_foundation.config.manager import ConfigManager
+        from tests.test_backend_registry import MockSearchBackend
+        from tests.utils.memory_store import InMemoryConfigStore
+
+        monkeypatch.setattr(
+            BackendRegistry,
+            "_backend_instances",
+            TenantLRUCache(capacity=4, on_evict=_on_backend_evicted),
+        )
+        monkeypatch.setattr(
+            BackendRegistry,
+            "_search_backends",
+            {**BackendRegistry._search_backends, "gt_probe": MockSearchBackend},
+        )
+        _seed_solver_provider(monkeypatch, _populated_traces_df())
+        seen = []
+
+        async def _extract(trace_data, backend):
+            seen.append(backend)
+            return {"expected_items": ["v1"], "confidence": 0.9, "source": "probe"}
+
+        monkeypatch.setattr(
+            "cogniverse_evaluation.core.ground_truth.get_ground_truth_strategy",
+            lambda *_a, **_kw: Mock(
+                extract_ground_truth=AsyncMock(side_effect=_extract)
+            ),
+            raising=False,
+        )
+        config_manager = ConfigManager(store=InMemoryConfigStore())
+        solver = create_batch_solver(
+            trace_ids=["trace-a"],
+            config={
+                "tenant_id": "acme:acme",
+                "use_backend_for_ground_truth": True,
+                "search_backend": "gt_probe",
+                "config_manager": config_manager,
+                "schemas_dir": str(tmp_path),
+            },
+        )
+        await solver(_sample_state("what is a quark"), Mock())
+
+        registry_backend = BackendRegistry.get_instance().get_search_backend(
+            "gt_probe",
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(tmp_path),
+        )
+        assert type(registry_backend) is MockSearchBackend
+        assert seen == [registry_backend]

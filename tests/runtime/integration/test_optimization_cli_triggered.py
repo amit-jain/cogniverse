@@ -8,11 +8,14 @@ Uses shared vespa_instance + config_manager + real_telemetry from conftest.
 """
 
 import logging
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 logger = logging.getLogger(__name__)
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture
@@ -149,7 +152,7 @@ class TestTriggeredOptimization:
     @pytest.mark.asyncio
     async def test_strategy_distillation_from_trigger_dataset(
         self,
-        ensure_host_ollama,
+        ensure_served_llms,
         trigger_dataset_in_phoenix,
         memory_manager,
         phoenix_container,
@@ -203,8 +206,21 @@ class TestTriggeredOptimization:
         deterministic against the tiny test LM — the scoring math itself is
         unit-tested with exact values; this test proves the real compile →
         gate → versioned serve → overlay pipeline against real Phoenix."""
+        from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
         from cogniverse_runtime import optimization_cli
         from cogniverse_runtime.optimization_cli import run_triggered_optimization
+
+        distilled = []
+        real_learn = StrategyLearner.learn_from_trigger_dataset
+
+        async def recording_learn(self, trigger_df):
+            strategies = await real_learn(self, trigger_df)
+            distilled.extend(strategies)
+            return strategies
+
+        monkeypatch.setattr(
+            StrategyLearner, "learn_from_trigger_dataset", recording_learn
+        )
 
         # The served module is scored before the compile, the candidate after.
         pinned = iter([0.20, 0.90])
@@ -218,6 +234,7 @@ class TestTriggeredOptimization:
             trigger_dataset=trigger_dataset_in_phoenix,
             config_manager=config_manager,
             phoenix_endpoint=phoenix_container["http_endpoint"],
+            schemas_dir=SCHEMAS_DIR,
         )
 
         # Per-agent result is keyed by agent name (NOT a top-level "status").
@@ -286,9 +303,28 @@ class TestTriggeredOptimization:
         load_compiled_module_state(module, payload)
         assert json.loads(json.dumps(module.dump_state())) == published["state"]
 
-        # Strategy distillation should have run.
-        assert "strategies_distilled" in result
-        assert result["strategies_distilled"] >= 0
+        # The run reports exactly the strategies the learner distilled, and the
+        # statistical ones are fixed by the trigger dataset.
+        assert result["strategy_distillation"] == {
+            "status": "success",
+            "strategies_distilled": len(distilled),
+        }
+        assert [
+            strategy.text
+            for strategy in distilled
+            if strategy.source == "pattern_extraction"
+        ] == [
+            "High-scoring search queries average 0.88 while low-scoring average "
+            "0.15. Focus on improving queries similar to the low-scoring patterns.",
+            "Temporal queries (when, before, after) consistently score poorly (0% "
+            "above threshold). Consider alternative search strategy or profile "
+            "for these query types.",
+            "Object queries (what, show, find) perform well with current search "
+            "configuration (75% score above threshold).",
+            "High-scoring searches return an average of 1 results. Adjust top_k "
+            "accordingly.",
+        ]
+        assert optimization_cli._run_failed(result) is False
         # Both pinned scores were drawn: one pre-score, one candidate score.
         assert list(pinned) == []
 
@@ -373,9 +409,10 @@ def publish_gate(teacher_role_on_test_lm, tmp_path, monkeypatch):
 
 @pytest.fixture
 def optimizer_calls(monkeypatch):
-    """Count what an optimization step spends: probe-set scorings, served
-    module calls, LM requests and compiles, and which of the LM requests fell
-    inside a probe-set scoring."""
+    """Count what an agent's optimization step spends: probe-set scorings,
+    served module calls, LM requests and compiles, and which of the LM
+    requests fell inside a probe-set scoring. LM requests outside the step,
+    such as strategy distillation's, are not counted."""
     from dspy.teleprompt import BootstrapFewShot
 
     from cogniverse_agents.search_agent import SearchOptimizationModule
@@ -390,6 +427,16 @@ def optimizer_calls(monkeypatch):
         "compiles": 0,
     }
     scoring = {"active": False}
+    optimizing = {"active": False}
+
+    real_optimize = optimization_cli._optimize_agent
+
+    async def optimize(**kwargs):
+        optimizing["active"] = True
+        try:
+            return await real_optimize(**kwargs)
+        finally:
+            optimizing["active"] = False
 
     real_score = optimization_cli._probe_set_score
 
@@ -414,9 +461,10 @@ def optimizer_calls(monkeypatch):
     real_forward = BodyBoundedLM.forward
 
     def forward(self, *args, **kwargs):
-        calls["lm_requests"].append(type(self).__name__)
-        if scoring["active"]:
-            calls["lm_requests_while_scoring"] += 1
+        if optimizing["active"]:
+            calls["lm_requests"].append(type(self).__name__)
+            if scoring["active"]:
+                calls["lm_requests_while_scoring"] += 1
         return real_forward(self, *args, **kwargs)
 
     real_compile = BootstrapFewShot.compile
@@ -425,6 +473,7 @@ def optimizer_calls(monkeypatch):
         calls["compiles"] += 1
         return real_compile(self, *args, **kwargs)
 
+    monkeypatch.setattr(optimization_cli, "_optimize_agent", optimize)
     monkeypatch.setattr(optimization_cli, "_probe_set_score", score)
     monkeypatch.setattr(SearchOptimizationModule, "__call__", module_call)
     monkeypatch.setattr(BodyBoundedLM, "forward", forward)
@@ -473,6 +522,7 @@ class TestServedScoreCeiling:
             trigger_dataset=gate_trigger_dataset,
             config_manager=config_manager,
             phoenix_endpoint=phoenix_container["http_endpoint"],
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result["search"] == {
@@ -523,6 +573,7 @@ class TestServedScoreCeiling:
             trigger_dataset=gate_trigger_dataset,
             config_manager=config_manager,
             phoenix_endpoint=phoenix_container["http_endpoint"],
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert optimizer_calls["compiles"] == 1

@@ -225,6 +225,7 @@ class TestProfileSelectionModule:
             assert get_args(annotation) == expected
 
 
+@pytest.mark.usefixtures("adapter_registry_without_adapters")
 class TestProfileSelectionAgent:
     """Test ProfileSelectionAgent core functionality"""
 
@@ -467,6 +468,7 @@ class TestProfileSelectionAgent:
                 profile_type="video",
                 embedding_type="single_vector",
                 model_loader="embeddinggemma2",
+                modalities=("video", "audio"),
             ).to_dict(),
         )
         profile_agent.deps.available_profiles = [

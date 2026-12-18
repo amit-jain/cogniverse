@@ -63,15 +63,15 @@ def corpus(shared_vespa, real_telemetry):
     QueryEncoderFactory._encoder_cache.clear()
     config_manager = make_config_manager(shared_vespa)
     for tenant_id, segments in CORPUS.items():
+        # A text-only default ranking: the search needs no query encoder.
         config_manager.add_backend_profile(
-            BackendProfileConfig.from_dict(PROFILE, SHIPPED_PROFILE),
+            BackendProfileConfig.from_dict(
+                PROFILE, {**SHIPPED_PROFILE, "default_ranking": "bm25_only"}
+            ),
             tenant_id=tenant_id,
         )
-        # A text-only default strategy: the search needs no query encoder.
         backend_config = config_manager.get_backend_config(tenant_id)
-        backend_config.default_profiles = {
-            "video": {"profile": PROFILE, "strategy": "bm25_only"}
-        }
+        backend_config.default_profiles = {"video": {"profile": PROFILE}}
         config_manager.set_backend_config(backend_config)
         schema = deploy_tenant_schema(
             shared_vespa,

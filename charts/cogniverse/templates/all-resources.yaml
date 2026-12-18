@@ -331,8 +331,6 @@ spec:
           value: "/home/cogniverse/.cache/huggingface"
         - name: LLM_ENDPOINT
           value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
-        - name: LLM_ENGINE
-          value: {{ .Values.llm.engine | quote }}
         - name: LLM_MODEL
           value: {{ include "cogniverse.primaryLLMModel" . | quote }}
         {{- if .Values.semanticRouter.enabled }}
@@ -406,6 +404,10 @@ spec:
           value: {{ include "cogniverse.fullname" . }}-job-runner
         - name: OPTIMIZATION_WORKFLOW_TEMPLATE
           value: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+        # The modes that template trains in the GPU trainer image, which an
+        # operator can start on demand only where it renders.
+        - name: OPTIMIZATION_GPU_MODES
+          value: {{ ternary (join "," .Values.argo.optimization.gpuRun.modes) "" (eq (include "cogniverse.gpuRunEnabled" .) "true") | quote }}
         {{- end }}
         # Generic inference-service URL map. Profiles pick a service by key
         # via their ``inference_service`` field; the runtime resolves the URL
@@ -438,6 +440,9 @@ spec:
               name: {{ $fullName }}-minio
               key: rootPassword
         {{- end }}
+        # Where adapters published to object storage are downloaded.
+        - name: COGNIVERSE_ADAPTER_CACHE
+          value: /adapter-cache
         {{- range $name := list "UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN" "A2A_DRAIN_TIMEOUT_SECONDS" }}
         {{- if hasKey $.Values.runtime.env $name }}
         {{- fail (printf "%s is set from runtime.shutdown, which also sizes the pod's termination grace period; set it there" $name) }}
@@ -474,6 +479,8 @@ spec:
           readOnly: true
         - name: model-cache
           mountPath: /home/cogniverse/.cache/huggingface
+        - name: adapter-cache
+          mountPath: /adapter-cache
         {{- if eq $runtimeBackend "rocm" }}
         - name: kfd
           mountPath: /dev/kfd
@@ -539,6 +546,8 @@ spec:
       - name: config
         configMap:
           name: {{ $fullName }}-config
+      - name: adapter-cache
+        emptyDir: {}
       - name: model-cache
         {{- $persistence := ($.Values.hfCache.persistence | default dict) }}
         {{- if $.Values.hfCache.enabled }}
@@ -651,9 +660,6 @@ spec:
 # QualityMonitor Deployment. Its own workload: a monitor crash or OOMKill
 # never drops the runtime Service endpoints.
 {{- if and .Values.runtime.enabled .Values.runtime.qualityMonitor.enabled }}
-{{- if not .Values.runtime.qualityMonitor.llmModel }}
-{{- fail "runtime.qualityMonitor.llmModel must be set when qualityMonitor.enabled=true" }}
-{{- end }}
 {{- if not .Values.runtime.qualityMonitor.tenantId }}
 {{- fail "runtime.qualityMonitor.tenantId must be set when qualityMonitor.enabled=true (e.g. via values.k3s.yaml for the local stack)" }}
 {{- end }}
@@ -729,6 +735,12 @@ spec:
         - {{ .Values.runtime.qualityMonitor.liveIntervalSeconds | quote }}
         - "--live-sample-count"
         - {{ .Values.runtime.qualityMonitor.liveSampleCount | quote }}
+        {{- if .Values.runtime.qualityMonitor.compareAnswersWithTeacher }}
+        {{- if and (not .Values.inference.vllm_llm_teacher.externalUrl) (or (not .Values.inference.vllm_llm_teacher.enabled) (include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher)) }}
+        {{- fail "runtime.qualityMonitor.compareAnswersWithTeacher needs a teacher that serves between optimization runs: set inference.vllm_llm_teacher.replicaCount above 0 or its externalUrl" }}
+        {{- end }}
+        - "--compare-answers-with-teacher"
+        {{- end }}
         {{- if .Values.runtime.qualityMonitor.goldenDatasetPath }}
         - "--golden-dataset-path"
         - {{ .Values.runtime.qualityMonitor.goldenDatasetPath | quote }}
@@ -756,10 +768,8 @@ spec:
           value: "{{ $fullName }}-phoenix:4317"
         - name: LLM_ENDPOINT
           value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
-        - name: LLM_ENGINE
-          value: {{ .Values.llm.engine | quote }}
         - name: LLM_MODEL
-          value: {{ .Values.llm.model | quote }}
+          value: {{ include "cogniverse.primaryLLMModelBare" . | quote }}
 {{ include "cogniverse.optimizationWorkflowEnv" . | nindent 8 }}
         resources:
           {{- toYaml .Values.runtime.qualityMonitor.resources | nindent 10 }}
@@ -957,336 +967,6 @@ spec:
     {{- include "cogniverse.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: phoenix
 {{- end }}
----
-# LLM pod — branched on llm.engine. Ollama (StatefulSet, /api/tags
-# health, model auto-pulled by post-install init job) or vLLM (Deployment,
-# /health, model downloaded on first request to /v1/chat/completions).
-# engine=external deploys nothing; runtime points at llm.external.url.
-# llm.builtin.enabled=false skips the whole block — used by ROCm
-# deployments that route the agent LLM to inference.vllm_llm_student.
-{{- $llmEngine := .Values.llm.engine | default "ollama" }}
-{{- $llmDevice := .Values.llm.device | default "cpu" }}
-{{- $llmBuiltinEnabled := true }}
-{{- if hasKey .Values.llm "builtin" }}
-{{- if hasKey .Values.llm.builtin "enabled" }}
-{{- $llmBuiltinEnabled = .Values.llm.builtin.enabled }}
-{{- end }}
-{{- end }}
-{{- if and $llmBuiltinEnabled (eq $llmEngine "ollama") }}
-{{- $ollama := .Values.llm.ollama }}
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: {{ $fullName }}-llm
-  labels:
-    {{- include "cogniverse.labels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-spec:
-  serviceName: {{ $fullName }}-llm
-  replicas: {{ .Values.llm.replicaCount }}
-  selector:
-    matchLabels:
-      {{- include "cogniverse.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: llm
-  template:
-    metadata:
-      labels:
-        {{- include "cogniverse.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: llm
-    spec:
-      {{- with .Values.global.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
-      securityContext:
-        runAsUser: 0
-      containers:
-      - name: llm
-        image: "{{ $ollama.image.repository }}:{{ $ollama.image.tag }}"
-        imagePullPolicy: {{ $ollama.image.pullPolicy }}
-        ports:
-        - name: http
-          containerPort: 11434
-        env:
-        {{- range $key, $value := $ollama.env }}
-        - name: {{ $key }}
-          value: {{ $value | quote }}
-        {{- end }}
-        livenessProbe:
-          {{- toYaml $ollama.livenessProbe | nindent 10 }}
-        readinessProbe:
-          {{- toYaml $ollama.readinessProbe | nindent 10 }}
-        resources:
-          {{- $base := $ollama.resources | default dict }}
-          {{- $baseLimits := $base.limits | default dict }}
-          {{- $baseRequests := $base.requests | default dict }}
-          {{- $gpuLimits := dict }}
-          {{- if eq $llmDevice "cuda" }}
-          {{- $gpuLimits = dict "nvidia.com/gpu" (printf "%v" (default 1 .Values.llm.gpuCount)) }}
-          {{- else if eq $llmDevice "rocm" }}
-          {{- $gpuLimits = dict "amd.com/gpu" (printf "%v" (default 1 .Values.llm.gpuCount)) }}
-          {{- end }}
-          limits:
-            {{- toYaml (merge $gpuLimits $baseLimits) | nindent 12 }}
-          requests:
-            {{- toYaml $baseRequests | nindent 12 }}
-        volumeMounts:
-        - name: data
-          mountPath: /root/.ollama
-      {{- if eq $llmDevice "cuda" }}
-      nodeSelector:
-        nvidia.com/gpu.present: "true"
-        {{- with .Values.llm.nodeSelector }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
-        {{- with .Values.llm.tolerations }}
-        {{- toYaml . | nindent 6 }}
-        {{- end }}
-      {{- else if eq $llmDevice "rocm" }}
-      nodeSelector:
-        amd.com/gpu.present: "true"
-        {{- with .Values.llm.nodeSelector }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      tolerations:
-      - key: amd.com/gpu
-        operator: Exists
-        effect: NoSchedule
-        {{- with .Values.llm.tolerations }}
-        {{- toYaml . | nindent 6 }}
-        {{- end }}
-      {{- else }}
-      {{- with .Values.llm.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.llm.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
-      {{- with .Values.llm.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-  {{- if $ollama.persistence.enabled }}
-  volumeClaimTemplates:
-  - metadata:
-      name: data
-      {{- with $ollama.persistence.annotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-    spec:
-      accessModes:
-        - {{ $ollama.persistence.accessMode }}
-      {{- if $ollama.persistence.storageClass }}
-      storageClassName: {{ $ollama.persistence.storageClass }}
-      {{- end }}
-      resources:
-        requests:
-          storage: {{ $ollama.persistence.size }}
-  {{- end }}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $fullName }}-llm
-  labels:
-    {{- include "cogniverse.labels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-  {{- with $ollama.service.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  type: {{ $ollama.service.type }}
-  ports:
-  - port: {{ $ollama.service.port }}
-    targetPort: http
-    protocol: TCP
-    name: http
-    {{- if eq $ollama.service.type "NodePort" }}
-    nodePort: {{ $ollama.service.port }}
-    {{- end }}
-  selector:
-    {{- include "cogniverse.selectorLabels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-{{- else if and $llmBuiltinEnabled (eq $llmEngine "vllm") }}
-{{- $vllm := .Values.llm.vllm }}
-{{- $vllmImageDefault := $vllm.image }}
-{{- $vllmImageOverride := dict }}
-{{- if $vllm.imagesByDevice }}
-{{- $vllmImageOverride = (index $vllm.imagesByDevice $llmDevice) }}
-{{- end }}
-{{- $vllmImage := default $vllmImageDefault $vllmImageOverride }}
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ $fullName }}-llm
-  labels:
-    {{- include "cogniverse.labels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-spec:
-  replicas: {{ .Values.llm.replicaCount }}
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      {{- include "cogniverse.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: llm
-  template:
-    metadata:
-      labels:
-        {{- include "cogniverse.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: llm
-    spec:
-      {{- with .Values.global.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
-      containers:
-      - name: llm
-        image: "{{ $vllmImage.repository }}:{{ $vllmImage.tag }}"
-        imagePullPolicy: {{ $vllmImage.pullPolicy }}
-        args:
-          - "--model"
-          - {{ .Values.llm.model | quote }}
-          - "--port"
-          - {{ $vllm.service.port | quote }}
-          - "--dtype"
-          - {{ $vllm.dtype | quote }}
-          {{- range $vllm.extraArgs }}
-          - {{ . | quote }}
-          {{- end }}
-        ports:
-        - name: http
-          containerPort: {{ $vllm.service.port }}
-        env:
-        - name: HF_HOME
-          value: /cache/huggingface
-        livenessProbe:
-          {{- toYaml $vllm.livenessProbe | nindent 10 }}
-        readinessProbe:
-          {{- toYaml $vllm.readinessProbe | nindent 10 }}
-        resources:
-          {{- $base := $vllm.resources | default dict }}
-          {{- $baseLimits := $base.limits | default dict }}
-          {{- $baseRequests := $base.requests | default dict }}
-          {{- $gpuLimits := dict }}
-          {{- if eq $llmDevice "cuda" }}
-          {{- $gpuLimits = dict "nvidia.com/gpu" (printf "%v" (default 1 .Values.llm.gpuCount)) }}
-          {{- else if eq $llmDevice "rocm" }}
-          {{- $gpuLimits = dict "amd.com/gpu" (printf "%v" (default 1 .Values.llm.gpuCount)) }}
-          {{- end }}
-          limits:
-            {{- toYaml (merge $gpuLimits $baseLimits) | nindent 12 }}
-          requests:
-            {{- toYaml $baseRequests | nindent 12 }}
-        volumeMounts:
-        - name: cache
-          mountPath: /cache
-      {{- if eq $llmDevice "cuda" }}
-      nodeSelector:
-        nvidia.com/gpu.present: "true"
-        {{- with .Values.llm.nodeSelector }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
-        {{- with .Values.llm.tolerations }}
-        {{- toYaml . | nindent 6 }}
-        {{- end }}
-      {{- else if eq $llmDevice "rocm" }}
-      nodeSelector:
-        amd.com/gpu.present: "true"
-        {{- with .Values.llm.nodeSelector }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      tolerations:
-      - key: amd.com/gpu
-        operator: Exists
-        effect: NoSchedule
-        {{- with .Values.llm.tolerations }}
-        {{- toYaml . | nindent 6 }}
-        {{- end }}
-      {{- else }}
-      {{- with .Values.llm.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.llm.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
-      {{- with .Values.llm.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      volumes:
-      - name: cache
-      {{- if $vllm.persistence.enabled }}
-        persistentVolumeClaim:
-          claimName: {{ $fullName }}-llm-cache
-      {{- else }}
-        emptyDir:
-          sizeLimit: {{ $vllm.persistence.size | default "50Gi" }}
-      {{- end }}
-{{- if $vllm.persistence.enabled }}
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ $fullName }}-llm-cache
-  labels:
-    {{- include "cogniverse.labels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-  {{- with $vllm.persistence.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  accessModes:
-    - {{ $vllm.persistence.accessMode }}
-  {{- if $vllm.persistence.storageClass }}
-  storageClassName: {{ $vllm.persistence.storageClass }}
-  {{- end }}
-  resources:
-    requests:
-      storage: {{ $vllm.persistence.size }}
-{{- end }}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $fullName }}-llm
-  labels:
-    {{- include "cogniverse.labels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-  {{- with $vllm.service.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  type: {{ $vllm.service.type }}
-  ports:
-  - port: {{ $vllm.service.port }}
-    targetPort: http
-    protocol: TCP
-    name: http
-  selector:
-    {{- include "cogniverse.selectorLabels" . | nindent 4 }}
-    app.kubernetes.io/component: llm
-{{- end }}
 {{- range $name, $cfg := .Values.inference }}
 {{- if and $cfg.enabled (not $cfg.externalUrl) }}
 {{- $engine := default "vllm" $cfg.engine }}
@@ -1306,8 +986,8 @@ spec:
      inference keys; a pod holds its model load until the nearest earlier
      entry that runs a pod in this release answers /health, so GPU memory is
      reserved one model at a time instead of by every pod at once. Entries
-     that are disabled or served from an externalUrl are skipped, since their
-     Service never gets an endpoint. The first running entry and any key
+     that are disabled, on demand or served from an externalUrl are skipped,
+     since their Service has no endpoint while the release starts. The first running entry and any key
      absent from the list are ungated.
 */ -}}
 {{- $startup := $.Values.inferenceStartup | default dict }}
@@ -1318,7 +998,7 @@ spec:
 {{- if eq $svc $name }}{{ $seqIndex = $i }}{{ end }}
 {{- if lt $seqIndex 0 }}
 {{- $candidate := (index $.Values.inference $svc) | default dict }}
-{{- if and $candidate.enabled (not $candidate.externalUrl) }}{{ $predecessor = $svc }}{{ end }}
+{{- if and $candidate.enabled (not $candidate.externalUrl) (not (include "cogniverse.inferenceOnDemand" $candidate)) }}{{ $predecessor = $svc }}{{ end }}
 {{- end }}
 {{- end }}
 {{- if lt $seqIndex 0 }}{{ $predecessor = "" }}{{ end }}
@@ -1445,6 +1125,14 @@ spec:
           value: {{ $warmModel | quote }}
         - name: REVISION
           value: {{ $warmRevision | quote }}
+        {{- with $cfg.draft }}
+        {{- if .model }}
+        - name: DRAFT_MODEL
+          value: {{ .model | quote }}
+        - name: DRAFT_REVISION
+          value: {{ .revision | quote }}
+        {{- end }}
+        {{- end }}
         - name: HF_HOME
           value: /root/.cache/huggingface
         {{- if $warmFromMinio }}
@@ -1480,11 +1168,12 @@ spec:
           from huggingface_hub import snapshot_download
           from huggingface_hub.utils import LocalEntryNotFoundError
 
-          model = os.environ["MODEL"]
-          revision = os.environ["REVISION"] or None
+          pins = [(os.environ["MODEL"], os.environ["REVISION"] or None)]
+          if os.environ.get("DRAFT_MODEL"):
+              pins.append((os.environ["DRAFT_MODEL"], os.environ["DRAFT_REVISION"] or None))
 
 
-          def cached():
+          def cached(model, revision):
               try:
                   return snapshot_download(
                       repo_id=model, revision=revision, local_files_only=True
@@ -1493,37 +1182,42 @@ spec:
                   return None
 
 
-          path = cached()
-          endpoint = os.environ.get("MINIO_ENDPOINT")
-          if path is None and endpoint:
-              # Tar preserves the snapshots/<sha>/<file> -> blobs/<hash>
-              # symlinks the cache lookup resolves.
-              import boto3
-              from botocore.exceptions import ClientError
+          def warm(model, revision):
+              path = cached(model, revision)
+              endpoint = os.environ.get("MINIO_ENDPOINT")
+              if path is None and endpoint:
+                  # Tar preserves the snapshots/<sha>/<file> -> blobs/<hash>
+                  # symlinks the cache lookup resolves.
+                  import boto3
+                  from botocore.exceptions import ClientError
 
-              s3 = boto3.client(
-                  "s3",
-                  endpoint_url=endpoint,
-                  aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
-                  aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
-              )
-              hub = Path(os.environ["HF_HOME"]) / "hub"
-              hub.mkdir(parents=True, exist_ok=True)
-              tarball = Path(f"/tmp/{model.replace('/', '--')}.tar")
-              try:
-                  s3.download_file(os.environ["MINIO_BUCKET"], f"{model}.tar", str(tarball))
-              except ClientError as e:
-                  print(f"MinIO tarball miss for {model}: {e.response['Error']['Code']}")
+                  s3 = boto3.client(
+                      "s3",
+                      endpoint_url=endpoint,
+                      aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
+                      aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
+                  )
+                  hub = Path(os.environ["HF_HOME"]) / "hub"
+                  hub.mkdir(parents=True, exist_ok=True)
+                  tarball = Path(f"/tmp/{model.replace('/', '--')}.tar")
+                  try:
+                      s3.download_file(os.environ["MINIO_BUCKET"], f"{model}.tar", str(tarball))
+                  except ClientError as e:
+                      print(f"MinIO tarball miss for {model}: {e.response['Error']['Code']}")
+                  else:
+                      print(f"MinIO hit: extracting {tarball.stat().st_size:,} bytes")
+                      subprocess.run(["tar", "-xf", str(tarball), "-C", str(hub)], check=True)
+                      tarball.unlink()
+                      path = cached(model, revision)
+              if path is None:
+                  path = snapshot_download(repo_id=model, revision=revision)
+                  print(f"model-warm fetched {model}@{revision or 'main'} into {path}")
               else:
-                  print(f"MinIO hit: extracting {tarball.stat().st_size:,} bytes")
-                  subprocess.run(["tar", "-xf", str(tarball), "-C", str(hub)], check=True)
-                  tarball.unlink()
-                  path = cached()
-          if path is None:
-              path = snapshot_download(repo_id=model, revision=revision)
-              print(f"model-warm fetched {model}@{revision or 'main'} into {path}")
-          else:
-              print(f"model-warm found {model}@{revision or 'main'} in the cache at {path}")
+                  print(f"model-warm found {model}@{revision or 'main'} in the cache at {path}")
+
+
+          for model, revision in pins:
+              warm(model, revision)
         volumeMounts:
         - name: model-cache
           mountPath: /root/.cache/huggingface
@@ -1605,7 +1299,26 @@ spec:
           value: {{ $cfg.service.port | quote }}
         - name: HF_HOME
           value: /root/.cache/huggingface
+        {{- if $cfg.device }}
+        - name: DEVICE
+          # PyTorch reuses the cuda:N namespace for ROCm.
+          value: {{ ternary "cuda" $device (eq $device "rocm") | quote }}
+        {{- end }}
         {{- include "cogniverse.hubOfflineEnv" $ | nindent 8 }}
+        {{- if and $cfg.objectStore $.Values.minio.enabled }}
+        - name: MINIO_ENDPOINT
+          value: "http://{{ $fullName }}-minio:{{ $.Values.minio.service.apiPort }}"
+        - name: MINIO_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $fullName }}-minio
+              key: rootUser
+        - name: MINIO_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ $fullName }}-minio
+              key: rootPassword
+        {{- end }}
         {{- range $key, $value := $cfg.env }}
         - name: {{ $key }}
           value: {{ $value | quote }}
@@ -1716,8 +1429,9 @@ spec:
           {{- end }}
       {{- else if eq $engine "vllm_chat" }}
       # vLLM serving an OpenAI-compatible chat-completion endpoint.
-      # Used by vllm_llm_student (runtime hot path, Gemma 4 E4B) and
-      # vllm_llm_teacher (DSPy compile-time teacher and the router's pro-reasoning backend).
+      # Used by vllm_llm_student (runtime hot path, Gemma 4 E4B),
+      # vllm_llm_teacher (DSPy compile-time teacher) and vllm_llm_pro (the
+      # router's pro-reasoning backend, which the teacher serves without it).
       # Distinguished from the embedding-style ``vllm`` engine by the
       # absence of ``--convert embed`` — chat models serve /v1/chat/completions
       # natively without conversion. ``command: ["vllm"]`` overrides
@@ -1772,6 +1486,12 @@ spec:
           - "8000"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
+          {{- end }}
+          {{- with $cfg.draft }}
+          {{- if .model }}
+          - "--speculative-config"
+          - {{ dict "model" .model "revision" .revision "num_speculative_tokens" (int .numSpeculativeTokens) | toJson | quote }}
+          {{- end }}
           {{- end }}
       {{- else if eq $engine "gliner" }}
       # FastAPI sidecar built from the canonical CLI GLiNER server.
@@ -2015,21 +1735,7 @@ spec:
         {{- end }}
       volumes:
       - name: model-cache
-        # Three-way: dev hostPath via hfCache.enabled (host bind-mount),
-        # prod PVC via hfCache.persistence.enabled (survives node loss),
-        # else legacy node-local hostPath (lost on node replacement).
-        {{- if $.Values.hfCache.enabled }}
-        hostPath:
-          path: {{ $.Values.hfCache.path }}
-          type: Directory
-        {{- else if $persistence.enabled }}
-        persistentVolumeClaim:
-          claimName: {{ $fullName }}-{{ $name | kebabcase }}-model-cache
-        {{- else }}
-        hostPath:
-          path: /var/lib/cogniverse/hf-cache/{{ $name }}
-          type: DirectoryOrCreate
-        {{- end }}
+        {{- include "cogniverse.modelCacheVolumeSource" (dict "root" $ "name" $name) | nindent 8 }}
       {{- if eq $device "rocm" }}
       - name: kfd
         hostPath:
@@ -2188,10 +1894,8 @@ spec:
           value: "http://{{ $fullName }}-phoenix:{{ .Values.phoenix.service.port }}"
         - name: LLM_ENDPOINT
           value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
-        - name: LLM_ENGINE
-          value: {{ .Values.llm.engine | quote }}
         - name: LLM_MODEL
-          value: {{ .Values.llm.model | quote }}
+          value: {{ include "cogniverse.primaryLLMModelBare" . | quote }}
         {{- range $key, $value := .Values.messaging.env }}
         - name: {{ $key }}
           value: {{ $value | quote }}

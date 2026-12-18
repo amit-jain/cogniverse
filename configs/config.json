@@ -15,12 +15,13 @@
       "cogniverse/coding": "coding_agent"
     }
   },
-  "active_video_profile": "video_colpali_smol500_mv_frame",
+  "active_video_profile": "video_embeddinggemma2_sv_chunk_30s",
   "answer_grounding_search_timeout_seconds": 12.0,
   "agents": {
     "search_agent": {
       "url": "http://localhost:8002",
       "enabled": true,
+      "description": "Searches the tenant's videos for the clips and moments that show or say what the query describes.",
       "capabilities": [
         "search",
         "video_search",
@@ -30,9 +31,34 @@
         "VIDEO"
       ]
     },
+    "code_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's code files for the functions, classes and settings the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "CODE"
+      ]
+    },
+    "wiki_search_agent": {
+      "url": "http://localhost:8002",
+      "enabled": true,
+      "description": "Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about.",
+      "capabilities": [
+        "search",
+        "retrieval"
+      ],
+      "modalities": [
+        "WIKI"
+      ]
+    },
     "text_analysis_agent": {
       "url": "http://localhost:8003",
       "enabled": true,
+      "description": "Analyses a given text for sentiment, category and other properties; it searches nothing.",
       "capabilities": [
         "text_analysis",
         "sentiment",
@@ -45,6 +71,7 @@
     "summarizer_agent": {
       "url": "http://localhost:8004",
       "enabled": true,
+      "description": "Summarizes the results of an earlier search step into a short answer.",
       "streams_answer_tokens": true,
       "capabilities": [
         "summarization",
@@ -59,6 +86,7 @@
     "detailed_report_agent": {
       "url": "http://localhost:8005",
       "enabled": true,
+      "description": "Writes a detailed report, with analysis and recommendations, from the results of an earlier search step.",
       "streams_answer_tokens": true,
       "capabilities": [
         "detailed_report",
@@ -73,6 +101,7 @@
     "image_search_agent": {
       "url": "http://localhost:8006",
       "enabled": true,
+      "description": "Searches the tenant's still images (photos and pictures) for what the query describes.",
       "capabilities": [
         "image_search",
         "visual_analysis"
@@ -84,6 +113,7 @@
     "audio_analysis_agent": {
       "url": "http://localhost:8007",
       "enabled": true,
+      "description": "Searches the tenant's audio recordings (speech, music and sounds) by what is said and by how it sounds.",
       "capabilities": [
         "audio_analysis",
         "transcription"
@@ -95,18 +125,19 @@
     "document_agent": {
       "url": "http://localhost:8008",
       "enabled": true,
+      "description": "Searches the tenant's documents (PDFs, scanned pages, notes and text) for the passages that answer the query.",
       "capabilities": [
         "document_analysis",
         "pdf_processing"
       ],
       "modalities": [
-        "DOCUMENT",
-        "WIKI"
+        "DOCUMENT"
       ]
     },
     "deep_research_agent": {
       "url": "http://localhost:8009",
       "enabled": true,
+      "description": "Answers open research questions by searching in several rounds and gathering evidence across them.",
       "streams_answer_tokens": true,
       "capabilities": [
         "deep_research",
@@ -120,6 +151,7 @@
     "coding_agent": {
       "url": "http://localhost:8010",
       "enabled": true,
+      "description": "Plans and writes code, searching the tenant's indexed code and running it in a sandbox.",
       "capabilities": [
         "coding",
         "code_generation",
@@ -132,6 +164,7 @@
     "gateway_agent": {
       "url": "http://localhost:8000",
       "enabled": true,
+      "description": "Classifies a query's modality and complexity and routes it; the entry point, never a plan step.",
       "capabilities": [
         "gateway",
         "classification"
@@ -140,32 +173,36 @@
     },
     "entity_extraction_agent": {
       "enabled": true,
+      "description": "Preprocessing: extracts the people, places and things a query names, and how they relate.",
       "url": "http://localhost:8000",
       "capabilities": [
         "entity_extraction",
         "ner"
       ],
-      "timeout": 15
+      "timeout": 25
     },
     "query_enhancement_agent": {
       "enabled": true,
+      "description": "Preprocessing: rewrites the query for retrieval and adds expansion terms and alternative phrasings.",
       "url": "http://localhost:8000",
       "capabilities": [
         "query_enhancement",
         "expansion"
       ],
-      "timeout": 15
+      "timeout": 25
     },
     "profile_selection_agent": {
       "enabled": true,
+      "description": "Preprocessing: chooses which of the tenant's search profiles a query is searched with.",
       "url": "http://localhost:8000",
       "capabilities": [
         "profile_selection"
       ],
-      "timeout": 15
+      "timeout": 30
     },
     "orchestrator_agent": {
       "enabled": true,
+      "description": "Plans and runs multi-agent workflows; it runs the plan, never a plan step.",
       "url": "http://localhost:8013",
       "capabilities": [
         "orchestration",
@@ -254,6 +291,7 @@
     },
     "audit_explanation_agent": {
       "enabled": true,
+      "description": "Explains, from recorded provenance, why the system gave an earlier answer.",
       "url": "http://localhost:8027",
       "capabilities": [
         "audit_explanation",
@@ -281,7 +319,12 @@
       "max_tokens": 2048,
       "context_window": 4096,
       "adapter_path": null,
-      "request_timeout": 210.0
+      "request_timeout": 210.0,
+      "extra_body": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
     },
     "overrides": {
       "llm_auto_annotator": null
@@ -432,8 +475,8 @@
       "cohere": "cohere/rerank-english-v3.0",
       "together_ai": "together_ai/Salesforce/Llama-Rank-V1",
       "jina": "jina/jina-reranker-v2-base-multilingual",
-      "ollama_bge": "openai/bge-reranker-v2-m3",
-      "ollama_mxbai": "openai/mxbai-rerank-large-v2",
+      "bge": "openai/bge-reranker-v2-m3",
+      "mxbai": "openai/mxbai-rerank-large-v2",
       "heuristic": "heuristic"
     }
   },
@@ -541,11 +584,11 @@
           },
           {
             "modality": "CODE",
-            "agent_name": "coding_agent"
+            "agent_name": "code_search_agent"
           },
           {
             "modality": "WIKI",
-            "agent_name": "document_agent"
+            "agent_name": "wiki_search_agent"
           }
         ]
       },
@@ -592,6 +635,16 @@
             "score_adjustment": 0.5,
             "reason": "ColQwen model"
           }
+        ]
+      },
+      "router_queries": {
+        "optimizer_type": "router_queries",
+        "profile_scoring_rules": [
+          {"condition": {"field": "type", "equals": "video"}, "score_adjustment": 1.0, "reason": "video index"},
+          {"condition": {"field": "type", "equals": "image"}, "score_adjustment": 1.0, "reason": "image index"},
+          {"condition": {"field": "type", "equals": "audio"}, "score_adjustment": 1.0, "reason": "audio index"},
+          {"condition": {"field": "type", "equals": "document"}, "score_adjustment": 1.0, "reason": "document index"},
+          {"condition": {"field": "type", "equals": "code"}, "score_adjustment": 1.0, "reason": "code source"}
         ]
       },
       "query_enhancement": {
@@ -682,6 +735,7 @@
       "video_colpali_smol500_mv_frame": {
         "type": "video",
         "description": "Frame-based ColPali for patch-level visual search with multi-vector embeddings. Extracts keyframes and generates 320-dim patch embeddings for fine-grained matching.",
+        "default_ranking": "default",
         "schema_name": "video_colpali_smol500_mv_frame",
         "result_granularity": "source",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
@@ -728,7 +782,8 @@
         "model_loader": "colpali",
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         },
         "schema_config": {
           "schema_name": "video_colpali_smol500_mv_frame",
@@ -739,6 +794,7 @@
         }
       },
       "image_colpali_mv": {
+        "default_ranking": "phased",
         "type": "image",
         "description": "ColPali multi-vector embeddings for image search. Loads images directly and generates 320-dim patch embeddings for fine-grained visual matching.",
         "schema_name": "image_colpali_mv",
@@ -764,8 +820,10 @@
             "params": {}
           },
           "description": {
-            "class": "NoDescriptionStrategy",
-            "params": {}
+            "class": "VLMDescriptionStrategy",
+            "params": {
+              "vlm_endpoint": ""
+            }
           },
           "embedding": {
             "class": "MultiVectorEmbeddingStrategy",
@@ -785,9 +843,59 @@
           "binary_dim": 40
         }
       },
+      "image_embeddinggemma2_sv": {
+        "default_ranking": "default",
+        "type": "image",
+        "description": "EmbeddingGemma 2 single-vector image embeddings, stored as 768 sign bits. Each image is embedded into one space with text, so a text query retrieves images directly. Served by the vllm_omni_embed service.",
+        "schema_name": "image_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": true,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "ImageSegmentationStrategy",
+            "params": {
+              "max_images": 10000
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "VLMDescriptionStrategy",
+            "params": {
+              "vlm_endpoint": ""
+            }
+          },
+          "embedding": {
+            "class": "MultiVectorEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "image"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "image_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
       "audio_clap_semantic": {
         "type": "audio",
         "description": "Audio ingestion with CLAP acoustic embeddings (512-dim) and LateOn semantic embeddings (128-dim multi-vector) from transcripts.",
+        "default_ranking": "acoustic_similarity",
         "schema_name": "audio_content",
         "result_granularity": "source",
         "embedding_model": "laion/clap-htsat-unfused",
@@ -824,6 +932,7 @@
         "inference_services": {
           "embedding": "colbert_pylate",
           "transcription": "vllm_asr",
+          "voice_detection": "clap_embed",
           "acoustic_embedding": "clap_embed"
         },
         "semantic_model": "lightonai/LateOn",
@@ -832,6 +941,7 @@
       "audio_embeddinggemma2": {
         "type": "audio",
         "description": "EmbeddingGemma 2 acoustic embeddings (768-dim), one document per audio window of at most 10 s, in one space with text so a text query retrieves sounds directly. Served by the vllm_omni_embed service.",
+        "default_ranking": "acoustic_similarity",
         "schema_name": "audio_embeddinggemma2",
         "result_granularity": "source",
         "embedding_model": "google/embeddinggemma-2",
@@ -871,6 +981,7 @@
         "inference_services": {
           "embedding": "vllm_omni_embed",
           "transcription": "vllm_asr",
+          "voice_detection": "clap_embed",
           "acoustic_embedding": "vllm_omni_embed"
         },
         "schema_config": {
@@ -880,6 +991,7 @@
         }
       },
       "document_text_semantic": {
+        "default_ranking": "hybrid_float_bm25",
         "type": "document",
         "description": "Document text extraction with LateOn multi-vector embeddings (128-dim per token). Supports PDF, TXT, and Markdown files.",
         "schema_name": "document_text",
@@ -923,6 +1035,8 @@
         }
       },
       "document_visual_colpali": {
+        "default_ranking": "phased",
+        "result_granularity": "source",
         "type": "document",
         "description": "Document page-as-image ColPali multi-vector embeddings (320-dim per patch). Renders PDF pages to images.",
         "schema_name": "document_visual",
@@ -971,6 +1085,7 @@
       "lateon_mv": {
         "type": "document",
         "description": "General text retrieval with LateOn multi-vector embeddings (128-dim per token). Binary-first MaxSim with bfloat16 rerank.",
+        "default_ranking": "default",
         "schema_name": "lateon_mv",
         "result_granularity": "source",
         "embedding_model": "lightonai/LateOn",
@@ -1011,9 +1126,53 @@
           "binary_dim": 16
         }
       },
+      "document_text_pplx": {
+        "default_ranking": "int8_int8",
+        "type": "document",
+        "description": "Document text with pplx-embed 8-bit vectors (1024 values per text window, compared by cosine). Supports PDF, TXT, and Markdown files.",
+        "schema_name": "document_text_pplx",
+        "result_granularity": "source",
+        "embedding_model": "perplexity-ai/pplx-embed-v1-0.6b",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "DocumentSegmentationStrategy",
+            "params": {
+              "max_files": 10000
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "DocumentTextEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "pplx_embed",
+        "inference_services": {
+          "embedding": "pplx_embed"
+        },
+        "schema_config": {
+          "schema_name": "document_text_pplx",
+          "embedding_dim": 1024
+        }
+      },
       "video_colqwen_omni_mv_chunk_30s": {
         "type": "video",
         "description": "ColQwen3 visual document retrieval served by the Cogniverse ColPali service. 320-dim per-patch multi-vector embeddings.",
+        "default_ranking": "default",
         "schema_name": "video_colqwen_omni_mv_chunk_30s",
         "result_granularity": "source",
         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
@@ -1055,7 +1214,8 @@
         "model_loader": "colqwen",
         "inference_services": {
           "embedding": "vllm_colpali",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         },
         "model_specific": {
           "segment_duration": 30.0,
@@ -1072,6 +1232,7 @@
       "video_embeddinggemma2_sv_chunk_6s": {
         "type": "video",
         "description": "EmbeddingGemma 2 6-second chunk single-vector embeddings, 768-dim. Each chunk's frames (1 fps) and audio track are embedded together into one space with text, so a text query retrieves clips directly. Served by the vllm_omni_embed service.",
+        "default_ranking": "default",
         "schema_name": "video_embeddinggemma2_sv_chunk_6s",
         "result_granularity": "source",
         "embedding_model": "google/embeddinggemma-2",
@@ -1113,7 +1274,8 @@
         ],
         "inference_services": {
           "embedding": "vllm_omni_embed",
-          "transcription": "vllm_asr"
+          "transcription": "vllm_asr",
+          "voice_detection": "clap_embed"
         },
         "model_specific": {
           "chunk_duration": 6.0
@@ -1125,9 +1287,68 @@
           "binary_dim": 96
         }
       },
+      "video_embeddinggemma2_sv_chunk_30s": {
+        "type": "video",
+        "description": "EmbeddingGemma 2 30-second chunk single-vector embeddings, stored as 768 sign bits. Each chunk's frames (1 fps) are embedded into one space with text, so a text query retrieves clips directly. Each chunk also stores what is spoken in it and a short description written by the vllm_llm_pro vision chat service. Served by the vllm_omni_embed service.",
+        "default_ranking": "default",
+        "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+        "result_granularity": "source",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": true,
+          "generate_descriptions": true,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "SingleVectorSegmentationStrategy",
+            "params": {
+              "strategy": "chunks",
+              "segment_duration": 30.0,
+              "segment_overlap": 1.0
+            }
+          },
+          "transcription": {
+            "class": "AudioTranscriptionStrategy",
+            "params": {
+              "model": "openai/whisper-large-v3-turbo"
+            }
+          },
+          "description": {
+            "class": "ChunkDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "SingleVectorEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "video"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed",
+          "transcription": "vllm_asr",
+          "description": "vllm_llm_pro",
+          "voice_detection": "clap_embed"
+        },
+        "model_specific": {
+          "chunk_duration": 30.0
+        },
+        "schema_config": {
+          "schema_name": "video_embeddinggemma2_sv_chunk_30s",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
       "code_lateon_mv": {
         "type": "code",
         "description": "Source code semantic search with LateOn-Code-edge multi-vector embeddings (48-dim). Tree-sitter AST chunking by function/class/method.",
+        "default_ranking": "float_float",
         "schema_name": "code_lateon_mv",
         "result_granularity": "source",
         "embedding_model": "lightonai/LateOn-Code-edge",
@@ -1178,6 +1399,7 @@
       "wiki_semantic": {
         "type": "wiki",
         "description": "Wiki page hybrid search: DenseOn 768-d dense closeness + BM25 over title/content. Pages are fed directly by WikiManager (not the ingestion pipeline); the hybrid ranking strategy comes from the wiki_pages schema.",
+        "default_ranking": "hybrid",
         "schema_name": "wiki_pages",
         "embedding_model": "lightonai/DenseOn",
         "embedding_type": "single_vector",
@@ -1189,14 +1411,23 @@
     },
     "default_profiles": {
       "video": {
-        "profile": "video_colpali_smol500_mv_frame"
+        "profile": "video_embeddinggemma2_sv_chunk_30s"
+      },
+      "image": {
+        "profile": "image_embeddinggemma2_sv"
       },
       "audio": {
         "profile": "audio_clap_semantic"
+      },
+      "code": {
+        "profile": "code_lateon_mv"
+      },
+      "wiki": {
+        "profile": "wiki_semantic"
       }
     }
   },
-  "base_url": "http://localhost:11434",
+  "base_url": "http://localhost:29010/v1",
   "inference_service_urls": {
     "colbert_pylate": "http://localhost:29002"
   }

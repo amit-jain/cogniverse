@@ -262,6 +262,9 @@ def build_app(
             raise ValueError(f"{label} must be a positive integer, got {bound!r}")
 
     holder = _ModelHolder(model_name, model_revision, device)
+    # The model's tokenizer admits one caller at a time; the routes run on a
+    # thread pool.
+    model_use = threading.Lock()
     app = FastAPI(title="cogniverse-pylate", version="1.0")
 
     def _loaded_model() -> Any:
@@ -324,12 +327,13 @@ def build_app(
             )
         model = _loaded_model()
         try:
-            encoded = model.encode(
-                request.input,
-                is_query=request.is_query,
-                show_progress_bar=False,
-                batch_size=encode_batch_size,
-            )
+            with model_use:
+                encoded = model.encode(
+                    request.input,
+                    is_query=request.is_query,
+                    show_progress_bar=False,
+                    batch_size=encode_batch_size,
+                )
         except Exception as exc:
             logger.exception(
                 "pooling failed (model=%s, is_query=%s)",
@@ -390,13 +394,14 @@ def build_app(
             )
         model = _loaded_model()
         try:
-            budget = _window_token_budget(model)
-            data = [
-                WindowResponseItem(
-                    index=index, spans=_text_window_spans(model, text, budget)
-                )
-                for index, text in enumerate(request.input)
-            ]
+            with model_use:
+                budget = _window_token_budget(model)
+                data = [
+                    WindowResponseItem(
+                        index=index, spans=_text_window_spans(model, text, budget)
+                    )
+                    for index, text in enumerate(request.input)
+                ]
         except Exception as exc:
             logger.exception("windowing failed (model=%s)", model_name)
             raise HTTPException(

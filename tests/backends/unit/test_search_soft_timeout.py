@@ -25,6 +25,8 @@ from cogniverse_core.common.utils.retry import RetryConfig
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_vespa import search_backend as sb_module
 from cogniverse_vespa.search_backend import VespaConnection, VespaSearchBackend
+from cogniverse_vespa.search_timeout import SearchTimedOut
+from tests.utils.vespa_test_helpers import NON_IDEAL_STATE_ANSWER
 
 
 def _shipped_video_schema_name() -> str:
@@ -282,10 +284,7 @@ def test_backend_health_rejects_false_connection_probe():
     assert health["components"]["vespa"] == "unhealthy: health probe returned false"
 
 
-def test_search_retries_soft_timeout_and_records_failures(monkeypatch):
-    """The full search path treats a soft timeout as a transient failure:
-    retried max_attempts times, every attempt recorded as a failed search,
-    never as a success."""
+def _backend_answering(body: dict, monkeypatch) -> VespaSearchBackend:
     backend = VespaSearchBackend(
         config={
             "url": "http://localhost",
@@ -297,27 +296,58 @@ def test_search_retries_soft_timeout_and_records_failures(monkeypatch):
         is_schema_deployed=lambda _tenant_id, base: base in {_RETRY_SCHEMA_NAME},
     )
     backend.vespa = MagicMock()
-    backend.vespa.query.return_value = _response(_soft_timeout_body())
-
+    backend.vespa.query.return_value = _response(body)
     monkeypatch.setattr(
         sb_module,
         "_RANKING_STRATEGIES_CACHE",
-        {_RETRY_SCHEMA_NAME: {"bm25": {"needs_text_query": True}}},
+        {_RETRY_SCHEMA_NAME: {"bm25": {"needs_text_query": True, "timeout": 2.0}}},
     )
     import cogniverse_core.common.utils.retry as retry_module
 
     monkeypatch.setattr(retry_module.time, "sleep", lambda _s: None)
+    return backend
+
+
+_QUERY = {
+    "query": "cat videos",
+    "type": "video",
+    "profile": "p1",
+    "tenant_id": "acme",
+    "strategy": "bm25",
+}
+
+
+def test_search_raises_a_timed_out_answer_once_and_records_the_failure(
+    monkeypatch,
+):
+    """A soft timeout is the query's own cost: one attempt, raised as
+    SearchTimedOut naming the schema, ranking and budget, recorded as a
+    failed search, never as a success."""
+    backend = _backend_answering(_soft_timeout_body(), monkeypatch)
+
+    with pytest.raises(SearchTimedOut) as raised:
+        backend.search(dict(_QUERY))
+
+    assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+        f"{_RETRY_SCHEMA_NAME}_acme_acme",
+        "bm25",
+        2.0,
+    )
+    assert backend.vespa.query.call_count == 1
+    assert backend.metrics.total_searches == 1
+    assert backend.metrics.failed_searches == 1
+    assert backend.metrics.successful_searches == 0
+    assert backend.metrics.error_types["SearchTimedOut"] == 1
+
+
+def test_search_retries_a_degraded_answer_and_records_failures(monkeypatch):
+    """An answer degraded by a node outside its ideal state is an endpoint
+    fault: retried max_attempts times, every attempt recorded as a failed
+    search, never as a success."""
+    backend = _backend_answering(NON_IDEAL_STATE_ANSWER, monkeypatch)
 
     with pytest.raises(VespaError):
-        backend.search(
-            {
-                "query": "cat videos",
-                "type": "video",
-                "profile": "p1",
-                "tenant_id": "acme",
-                "strategy": "bm25",
-            }
-        )
+        backend.search(dict(_QUERY))
 
     assert backend.vespa.query.call_count == 3
     assert backend.metrics.total_searches == 3
@@ -344,7 +374,7 @@ def test_search_honors_constructor_retry_configuration(monkeypatch):
         is_schema_deployed=lambda _tenant_id, base: base in {_RETRY_SCHEMA_NAME},
     )
     backend.vespa = MagicMock()
-    backend.vespa.query.return_value = _response(_soft_timeout_body())
+    backend.vespa.query.return_value = _response(NON_IDEAL_STATE_ANSWER)
     monkeypatch.setattr(
         sb_module,
         "_RANKING_STRATEGIES_CACHE",

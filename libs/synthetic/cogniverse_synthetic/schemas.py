@@ -14,6 +14,7 @@ from cogniverse_core.approval.training_schema import (
     PROFILE_QUERY_INTENT_VALUES,
     ProfileQueryIntent,
 )
+from cogniverse_core.common.router_vocabulary import QueryKind, QueryStyle, RouterSource
 from cogniverse_foundation.common.entity_types import ENTITY_TYPES
 from cogniverse_foundation.common.tenant_utils import (
     require_tenant_id,
@@ -152,6 +153,34 @@ class EntityExtractionExampleSchema(BaseModel):
                 "relationships": [
                     {"source": "Meta AI", "target": "PyTorch", "type": "created"}
                 ],
+            }
+        },
+    )
+
+
+class RouterQuerySchema(BaseModel):
+    """A search query written from one of the tenant's indexed items, labelled
+    with the index that holds the item."""
+
+    query: str = Field(..., description="Search query a user would type")
+    label: RouterSource = Field(
+        ..., description="Index holding the item the query was written from"
+    )
+    kind: QueryKind = Field(..., description="Phrasing the writer was asked for")
+    style: QueryStyle = Field(..., description="query_style of the query as written")
+    source_item_id: str = Field(..., description="Source id of the item")
+    source_profile: str = Field(..., description="Profile the item was sampled from")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "query": "find the athlete spinning before a discus throw",
+                "label": "video",
+                "kind": "request",
+                "style": "description",
+                "source_item_id": "dd95bb382700f5aa2f17a1d6a8163ffd6ce40",
+                "source_profile": "video_colpali_smol500_mv_frame",
             }
         },
     )

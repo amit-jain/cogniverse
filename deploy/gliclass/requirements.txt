@@ -1,0 +1,13 @@
+fastapi==0.141.1
+uvicorn[standard]==0.44.0
+pydantic==2.13.5
+# The versions the router adapters are trained with (the workspace lock), so
+# an adapter scores here exactly as ClassifierFinetuner.predict scores it.
+# torch is installed per backend by the Dockerfile.
+transformers==5.3.0
+peft==0.20.0
+gliclass==0.1.22
+huggingface-hub==1.16.1
+safetensors==0.7.0
+# s3:// adapters are read from MinIO.
+boto3==1.43.46

@@ -20,10 +20,17 @@ from pydantic import PrivateAttr, field_validator, model_validator
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
+    ranking_timeout_s,
+    vespa_error_detail,
     vespa_search_children,
 )
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_core.common.models.audio_embedding_generator import (
+    AudioEmbeddingGenerator,
+)
+from cogniverse_core.common.models.audio_transcriber import AudioTranscriber
+from cogniverse_core.common.models.voice_detection import remote_voice_detector
 from cogniverse_core.common.models.whisper_transcription import (
     AudioChunk,
     ChunkTranscript,
@@ -39,10 +46,6 @@ from cogniverse_core.registries.backend_registry import (
     leased_backend,
 )
 from cogniverse_foundation.config.inference_auth import inference_headers
-from cogniverse_runtime.ingestion.processors.audio_embedding_generator import (
-    AudioEmbeddingGenerator,
-)
-from cogniverse_runtime.ingestion.processors.audio_transcriber import AudioTranscriber
 from cogniverse_vespa._yql import nearest_neighbor
 
 logger = logging.getLogger(__name__)
@@ -106,8 +109,6 @@ SEARCH_MODE_STRATEGIES = {
     "hybrid": "hybrid_semantic_bm25",
     "acoustic": "acoustic_similarity",
 }
-# A search naming no mode takes the first of these its profile's schema has.
-DEFAULT_SEARCH_MODES = ("semantic", "acoustic")
 
 
 class AudioAnalysisDeps(AgentDeps):
@@ -121,6 +122,10 @@ class AudioAnalysisDeps(AgentDeps):
         default_factory=lambda: MappingProxyType({})
     )
     _acoustic_auth_resolved: bool = PrivateAttr(default=False)
+    _resolved_voice_headers: Mapping[str, str] = PrivateAttr(
+        default_factory=lambda: MappingProxyType({})
+    )
+    _voice_auth_resolved: bool = PrivateAttr(default=False)
 
     vespa_endpoint: str = PydanticField(
         "http://localhost:8080", description="Vespa endpoint"
@@ -141,6 +146,15 @@ class AudioAnalysisDeps(AgentDeps):
             "Whisper in-process — mirrors the AudioProcessor remote "
             "pattern from the ingestion pipeline. Read by the runtime "
             "from system_config.inference_service_urls['vllm_asr']."
+        ),
+    )
+    voice_endpoint: Optional[str] = PydanticField(
+        None,
+        description=(
+            "Root URL of the voice detector (the sound-embedding service, "
+            "e.g. http://clap-embed:8000) that transcription through "
+            "whisper_endpoint asks what every chunk carries. Required with "
+            "whisper_endpoint and refused without it."
         ),
     )
     whisper_headers: Dict[str, str] = PydanticField(
@@ -211,7 +225,10 @@ class AudioAnalysisDeps(AgentDeps):
     schema_loader: Any = PydanticField(
         None,
         repr=False,
-        description="SchemaLoader for search backend resolution",
+        description=(
+            "FilesystemSchemaLoader for search backend resolution; its folder "
+            "declares the time budget of the acoustic ranking"
+        ),
     )
 
     @field_validator("whisper_headers")
@@ -272,6 +289,16 @@ class AudioAnalysisDeps(AgentDeps):
                 dict(configured_headers or self.whisper_headers)
             )
             self._whisper_auth_resolved = True
+        if not self._voice_auth_resolved:
+            if self.whisper_endpoint and not self.voice_endpoint:
+                raise ValueError("whisper_endpoint requires voice_endpoint")
+            if self.voice_endpoint and not self.whisper_endpoint:
+                raise ValueError("voice_endpoint requires whisper_endpoint")
+            if self.voice_endpoint:
+                self._resolved_voice_headers = MappingProxyType(
+                    dict(inference_headers(self.voice_endpoint))
+                )
+            self._voice_auth_resolved = True
         if not self._acoustic_auth_resolved:
             if self.acoustic_headers and not self.acoustic_endpoint:
                 raise ValueError("acoustic_headers requires acoustic_endpoint")
@@ -472,6 +499,8 @@ class AudioAnalysisAgent(
         self._whisper_endpoint = deps.whisper_endpoint
         self._whisper_headers = deps._resolved_whisper_headers
         self._whisper_model = deps.whisper_model
+        self._voice_endpoint = deps.voice_endpoint
+        self._voice_headers = deps._resolved_voice_headers
         self._acoustic_headers = deps._resolved_acoustic_headers
         self._audio_profile = deps.audio_profile
         self._audio_schema = deps.audio_schema
@@ -587,18 +616,21 @@ class AudioAnalysisAgent(
         Args:
             query: Text query
             search_mode: "acoustic", "transcript", "semantic", or "hybrid";
-                None takes the first of ``DEFAULT_SEARCH_MODES`` the profile's
-                schema ranks with
+                None ranks with the profile's ``default_ranking``
             limit: Number of results
 
         Returns:
             List of AudioResult with relevance scores
         """
         try:
-            if search_mode is None:
-                search_mode = await asyncio.to_thread(self._default_search_mode)
             logger.info(f"🔍 Searching audio: query='{query}', mode={search_mode}")
-            if search_mode == "acoustic":
+            if search_mode is None:
+                ranking = await asyncio.to_thread(self._default_ranking)
+                if ranking == SEARCH_MODE_STRATEGIES["acoustic"]:
+                    results = await self._search_acoustic(query, limit)
+                else:
+                    results = await self._search_backend_mode(query, ranking, limit)
+            elif search_mode == "acoustic":
                 results = await self._search_acoustic(query, limit)
             elif search_mode == "transcript":
                 results = await self._search_transcript(query, limit)
@@ -674,14 +706,16 @@ class AudioAnalysisAgent(
     ) -> Dict[str, Any]:
         """POST audio multipart to vLLM ``/v1/audio/transcriptions``.
 
-        The audio is decoded to 16 kHz mono and each chunk of at most 30 s
-        is sent with timestamps, then, unless the timed segments reach its
-        end, without. A timestamped response must
+        The audio is decoded to 16 kHz mono and the voice detector at
+        ``voice_endpoint`` is asked about each chunk of at most 30 s. A chunk
+        it hears a voice in is sent with timestamps, then, unless the timed
+        segments reach its end, without. A timestamped response must
         include typed text, language, duration, and timestamped segments;
         empty ``segments`` remain valid for a silent chunk. An untimed
-        response must include typed text. A chunk whose untimed text keeps
-        coming back empty or as a repetition loop raises
-        ``EmptyTranscriptError`` or ``GarbledTranscriptError``.
+        response must include typed text. A clear-speech chunk whose untimed
+        text keeps coming back empty or as a repetition loop raises
+        ``EmptyTranscriptError`` or ``GarbledTranscriptError``; a detector
+        that gives no answer raises ``VoiceDetectionError``.
         """
         import requests
 
@@ -733,6 +767,7 @@ class AudioAnalysisAgent(
         return transcribe_in_chunks(
             samples,
             transcribe_chunk,
+            remote_voice_detector(self._voice_endpoint, self._voice_headers),
             language=None if language in (None, "", "auto") else language,
             source=str(audio_path),
             logger=logger,
@@ -767,27 +802,31 @@ class AudioAnalysisAgent(
         """Return True when the tenant has deployed the audio schema."""
         if self._deployed_audio_schema is not None:
             return self._deployed_audio_schema
-        from cogniverse_runtime.admin.tenant_manager import get_backend
-
-        backend = get_backend()
+        backend = get_backend_registry().get_metadata_backend(
+            self.config_manager, self.schema_loader
+        )
         return backend.schema_exists(self._audio_schema, tenant_id=self._tenant_id)
 
-    def _default_search_mode(self) -> str:
+    def _default_ranking(self) -> str:
+        """The rank profile a search naming no mode ranks with."""
+        from cogniverse_foundation.config.utils import rank_profile_for
+
         if self.schema_loader is None:
             raise ValueError(
                 f"Audio search on profile {self._audio_profile!r} names no mode "
-                "and the agent has no schema loader to choose one"
+                "and the agent has no schema loader to resolve its default ranking"
+            )
+        profiles = (self._backend_config.get("backend") or {}).get("profiles") or {}
+        if self._audio_profile not in profiles:
+            raise ValueError(
+                f"Audio profile {self._audio_profile!r} is not in the agent's "
+                f"backend config: {sorted(profiles)}"
             )
         schema = self.schema_loader.load_schema(self._audio_schema)
-        rank_profiles = {profile["name"] for profile in schema["rank_profiles"]}
-        for mode in DEFAULT_SEARCH_MODES:
-            if SEARCH_MODE_STRATEGIES[mode] in rank_profiles:
-                return mode
-        raise ValueError(
-            f"Audio profile {self._audio_profile!r} (schema {self._audio_schema!r}) "
-            "ranks with none of "
-            f"{[SEARCH_MODE_STRATEGIES[mode] for mode in DEFAULT_SEARCH_MODES]}; "
-            "name a search mode"
+        return rank_profile_for(
+            self._audio_profile,
+            profiles[self._audio_profile],
+            [profile["name"] for profile in schema["rank_profiles"]],
         )
 
     def _build_backend_query(
@@ -880,32 +919,42 @@ class AudioAnalysisAgent(
             "acoustic_embedding", "acoustic_query", limit
         )
 
+        ranking = SEARCH_MODE_STRATEGIES["acoustic"]
         params = {
             "yql": yql,
             "hits": limit,
-            "ranking.profile": SEARCH_MODE_STRATEGIES["acoustic"],
+            "ranking.profile": ranking,
             "input.query(acoustic_query)": query_embedding.tolist(),
+            # Another audio schema may declare acoustic_query at another width.
+            "model.restrict": self._schema_name,
         }
 
         try:
             from cogniverse_agents.search.vespa_query import vespa_search_post
 
+            timeout_s = await asyncio.to_thread(
+                ranking_timeout_s, self.schema_loader, self._audio_schema, ranking
+            )
+            correlation_id = f"audio_analysis_agent:{self._tenant_id}"
             response = await asyncio.to_thread(
-                vespa_search_post, self._vespa_endpoint, params, 10
+                vespa_search_post,
+                self._vespa_endpoint,
+                params,
+                timeout_s=timeout_s,
+                correlation_id=correlation_id,
             )
 
             if response.status_code != 200:
                 raise VespaSearchError(
-                    f"Vespa search returned {response.status_code}: {response.text[:200]}"
+                    f"Vespa search returned {response.status_code}: "
+                    f"{vespa_error_detail(response)}"
                 )
 
             # Parse results
             results = []
             data = response.json()
 
-            for hit in vespa_search_children(
-                data, correlation_id=f"audio_analysis_agent:{self._tenant_id}"
-            ):
+            for hit in vespa_search_children(data, correlation_id=correlation_id):
                 fields = hit.get("fields", {})
                 results.append(
                     AudioResult(

@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+import shlex
 import shutil
 import tempfile
 import uuid
@@ -128,17 +130,56 @@ class TaskPlanningSignature(dspy.Signature):
 
 
 class CodeGenerationSignature(dspy.Signature):
-    """Generate code implementing the plan."""
+    """Generate code implementing the plan, and the name of the file it is saved
+    as and run from."""
 
     task: str = dspy.InputField(desc="Coding task description")
     plan: str = dspy.InputField(desc="Implementation plan")
     code_context: str = dspy.InputField(desc="Relevant existing code for reference")
     language: str = dspy.InputField(desc="Programming language")
+    file_extension: str = dspy.InputField(
+        desc="Extension the file name must end with, e.g. .py"
+    )
     previous_error: str = dspy.InputField(
         desc="Error from previous attempt, empty if first attempt"
     )
     code: str = dspy.OutputField(desc="Complete implementation code as a single file")
-    test_command: str = dspy.OutputField(desc="Command to test/run the generated code")
+    file_name: str = dspy.OutputField(
+        desc="Bare file name the code is saved as: exactly the file name the task "
+        "asks for when it names one, otherwise a short descriptive snake_case "
+        "name. Only letters, digits, '_', '-' and '.'; no directory, quotes or "
+        "backticks; ends with file_extension. Example: reverse_string.py"
+    )
+
+
+_FILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+
+
+def validate_file_name(file_name: str, language: str) -> str:
+    """Return ``file_name`` when it is a bare, safe file name for ``language``.
+
+    Raises:
+        ValueError: The name is empty, has directory parts or ``..``, uses a
+            character outside letters, digits, ``_``, ``-`` and ``.``, starts
+            with ``.`` or ``-``, or lacks the language's extension.
+    """
+    extension = f".{CodingAgent._ext(language)}"
+    if not file_name:
+        raise ValueError("file name is empty")
+    if "/" in file_name or "\\" in file_name:
+        raise ValueError(f"file name {file_name!r} has directory parts")
+    if ".." in file_name:
+        raise ValueError(f"file name {file_name!r} contains '..'")
+    if not _FILE_NAME_PATTERN.fullmatch(file_name):
+        raise ValueError(
+            f"file name {file_name!r} must be at most 100 letters, digits, '_', "
+            "'-' or '.', not starting with '.' or '-'"
+        )
+    if not file_name.endswith(extension):
+        raise ValueError(
+            f"file name {file_name!r} must end with {extension!r} for {language}"
+        )
+    return file_name
 
 
 class WorkspaceStepSignature(dspy.Signature):
@@ -336,11 +377,21 @@ class CodingAgent(
                         f"Iteration {iteration}: generating code...",
                     )
 
-                    code, test_command = await self._generate_code(
+                    code, file_name = await self._generate_code(
                         input.task, plan, code_context, input.language, previous_error
                     )
+                    try:
+                        validate_file_name(file_name, input.language)
+                    except ValueError as exc:
+                        self.emit_progress(
+                            "generate_failed",
+                            f"Iteration {iteration}: {exc}",
+                            data={"iteration": iteration},
+                        )
+                        previous_error = f"Invalid file_name: {exc}"
+                        continue
 
-                    file_path = f"{workspace_dir}/solution.{self._ext(input.language)}"
+                    file_path = f"{workspace_dir}/{file_name}"
                     code_changes = [
                         {
                             "file_path": file_path,
@@ -370,7 +421,7 @@ class CodingAgent(
                             )
                         )
                     exec_result = await self._execute_in_sandbox(
-                        file_path, code, test_command, input.language, session
+                        file_path, code, input.language, session
                     )
                     all_exec_results.append(exec_result)
 
@@ -565,26 +616,21 @@ class CodingAgent(
         raise ValueError("Workspace decision budget must be positive")
 
     async def _search_code_context(self, task: str, tenant_id: str) -> str:
-        """Search for relevant code using the code_lateon_mv profile."""
+        """The top five code hits for ``task`` as ``# <file_path> :: <chunk>``
+        headers over their source, read from the ``code_lateon_mv`` fields."""
         if not self._search_fn:
             logger.info("No search_fn provided, proceeding without code context")
             return ""
 
         results = await self._search_fn(query=task, tenant_id=tenant_id)
-        if not results:
-            return ""
 
         context_parts = []
         for r in results[:5]:
-            if isinstance(r, dict):
-                metadata = r.get("metadata", {})
-                file_path = metadata.get("file", r.get("document_id", "unknown"))
-                chunk_name = metadata.get("chunk_name", "")
-                text = metadata.get("extracted_text", r.get("description", ""))
-                header = f"# {file_path}"
-                if chunk_name:
-                    header += f" :: {chunk_name}"
-                context_parts.append(f"{header}\n{text}")
+            metadata = r["metadata"]
+            header = f"# {metadata['file_path']}"
+            if metadata.get("chunk_name"):
+                header += f" :: {metadata['chunk_name']}"
+            context_parts.append(f"{header}\n{metadata['source_code']}")
 
         return "\n\n---\n\n".join(context_parts)
 
@@ -607,7 +653,7 @@ class CodingAgent(
         language: str,
         previous_error: str,
     ) -> tuple[str, str]:
-        """Generate code via DSPy."""
+        """Generate code and the file name it is saved as."""
         result = await self.call_dspy(
             self._generator,
             output_field="code",
@@ -615,31 +661,28 @@ class CodingAgent(
             plan=plan,
             code_context=code_context or "No existing code context available.",
             language=language,
+            file_extension=f".{self._ext(language)}",
             previous_error=previous_error or "First attempt.",
         )
         code = self._strip_markdown_fences(str(result.code))
-        test_command = str(getattr(result, "test_command", ""))
-        return code, test_command
+        file_name = str(result.file_name).strip()
+        return code, file_name
 
     async def _execute_in_sandbox(
         self,
         file_path: str,
         code: str,
-        test_command: str,
         language: str,
         session: Any,
     ) -> Dict[str, Any]:
         """Write and execute within the task's exclusive sandbox session."""
-        # Always run the file we actually wrote (``file_path`` = solution.<ext>).
-        # The LLM's ``test_command`` frequently names a file from its plan
-        # (e.g. ``python hello_world.py``) that doesn't match the fixed
-        # solution file we write, so trusting it executes a nonexistent path.
-        run_cmd = self._default_run_command(file_path, language)
+        quoted_path = shlex.quote(file_path)
+        run_cmd = self._default_run_command(quoted_path, language)
 
         # Write code inside the sandbox via exec, not on the host filesystem
         write_cmd = (
-            f"mkdir -p $(dirname {file_path}) && "
-            f"cat > {file_path} << 'SANDBOX_CODE_EOF'\n{code}\nSANDBOX_CODE_EOF"
+            f"mkdir -p $(dirname {quoted_path}) && "
+            f"cat > {quoted_path} << 'SANDBOX_CODE_EOF'\n{code}\nSANDBOX_CODE_EOF"
         )
         write_result = await session.exec(
             command=["sh", "-c", write_cmd],
@@ -687,8 +730,6 @@ class CodingAgent(
     @staticmethod
     def _strip_markdown_fences(code: str) -> str:
         """Strip markdown code fences (```python ... ```) from LLM output."""
-        import re
-
         stripped = re.sub(r"^```[a-zA-Z]*\n?", "", code.strip())
         stripped = re.sub(r"\n?```$", "", stripped.strip())
         return stripped.strip()

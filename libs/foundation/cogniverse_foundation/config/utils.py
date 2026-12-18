@@ -586,6 +586,51 @@ def resolve_default_profile(config: Any, modality: str = "video") -> Optional[st
     return None
 
 
+class RankingUnavailableError(ValueError):
+    """A search named, or a profile defaults to, a ranking its schema lacks."""
+
+
+def rank_profile_for(
+    profile_name: str,
+    profile_config: Any,
+    available: Any,
+    requested: Optional[str] = None,
+) -> str:
+    """The rank profile a search of ``profile_name`` ranks with.
+
+    The ``requested`` ranking, else the profile's ``default_ranking``, else
+    the only ranking there is. ``available`` are the rankings the searcher
+    can run for the profile, in schema order.
+
+    Raises:
+        RankingUnavailableError: the chosen ranking is not in ``available``,
+            or nothing was requested and the profile, with several rankings
+            to choose from, declares no ``default_ranking``.
+    """
+    names = list(available)
+    if requested:
+        if requested not in names:
+            raise RankingUnavailableError(
+                f"Requested strategy '{requested}' not found in profile "
+                f"'{profile_name}'. Available strategies: {names}"
+            )
+        return requested
+    default = profile_config.get("default_ranking")
+    if default:
+        if default not in names:
+            raise RankingUnavailableError(
+                f"default_ranking '{default}' of profile '{profile_name}' is "
+                f"not one of its strategies. Available strategies: {names}"
+            )
+        return default
+    if len(names) == 1:
+        return names[0]
+    raise RankingUnavailableError(
+        f"Profile '{profile_name}' declares no default_ranking; name a "
+        f"strategy. Available strategies: {names}"
+    )
+
+
 def select_type_profile(
     profiles: Dict[str, Any], default_profiles: Dict[str, Any], content_type: str
 ) -> str:
@@ -660,6 +705,10 @@ def create_default_config_manager() -> ConfigManager:
     """
     Factory function to create ConfigManager with backend store.
 
+    The store is the class registered under ``backend.type`` in the
+    ``cogniverse.config.stores`` entry-point group, built with the
+    bootstrap's backend URL and port. Every call builds a new store.
+
     Requires:
         Environment variables: BACKEND_URL, BACKEND_PORT (optional)
         Config file: configs/config.json with backend.type
@@ -668,7 +717,9 @@ def create_default_config_manager() -> ConfigManager:
         ConfigManager instance with appropriate backend store
 
     Raises:
-        ValueError: If BACKEND_URL not set or unsupported backend type
+        ValueError: If BACKEND_URL is not set, or no config store is
+            registered under ``backend.type`` (the message names the
+            available ones)
 
     Example:
         # Set environment variables first
@@ -682,19 +733,14 @@ def create_default_config_manager() -> ConfigManager:
         config_manager = ConfigManager(store=mock_store)
     """
     from cogniverse_foundation.config.bootstrap import BootstrapConfig
+    from cogniverse_foundation.config.store_registry import ConfigStoreRegistry
 
     bootstrap = BootstrapConfig.from_environment()
-
-    if bootstrap.backend_type == "vespa":
-        from cogniverse_vespa.config.config_store import VespaConfigStore
-
-        store = VespaConfigStore(
-            backend_url=bootstrap.backend_url,
-            backend_port=bootstrap.backend_port,
-        )
-    else:
-        raise ValueError(f"Unsupported backend type: {bootstrap.backend_type}")
-
+    store_class = ConfigStoreRegistry.plugin_class(bootstrap.backend_type)
+    store = store_class(
+        backend_url=bootstrap.backend_url,
+        backend_port=bootstrap.backend_port,
+    )
     return ConfigManager(store=store)
 
 

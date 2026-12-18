@@ -12,6 +12,7 @@ the job.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,6 +27,8 @@ from cogniverse_runtime.cluster_events import (
     release_held_configs,
 )
 from cogniverse_runtime.ingestion_worker.worker import _worker_dspy_lm
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 PRIMARY = {
     "model": "hosted_vllm/Qwen/Qwen2.5-7B-Instruct",
@@ -123,14 +126,14 @@ class TestWorkerDspyLmResolution:
         self, tmp_path, monkeypatch, factory_capture
     ):
         _config_json(tmp_path, monkeypatch, {})
-        monkeypatch.setenv("LLM_ENDPOINT", "http://ollama:11434")
-        monkeypatch.setenv("LLM_MODEL", "ollama_chat/llama3")
+        monkeypatch.setenv("LLM_ENDPOINT", "http://cogniverse-vllm-llm-student:8000/v1")
+        monkeypatch.setenv("LLM_MODEL", "hosted_vllm/google/gemma-4-e4b-it")
 
         _worker_dspy_lm(MagicMock(name="config_manager"))
 
         assert factory_capture["config"] == LLMEndpointConfig(
-            model="ollama_chat/llama3",
-            api_base="http://ollama:11434",
+            model="hosted_vllm/google/gemma-4-e4b-it",
+            api_base="http://cogniverse-vllm-llm-student:8000/v1",
             temperature=0.0,
         )
 
@@ -359,6 +362,7 @@ class TestRunEntrypointWiring:
         from cogniverse_runtime.ingestion_worker import reaper
 
         self._set_env(monkeypatch)
+        monkeypatch.setenv("COGNIVERSE_SCHEMAS_DIR", "/srv/cogniverse/schemas")
         default_calls = []
         claim_call = {}
         reaper_call = {}
@@ -370,10 +374,11 @@ class TestRunEntrypointWiring:
             service_urls,
             mark_graph_pending,
             graph_deadline_s,
+            schemas_dir,
             media_config=None,
         ):
             default_calls.append(
-                (job, service_urls, mark_graph_pending, graph_deadline_s)
+                (job, service_urls, mark_graph_pending, graph_deadline_s, schemas_dir)
             )
             return {"status": "success"}
 
@@ -399,11 +404,15 @@ class TestRunEntrypointWiring:
         assert reaper_call["config"] is config
         assert claim_call["processor"] is reaper_call["processor"]
         expected_urls = {"denseon": "http://denseon:8000"}
-        assert [(job, urls, deadline) for job, urls, _, deadline in default_calls] == [
-            ("claim-job", expected_urls, 1800.0),
-            ("reaper-job", expected_urls, 1800.0),
+        expected_schemas = Path("/srv/cogniverse/schemas")
+        assert [
+            (job, urls, deadline, schemas)
+            for job, urls, _, deadline, schemas in default_calls
+        ] == [
+            ("claim-job", expected_urls, 1800.0, expected_schemas),
+            ("reaper-job", expected_urls, 1800.0, expected_schemas),
         ]
-        markers = {marker for _, _, marker, _ in default_calls}
+        markers = {marker for _, _, marker, _, _ in default_calls}
         assert len(markers) == 1
         marker = markers.pop()
         assert marker.func is worker._mark_graph_pending
@@ -506,6 +515,61 @@ class TestRunEntrypointWiring:
         assert isinstance(marker, functools.partial)
         assert marker.func is worker._mark_graph_pending
         assert marker.args == (fake_redis,)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("environment", "expected"),
+        [
+            ("/srv/cogniverse/schemas", Path("/srv/cogniverse/schemas")),
+            (None, Path("configs/schemas")),
+        ],
+        ids=["from-environment", "default"],
+    )
+    async def test_run_hands_the_schemas_dir_to_the_job_context(
+        self, monkeypatch, tmp_path, environment, expected
+    ):
+        import asyncio
+
+        from cogniverse_core.common import media
+
+        self._set_env(monkeypatch)
+        if environment is None:
+            monkeypatch.delenv("COGNIVERSE_SCHEMAS_DIR", raising=False)
+        else:
+            monkeypatch.setenv("COGNIVERSE_SCHEMAS_DIR", environment)
+        contexts = []
+
+        class _ContextBuilt(Exception):
+            pass
+
+        class _Locator:
+            def __init__(self, tenant_id, config):
+                pass
+
+            def localize(self, source_url):
+                return tmp_path / "video.mp4"
+
+        def _prepare_job_context(service_urls, *, schemas_dir):
+            contexts.append((service_urls, schemas_dir))
+            raise _ContextBuilt
+
+        async def _claim_loop(
+            redis, config, stop, *, processor, telemetry_otlp_endpoint=None
+        ):
+            with pytest.raises(_ContextBuilt):
+                await processor(
+                    MagicMock(
+                        tenant_id="acme:prod", source_url="s3://b/v.mp4", profile="p"
+                    )
+                )
+
+        worker, _, _ = self._wire(monkeypatch, _claim_loop)
+        monkeypatch.setattr(media, "MediaLocator", _Locator)
+        monkeypatch.setattr(worker, "_prepare_job_context", _prepare_job_context)
+
+        await worker.run(stop=asyncio.Event())
+
+        assert contexts == [({"denseon": "http://denseon:8000"}, expected)]
 
     @pytest.mark.asyncio
     async def test_run_without_redis_url_raises(self, monkeypatch):
@@ -611,7 +675,10 @@ def job_context(monkeypatch, tmp_path):
     monkeypatch.setattr(
         worker,
         "_prepare_job_context",
-        lambda config: (MagicMock(name="config_manager"), MagicMock(name="loader")),
+        lambda config, *, schemas_dir: (
+            MagicMock(name="config_manager"),
+            MagicMock(name="loader"),
+        ),
     )
 
     def _run_body(body):
@@ -668,6 +735,7 @@ class TestJobLmBinding:
             service_urls=None,
             mark_graph_pending=_noop_mark_graph_pending,
             graph_deadline_s=1800,
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result == {"status": "success"}
@@ -709,6 +777,7 @@ class TestJobLmBinding:
                 service_urls=None,
                 mark_graph_pending=_noop_mark_graph_pending,
                 graph_deadline_s=1800,
+                schemas_dir=SCHEMAS_DIR,
             )
 
         results = await asyncio.gather(_job("acme:one"), _job("acme:two"))
@@ -749,6 +818,7 @@ class TestJobLmBinding:
             service_urls=None,
             mark_graph_pending=_noop_mark_graph_pending,
             graph_deadline_s=1800,
+            schemas_dir=SCHEMAS_DIR,
         )
 
         assert result == {"status": "success"}
@@ -778,6 +848,7 @@ class TestJobLmBinding:
                 service_urls=None,
                 mark_graph_pending=_noop_mark_graph_pending,
                 graph_deadline_s=1800,
+                schemas_dir=SCHEMAS_DIR,
             )
 
         assert seen["lm"].model == PRIMARY["model"]

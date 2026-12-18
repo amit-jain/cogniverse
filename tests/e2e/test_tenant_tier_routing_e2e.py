@@ -18,12 +18,13 @@ pro tenant's decision serves pro-reasoning. Every counter movement in the
 window is attributable per decision, this tenant's and anyone else's, so a
 concurrent tenant cannot move a pin.
 
-The deployed chart binds each catalog model to a backend - basic-chat to the
-student, pro-reasoning to the teacher - on their own Envoy clusters. Beyond
-the decision name, a tier change is observed as the cluster Envoy logs for the
-call and the served model the runtime stamps on its span from the completion's
-own ``model`` field. Both expectations are read from the ConfigMaps the
-cluster runs, never restated here.
+The deployed chart binds each catalog model to a backend. The ROCm overlay
+runs the teacher only during optimization, so outside a run the student serves
+both basic-chat and pro-reasoning through one Envoy cluster, and a tier change
+is observed in the decision the router matches and the catalog model it
+selects. The cluster Envoy logs for each call and the served model the runtime
+stamps on its span from the completion's own ``model`` field are checked
+against the ConfigMaps the cluster runs, never restated here.
 
 Each leg carries its own query text. The last leg repeats the previous leg's
 query verbatim, and the repeat never reaches the upstream model. The runtime's
@@ -49,6 +50,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -62,6 +64,7 @@ from cogniverse_foundation.config.unified_config import (
     ROUTER_TIERS,
     SemanticRouterConfig,
 )
+from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_foundation.telemetry.config import TelemetryConfig
 from cogniverse_foundation.telemetry.span_contract import (
     LLM_SERVED_MODEL_ATTRIBUTE,
@@ -89,6 +92,8 @@ CHART_ROUTER_CONFIG = (
     / "semantic-router"
     / "config.yaml"
 )
+# The recipe the router's ``auto`` alias enters on.
+AUTO_RECIPE = "default"
 QUERY = "summarise what this tenant has ingested"
 AGENT = "summarizer_agent"
 TIER_REFRESH_AGENT = "search_agent"
@@ -173,20 +178,22 @@ def _router_policy() -> RouterPolicy:
         if "{{" not in line
     )
     document = yaml.safe_load(text)
-    routing = document["routing"]
+    (auto,) = [r for r in document["recipes"] if r["name"] == AUTO_RECIPE]
     tier_by_role = {
         binding["role"]: subject["name"]
-        for binding in routing["signals"]["role_bindings"]
+        for binding in auto["signals"]["role_bindings"]
         for subject in binding["subjects"]
         if subject["kind"] == "Group"
     }
-    # The router's counters label a recipe's decision as ``<recipe>::<name>``
-    # and the auto alias's decisions by bare name.
-    decisions = [(decision, decision["name"], "") for decision in routing["decisions"]]
-    for recipe in document.get("recipes", []):
+    # The router's counters label a named recipe's decision as
+    # ``<recipe>::<name>`` and the auto alias's decisions by bare name.
+    decisions = [(decision, decision["name"], "") for decision in auto["decisions"]]
+    for recipe in document["recipes"]:
+        if recipe["name"] == AUTO_RECIPE:
+            continue
         decisions += [
             (decision, f"{recipe['name']}::{decision['name']}", recipe["name"])
-            for decision in recipe["routing"]["decisions"]
+            for decision in recipe["decisions"]
         ]
     tier_by_decision: dict[str, str] = {}
     model_by_decision: dict[str, str] = {}
@@ -885,8 +892,9 @@ def test_the_stored_tier_steers_the_deployed_router(
     router_metrics_url, phoenix_client_session
 ):
     """Each tier set through the admin route changes the decision the deployed
-    router matches, the cluster Envoy dials and the model that answers, for
-    the next query on the production dispatch path; a repeated query never
+    router matches and the catalog model it selects for the next query on the
+    production dispatch path, answered by the cluster and model the deployed
+    ConfigMaps bind that catalog model to; a repeated query never
     reaches the upstream model: the worker that answered it replays it without
     routing, and any other worker's routed calls are each answered from the
     router's response cache on the previous leg's tier."""
@@ -894,8 +902,14 @@ def test_the_stored_tier_steers_the_deployed_router(
     routing = _deployed_routing()
     assert set(policy.tier_by_decision.values()) == set(ROUTER_TIERS)
     assert set(routing.cluster_by_model) < set(routing.served_model_by_catalog)
-    assert len(set(routing.served_model_by_catalog.values())) == len(
-        routing.served_model_by_catalog
+    # With the teacher on demand, the student serves both catalog models.
+    student = get_inference_service_spec("vllm_llm_student").model_id
+    assert routing == DeployedRouting(
+        cluster_by_model={"pro-reasoning": "llm_upstream"},
+        default_cluster="llm_upstream",
+        served_model_by_catalog={
+            model: student for model in set(policy.model_by_decision.values())
+        },
     )
 
     tenant_id = unique_id("tier")
@@ -1286,6 +1300,11 @@ _LIVE_LEG_4_REPORTED = (
     "'envoy_duration_ms': [], 'envoy_flags': [], 'served_model_read_s': 0.02}"
 )
 _LIVE_SERVED = {"google/gemma-4-e4b-it"}
+# Two counters in the reported line belong to decisions the chart the run
+# deployed shipped and this one does not; both read 0 on both sides.
+_LIVE_COUNTERS_OF_UNSHIPPED_DECISIONS = (
+    "'pro-technical-keyword': 0, 'pro-technical-domain': 0, "
+)
 
 
 def _live_deltas(**moved: int) -> dict[str, int]:
@@ -1355,8 +1374,9 @@ def _live_repeat_verdict(leg: Leg) -> list[str]:
 
 
 def test_the_live_legs_are_the_ones_the_run_reported():
+    assert _LIVE_LEG_4_REPORTED.count(_LIVE_COUNTERS_OF_UNSHIPPED_DECISIONS) == 2
     assert str(_live_leg_4()).replace("0 backend completions in the window; ", "") == (
-        _LIVE_LEG_4_REPORTED
+        _LIVE_LEG_4_REPORTED.replace(_LIVE_COUNTERS_OF_UNSHIPPED_DECISIONS, "")
     )
     assert _live_leg_3().timings == {
         "dispatch_s": 3.81,
@@ -1470,25 +1490,60 @@ def _runtime_fit_lines(start: datetime) -> list[re.Match]:
     return [m for m in map(_FIT_LINE.search, stdout.splitlines()) if m]
 
 
-def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
+def _published_window(api_base: str, served_model: str) -> int:
+    """The window the server behind ``api_base`` publishes for ``served_model``."""
+    service = urlparse(api_base)
+    models = json.loads(
+        _kubectl(
+            "get",
+            "--raw",
+            f"/api/v1/namespaces/{NAMESPACE}/services/{service.hostname}:"
+            f"{service.port}/proxy/v1/models",
+        )
+    )
+    (window,) = [m["max_model_len"] for m in models["data"] if m["id"] == served_model]
+    return window
+
+
+def _started_window(api_base: str) -> int:
+    """The ``--max-model-len`` the Deployment behind ``api_base`` starts with."""
+    deployment = json.loads(
+        _kubectl("get", "deploy", urlparse(api_base).hostname, "-o", "json")
+    )
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    argv = container.get("command", []) + container.get("args", [])
+    return int(argv[argv.index("--max-model-len") + 1])
+
+
+def test_a_pro_summary_of_hits_overflowing_its_model_is_fitted_to_its_window(
     phoenix_client_session,
 ):
     """A pro tenant's text summary enters on the auto alias, which the router
-    serves from pro-reasoning: the teacher, behind its own Envoy cluster. The
-    threaded hits overflow the teacher's window, so the summarizer keeps the
-    leading ones that fit it, and the request the teacher answers - its prompt
-    tokens as the router logs them from the completion - fits the window with
-    the completion the summarizer reserves."""
+    serves from pro-reasoning, answered by the model the deployed routing binds
+    it to: the teacher where it serves, the student where the teacher runs only
+    for optimization. The summarizer fits the threaded hits to that model's
+    window: they overflow it, so it keeps the leading ones that fit, and the
+    request the router logs - its prompt tokens from the completion - fits the
+    window with the completion the summarizer reserves."""
     llm_config = json.loads(_deployed_configmap("cogniverse-config", "config.json"))[
         "llm_config"
     ]
-    teacher, primary = llm_config["teacher"], llm_config["primary"]
-    window, reserved = teacher["context_window"], primary["max_tokens"]
-    allowance = window - reserved - ROUTED_PROMPT_MARGIN_TOKENS
+    primary = llm_config["primary"]
     routing = _deployed_routing()
     policy = _router_policy()
+    pro_served = routing.served_model_by_catalog["pro-reasoning"]
+    (pro,) = [
+        llm_config[role]
+        for role in ("primary", "teacher")
+        if llm_config[role]["model"].split("/", 1)[1] == pro_served
+    ]
+    window, reserved = (
+        _published_window(pro["api_base"], pro_served),
+        primary["max_tokens"],
+    )
+    allowance = window - reserved - ROUTED_PROMPT_MARGIN_TOKENS
     hits = json.loads(OVERFLOWING_HITS.read_text())
-    assert (window, reserved, allowance, len(hits)) == (4096, 1000, 3064, 10)
+    assert (window, reserved, len(hits)) == (_started_window(pro["api_base"]), 1000, 10)
 
     tenant_id = unique_id("prosummary")
     register_tenant_and_wait(tenant_id)
@@ -1540,14 +1595,14 @@ def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
         end,
         {routing.served_model_by_catalog["pro-reasoning"]},
     )
-    assert served == {teacher["model"].split("/", 1)[1]}
+    assert served == {routing.served_model_by_catalog["pro-reasoning"]}
 
-    [fit] = [m for m in _runtime_fit_lines(start) if m["model"] == teacher["model"]]
+    [fit] = [m for m in _runtime_fit_lines(start) if m["model"] == pro["model"]]
     kept, cut, counted = int(fit["kept"]), int(fit["cut"]), int(fit["tokens"])
-    assert (int(fit["total"]), fit["model"]) == (10, teacher["model"])
+    assert (int(fit["total"]), fit["model"]) == (10, pro["model"])
     assert kept < 10
     assert counted <= allowance
-    # The teacher reports the prompt it was sent, with the router's reasoning
+    # The pro model reports the prompt it was sent, with the router's reasoning
     # switch the count leaves to the margin.
     assert 0 <= prompt_tokens - counted <= ROUTED_PROMPT_MARGIN_TOKENS
     assert prompt_tokens + reserved <= window
@@ -1558,6 +1613,7 @@ def test_a_pro_summary_of_hits_overflowing_the_teacher_is_fitted_to_its_window(
                 "request_id": request_id,
                 "decision": decision,
                 "cluster": envoy[request_id].cluster,
+                "model": pro["model"],
                 "kept_whole": kept,
                 "cut_chars": cut,
                 "counted_tokens": counted,

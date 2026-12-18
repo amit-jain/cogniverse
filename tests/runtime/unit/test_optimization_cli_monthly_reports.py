@@ -13,6 +13,8 @@ import pytest
 
 from cogniverse_runtime import optimization_cli as cli
 
+SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
+
 pytestmark = pytest.mark.unit
 
 
@@ -349,13 +351,14 @@ def _make_span_specs(
 
 
 def _install_monthly_reports_tenant_manager(monkeypatch, *, org_id, tenant_ids):
+    schema_loaders = []
     monkeypatch.setattr(
         "cogniverse_foundation.config.utils.create_default_config_manager",
         lambda: SimpleNamespace(name="config_manager"),
     )
     monkeypatch.setattr(
         "cogniverse_runtime.admin.tenant_manager.set_schema_loader",
-        lambda loader: None,
+        schema_loaders.append,
     )
     monkeypatch.setattr(
         "cogniverse_runtime.admin.tenant_manager.set_config_manager",
@@ -384,6 +387,7 @@ def _install_monthly_reports_tenant_manager(monkeypatch, *, org_id, tenant_ids):
         "cogniverse_runtime.admin.tenant_manager.list_tenants_for_org_internal",
         _list_tenants_for_org_internal,
     )
+    return schema_loaders
 
 
 def _make_monthly_reports_environment(monkeypatch, row_specs):
@@ -434,6 +438,7 @@ async def test_monthly_reports_surfaces_phoenix_outages(monkeypatch, tmp_path):
     result = await cli.run_monthly_reports(
         output_dir=str(tmp_path / "reports"),
         lookback_hours=1.0,
+        schemas_dir=SCHEMAS_DIR,
     )
 
     assert result["failed"] == tenant_ids
@@ -447,7 +452,7 @@ async def test_monthly_reports_surfaces_phoenix_outages(monkeypatch, tmp_path):
 async def test_monthly_reports_pins_exact_span_columns(monkeypatch, tmp_path):
     org_id = "monthly_rep_org"
     tenant_ids = [f"{org_id}:prod"]
-    _install_monthly_reports_tenant_manager(
+    schema_loaders = _install_monthly_reports_tenant_manager(
         monkeypatch,
         org_id=org_id,
         tenant_ids=tenant_ids,
@@ -466,6 +471,7 @@ async def test_monthly_reports_pins_exact_span_columns(monkeypatch, tmp_path):
     result = await cli.run_monthly_reports(
         output_dir=str(tmp_path / "reports"),
         lookback_hours=1.0,
+        schemas_dir=SCHEMAS_DIR,
     )
 
     assert result["summary"]["perf_tenants_with_data"] == 1
@@ -480,6 +486,7 @@ async def test_monthly_reports_pins_exact_span_columns(monkeypatch, tmp_path):
         "end_time",
         "status_code",
     )
+    assert [loader.base_path for loader in schema_loaders] == [SCHEMAS_DIR]
 
 
 @pytest.mark.asyncio
@@ -505,6 +512,7 @@ async def test_monthly_reports_streams_each_page_once(monkeypatch, tmp_path):
     result = await cli.run_monthly_reports(
         output_dir=str(tmp_path / "reports"),
         lookback_hours=1.0,
+        schemas_dir=SCHEMAS_DIR,
     )
 
     perf_path = Path(result["files_written"][1])
@@ -558,6 +566,7 @@ async def test_monthly_reports_bounds_retained_span_rows(
     result = await cli.run_monthly_reports(
         output_dir=str(tmp_path / "reports"),
         lookback_hours=1.0,
+        schemas_dir=SCHEMAS_DIR,
     )
 
     perf_path = Path(result["files_written"][1])
@@ -594,6 +603,7 @@ async def test_monthly_reports_preserves_exact_values_under_small_input(
     result = await cli.run_monthly_reports(
         output_dir=str(tmp_path / "reports"),
         lookback_hours=1.0,
+        schemas_dir=SCHEMAS_DIR,
     )
 
     perf_path = Path(result["files_written"][1])

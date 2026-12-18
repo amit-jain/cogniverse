@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from cogniverse_agents.inference.rlm_inference import RLMInference, route_rlm_endpoint
 from cogniverse_agents.wiki.wiki_schema import (
+    WIKI_ORIGIN_FILED,
+    WIKI_ORIGIN_SAVED,
     WikiIndex,
     WikiPage,
     generate_slug,
@@ -30,9 +32,11 @@ logger = logging.getLogger(__name__)
 _WIKI_NAMESPACE = "wiki_content"
 _WIKI_BASE_SCHEMA = "wiki_pages"
 
-_AUTO_FILE_AGENTS = {"detailed_report_agent", "deep_research_agent"}
 _CONTENT_SEPARATOR = "\n\n---\n\n"
 _MAX_CAS_ATTEMPTS = 6
+# Seconds Vespa gets to enumerate a tenant's pages, a query with no rank
+# profile to declare a budget.
+_LIST_PAGES_TIMEOUT_S = 10.0
 
 # Serialize a topic's read-merge-write per (tenant, doc_id). Two concurrent
 # save_session calls for the same tenant+entity would otherwise both read the
@@ -103,19 +107,6 @@ class WikiManager:
     # Public API
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _should_auto_file(
-        entities: List[str], agent_name: str, turn_count: int
-    ) -> bool:
-        """Return True when this interaction is substantial enough to auto-file."""
-        if len(entities) >= 3:
-            return True
-        if agent_name in _AUTO_FILE_AGENTS:
-            return True
-        if turn_count >= 4:
-            return True
-        return False
-
     def save_session(
         self,
         query: str,
@@ -124,7 +115,7 @@ class WikiManager:
         agent_name: str,
         sources: Optional[List[str]] = None,
     ) -> WikiPage:
-        """Persist an agent interaction as a session wiki page.
+        """Persist an interaction saved on purpose as a session wiki page.
 
         For each entity, a topic page is upserted and its doc_id collected as a
         cross-reference on the session page.
@@ -172,6 +163,7 @@ class WikiManager:
         session = WikiPage(
             tenant_id=self._tenant_id,
             page_type="session",
+            origin=WIKI_ORIGIN_SAVED,
             title=f"Session — {query[:60]}",
             content=response,
             entities=entities,
@@ -195,6 +187,38 @@ class WikiManager:
             ) from exc
         return session
 
+    def file_answer(
+        self, query: str, answer: str, sources: List[str], agent_name: str
+    ) -> WikiPage:
+        """File the answer a reply gave to ``query`` as the one session page
+        that question has, with the items the answer cites as its sources.
+        Filing the same question again replaces that page. No topic page is
+        written.
+
+        Returns the filed session WikiPage.
+        """
+        session = WikiPage(
+            tenant_id=self._tenant_id,
+            page_type="session",
+            origin=WIKI_ORIGIN_FILED,
+            title=f"Session — {query[:60]}",
+            content=answer,
+            entities=[],
+            sources=sources,
+            cross_references=[],
+            query=query,
+            agent_used=agent_name,
+        )
+        self._feed_page(session, self._generate_embedding(answer))
+        try:
+            self._rebuild_index()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Wiki session page {session.doc_id} was filed but the index "
+                f"rebuild failed (index will self-heal on the next save): {exc}"
+            ) from exc
+        return session
+
     def search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
         """Full-text search over wiki pages.
 
@@ -205,9 +229,9 @@ class WikiManager:
         query_vec = np.asarray(
             self._generate_embedding(query, is_query=True), dtype=np.float32
         )
-        # ``hybrid`` combines closeness(embedding) with bm25(title/content).
-        # A backend failure raises — flattening it to [] made an outage
-        # indistinguishable from a wiki with no matching pages.
+        # Ranked by the wiki profile's default_ranking. A backend failure
+        # raises — flattening it to [] made an outage indistinguishable from a
+        # wiki with no matching pages.
         with leased_backend(self._resolve_backend) as backend:
             results = backend.search(
                 {
@@ -215,7 +239,6 @@ class WikiManager:
                     "type": "wiki",
                     "top_k": top_k,
                     "tenant_id": self._tenant_id,
-                    "strategy": "hybrid",
                     "query_embeddings": query_vec,
                 }
             )
@@ -229,6 +252,7 @@ class WikiManager:
                     "title": doc.metadata.get("title", ""),
                     "content": doc.text_content or "",
                     "page_type": doc.metadata.get("page_type", ""),
+                    "origin": doc.metadata.get("origin", ""),
                     "score": r.score,
                 }
             )
@@ -409,7 +433,11 @@ class WikiManager:
             return self._upsert_topic(entity, new_content, sources, doc_id)
 
     def _upsert_topic(
-        self, entity: str, new_content: str, sources: List[str], doc_id: str
+        self,
+        entity: str,
+        new_content: str,
+        sources: List[str],
+        doc_id: str,
     ) -> WikiPage:
         """Read-merge-write body of ``_get_or_create_topic``, retried until the
         test-and-set applies against the state the merge was built from."""
@@ -442,6 +470,7 @@ class WikiManager:
             page = WikiPage(
                 tenant_id=self._tenant_id,
                 page_type="topic",
+                origin=WIKI_ORIGIN_SAVED,
                 title=entity,
                 content=new_content,
                 entities=[entity],
@@ -478,6 +507,7 @@ class WikiManager:
         page = WikiPage(
             tenant_id=self._tenant_id,
             page_type="topic",
+            origin=WIKI_ORIGIN_SAVED,
             title=entity,
             content=merged_content,
             entities=[entity],
@@ -575,7 +605,12 @@ class WikiManager:
             "ranking": "unranked",
             "model.restrict": self._schema_name,
         }
-        resp = vespa_search_post(endpoint, body, 15)
+        resp = vespa_search_post(
+            endpoint,
+            body,
+            timeout_s=_LIST_PAGES_TIMEOUT_S,
+            correlation_id=f"wiki_manager:{self._tenant_id}",
+        )
         if resp.status_code != 200:
             raise RuntimeError(
                 f"Wiki page enumeration failed ({resp.status_code}): {resp.text[:200]}"

@@ -44,13 +44,13 @@ graph TB
         RUNTIME["<span style='color:#000'>Runtime (FastAPI)<br/>container :8000<br/>host :28000</span>"]
         WEB["<span style='color:#000'>Web client (Node)<br/>container :4000<br/>host :28400</span>"]
         PHOENIX["<span style='color:#000'>Phoenix (Arize)<br/>container :6006, OTLP gRPC :4317<br/>host :26006, :4317</span>"]
-        OLLAMA["<span style='color:#000'>Ollama<br/>:11434</span>"]
+        LLM["<span style='color:#000'>vLLM student (gemma-4-e4b-it)<br/>container :8000<br/>host :29010</span>"]
     end
 
     RUNTIME -->|"Query/Ingest"| VESPA
     RUNTIME -->|"Telemetry (OTLP gRPC :4317)"| PHOENIX
     WEB -->|"AG-UI runs, admin API"| RUNTIME
-    RUNTIME -->|"LLM inference"| OLLAMA
+    RUNTIME -->|"LLM inference"| LLM
 
     USER(("<span style='color:#000'>User</span>")) --> WEB
     USER --> RUNTIME
@@ -59,15 +59,14 @@ graph TB
     style RUNTIME fill:#a5d6a7,stroke:#388e3c,color:#000
     style WEB fill:#ffcc80,stroke:#ef6c00,color:#000
     style PHOENIX fill:#ce93d8,stroke:#7b1fa2,color:#000
-    style OLLAMA fill:#ffcc80,stroke:#ef6c00,color:#000
+    style LLM fill:#ffcc80,stroke:#ef6c00,color:#000
 ```
 
-Runtime, the web client, and Phoenix each listen on the port shown above
-*inside* their container. `cogniverse up` creates the k3d cluster with a
+Runtime, the web client, Phoenix and the vLLM student each listen on the port
+shown above *inside* their container. `cogniverse up` creates the k3d cluster with a
 host-port mapping per service (`libs/cli/cogniverse_cli/cluster.py`
 `DEFAULT_PORTS`), so from your host machine you reach them on different,
-higher-numbered ports. Vespa and Ollama's host ports match their
-container ports. There is no separate OTel Collector — Runtime exports
+higher-numbered ports. Vespa's host ports match its container ports. There is no separate OTel Collector — Runtime exports
 spans directly to Phoenix's built-in OTLP gRPC receiver on `:4317`.
 
 ### Port Reference
@@ -83,7 +82,7 @@ All commands below assume the stack is running via `cogniverse up` (k3d) and use
 | **Web client** | 28400 | The Cogniverse UI — container port 4000 | `curl http://localhost:28400/healthz` |
 | **Phoenix** | 26006 | Evaluation & observability UI — container port 6006 | — |
 | **Phoenix** | 4317 | OTLP gRPC span receiver (Runtime sends telemetry here directly) | — |
-| **Ollama** | 11434 | Local LLM inference | `curl http://localhost:11434/api/tags` |
+| **vLLM student** | 29010 | Chat LLM inference (`google/gemma-4-e4b-it`) — container port 8000 | `curl http://localhost:29010/health` |
 | **Argo** | 2746 | Argo Workflows API (optimization CronWorkflows) | — |
 
 Tenant management is not a separate service in the k3d stack — it's
@@ -212,6 +211,7 @@ curl -X POST http://localhost:9000/admin/tenants \
 | `video_colpali_smol500_mv_frame` | Tomoro ColQwen3 | 320d (multi-vector, 1024 patches) | Frame-based | per-frame |
 | `video_colqwen_omni_mv_chunk_30s` | Tomoro ColQwen3 | 320d (multi-vector, 1024 patches) | Chunk-based | 30s |
 | `video_embeddinggemma2_sv_chunk_6s` | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768d (single-vector) | Chunk-based, 1 fps frames plus audio | 6s |
+| `video_embeddinggemma2_sv_chunk_30s` | EmbeddingGemma 2 (`google/embeddinggemma-2`) | 768 sign bits (single-vector, 96 bytes) | Chunk-based, 1 fps frames | 30s |
 
 **Key distinctions:**
 - **Tomoro ColQwen3** — multi-vector patch embeddings (1024 patches per frame/chunk), matched via MaxSim
@@ -415,7 +415,7 @@ The routing system uses a DSPy-powered decision pipeline with an A2A agent archi
 
 ### Full Agent Roster
 
-The system ships 23 agents (`configs/config.json` `agents.*`); most run
+The system ships 25 agents (`configs/config.json` `agents.*`); most run
 in-process inside the unified Runtime and share port 8000 internally
 (`28000` on the host under `cogniverse up`). See
 [Agents Module](../modules/agents.md) for full architecture detail.
@@ -435,6 +435,8 @@ in-process inside the unified Runtime and share port 8000 internally
 | Agent | Port | Purpose |
 |-------|------|---------|
 | `search_agent` | 8002 | Multi-modal Vespa retrieval with DSPy query rewriting and RRF ensemble fusion |
+| `code_search_agent` | 8002 | Code search over the tenant's code files (`SearchAgent`) |
+| `wiki_search_agent` | 8002 | Wiki search over the tenant's wiki pages (`SearchAgent`) |
 | `image_search_agent` | 8006 | ColPali multi-vector image similarity search, semantic/hybrid modes |
 | `document_agent` | 8008 | Dual-strategy document search: ColPali visual, ColBERT/BM25 text, or hybrid |
 | `text_analysis_agent` | 8003 | Runtime-configurable DSPy sentiment/summary/entity analysis |
@@ -813,16 +815,15 @@ Conversation history is maintained via Mem0 across sessions. The gateway runs in
 
 ## 12. Wiki Knowledge Base
 
-The wiki automatically saves substantial agent interactions as searchable pages in Vespa. It requires no configuration — a per-tenant `wiki_pages_<tenant>` schema is deployed automatically on that tenant's first wiki access.
+The wiki keeps saved interactions and filed answers as searchable pages in Vespa. It requires no configuration — a per-tenant `wiki_pages_<tenant>` schema is deployed automatically on that tenant's first wiki access.
 
 ### Auto-Filing Triggers
 
-Interactions are automatically saved to the wiki when:
-- The response contains 3+ extracted entities
-- The agent is `detailed_report_agent` or `deep_research_agent`
-- The conversation spans 4+ turns
+A reply's written answer is filed in the wiki when:
+- It was written from cited items and leaves no part of the request unanswered
+- Every sentence is supported by an item it cites, as judged by the router service
 
-An orchestrated run counts as one interaction, with the entities and agents of its steps: it is saved once, after it finishes, and only when it succeeded.
+A question has one filed page, replaced when the question is answered again.
 
 ### REST API
 

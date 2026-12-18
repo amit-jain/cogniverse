@@ -52,12 +52,10 @@ _AGENTS_CLOSURE = {
     "cogniverse-core",
     "cogniverse-synthetic",
     "cogniverse-vespa",
+    "cogniverse-evaluation",
     "cogniverse-agents",
 }
-_APP_CLOSURE = _AGENTS_CLOSURE | {
-    "cogniverse-evaluation",
-    "cogniverse-telemetry-phoenix",
-}
+_APP_CLOSURE = _AGENTS_CLOSURE | {"cogniverse-telemetry-phoenix"}
 BASE_CLOSURES = {
     "cogniverse-agents": _AGENTS_CLOSURE,
     "cogniverse-runtime": _APP_CLOSURE | {"cogniverse-runtime"},
@@ -416,11 +414,11 @@ def _installed_file_mismatches(site_packages: Path, wheel: Path) -> list[str]:
 
 def test_the_readmes_document_the_installs_the_clean_install_runs():
     assert _documented_pip_target("cogniverse-agents") == "cogniverse-agents"
-    assert _documented_pip_target("cogniverse-runtime") == "cogniverse-runtime[vespa]"
+    assert _documented_pip_target("cogniverse-runtime") == "cogniverse-runtime"
     assert _documented_uv_install("cogniverse-agents") == ([], "cogniverse-agents")
     assert _documented_uv_install("cogniverse-runtime") == (
         [],
-        "cogniverse-runtime[vespa]",
+        "cogniverse-runtime",
     )
     for root in ("cogniverse-runtime",):
         assert "--prerelease" not in _readme(root), root

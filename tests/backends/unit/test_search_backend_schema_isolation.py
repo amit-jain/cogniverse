@@ -118,11 +118,10 @@ def test_tenant_profiles_and_defaults_override_same_named_global_entries(
                 "shared": {
                     "type": "wiki",
                     "schema_name": "global_wiki",
+                    "default_ranking": "global_rank",
                 }
             },
-            "default_profiles": {
-                "wiki": {"profile": "shared", "strategy": "global_rank"}
-            },
+            "default_profiles": {"wiki": {"profile": "shared"}},
         },
         config_manager=MagicMock(),
         enable_connection_pool=False,
@@ -147,9 +146,10 @@ def test_tenant_profiles_and_defaults_override_same_named_global_entries(
                 "shared": {
                     "type": "wiki",
                     "schema_name": "tenant_wiki",
+                    "default_ranking": "tenant_rank",
                 }
             },
-            {"wiki": {"profile": "shared", "strategy": "tenant_rank"}},
+            {"wiki": {"profile": "shared"}},
             None,
         ),
     )
@@ -204,9 +204,7 @@ def test_search_raises_when_the_tenant_schema_is_not_deployed(monkeypatch):
                     "schema_name": "global_wiki",
                 }
             },
-            "default_profiles": {
-                "wiki": {"profile": "shared", "strategy": "global_rank"}
-            },
+            "default_profiles": {"wiki": {"profile": "shared"}},
         },
         config_manager=MagicMock(),
         enable_connection_pool=False,
@@ -223,7 +221,7 @@ def test_search_raises_when_the_tenant_schema_is_not_deployed(monkeypatch):
                     "schema_name": "tenant_wiki",
                 }
             },
-            {"wiki": {"profile": "shared", "strategy": "tenant_rank"}},
+            {"wiki": {"profile": "shared"}},
             None,
         ),
     )
@@ -274,9 +272,7 @@ def test_search_raises_when_tenant_schema_lookup_fails(monkeypatch):
                     "schema_name": "global_wiki",
                 }
             },
-            "default_profiles": {
-                "wiki": {"profile": "shared", "strategy": "global_rank"}
-            },
+            "default_profiles": {"wiki": {"profile": "shared"}},
         },
         config_manager=MagicMock(),
         enable_connection_pool=False,
@@ -293,7 +289,7 @@ def test_search_raises_when_tenant_schema_lookup_fails(monkeypatch):
                     "schema_name": "tenant_wiki",
                 }
             },
-            {"wiki": {"profile": "shared", "strategy": "tenant_rank"}},
+            {"wiki": {"profile": "shared"}},
             None,
         ),
     )

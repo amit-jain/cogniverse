@@ -37,7 +37,7 @@ class TestTextAnalysisAgent:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -73,7 +73,7 @@ class TestTextAnalysisAgent:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         agent = TextAnalysisAgent(
             tenant_id="acme:acme", config_manager=config_manager_memory
@@ -84,19 +84,18 @@ class TestTextAnalysisAgent:
         registry = MagicMock()
         registry.get_active_adapter.return_value = adapter
 
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry", return_value=registry
-        ):
+        with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
             assert agent._active_adapter_model() == "entity_sft_v3"
         registry.get_active_adapter.assert_called_once_with(
             agent.tenant_id, "entity_extraction"
         )
 
-        # No active adapter → base model.
+        # No active adapter → base model, once the cached answer has expired.
+        from cogniverse_agents import adapter_loader
+
+        adapter_loader._RESOLVER = adapter_loader.ActiveAdapterResolver()
         registry.get_active_adapter.return_value = None
-        with patch(
-            "cogniverse_finetuning.registry.AdapterRegistry", return_value=registry
-        ):
+        with patch("cogniverse_core.adapters.AdapterRegistry", return_value=registry):
             assert agent._active_adapter_model() is None
 
     def test_initialization_without_tenant_id_raises_error(self, config_manager_memory):
@@ -107,6 +106,7 @@ class TestTextAnalysisAgent:
         with pytest.raises(ValueError, match="tenant_id is required"):
             TextAnalysisAgent(tenant_id=None, config_manager=config_manager_memory)
 
+    @pytest.mark.usefixtures("adapter_registry_without_adapters")
     @patch("cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.register_signature")
     @patch(
         "cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.initialize_dynamic_dspy"
@@ -123,7 +123,7 @@ class TestTextAnalysisAgent:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -156,6 +156,7 @@ class TestTextAnalysisAgent:
                 text="Test text", analysis_type="summary"
             )
 
+    @pytest.mark.usefixtures("adapter_registry_without_adapters")
     @patch("cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.register_signature")
     @patch(
         "cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.initialize_dynamic_dspy"
@@ -190,6 +191,7 @@ class TestTextAnalysisAgent:
         # float("high") would raise ValueError and 500 the /analyze route.
         assert result["confidence"] == 0.9
 
+    @pytest.mark.usefixtures("adapter_registry_without_adapters")
     @patch("cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.register_signature")
     @patch(
         "cogniverse_agents.text_analysis_agent.DynamicDSPyMixin.initialize_dynamic_dspy"
@@ -210,7 +212,7 @@ class TestTextAnalysisAgent:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         agent = TextAnalysisAgent(
             tenant_id="test_tenant", config_manager=config_manager_memory
@@ -248,7 +250,7 @@ class TestTextAnalysisAgent:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -345,7 +347,7 @@ class TestTextAnalysisEndpoints:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -383,7 +385,7 @@ class TestTextAnalysisEndpoints:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -419,7 +421,7 @@ class TestTextAnalysisEndpoints:
         mock_config = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         mock_get_config.return_value = mock_config
 
@@ -458,7 +460,7 @@ class TestTextAnalysisEndpoints:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
 
         with TestClient(app, raise_server_exceptions=False) as client:
@@ -527,7 +529,7 @@ class TestTextAnalysisEndpoints:
         mock_get_config.return_value = {
             "text_analysis_port": 8005,
             "llm_model": "gpt-4",
-            "llm_base_url": "http://localhost:11434",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000",
         }
         custom_config = AgentConfig(
             agent_name="text_analysis_agent",

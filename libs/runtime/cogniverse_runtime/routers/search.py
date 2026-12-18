@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 from typing import Any, Dict, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,10 +12,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from cogniverse_agents.search.service import SearchService
 from cogniverse_agents.search.vespa_query import VespaSearchDegraded
-from cogniverse_core.common.tenant_utils import (
-    assert_tenant_exists,
-    require_tenant_id,
-)
+from cogniverse_core.common.tenant_utils import require_tenant_id
+from cogniverse_core.common.utils.circuit_breaker import CircuitOpenError
 from cogniverse_core.query.encoders import (
     EncoderNotConfiguredError,
     EncoderUnavailableError,
@@ -22,19 +21,23 @@ from cogniverse_core.query.encoders import (
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.utils import get_config, resolve_default_profile
 from cogniverse_foundation.telemetry.manager import get_telemetry_manager
+from cogniverse_runtime.admin.tenant_manager import assert_tenant_exists
 from cogniverse_runtime.http_errors import (
     failure_body,
     failure_response,
     query_encoder_failure,
     record_failure,
+    search_timed_out_failure,
 )
 from cogniverse_sdk.interfaces.schema_loader import SchemaLoader
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
+SEARCH_UNAVAILABLE = "search_unavailable"
 SEARCH_DEGRADED = "search_degraded"
 INVALID_SEARCH_REQUEST = "invalid_search_request"
 SEARCH_FAILED = "search_failed"
@@ -51,6 +54,24 @@ def _search_failure(
     if isinstance(exc, (EncoderNotConfiguredError, EncoderUnavailableError)):
         record_failure(exc, "query_encoder")
         return query_encoder_failure(exc, profile=profile, strategy=strategy)
+    if isinstance(exc, SearchTimedOut):
+        return 504, search_timed_out_failure(exc, profile=profile), None
+    if isinstance(exc, CircuitOpenError):
+        record_failure(exc, SEARCH_UNAVAILABLE)
+        retry_after = max(1, math.ceil(exc.retry_after_s))
+        return (
+            503,
+            failure_body(
+                SEARCH_UNAVAILABLE,
+                f"The search backend failed repeatedly and is not being called; "
+                f"retry after {retry_after}s.",
+                exc,
+                profile=profile,
+                strategy=strategy,
+                retry_after_s=retry_after,
+            ),
+            {"Retry-After": str(retry_after)},
+        )
     if isinstance(exc, VespaSearchDegraded):
         # A Vespa soft-timeout / partial coverage is transient: 503, retry.
         record_failure(exc, SEARCH_DEGRADED)
@@ -133,7 +154,8 @@ class SearchRequest(BaseModel):
 
     query: str = Field(..., min_length=1)
     profile: Optional[str] = None
-    strategy: Optional[str] = "default"
+    # None searches with the profile's own default rank profile.
+    strategy: Optional[str] = None
     result_granularity: Optional[Literal["source", "segment"]] = None
     # Bounded like the graph search route: a negative value reached Vespa as
     # hits=<0 (backend 400 -> customer 500) and an unbounded one is a
@@ -307,7 +329,7 @@ async def search(
                             "data": {
                                 "query": request.query,
                                 "profile": profile,
-                                "strategy": request.strategy,
+                                "strategy": results.ranking_strategy,
                                 "results_count": len(results),
                                 "results": [r.to_dict() for r in results],
                                 "source_search_incomplete": (
@@ -354,7 +376,7 @@ async def search(
                 return SearchResponse(
                     query=request.query,
                     profile=profile,
-                    strategy=request.strategy,
+                    strategy=results.ranking_strategy,
                     results_count=len(results),
                     results=[r.to_dict() for r in results],
                     source_search_incomplete=results.source_search_incomplete,
@@ -427,7 +449,9 @@ async def list_profiles(
     user-facing display. Detailed config (pipeline, strategies, schema
     internals) is admin-only via GET /admin/profiles.
     """
-    from cogniverse_agents.profile_selection_agent import servable_tenant_profiles
+    from cogniverse_synthetic.utils.profile_servability import (
+        servable_tenant_profiles,
+    )
 
     # Config store + schema registry reads; keep both off the event loop.
     servable = await asyncio.to_thread(

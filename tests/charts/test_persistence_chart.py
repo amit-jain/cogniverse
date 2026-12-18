@@ -97,7 +97,13 @@ def _inference_pod_specs(docs: list[dict]) -> dict[str, dict]:
 
 # Default-enabled inference services that load Hub weights. GLiNER serves an
 # ONNX export baked into its image, so it has nothing to warm.
-_WARMED_BY_DEFAULT = {"colbert_pylate", "denseon", "vllm_asr", "vllm_llm_teacher"}
+_WARMED_BY_DEFAULT = {
+    "colbert_pylate",
+    "denseon",
+    "vllm_asr",
+    "vllm_llm_student",
+    "vllm_llm_teacher",
+}
 
 
 def _warm_containers(docs: list[dict]) -> dict[str, dict]:

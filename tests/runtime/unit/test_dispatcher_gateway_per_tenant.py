@@ -17,7 +17,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from tests.utils.stub_search import memory_config_manager
 
 # Per-tenant thresholds the fake artifact store hands back.
 _TENANT_THRESHOLD = {"acme:acme": 0.11, "globex:globex": 0.87}
@@ -46,15 +48,14 @@ def dispatcher(monkeypatch):
     monkeypatch.setattr(gw.GatewayAgent, "__init__", _init)
     monkeypatch.setattr(gw.GatewayAgent, "_load_artifact", _load, raising=False)
 
-    from cogniverse_foundation.config.unified_config import RoutingConfigUnified
-
     d = object.__new__(AgentDispatcher)
     d._resolve_gliner_url = lambda *a, **k: None
-    # Default routing config (its GLiNER defaults match GatewayDeps, so seeding
-    # leaves these tenants' behavior unchanged); a test may override this.
-    d._config_manager = SimpleNamespace(
-        get_routing_config=lambda tid: RoutingConfigUnified(tenant_id=tid)
-    )
+    # The production ConfigManager over an in-memory store: default routing
+    # configs (their GLiNER defaults match GatewayDeps, so seeding leaves these
+    # tenants' behavior unchanged) and no servable profiles; a test may store
+    # a tenant's routing config.
+    d._config_manager = memory_config_manager()
+    d._config_manager.set_system_config(SystemConfig(inference_service_urls={}))
     return d, sentinel_tm
 
 
@@ -80,14 +81,15 @@ async def test_gateway_seeds_gliner_config_from_routing_config(dispatcher):
     from cogniverse_foundation.config.unified_config import RoutingConfigUnified
 
     d, _ = dispatcher
-    d._config_manager = SimpleNamespace(
-        get_routing_config=lambda tid: RoutingConfigUnified(
-            tenant_id=tid,
+    d._config_manager.set_routing_config(
+        RoutingConfigUnified(
+            tenant_id="acme:acme",
             gliner_model="acme/custom-gliner",
             gliner_threshold=0.55,
             gliner_device="cuda",
             enable_fast_path=False,
-        )
+        ),
+        tenant_id="acme:acme",
     )
 
     agent = await d._get_or_build_gateway_agent("acme:acme")
@@ -112,10 +114,11 @@ async def test_fast_path_threshold_seeded_from_config_without_artifact(
     monkeypatch.setattr(
         gw.GatewayAgent, "_load_artifact", lambda self: None, raising=False
     )
-    d._config_manager = SimpleNamespace(
-        get_routing_config=lambda tid: RoutingConfigUnified(
-            tenant_id=tid, fast_path_confidence_threshold=0.65
-        )
+    d._config_manager.set_routing_config(
+        RoutingConfigUnified(
+            tenant_id="noartifact:noartifact", fast_path_confidence_threshold=0.65
+        ),
+        tenant_id="noartifact:noartifact",
     )
 
     agent = await d._get_or_build_gateway_agent("noartifact:noartifact")

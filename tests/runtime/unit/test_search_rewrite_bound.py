@@ -54,6 +54,7 @@ from cogniverse_foundation.config.routed_lm import UpstreamUnavailable
 from cogniverse_foundation.config.semantic_router import create_routed_lm
 from cogniverse_foundation.config.unified_config import (
     LLMEndpointConfig,
+    RoutingConfigUnified,
     SemanticRouterConfig,
 )
 from cogniverse_foundation.telemetry.span_contract import (
@@ -119,6 +120,11 @@ def _dispatcher(budget_s=_TEST_BUDGET_S):
     store = InMemoryConfigStore()
     store.initialize()
     config_manager = ConfigManager(store=store)
+    # These pin the rewrite when the tenant runs it.
+    config_manager.set_routing_config(
+        RoutingConfigUnified(tenant_id=_TENANT, search_query_rewrite=True),
+        tenant_id=_TENANT,
+    )
 
     with (
         patch("cogniverse_core.query.encoders.QueryEncoderFactory"),

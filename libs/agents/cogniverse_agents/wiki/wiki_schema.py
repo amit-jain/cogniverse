@@ -2,6 +2,7 @@
 Wiki page dataclasses and index for the Cogniverse wiki knowledge layer.
 """
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -84,9 +85,23 @@ def _timestamp_digits() -> str:
     return now.strftime("%Y%m%d%H%M%S%f")
 
 
+def question_key(query: str) -> str:
+    """What makes two questions the same one: their words, whatever their
+    case and spacing."""
+    words = " ".join(query.casefold().split())
+    return hashlib.sha256(words.encode()).hexdigest()[:20]
+
+
 def _safe_tenant(tenant_id: str) -> str:
     """Replace colons with underscores so tenant_id is safe for doc_id use."""
     return tenant_id.replace(":", "_")
+
+
+# How a page's content reached the wiki: saved on purpose through the wiki's
+# save route, or filed by the dispatcher from a reply it sent.
+WIKI_ORIGIN_SAVED = "saved"
+WIKI_ORIGIN_FILED = "filed"
+WIKI_ORIGINS = (WIKI_ORIGIN_SAVED, WIKI_ORIGIN_FILED)
 
 
 @dataclass
@@ -95,6 +110,7 @@ class WikiPage:
 
     tenant_id: str
     page_type: str  # "topic" | "session"
+    origin: str  # one of WIKI_ORIGINS
     title: str
     content: str
     entities: list
@@ -108,6 +124,18 @@ class WikiPage:
     # Internal: store timestamp once at creation so doc_id stays stable
     _session_ts: str = field(default_factory=_timestamp_digits, repr=False)
 
+    def __post_init__(self) -> None:
+        if self.origin not in WIKI_ORIGINS:
+            raise ValueError(
+                f"wiki page origin must be one of {WIKI_ORIGINS}, got {self.origin!r}"
+            )
+        if (
+            self.page_type == "session"
+            and self.origin == WIKI_ORIGIN_FILED
+            and not (self.query or "").strip()
+        ):
+            raise ValueError("a filed wiki session page needs the question it answers")
+
     @property
     def slug(self) -> str:
         return generate_slug(self.title)
@@ -117,6 +145,8 @@ class WikiPage:
         safe = _safe_tenant(self.tenant_id)
         if self.page_type == "topic":
             return f"wiki_topic_{safe}_{self.slug}"
+        if self.origin == WIKI_ORIGIN_FILED:
+            return f"wiki_session_{safe}_q{question_key(self.query)}"
         return f"wiki_session_{safe}_{self._session_ts}"
 
     def to_document(self):
@@ -135,6 +165,7 @@ class WikiPage:
         metadata = {
             "tenant_id": self.tenant_id,
             "page_type": self.page_type,
+            "origin": self.origin,
             "slug": self.slug,
             "entities": json.dumps(self.entities),
             "sources": json.dumps(self.sources),

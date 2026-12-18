@@ -66,7 +66,7 @@ def real_dspy_lm(gemma_inference_endpoint):
     """Real DSPy LM against the endpoint provisioned by the session fixture.
 
     ``gemma_inference_endpoint`` (tests/agents/integration/conftest.py)
-    resolves the Modal Gemma service or the local test LM and exports the
+    resolves the exact Gemma endpoint (``tests/utils/hermetic_llm.py``) and exports the
     ``TEST_LLM_*`` env vars ``make_dspy_lm`` reads.
     """
     lm = make_dspy_lm()
@@ -754,10 +754,18 @@ class TestOrchestratorAgentIntegration:
             )
         )
 
-        # VALIDATE: 3-step plan created
-        assert len(result.plan_steps) == 3, (
-            f"Should create 3-step plan, got: {len(result.plan_steps)}"
+        # VALIDATE: the three planned steps, then the terminal search step the
+        # orchestrator appends when a plan has no execution agent.
+        assert len(result.plan_steps) == 4, (
+            f"Should create 4-step plan, got: {len(result.plan_steps)}"
         )
+        assert [step["agent_name"] for step in result.plan_steps] == [
+            "entity_extraction",
+            "query_enhancement",
+            "profile_selection",
+            "search",
+        ]
+        assert result.plan_steps[3]["depends_on"] == [0, 1, 2]
 
         # VALIDATE: Dependency structure is correct
         # Steps 0,1 parallel (no deps)
@@ -779,6 +787,7 @@ class TestOrchestratorAgentIntegration:
             "entity_extraction",
             "query_enhancement",
             "profile_selection",
+            "search",
         }
         assert _failed_steps(result) == {}
 
@@ -1106,8 +1115,15 @@ class TestOrchestratorComplexPatterns:
         assert "profile_selection" in result.agent_results
         assert "query_enhancement" in result.agent_results
 
-        # VALIDATE: All 3 agents attempted (no early termination)
-        assert len(result.agent_results) == 3
+        # VALIDATE: all three planned agents and the appended terminal search
+        # step were attempted (no early termination)
+        assert len(result.agent_results) == 4
+        assert set(result.agent_results) == {
+            "entity_extraction",
+            "profile_selection",
+            "query_enhancement",
+            "search",
+        }
 
         # VALIDATE: Execution continues despite cascade
         # Profile selection and query enhancement should succeed

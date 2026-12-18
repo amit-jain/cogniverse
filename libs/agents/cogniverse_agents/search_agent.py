@@ -26,7 +26,18 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import dspy
 import numpy as np
@@ -46,6 +57,10 @@ from cogniverse_core.query.encoders import (
     SharedQueryEncoder,
     build_query_encoder,
     query_encoder_identity,
+)
+from cogniverse_core.query.serving_pause import (
+    ServingPausedError,
+    current_serving_pause,
 )
 from cogniverse_core.registries.backend_registry import (
     get_backend_registry,
@@ -70,6 +85,7 @@ from cogniverse_foundation.telemetry.span_contract import (
     current_span_id,
     record_search_io_on_current_span,
 )
+from cogniverse_sdk.document import resolve_result_granularity
 
 logger = logging.getLogger(__name__)
 
@@ -141,38 +157,95 @@ def needs_history_rewrite(query: str) -> bool:
     return any(word in FOLLOW_UP_REFERENCE_WORDS for word in words)
 
 
-class ConversationalQueryRewriteSignature(dspy.Signature):
-    """Rewrite a query that contains anaphoric references using conversation history."""
+HistoryReference = Literal["self_contained", "refers_back"]
+SELF_CONTAINED: HistoryReference = "self_contained"
+REFERS_BACK: HistoryReference = "refers_back"
 
-    query: str = dspy.InputField(
-        desc="Current query, may contain references like 'that', 'those', 'more', 'longer'"
+
+class HistoryReferenceSignature(dspy.Signature):
+    """Decide whether a search query refers back to an earlier turn of a conversation.
+
+    The query refers back only when it contains one of these, pointing at
+    something the query itself does not name:
+    - a pronoun: it, its, they, them, their, he, him, she, her;
+    - a demonstrative or selector: that, those, this one, these, the first one, the second one, the last one;
+    - a comparison or continuation: more, another, others, similar, longer, shorter, like that, the same;
+    - an ellipsis: a query that starts with "and", "what about" or "how about".
+
+    A pronoun whose noun is in the query itself does not refer back: in "What
+    is the man doing and what is he wearing?" he is the man, and in "Who is
+    standing there and what are they holding?" they is who.
+
+    A definite noun phrase does not refer back: "the man", "the people", "the
+    car", "the platform", "the video" describe what to look for in any video.
+
+    Every other query is self_contained, however short: a full question, a
+    keyword phrase, a single word, or a cut-off fragment like "a yellow t".
+    """
+
+    query: str = dspy.InputField(desc="The current search query")
+    refers_to_history: HistoryReference = dspy.OutputField(
+        desc="refers_back only if the query contains a reference listed above that points outside the query; otherwise self_contained"
     )
+
+
+class ConversationalQueryRewriteSignature(dspy.Signature):
+    """Resolve the references of a search query that refers back to the conversation.
+
+    Replace every reference with what it points at and keep the rest of the
+    query word for word.
+    - A reference to earlier results (those, them, these, that, more like
+      that, ones, others) stands for the subject the user was searching for:
+      the thing looked for, without command words such as "search for" or
+      "find", and with an earlier follow-up resolved through the turns before
+      it. After a search for "dog training clips", "shorter ones" becomes
+      "shorter dog training clips". Never use a result's filename or
+      description for it.
+    - A selector of one result (the first one, the second one, the last one)
+      stands for that result: replace it with the result's filename.
+    """
+
+    query: str = dspy.InputField(desc="The current search query")
     conversation_history: str = dspy.InputField(
-        desc="Recent conversation turns formatted as 'role: content' lines"
+        desc="Earlier conversation turns formatted as 'role: content' lines"
     )
     rewritten_query: str = dspy.OutputField(
-        desc="Self-contained query with references resolved. Return original query unchanged if no references to resolve."
+        desc="The query with each reference replaced by what it points at"
     )
 
 
 class ConversationalQueryRewriteModule(dspy.Module):
-    """DSPy module that rewrites queries containing anaphoric references.
-
-    Uses conversation history to resolve pronouns and references like
-    'that', 'those', 'more like it', 'longer ones' etc. into
-    self-contained search queries.
-    """
+    """Decides from the query alone whether it refers back to the
+    conversation; resolves the references against the history only when it
+    does. A self-contained query comes back verbatim."""
 
     def __init__(self):
         super().__init__()
+        self.decide = dspy.Predict(HistoryReferenceSignature)
         self.rewriter = dspy.ChainOfThought(ConversationalQueryRewriteSignature)
 
     def forward(self, query: str, conversation_history: str) -> dspy.Prediction:
-        return self.rewriter(query=query, conversation_history=conversation_history)
+        decision = self.decide(query=query)
+        if decision.refers_to_history == SELF_CONTAINED:
+            return dspy.Prediction(
+                refers_to_history=SELF_CONTAINED, rewritten_query=query
+            )
+        rewrite = self.rewriter(query=query, conversation_history=conversation_history)
+        return dspy.Prediction(
+            refers_to_history=REFERS_BACK, rewritten_query=rewrite.rewritten_query
+        )
 
     async def aforward(self, query: str, conversation_history: str) -> dspy.Prediction:
-        return await self.rewriter.acall(
+        decision = await self.decide.acall(query=query)
+        if decision.refers_to_history == SELF_CONTAINED:
+            return dspy.Prediction(
+                refers_to_history=SELF_CONTAINED, rewritten_query=query
+            )
+        rewrite = await self.rewriter.acall(
             query=query, conversation_history=conversation_history
+        )
+        return dspy.Prediction(
+            refers_to_history=REFERS_BACK, rewritten_query=rewrite.rewritten_query
         )
 
 
@@ -205,11 +278,28 @@ class SearchInput(AgentInput):
         ),
     )
     rrf_k: int = Field(60, description="RRF constant for fusion")
+    rewrite_query: bool = Field(
+        True,
+        description=(
+            "Rewrite the query with the search optimizer before searching; "
+            "False searches the query as given"
+        ),
+    )
     query_rewrite_timeout_s: Optional[float] = Field(
         None,
         description=(
             "Seconds the query rewrite may take before the search proceeds "
             "with the original query. None: no per-call bound."
+        ),
+    )
+    deadline_s: Optional[float] = Field(
+        None,
+        ge=0,
+        description=(
+            "Seconds from the start of this search within which an ensemble "
+            "returns: a leg still running then is reported under "
+            "degraded_profiles as 'timeout' and the finished legs are fused. "
+            "None: every leg is awaited."
         ),
     )
 
@@ -242,6 +332,10 @@ class SearchInput(AgentInput):
     image_filename: Optional[str] = Field(None, description="Image filename")
     start_date: Optional[str] = Field(None, description="Start date filter")
     end_date: Optional[str] = Field(None, description="End date filter")
+    filters: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Field values every result holds: a field name to its value",
+    )
 
     # RLM configuration for A/B testing
     rlm: Optional[RLMOptions] = Field(
@@ -354,6 +448,57 @@ class SearchOutput(AgentOutput):
 
 
 @dataclass(frozen=True)
+class SearchLeg:
+    """One ranked search of an ensemble: a profile under one rank profile.
+
+    ``strategy`` None runs the profile's resolved default. ``key`` names the
+    leg in fusion, ``searched`` and ``degraded``: the profile alone when it
+    runs one leg, ``profile:strategy`` when it declares several. A leg whose
+    profile returns one result per source fuses on ``source_id``, so the same
+    source found by several legs adds up instead of appearing twice.
+    """
+
+    profile: str
+    strategy: Optional[str]
+    key: str
+    fusion_field: str
+
+
+def result_fusion_field(profile_config: Mapping[str, Any]) -> str:
+    """The result field a profile's hits fuse on: ``source_id`` when the
+    profile returns one result per source, so the same source found by
+    several searches adds up, else the result ``id``."""
+    return (
+        "source_id" if resolve_result_granularity(profile_config) == "source" else "id"
+    )
+
+
+def search_legs(
+    profiles: Sequence[str],
+    profiles_config: Mapping[str, Mapping[str, Any]],
+    ranking: Optional[str] = None,
+) -> List[SearchLeg]:
+    """The legs an ensemble over ``profiles`` runs: one per rank profile a
+    profile lists under ``search_strategies``, one default leg otherwise. A
+    ``ranking`` the caller names runs as each profile's one leg."""
+    legs = []
+    for profile in profiles:
+        config = profiles_config[profile]
+        strategies = [ranking] if ranking else config.get("search_strategies") or [None]
+        fusion_field = result_fusion_field(config)
+        for strategy in strategies:
+            legs.append(
+                SearchLeg(
+                    profile=profile,
+                    strategy=strategy,
+                    key=profile if len(strategies) == 1 else f"{profile}:{strategy}",
+                    fusion_field=fusion_field,
+                )
+            )
+    return legs
+
+
+@dataclass(frozen=True)
 class EnsembleOutcome:
     """Fused ensemble hits and the fate of every leg that was planned.
 
@@ -406,10 +551,11 @@ QUERY_REWRITE_LM_NOT_SERVING = "query_rewrite_lm_not_serving"
 _MEASURED_REWRITE_OUTPUT_TOKENS_MAX = 30
 QUERY_REWRITE_MAX_OUTPUT_TOKENS = 3 * _MEASURED_REWRITE_OUTPUT_TOKENS_MAX
 
-# Wall-clock the rewrite stage is held to against the endpoint DIRECTLY, p90
-# over the same 120 samples. Measured p90 0.652s; the budget carries a 2.2x
-# margin for contention on a shared cluster.
-_MEASURED_REWRITE_P90_S = 0.652
+# Wall-clock the rewrite stage is held to against the endpoint DIRECTLY: the
+# in-cluster student (google/gemma-4-e4b-it), cache off, the fixed evaluation
+# queries x 20, 120 samples: p50 1.106s, p90 1.464s, max 1.496s. The budget
+# carries a 2.2x margin for contention on a shared cluster.
+_MEASURED_REWRITE_P90_S = 1.464
 QUERY_REWRITE_P90_BUDGET_S = round(2.2 * _MEASURED_REWRITE_P90_S, 1)
 
 # Ceiling the served rewrite is held to on the deployed path: Envoy, the
@@ -428,6 +574,11 @@ QUERY_REWRITE_P90_BUDGET_S = round(2.2 * _MEASURED_REWRITE_P90_S, 1)
 # served un-rewritten than held.
 _MEASURED_ROUTED_REWRITE_P95_S = 1.277
 QUERY_REWRITE_BUDGET_S = round(2.2 * _MEASURED_ROUTED_REWRITE_P95_S, 1)
+
+# What an ensemble keeps of its deadline after cutting off the legs, for the
+# fusion and response that follow. RRF over the finished legs and the response
+# measure under 5 ms on the e2e cluster.
+ENSEMBLE_FUSION_RESERVE_S = 0.25
 
 # Per-stage wall-clock stamped on the SearchAgent.process span, in the order
 # the stages run. Named so this is read off a trace instead of re-measured.
@@ -576,7 +727,15 @@ def _stamp_stage_timings_on_span() -> None:
 
 
 class SearchOptimizationSignature(dspy.Signature):
-    """Rewrite a search query into the terms that retrieve the content.
+    """Rewrite a search query into the words a matching item's description, transcript or text would contain.
+
+    Keep every content word the query uses, in the form the query uses it.
+    Remove only the question's framing: question words, requests such as "can you describe", and
+    references to the medium such as "in the video". Add no word the query
+    does not state: no medium or genre words such as video, clip, footage or
+    tutorial, and no guessed objects, places, people or activities. The
+    rewritten query is never empty: when removing the framing would leave
+    nothing, return the query exactly as given.
 
     Emit the rewritten query only: no explanation, no reasoning, no
     alternatives, no surrounding prose. One line.
@@ -825,6 +984,25 @@ class ContentProcessor:
             raise ImportError(
                 "OpenCV is required for video frame extraction. Install with: pip install opencv-python"
             )
+
+
+class EnsembleLegTimeout(TimeoutError):
+    """An ensemble leg was still running when the search's deadline came."""
+
+    def __init__(self, leg: str, waited_s: float):
+        super().__init__(f"leg {leg} did not finish within {waited_s:.2f}s")
+        self.leg = leg
+        self.waited_s = waited_s
+
+
+def _degraded_reason(result: Exception) -> str:
+    if isinstance(result, ServingPausedError):
+        return "paused_for_optimization"
+    if isinstance(result, (EncoderNotConfiguredError, EncoderUnavailableError)):
+        return "encode_failed"
+    if isinstance(result, EnsembleLegTimeout):
+        return "timeout"
+    return "search_failed"
 
 
 class SearchAgent(
@@ -1116,6 +1294,7 @@ class SearchAgent(
         profile_results: Dict[str, List[Dict[str, Any]]],
         k: int = 60,
         top_k: int = 10,
+        fusion_fields: Optional[Dict[str, str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fuse results from multiple profiles using Reciprocal Rank Fusion (RRF).
@@ -1126,6 +1305,8 @@ class SearchAgent(
             profile_results: Dict mapping profile names to their result lists
             k: RRF constant (default 60, typical range: 20-100)
             top_k: Number of final results to return
+            fusion_fields: The result field each leg's hits are fused on;
+                ``id`` for a leg it does not name
 
         Returns:
             Fused and re-ranked results
@@ -1138,9 +1319,11 @@ class SearchAgent(
         doc_scores = {}  # doc_id -> {score, result_data}
 
         # Calculate RRF scores
+        fusion_fields = fusion_fields or {}
         for profile_name, results in profile_results.items():
+            field_name = fusion_fields.get(profile_name, "id")
             for rank, result in enumerate(results):
-                doc_id = result["id"]
+                doc_id = result[field_name]
                 rrf_score = 1.0 / (k + rank)
 
                 if doc_id not in doc_scores:
@@ -1196,11 +1379,15 @@ class SearchAgent(
         context injection as well as the LM round trip — searches the original
         query and names the degradation instead of raising. While the bound
         LM's endpoint is known to answer 404 the step is skipped outright,
-        context injection included (``QUERY_REWRITE_LM_NOT_SERVING``).
+        context injection included (``QUERY_REWRITE_LM_NOT_SERVING``). With
+        ``input.rewrite_query`` off the query is searched as given, with no
+        rewrite to report.
         """
         if input.enhanced_query:
             _stamp_rewrite_path(QUERY_ENHANCEMENT_PATH_LM)
             return input.enhanced_query, input.enhanced_query, None
+        if not input.rewrite_query:
+            return query, None, None
         refused = _bound_lm_refusal()
         if refused is not None:
             return _rewrite_skipped(query, refused)
@@ -1263,6 +1450,30 @@ class SearchAgent(
         _stamp_rewrite_path(QUERY_ENHANCEMENT_PATH_HEURISTIC_FALLBACK)
         return query, None, None
 
+    async def _serving_paused_or(self, exc: EncoderUnavailableError) -> Exception:
+        """``ServingPausedError`` when an optimization run stopped the
+        encoder's service, else ``exc``."""
+        pause = await asyncio.to_thread(
+            current_serving_pause, self.config_manager.store
+        )
+        if pause is None or exc.service not in pause.services:
+            return exc
+        paused = ServingPausedError(
+            profile=exc.profile, service=exc.service, run=pause.run
+        )
+        paused.__cause__ = exc
+        return paused
+
+    def _leg_count(self, profiles: Sequence[str]) -> int:
+        """How many legs an ensemble over ``profiles`` runs (``search_legs``);
+        a profile this tenant does not configure counts as one, so the
+        ensemble reports it."""
+        profiles_config = self.search_config.get("backend", {}).get("profiles", {})
+        return sum(
+            len(profiles_config.get(profile, {}).get("search_strategies") or [None])
+            for profile in profiles
+        )
+
     async def _search_ensemble(
         self,
         query: str,
@@ -1273,6 +1484,7 @@ class SearchAgent(
         top_k: int = 10,
         rrf_k: int = 60,
         recorded_query: Optional[str] = None,
+        leg_deadline: Optional[float] = None,
         **kwargs,
     ) -> EnsembleOutcome:
         """
@@ -1286,6 +1498,9 @@ class SearchAgent(
             rrf_k: RRF constant for fusion
             recorded_query: The user's query each profile's recorded search
                 carries; ``query`` when not given
+            leg_deadline: ``time.monotonic()`` instant after which a leg still
+                running is degraded as ``timeout`` and the finished legs are
+                fused; None awaits every leg
             **kwargs: Additional search parameters
 
         Returns:
@@ -1309,6 +1524,8 @@ class SearchAgent(
                 f"{self.search_config.tenant_id!r}, the tenant this search "
                 "agent was built for"
             )
+
+        legs = search_legs(profiles, profiles_config, kwargs.get("ranking"))
 
         def _encode_unit(profile_name: str):
             """Profiles whose query encoders are the same share one encode;
@@ -1343,20 +1560,22 @@ class SearchAgent(
         loop = asyncio.get_event_loop()
 
         async def search_profile(
-            profile_name: str, query_encoder: SharedQueryEncoder, executor
+            leg: SearchLeg, query_encoder: SharedQueryEncoder, executor
         ):
-            """Execute search for single profile"""
+            """Execute search for one leg"""
+            profile_name = leg.profile
             try:
                 query_dict = {
                     "query": query,
                     "type": modality,
                     "query_encoder": query_encoder,
                     "top_k": top_k * 2,  # Fetch 2x results for better fusion
-                    "filters": self._build_date_filter(
-                        kwargs.get("start_date"), kwargs.get("end_date")
-                    )
-                    or None,
-                    "strategy": kwargs.get("ranking"),
+                    "filters": self._search_filters(
+                        kwargs.get("start_date"),
+                        kwargs.get("end_date"),
+                        kwargs.get("filters"),
+                    ),
+                    "strategy": leg.strategy,
                     "profile": profile_name,
                     "tenant_id": tenant_id,
                 }
@@ -1379,27 +1598,48 @@ class SearchAgent(
                     }
                     results.append(result_dict)
 
-                logger.info(f"Profile {profile_name}: {len(results)} results")
-                return profile_name, results
+                logger.info(f"Leg {leg.key}: {len(results)} results")
+                return leg.key, results
 
             except Exception as e:
-                logger.error(f"Search failed for profile {profile_name}: {e}")
-                return profile_name, e
+                logger.error(f"Search failed for leg {leg.key}: {e}")
+                return leg.key, e
 
         # One pool for the legs. It is shut down without waiting: when the
         # caller's budget cancels this coroutine, a leg still blocked on its
         # encoder or backend must not hold the event loop until it returns.
-        executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=len(encoder_by_profile)
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(legs))
+        search_tasks = [
+            asyncio.ensure_future(
+                search_profile(leg, encoder_by_profile[leg.profile], executor)
+            )
+            for leg in legs
+        ]
+        timeout_s = (
+            None if leg_deadline is None else max(leg_deadline - time.monotonic(), 0.0)
         )
         try:
-            search_tasks = [
-                search_profile(profile, encoder, executor)
-                for profile, encoder in encoder_by_profile.items()
+            await asyncio.wait(search_tasks, timeout=timeout_s)
+            profile_results_list = [
+                task.result()
+                if task.done()
+                else (leg.key, EnsembleLegTimeout(leg.key, timeout_s or 0.0))
+                for leg, task in zip(legs, search_tasks)
             ]
-            profile_results_list = await asyncio.gather(*search_tasks)
         finally:
+            for task in search_tasks:
+                task.cancel()
             executor.shutdown(wait=False, cancel_futures=True)
+        for profile, result in profile_results_list:
+            if isinstance(result, EnsembleLegTimeout):
+                logger.warning("Search leg %s: %s", profile, result)
+
+        profile_results_list = [
+            (profile, await self._serving_paused_or(result))
+            if isinstance(result, EncoderUnavailableError)
+            else (profile, result)
+            for profile, result in profile_results_list
+        ]
 
         # A leg that raised returns its exception. If EVERY leg failed, that's a
         # backend outage — re-raise like the plain-text path instead of
@@ -1410,14 +1650,7 @@ class SearchAgent(
 
         searched = tuple(profile for profile, _results in ok)
         degraded = tuple(
-            (
-                profile,
-                "encode_failed"
-                if isinstance(
-                    result, (EncoderNotConfiguredError, EncoderUnavailableError)
-                )
-                else "search_failed",
-            )
+            (profile, _degraded_reason(result))
             for profile, result in profile_results_list
             if isinstance(result, Exception)
         )
@@ -1430,7 +1663,12 @@ class SearchAgent(
             return EnsembleOutcome(results=[], searched=searched, degraded=degraded)
 
         # Fuse results using RRF
-        fused_results = self._fuse_results_rrf(profile_results, k=rrf_k, top_k=top_k)
+        fused_results = self._fuse_results_rrf(
+            profile_results,
+            k=rrf_k,
+            top_k=top_k,
+            fusion_fields={leg.key: leg.fusion_field for leg in legs},
+        )
 
         # Store successful ensemble search in memory. remember_success runs
         # Mem0's LLM fact-extraction add, so it runs after the response.
@@ -1497,6 +1735,21 @@ class SearchAgent(
             rng["lte"] = _epoch_ms(end_date)
         return {"creation_timestamp": rng} if rng else {}
 
+    @classmethod
+    def _search_filters(
+        cls,
+        start_date: Optional[str],
+        end_date: Optional[str],
+        fields: Optional[Dict[str, str]],
+    ) -> Optional[Dict[str, Any]]:
+        """The backend filters of one search: the ``creation_timestamp``
+        range of ``start_date`` and ``end_date``, and each of ``fields`` held
+        to its value. None when there are none."""
+        return {
+            **cls._build_date_filter(start_date, end_date),
+            **(fields or {}),
+        } or None
+
     def _search_by_text(
         self,
         query: str,
@@ -1537,10 +1790,11 @@ class SearchAgent(
                 "type": modality,
                 "query_encoder": self._shared_query_encoder(),
                 "top_k": top_k,
-                "filters": self._build_date_filter(
-                    kwargs.get("start_date"), kwargs.get("end_date")
-                )
-                or None,
+                "filters": self._search_filters(
+                    kwargs.get("start_date"),
+                    kwargs.get("end_date"),
+                    kwargs.get("filters"),
+                ),
                 "strategy": kwargs.get("ranking"),
                 "profile": self.active_profile,
                 "tenant_id": tenant_id,
@@ -1665,10 +1919,11 @@ class SearchAgent(
                 "type": modality,
                 "query_embeddings": query_embeddings,
                 "top_k": top_k,
-                "filters": self._build_date_filter(
-                    kwargs.get("start_date"), kwargs.get("end_date")
-                )
-                or None,
+                "filters": self._search_filters(
+                    kwargs.get("start_date"),
+                    kwargs.get("end_date"),
+                    kwargs.get("filters"),
+                ),
                 "strategy": kwargs.get("ranking"),
                 "profile": self.active_profile,
                 "tenant_id": tenant_id,
@@ -1769,10 +2024,11 @@ class SearchAgent(
                 "type": modality,
                 "query_embeddings": query_embeddings,
                 "top_k": top_k,
-                "filters": self._build_date_filter(
-                    kwargs.get("start_date"), kwargs.get("end_date")
-                )
-                or None,
+                "filters": self._search_filters(
+                    kwargs.get("start_date"),
+                    kwargs.get("end_date"),
+                    kwargs.get("filters"),
+                ),
                 "strategy": kwargs.get("ranking"),
                 "profile": self.active_profile,
                 "tenant_id": tenant_id,
@@ -1966,6 +2222,9 @@ class SearchAgent(
                     rrf_k=rrf_k,
                     ranking_strategy=search_params.ranking_strategy
                     or kwargs.get("ranking"),
+                    filters=self._search_filters(
+                        search_params.start_date, search_params.end_date, None
+                    ),
                 )
                 variant_names = [v["name"] for v in context.query_variants]
                 logger.info(
@@ -2048,6 +2307,7 @@ class SearchAgent(
         top_k: int,
         rrf_k: int,
         ranking_strategy: str,
+        filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search each query variant in parallel and fuse results with RRF.
@@ -2060,6 +2320,7 @@ class SearchAgent(
             top_k: Number of final results to return
             rrf_k: RRF constant for fusion
             ranking_strategy: Backend ranking strategy
+            filters: Backend filters every variant's search runs under
 
         Returns:
             Fused results ranked by RRF score
@@ -2079,6 +2340,7 @@ class SearchAgent(
                 top_k=top_k,
                 rrf_k=rrf_k,
                 ranking_strategy=ranking_strategy,
+                filters=filters,
             )
             _record_search_results(span, self.active_profile, tenant_id, fused)
             return fused
@@ -2092,9 +2354,25 @@ class SearchAgent(
         top_k: int,
         rrf_k: int,
         ranking_strategy: str,
+        filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        """Search each query variant in parallel and fuse the results."""
+        """Search each query variant in parallel under ``filters`` and fuse
+        the results on the field the active profile's hits fuse on
+        (``result_fusion_field``)."""
         import concurrent.futures
+
+        profile_config = (
+            self.search_config.get("backend", {})
+            .get("profiles", {})
+            .get(self.active_profile)
+        )
+        if profile_config is None:
+            raise ValueError(
+                f"Profile {self.active_profile!r} is not configured for tenant "
+                f"{self.search_config.tenant_id!r}, the tenant this search "
+                "agent was built for"
+            )
+        fusion_field = result_fusion_field(profile_config)
 
         # One encoder for every variant: built at most once, and the backend
         # encodes a variant only when the ranking strategy needs embeddings.
@@ -2110,7 +2388,7 @@ class SearchAgent(
                     "type": modality,
                     "query_encoder": query_encoder,
                     "top_k": top_k * 2,
-                    "filters": None,
+                    "filters": filters,
                     "strategy": ranking_strategy,
                     "profile": self.active_profile,
                     "tenant_id": tenant_id,
@@ -2159,7 +2437,12 @@ class SearchAgent(
             logger.warning("No results from any query variant")
             return []
 
-        return self._fuse_results_rrf(variant_results, k=rrf_k, top_k=top_k)
+        return self._fuse_results_rrf(
+            variant_results,
+            k=rrf_k,
+            top_k=top_k,
+            fusion_fields=dict.fromkeys(variant_results, fusion_field),
+        )
 
     def _build_enhanced_search_params(
         self, context: SearchContext, *, tenant_id: str, top_k: int, **kwargs
@@ -2370,6 +2653,7 @@ class SearchAgent(
         Returns:
             SearchOutput with results and metadata
         """
+        started = time.monotonic()
         query = input.query
         tenant_id = input.tenant_id
         modality = input.modality
@@ -2407,19 +2691,25 @@ class SearchAgent(
             self.emit_progress("retrieval", "Running multi-query fusion...")
             logger.info(f"Multi-query fusion: {len(input.query_variants)} variants")
             search_mode = "multi_query_fusion"
-            results = await asyncio.to_thread(
-                self._search_multi_query_fusion,
-                query_variants=input.query_variants,
-                recorded_query=query,
-                tenant_id=tenant_id,
-                modality=modality,
-                top_k=top_k,
-                rrf_k=input.rrf_k,
-                ranking_strategy=None,
-            )
+            try:
+                results = await asyncio.to_thread(
+                    self._search_multi_query_fusion,
+                    query_variants=input.query_variants,
+                    recorded_query=query,
+                    tenant_id=tenant_id,
+                    modality=modality,
+                    top_k=top_k,
+                    rrf_k=input.rrf_k,
+                    ranking_strategy=None,
+                    filters=self._search_filters(
+                        input.start_date, input.end_date, input.filters
+                    ),
+                )
+            except EncoderUnavailableError as exc:
+                raise await self._serving_paused_or(exc) from exc
             rrf_k_used = input.rrf_k
             enhanced_query = input.enhanced_query or query
-        elif input.profiles and len(input.profiles) > 1:
+        elif input.profiles and self._leg_count(input.profiles) > 1:
             self.emit_progress("retrieval", "Running ensemble search...")
             logger.info(f"Ensemble mode detected: {len(input.profiles)} profiles")
             search_mode = "ensemble"
@@ -2444,6 +2734,12 @@ class SearchAgent(
                     rrf_k=input.rrf_k,
                     start_date=input.start_date,
                     end_date=input.end_date,
+                    filters=input.filters,
+                    leg_deadline=(
+                        None
+                        if input.deadline_s is None
+                        else started + input.deadline_s - ENSEMBLE_FUSION_RESERVE_S
+                    ),
                 )
             results = outcome.results
             # The profiles reported are the ones whose search ran; a leg that
@@ -2463,6 +2759,7 @@ class SearchAgent(
                 tenant_id=tenant_id,
                 modality=modality,
                 top_k=top_k,
+                filters=input.filters,
             )
         elif input.image_data:
             # Image-based search
@@ -2473,6 +2770,7 @@ class SearchAgent(
                 tenant_id=tenant_id,
                 modality=modality,
                 top_k=top_k,
+                filters=input.filters,
             )
         else:
             # Text-based search. The rewrite is the same one the ensemble runs,
@@ -2488,16 +2786,20 @@ class SearchAgent(
 
             self.emit_progress("retrieval", "Searching by text...")
             with _timed_stage("search.stage.retrieval_ms"):
-                results = await asyncio.to_thread(
-                    self._search_by_text,
-                    query=search_query,
-                    recorded_query=query,
-                    tenant_id=tenant_id,
-                    modality=modality,
-                    top_k=top_k,
-                    start_date=input.start_date,
-                    end_date=input.end_date,
-                )
+                try:
+                    results = await asyncio.to_thread(
+                        self._search_by_text,
+                        query=search_query,
+                        recorded_query=query,
+                        tenant_id=tenant_id,
+                        modality=modality,
+                        top_k=top_k,
+                        start_date=input.start_date,
+                        end_date=input.end_date,
+                        filters=input.filters,
+                    )
+                except EncoderUnavailableError as exc:
+                    raise await self._serving_paused_or(exc) from exc
 
         # RLM Processing: Synthesize answer from results if RLM is enabled
         rlm_synthesis = None

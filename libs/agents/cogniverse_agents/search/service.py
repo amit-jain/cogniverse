@@ -216,7 +216,9 @@ class SearchService:
             tenant_id: Tenant identifier
             top_k: Number of results to return
             filters: Optional filters (date range, etc.)
-            ranking_strategy: Optional ranking strategy override
+            ranking_strategy: Rank profile to search with. ``None`` takes
+                the profile's ``default_ranking``, or the schema's only rank
+                profile.
             result_granularity: Optional collapse mode. ``source`` returns one
                 result per source content item; ``segment`` preserves today's
                 document-level behavior.
@@ -277,13 +279,16 @@ class SearchService:
                     "type": content_type,
                     "profile": profile,
                     "tenant_id": tenant_id,
-                    "strategy": ranking_strategy or "default",
+                    "strategy": ranking_strategy,
                     "top_k": top_k,
                     "filters": filters,
                     "result_granularity": result_granularity,
                 }
                 with self._leased_backend(profile, profile_config) as search_backend:
                     results = search_backend.search(query_dict)
+                for span_ctx in (backend_span_ctx, search_span_ctx):
+                    # The rank profile the backend resolved, named or not.
+                    span_ctx.set_attribute("strategy", results.ranking_strategy)
 
                 # Serialize the result rows once and record the same payload on
                 # both the RETRIEVER (backend) and CHAIN (search) spans.

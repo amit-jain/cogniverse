@@ -107,11 +107,11 @@ def redis_url():
 
 async def _orphan_a_job(redis_url: str, tenant_id: str) -> str:
     """Leave one job claimed by a consumer that is gone, as an OOM kill does."""
-    from cogniverse_runtime.ingestion_worker import queue
-    from cogniverse_runtime.ingestion_worker.redis_client import (
+    from cogniverse_core.redis_client import (
         close_redis,
         get_redis,
     )
+    from cogniverse_runtime.ingestion_worker import queue
 
     redis = await get_redis(redis_url)
     try:
@@ -125,7 +125,9 @@ async def _orphan_a_job(redis_url: str, tenant_id: str) -> str:
             tenant_id,
             f"sha-{ingest_id}",
         )
-        claimed = await queue.claim(redis, "ingestors", "killed-pod", block_ms=1000)
+        claimed = await queue.claim(
+            redis, "ingestors", "killed-pod", terminal_ttl_seconds=3600, block_ms=1000
+        )
         assert [job.ingest_id for job in claimed] == [ingest_id]
         return ingest_id
     finally:

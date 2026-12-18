@@ -12,6 +12,7 @@ import pytest
 from redis.asyncio import Redis
 
 from cogniverse_agents.optimizer import dspy_agent_optimizer as dspy_optimizer
+from cogniverse_core.adapters import storage as adapter_storage
 from cogniverse_core.common.cache.backends import s3 as s3_backend
 from cogniverse_runtime import main as runtime_main
 from cogniverse_runtime import optimization_cli, quality_monitor_cli
@@ -103,7 +104,7 @@ def _telemetry_manager_spy(events: list[str]):
 
 def _patch_shared_resolver(monkeypatch, events: list[str]):
     monkeypatch.setattr(
-        "cogniverse_runtime.entrypoint_env.resolve_library_env_defaults",
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         _resolver_spy(events),
     )
 
@@ -193,6 +194,81 @@ def test_optimization_cli_monthly_reports_resolves_before_telemetry(
     ]
 
 
+def test_optimization_cli_eval_stage_reads_the_deployment_phoenix(monkeypatch):
+    """A triggered run's eval stage reads the golden set through the shared
+    telemetry manager, built with no endpoint of its own; it must name the
+    deployment's Phoenix, not the stored config's."""
+    from cogniverse_foundation.telemetry import manager as telemetry_manager_module
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+
+    seen: dict = {}
+
+    async def _fake_triggered_evaluation(**kwargs):
+        seen["kwargs"] = kwargs
+        seen["endpoints"] = (
+            telemetry_manager_module.get_telemetry_manager().provider_endpoints()
+        )
+        return {"status": "success"}
+
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
+        lambda: {
+            "minio_endpoint": None,
+            "minio_access_key": None,
+            "minio_secret_key": None,
+            "telemetry_otlp_endpoint": "phoenix-otlp:14317",
+            "telemetry_http_endpoint": "http://phoenix-http:16006",
+            "semantic_embed_url": None,
+            "semantic_embed_model": None,
+            "tenant_cache_capacity": 23,
+            "rlm_promotion_enabled": True,
+            "rlm_promotion_fraction": 0.75,
+            "rlm_skip_deno_check": True,
+        },
+    )
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.utils.create_default_config_manager",
+        _StoredTelemetryConfig,
+    )
+    monkeypatch.setattr(
+        optimization_cli, "run_triggered_evaluation", _fake_triggered_evaluation
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "optimization_cli.py",
+            "--mode",
+            "triggered",
+            "--stage",
+            "eval",
+            "--tenant-id",
+            "acme",
+            "--agents",
+            "search_agent",
+            "--trigger-dataset",
+            "trig_ds",
+        ],
+    )
+    TelemetryManager.reset()
+    telemetry_manager_module._telemetry_manager = None
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            optimization_cli.main()
+    finally:
+        TelemetryManager.reset()
+        telemetry_manager_module._telemetry_manager = None
+
+    assert exc_info.value.code == 0
+    assert seen == {
+        "kwargs": {"tenant_id": "acme:acme", "trigger_dataset": "trig_ds"},
+        "endpoints": {
+            "grpc_endpoint": "http://phoenix-otlp:14317",
+            "http_endpoint": "http://phoenix-http:16006",
+        },
+    }
+
+
 def test_quality_monitor_cli_resolves_before_telemetry(monkeypatch):
     from cogniverse_agents.inference import deno_check
 
@@ -216,7 +292,7 @@ def test_quality_monitor_cli_resolves_before_telemetry(monkeypatch):
         quality_monitor_cli, "_build_phoenix_provider", lambda **k: None
     )
     monkeypatch.setattr(
-        "cogniverse_evaluation.quality_monitor.QualityMonitor", _StubMonitor
+        "cogniverse_runtime.quality_monitor.QualityMonitor", _StubMonitor
     )
     monkeypatch.setattr(
         quality_monitor_cli, "run_annotation_cycle", _fake_annotation_cycle
@@ -230,6 +306,8 @@ def test_quality_monitor_cli_resolves_before_telemetry(monkeypatch):
             "acme",
             "--llm-model",
             "gemma",
+            "--llm-base-url",
+            "http://cogniverse-vllm-llm-student:8000/v1",
             "--phoenix-url",
             "http://phoenix-test:6006",
             "--annotation-cycle",
@@ -403,7 +481,7 @@ def test_text_analysis_agent_main_uses_public_resolver_import():
         encoding="utf-8"
     )
     assert (
-        "from cogniverse_runtime.entrypoint_env import resolve_library_env_defaults"
+        "from cogniverse_foundation.config.entrypoint_env import resolve_library_env_defaults"
         in text
     )
     assert (
@@ -414,7 +492,10 @@ def test_text_analysis_agent_main_uses_public_resolver_import():
 @pytest.mark.asyncio
 async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
     monkeypatch.setattr(
-        "cogniverse_runtime.entrypoint_env.resolve_library_env_defaults",
+        adapter_storage, "_CONFIGURED_S3", adapter_storage.S3StorageConfig()
+    )
+    monkeypatch.setattr(
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         lambda: {
             "minio_endpoint": "http://minio.internal:9000",
             "minio_access_key": "minio-access",
@@ -465,6 +546,13 @@ async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
         access_key="minio-access",
         secret_key="minio-secret",
     )
+    assert adapter_storage.configured_adapter_storage_defaults() == (
+        adapter_storage.S3StorageConfig(
+            endpoint_url="http://minio.internal:9000",
+            access_key="minio-access",
+            secret_key="minio-secret",
+        )
+    )
     from cogniverse_core.common.models.semantic_embedder import (
         get_semantic_embedder,
     )
@@ -477,6 +565,9 @@ async def test_worker_bootstrap_sets_exact_s3_defaults(monkeypatch):
 
 
 def test_main_bootstrap_sets_exact_s3_defaults(monkeypatch):
+    monkeypatch.setattr(
+        adapter_storage, "_CONFIGURED_S3", adapter_storage.S3StorageConfig()
+    )
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
     monkeypatch.setattr(runtime_main, "get_telemetry_manager", lambda *a, **k: None)
@@ -532,6 +623,12 @@ def test_main_bootstrap_sets_exact_s3_defaults(monkeypatch):
     assert os.environ["AWS_ACCESS_KEY_ID"] == "minio-access"
     assert os.environ["AWS_SECRET_ACCESS_KEY"] == "minio-secret"
     assert prewarm_calls == ["http://minio.internal:9000"]
+    storage = adapter_storage.get_storage_backend("s3://adapters/acme/run")
+    assert storage.config == adapter_storage.S3StorageConfig(
+        endpoint_url="http://minio.internal:9000",
+        access_key="minio-access",
+        secret_key="minio-secret",
+    )
 
 
 class _StoredTelemetryConfig:
@@ -616,7 +713,7 @@ def test_main_bootstrap_reads_telemetry_from_the_deployment_http_endpoint(
 @pytest.mark.asyncio
 async def test_worker_bootstrap_fails_without_minio_when_s3_cache_enabled(monkeypatch):
     monkeypatch.setattr(
-        "cogniverse_runtime.entrypoint_env.resolve_library_env_defaults",
+        "cogniverse_foundation.config.entrypoint_env.resolve_library_env_defaults",
         lambda: {
             "minio_endpoint": None,
             "minio_access_key": None,

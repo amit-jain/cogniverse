@@ -8,7 +8,7 @@ and SearchBackend interfaces, with self-registration to the backend registry.
 import logging
 import re
 import threading
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from cogniverse_core.common.tenant_utils import TenantDeletedError
 from cogniverse_core.registries.backend_registry import BackendRegistry
@@ -711,6 +711,25 @@ class VespaBackend(Backend):
             return True
         raise RuntimeError(f"Failed to delete {route}: Vespa returned HTTP {status}")
 
+    def delete_item_documents(self, schema_name: str, item_id: str) -> int:
+        """Delete every document one ingested item is stored as in this
+        tenant's ``schema_name``: those whose id is ``item_id`` or starts
+        with ``item_id`` and an underscore. Returns how many were deleted.
+
+        Nothing is deployed. A visit or a delete that fails raises; the
+        documents deleted before it stay deleted and a repeat deletes the
+        rest.
+        """
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            target, _ = self._live_route(schema_name)
+            document_ids = list(
+                self._initialize_search_backend().iter_document_ids(target, item_id)
+            )
+            for document_id in document_ids:
+                self.delete_live_document(document_id, schema_name)
+        return len(document_ids)
+
     def get_schema_info(self) -> Dict[str, Any]:
         """
         Get Vespa schema information.
@@ -822,6 +841,24 @@ class VespaBackend(Backend):
         # Caller MUST set tenant_id in query_dict — VespaSearchBackend raises
         # ValueError if missing.
         return self._initialize_search_backend().search(query_dict)
+
+    def iter_documents(
+        self,
+        schema: Optional[str] = None,
+        fields: Optional[Sequence[str]] = None,
+        filters: Optional[Dict[str, Any]] = None,
+        max_documents: Optional[int] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        """Delegates to VespaSearchBackend with this instance checked out
+        until the iteration ends or is closed."""
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            yield from self._initialize_search_backend().iter_documents(
+                schema=schema,
+                fields=fields,
+                filters=filters,
+                max_documents=max_documents,
+            )
 
     def export_embeddings(
         self,
@@ -972,6 +1009,12 @@ class VespaBackend(Backend):
             self.get_document(doc_id, schema_name=schema_name)
             for doc_id in document_ids
         ]
+
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources ``tenant_id`` holds in ``profile``'s schema."""
+        with BackendRegistry.lease_instance(self):
+            self._require_open()
+            return self._initialize_search_backend().count_sources(profile, tenant_id)
 
     def get_statistics(self) -> Dict[str, Any]:
         """

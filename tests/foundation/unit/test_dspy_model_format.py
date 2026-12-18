@@ -23,8 +23,6 @@ class TestBareModelName:
             # No slash — pass through.
             ("qwen3:4b", "qwen3:4b"),
             # Known litellm prefix — stripped.
-            ("ollama/qwen3:4b", "qwen3:4b"),
-            ("ollama_chat/qwen3:4b", "qwen3:4b"),
             ("hosted_vllm/Qwen/Qwen2.5-7B", "Qwen/Qwen2.5-7B"),
             ("openai/gpt-4", "gpt-4"),
             # HuggingFace org/name — leading segment is NOT a known
@@ -35,6 +33,10 @@ class TestBareModelName:
             # Multi-slash with known prefix only strips the first
             # segment — the HF Org/Name embedded after must survive.
             ("hosted_vllm/meta-llama/Llama-3.1", "meta-llama/Llama-3.1"),
+            # A litellm provider this codebase does not serve through is an
+            # unknown head, kept like an HF org.
+            ("ollama/qwen3:4b", "ollama/qwen3:4b"),
+            ("ollama_chat/qwen3:4b", "ollama_chat/qwen3:4b"),
         ],
     )
     def test_strip_only_known_prefixes(self, model: str, expected: str):
@@ -47,7 +49,7 @@ class TestEnsureProviderPrefix:
     @pytest.mark.parametrize(
         "model,expected",
         [
-            # Bare ollama tag (the engine=ollama default) — gains openai/.
+            # Bare tag — gains openai/.
             ("gemma3:4b", "openai/gemma3:4b"),
             ("qwen3:4b", "openai/qwen3:4b"),
             # HF org/name — leading segment is NOT a known prefix, so litellm
@@ -56,8 +58,9 @@ class TestEnsureProviderPrefix:
             ("google/gemma-4-e4b-it", "openai/google/gemma-4-e4b-it"),
             # Already prefixed with a known provider — untouched.
             ("openai/gpt-4o", "openai/gpt-4o"),
-            ("ollama/llama3", "ollama/llama3"),
             ("hosted_vllm/Qwen/Qwen2.5-7B", "hosted_vllm/Qwen/Qwen2.5-7B"),
+            # An unknown head is part of the served id, so it gains openai/.
+            ("ollama/llama3", "openai/ollama/llama3"),
             # Empty passes through unchanged.
             ("", ""),
         ],

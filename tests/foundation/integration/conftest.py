@@ -14,10 +14,8 @@ network aliases that rendering addresses. The router's config
 are the stack's own, so only the container names and the published Envoy port
 vary per process.
 
-The router's classifier bundle and embedding model are cached in persistent
-named volumes (``cog-sr-models`` / ``cog-sr-hf-cache``) so the multi-GB download
-happens once per host; the readiness budget adapts to whether the caches are
-already warm.
+The router's decisions test the tenant tier alone, so it loads no model and
+is ready within seconds of starting.
 """
 
 from __future__ import annotations
@@ -70,16 +68,12 @@ def _shipped_image(*path: str) -> str:
 _ENVOY_IMAGE = _shipped_image("semanticRouter", "envoy", "image")
 _SR_IMAGE = _shipped_image("semanticRouter", "router", "image")
 
-# Persistent caches so the router's classifier bundle (/app/models) and any
-# HuggingFace-hosted embedding model download ONCE per host instead of every
-# run: docker rm -f otherwise discards them, and a cold ~GB download blows the
-# readiness budget (the reason this suite errored on a cold runner). Named
-# volumes mirror the face-embed-cache idiom — the test still owns its infra.
-_SR_MODELS_VOLUME = "cog-sr-models"
-_SR_HF_VOLUME = "cog-sr-hf-cache"
-# Classifier bundle marker relative to the volume root (mounted at
-# /app/models); present ⇒ the bundle is cached and the router starts warm.
-_SR_CLASSIFIER_MARKER = "mmbert32k-intent-classifier-merged/category_mapping.json"
+# The path the chart's router container is started on (its ``args``); the
+# image's entrypoint runs a different, built-in config when given none.
+_ROUTER_CONFIG_PATH = "/app/config.yaml"
+# The router logs ``startup_complete`` 0.03 s after its first log line
+# (measured, docker, this config); a stack silent for this long is broken.
+_ROUTER_STARTUP_BUDGET_S = 120
 
 
 def _free_port() -> int:
@@ -92,23 +86,6 @@ def _docker(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["docker", *args], capture_output=True, text=True, timeout=timeout
     )
-
-
-def _sr_models_cached() -> bool:
-    """True when the persistent volume already holds the classifier bundle,
-    so the router starts warm and the readiness budget can be short."""
-    probe = _docker(
-        "run",
-        "--rm",
-        "-v",
-        f"{_SR_MODELS_VOLUME}:/models",
-        _STUB_IMAGE,
-        "test",
-        "-f",
-        f"/models/{_SR_CLASSIFIER_MARKER}",
-        timeout=60,
-    )
-    return probe.returncode == 0
 
 
 def _remove_network(name: str, *, attempts: int = 10, pause_s: float = 1.0) -> None:
@@ -141,8 +118,7 @@ def semantic_router_stack(tmp_path_factory, request):
     base_url = f"http://localhost:{host_port}/v1"
 
     # Reap stack containers whose owning pytest was SIGKILLed before the
-    # finally-teardown could run — an orphaned router holds its classifier
-    # models in host RAM indefinitely.
+    # finally-teardown could run.
     from tests.utils.vllm_sidecar import (
         OWNER_LABEL,
         reap_dead_owner_containers,
@@ -152,12 +128,6 @@ def semantic_router_stack(tmp_path_factory, request):
     reap_dead_owner_containers()
     reap_dead_owner_networks()
     owner_label = f"{OWNER_LABEL}={os.getpid()}"
-
-    # Provision persistent model caches before starting the router so the
-    # download happens once per host, not every run.
-    _docker("volume", "create", _SR_MODELS_VOLUME)
-    _docker("volume", "create", _SR_HF_VOLUME)
-    warm_start = _sr_models_cached()
 
     # localhost must bypass any outbound HTTPS proxy the environment sets.
     prev_no_proxy = (os.environ.get("NO_PROXY"), os.environ.get("no_proxy"))
@@ -201,10 +171,8 @@ def semantic_router_stack(tmp_path_factory, request):
                 pytest.fail(f"stub backend {tag} failed to start: {r.stderr}")
             created.append(("container", name))
 
-        # Semantic router (ext_proc gRPC on :50051). The image entrypoint reads
-        # its config from the CMD arg, defaulting to /app/config.yaml; mount
-        # there (CONFIG_FILE env is not honored). Downloads its classifier
-        # bundle on first run, hence the generous readiness deadline below.
+        # Semantic router (ext_proc gRPC on :50051), started as the chart
+        # starts it: the config path is the container's argument.
         # A module may run the router on its own config text instead.
         parameters = getattr(request, "param", {})
         router_config = _STACK_DIR / "sr-config.yaml"
@@ -223,12 +191,9 @@ def semantic_router_stack(tmp_path_factory, request):
             "--network-alias",
             ROUTER_ALIAS,
             "-v",
-            f"{router_config}:/app/config.yaml:ro",
-            "-v",
-            f"{_SR_MODELS_VOLUME}:/app/models",
-            "-v",
-            f"{_SR_HF_VOLUME}:/root/.cache/huggingface",
+            f"{router_config}:{_ROUTER_CONFIG_PATH}:ro",
             _SR_IMAGE,
+            _ROUTER_CONFIG_PATH,
             timeout=300,
         )
         if r.returncode != 0:
@@ -268,28 +233,20 @@ def semantic_router_stack(tmp_path_factory, request):
             pytest.fail(f"envoy failed to start: {r.stderr}")
         created.append(("container", envoy))
 
-        # Wait for the router's classifier runtime to finish loading. It serves
-        # a placeholder classifier while downloading its bundle (~GB on first
-        # run); requests routed during that window skip signal evaluation and
-        # fall through to the tier default — so polling Envoy's /v1/models (up
-        # far earlier) would race the tests. ``startup_complete`` marks the real
-        # classifier ready.
-        #
-        # A cold first run downloads the classifier bundle + embedding model
-        # into the persistent volumes; a warm run reuses them. Size the wait to
-        # whichever path this run takes so a genuine hang still fails promptly.
-        budget_s = 300 if warm_start else 1800
-        deadline = time.time() + budget_s
+        # ``startup_complete`` is the router's own account of having loaded
+        # the mounted config; a container that exited never logs it.
+        deadline = time.time() + _ROUTER_STARTUP_BUDGET_S
         while time.time() < deadline:
             out = _docker("logs", router)
             if "startup_complete" in (out.stdout + out.stderr):
                 break
-            time.sleep(3)
+            time.sleep(1)
         else:
-            logs = _docker("logs", "--tail", "40", router).stdout
+            logs = _docker("logs", "--tail", "40", router)
             pytest.fail(
-                f"semantic-router classifier runtime not ready in {budget_s}s "
-                f"(warm_start={warm_start})\nrouter logs:\n{logs}"
+                f"semantic-router did not log startup_complete in "
+                f"{_ROUTER_STARTUP_BUDGET_S}s\nrouter logs:\n"
+                f"{logs.stdout}{logs.stderr}"
             )
 
         # Then wait on a real routed completion. Envoy answers /v1/models
@@ -323,7 +280,7 @@ def semantic_router_stack(tmp_path_factory, request):
     finally:
         for kind, name in reversed(created):
             if kind == "container":
-                _docker("rm", "-f", name, timeout=30)
+                _docker("rm", "-f", "-v", name, timeout=30)
             else:
                 _remove_network(name)
         for var, val in zip(("NO_PROXY", "no_proxy"), prev_no_proxy):

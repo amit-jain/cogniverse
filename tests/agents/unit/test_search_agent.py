@@ -1534,6 +1534,58 @@ class TestMultiQueryFusion:
             assert results[i]["rrf_score"] >= results[i + 1]["rrf_score"]
 
     @pytest.mark.ci_fast
+    def test_multi_query_fusion_adds_up_a_source_each_variant_finds_through_another_segment(
+        self, agent_with_mock_backend
+    ):
+        """A profile returning one result per source fuses variants on the
+        source, as the ensemble does: every variant ranks video_a first, each
+        through a different segment, and video_b second through one segment."""
+        from cogniverse_sdk.document import ContentType, Document, SearchResult
+
+        agent = agent_with_mock_backend
+        agent.search_config["backend"]["profiles"]["video_colpali_smol500_mv_frame"][
+            "result_granularity"
+        ] = "source"
+
+        def hit(doc_id: str, source_id: str, score: float) -> SearchResult:
+            return SearchResult(
+                Document(
+                    id=doc_id,
+                    content_type=ContentType.VIDEO,
+                    metadata={"source_id": source_id},
+                ),
+                score,
+            )
+
+        segment_of = {"first wording": 3, "second wording": 17, "third wording": 40}
+        backend = Mock()
+        backend.search = lambda query_dict: [
+            hit(f"video_a_seg_{segment_of[query_dict['query']]}", "video_a", 0.9),
+            hit("video_b_seg_0", "video_b", 0.8),
+        ]
+        agent._get_backend = lambda: backend
+
+        results = agent._search_multi_query_fusion(
+            recorded_query="the question",
+            query_variants=[
+                {"name": "v1", "query": "first wording"},
+                {"name": "v2", "query": "second wording"},
+                {"name": "v3", "query": "third wording"},
+            ],
+            tenant_id="test_tenant",
+            modality="video",
+            top_k=10,
+            rrf_k=60,
+            ranking_strategy=None,
+        )
+
+        assert [(r["source_id"], r["rrf_score"]) for r in results] == [
+            ("video_a", 3 / 60),
+            ("video_b", 3 / 61),
+        ]
+        assert results[0]["profile_ranks"] == {"v1": 0, "v2": 0, "v3": 0}
+
+    @pytest.mark.ci_fast
     def test_multi_query_fusion_empty_results(self, agent_with_mock_backend):
         """Test _search_multi_query_fusion with variants that return no results."""
         agent = agent_with_mock_backend
@@ -1824,9 +1876,11 @@ class TestMultiQueryFusion:
         captured_k = []
         original_fuse = agent._fuse_results_rrf
 
-        def spy_fuse(profile_results, k=60, top_k=10):
+        def spy_fuse(profile_results, k=60, top_k=10, fusion_fields=None):
             captured_k.append(k)
-            return original_fuse(profile_results, k=k, top_k=top_k)
+            return original_fuse(
+                profile_results, k=k, top_k=top_k, fusion_fields=fusion_fields
+            )
 
         agent._fuse_results_rrf = spy_fuse
 
@@ -1853,6 +1907,99 @@ class TestMultiQueryFusion:
             f"got rrf_k={captured_k[0]}"
         )
 
+    @staticmethod
+    def _filter_recording_backend(agent) -> list:
+        """Each search the agent runs, as (query, filters) of its query dict."""
+        searched: list = []
+
+        def search(query_dict):
+            searched.append((query_dict["query"], query_dict["filters"]))
+            return []
+
+        backend = Mock()
+        backend.search = search
+        agent._get_backend = lambda: backend
+        return searched
+
+    @pytest.mark.ci_fast
+    @pytest.mark.parametrize(
+        "variants",
+        [
+            [],
+            [
+                {"name": "original", "query": "robots playing soccer"},
+                {"name": "boolean_optimization", "query": "robots AND soccer"},
+            ],
+        ],
+        ids=["one_query", "query_variants"],
+    )
+    def test_every_search_of_a_request_runs_under_its_dates_and_field_filters(
+        self, agent_with_mock_backend, variants
+    ):
+        import asyncio
+
+        from cogniverse_agents.search_agent import SearchInput
+
+        agent = agent_with_mock_backend
+        searched = self._filter_recording_backend(agent)
+
+        asyncio.run(
+            agent._process_impl(
+                SearchInput(
+                    query="robots playing soccer",
+                    tenant_id="test_tenant",
+                    top_k=10,
+                    rewrite_query=False,
+                    enhanced_query="robots playing soccer",
+                    query_variants=variants,
+                    start_date="2024-01-01",
+                    filters={"origin": "saved"},
+                )
+            )
+        )
+
+        held = {"creation_timestamp": {"gte": 1704067200000}, "origin": "saved"}
+        assert sorted(searched, key=lambda search: search[0]) == [
+            (query, held)
+            for query in sorted(
+                [variant["query"] for variant in variants] or ["robots playing soccer"]
+            )
+        ]
+
+    @pytest.mark.ci_fast
+    def test_relationship_variants_search_under_the_requested_dates(
+        self, agent_with_mock_backend
+    ):
+        from cogniverse_agents.search_agent import SearchContext
+
+        agent = agent_with_mock_backend
+        searched = self._filter_recording_backend(agent)
+
+        agent.search_with_relationship_context(
+            SearchContext(
+                original_query="robots soccer",
+                enhanced_query="robots soccer (enhanced)",
+                entities=[],
+                relationships=[],
+                routing_metadata={"rrf_k": 60},
+                confidence=0.8,
+                query_variants=[
+                    {"name": "original", "query": "robots soccer"},
+                    {"name": "expansion", "query": "robots soccer (expanded)"},
+                ],
+            ),
+            tenant_id="test_tenant",
+            top_k=10,
+            start_date="2024-01-01",
+            end_date="2024-01-31",
+        )
+
+        held = {"creation_timestamp": {"gte": 1704067200000, "lte": 1706659200000}}
+        assert sorted(searched, key=lambda search: search[0]) == [
+            ("robots soccer", held),
+            ("robots soccer (expanded)", held),
+        ]
+
 
 @pytest.mark.unit
 class TestEnsembleVsFusionPaths:
@@ -1875,6 +2022,14 @@ class TestEnsembleVsFusionPaths:
                 "video_colpali_smol500_mv_frame": {
                     "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                     "embedding_type": "multi_vector",
+                }
+            },
+            "backend": {
+                "profiles": {
+                    "video_colpali_smol500_mv_frame": {
+                        "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
+                        "embedding_type": "multi_vector",
+                    }
                 }
             },
         }
@@ -2006,62 +2161,85 @@ class TestEnsembleVsFusionPaths:
         )
 
 
+class _DecidingRewriter:
+    """Stand-in for the dispatcher's rewrite module returning a fixed decision."""
+
+    def __init__(self, refers_to_history, rewritten_query):
+        self.prediction = dspy.Prediction(
+            refers_to_history=refers_to_history, rewritten_query=rewritten_query
+        )
+        self.calls = []
+
+    async def acall(self, query, conversation_history):
+        self.calls.append((query, conversation_history))
+        return self.prediction
+
+
+def _rewrite_dispatcher(rewriter):
+    from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+
+    dispatcher = AgentDispatcher(
+        agent_registry=Mock(),
+        config_manager=Mock(),
+        schema_loader=Mock(),
+    )
+    dispatcher._query_rewriter = rewriter
+    return dispatcher
+
+
+_HISTORY = [
+    {"role": "user", "content": "catching"},
+    {"role": "assistant", "content": "Found 10 results for 'catching'"},
+]
+
+
 @pytest.mark.unit
 class TestConversationalQueryRewrite:
     """Test conversational query rewriting for multi-turn search."""
 
     @pytest.mark.ci_fast
     def test_rewrite_signature_has_correct_fields(self):
-        """ConversationalQueryRewriteSignature has the expected input/output fields."""
-        from cogniverse_agents.search_agent import ConversationalQueryRewriteSignature
+        """The decision reads the query alone and is bound to its two-value
+        vocabulary; the rewrite reads the query and the history."""
+        from typing import Literal
 
-        input_fields = ConversationalQueryRewriteSignature.input_fields
-        output_fields = ConversationalQueryRewriteSignature.output_fields
+        from cogniverse_agents.search_agent import (
+            ConversationalQueryRewriteSignature,
+            HistoryReferenceSignature,
+        )
 
-        assert "query" in input_fields
-        assert "conversation_history" in input_fields
-        assert "rewritten_query" in output_fields
+        assert list(HistoryReferenceSignature.input_fields) == ["query"]
+        assert list(HistoryReferenceSignature.output_fields) == ["refers_to_history"]
+        assert (
+            HistoryReferenceSignature.output_fields["refers_to_history"].annotation
+            == Literal["self_contained", "refers_back"]
+        )
+        assert list(ConversationalQueryRewriteSignature.input_fields) == [
+            "query",
+            "conversation_history",
+        ]
+        assert list(ConversationalQueryRewriteSignature.output_fields) == [
+            "rewritten_query"
+        ]
 
     @pytest.mark.ci_fast
-    def test_no_rewrite_without_history(self):
-        """Dispatcher skips rewrite entirely when conversation_history is empty."""
-        from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+    @pytest.mark.asyncio
+    async def test_no_rewrite_without_history(self):
+        """Without history the query is returned and the rewriter never runs."""
+        rewriter = _DecidingRewriter("refers_back", "a different query")
+        dispatcher = _rewrite_dispatcher(rewriter)
 
-        dispatcher = AgentDispatcher(
-            agent_registry=Mock(),
-            config_manager=Mock(),
-            schema_loader=Mock(),
-        )
-
-        # _execute_search_task guards with `if conversation_history:` so
-        # _rewrite_query_with_history is never called for empty history.
-        # Verify the guard logic directly:
-        assert not []  # empty list is falsy → guard prevents call
-        assert not None  # None is falsy → guard prevents call
-
-        # Verify _rewrite_query_with_history is NOT called on the dispatcher
-        # when conversation_history is empty (it would fail without DSPy LM)
-        dispatcher._rewrite_query_with_history = Mock(
-            side_effect=AssertionError("Should not be called")
-        )
-        # No call happens — the guard in _execute_search_task prevents it
+        assert await dispatcher._resolve_history_query("catching", []) == "catching"
+        assert await dispatcher._resolve_history_query("catching", None) == "catching"
+        assert rewriter.calls == []
 
     @pytest.mark.ci_fast
     @pytest.mark.asyncio
     async def test_rewrite_failure_raises(self):
         """When rewrite module raises, error propagates (no silent fallback)."""
-        from cogniverse_runtime.agent_dispatcher import AgentDispatcher
-
-        dispatcher = AgentDispatcher(
-            agent_registry=Mock(),
-            config_manager=Mock(),
-            schema_loader=Mock(),
-        )
-
-        # Inject a broken rewriter whose acall raises
         broken_module = Mock()
         broken_module.acall = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
-        dispatcher._query_rewriter = broken_module
+        dispatcher = _rewrite_dispatcher(broken_module)
 
         with pytest.raises(RuntimeError, match="LLM unavailable"):
             await dispatcher._rewrite_query_with_history(
@@ -2071,49 +2249,98 @@ class TestConversationalQueryRewrite:
 
     @pytest.mark.ci_fast
     def test_conversational_query_rewrite_resolves_references(self):
-        """Rewrite module resolves anaphoric references using history."""
+        """A refers_back decision hands the query and history to the rewrite."""
         from cogniverse_agents.search_agent import ConversationalQueryRewriteModule
 
-        with patch("dspy.ChainOfThought"):
-            module = ConversationalQueryRewriteModule()
+        module = ConversationalQueryRewriteModule()
+        module.decide = Mock(
+            return_value=dspy.Prediction(refers_to_history="refers_back")
+        )
+        module.rewriter = Mock(
+            return_value=dspy.Prediction(rewritten_query="longer cat videos")
+        )
 
-            # Mock the rewriter to return a resolved query
-            module.rewriter = Mock(
-                return_value=dspy.Prediction(rewritten_query="longer cat videos")
-            )
+        result = module.forward(
+            query="show me longer ones",
+            conversation_history="user: search for cat videos\nagent: Found 5 results",
+        )
 
-            result = module.forward(
-                query="show me longer ones",
-                conversation_history="user: search for cat videos\nagent: Found 5 results",
-            )
-
-            assert result.rewritten_query == "longer cat videos"
-            module.rewriter.assert_called_once_with(
-                query="show me longer ones",
-                conversation_history="user: search for cat videos\nagent: Found 5 results",
-            )
+        assert (result.refers_to_history, result.rewritten_query) == (
+            "refers_back",
+            "longer cat videos",
+        )
+        module.decide.assert_called_once_with(query="show me longer ones")
+        module.rewriter.assert_called_once_with(
+            query="show me longer ones",
+            conversation_history="user: search for cat videos\nagent: Found 5 results",
+        )
 
     @pytest.mark.ci_fast
-    def test_standalone_query_unchanged_with_history(self):
-        """A self-contained query with history is returned unchanged by the module."""
+    def test_self_contained_decision_skips_the_rewrite(self):
+        """A self_contained decision returns the query verbatim; the history
+        never reaches an LM call."""
         from cogniverse_agents.search_agent import ConversationalQueryRewriteModule
 
-        with patch("dspy.ChainOfThought"):
-            module = ConversationalQueryRewriteModule()
+        module = ConversationalQueryRewriteModule()
+        module.decide = Mock(
+            return_value=dspy.Prediction(refers_to_history="self_contained")
+        )
+        module.rewriter = Mock(side_effect=AssertionError("must not rewrite"))
 
-            # Mock rewriter to return original (no references to resolve)
-            module.rewriter = Mock(
-                return_value=dspy.Prediction(
-                    rewritten_query="machine learning tutorials"
-                )
-            )
+        result = module.forward(
+            query="catching",
+            conversation_history="user: a snow shovel\nassistant: Found 10 results",
+        )
 
-            result = module.forward(
-                query="machine learning tutorials",
-                conversation_history="user: search for cat videos",
-            )
+        assert (result.refers_to_history, result.rewritten_query) == (
+            "self_contained",
+            "catching",
+        )
+        module.decide.assert_called_once_with(query="catching")
 
-            assert result.rewritten_query == "machine learning tutorials"
+    @pytest.mark.ci_fast
+    @pytest.mark.asyncio
+    async def test_standalone_query_unchanged_with_history(self):
+        """A self_contained decision returns the original query verbatim, even
+        when the predictor's text added content from earlier turns."""
+        rewriter = _DecidingRewriter(
+            "self_contained", "What is the man doing in the snowy setting?"
+        )
+        dispatcher = _rewrite_dispatcher(rewriter)
+
+        resolved = await dispatcher._rewrite_query_with_history("catching", _HISTORY)
+
+        assert resolved == "catching"
+        assert rewriter.calls == [
+            ("catching", "user: catching\nassistant: Found 10 results for 'catching'")
+        ]
+
+    @pytest.mark.ci_fast
+    @pytest.mark.asyncio
+    async def test_refers_back_decision_returns_the_rewritten_query(self):
+        rewriter = _DecidingRewriter("refers_back", "  more catching clips  ")
+        dispatcher = _rewrite_dispatcher(rewriter)
+
+        resolved = await dispatcher._rewrite_query_with_history(
+            "more like those", _HISTORY
+        )
+
+        assert resolved == "more catching clips"
+
+    @pytest.mark.ci_fast
+    @pytest.mark.asyncio
+    async def test_refers_back_decision_without_a_rewrite_raises(self):
+        """A refers_back decision with no text is a malformed prediction; the
+        unresolved query is not searched in its place."""
+        dispatcher = _rewrite_dispatcher(_DecidingRewriter("refers_back", "  "))
+
+        with pytest.raises(ValueError) as raised:
+            await dispatcher._rewrite_query_with_history("more like those", _HISTORY)
+
+        assert str(raised.value) == (
+            "Conversational rewrite decided 'more like those' refers back to the "
+            "conversation but returned no rewritten query"
+        )
 
 
 # Every follow-up query the suite drives through the history rewrite.
@@ -2692,6 +2919,130 @@ class TestEnsembleEncodeDedupe:
         assert outcome.degraded == (("p_other", "encode_failed"),)
 
 
+class TestEnsembleSearchLegs:
+    """A profile listing ``search_strategies`` runs one leg per rank profile;
+    legs returning one result per source fuse on the source."""
+
+    PROFILES = {
+        "aud": {
+            "type": "audio",
+            "result_granularity": "source",
+            "search_strategies": ["phased_semantic", "acoustic_similarity"],
+        },
+        "img": {"type": "image", "default_ranking": "float_float"},
+    }
+
+    def _agent(self, search):
+        from types import SimpleNamespace
+
+        agent = SearchAgent.__new__(SearchAgent)
+        agent._backend_type = "vespa"
+        agent.active_profile = "img"
+        agent._query_encoder_model = None
+        agent.query_encoder = SimpleNamespace(encode=lambda _q: np.zeros((2, 128)))
+        agent.search_config = {"backend": {"profiles": self.PROFILES}}
+        agent._get_backend = lambda: SimpleNamespace(search=search)
+        agent._build_date_filter = lambda _s, _e: None
+        return agent
+
+    def test_search_legs(self):
+        from cogniverse_agents.search_agent import SearchLeg, search_legs
+
+        assert search_legs(["aud", "img"], self.PROFILES) == [
+            SearchLeg("aud", "phased_semantic", "aud:phased_semantic", "source_id"),
+            SearchLeg(
+                "aud", "acoustic_similarity", "aud:acoustic_similarity", "source_id"
+            ),
+            SearchLeg("img", None, "img", "id"),
+        ]
+
+    @staticmethod
+    def _hit(doc_id: str, source_id: str, score: float):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            score=score,
+            document=SimpleNamespace(id=doc_id, metadata={"source_id": source_id}),
+        )
+
+    @pytest.mark.asyncio
+    async def test_each_leg_searches_its_rank_profile_and_one_source_adds_up(self):
+        searched = []
+
+        def search(query_dict):
+            leg = (query_dict["profile"], query_dict["strategy"])
+            searched.append(leg)
+            return {
+                ("aud", "phased_semantic"): [
+                    self._hit("clip-a::chunk-3", "clip-a", 0.9),
+                    self._hit("clip-b::chunk-1", "clip-b", 0.8),
+                ],
+                # The sound leg's best chunk of clip-a is another chunk.
+                ("aud", "acoustic_similarity"): [
+                    self._hit("clip-a::chunk-0", "clip-a", 0.7)
+                ],
+                ("img", None): [self._hit("img-1", "img-1", 0.5)],
+            }[leg]
+
+        outcome = await self._agent(search)._search_ensemble(
+            "a dog barks",
+            tenant_id="t:t",
+            profiles=["aud", "img"],
+            modality="video",
+            top_k=10,
+            rrf_k=60,
+        )
+
+        assert sorted(searched, key=str) == [
+            ("aud", "acoustic_similarity"),
+            ("aud", "phased_semantic"),
+            ("img", None),
+        ]
+        assert outcome.searched == (
+            "aud:phased_semantic",
+            "aud:acoustic_similarity",
+            "img",
+        )
+        assert outcome.degraded == ()
+        assert [
+            (r["source_id"], r["profile_ranks"], round(r["rrf_score"], 6))
+            for r in outcome.results
+        ] == [
+            (
+                "clip-a",
+                {"aud:phased_semantic": 0, "aud:acoustic_similarity": 0},
+                round(2 / 60, 6),
+            ),
+            ("img-1", {"img": 0}, round(1 / 60, 6)),
+            ("clip-b", {"aud:phased_semantic": 1}, round(1 / 61, 6)),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_failing_leg_degrades_alone(self):
+        def search(query_dict):
+            if query_dict["strategy"] == "acoustic_similarity":
+                raise RuntimeError("clap_embed refused the connection")
+            return [self._hit("clip-a::chunk-3", "clip-a", 0.9)]
+
+        outcome = await self._agent(search)._search_ensemble(
+            "a dog barks",
+            tenant_id="t:t",
+            profiles=["aud"],
+            modality="video",
+            top_k=10,
+        )
+
+        assert outcome.searched == ("aud:phased_semantic",)
+        assert outcome.degraded == (("aud:acoustic_similarity", "search_failed"),)
+        assert [r["source_id"] for r in outcome.results] == ["clip-a"]
+
+    def test_one_profile_with_two_legs_counts_as_an_ensemble(self):
+        agent = self._agent(lambda _q: [])
+        assert agent._leg_count(["aud"]) == 2
+        assert agent._leg_count(["img"]) == 1
+        assert agent._leg_count(["aud", "img", "unknown"]) == 4
+
+
 def test_build_date_filter_rejects_bool():
     """A truthy bool is an int subclass; accepting it would coerce True into a
     1970 epoch bound (gte=1000 matches everything) instead of failing loudly on
@@ -3041,9 +3392,7 @@ class TestSearchAgentResolvesItsTenantsProfiles:
         ``active_video_profile``, which still names the shipped profile."""
         config_manager = self._config_manager_with_tenant_profile()
         backend = config_manager.get_backend_config("acme:acme")
-        backend.default_profiles = {
-            "video": {"profile": "acme_frames", "strategy": "segmentation"}
-        }
+        backend.default_profiles = {"video": {"profile": "acme_frames"}}
         config_manager.set_backend_config(backend, tenant_id="acme:acme")
         with patch(
             "cogniverse_core.query.encoders.QueryEncoderFactory.create_encoder"
@@ -3103,9 +3452,7 @@ class TestSearchAgentResolvesItsTenantsProfiles:
             tenant_id=SYSTEM_TENANT_ID,
         )
         backend = config_manager.get_backend_config(SYSTEM_TENANT_ID)
-        backend.default_profiles = {
-            "video": {"profile": "system_frames", "strategy": "segmentation"}
-        }
+        backend.default_profiles = {"video": {"profile": "system_frames"}}
         config_manager.set_backend_config(backend, tenant_id=SYSTEM_TENANT_ID)
         monkeypatch.setenv("BACKEND_URL", "http://localhost")
         monkeypatch.setattr(
@@ -3289,6 +3636,43 @@ class TestSearchAgentResolvesItsTenantsProfiles:
         )
         assert searched == []
 
+    def test_a_multi_query_fusion_on_a_profile_the_tenant_lacks_is_refused(self):
+        """Fusing variants reads the active profile's fusion field from the
+        tenant's profiles; a profile the tenant lacks refuses before any
+        variant is searched."""
+        from types import SimpleNamespace
+
+        config_manager = self._config_manager_with_tenant_profile()
+        agent = SearchAgent(
+            deps=SearchAgentDeps(profile="acme_frames"),
+            schema_loader=mock_schema_loader,
+            config_manager=config_manager,
+        )
+        searched = []
+        agent._get_backend = lambda: SimpleNamespace(
+            search=lambda query_dict: searched.append(query_dict["query"]) or []
+        )
+
+        with pytest.raises(ValueError) as caught:
+            agent._search_multi_query_fusion(
+                query_variants=[
+                    {"name": "v1", "query": "robots"},
+                    {"name": "v2", "query": "robot football"},
+                ],
+                recorded_query="robots",
+                tenant_id="acme:acme",
+                modality="video",
+                top_k=5,
+                rrf_k=60,
+                ranking_strategy=None,
+            )
+
+        assert str(caught.value) == (
+            "Profile 'acme_frames' is not configured for tenant '__system__', "
+            "the tenant this search agent was built for"
+        )
+        assert searched == []
+
     def test_without_the_tenant_the_profile_is_unknown(self):
         config_manager = self._config_manager_with_tenant_profile()
         agent = SearchAgent(
@@ -3349,3 +3733,49 @@ class TestLazyQueryEncoder:
         assert builds == [("p_active", None)]
         assert all(encoder is seen[0] for encoder in seen)
         assert agent.content_processor.query_encoder is seen[0]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+class TestEnsembleLegsSearchUnderTheRequestFilters:
+    @patch("cogniverse_core.query.encoders.QueryEncoderFactory")
+    @patch("cogniverse_agents.search_agent.get_backend_registry")
+    @patch("cogniverse_foundation.config.utils.get_config")
+    async def test_every_leg_searches_under_the_dates_and_field_filters(
+        self,
+        mock_get_config,
+        mock_registry,
+        mock_encoder_factory,
+        monkeypatch,
+    ):
+        from types import SimpleNamespace
+
+        mock_get_config.return_value = _ensemble_search_config()
+        mock_registry.return_value.get_search_backend.return_value = Mock()
+        mock_encoder_factory.create_encoder.return_value = Mock()
+        agent = _capturing_agent(monkeypatch, {})
+        held_by_leg: dict = {}
+
+        def search(query_dict):
+            held_by_leg[query_dict["profile"]] = query_dict["filters"]
+            return []
+
+        agent._get_backend = lambda: SimpleNamespace(search=search)
+
+        output = await agent._process_impl(
+            SearchInput(
+                query=_ORIGINAL_QUERY,
+                tenant_id="acme:acme",
+                profiles=list(_ENSEMBLE_PROFILES),
+                top_k=10,
+                rewrite_query=False,
+                start_date="2024-01-01",
+                filters={"origin": "saved"},
+            )
+        )
+
+        assert output.search_mode == "ensemble"
+        assert held_by_leg == {
+            name: {"creation_timestamp": {"gte": 1704067200000}, "origin": "saved"}
+            for name in _ENSEMBLE_PROFILES
+        }

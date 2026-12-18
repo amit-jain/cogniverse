@@ -57,7 +57,7 @@ class EnqueueResult:
     ingest_id: str
     sha: str
     # The state the status stream last showed: "queued" | "in_flight" |
-    # "running" | "retrying" | "complete" | "failed".
+    # "running" | "retrying" | "complete" | "partial" | "failed" | "cancelled".
     state: str
     existing: bool  # True iff this is an idempotency hit
     final_event: Optional[dict] = None  # the terminal event, when wait observed one
@@ -133,11 +133,11 @@ async def _existing_run_is_real(redis: aioredis.Redis, sha: str) -> bool:
 
 
 async def _submit_committed(redis: aioredis.Redis, sha: str) -> bool:
-    """Whether the submit MULTI/EXEC actually committed, read fresh.
+    """Whether the submit script actually committed, read fresh.
 
-    A connection dropped after the server commits the submit transaction but
-    before the client reads the reply raises from ``pipe.execute()`` even though
-    the XADD and committed marker landed. The committed marker, read on a healthy
+    A connection dropped after the server runs the submit script but before
+    the client reads the reply raises from ``queue.submit`` even though the
+    XADD and committed marker landed. The committed marker, read on a healthy
     pooled connection, distinguishes that from a genuine submit failure. Returns
     False when the probe itself errors so a genuinely failed submit still
     compensates.
@@ -157,8 +157,8 @@ async def _wait_for_terminal(
     redis: aioredis.Redis, ingest_id: str, deadline_seconds: float
 ) -> WaitOutcome:
     """Long-poll the status stream until a terminal event is observed or
-    ``deadline_seconds`` elapses. Terminal = ``state in {complete, failed,
-    cancelled}``.
+    ``deadline_seconds`` elapses. Terminal = ``state in
+    queue.TERMINAL_STATUS_STATES``.
 
     On timeout the outcome carries the newest event the stream held, so the
     caller reports what the worker was actually doing. Raises
@@ -203,22 +203,26 @@ async def _restore_status_trail(
     """Keep a deduped ingest_id pollable.
 
     The done marker outlives the status stream by days, so a resubmit inside
-    that window resolves to an ingest_id whose stream Redis already reclaimed
-    and every read of it 404s. Seed one snapshot carrying the run's state when
-    the stream is gone; a surviving stream keeps its real history.
+    that window resolves to an ingest_id whose stream Redis already reclaimed.
+    Seed one snapshot when the stream is gone: the run's terminal record (its
+    outcome and counts) when one is kept, else the run's ``state``. A
+    surviving stream keeps its real history.
     """
+    if await queue.status_stream_exists(redis, ingest_id):
+        return
+    record = await queue.read_terminal_record(redis, ingest_id)
     await queue.publish_status_if_absent(
         redis,
         ingest_id,
         {
-            "state": state,
-            "ingest_id": ingest_id,
+            **(record or {"state": state, "ingest_id": ingest_id}),
             "source_url": source_url,
             "filename": filename,
             "profile": profile,
             "tenant_id": tenant_id,
             "existing": True,
         },
+        tenant_id=tenant_id,
     )
 
 
@@ -272,7 +276,9 @@ async def enqueue_ingestion(
     following the ingest by id shows that name rather than the object key.
 
     Raises ``BackpressureError`` when either backpressure axis is
-    exceeded. Caller (the HTTP route) maps it to 429.
+    exceeded. Caller (the HTTP route) maps it to 429. Raises
+    ``queue.IngestTenantDeletedError`` when the tenant's delete has begun,
+    with nothing of the submission left behind.
     """
     sha = idempotency.compute_sha(source_url, profile, tenant_id)
 
@@ -339,7 +345,11 @@ async def enqueue_ingestion(
         redis, os.environ.get("INGEST_CONSUMER_GROUP", "ingestors")
     )
     holder = await idempotency.claim_inflight(
-        redis, sha, ingest_id, ttl_seconds=_inflight_ttl_seconds()
+        redis,
+        sha,
+        ingest_id,
+        ttl_seconds=_inflight_ttl_seconds(),
+        tenant_id=tenant_id,
     )
     if holder is not None:
         # A concurrent identical submission won the claim between the
@@ -379,6 +389,7 @@ async def enqueue_ingestion(
                 "profile": profile,
                 "tenant_id": tenant_id,
             },
+            tenant_id=tenant_id,
         )
         # XADD and the committed marker commit in one transaction, so a crash
         # cannot leave the job on the work stream without the marker a resubmit
@@ -394,8 +405,8 @@ async def enqueue_ingestion(
             committed_ttl_seconds=_inflight_ttl_seconds(),
         )
     except Exception:
-        # The XADD + committed marker commit in one MULTI/EXEC. A connection
-        # dropped AFTER the server commits EXEC but before the client reads the
+        # The XADD + committed marker commit in one script. A connection
+        # dropped AFTER the server runs the script but before the client reads the
         # reply raises here even though the job is durably enqueued with its
         # markers set. A fresh read of the committed marker tells that apart from
         # a genuine failure: if it landed the submit succeeded, and clearing the

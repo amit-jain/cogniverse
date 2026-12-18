@@ -64,6 +64,9 @@ load_env_secrets()
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
+# The value the runtime and finetuning images set: the first LM call reads
+# the bundled model metadata, not a download from GitHub.
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
 # Import torch and configure threading before any tests run
 try:
@@ -163,13 +166,14 @@ def pytest_collection_modifyitems(items):
 
     for item in items:
         roles: set[str] = set()
-        fixture_requested = "ensure_host_ollama" in item.fixturenames
-        directly_requested = "ensure_host_ollama" in item._fixtureinfo.initialnames
+        fixture_requested = "ensure_served_llms" in item.fixturenames
+        directly_requested = "ensure_served_llms" in item._fixtureinfo.initialnames
         if fixture_requested:
             roles.add("primary")
         if item.get_closest_marker("requires_lm") is not None:
             roles.add("primary")
-        if item.get_closest_marker("requires_teacher_model") is not None:
+        teacher_marker = item.get_closest_marker("requires_teacher_model")
+        if teacher_marker is not None and not teacher_marker.kwargs.get("owns_lease"):
             roles.update(("primary", "teacher"))
         if _requests_teacher_lm(item):
             roles.update(("primary", "teacher"))
@@ -183,11 +187,22 @@ def pytest_collection_modifyitems(items):
             continue
         item._cogniverse_lm_roles = frozenset(roles)
         if not fixture_requested:
-            item.fixturenames.insert(0, "ensure_host_ollama")
+            item.fixturenames.insert(0, "ensure_served_llms")
 
     for node, marker in stale_stack_markers:
         if marker in node.own_markers:
             node.own_markers.remove(marker)
+
+    # A test that scales the teacher itself runs before any LM test can set up
+    # the session's teacher lease.
+    owns_lease = [
+        item
+        for item in items
+        if (marker := item.get_closest_marker("requires_teacher_model")) is not None
+        and marker.kwargs.get("owns_lease")
+    ]
+    if owns_lease:
+        items[:] = owns_lease + [item for item in items if item not in owns_lease]
 
     # Auto-skip ``requires_whisper`` tests when the whisper-local extra isn't
     # installed, mirroring the runtime image's opt-in boundary.
@@ -209,13 +224,20 @@ def pytest_collection_modifyitems(items):
 def pytest_runtest_setup(item):
     """Runtime LM gate for ``requires_lm``-marked tests.
 
-    Collection injects ``ensure_host_ollama`` only for LM-marked tests.
+    Collection injects ``ensure_served_llms`` only for LM-marked tests.
     ``trylast=True`` lets pytest provision the selected exact endpoints before
     this hook verifies that the primary endpoint remains reachable.
     """
     from tests.fixtures.markers import enforce_lm_gate
 
     enforce_lm_gate(item)
+
+
+def pytest_sessionfinish(session):
+    """Restore serving if this session leased the on-demand teacher."""
+    from tests.utils.teacher_lease import release_session_teacher
+
+    release_session_teacher()
 
 
 def pytest_collection_finish(session):
@@ -265,6 +287,21 @@ def _reset_circuit_breakers():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True, scope="function")
+def _backend_tables_stay_on_the_class():
+    """Fail the test that leaves a BackendRegistry backend table shadowed by an
+    instance attribute on the singleton: every later test would read tables
+    no fixture restores (tests/utils/backend_registry_state.py)."""
+    from tests.utils.backend_registry_state import shadowed_backend_tables
+
+    yield
+    shadowed = shadowed_backend_tables()
+    assert shadowed == [], (
+        f"this test left BackendRegistry tables {shadowed} as instance "
+        "attributes; restore them with restore_backend_tables"
+    )
 
 
 @pytest.fixture(autouse=True, scope="function")
@@ -713,6 +750,62 @@ def backend_config_env():
         del os.environ["BACKEND_PORT"]
 
 
+@pytest.fixture(autouse=True)
+def _fresh_adapter_resolver():
+    """Each test starts with an empty active-adapter resolver.
+
+    The process resolver keeps answers for a TTL and builds its registry from
+    the backend environment once; without this, a registry built against the
+    dead sentinel by one test would answer for a later test bound to
+    ``shared_vespa``. It does not request ``monkeypatch``: an autouse request
+    would move that fixture's teardown after other fixtures' teardowns.
+    """
+    import sys
+
+    adapter_loader = sys.modules.get("cogniverse_agents.adapter_loader")
+    if adapter_loader is not None:
+        adapter_loader._RESOLVER = adapter_loader.ActiveAdapterResolver()
+    yield
+
+
+@pytest.fixture
+def adapter_registry_without_adapters(monkeypatch):
+    """Answer every active-adapter lookup from an empty in-memory store, so the
+    agent under test runs on its base model."""
+    from cogniverse_agents import adapter_loader
+    from cogniverse_core.adapters import AdapterRegistry
+    from tests.utils.memory_store import InMemoryAdapterStore
+
+    registry = AdapterRegistry(store=InMemoryAdapterStore())
+    monkeypatch.setattr(
+        adapter_loader,
+        "_RESOLVER",
+        adapter_loader.ActiveAdapterResolver(registry_factory=lambda: registry),
+    )
+    return registry
+
+
+@pytest.fixture
+def vespa_adapter_registry(shared_vespa, monkeypatch):
+    """Answer active-adapter lookups from ``shared_vespa``'s adapter_registry
+    schema, which holds no adapter for a tenant the test did not register."""
+    from cogniverse_agents import adapter_loader
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+
+    registry = AdapterRegistry(
+        store=VespaAdapterStore(
+            backend_url="http://localhost", backend_port=shared_vespa["http_port"]
+        )
+    )
+    monkeypatch.setattr(
+        adapter_loader,
+        "_RESOLVER",
+        adapter_loader.ActiveAdapterResolver(registry_factory=lambda: registry),
+    )
+    return registry
+
+
 @pytest.fixture(scope="session", autouse=True)
 def cogniverse_test_config(backend_config_env, tmp_path_factory):
     """Point ``COGNIVERSE_CONFIG`` at an isolated production-config clone.
@@ -781,13 +874,24 @@ def _complete_primary_only_lm_config(config_path: Path) -> None:
 
 
 @pytest.fixture(scope="session")
-def ensure_host_ollama(request, cogniverse_test_config):
-    """Guarantee only the exact production LM roles selected by tests."""
+def ensure_served_llms(request, cogniverse_test_config):
+    """Point the session at the served chat LMs the collected tests need.
+
+    Resolves each selected role (primary, and the leased teacher when a test
+    needs it) to the remote endpoint serving its exact model, writes them into
+    a session config, and restores the environment on teardown.
+    """
     from tests.utils.hermetic_llm import (
         MODEL,
         TEACHER_MODEL,
+        LlmUnavailableError,
         activate_llms,
         ensure_llm,
+    )
+    from tests.utils.teacher_lease import (
+        TeacherLeaseError,
+        lease_teacher_for_session,
+        release_session_teacher,
     )
 
     original_config = os.environ.get("COGNIVERSE_CONFIG")
@@ -804,19 +908,29 @@ def ensure_host_ollama(request, cogniverse_test_config):
         for item in request.session.items
         for role in getattr(item, "_cogniverse_lm_roles", ())
     }
+    teacher_tests = "teacher" in required_roles
     if not required_roles:
         required_roles = {"primary", "teacher"}
     primary_api_base = ensure_llm(model=MODEL)
-    teacher_api_base = (
-        ensure_llm(model=TEACHER_MODEL) if "teacher" in required_roles else None
-    )
+    teacher_api_base = None
+    if "teacher" in required_roles:
+        try:
+            if teacher_tests:
+                request.addfinalizer(release_session_teacher)
+                lease_teacher_for_session()
+            teacher_api_base = ensure_llm(model=TEACHER_MODEL)
+        except (LlmUnavailableError, TeacherLeaseError):
+            # The lease and the resolver keep their failure;
+            # tests/fixtures/llm.py raises it for each test that needs the
+            # teacher, and only those.
+            teacher_api_base = None
     session_config = activate_llms(
         primary_api_base,
         teacher_api_base,
         source_config=source_config,
     )
     try:
-        if "teacher" not in required_roles:
+        if teacher_api_base is None:
             _complete_primary_only_lm_config(session_config)
         yield
     finally:
@@ -1269,6 +1383,7 @@ def _shared_vespa_application_package(metadata_schemas):
         document_api,
         document_processing,
         documents,
+        memory,
         node,
         nodes,
         redundancy,
@@ -1279,7 +1394,10 @@ def _shared_vespa_application_package(metadata_schemas):
     )
     from vespa.package import ApplicationPackage, ServicesConfiguration
 
-    from cogniverse_vespa.vespa_schema_manager import FEED_BLOCK_DISK_LIMIT
+    from cogniverse_vespa.vespa_schema_manager import (
+        FEED_BLOCK_DISK_LIMIT,
+        FEED_BLOCK_MEMORY_LIMIT,
+    )
 
     services_vt = services(
         container(id="cogniverse_container", version="1.0")(
@@ -1296,7 +1414,12 @@ def _shared_vespa_application_package(metadata_schemas):
                 ]
             ),
             nodes(node(distribution_key="0", hostalias="node1")),
-            tuning(resource_limits(disk(f"{FEED_BLOCK_DISK_LIMIT:.2f}"))),
+            tuning(
+                resource_limits(
+                    disk(f"{FEED_BLOCK_DISK_LIMIT:.2f}"),
+                    memory(f"{FEED_BLOCK_MEMORY_LIMIT:.2f}"),
+                )
+            ),
         ),
         version="1.0",
     )

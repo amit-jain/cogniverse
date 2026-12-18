@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,7 @@ from opentelemetry.trace import StatusCode
 
 from cogniverse_agents.search_agent import SearchContext, SearchInput
 from cogniverse_evaluation.recorded_searches import SEARCH_SPAN_NAME
+from cogniverse_foundation.config.utils import resolve_default_profile
 from cogniverse_foundation.telemetry.span_contract import search_result_row
 from tests.utils.stub_search import StubBackend, build_stub_search_agent
 
@@ -35,11 +37,26 @@ pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 TENANT = "acme:recorded"
 ORIGINAL = "athlete throwing discus"
 REWRITTEN = "video of athlete throwing discus in stadium"
+# The backend stamps every hit's source_id (the schema's identity field,
+# video_id here).
 HITS = [
-    ("discus_seg_1", 0.91, {"source_title": "Discus Final", "video_id": "discus"}),
-    ("relay_seg_4", 0.42, {"source_title": "Relay Heats", "video_id": "relay"}),
+    (
+        "discus_seg_1",
+        0.91,
+        {"source_title": "Discus Final", "video_id": "discus", "source_id": "discus"},
+    ),
+    (
+        "relay_seg_4",
+        0.42,
+        {"source_title": "Relay Heats", "video_id": "relay", "source_id": "relay"},
+    ),
 ]
-PROFILE = "video_colpali_smol500_mv_frame"
+# The profile a search that names none runs on: the shipped video default.
+PROFILE = resolve_default_profile(
+    json.loads(
+        (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
+    )
+)
 OTHER_PROFILE = "video_colqwen_omni_mv_chunk_30s"
 
 

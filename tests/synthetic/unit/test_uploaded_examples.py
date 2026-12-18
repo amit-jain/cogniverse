@@ -61,6 +61,17 @@ class TestTemplates:
                 "QueryEnhancementExampleSchema",
                 ["query", "enhanced_query", "reasoning"],
             ),
+            "router_queries": (
+                "RouterQuerySchema",
+                [
+                    "query",
+                    "label",
+                    "kind",
+                    "style",
+                    "source_item_id",
+                    "source_profile",
+                ],
+            ),
             "routing": (
                 "RoutingExperienceSchema",
                 [
@@ -82,6 +93,7 @@ class TestTemplates:
             "entity_extraction": {},
             "profile": {},
             "query_enhancement": {},
+            "router_queries": {},
             "routing": {
                 "relationships": example.get("relationships", []),
                 "processing_time": 0.0,
@@ -148,7 +160,7 @@ class TestParse:
             parse_uploaded_examples("workflow", [QUERY_ENHANCEMENT])
         assert str(raised.value) == (
             "Unknown optimizer 'workflow'; expected one of entity_extraction, "
-            "profile, query_enhancement, routing."
+            "profile, query_enhancement, router_queries, routing."
         )
 
     @pytest.mark.parametrize(

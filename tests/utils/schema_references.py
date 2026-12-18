@@ -200,7 +200,7 @@ def schema_references(source: str) -> set[tuple[int, str]]:
             candidates.extend(
                 value
                 for key, value in zip(node.keys, node.values)
-                if key and _schema_key(_name(key))
+                if isinstance(key, ast.Constant) and _schema_key(_name(key))
             )
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]

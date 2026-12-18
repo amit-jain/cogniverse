@@ -1,5 +1,44 @@
-/** A tenant's searches of its golden queries, scored as the runtime reports
- * them, and the figures the Evaluation view draws from them. */
+/** A tenant's golden set, its searches of the golden queries scored as the
+ * runtime reports them, and the figures the Evaluation view draws from them. */
+
+import { runtimeJson, seg } from './http';
+
+/** What the runtime stored for a golden set save. */
+export interface GoldenSetSaved {
+  tenant_id: string;
+  row_count: number;
+  version: number;
+  active: Record<string, unknown>;
+}
+
+/** The runtime route holding ``tenant``'s golden set. */
+export function goldenSetPath(tenant: string): string {
+  return `/admin/tenants/${seg(tenant)}/golden_set_ground_truth`;
+}
+
+/** The rows of a golden set file named ``name``, as written; the runtime
+ * validates each row. */
+export function goldenSetRows(name: string, text: string): unknown[] {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error(`${name} is not valid JSON.`);
+  }
+  if (!Array.isArray(body)) throw new Error(`${name} is not a golden set: it holds no JSON array of rows.`);
+  return body;
+}
+
+/** Makes ``rows`` the active golden set of ``tenant``. */
+export function saveGoldenSet(tenant: string, rows: unknown[]): Promise<GoldenSetSaved> {
+  return runtimeJson<GoldenSetSaved>(goldenSetPath(tenant), { method: 'PUT', body: rows });
+}
+
+/** What a golden set save stored, as the views say it. */
+export function goldenSetSaved(saved: GoldenSetSaved): string {
+  const rows = `${saved.row_count} row${saved.row_count === 1 ? '' : 's'}`;
+  return `Saved ${rows} as version ${saved.version} of the golden set of ${saved.tenant_id}.`;
+}
 
 export interface StrategyScores {
   profile: string;

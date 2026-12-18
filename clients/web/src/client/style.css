@@ -54,7 +54,11 @@ button { font: inherit; cursor: pointer; }
 .result-head { display: flex; justify-content: space-between; gap: 8px; }
 .result-title { font-weight: 550; overflow-wrap: anywhere; }
 .result-score { color: var(--muted); font-variant-numeric: tabular-nums; }
-.result-id { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.result-meta { color: var(--muted); font-size: 12px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.result-ids { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.result-ids button { font-size: 12px; }
+.result-ids .facts { font-size: 12px; margin-top: 4px; }
+.result-ids dd { overflow-wrap: anywhere; }
 .result-snippet { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .relevance { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .relevance button { font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }

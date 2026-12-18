@@ -12,12 +12,15 @@ non-200 into an empty list.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 import requests
 
-from cogniverse_agents.image_search_agent import ImageSearchAgent
+from cogniverse_agents.image_search_agent import ImageSearchAgent, ImageSearchDeps
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from tests.fixtures.shipped_config import shipped_profiles_config
 from tests.utils.vespa_test_helpers import deploy_tenant_schema, schema_full_name
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
@@ -74,14 +77,23 @@ def image_schema(shared_vespa):
             pass
 
 
+def _colpali_agent(vespa_endpoint: str) -> ImageSearchAgent:
+    return ImageSearchAgent(
+        deps=ImageSearchDeps(
+            tenant_id=TENANT,
+            vespa_endpoint=vespa_endpoint,
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
+            encoder_config=shipped_profiles_config(),
+            deployed_image_schema=True,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+    )
+
+
 @pytest.fixture
 def agent(image_schema):
-    a = ImageSearchAgent.__new__(ImageSearchAgent)
-    a._tenant_id = TENANT
-    a._vespa_endpoint = f"http://localhost:{image_schema['http_port']}"
-    # __init__ always sets this from deps; the fixture deployed the schema.
-    a._deployed_image_schema = True
-    return a
+    return _colpali_agent(f"http://localhost:{image_schema['http_port']}")
 
 
 def test_schema_name_matches_agent_query_target(image_schema):
@@ -97,7 +109,7 @@ async def test_search_vespa_retrieves_and_ranks_matching_image(agent):
     results = await agent._search_vespa(
         query_embedding=query_embedding,
         query_text="sunset over mountains",
-        search_mode="semantic",
+        ranking="float_float",
         limit=5,
         filters=None,
     )
@@ -126,7 +138,7 @@ async def test_hybrid_search_adds_native_rank_to_visual_similarity(agent):
     results = await agent._search_vespa(
         query_embedding=query_embedding,
         query_text="sunset mountains",
-        search_mode="hybrid",
+        ranking="hybrid_float_bm25",
         limit=5,
         filters=None,
     )
@@ -149,10 +161,7 @@ async def test_search_images_propagates_vespa_outage():
     # A Vespa outage must surface (500), not be swallowed into an empty 200.
     from types import SimpleNamespace
 
-    a = ImageSearchAgent.__new__(ImageSearchAgent)
-    a._tenant_id = TENANT
-    a._vespa_endpoint = "http://127.0.0.1:1"  # closed port -> ConnectionError
-    a._deployed_image_schema = True
+    a = _colpali_agent("http://127.0.0.1:1")  # closed port -> ConnectionError
     a._query_encoder = SimpleNamespace(
         encode=lambda q: np.zeros((1, 320), dtype=np.float32)
     )

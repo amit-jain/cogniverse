@@ -312,6 +312,7 @@ class TestDeployedRuntimeDispatch:
 
         assert results == answered(DEPLOYED_TENANTS[0])
         assert child_runtime.requests == dispatched(query, DEPLOYED_TENANTS[0])
+        assert orchestrator._source_counter == dispatcher._count_sources
 
     async def test_other_addresses_stay_denied_under_the_binding(
         self, child_runtime, telemetry_off
@@ -328,7 +329,7 @@ class TestDeployedRuntimeDispatch:
         assert (excinfo.value.host, excinfo.value.port) == ("127.0.0.2", port)
         assert (
             f"Allow-listed: [localhost:8000/tcp (bound to 127.0.0.1:{port}), "
-            "localhost:11434/tcp]" in str(excinfo.value)
+            "cogniverse-vllm-llm-student:8000/tcp]" in str(excinfo.value)
         )
         assert child_runtime.requests == []
 

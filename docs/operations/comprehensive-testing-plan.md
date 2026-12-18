@@ -311,7 +311,7 @@ manager.initialize(
     backend_port=8080,
     llm_model="openai/google/gemma-4-e4b-it",
     embedding_model="lightonai/DenseOn",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     embedder_base_url="http://localhost:8002",  # DenseOn sidecar endpoint
     config_manager=config_manager,
     schema_loader=schema_loader,
@@ -988,9 +988,9 @@ print(f"Default threshold: {GATEWAY_DEFAULT_THRESHOLD}")
 
 - `GATEWAY_DEFAULT_THRESHOLD = 0.4` is the fallback when insufficient span data exists
 
-### 7.4 Full Agent Roster (23 Agents)
+### 7.4 Full Agent Roster (25 Agents)
 
-`cogniverse_agents` ships 23 A2A agents (see `configs/config.json` → `agents`).
+`cogniverse_agents` ships 25 A2A agents (see `configs/config.json` → `agents`).
 Every dispatched agent is reachable through the unified runtime dispatcher at
 `POST /agents/{agent_name}/process` (registered by
 `libs/runtime/cogniverse_runtime/routers/agents.py`); the 7 knowledge-graph
@@ -1017,6 +1017,8 @@ enabled before the dispatcher will route to them.
 | Agent | Port | Enabled | Purpose |
 |---|---|---|---|
 | `search_agent` | 8002 | Yes | Video/multi-modal search via the backend (see 7.1) |
+| `code_search_agent` | 8002 | Yes | Code search over the tenant's code files (`SearchAgent`) |
+| `wiki_search_agent` | 8002 | Yes | Wiki search over the tenant's wiki pages (`SearchAgent`) |
 | `image_search_agent` | 8006 | Yes | Image-specific search |
 | `document_agent` | 8008 | Yes | Document search and retrieval |
 | `text_analysis_agent` | 8003 | Yes | Text content analysis |
@@ -1064,7 +1066,7 @@ curl -X POST http://localhost:8000/agents/search_agent/process \
 
 **Learning Points:**
 
-- 23 agents total: 15 enabled by default, 8 disabled (the KG-reasoning and
+- 25 agents total: 17 enabled by default, 8 disabled (the KG-reasoning and
   federation agents, except `audit_explanation_agent`)
 
 - `gateway_agent`, `profile_selection_agent`, `query_enhancement_agent`, and

@@ -25,8 +25,8 @@ from cogniverse_agents.routing.annotation_agent import (
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_agents.routing.config import AutomationRulesConfig
 from cogniverse_core.common.tenant_utils import canonical_tenant_id
-from cogniverse_evaluation.online_evaluator import OnlineEvaluator
 from cogniverse_foundation.telemetry.config import SPAN_NAME_ROUTING
+from cogniverse_runtime.online_evaluator import OnlineEvaluator
 from tests.utils.async_polling import (
     simulate_processing_delay,
     wait_for_phoenix_processing,
@@ -260,7 +260,8 @@ class TestAnnotationQueueIntegration:
             shared_state_redis,
             key_prefix=f"test:annotation-queue:{uuid.uuid4().hex}",
             clock=lambda: reviewed_at,
-        )
+        ).for_tenant(test_tenant_id)
+        assert {request.tenant_id for request in requests} == {queue.tenant_id}
         added = (await queue.enqueue_batch(requests)).enqueued
         assert added == len(requests)
         assert (await queue.statistics())["total"] == len(requests)

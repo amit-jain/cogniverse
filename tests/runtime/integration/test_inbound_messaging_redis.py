@@ -34,8 +34,8 @@ from datetime import datetime, timezone
 import pytest
 import redis.asyncio as aioredis
 
-from cogniverse_runtime.messaging import InboundMessage, QueueClosedError
-from cogniverse_runtime.messaging_redis import (
+from cogniverse_core.messaging import InboundMessage, QueueClosedError
+from cogniverse_core.messaging_redis import (
     RedisInboundQueueRegistry,
     _list_key,
     reset_redis_inbound_queue_registry_for_testing,
@@ -420,3 +420,106 @@ async def test_close_racing_enqueue_never_orphans_a_list_key(redis_client):
     assert await reg.get_queue("sess-race") is None
     if close_fired["done"]:
         assert enqueue_raised
+
+
+# --------------------------------------------------------------------- #
+# Registry resolution shared by the HTTP route and the orchestrator       #
+# --------------------------------------------------------------------- #
+
+
+@pytest.fixture
+async def fresh_resolution():
+    from cogniverse_core.messaging import reset_inbound_queue_registry_for_testing
+    from cogniverse_core.redis_client import close_redis
+
+    await close_redis()
+    reset_redis_inbound_queue_registry_for_testing()
+    reset_inbound_queue_registry_for_testing()
+    yield
+    reset_redis_inbound_queue_registry_for_testing()
+    reset_inbound_queue_registry_for_testing()
+    await close_redis()
+
+
+async def test_route_and_orchestrator_resolve_through_core():
+    from cogniverse_agents import orchestrator_agent
+    from cogniverse_core import messaging_redis
+    from cogniverse_runtime.routers import agents as agents_router
+
+    assert (
+        orchestrator_agent.resolve_inbound_queue_registry
+        is messaging_redis.resolve_inbound_queue_registry
+    )
+    assert (
+        agents_router.resolve_inbound_queue_registry
+        is messaging_redis.resolve_inbound_queue_registry
+    )
+
+
+async def test_empty_redis_url_resolves_the_in_pod_registry(fresh_resolution):
+    from cogniverse_core.messaging import (
+        InboundQueueRegistry,
+        get_inbound_queue_registry,
+    )
+    from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
+
+    resolved = await resolve_inbound_queue_registry("")
+
+    assert type(resolved) is InboundQueueRegistry
+    assert resolved is get_inbound_queue_registry()
+
+
+async def test_redis_url_resolves_one_registry_both_sides_share(
+    redis_url, redis_client, fresh_resolution
+):
+    """The route enqueues through one resolution and the orchestrator drains
+    through another; both are the same Redis-backed registry."""
+    from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
+
+    route_side = await resolve_inbound_queue_registry(redis_url)
+    orchestrator_side = await resolve_inbound_queue_registry(redis_url)
+    assert type(route_side) is RedisInboundQueueRegistry
+    assert orchestrator_side is route_side
+
+    drained_queue = await orchestrator_side.get_or_create_queue("sess-1", "tenant-x")
+    route_queue = await route_side.get_queue("sess-1")
+    await route_queue.enqueue(_msg("steer left"))
+
+    drained = await drained_queue.drain()
+    assert [(m.content, m.tags) for m in drained] == [("steer left", ("constraint",))]
+
+
+async def test_concurrent_first_resolutions_build_one_registry(
+    redis_url, fresh_resolution
+):
+    from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
+
+    barrier = asyncio.Barrier(16)
+
+    async def resolve():
+        await barrier.wait()
+        return await resolve_inbound_queue_registry(redis_url)
+
+    resolved = await asyncio.gather(*(resolve() for _ in range(16)))
+
+    assert len({id(r) for r in resolved}) == 1
+    assert type(resolved[0]) is RedisInboundQueueRegistry
+
+
+async def test_redis_down_fails_session_registration_naming_the_port(
+    fresh_resolution,
+):
+    import redis.exceptions
+
+    from cogniverse_core.messaging_redis import resolve_inbound_queue_registry
+
+    dead_port = _free_port()
+    registry = await resolve_inbound_queue_registry(f"redis://127.0.0.1:{dead_port}/0")
+
+    with pytest.raises(redis.exceptions.ConnectionError) as raised:
+        await registry.get_or_create_queue("sess-1", "tenant-x")
+
+    assert str(raised.value) == (
+        f"Error 111 connecting to 127.0.0.1:{dead_port}. "
+        f"Connect call failed ('127.0.0.1', {dead_port})."
+    )

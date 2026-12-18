@@ -11,20 +11,18 @@
 libs/evaluation/cogniverse_evaluation/
 ├── __init__.py                          # Package initialization
 ├── cli.py                               # CLI for evaluation tasks
-├── online_evaluator.py                  # Online evaluation pipeline
-├── quality_monitor.py                   # Quality monitoring
 ├── recorded_searches.py                 # Recorded searches scored against a tenant's golden set
 ├── span_evaluator.py                    # SpanEvaluator for retrospective evaluation
 ├── core/                                # Core evaluation framework
 │   ├── __init__.py
 │   ├── experiment_tracker.py            # ExperimentTracker main class
+│   ├── integrated_report.py             # generate_integrated_report: tabbed HTML over saved experiment results
 │   ├── solvers.py                       # Inspect AI solvers
 │   ├── task.py                          # Evaluation task definitions
 │   ├── ground_truth.py                  # Ground truth extraction
 │   ├── schema_analyzer.py               # Schema analysis framework
 │   ├── inspect_scorers.py               # Inspect AI scorer helpers
 │   ├── inspect_model.py                 # Inspect AI "cogniverse" model provider (litellm)
-│   ├── reranking.py                     # Reranking logic
 │   └── solver_output.py                 # Solver output formatting
 ├── evaluators/                          # Evaluator implementations
 │   ├── agent_evaluators.py              # Per-agent-type evaluator registry (judge prompts + structural evals)
@@ -120,8 +118,10 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
    - Integration with Phoenix session tracking
 
 7. **Per-Agent Evaluator Registry** (`evaluators/agent_evaluators.py`)
-   - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection
+   - One `AgentEvaluator` entry per agent type: search, summary, report, gateway, routing, query_enhancement, entity_extraction, profile_selection, cited_answer
    - Each entry carries the agent's LLM-judge prompt builder, its judge-payload extraction (search-result list vs summary/report string vs domain dict), and named no-LLM structural evaluators (e.g. `routing_outcome`, `confidence_calibration`, `enhancement_effect`, `extraction_yield`, `profile_confidence_calibration`)
+   - The search judge is shown the query and the first `SEARCH_JUDGE_RESULTS` (5) results, each by its title (or its source's id) and the first `SEARCH_JUDGE_TEXT_CHARS` (1500) characters of its recorded text (`build_search_judge_prompt`)
+   - An entry with a `recorded_score` has no judge: its live score is that structural evaluator's score, read from each recorded output (`score_recorded_output`). `cited_answer` is scored this way by `citation_check`: 1.0 for a written answer whose span records `check: accepted`, 0.0 for one the citation check rejected, with the recorded reason as the explanation
    - `QualityMonitor` and `OnlineEvaluator` both dispatch through the registry — adding an agent type to the optimization loop is one registry entry plus an `AgentType` member
    - Structural evaluators read the canonical `output.value` span JSON (`read_span_io`), with legacy attribute fallbacks
 
@@ -154,6 +154,8 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 
 - `cogniverse-sdk`: SDK utilities
 
+- `cogniverse-core`: Tenant ids, registries, media locators
+
 **External:**
 
 - `inspect-ai==0.3.272`: Evaluation framework
@@ -166,7 +168,11 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 
 - `pillow==12.2.0`: Image processing
 
-**Note:** Phoenix, Plotly, and Tabulate are optional dependencies provided by other packages in the workspace (e.g. `cogniverse-telemetry-phoenix` supplies the `PhoenixEvaluationProvider` and `PhoenixAnalytics`).
+- `tabulate==0.10.0`: Experiment tables in `ExperimentTracker`
+
+- `opentelemetry-exporter-otlp-proto-http==1.41.0`: OTLP span export in `data/storage.py`
+
+**Note:** Phoenix and Plotly come from `cogniverse-telemetry-phoenix`, which supplies the `PhoenixEvaluationProvider` and `PhoenixAnalytics`.
 
 ---
 
@@ -648,10 +654,18 @@ dataset_url: str | None                # Dataset URL
 
 **Main Methods:**
 
-#### `get_experiment_configurations(profiles: list[str] | None = None, strategies: list[str] | None = None, all_strategies: bool = False) -> list[dict]`
-Get experiment configurations from strategy registry.
+#### `get_experiment_configurations(*, config_manager: ConfigManager, schema_loader: SchemaLoader, profiles: list[str] | None = None, strategies: list[str] | None = None, all_strategies: bool = False) -> list[dict]`
+The profile x ranking-strategy matrix to run. Profiles come from the tracker
+tenant's backend profile catalog (`get_config(tenant_id, config_manager).backend_profiles()`:
+the shipped profiles plus the tenant's stored ones); a profile's strategies are
+the rank profiles of its schema (`schema_loader.load_schema(schema_name)`), in
+schema order. A profile the catalog lacks is skipped with a warning.
 
 **Parameters:**
+
+- `config_manager`: ConfigManager the profile catalog is read through
+
+- `schema_loader`: SchemaLoader the profiles' schemas are read from
 
 - `profiles`: List of profiles to test (None = all)
 
@@ -663,10 +677,17 @@ Get experiment configurations from strategy registry.
 
 **Example:**
 ```python
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import create_default_config_manager
+
 tracker = ExperimentTracker(tenant_id="your_org:production")
 
 # Get configurations for specific profiles
 configs = tracker.get_experiment_configurations(
+    config_manager=create_default_config_manager(),
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
     profiles=["video_colpali_smol500_mv_frame", "video_embeddinggemma2_sv_chunk_6s"],
     strategies=["binary_binary", "hybrid_float_bm25"]
 )
@@ -787,10 +808,19 @@ Run all configured experiments.
 
 **Example:**
 ```python
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.utils import create_default_config_manager
+
 tracker = ExperimentTracker(tenant_id="your_org:production")
 
 # Configure experiments
-tracker.get_experiment_configurations(profiles=["video_colpali_smol500_mv_frame"])
+tracker.get_experiment_configurations(
+    config_manager=create_default_config_manager(),
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+    profiles=["video_colpali_smol500_mv_frame"],
+)
 
 # Create dataset
 dataset_name = tracker.create_or_get_dataset(csv_path="data/queries.csv")
@@ -1432,18 +1462,22 @@ The evaluation module provides LLM-based evaluators for video retrieval quality:
 **1. LLMJudgeCore**
 
 Scores query-result relevance via an OAI-compatible LLM endpoint. Used by the
-quality monitor for live-traffic relevance scoring; `_extract_score_from_response`
-parses an `X/10` or `0.x` rating (or `None` for an unscored/failed reply),
-clamped to `[0, 1]` — an LM reply like "12/10" or "100/10" is capped rather
-than skewing persisted quality means and the 0.8/0.5 example-classification
-gates.
+quality monitor for live-traffic relevance scoring. `_call_llm` raises
+`JudgeCallError` (carrying `endpoint` and `model`, the transport or decode
+error chained) when the endpoint is unreachable, answers non-2xx, or returns
+no message content; the quality monitor records such a span in
+`AgentEvalResult.judge_failures` (`{"span_id", "error_type", "error"}`) and
+gives it no score. `_extract_score_from_response` parses an `X/10` or `0.x`
+rating (or `None` for a reply with no rating), clamped to `[0, 1]` — an LM
+reply like "12/10" or "100/10" is capped rather than skewing persisted
+quality means and the 0.8/0.5 example-classification gates.
 
 ```python
 from cogniverse_evaluation.evaluators.llm_judge import LLMJudgeCore
 
 judge = LLMJudgeCore(
     model_name="google/gemma-4-e4b-it",
-    base_url="http://localhost:11434",
+    base_url="http://localhost:29010/v1",
 )
 score, explanation = judge._extract_score_from_response("Score: 8/10. Relevant.")
 # score == 0.8
@@ -1633,7 +1667,7 @@ provider = get_evaluation_provider(tenant_id="your_org:production")
 
 ### 7. OnlineEvaluator
 
-**File:** `libs/evaluation/cogniverse_evaluation/online_evaluator.py`
+**File:** `libs/runtime/cogniverse_runtime/online_evaluator.py`
 
 **Purpose:** Score individual `cogniverse.routing` spans in real time (as opposed to `SpanEvaluator`'s retrospective batch evaluation) and persist the scores as telemetry annotations for drift detection.
 
@@ -1644,6 +1678,7 @@ OnlineEvaluator(
     provider: TelemetryProvider,
     project_name: str,
     config: OnlineEvaluationConfig | None = None,  # from cogniverse_agents.routing.config
+    agent_type: str = "routing",  # selects the per-agent evaluator registry entry
 )
 ```
 
@@ -1671,7 +1706,7 @@ timestamp: datetime
 
 ```python
 import asyncio
-from cogniverse_evaluation.online_evaluator import OnlineEvaluator
+from cogniverse_runtime.online_evaluator import OnlineEvaluator
 from cogniverse_foundation.telemetry.registry import TelemetryRegistry
 
 async def score_live_span(span_data: dict):
@@ -1698,11 +1733,11 @@ success (`well_calibrated` / `moderately_calibrated` / `poorly_calibrated`).
 
 ### 8. QualityMonitor
 
-**File:** `libs/evaluation/cogniverse_evaluation/quality_monitor.py`
+**File:** `libs/runtime/cogniverse_runtime/quality_monitor.py`
 
 **Purpose:** Continuous, scheduled quality monitor across all agents. Runs two evaluation strategies and decides whether to trigger an Argo optimization workflow — it composes `SpanEvaluator`, `LLMJudgeCore`, and the telemetry provider's `datasets` store rather than reimplementing them. Golden queries come from the tenant's versioned `config/golden_set_ground_truth` blob via `ArtifactManager`.
 
-**`AgentType` enum:** `SEARCH`, `SUMMARY`, `REPORT`, `GATEWAY`, `ROUTING`, `QUERY_ENHANCEMENT`, `ENTITY_EXTRACTION`, `PROFILE_SELECTION` — mapped to span names via `SPAN_NAME_BY_AGENT` (e.g. `"SearchAgent.process"`), matching the `f"{ClassName}.process"` convention emitted by `AgentBase.process_span()`.
+**`AgentType` enum:** `SEARCH`, `SUMMARY`, `REPORT`, `GATEWAY`, `ROUTING`, `QUERY_ENHANCEMENT`, `ENTITY_EXTRACTION`, `PROFILE_SELECTION`, `CITED_ANSWER` — mapped to span names via `SPAN_NAME_BY_AGENT` (e.g. `"SearchAgent.process"`), matching the `f"{ClassName}.process"` convention emitted by `AgentBase.process_span()`.
 
 **`Verdict` enum:** `SKIP = 0`, `OPTIMIZE = 1`, `FULL = 2`.
 
@@ -1723,8 +1758,9 @@ QualityMonitor(
     live_sample_count: int = 20,
     thresholds: QualityThresholds | None = None,
     telemetry_provider=None,
-    search_profile: str = "video_colpali_smol500_mv_frame",
+    search_profiles: Mapping[str, str] | None = None,
     workflow_template: str | None = None,
+    trigger_hold_store: ConfigStore | None = None,
 )
 ```
 
@@ -1751,7 +1787,31 @@ live_score_floor: float = 0.5
 error_rate_ceiling: float = 0.05
 latency_p95_ceiling_ms: float = 1000.0
 min_samples_for_verdict: int = 10
+cited_answer_accept_floor: float = 0.95
 ```
+
+`live_floor(agent)` is the live score below which an agent is optimized:
+`cited_answer_accept_floor` for `CITED_ANSWER` (the share of written answers
+the citation check accepted and, when the monitor compares with the teacher,
+the teacher judged to state every part the items hold and no other), `live_score_floor` for every other agent. The
+monitor CLI sets `cited_answer_accept_floor` from the tenant's
+`automation_rules.optimization_triggers.cited_answer_accept_floor`.
+
+**Golden rows:** each row names the `modality` it is searched on (one of
+`GOLDEN_SET_MODALITIES`: audio, code, document, image, video, wiki) and the
+`set` it is scored in; `canonicalize_golden_set_ground_truth_rows` refuses a
+row without either. `search_profiles` maps each modality to the tenant's
+selected default profile (`golden_search_profiles(tenant_config)`, through
+`resolve_default_profile`), and each row is searched on its modality's
+profile, `GOLDEN_SEARCHES_IN_FLIGHT` (4) searches at a time so the ranking
+stays within its time budget. A golden set naming a modality with no profile raises
+`SearchProfileNotSelectedError` before any search, and the run is skipped
+(`reason: search_profile_missing`, the modalities named). Every set gets its
+own MRR, nDCG and P@5 (`GoldenEvalResult.per_set`), stored with the run under
+`sets` in the `quality-baseline-*` payload; `check_thresholds` gives search
+`OPTIMIZE` when the overall mean or any one set drops by
+`golden_mrr_drop_pct` / `golden_ndcg_drop_pct` against the last complete
+run's value (`baseline_per_set`).
 
 **Golden matching:** a golden set names each expected video by its original
 filename stem (`v_-uJnucdW6DY`). `evaluate_golden_set` keys every `/search`
@@ -1764,7 +1824,8 @@ whose `source_id` is the filename stem key identically. A query that returns a
 result with no `source_title` counts as failed.
 
 **Result dataclasses:** `AgentEvalResult` (per-agent score/baseline/degradation),
-`GoldenEvalResult` (mean_mrr, mean_ndcg, mean_precision_at_5, per-query scores,
+`GoldenEvalResult` (mean_mrr, mean_ndcg, mean_precision_at_5, per-query scores
+with each row's `set` and `profile`, `per_set` and `baseline_per_set`,
 `baseline_mrr` captured before the new result is stored, plus
 `failed_query_count`/`failed_queries` naming the `/search` calls that failed —
 a partial run is persisted for the record but never used as a comparison
@@ -1772,7 +1833,8 @@ baseline), `LiveEvalResult` (per-`AgentType` `AgentEvalResult` map),
 `OptimizationTrigger` (payload submitted to the Argo optimization workflow).
 
 **Fault contracts:** baseline reads (`_read_baseline_metric`,
-`_get_agent_baseline`) return `None` only for a genuinely absent baseline
+`_read_baseline_sets`, `_get_agent_baseline`) return `None` (`{}` for the
+sets) only for a genuinely absent baseline
 (first run / only partial runs) and raise on a telemetry outage; the golden
 blob loader reports `{"status": "skipped", "reason": "golden_set_missing"}`
 only when the tenant blob is absent, and raises with `{"status": "failed"}` on
@@ -1786,6 +1848,21 @@ were no example records) and `submit_optimization(trigger, trigger_dataset)`
 references exactly that name, so a workflow is never submitted pointing at a
 dataset that was not created; a span-read outage during `evaluate_live_traffic`
 propagates instead of reading as "no traffic".
+
+**Trigger holds** (`libs/runtime/cogniverse_runtime/quality_trigger_hold.py`):
+before the scheduled loop stores a trigger dataset or submits, it reads the
+holds in `trigger_hold_store` (`active_trigger_holds`). While any hold is
+unexpired it logs `Optimization needed for [...] but triggers are held by
+<holder> until <time>; not submitting this cycle` and stores and submits
+nothing. A store that cannot be read, or none given, fails the cycle with that
+error, so nothing is submitted. Each holder owns one SYSTEM-scope record under
+service `quality_trigger_hold` (`hold_triggers`, `release_triggers`); a hold
+never released lapses at its expiry. Holds are taken with `optimization_cli
+--mode hold-quality-triggers --holder <name> --hold-seconds <n>` and released
+with `--mode release-quality-triggers --holder <name>`; both print the holds
+standing after the write. `force_optimization_cycle` (`--once`) reads no holds:
+its CronWorkflow has its own suspend switch. `quality_monitor_cli` passes the
+deployment's config store.
 
 **Spawned workflow pod:** `workflow_template` is the name of the chart's
 shared optimization `WorkflowTemplate`. `submit_optimization` submits a
@@ -1813,13 +1890,13 @@ population floor (lookback spans plus approved synthetic data); `_build_trigger(
 **Example:**
 
 ```python
-from cogniverse_evaluation.quality_monitor import QualityMonitor, QualityThresholds
+from cogniverse_runtime.quality_monitor import QualityMonitor, QualityThresholds
 
 monitor = QualityMonitor(
     tenant_id="your_org:production",
     runtime_url="http://localhost:8000",
     phoenix_http_endpoint="http://localhost:6006",
-    llm_base_url="http://localhost:11434",
+    llm_base_url="http://localhost:29010/v1",
     llm_model="google/gemma-4-e4b-it",
     golden_dataset_path="data/testset/evaluation/video_search_queries.csv",
     thresholds=QualityThresholds(live_score_floor=0.6),
@@ -1991,8 +2068,17 @@ one of four `GroundTruthStrategy` (ABC) implementations, all with the same
 `get_schema_analyzer(schema_name, schema_fields)`; `DefaultSchemaAnalyzer` is
 the generic fallback, and `SchemaAnalyzerRegistry` / `register_analyzer(...)`
 is how the video/document/image plugins (see Plugin System below) plug in
-their own analyzers. Exceptions raised during extraction subclass
-`GroundTruthError` (`SchemaDiscoveryError`, `BackendError`).
+their own analyzers. A failed extraction raises `GroundTruthExtractionError`
+(attributes `strategy`, `query`; the `SchemaDiscoveryError`, `BackendError` or
+dataset-read error chained as `__cause__`); a successful extraction that finds
+nothing returns an empty `expected_items`. `no_backend`, `no_query` and
+`no_dataset` sources report a strategy that was not given what it needs.
+`HybridGroundTruthStrategy` returns the most confident result and raises only
+when a strategy failed and no strategy found ground truth. The batch solver
+records a failed trace in `ground_truth_stats["ground_truth_failures"]`
+(`{"trace_id", "error_type", "error"}`); it adds nothing to
+`traces_with_ground_truth` or `average_confidence` (`None` when no trace
+extracted).
 
 `SchemaAwareGroundTruthStrategy` caches discovered schema fields per schema
 name on the strategy instance (`self.schema_cache`) — discovery costs several
@@ -2204,7 +2290,11 @@ value falls back to `str(analysis)`).
 """
 Complete experiment workflow with Phoenix visualization.
 """
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_evaluation.core.experiment_tracker import ExperimentTracker
+from cogniverse_foundation.config.utils import create_default_config_manager
 
 # Initialize tracker
 tracker = ExperimentTracker(
@@ -2216,6 +2306,8 @@ tracker = ExperimentTracker(
 
 # Get experiment configurations
 configs = tracker.get_experiment_configurations(
+    config_manager=create_default_config_manager(),
+    schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
     profiles=["video_colpali_smol500_mv_frame", "video_embeddinggemma2_sv_chunk_6s"],
     strategies=["binary_binary", "hybrid_float_bm25"]
 )
@@ -2978,6 +3070,21 @@ batch_solver = create_batch_solver(
     }
 )
 
+# Reranking: the batch solver applies the reranker callable it is given;
+# reranking_strategy without reranker= raises ValueError at construction.
+# evaluation_task(..., reranker=...) threads it through. The runtime supplies
+# cogniverse_runtime.trace_reranking.apply_reranking_to_traces.
+# use_backend_for_ground_truth resolves the shared search backend from
+# BackendRegistry.get_search_backend and requires "config_manager" and
+# "schemas_dir" in the config (ValueError at construction otherwise).
+from cogniverse_runtime.trace_reranking import apply_reranking_to_traces
+
+reranked_batch_solver = create_batch_solver(
+    trace_ids=None,
+    config={"tenant_id": "acme:acme", "reranking_strategy": "multi_modal"},
+    reranker=apply_reranking_to_traces,
+)
+
 # Live solver - monitors and evaluates live traces
 live_solver = create_live_solver(
     config={
@@ -3163,15 +3270,15 @@ result = evaluator.evaluate(
 - `test_routing_evaluator.py` — routing outcome classification, metric calculation, `parse_confidence` label/percent coercion
 - `test_agent_evaluators.py` — per-agent-type registry (`evaluators/agent_evaluators.py`): every agent type has an entry, judge prompts are byte-identical, routing confidence calibration reads the canonical `output.value` JSON (with the legacy attribute still honored)
 - `test_span_evaluator.py` — span evaluation dispatch, evaluator resolution
-- `test_quality_monitor.py` — threshold checks, verdict decisions, baseline read/write fault contracts (`_read_baseline_metric`/`_get_agent_baseline` raise on outage, `None` only when genuinely absent), `_store_trigger_dataset`/`submit_optimization` dataset-name wiring
-- `test_online_evaluator_confidence.py` — confidence calibration scoring
 - `test_data_managers.py` — `DatasetManager` / `TraceManager`
 - `test_storage.py` — `TelemetryStorage` connection/health-check handling, `get_traces_for_evaluation` raising `ConnectionError` when disconnected
 - `test_ground_truth.py` — ground truth strategy dispatch, per-schema discovery caching, `BackendGroundTruthStrategy`'s tighter `top_k`
+- `test_ground_truth_extraction_errors.py` — `GroundTruthExtractionError` on search/schema failure; empty results only from a successful extraction
+- `test_llm_judge_call_errors.py` — `JudgeCallError` from real HTTP endpoints that refuse, answer 503, or return no message content
 - `test_golden_dataset_from_traces.py` — `scripts/create_golden_dataset_from_traces.py`'s `GoldenDatasetGenerator` reads the flattened Phoenix span frame (`attributes.input.value`/`attributes.output.value`), not bare `input`/`output`, and mines `expected_videos` as source title keys
 - `test_metrics.py` — MRR/nDCG/precision/recall/F1/MAP
 - `test_evaluators.py` — `Evaluator` base class, reference-free evaluators
-- `test_inspect_scorers.py`, `test_solvers.py`, `test_task.py`, `test_reranking.py` — Inspect AI integration
+- `test_inspect_scorers.py`, `test_solvers.py`, `test_task.py` — Inspect AI integration
 - `test_plugin_analyzers.py`, `test_visual_plugin.py`, `test_schema_agnostic.py` — schema analyzer / visual plugin registration across document, image, and video schemas
 - `test_visual_judge_frame_cleanup.py` — `ConfigurableVisualJudge.evaluate` unlinks its extracted temp frame files on both success and failure
 - `test_media_helpers.py` — `_media_helpers` source/frame resolution
@@ -3183,7 +3290,7 @@ result = evaluator.evaluate(
 
 `tests/evaluation/fakes.py` provides `InMemoryDatasetStore`/`FailingDatasetStore`
 — real `DatasetStore` subclasses (not `MagicMock`s) backed by an in-process
-dict, shared by `test_quality_monitor.py` and others to exercise the
+dict, shared by `tests/runtime/unit/test_quality_monitor.py` and others to exercise the
 not-found/outage contract through the same method signatures production code
 calls, without a live Phoenix.
 
@@ -3192,7 +3299,7 @@ calls, without a live Phoenix.
 - `test_end_to_end.py` — full evaluation pipeline against a real backend
 - `test_incremental_span_eval.py` — `SpanEvaluator` incremental skip-set behavior
 - `test_golden_baseline_capture.py` — golden-set baseline MRR capture for `QualityMonitor`
-- `test_golden_source_title_matching.py` — a content-hash tenant and a filename-id tenant served by the real `/search` route over real Vespa score the same golden set identically through `QualityMonitor`, the retrieval solver's scorers and `GoldenDatasetEvaluator`; an untitled result fails its queries without storing a baseline
+- `test_golden_source_title_matching.py` — a content-hash tenant and a filename-id tenant served by the real `/search` route over real Vespa score the same golden set identically through `QualityMonitor`, the retrieval solver's scorers and `GoldenDatasetEvaluator`; an untitled result fails its queries without storing a baseline; one tenant's clip and photo rows are each answered from their own modality's index and scored in their own set
 - `test_xgboost_quality_monitor.py` — quality-monitor training-decision modeling
 - `test_provider_resolution.py` — `EvaluationRegistry` provider discovery/resolution
 - `test_schema_driven_pipeline.py` — schema-aware ground truth extraction
@@ -3206,14 +3313,27 @@ calls, without a live Phoenix.
 
 1. **Experiment Tracking:**
 ```python
+from pathlib import Path
+
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.manager import ConfigManager
+from tests.utils.memory_store import InMemoryConfigStore
+
+
 def test_experiment_configurations():
     """Verify experiment configuration retrieval."""
     tracker = ExperimentTracker(tenant_id="test_org:test")
     configs = tracker.get_experiment_configurations(
-        profiles=["test_profile"]
+        config_manager=ConfigManager(store=InMemoryConfigStore()),
+        schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        profiles=["code_lateon_mv"],
     )
-    assert len(configs) > 0
-    assert all("strategies" in c for c in configs)
+    assert configs == [
+        {
+            "profile": "code_lateon_mv",
+            "strategies": [("float_float", "Float"), ("bm25_only", "Text Only")],
+        }
+    ]
 ```
 
 2. **Routing Evaluation:**
@@ -3343,9 +3463,9 @@ The Evaluation Module provides **comprehensive experiment tracking and performan
 
 - SpanEvaluator: `libs/evaluation/cogniverse_evaluation/span_evaluator.py`
 
-- OnlineEvaluator: `libs/evaluation/cogniverse_evaluation/online_evaluator.py`
+- OnlineEvaluator: `libs/runtime/cogniverse_runtime/online_evaluator.py`
 
-- QualityMonitor: `libs/evaluation/cogniverse_evaluation/quality_monitor.py`
+- QualityMonitor: `libs/runtime/cogniverse_runtime/quality_monitor.py`
 
 - Evaluation Provider System: `libs/evaluation/cogniverse_evaluation/providers/base.py`, `providers/registry.py`
 

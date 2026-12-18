@@ -93,17 +93,25 @@ def wiki_manager(vespa_instance, monkeypatch):
     mgr = WikiManager(
         backend_resolver=lambda: backend, tenant_id=tenant_id, schema_name=tenant_schema
     )
-    yield mgr, wm_mod
+    yield mgr, wm_mod, cm
     BackendRegistry._backend_instances.clear()
 
 
-def test_wiki_search_returns_a_fed_page(wiki_manager):
-    mgr, _ = wiki_manager
+SESSION_LINES = [
+    "- **Session — what is colpali**: ColPali is a late-interaction visual "
+    "document retrieval model.",
+    "- **Session — what is whisper**: Whisper is an automatic speech "
+    "recognition model by OpenAI.",
+]
 
-    mgr.save_session(
+
+def test_wiki_search_returns_a_fed_page(wiki_manager):
+    mgr, _, _ = wiki_manager
+
+    mgr.file_answer(
         query="what is colpali",
-        response="ColPali is a late-interaction visual document retrieval model.",
-        entities=["ColPali"],
+        answer="ColPali is a late-interaction visual document retrieval model.",
+        sources=[],
         agent_name="search_agent",
     )
     mgr.save_session(
@@ -115,6 +123,17 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
     time.sleep(2)
 
     results = mgr.search("ColPali visual document retrieval", top_k=5)
+    # Each page comes back with the origin it was saved under; the index,
+    # whose title names this run's tenant, has none.
+    assert sorted(
+        (r["page_type"], r["origin"], "" if r["page_type"] == "index" else r["title"])
+        for r in results
+    ) == [
+        ("index", "", ""),
+        ("session", "filed", "Session — what is colpali"),
+        ("session", "saved", "Session — what is whisper"),
+        ("topic", "saved", "Whisper"),
+    ]
 
     assert results, "wiki search returned [] — the wiki profile did not resolve"
     blob = " ".join(
@@ -126,13 +145,19 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
 
     # Semantic recall: the hybrid profile emits nearestNeighbor, so a page is
     # retrievable on embedding closeness alone (the fixed embedder makes every
-    # page maximally close). With the dead-closeness ranking this query had
-    # zero lexical overlap -> zero hits and 0.0 scores.
+    # page maximally close, and this query matches no text; the index page,
+    # fed without an embedding, is not found). Each page scores 1000000 per
+    # tier of its origin, saved above filed, plus 0.6 times its closeness of 1.
     semantic_hits = mgr.search("zzz gibberish nonlexical", top_k=5)
-    assert semantic_hits, "nearestNeighbor did not fire — no semantic recall"
-    assert semantic_hits[0]["score"] >= 0.5, (
-        f"closeness term is dead; hybrid score {semantic_hits[0]['score']}"
-    )
+    assert [(r["origin"], round(r["score"], 3)) for r in semantic_hits] == [
+        ("saved", 2000000.6),
+        ("saved", 2000000.6),
+        ("filed", 1000000.6),
+    ]
+    assert sorted(r["title"] for r in semantic_hits[:2]) == [
+        "Session — what is whisper",
+        "Whisper",
+    ]
 
     # Index + lint enumerate the fed pages. The rebuild inside save_session
     # ran before Vespa made the feeds searchable, so rebuild again now that
@@ -140,13 +165,69 @@ def test_wiki_search_returns_a_fed_page(wiki_manager):
     # (which previously failed encoder resolution and reported zero pages).
     mgr._rebuild_index()
     index_md = mgr.get_index()
-    assert index_md is not None
-    assert "- **ColPali**" in index_md
-    assert "- **Whisper**" in index_md
-    assert "_No topics yet._" not in index_md
+    # The filed answer has its session page and no topic page; the saved one
+    # has both.
+    lines = [line for line in index_md.split("\n") if line]
+    assert lines[:2] == [
+        f"# Wiki Index — {mgr._tenant_id}",
+        "_3 pages: 1 topics, 2 sessions._",
+    ]
+    assert lines[lines.index("## Topics") + 1 : lines.index("## Sessions")] == [
+        "- **Whisper**: Whisper is an automatic speech recognition model by OpenAI."
+    ]
+    assert sorted(lines[lines.index("## Sessions") + 1 :]) == SESSION_LINES
+    assert len(lines) == 7
 
     time.sleep(2)
     report = mgr.lint()
-    assert report["total_pages"] == 5  # 2 topics + 2 sessions + 1 index
-    assert report["orphan_pages"] == []  # both topics are cross-referenced
+    assert report["total_pages"] == 4  # 1 topic + 2 sessions + 1 index
+    assert report["orphan_pages"] == []  # the topic is cross-referenced
     assert report["issues_found"] == 0
+
+
+def test_a_wiki_profile_held_to_saved_pages_searches_only_those(wiki_manager):
+    import json
+
+    from cogniverse_foundation.config.unified_config import BackendProfileConfig
+
+    mgr, _, cm = wiki_manager
+    shipped = json.loads(Path("configs/config.json").read_text())["backend"][
+        "profiles"
+    ]["wiki_semantic"]
+    cm.add_backend_profile(
+        BackendProfileConfig.from_dict(
+            "wiki_semantic", {**shipped, "search_filters": {"origin": "saved"}}
+        ),
+        tenant_id=mgr._tenant_id,
+        service="backend",
+    )
+
+    mgr.file_answer(
+        query="what is colpali",
+        answer="ColPali is a late-interaction visual document retrieval model.",
+        sources=[],
+        agent_name="search_agent",
+    )
+    mgr.save_session(
+        query="what is whisper",
+        response="Whisper is an automatic speech recognition model by OpenAI.",
+        entities=["Whisper"],
+        agent_name="search_agent",
+    )
+    time.sleep(2)
+
+    # The filed pages match this query's text best and are still left out.
+    results = mgr.search("ColPali visual document retrieval", top_k=5)
+    assert sorted((r["page_type"], r["origin"], r["title"]) for r in results) == [
+        ("session", "saved", "Session — what is whisper"),
+        ("topic", "saved", "Whisper"),
+    ]
+
+    # The pages left out of search are still enumerated for the index.
+    mgr._rebuild_index()
+    index_md = mgr.get_index()
+    lines = [line for line in index_md.split("\n") if line]
+    assert lines[lines.index("## Topics") + 1 : lines.index("## Sessions")] == [
+        "- **Whisper**: Whisper is an automatic speech recognition model by OpenAI."
+    ]
+    assert sorted(lines[lines.index("## Sessions") + 1 :]) == SESSION_LINES

@@ -95,7 +95,7 @@ def _summarizer(tenant_id):
     ):
         agent = SummarizerAgent(deps=SummarizerDeps(), config_manager=Mock())
     agent._llm_config = LLMEndpointConfig(
-        model="openai/test-model", api_base="http://localhost:11434/v1"
+        model="openai/test-model", api_base="http://cogniverse-vllm-llm-student:8000/v1"
     )
     agent._memory_tenant_id = tenant_id
     return agent
@@ -126,7 +126,7 @@ def _detailed_report(tenant_id):
     ):
         agent = DetailedReportAgent(deps=DetailedReportDeps(), config_manager=Mock())
     agent._llm_config = LLMEndpointConfig(
-        model="openai/test-model", api_base="http://localhost:11434/v1"
+        model="openai/test-model", api_base="http://cogniverse-vllm-llm-student:8000/v1"
     )
     agent._memory_tenant_id = tenant_id
     return agent

@@ -617,7 +617,7 @@ def _assert_schema_shaped(responses: list[dict]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.requires_teacher_model
-async def test_served_student_returns_the_exact_typed_entities(ensure_host_ollama):
+async def test_served_student_returns_the_exact_typed_entities(ensure_served_llms):
     """The served path on the deployed student: every call parses, none is
     refused, and each answer is the exact validated entity list."""
     from unittest.mock import patch
@@ -683,7 +683,7 @@ async def test_served_student_returns_the_exact_typed_entities(ensure_host_ollam
 
 
 @pytest.mark.requires_teacher_model
-def test_bootstrap_teacher_answers_inside_the_typed_schema(ensure_host_ollama):
+def test_bootstrap_teacher_answers_inside_the_typed_schema(ensure_served_llms):
     """The optimizer's teacher runs the same module: every call parses into
     typed mentions and none is refused.
 
@@ -721,7 +721,7 @@ ORGANIZATION_CALLS = 10
 @pytest.mark.asyncio
 @pytest.mark.requires_teacher_model
 async def test_served_student_types_an_organization_it_happens_at_as_organization(
-    ensure_host_ollama,
+    ensure_served_llms,
 ):
     """The served path on the deployed student: a named organization the
     action happens at is an ORGANIZATION, never the setting, on every call."""
@@ -767,7 +767,7 @@ async def test_served_student_types_an_organization_it_happens_at_as_organizatio
 
 @pytest.mark.requires_teacher_model
 def test_bootstrap_teacher_types_an_organization_it_happens_at_as_organization(
-    ensure_host_ollama,
+    ensure_served_llms,
 ):
     """The optimizer's teacher, at its production temperature, types the
     university in the fixed gateway query as ORGANIZATION on every call, so

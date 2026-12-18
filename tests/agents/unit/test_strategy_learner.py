@@ -386,14 +386,9 @@ class TestDeduplication:
         # confidence takes the max of the two
         assert readd_meta["confidence"] == 0.8, readd_meta
 
-    def test_outage_during_dedup_read_skips_store(self, learner, mock_memory_manager):
-        """A backend outage on the dedup read must NOT write a fresh strategy.
-
-        search_memory flattens an outage to []; the dedup read now uses
-        get_all_memories, which raises on an outage. On the raise the store is
-        skipped so an outage can't create a duplicate whose confirmation_count
-        resets to 1 (the existing record would then look brand-new).
-        """
+    def test_outage_during_dedup_read_raises(self, learner, mock_memory_manager):
+        """A backend outage on the dedup read raises; nothing is written, and
+        the failure is not reported as the duplicate-not-stored ``False``."""
         mock_memory_manager.get_all_memories.side_effect = RuntimeError(
             "vespa unreachable"
         )
@@ -407,8 +402,12 @@ class TestDeduplication:
             tenant_id="acme",
             trace_count=10,
         )
-        stored = learner._store_strategy(strategy)
-        assert stored is False
+        with pytest.raises(RuntimeError) as exc_info:
+            learner._store_strategy(strategy)
+        assert str(exc_info.value) == "vespa unreachable"
+        mock_memory_manager.get_all_memories.assert_called_once_with(
+            tenant_id="acme", agent_name="_strategy_store_search"
+        )
         mock_memory_manager.add_memory.assert_not_called()
 
     def test_text_overlap_identical(self):
@@ -515,58 +514,123 @@ class TestStrategyRetrieval:
         )
         assert actual_namespace == "_strategy_store_search_agent", (
             f"Expected namespace '_strategy_store_search_agent', got '{actual_namespace}'. "
-            f"Fix #6 must use namespace-based isolation, not Python post-filtering."
+            f"Strategies are isolated by namespace, not filtered in Python."
         )
         assert len(search_strategies) == 1
 
-    def test_wildcard_agent_returns_all_strategies(self, mock_memory_manager):
-        """Passing ``"*"`` as ``agent_name`` bypasses the filter — useful for
-        debugging tools that want to see every strategy regardless of agent."""
-        mock_memory_manager.search_memory.side_effect = [
-            [
-                {
-                    "memory": "search strategy",
-                    "metadata": {"agent": "search_agent"},
-                    "score": 0.9,
-                },
-                {
-                    "memory": "summary strategy",
-                    "metadata": {"agent": "summarizer_agent"},
-                    "score": 0.85,
-                },
-            ],
-            [],
+    @staticmethod
+    def _namespace_searches(results_by_call):
+        """search_memory stand-in answering per (tenant, namespace)."""
+        calls = []
+
+        def search(query, tenant_id, agent_name, top_k):
+            calls.append((query, tenant_id, agent_name, top_k))
+            outcome = results_by_call[(tenant_id, agent_name)]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return [dict(r) for r in outcome]
+
+        return search, calls
+
+    @pytest.mark.parametrize("wildcard", ["*", None])
+    def test_wildcard_searches_each_configured_agent_and_merges_by_score(
+        self, mock_memory_manager, wildcard
+    ):
+        config_manager = MagicMock()
+        config_manager.list_agent_names.return_value = [
+            "search_agent",
+            "summarizer_agent",
+        ]
+        search, calls = self._namespace_searches(
+            {
+                ("acme:alice", "_strategy_store_search_agent"): [
+                    {"memory": "search user", "score": 0.6},
+                ],
+                ("acme", "_strategy_store_search_agent"): [
+                    {"memory": "search org", "score": 0.95},
+                ],
+                ("acme:alice", "_strategy_store_summarizer_agent"): [
+                    {"memory": "summary user", "score": 0.8},
+                    {"memory": "summary user low", "score": 0.1},
+                ],
+                ("acme", "_strategy_store_summarizer_agent"): [],
+            }
+        )
+        mock_memory_manager.search_memory.side_effect = search
+        learner = StrategyLearner(
+            memory_manager=mock_memory_manager,
+            tenant_id="acme:alice",
+            config_manager=config_manager,
+        )
+
+        strategies = learner.get_strategies_for_agent("query", wildcard, top_k=3)
+
+        assert [(s["memory"], s["_level"]) for s in strategies] == [
+            ("search org", "org"),
+            ("summary user", "user"),
+            ("search user", "user"),
+        ]
+        config_manager.list_agent_names.assert_called_once_with("acme:alice")
+        assert calls == [
+            ("strategy for query", "acme:alice", "_strategy_store_search_agent", 3),
+            ("strategy for query", "acme", "_strategy_store_search_agent", 3),
+            (
+                "strategy for query",
+                "acme:alice",
+                "_strategy_store_summarizer_agent",
+                3,
+            ),
+            ("strategy for query", "acme", "_strategy_store_summarizer_agent", 3),
         ]
 
+    def test_wildcard_raises_when_any_namespace_read_fails(self, mock_memory_manager):
+        config_manager = MagicMock()
+        config_manager.list_agent_names.return_value = [
+            "search_agent",
+            "summarizer_agent",
+        ]
+        search, calls = self._namespace_searches(
+            {
+                ("acme:alice", "_strategy_store_search_agent"): [
+                    {"memory": "search user", "score": 0.6},
+                ],
+                ("acme", "_strategy_store_search_agent"): [],
+                ("acme:alice", "_strategy_store_summarizer_agent"): ConnectionError(
+                    "vespa unreachable"
+                ),
+                ("acme", "_strategy_store_summarizer_agent"): [],
+            }
+        )
+        mock_memory_manager.search_memory.side_effect = search
+        learner = StrategyLearner(
+            memory_manager=mock_memory_manager,
+            tenant_id="acme:alice",
+            config_manager=config_manager,
+        )
+
+        with pytest.raises(ConnectionError) as exc_info:
+            learner.get_strategies_for_agent("query", "*")
+
+        assert str(exc_info.value) == "vespa unreachable"
+        assert [c[1:3] for c in calls] == [
+            ("acme:alice", "_strategy_store_search_agent"),
+            ("acme", "_strategy_store_search_agent"),
+            ("acme:alice", "_strategy_store_summarizer_agent"),
+        ]
+
+    def test_wildcard_without_config_manager_raises(self, mock_memory_manager):
         learner = StrategyLearner(
             memory_manager=mock_memory_manager, tenant_id="acme:alice"
         )
-        strategies = learner.get_strategies_for_agent("query", "*")
-        assert len(strategies) == 2
 
-    def test_none_agent_returns_all_strategies(self, mock_memory_manager):
-        """Passing ``None`` as ``agent_name`` also bypasses the filter."""
-        mock_memory_manager.search_memory.side_effect = [
-            [
-                {
-                    "memory": "search strategy",
-                    "metadata": {"agent": "search_agent"},
-                    "score": 0.9,
-                },
-                {
-                    "memory": "summary strategy",
-                    "metadata": {"agent": "summarizer_agent"},
-                    "score": 0.85,
-                },
-            ],
-            [],
-        ]
+        with pytest.raises(ValueError) as exc_info:
+            learner.get_strategies_for_agent("query", None)
 
-        learner = StrategyLearner(
-            memory_manager=mock_memory_manager, tenant_id="acme:alice"
+        assert str(exc_info.value) == (
+            "A wildcard strategy lookup reads the tenant's agent names from its "
+            "agent configs and needs a config_manager"
         )
-        strategies = learner.get_strategies_for_agent("query", None)
-        assert len(strategies) == 2
+        mock_memory_manager.search_memory.assert_not_called()
 
 
 class TestFormatStrategies:

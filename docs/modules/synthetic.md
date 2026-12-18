@@ -88,8 +88,7 @@ Every configured backend-profile modality must have one mapping before the
 service can access the backend. Mapping targets must exist in `agents_config`,
 be explicitly enabled, declare the mapped modality, and provide its canonical
 capability: `video_search`, `document_analysis`, `image_search`, or
-`audio_analysis`; code requires `coding`, while wiki uses the document agent's
-`document_analysis` capability.
+`audio_analysis`; code and wiki require `search`.
 
 `SyntheticDataRequest` canonicalizes a simple tenant such as `acme` to
 `acme:acme` and rejects empty, reserved, or schema-unsafe identifiers. Its
@@ -125,7 +124,7 @@ non-HTTP callers.
 
 ## Generators
 
-Five generator classes back all seven registered optimizers (see `OPTIMIZER_REGISTRY` in
+Six generator classes back all eight registered optimizers (see `OPTIMIZER_REGISTRY` in
 `registry.py`). `unified` reuses `WorkflowGenerator` and `cross_modal` reuses
 `ProfileGenerator` — `SyntheticDataService._get_generator()` maps them explicitly.
 See source at `libs/synthetic/cogniverse_synthetic/generators/`.
@@ -137,6 +136,7 @@ See source at `libs/synthetic/cogniverse_synthetic/generators/`.
 | `profile` | `ProfileGenerator` | `ProfileSelectionExampleSchema` |
 | `cross_modal` | `ProfileGenerator` | `ProfileSelectionExampleSchema` |
 | `routing` | `RoutingGenerator` | `RoutingExperienceSchema` |
+| `router_queries` | `RouterQueryGenerator` | `RouterQuerySchema` |
 | `workflow` | `WorkflowGenerator` | `WorkflowExecutionSchema` |
 | `unified` | `WorkflowGenerator` | `WorkflowExecutionSchema` |
 
@@ -520,6 +520,33 @@ to the rejected record, verifies exact reviewer corrections, and validates the
 merged record against the supplied Pydantic schema and approved training
 contract.
 
+### RouterQueryGenerator
+
+`generators/router_queries.py` writes router training queries from the
+tenant's own items: videos, photos, sound recordings, documents and code
+files (`MEDIUM` names each to the writer). `RouterQueryGenerator(query_writer, writer_timeout_seconds)`
+describes each sampled item (its description and `Speech:` transcript, at most
+2,000 characters) to `query_writer(medium, content)`, which answers one query
+per kind: `question`, `short_phrase`, `request`, `description`. The service's
+default writer is `dspy_modules.dspy_router_query_writer` (`WriteRouterQueries`
+on the active `dspy.context` LM). Each row is a `RouterQuerySchema`
+(`query`, `label`, `kind`, `style`, `source_item_id`, `source_profile`); the
+label is the item's profile type, so it is true by construction, and `style` is
+`query_style(query)` from `cogniverse_core.common.router_vocabulary`. Items are
+interleaved across indexes in the order each first appears, written with at most
+four writer calls at once, and rows keep that order.
+
+Dropped and recorded on the `GenerationTracker`: wiki items (pages the system
+writes from earlier searches and answers over the other sources), an item
+sampled again from another profile of its source, items with no description or speech, a `short_phrase` outside 2 to
+6 words, a query naming its item's file or id or narrating "the user", and a
+repeated query. A writer that fails or exceeds
+the timeout raises `RuntimeError` naming the item and profile. Router queries
+are auto-approved: the confidence extractor gives `RouterQuerySchema` 1.0, and
+approved rows train `gateway_router` with output field `label`. The
+`router_queries` optimizer samples one profile per modality, like
+`cross_modal`.
+
 ### WorkflowGenerator
 
 ```python
@@ -537,8 +564,8 @@ async def generate_examples(documents: list[dict], agents_config: dict):
                 AgentMappingRule(modality="DOCUMENT", agent_name="document_agent"),
                 AgentMappingRule(modality="IMAGE", agent_name="image_search_agent"),
                 AgentMappingRule(modality="AUDIO", agent_name="audio_analysis_agent"),
-                AgentMappingRule(modality="CODE", agent_name="coding_agent"),
-                AgentMappingRule(modality="WIKI", agent_name="document_agent"),
+                AgentMappingRule(modality="CODE", agent_name="code_search_agent"),
+                AgentMappingRule(modality="WIKI", agent_name="wiki_search_agent"),
             ],
         )
     )
@@ -892,7 +919,18 @@ assert SyntheticDataConfidenceExtractor().get_confidence_breakdown(example_dict)
 ## Utilities (`utils/`)
 
 The `cogniverse_synthetic/utils` subpackage contains the content-normalization
-and agent-selection helpers used by routing generation.
+and agent-selection helpers used by routing generation, and the tenant profile
+servability readers.
+
+- **`profile_servability.py`** — `tenant_profile_servability(config_manager,
+  tenant_id)` returns each of the tenant's profiles as a
+  `ProfileServability(name, profile, state)` row in `PROFILE_TYPE_ORDER`;
+  `servable_tenant_profiles` is its servable subset as `(name, profile)` and
+  `tenant_usable_profile_names` its servable names, raising `ValueError` that
+  names every missing inference service and undeployed schema when none is
+  servable. `ProfileGenerator`, the profile selection agent, the orchestrator,
+  `GET /search/profiles` and the optimizer read the tenant's profiles through
+  them; see [foundation](foundation.md) for the servability rule.
 
 - **`AgentInferrer`** (`agent_inference.py`) — infers routing agents from
   modality, content characteristics, workflow shape, or task text through
@@ -948,11 +986,13 @@ cogniverse_synthetic/
 │   ├── entity_extraction.py   # EntityExtractionGenerator
 │   ├── profile.py             # ProfileGenerator
 │   ├── query_enhancement.py   # QueryEnhancementGenerator
+│   ├── router_queries.py      # RouterQueryGenerator
 │   ├── routing.py             # RoutingGenerator
 │   └── workflow.py            # WorkflowGenerator
 ├── utils/
 │   ├── __init__.py            # Utility exports
-│   └── agent_inference.py     # AgentInferrer
+│   ├── agent_inference.py     # AgentInferrer
+│   └── profile_servability.py # Tenant profile servability readers
 └── approval/
     ├── __init__.py              # Approval exports
     ├── confidence_extractor.py  # SyntheticDataConfidenceExtractor
@@ -1005,7 +1045,7 @@ flowchart TB
     style SDK fill:#81c784,stroke:#388e3c,color:#000
 ```
 
-**Dependencies:** `cogniverse-sdk`, `cogniverse-foundation`, `cogniverse-core`, `dspy-ai`, `pydantic`, `httpx`, `fastapi`
+**Dependencies:** `cogniverse-sdk`, `cogniverse-foundation`, `cogniverse-core`, `cogniverse-vespa`, `dspy-ai`, `pydantic`, `httpx`, `fastapi`
 
 **Dependents:** `cogniverse-runtime`, `cogniverse-agents`, `cogniverse-finetuning` (declared workspace dependencies)
 

@@ -18,12 +18,12 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect, sync_playwright
 
+from cogniverse_core.memory.manager import MEMORY_BASE_SCHEMA, PROVENANCE_BASE_SCHEMA
 from cogniverse_foundation.config.tenant_tiers import read_tenant_tier
 from cogniverse_foundation.config.unified_config import (
     DEFAULT_ROUTER_TIER,
     ROUTER_TIERS,
 )
-from cogniverse_runtime.admin.tenant_manager import TENANT_BASE_SCHEMAS
 from tests.utils.web_client import (
     free_port,
     recording_telemetry_sink,
@@ -34,6 +34,13 @@ from tests.utils.web_ops import serve_ops_runtime
 pytestmark = [pytest.mark.integration, pytest.mark.ci_fast]
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "configs" / "schemas"
+# A tenant created with no base schemas under the shipped config: its default
+# video profile's schema, then memories and provenance.
+SHIPPED_BASE_SCHEMAS = [
+    "video_colpali_smol500_mv_frame",
+    MEMORY_BASE_SCHEMA,
+    PROVENANCE_BASE_SCHEMA,
+]
 # Deployed once for the whole deployment, never per tenant.
 DEPLOYMENT_SCHEMAS = {
     "adapter_registry",
@@ -319,7 +326,7 @@ class TestBaseSchemasAndRefresh:
         assert listed.status_code == 200, listed.text
         assert listed.json() == {
             "schemas": sorted(shipped - DEPLOYMENT_SCHEMAS),
-            "default": list(TENANT_BASE_SCHEMAS),
+            "default": SHIPPED_BASE_SCHEMAS,
         }
 
     def test_the_base_schemas_without_the_schema_loader_answer_503(
@@ -354,9 +361,9 @@ class TestBaseSchemasAndRefresh:
             for schema in listed["schemas"]
             if bases.get_by_label(schema, exact=True).is_checked()
         ]
-        assert checked == sorted(TENANT_BASE_SCHEMAS)
+        assert checked == sorted(SHIPPED_BASE_SCHEMAS)
 
-        for schema in TENANT_BASE_SCHEMAS:
+        for schema in SHIPPED_BASE_SCHEMAS:
             bases.get_by_label(schema, exact=True).uncheck()
         form.get_by_label("Organization").fill(org_id)
         form.get_by_label("Tenant name").fill("memories")

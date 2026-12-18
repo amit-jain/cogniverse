@@ -18,10 +18,16 @@ from opentelemetry.proto.collector.trace.v1 import (
 from phoenix.client import Client
 
 from cogniverse_foundation.telemetry.config import BatchExportConfig, TelemetryConfig
-from cogniverse_foundation.telemetry.manager import TelemetryManager
+from cogniverse_foundation.telemetry.manager import (
+    SHUTDOWN_DRAIN_TIMEOUT_S,
+    TelemetryManager,
+)
 from cogniverse_foundation.telemetry.registry import get_telemetry_registry
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_docker]
+
+# Longer than half a minute, as orchestrator requests are.
+LONG_REQUEST_S = 35.0
 
 
 class _ExportGate(trace_service_pb2_grpc.TraceServiceServicer):
@@ -220,6 +226,76 @@ async def test_retirement_waits_for_inflight_span_end(retirement, cancel):
         for thread in threading.enumerate()
         if thread.name == "cogniverse-telemetry-retirement"
     ] == []
+
+
+@pytest.mark.asyncio
+async def test_a_request_running_minutes_keeps_its_retired_provider(retirement):
+    """An orchestrator request runs for minutes; the tracer TTL expiring under
+    it must not cost the request its spans."""
+    manager, gate, tenant, endpoint = retirement
+    gate.release.set()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    ids = {}
+
+    async def long_request():
+        with manager.span("long-request", tenant_id=tenant) as span:
+            ids["long"] = f"{span.get_span_context().span_id:016x}"
+            entered.set()
+            await release.wait()
+
+    task = asyncio.create_task(long_request())
+    await entered.wait()
+    _expire(manager, tenant, "ttl")
+    with manager.span("replacement", tenant_id=tenant) as span:
+        ids["replacement"] = f"{span.get_span_context().span_id:016x}"
+    await asyncio.sleep(LONG_REQUEST_S)
+    assert (manager.get_stats()["retired_providers"], gate.accepted) == (
+        1,
+        {ids["replacement"]},
+    )
+    release.set()
+    await task
+    await asyncio.to_thread(manager.shutdown)
+    assert gate.accepted == set(ids.values())
+    await _assert_persisted(
+        endpoint, {manager.config.get_project_name(tenant): set(ids.values())}
+    )
+    assert manager.get_stats()["retired_providers"] == 0
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_a_provider_whose_span_never_ends(retirement, caplog):
+    """Process exit cannot wait out the retirement lease: shutdown shuts a
+    provider with a span still recording down at its own bound, exporting the
+    spans that did end."""
+    manager, gate, tenant, endpoint = retirement
+    gate.release.set()
+    with manager.span("ended", tenant_id=tenant) as span:
+        ended = f"{span.get_span_context().span_id:016x}"
+    leaked = manager.get_tracer(tenant).start_span("never-ended")
+    started = time.monotonic()
+    await asyncio.to_thread(manager.shutdown)
+    for _ in range(100):
+        if manager.get_stats()["retirement_workers"] == 0:
+            break
+        await asyncio.sleep(0.1)
+    elapsed = time.monotonic() - started
+    assert (manager.get_stats()["retired_providers"], gate.accepted) == (0, {ended})
+    assert SHUTDOWN_DRAIN_TIMEOUT_S <= elapsed < SHUTDOWN_DRAIN_TIMEOUT_S + 10
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if "retirement deadline" in record.getMessage()
+    ] == [
+        "Telemetry provider retirement deadline passed with 1 span(s) still "
+        f"recording; shutting down provider={tenant}:"
+        f"{manager.config.get_project_name(tenant)}"
+    ]
+    await _assert_persisted(
+        endpoint, {manager.config.get_project_name(tenant): {ended}}
+    )
+    leaked.end()
 
 
 @pytest.mark.asyncio

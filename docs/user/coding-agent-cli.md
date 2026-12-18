@@ -164,7 +164,7 @@ flowchart LR
 
 - **REPL loop** sends each turn as a JSON-RPC `message/stream` request to `/a2a/` with `conversation_history` so the agent sees prior plans and code.
 - **Streaming** is done via Server-Sent Events. Each `status` event updates the current phase label (`search`, `plan`, `generate`, `execute`, `evaluate`). The final event carries the `CodingOutput` with plan, code changes, execution results, and summary.
-- **Sandbox execution** happens inside an OpenShell sandbox pod. Code is written to `/tmp/coding_workspace/solution.<ext>`, run with the generated test command, and the stdout/stderr/exit code come back to the agent for evaluation. If the exit code is non-zero, the agent iterates with the error as context.
+- **Sandbox execution** happens inside an OpenShell sandbox pod. Code is written to a staging directory under `/tmp` as the file the task names (or a name the model picks when it names none, e.g. `reverse_string.py`), that exact file is run (`python <path>` for Python), and the stdout/stderr/exit code come back to the agent for evaluation. If the exit code is non-zero, the agent iterates with the error as context.
 
 ## Sandbox Deployment Modes
 
@@ -172,17 +172,14 @@ The coding agent requires an OpenShell sandbox gateway for code execution. The g
 
 ### Host Mode (local dev with k3d)
 
-`cogniverse up` auto-installs the OpenShell CLI if missing, starts the gateway on the host, and syncs its mTLS certs into the cluster as k8s Secrets.
-
-```bash
-cogniverse up
-```
+`cogniverse_cli.sandbox.ensure_sandbox_ready()` installs the OpenShell CLI if missing, starts the gateway on the host, makes Docker restart it after a reboot, and syncs its mTLS certs into the cluster as k8s Secrets (the e2e harness runs it before deploying).
 
 What happens under the hood:
 
 1. The `openshell` CLI is downloaded to `~/.local/bin` if not already installed.
 2. `openshell gateway start --port $OPENSHELL_GATEWAY_HOST_PORT` launches the `ghcr.io/nvidia/openshell/cluster:0.0.13` Docker container on the host. This image bundles a mini-k3s cluster that in turn runs the gateway as a pod inside itself. `OPENSHELL_GATEWAY_HOST_PORT` defaults to `28080` (openshell's own default of `8080` collides with k3d's serverlb container). Step 4 below reads the port back from the gateway's own `metadata.json` (`gateway_port`) when it rewrites the pod-facing endpoint, so the two can never drift.
 3. The gateway generates mTLS certs at `~/.config/openshell/gateways/<name>/mtls/`.
+   `openshell gateway start` creates its container (`openshell-cluster-<name>`) with no restart policy, so `ensure_host_gateway()` sets `unless-stopped` on it (`restart_gateway_on_boot`) every time it starts or reuses the gateway. Docker then starts the same container again after a host reboot or a crash of its process; the restarted container keeps its K3s volume, its certs and its port mapping, so the certs already synced in step 4 stay valid and nothing has to be re-synced or rolled. A gateway stopped on purpose (`openshell gateway stop`) stays stopped. A policy Docker does not apply raises `RuntimeError` naming the container.
 4. `cogniverse_cli.sandbox.sync_gateway_certs_to_cluster()` reads those certs and creates k8s resources in the `cogniverse` namespace:
    - Secret `openshell-mtls` — contains `ca.crt`, `tls.crt`, `tls.key`
    - ConfigMap `openshell-metadata` — the gateway's `metadata.json` with the endpoint rewritten to `https://host.docker.internal:<gateway_port>` (taken from the same `metadata.json`) so the pod can reach the host gateway on the port it actually listens on; the runtime pod also needs `runtime.sandbox.hostGatewayIP` so `host.docker.internal` resolves inside k3d
@@ -192,9 +189,9 @@ What happens under the hood:
 
 Host mode is a single-machine setup — one host, one gateway, one developer. The sandboxes run inside the inner k3s cluster that the openshell image bundles.
 
-If the `openshell` CLI can't be installed or the gateway fails to start, `cogniverse up` doesn't abort — it logs a warning and continues without the coding agent's execution sandbox.
+If the `openshell` CLI can't be installed or the gateway fails to start, `ensure_sandbox_ready()` returns `False`.
 
-**Cert rotation:** OpenShell regenerates certs if the gateway is destroyed and restarted. Run `cogniverse sandbox sync` to copy the new certs into the cluster, then restart the runtime pod.
+**Cert rotation:** OpenShell regenerates certs only when the gateway is destroyed and created again (`openshell gateway start --recreate`, which `start_gateway()` runs for a registered gateway whose port is closed). Run `cogniverse sandbox sync` to copy the new certs into the cluster, then restart the runtime pod. A reboot or a restarted container keeps the certs.
 
 ### Sandbox task sessions
 
@@ -268,7 +265,7 @@ Today wired:
 | `coding_agent` | Code execution sandboxed via the existing OpenShell SDK exec path. |
 | `orchestrator_agent` | A2A sub-agent calls flow through `make_http_client("orchestrator_agent")`. |
 | `search_agent` | Policy file in place; outbound httpx client to be migrated through the dispatcher's `make_http_client` per the same pattern as orchestrator. |
-| `summarizer_agent` | Policy file in place; LLM endpoint allow-listed via Ollama (port 11434). |
+| `summarizer_agent` | Policy file in place; its LLM egress rule admits the deployment's chat-model endpoint. |
 | `routing_agent` | Policy file in place; same pattern as summarizer. |
 
 The remaining agents (search/summarizer/routing) keep the existing httpx
@@ -410,6 +407,6 @@ The runtime pod's env var `OPENSHELL_GATEWAY_ENDPOINT` is auto-set to `openshell
 
 **Coding agent returns 500 with a SandboxManager error** — The gateway isn't reachable from the runtime pod. Check `cogniverse sandbox status`. In host mode, ensure `openshell gateway info` reports the gateway is running. In in-cluster mode, check the openshell StatefulSet is ready: `kubectl get statefulset openshell -n cogniverse`.
 
-**Indexed code isn't showing up in search** — Code search uses the `code_lateon_mv` profile. This requires the LateOn-Code query encoder to be registered, which isn't enabled by default. The coding agent falls back to empty context and still generates code without it — search is optional.
+**Indexed code isn't showing up in search** — Code search uses the `code_lateon_mv` profile, whose query encoder is the `code_colbert_pylate` inference service. A tenant with no `code_lateon_mv` schema deployed (nothing indexed with `cogniverse index --type code`) gets no code context, and the agent generates code without it. Any other code-search failure, such as Vespa or the encoder service unreachable, fails the request with `CodeContextUnavailable`, naming the tenant and the cause.
 
 **REPL commands not recognized** — The REPL only recognizes commands starting with `/`. Free text is always sent to the agent. Use `/help` to list commands.

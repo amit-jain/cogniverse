@@ -10,5 +10,13 @@ librosa==0.11.0
 soundfile==0.13.1
 # CLAP (laion/clap-htsat-unfused) via transformers; CPU torch wheels
 # from the pytorch index keep the image GPU-free.
-transformers==4.56.2
+transformers==5.3.0
 torch==2.8.0
+# Voice detection: Silero VAD (its model ships in the wheel) and FireRedVAD's
+# audio event model, whose features come from kaldi-native-fbank and whose
+# normalization file is read by kaldiio.
+silero-vad==6.3
+fireredvad==0.0.2
+kaldi-native-fbank==1.23.3
+kaldiio==2.18.1
+textgrid==1.6.1

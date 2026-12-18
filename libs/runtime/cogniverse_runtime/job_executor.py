@@ -35,8 +35,18 @@ from cogniverse_core.common.models.model_loaders import (
 )
 from cogniverse_foundation.config.inference_auth import endpoint_root, inference_headers
 from cogniverse_foundation.telemetry.context import trace_headers
+from cogniverse_vespa.backend import SCHEMA_CONVERGENCE_TIMEOUT_S
+from cogniverse_vespa.vespa_schema_manager import DEPLOY_REQUEST_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
+
+# One orchestrator request measures 155 s p95 and 232 s max on the e2e
+# cluster, and overshoots 240 s under load.
+ORCHESTRATOR_CALL_TIMEOUT_S = 480.0
+
+# A tenant's first wiki save deploys its wiki schema before it writes: one
+# deploy request and one convergence wait.
+WIKI_SAVE_TIMEOUT_S = float(DEPLOY_REQUEST_TIMEOUT_S[1] + SCHEMA_CONVERGENCE_TIMEOUT_S)
 
 _DELIVERY_DESCRIPTIONS = {
     "wiki": "save store add persist write to wiki knowledge base",
@@ -187,7 +197,10 @@ async def _call_agent(
     url = f"{runtime_url}/agents/orchestrator_agent/process"
     try:
         response = await client.post(
-            url, json=payload, headers=trace_headers(), timeout=120.0
+            url,
+            json=payload,
+            headers=trace_headers(),
+            timeout=ORCHESTRATOR_CALL_TIMEOUT_S,
         )
         response.raise_for_status()
         data = response.json()
@@ -211,7 +224,7 @@ async def _call_agent(
         )
         raise
     except Exception as exc:
-        logger.error("Agent call error: %s", exc)
+        logger.error("Agent call to %s failed: %r", url, exc)
         raise
 
 
@@ -230,7 +243,9 @@ async def _deliver_to_wiki(
         "agent_name": "job_executor",
         "tenant_id": tenant_id,
     }
-    response = await client.post(f"{runtime_url}/wiki/save", json=payload, timeout=30.0)
+    response = await client.post(
+        f"{runtime_url}/wiki/save", json=payload, timeout=WIKI_SAVE_TIMEOUT_S
+    )
     # A lost delivery must fail the job so Argo retries — not be swallowed so
     # run_job reports "completed" for a save that never landed.
     response.raise_for_status()
@@ -343,6 +358,9 @@ async def run_job(job_id: str, tenant_id: str, runtime_url: str) -> None:
                 result,
                 denseon_url,
             )
+            logger.info(
+                "Job %s post_action %r result: %s", job_id, action, result[:200]
+            )
 
     logger.info("Job %s completed", job_id)
 
@@ -366,7 +384,7 @@ def main() -> None:
     try:
         asyncio.run(run_job(args.job_id, args.tenant_id, args.runtime_url))
     except Exception as exc:
-        logger.error("Job execution failed: %s", exc)
+        logger.error("Job execution failed: %r", exc)
         sys.exit(1)
 
 

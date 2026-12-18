@@ -35,10 +35,16 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, AsyncIterator, Callable, Dict, Iterator, List, Optional
 
+import redis.asyncio as aioredis
 import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException, Query
+from redis.exceptions import RedisError
 from requests import exceptions as requests_exceptions
 
+from cogniverse_agents.routing.annotation_queue import (
+    AnnotationQueue,
+    AnnotationQueueUnavailableError,
+)
 from cogniverse_core.common.tenant_utils import (
     SYSTEM_TENANT_ID,
     canonical_tenant_id,
@@ -47,6 +53,7 @@ from cogniverse_core.common.tenant_utils import (
     mark_tenant_deleted,
     parse_tenant_id,
     tenant_delete_pending,
+    tenant_is_deleted,
 )
 from cogniverse_core.memory.manager import (
     MEMORY_BASE_SCHEMA,
@@ -58,7 +65,7 @@ from cogniverse_core.registries.schema_deploy_lease import (
     SchemaDeployLease,
 )
 from cogniverse_core.registries.schema_registry import delete_tenant_refusals
-from cogniverse_foundation.config.utils import get_config
+from cogniverse_foundation.config.utils import get_config, resolve_default_profile
 from cogniverse_runtime.admin.models import (
     CreateOrganizationRequest,
     CreateTenantRequest,
@@ -72,6 +79,7 @@ from cogniverse_runtime.admin.models import (
 from cogniverse_runtime.cluster_events import ClusterEventError, ClusterEvents
 from cogniverse_runtime.harness_keys import HarnessKeyStore
 from cogniverse_runtime.http_errors import canonical_tenant_or_400, failure_response
+from cogniverse_runtime.ingestion_worker import idempotency
 from cogniverse_runtime.task_events import TaskEventStore, TaskEventsUnavailable
 from cogniverse_sdk.interfaces.backend import Backend
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
@@ -98,6 +106,13 @@ _cluster_events: ClusterEvents | None = None
 # Where a tenant delete cancels the tenant's running and queued tasks; wired
 # at startup.
 _task_events: TaskEventStore | None = None
+# Where a tenant delete removes the tenant's queued annotation requests; wired
+# at startup.
+_annotation_queue: AnnotationQueue | None = None
+# The Redis holding the ingestion queue's per-tenant state (idempotency
+# markers, terminal records, status streams, active counters); wired at
+# startup.
+_ingestion_redis: aioredis.Redis | None = None
 
 # How long a tenant delete waits for every worker to release the tenant.
 TENANT_DELETE_ACK_TIMEOUT_S = 15.0
@@ -136,6 +151,19 @@ def set_task_event_store(task_events: TaskEventStore | None) -> None:
     _task_events = task_events
 
 
+def set_annotation_queue(annotation_queue: AnnotationQueue | None) -> None:
+    """Wire the annotation queue a tenant delete removes the tenant's queued
+    requests from."""
+    global _annotation_queue
+    _annotation_queue = annotation_queue
+
+
+def set_ingestion_redis(redis: aioredis.Redis | None) -> None:
+    """Wire the Redis whose ingestion state a tenant delete removes."""
+    global _ingestion_redis
+    _ingestion_redis = redis
+
+
 def release_deleted_tenant(payload: Dict) -> Dict:
     """Drop everything this process holds for a deleted tenant.
 
@@ -148,7 +176,6 @@ def release_deleted_tenant(payload: Dict) -> Dict:
     from cogniverse_agents.background_memory_writes import (
         get_background_memory_writer,
     )
-    from cogniverse_core.common.tenant_utils import invalidate_tenant_exists
     from cogniverse_core.memory.manager import Mem0MemoryManager
     from cogniverse_foundation.caching import evict_tenant_from_registered_caches
 
@@ -236,9 +263,6 @@ def get_backend() -> Backend:
     if config_manager is None:
         config_manager = _default_config_manager()
 
-    config = get_config(tenant_id="system", config_manager=config_manager)
-    backend_type = config.get("backend_type", "vespa")
-
     from cogniverse_core.registries.backend_registry import BackendRegistry
 
     if _schema_loader is None:
@@ -246,18 +270,8 @@ def get_backend() -> Backend:
             "SchemaLoader not initialized. Call set_schema_loader() during app startup."
         )
 
-    # No tenant_id in the backend config: metadata operations span every
-    # tenant, and tenant_id is passed explicitly to the schema operations
-    # that need it.
-    return BackendRegistry.get_instance().get_ingestion_backend(
-        backend_type,
-        tenant_id="system",
-        config={
-            "url": config.get("backend_url"),
-            "port": config.get("backend_port"),
-        },
-        config_manager=config_manager,
-        schema_loader=_schema_loader,
+    return BackendRegistry.get_instance().get_metadata_backend(
+        config_manager, _schema_loader
     )
 
 
@@ -361,20 +375,44 @@ def validate_tenant_name(tenant_name: str) -> None:
         )
 
 
-TENANT_BASE_SCHEMAS: tuple[str, ...] = (
-    "video_colpali_smol500_mv_frame",
-    MEMORY_BASE_SCHEMA,
-    PROVENANCE_BASE_SCHEMA,
-)
-"""Schemas every tenant gets at registration.
+class UnknownDefaultVideoProfileError(RuntimeError):
+    """The system's default video profile is not a configured profile."""
 
-The memory-aware agents ensure ``agent_memories`` and ``provenance`` on the
-first request that touches a tenant. Deploying them here means that ensure
-finds them and answers from the tenant's own row, instead of the request
-building and activating a Vespa application package and reading every
-tenant's registry rows and the whole deployment journal to do it — work that
-holds the GIL and stops the replica answering anything while it runs.
-"""
+
+def tenant_base_schemas(config_manager) -> List[str]:
+    """Schemas every tenant gets at registration: the schema of the system's
+    default video profile (``resolve_default_profile``), when one is
+    configured, then ``agent_memories`` and ``provenance``. Blocking: reads
+    the system config.
+
+    A new tenant searches its default video profile before its first upload,
+    so that profile's schema is deployed with the tenant. The memory-aware
+    agents ensure ``agent_memories`` and ``provenance`` on the first request
+    that touches a tenant. Deploying them here means that ensure finds them
+    and answers from the tenant's own row, instead of the request building
+    and activating a Vespa application package and reading every tenant's
+    registry rows and the whole deployment journal to do it — work that holds
+    the GIL and stops the replica answering anything while it runs.
+
+    Raises:
+        UnknownDefaultVideoProfileError: The default video profile is not a
+            configured profile.
+        ConfigStoreUnavailableError: The config store did not answer.
+    """
+    config = get_config(tenant_id=SYSTEM_TENANT_ID, config_manager=config_manager)
+    profile = resolve_default_profile(config, "video")
+    if profile is None:
+        return [MEMORY_BASE_SCHEMA, PROVENANCE_BASE_SCHEMA]
+    profiles = config.get("backend", {}).get("profiles", {})
+    if profile not in profiles:
+        raise UnknownDefaultVideoProfileError(
+            f"The default video profile '{profile}' is not a configured profile"
+        )
+    return [
+        profiles[profile]["schema_name"],
+        MEMORY_BASE_SCHEMA,
+        PROVENANCE_BASE_SCHEMA,
+    ]
 
 
 _TENANT_SCHEMA_DEPLOY_MAX_ATTEMPTS = 5
@@ -811,6 +849,38 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                         detail=f"Tenant {tenant_full_id} already exists",
                     )
 
+                # A tenant id deleted earlier is free again once created: its
+                # deletion marks would refuse the schema deploys below, the
+                # tenant's annotation requests and its ingests.
+                try:
+                    await _free_deleted_tenant_id(config_manager.store, tenant_full_id)
+                except DeletionMarkUnavailable as exc:
+                    raise failure_response(
+                        503,
+                        exc.error,
+                        f"Tenant {tenant_full_id} was not created: the "
+                        f"{exc.store} did not answer while clearing the tenant's "
+                        "deletion mark; retry.",
+                        exc.__cause__,
+                        tenant_id=tenant_full_id,
+                    ) from exc
+
+                # The schemas the tenant gets, read before anything is written.
+                try:
+                    base_schemas = request.base_schemas or await asyncio.to_thread(
+                        tenant_base_schemas, config_manager
+                    )
+                except ConfigStoreUnavailableError as exc:
+                    raise failure_response(
+                        503,
+                        "config_store_unavailable",
+                        f"Tenant {tenant_full_id} was not created: the config "
+                        "store did not answer while reading the default video "
+                        "profile; retry.",
+                        exc,
+                        tenant_id=tenant_full_id,
+                    ) from exc
+
                 # Auto-create org if doesn't exist
                 org_created = False
                 org = await get_organization_internal(org_id)
@@ -846,15 +916,7 @@ async def create_tenant(request: CreateTenantRequest) -> Tenant:
                         )
                     org_created = True
 
-                # A tenant id deleted earlier is free again once created: its
-                # deletion marker would refuse the schema deploys below.
-                await asyncio.to_thread(
-                    clear_tenant_deleted, config_manager.store, tenant_full_id
-                )
-
                 # Deploy schemas for tenant via Backend.
-                base_schemas = request.base_schemas or list(TENANT_BASE_SCHEMAS)
-
                 deployed_schemas: list[str] = []
                 try:
                     await _deploy_tenant_schemas_with_retry(
@@ -1130,6 +1192,56 @@ async def get_tenant_internal(tenant_full_id: str) -> Optional[Tenant]:
     )
 
 
+# Tenants confirmed to exist, with the monotonic time of confirmation.
+# Existence is effectively permanent (deletion is a rare admin action), so a
+# short positive-only cache removes a Vespa GET from every request without
+# caching absence — an unknown tenant is re-checked every time, so a freshly
+# created tenant is visible immediately.
+_TENANT_EXISTS_CACHE: dict = {}
+_TENANT_EXISTS_TTL_S = 30.0
+
+
+def invalidate_tenant_exists(tenant_id: str) -> None:
+    """Drop a tenant from the existence cache after deletion.
+
+    Without this, a deleted tenant keeps passing assert_tenant_exists for
+    up to the TTL, so search/ingestion requests proceed against schemas
+    that are being torn down instead of getting the 404.
+    """
+    _TENANT_EXISTS_CACHE.pop(canonical_tenant_id(tenant_id), None)
+
+
+async def assert_tenant_exists(tenant_id: str) -> None:
+    """
+    Raise HTTPException(404) if tenant_id was never registered.
+
+    Looks up the tenant via TenantManager.get_tenant_internal, which reads
+    Vespa's tenant_metadata schema. SYSTEM_TENANT_ID bypasses the check
+    (it's a runtime-internal identity that isn't registered as a user
+    tenant). Positive results are cached for a short TTL — this check sits
+    on every search/ingestion/graph request.
+    """
+    if tenant_id == SYSTEM_TENANT_ID:
+        return
+
+    canonical = canonical_tenant_id(tenant_id)
+    confirmed_at = _TENANT_EXISTS_CACHE.get(canonical)
+    now = time.monotonic()
+    if confirmed_at is not None and now - confirmed_at < _TENANT_EXISTS_TTL_S:
+        return
+
+    tenant = await get_tenant_internal(canonical)
+    if tenant is not None:
+        _TENANT_EXISTS_CACHE[canonical] = now
+        return
+    _TENANT_EXISTS_CACHE.pop(canonical, None)
+    if tenant is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Tenant '{tenant_id}' not registered",
+        )
+
+
 def _tier_config_manager():
     """The ConfigManager the tier routes read and write through."""
     return _config_manager if _config_manager is not None else _default_config_manager()
@@ -1161,14 +1273,16 @@ async def list_base_schemas() -> Dict:
             naming the deployment-wide schemas did not answer
     """
 
-    def _tenant_schemas() -> List[str]:
+    def _tenant_schemas() -> tuple[List[str], List[str]]:
         shipped = set(_known_base_schemas())
         with metadata_backend() as backend:
             deployment_wide = backend.schema_manager._PROTECTED_SCHEMAS
-        return sorted(shipped - deployment_wide)
+        return sorted(shipped - deployment_wide), tenant_base_schemas(
+            _config_manager or _default_config_manager()
+        )
 
     try:
-        schemas = await asyncio.to_thread(_tenant_schemas)
+        schemas, default = await asyncio.to_thread(_tenant_schemas)
     except HTTPException:
         raise
     except Exception as exc:
@@ -1178,7 +1292,7 @@ async def list_base_schemas() -> Dict:
             "The backend did not answer while listing the base schemas; retry.",
             exc,
         ) from exc
-    return {"schemas": schemas, "default": list(TENANT_BASE_SCHEMAS)}
+    return {"schemas": schemas, "default": default}
 
 
 @router.get("/tenants/{tenant_full_id}/tier", response_model=TenantTier)
@@ -1590,6 +1704,82 @@ async def _delete_tenant_objects(config_manager, tenant_id: str) -> tuple[int, b
     return removed, not refused
 
 
+class DeletionMarkUnavailable(RuntimeError):
+    """A store holding one of a tenant's deletion marks did not answer
+    while the mark was cleared; the cause is chained."""
+
+    def __init__(self, store: str, error: str):
+        super().__init__(f"the {store} did not answer")
+        self.store = store
+        self.error = error
+
+
+async def _free_deleted_tenant_id(store, tenant_id: str) -> None:
+    """Clear the deletion marks of ``tenant_id``, when it is marked: the
+    annotation queue's, then the ingestion state's, then the config store's,
+    so a failure between them leaves the tenant marked and a retry clears
+    them all.
+
+    Raises:
+        DeletionMarkUnavailable: The annotation queue or the ingestion Redis
+            did not answer; the tenant stays marked deleted.
+    """
+    if not await asyncio.to_thread(tenant_is_deleted, store, tenant_id):
+        return
+    if _annotation_queue is None or _ingestion_redis is None:
+        raise RuntimeError(
+            "Freeing a deleted tenant id needs the annotation queue and the "
+            "ingestion Redis wired"
+        )
+    try:
+        await _annotation_queue.clear_tenant_deleted(tenant_id)
+    except AnnotationQueueUnavailableError as exc:
+        raise DeletionMarkUnavailable(
+            "annotation queue", "annotation_queue_unavailable"
+        ) from exc
+    try:
+        await idempotency.clear_tenant_deleted(_ingestion_redis, tenant_id)
+    except RedisError as exc:
+        raise DeletionMarkUnavailable(
+            "ingestion state store", "ingest_state_unavailable"
+        ) from exc
+    await asyncio.to_thread(clear_tenant_deleted, store, tenant_id)
+
+
+async def _delete_tenant_annotations(tenant_id: str) -> tuple[int, bool]:
+    """Remove the tenant's queued annotation requests. Returns how many were
+    removed and whether none is left. Nothing raises: a queue that does not
+    answer is logged at ERROR naming the tenant."""
+    try:
+        removed = await _annotation_queue.delete_tenant(tenant_id)
+    except AnnotationQueueUnavailableError as exc:
+        _left_pending("remove the queued annotation requests", tenant_id, exc, "them")
+        return 0, False
+    if removed:
+        logger.info(
+            f"Deleted {removed} queued annotation request(s) of deleted tenant "
+            f"{tenant_id}"
+        )
+    return removed, True
+
+
+async def _delete_tenant_ingest_state(tenant_id: str) -> tuple[int, bool]:
+    """Remove the tenant's ingestion state from Redis: its idempotency
+    markers, terminal records, status streams and active counter. Returns
+    how many keys were removed and whether none is left. Nothing raises: a
+    Redis that does not answer is logged at ERROR naming the tenant."""
+    try:
+        removed = await idempotency.delete_tenant_state(_ingestion_redis, tenant_id)
+    except RedisError as exc:
+        _left_pending("remove the ingest state", tenant_id, exc, "it")
+        return 0, False
+    if removed:
+        logger.info(
+            f"Deleted {removed} ingest state key(s) of deleted tenant {tenant_id}"
+        )
+    return removed, True
+
+
 class TenantRecordRetained(RuntimeError):
     """The ``tenant_metadata`` delete did not confirm and the record is
     still present."""
@@ -1708,6 +1898,10 @@ async def _delete_tenant(
         raise RuntimeError("Tenant deletes need the cluster events channel wired")
     if _task_events is None:
         raise RuntimeError("Tenant deletes need the task event store wired")
+    if _annotation_queue is None:
+        raise RuntimeError("Tenant deletes need the annotation queue wired")
+    if _ingestion_redis is None:
+        raise RuntimeError("Tenant deletes need the ingestion Redis wired")
     store = config_manager.store
 
     # Mark first: from here every process refuses the tenant's memory writes
@@ -1760,9 +1954,9 @@ async def _delete_tenant(
             await asyncio.to_thread(schema_manager.delete_tenant_schemas, canonical_tid)
         )
         # Its schemas are gone, so is everything the config store holds for it,
-        # its telemetry projects, its schedules, its workflows and its uploads. Schedules
-        # go before workflows are listed, so a run one spawns meanwhile is
-        # listed and stopped too.
+        # its telemetry projects, its schedules, its workflows, its queued
+        # annotation requests and its uploads. Schedules go before workflows
+        # are listed, so a run one spawns meanwhile is listed and stopped too.
         state_rows, state_deleted = await asyncio.to_thread(
             _delete_tenant_state, config_manager, schema_manager, canonical_tid
         )
@@ -1771,6 +1965,14 @@ async def _delete_tenant(
             canonical_tid
         )
         workflows, workflows_deleted = await _delete_tenant_workflows(canonical_tid)
+        # Its schedules and workflows are gone, so no annotation cycle queues
+        # requests for it while they are removed.
+        annotations, annotations_deleted = await _delete_tenant_annotations(
+            canonical_tid
+        )
+        # Its tasks are cancelled; a run still finishing has its done marker,
+        # terminal record and counter refused by the mark this sets first.
+        ingest_keys, ingest_deleted = await _delete_tenant_ingest_state(canonical_tid)
         # Its tasks are cancelled and its schedules and workflows gone, so
         # nothing uploads for it while its objects are removed.
         objects, objects_deleted = await _delete_tenant_objects(
@@ -1788,15 +1990,29 @@ async def _delete_tenant(
             and not schedules
             and not workflows
             and not objects
+            and not annotations
+            and not ingest_keys
             and not tasks_cancelled
             and tasks_settled
             and projects_deleted
             and schedules_deleted
             and workflows_deleted
             and objects_deleted
+            and annotations_deleted
+            and ingest_deleted
         ):
             # Nothing existed to delete: the tenant id stays free to use.
-            await asyncio.to_thread(clear_tenant_deleted, store, canonical_tid)
+            try:
+                await _free_deleted_tenant_id(store, canonical_tid)
+            except DeletionMarkUnavailable as exc:
+                raise failed(
+                    503,
+                    exc.error,
+                    f"Tenant {canonical_tid} had nothing to delete but stays "
+                    f"marked deleted: the {exc.store} did not answer while "
+                    "clearing its deletion mark; retry the delete.",
+                    exc.__cause__,
+                ) from exc
             return None
 
         try:
@@ -1873,10 +2089,12 @@ async def _delete_tenant(
                 )
 
         # Every step has completed, unless some of the tenant's state, telemetry
-        # projects, schedules, workflows or ingest objects could not be deleted
-        # or its tasks not cancelled: the delete then stays pending, and its retry or the
-        # next create of the tenant finishes it. A failure to record completion
-        # leaves it pending too, so the next create runs its steps again.
+        # projects, schedules, workflows, ingest objects, queued annotation
+        # requests or ingest state could not be deleted or its tasks not
+        # cancelled: the delete
+        # then stays pending, and its retry or the next create of the tenant
+        # finishes it. A failure to record completion leaves it pending too,
+        # so the next create runs its steps again.
         try:
             if (
                 state_deleted
@@ -1885,6 +2103,8 @@ async def _delete_tenant(
                 and schedules_deleted
                 and workflows_deleted
                 and objects_deleted
+                and annotations_deleted
+                and ingest_deleted
             ):
                 await asyncio.to_thread(complete_tenant_delete, store, canonical_tid)
         except Exception as exc:

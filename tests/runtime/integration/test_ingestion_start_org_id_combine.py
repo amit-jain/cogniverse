@@ -78,10 +78,8 @@ def start_client(
 
     # Drop any cached positive existence for these ids so the route re-reads
     # the live schema during this test.
-    from cogniverse_core.common import tenant_utils
-
-    tenant_utils._TENANT_EXISTS_CACHE.pop(COMBINED_TENANT, None)
-    tenant_utils._TENANT_EXISTS_CACHE.pop("acme:acme", None)
+    tm._TENANT_EXISTS_CACHE.pop(COMBINED_TENANT, None)
+    tm._TENANT_EXISTS_CACHE.pop("acme:acme", None)
 
     app = FastAPI()
     app.include_router(ingestion_router.router, prefix="/ingestion")
@@ -113,7 +111,7 @@ def start_client(
     finally:
         ingestion_router._job_store, ingestion_router._task_event_store = previous
 
-    tenant_utils._TENANT_EXISTS_CACHE.pop(COMBINED_TENANT, None)
+    tm._TENANT_EXISTS_CACHE.pop(COMBINED_TENANT, None)
 
 
 def test_start_routes_combined_tenant_to_real_backend(

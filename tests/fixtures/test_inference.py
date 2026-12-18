@@ -30,7 +30,6 @@ from cogniverse_foundation.inference_specs import get_inference_service_spec
 from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
 from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
 from tests.fixtures.inference import (
-    TEST_INFERENCE_API_KEY,
     DiscoveredEndpointProvider,
     EndpointValidator,
     InferenceEndpointEnvironment,
@@ -44,6 +43,7 @@ from tests.fixtures.inference import (
     explicit_endpoints_from_environment,
     publish_inference_endpoints,
 )
+from tests.utils.hermetic_llm import TEST_INFERENCE_API_KEY
 
 pytest_plugins = ["pytester"]
 
@@ -477,6 +477,31 @@ def test_discovered_provider_accepts_pinned_revision_against_vllm_models_server(
 
     assert endpoint == _resolved(
         "vllm_colpali",
+        "e2e",
+        base_url,
+        TEST_INFERENCE_API_KEY,
+    )
+    assert requests == [("/v1/models", f"Bearer {TEST_INFERENCE_API_KEY}")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("service", ["vllm_llm_pro", "pplx_embed"])
+def test_a_vllm_service_is_identified_by_its_model_list(service):
+    pro = get_inference_service_spec(service)
+    with _vllm_model_server(
+        model=pro.model_id,
+        revision=None,
+        token=TEST_INFERENCE_API_KEY,
+    ) as (base_url, requests):
+        provider = DiscoveredEndpointProvider(
+            "e2e",
+            lambda spec: (_discovered(base_url, pro.model_revision),),
+        )
+
+        endpoint = provider.resolve(pro)
+
+    assert endpoint == _resolved(
+        service,
         "e2e",
         base_url,
         TEST_INFERENCE_API_KEY,
@@ -1244,7 +1269,7 @@ def test_collection_uses_only_exact_markers_without_mutating_other_markers():
 
     required = collect_required_inference_services([item])
 
-    assert required == frozenset({"vllm_colpali", "vllm_asr"})
+    assert required == frozenset({"vllm_colpali", "vllm_asr", "clap_embed"})
     assert item.own_markers == [unrelated_skip, exact_marker]
 
 
@@ -1271,24 +1296,35 @@ _SHIPPED_PROFILES = json.loads(
 )["backend"]["profiles"]
 
 
-def _declared_transcription_dependencies(profiles) -> dict[str, frozenset[str]]:
+def _declared_dependencies(profiles) -> dict[str, frozenset[str]]:
     """Read each profile's raw declarations: an embedding service depends on
-    the transcription service when the profile enables transcription."""
+    the transcription service and its voice detector when the profile enables
+    transcription, and on the description service when it writes descriptions."""
     expected: dict[str, set[str]] = {}
     for profile in profiles.values():
         services = profile.get("inference_services") or {}
-        if "embedding" not in services or "transcription" not in services:
+        if "embedding" not in services:
             continue
-        if profile["pipeline_config"]["transcribe_audio"] is not True:
-            continue
-        expected.setdefault(services["embedding"], set()).add(services["transcription"])
+        pipeline = profile["pipeline_config"]
+        others = set()
+        if "transcription" in services and pipeline["transcribe_audio"] is True:
+            others |= {services["transcription"], services["voice_detection"]}
+        if "description" in services and pipeline["generate_descriptions"] is True:
+            others.add(services["description"])
+        if others:
+            expected.setdefault(services["embedding"], set()).update(others)
     return {service: frozenset(deps) for service, deps in expected.items()}
 
 
 @pytest.mark.unit
 def test_service_dependencies_are_derived_from_shipped_profiles():
-    expected = _declared_transcription_dependencies(_SHIPPED_PROFILES)
+    expected = _declared_dependencies(_SHIPPED_PROFILES)
 
+    assert expected == {
+        COLPALI.name: frozenset({ASR.name, CLAP.name}),
+        "colbert_pylate": frozenset({ASR.name, CLAP.name}),
+        OMNI_EMBED.name: frozenset({ASR.name, CLAP.name, "vllm_llm_pro"}),
+    }
     assert dict(derive_service_dependencies(_SHIPPED_PROFILES)) == expected
     for service, dependencies in expected.items():
         item = _Item(markers=(_Marker("requires_inference", service),))
@@ -1307,6 +1343,7 @@ def _profile(
     services = {"embedding": embedding}
     if transcription is not None:
         services["transcription"] = transcription
+        services["voice_detection"] = CLAP.name
     return {
         "inference_services": services,
         "pipeline_config": {"transcribe_audio": transcribe_audio},
@@ -1326,8 +1363,48 @@ def test_profile_enabling_transcription_adds_dependency_to_its_embedding_service
     )
 
     assert dict(derive_service_dependencies({"enabled": enabled})) == {
-        OMNI_EMBED.name: frozenset({ASR.name})
+        OMNI_EMBED.name: frozenset({ASR.name, CLAP.name})
     }
+
+
+@pytest.mark.unit
+def test_profile_describing_chunks_depends_on_the_describer_while_descriptions_are_on():
+    def describing(generate_descriptions: bool) -> dict:
+        return {
+            "inference_services": {
+                "embedding": OMNI_EMBED.name,
+                "description": "vllm_llm_pro",
+            },
+            "pipeline_config": {"generate_descriptions": generate_descriptions},
+            "strategies": {
+                "description": {"class": "ChunkDescriptionStrategy", "params": {}},
+            },
+        }
+
+    assert dict(derive_service_dependencies({"on": describing(True)})) == {
+        OMNI_EMBED.name: frozenset({"vllm_llm_pro"})
+    }
+    assert dict(derive_service_dependencies({"off": describing(False)})) == {}
+
+    manager = ProcessorManager(
+        logging.getLogger("test_describer_dependency"),
+        plugin_dir=Path("/does/not/exist"),
+    )
+    with pytest.raises(ValueError) as excinfo:
+        manager.initialize_from_strategies(
+            StrategyFactory.create_from_profile_config(describing(True)),
+            service_urls={},
+        )
+    assert str(excinfo.value) == (
+        "Processor 'chunk_description' requests inference_service='vllm_llm_pro' "
+        "but no URL is configured. Deployed services: []."
+    )
+    manager.initialize_from_strategies(
+        StrategyFactory.create_from_profile_config(describing(False)),
+        service_urls={},
+        generate_descriptions=False,
+    )
+    assert manager.get_processor("chunk_description") is None
 
 
 @pytest.mark.unit
@@ -1369,7 +1446,7 @@ def test_dependency_follows_pipeline_init_not_the_runtime_toggle():
     )
 
     assert dict(derive_service_dependencies({"toggled_off": profile})) == {
-        OMNI_EMBED.name: frozenset({ASR.name})
+        OMNI_EMBED.name: frozenset({ASR.name, CLAP.name})
     }
 
     manager = ProcessorManager(

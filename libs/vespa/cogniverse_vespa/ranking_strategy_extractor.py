@@ -30,6 +30,17 @@ def _dense_cell_type(field_type: str) -> Optional[str]:
     return m.group("cell") if m else None
 
 
+def _tensor_fields(fields: Dict[str, Dict], expression: str) -> List[str]:
+    """The tensor fields ``expression`` reads through ``closeness(field, f)``
+    or ``attribute(f)``, in the order it reads them."""
+    named = re.findall(r"closeness\(field,\s*(\w+)\)|attribute\((\w+)\)", expression)
+    return [
+        name
+        for name in (closeness or attribute for closeness, attribute in named)
+        if fields.get(name, {}).get("type", "").startswith("tensor")
+    ]
+
+
 # Memoize the per-directory extraction: the schema JSONs are static config, so
 # re-globbing and re-parsing ~21 files on every /search/strategies call (and
 # every backend strategy resolution) is pure waste. Keyed by (resolved dir, the
@@ -69,6 +80,8 @@ class RankingStrategyInfo:
     nearestneighbor_tensor: Optional[str] = None
     first_phase_embedding_field: Optional[str] = None
     text_candidates_only: bool = False
+    # Documents the profile's second phase reranks; None without one.
+    rerank_count: Optional[int] = None
     embedding_field: Optional[str] = None
     query_tensor_name: Optional[str] = None
     timeout: float = 2.0
@@ -104,6 +117,19 @@ class RankingStrategyExtractor:
             strategies[strategy_info.name] = strategy_info
 
         return strategies
+
+    @staticmethod
+    def _rerank_count(profile: Dict[str, Any]) -> Optional[int]:
+        """Documents the profile's own second phase reranks (Vespa's default
+        is 100), or None when it declares no second phase."""
+        second_phase = profile.get("second_phase", profile.get("second-phase"))
+        if isinstance(second_phase, dict):
+            if not second_phase.get("expression"):
+                return None
+            return int(
+                second_phase.get("rerank_count", second_phase.get("rerank-count", 100))
+            )
+        return 100 if second_phase else None
 
     def _parse_ranking_profile(
         self,
@@ -182,7 +208,7 @@ class RankingStrategyExtractor:
             SearchStrategyType.PURE_VISUAL,
             SearchStrategyType.HYBRID,
         ]:
-            ann_field = self._first_phase_embedding_field(profile)
+            ann_field = self._first_phase_embedding_field(profile, fields)
             if fields.get(ann_field, {}).get("type", "").startswith("tensor"):
                 first_phase_embedding_field = ann_field
             cell = (
@@ -212,7 +238,9 @@ class RankingStrategyExtractor:
                 query_tensor_name = inp_name
                 break
 
-        embedding_field = self._extract_embedding_field(profile, query_tensor_name)
+        embedding_field = self._extract_embedding_field(
+            profile, fields, query_tensor_name
+        )
 
         # If expression parsing yields nothing, fall back to convention-based names
         if not embedding_field:
@@ -243,6 +271,7 @@ class RankingStrategyExtractor:
             nearestneighbor_tensor=nearestneighbor_tensor,
             first_phase_embedding_field=first_phase_embedding_field,
             text_candidates_only=text_candidates_only,
+            rerank_count=self._rerank_count(profile),
             embedding_field=embedding_field,
             query_tensor_name=query_tensor_name,
             timeout=profile.get("timeout", 2.0),
@@ -311,37 +340,37 @@ class RankingStrategyExtractor:
             expr = expanded
         return expr
 
-    def _first_phase_embedding_field(self, profile: Dict[str, Any]) -> Optional[str]:
+    def _first_phase_embedding_field(
+        self, profile: Dict[str, Any], fields: Dict[str, Dict]
+    ) -> Optional[str]:
         """Embedding attribute the FIRST phase scores against, or None.
 
         Resolves profile-function indirection (``first_phase: visual_sim``
         with ``visual_sim = closeness(field, embedding)``) by substituting
-        function bodies, then extracts the closeness/attribute reference.
-        Only the first phase matters — it drives retrieval; a second-phase
-        vector rerank on top of a bm25 first phase must not switch retrieval
-        to ANN.
+        function bodies, then takes the first tensor field it reads, a
+        closeness reference before an attribute one. Only the first phase
+        matters — it drives retrieval; a second-phase vector rerank on top of
+        a bm25 first phase must not switch retrieval to ANN.
         """
         expr = self._expanded_first_phase(profile)
-
-        m = re.search(r"closeness\(field,\s*(\w+)\)", expr)
-        if m:
-            return m.group(1)
-        m = re.search(r"attribute\((\w+)\)", expr)
-        if m:
-            return m.group(1)
-        return None
+        closeness = _tensor_fields(
+            fields, " ".join(re.findall(r"closeness\(field,\s*\w+\)", expr))
+        )
+        return next(iter(closeness or _tensor_fields(fields, expr)), None)
 
     def _extract_embedding_field(
-        self, profile: Dict[str, Any], query_tensor_name: str | None
+        self,
+        profile: Dict[str, Any],
+        fields: Dict[str, Dict],
+        query_tensor_name: str | None,
     ) -> str | None:
         """Extract the actual embedding field name from rank profile expressions.
 
-        Parses attribute(field_name) and closeness(field, field_name) references
-        from function expressions, first-phase, and second-phase to find the
-        real schema field being queried — rather than assuming hardcoded names.
+        Parses the tensor fields read through attribute(field_name) and
+        closeness(field, field_name) in function expressions, first-phase, and
+        second-phase to find the real schema field being queried — rather than
+        assuming hardcoded names.
         """
-        import re
-
         all_expressions = []
         for func in profile.get("functions", []):
             all_expressions.append(func.get("expression", ""))
@@ -356,11 +385,12 @@ class RankingStrategyExtractor:
         if isinstance(second_phase, dict):
             all_expressions.append(second_phase.get("expression", ""))
 
-        # Extract attribute(field_name) and closeness(field, field_name) references
         attr_fields = []
         for expr in all_expressions:
-            attr_fields.extend(re.findall(r"attribute\((\w+)\)", expr))
-            attr_fields.extend(re.findall(r"closeness\(field,\s*(\w+)\)", expr))
+            for reference in (r"attribute\(\w+\)", r"closeness\(field,\s*\w+\)"):
+                attr_fields.extend(
+                    _tensor_fields(fields, " ".join(re.findall(reference, expr)))
+                )
 
         if not attr_fields:
             return None
@@ -424,10 +454,11 @@ class RankingStrategyExtractor:
             return "Hybrid text and visual search"
 
 
-def extract_all_ranking_strategies(
+def _memoized_ranking_strategies(
     schema_dir: Path,
 ) -> Dict[str, Dict[str, RankingStrategyInfo]]:
-    """Extract ranking strategies from all schemas in a directory.
+    """Every schema's ranking strategies in ``schema_dir``, shared between
+    callers: read it, never change it.
 
     Memoized by directory content signature: repeated calls for an unchanged
     schema dir reuse the parsed result (a schema edit invalidates it).
@@ -450,7 +481,7 @@ def extract_all_ranking_strategies(
     with _ALL_STRATEGIES_LOCK:
         cached = _ALL_STRATEGIES_CACHE.get(cache_key)
     if cached is not None:
-        return deepcopy(cached)
+        return cached
 
     extractor = RankingStrategyExtractor()
     all_strategies = {}
@@ -474,7 +505,43 @@ def extract_all_ranking_strategies(
         for stale_key in [k for k in _ALL_STRATEGIES_CACHE if k[0] == dir_key]:
             del _ALL_STRATEGIES_CACHE[stale_key]
         _ALL_STRATEGIES_CACHE[cache_key] = all_strategies
-    return deepcopy(all_strategies)
+    return all_strategies
+
+
+def extract_all_ranking_strategies(
+    schema_dir: Path,
+) -> Dict[str, Dict[str, RankingStrategyInfo]]:
+    """The caller's own copy of every schema's ranking strategies in
+    ``schema_dir``."""
+    return deepcopy(_memoized_ranking_strategies(schema_dir))
+
+
+class RankProfileNotDeclaredError(LookupError):
+    """A schema folder declares no such schema, or the schema no such rank
+    profile."""
+
+
+def rank_profile_timeout_s(schema_dir: Path, schema_name: str, ranking: str) -> float:
+    """The time budget, in seconds, that ``schema_name`` in ``schema_dir``
+    declares for its rank profile ``ranking``.
+
+    Raises:
+        RankProfileNotDeclaredError: The folder declares no ``schema_name``,
+            or the schema no ``ranking``.
+    """
+    schemas = _memoized_ranking_strategies(schema_dir)
+    if schema_name not in schemas:
+        raise RankProfileNotDeclaredError(
+            f"Schema '{schema_name}' is not declared in {schema_dir}, so ranking "
+            f"'{ranking}' has no time budget. Declared schemas: {sorted(schemas)}"
+        )
+    rankings = schemas[schema_name]
+    if ranking not in rankings:
+        raise RankProfileNotDeclaredError(
+            f"Schema '{schema_name}' declares no rank profile '{ranking}', so it "
+            f"has no time budget. Declared rank profiles: {list(rankings)}"
+        )
+    return float(rankings[ranking].timeout)
 
 
 def ensure_ranking_strategies_file(schema_dir: Path) -> Path:
@@ -511,6 +578,7 @@ def save_ranking_strategies(
                 "nearestneighbor_tensor": strategy_info.nearestneighbor_tensor,
                 "first_phase_embedding_field": strategy_info.first_phase_embedding_field,
                 "text_candidates_only": strategy_info.text_candidates_only,
+                "rerank_count": strategy_info.rerank_count,
                 "embedding_field": strategy_info.embedding_field,
                 "query_tensor_name": strategy_info.query_tensor_name,
                 "timeout": strategy_info.timeout,

@@ -31,19 +31,20 @@ def _adapter_workspace() -> str:
 # Create Modal app
 app = modal.App("cogniverse-finetuning")
 
-# Create container image with all dependencies
-image = modal.Image.debian_slim(python_version="3.12").pip_install(
-    "transformers>=4.50.0",
-    "trl>=0.12.0",
-    "peft>=0.13.0",
-    "accelerate>=1.2.0",
-    "torch>=2.5.0",
-    "datasets>=3.2.0",
-    "bitsandbytes>=0.45.0",
-    "sentence-transformers>=3.3.0",
-    "boto3>=1.28.0",
-    "huggingface-hub>=0.28.0",
-)
+# Packages are pinned to the versions in uv.lock, so the remote trainers run
+# against the same library APIs as the local ones.
+IMAGE_PACKAGES = [
+    "transformers==5.3.0",
+    "trl==1.1.0",
+    "peft==0.20.0",
+    "accelerate==1.13.0",
+    "torch==2.8.0",
+    "datasets==4.8.4",
+    "sentence-transformers==5.3.0",
+    "boto3==1.43.46",
+    "huggingface-hub==1.16.1",
+]
+image = modal.Image.debian_slim(python_version="3.12").pip_install(*IMAGE_PACKAGES)
 
 # Create volume for caching models
 volume = modal.Volume.from_name("finetuning-models", create_if_missing=True)
@@ -79,8 +80,8 @@ def train_sft_remote(
     import torch
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
-    from trl import SFTTrainer
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from trl import SFTConfig, SFTTrainer
 
     logger.info(f"Starting SFT training: model={base_model}, examples={len(dataset)}")
 
@@ -91,7 +92,7 @@ def train_sft_remote(
     # 2. Load model
     model = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16 if config.get("fp16", True) else torch.float32,
+        dtype=torch.float16 if config.get("fp16", True) else torch.float32,
         device_map="auto",
         cache_dir="/cache",
     )
@@ -121,7 +122,7 @@ def train_sft_remote(
     # 4. Training arguments — per-call workspace dir so concurrent
     # training calls never collide (mkdtemp is process-unique).
     adapter_dir = _adapter_workspace()
-    training_args = TrainingArguments(
+    training_args = SFTConfig(
         output_dir=adapter_dir,
         num_train_epochs=config.get("epochs", 3),
         per_device_train_batch_size=config.get("batch_size", 4),
@@ -129,10 +130,13 @@ def train_sft_remote(
         learning_rate=config.get("learning_rate", 2e-4),
         warmup_steps=config.get("warmup_steps", 100),
         fp16=config.get("fp16", True),
+        bf16=False,
         logging_steps=config.get("logging_steps", 100),
         save_steps=config.get("save_steps", 500),
         save_total_limit=3,
         report_to="none",
+        dataset_text_field=config.get("dataset_text_field", "text"),
+        max_length=config.get("max_seq_length", 512),
     )
 
     # 5. Train
@@ -141,9 +145,7 @@ def train_sft_remote(
         model=model,
         args=training_args,
         train_dataset=dataset,
-        tokenizer=tokenizer,
-        dataset_text_field=config.get("dataset_text_field", "text"),
-        max_seq_length=config.get("max_seq_length", 512),
+        processing_class=tokenizer,
     )
 
     train_result = trainer.train()
@@ -165,6 +167,7 @@ def train_sft_remote(
         "adapter_bytes": adapter_bytes,  # Modal serializes this automatically
         "metrics": {
             "train_loss": train_result.metrics.get("train_loss"),
+            "train_samples": len(dataset),
             "total_examples": len(dataset),
             "epochs": config.get("epochs", 3),
         },
@@ -201,8 +204,8 @@ def train_dpo_remote(
     import torch
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
-    from trl import DPOTrainer
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from trl import DPOConfig, DPOTrainer
 
     logger.info(f"Starting DPO training: model={base_model}, pairs={len(dataset)}")
 
@@ -213,13 +216,13 @@ def train_dpo_remote(
     # Load models (trainable + reference)
     model = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16 if config.get("fp16", True) else torch.float32,
+        dtype=torch.float16 if config.get("fp16", True) else torch.float32,
         device_map="auto",
         cache_dir="/cache",
     )
     model_ref = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16 if config.get("fp16", True) else torch.float32,
+        dtype=torch.float16 if config.get("fp16", True) else torch.float32,
         device_map="auto",
         cache_dir="/cache",
     )
@@ -247,7 +250,7 @@ def train_dpo_remote(
 
     # Training arguments — per-call workspace dir.
     adapter_dir = _adapter_workspace()
-    training_args = TrainingArguments(
+    training_args = DPOConfig(
         output_dir=adapter_dir,
         num_train_epochs=config.get("epochs", 3),
         per_device_train_batch_size=config.get("batch_size", 4),
@@ -255,11 +258,14 @@ def train_dpo_remote(
         learning_rate=config.get("learning_rate", 5e-5),
         warmup_steps=config.get("warmup_steps", 100),
         fp16=config.get("fp16", True),
+        bf16=False,
         logging_steps=config.get("logging_steps", 100),
         save_steps=config.get("save_steps", 500),
         save_total_limit=3,
         report_to="none",
         remove_unused_columns=False,
+        beta=config.get("beta", 0.1),
+        max_length=config.get("max_seq_length", 512),
     )
 
     # DPO Trainer
@@ -268,10 +274,7 @@ def train_dpo_remote(
         ref_model=model_ref,
         args=training_args,
         train_dataset=dataset,
-        tokenizer=tokenizer,
-        beta=config.get("beta", 0.1),
-        max_length=config.get("max_seq_length", 512),
-        max_prompt_length=config.get("max_prompt_length", 256),
+        processing_class=tokenizer,
     )
 
     train_result = trainer.train()
@@ -293,6 +296,7 @@ def train_dpo_remote(
         "adapter_bytes": adapter_bytes,  # Modal serializes this automatically
         "metrics": {
             "train_loss": train_result.metrics.get("train_loss"),
+            "train_samples": len(dataset),
             "total_pairs": len(dataset),
             "epochs": config.get("epochs", 3),
             "beta": config.get("beta", 0.1),

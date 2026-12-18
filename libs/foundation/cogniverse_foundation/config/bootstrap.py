@@ -16,6 +16,9 @@ INFERENCE_API_KEY_ENV = "COGNIVERSE_INFERENCE_API_KEY"
 # submits an optimization Workflow references that template instead of
 # building a container spec of its own.
 OPTIMIZATION_WORKFLOW_TEMPLATE_ENV = "OPTIMIZATION_WORKFLOW_TEMPLATE"
+# Comma-separated optimization modes that template trains in the GPU trainer
+# image; empty where the deployment runs no GPU trainer.
+OPTIMIZATION_GPU_MODES_ENV = "OPTIMIZATION_GPU_MODES"
 
 
 def inference_api_key_from_environment() -> str:

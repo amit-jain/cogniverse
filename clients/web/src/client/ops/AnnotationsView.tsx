@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Alert, Panel, useAction, useLoad } from './common';
 import { ViewErrorBoundary } from './ErrorBoundary';
-import { runtimeJson, seg } from './http';
+import { runtimeJson } from './http';
+import { queuePath } from './routing';
+import { TenantChooser } from './tenants';
 
 interface AnnotationRequest {
   span_id: string;
@@ -16,7 +18,7 @@ interface AnnotationRequest {
   assigned_to: string | null;
   sla_deadline: string | null;
   agent_type: string;
-  tenant_id: string | null;
+  tenant_id: string;
 }
 
 interface QueueSnapshot {
@@ -26,7 +28,6 @@ interface QueueSnapshot {
   expired: AnnotationRequest[];
 }
 
-const QUEUE = '/agents/annotations/queue';
 /** The most requests of each list the queue route returns. */
 const LIST_LIMIT = 50;
 const STATUSES = ['pending', 'assigned', 'expired', 'completed'] as const;
@@ -36,18 +37,22 @@ export function queueSummary(byStatus: Record<string, number>): string {
 }
 
 export function AnnotationsView() {
+  const [tenant, setTenant] = useState('');
   return (
     <ViewErrorBoundary view="Annotation queue">
-      <AnnotationQueue />
+      <div className="ops-view">
+        <TenantChooser action="Show queue" onChoose={setTenant} />
+        {tenant && <AnnotationQueue key={tenant} tenant={tenant} />}
+      </div>
     </ViewErrorBoundary>
   );
 }
 
-function AnnotationQueue() {
+function AnnotationQueue({ tenant }: { tenant: string }) {
   const [reviewer, setReviewer] = useState('');
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState('');
-  const queue = useLoad((signal) => runtimeJson<QueueSnapshot>(QUEUE, { signal }), [version]);
+  const queue = useLoad((signal) => runtimeJson<QueueSnapshot>(queuePath(tenant), { signal }), [version]);
   const labels = useLoad(
     (signal) => runtimeJson<{ labels: string[] }>('/agents/annotations/labels', { signal }).then((body) => body.labels),
     [],
@@ -58,10 +63,13 @@ function AnnotationQueue() {
   };
   const byStatus = queue.data?.statistics.by_status ?? {};
   const capped = STATUSES.some((status) => status !== 'completed' && (byStatus[status] ?? 0) > LIST_LIMIT);
-  const lists = { reviewer, labels: labels.data ?? [], onChanged: changed };
+  const lists = { tenant, reviewer, labels: labels.data ?? [], onChanged: changed };
   return (
-    <div className="ops-view">
-      <Panel title="Annotation queue" actions={<button onClick={() => setVersion((n) => n + 1)}>Refresh</button>}>
+    <>
+      <Panel
+        title={`Annotation queue of ${tenant}`}
+        actions={<button onClick={() => setVersion((n) => n + 1)}>Refresh</button>}
+      >
         <label className="inline-form">
           Reviewer
           <input value={reviewer} onChange={(e) => setReviewer(e.target.value)} placeholder="you@example.com" />
@@ -83,7 +91,7 @@ function AnnotationQueue() {
           <RequestList title="Expired" requests={queue.data.expired} actions={[]} {...lists} />
         </>
       )}
-    </div>
+    </>
   );
 }
 
@@ -93,6 +101,7 @@ function RequestList({
   title,
   requests,
   actions,
+  tenant,
   reviewer,
   labels,
   onChanged,
@@ -100,6 +109,7 @@ function RequestList({
   title: string;
   requests: AnnotationRequest[];
   actions: Action[];
+  tenant: string;
   reviewer: string;
   labels: string[];
   onChanged: (notice: string) => void;
@@ -117,7 +127,6 @@ function RequestList({
             <tr>
               <th>Time</th>
               <th>Span</th>
-              <th>Tenant</th>
               <th>Query</th>
               <th>Agent</th>
               <th>Confidence</th>
@@ -134,7 +143,6 @@ function RequestList({
               <tr key={request.span_id} className={annotating === request.span_id ? 'selected' : undefined}>
                 <td>{new Date(request.timestamp).toLocaleString()}</td>
                 <td>{request.span_id}</td>
-                <td>{request.tenant_id ?? '—'}</td>
                 <td>{request.query}</td>
                 <td>{request.chosen_agent}</td>
                 <td>{request.routing_confidence.toFixed(2)}</td>
@@ -153,7 +161,7 @@ function RequestList({
                           onClick={() =>
                             assign.run(async () => {
                               if (!reviewer.trim()) throw new Error('Enter your name as the reviewer first.');
-                              await runtimeJson(`${QUEUE}/${seg(request.span_id)}/assign`, {
+                              await runtimeJson(queuePath(tenant, request.span_id, 'assign'), {
                                 method: 'POST',
                                 body: { reviewer: reviewer.trim() },
                               });
@@ -181,6 +189,7 @@ function RequestList({
       {annotating && (
         <AnnotateForm
           key={annotating}
+          tenant={tenant}
           spanId={annotating}
           reviewer={reviewer}
           labels={labels}
@@ -193,12 +202,14 @@ function RequestList({
 }
 
 function AnnotateForm({
+  tenant,
   spanId,
   reviewer,
   labels,
   onCancel,
   onDone,
 }: {
+  tenant: string;
   spanId: string;
   reviewer: string;
   labels: string[];
@@ -216,15 +227,11 @@ function AnnotateForm({
         e.preventDefault();
         action.run(async () => {
           if (!reviewer.trim()) throw new Error('Enter your name as the reviewer first.');
-          const result = await runtimeJson<{ persisted: boolean }>(`${QUEUE}/${seg(spanId)}/complete`, {
+          await runtimeJson(queuePath(tenant, spanId, 'complete'), {
             method: 'POST',
             body: { label, reasoning, annotator: reviewer.trim() },
           });
-          onDone(
-            result.persisted
-              ? `Labelled ${spanId} ${label}.`
-              : `Labelled ${spanId} ${label} in the queue only: the request names no tenant to store it for.`,
-          );
+          onDone(`Labelled ${spanId} ${label}.`);
         });
       }}
     >

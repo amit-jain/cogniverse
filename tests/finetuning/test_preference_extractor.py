@@ -54,12 +54,14 @@ class TestPreferencePairDeduplication:
             [
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata.response": '{"recommended_agent":"video_search"}',
                 },
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata.response": '{"recommended_agent":"video_search"}',
@@ -93,12 +95,14 @@ class TestPreferencePairDeduplication:
             [
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata.response": '{"recommended_agent":"video_search"}',
                 },
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata.response": '{"recommended_agent":"document_agent"}',
@@ -140,12 +144,14 @@ class TestPreferencePairDeduplication:
                 # span1: identical (should be filtered)
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata.response": '{"recommended_agent":"video_search"}',
                 },
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata.response": '{"recommended_agent":"video_search"}',
@@ -153,12 +159,14 @@ class TestPreferencePairDeduplication:
                 # span2: different (should be kept)
                 {
                     "span_id": "span2",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata.response": '{"recommended_agent":"video_search"}',
                 },
                 {
                     "span_id": "span2",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata.response": '{"recommended_agent":"document_agent"}',
@@ -187,12 +195,14 @@ class TestPreferencePairDeduplication:
             [
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata": {},
                 },
                 {
                     "span_id": "span1",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata": {"response": "document_agent"},
@@ -229,6 +239,7 @@ class TestPreferencePairDeduplication:
             [
                 {
                     "span_id": "span-projection",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata": {
@@ -241,6 +252,7 @@ class TestPreferencePairDeduplication:
                 },
                 {
                     "span_id": "span-projection",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata": {
@@ -295,12 +307,14 @@ class TestPreferencePairDeduplication:
             [
                 {
                     "span_id": "span-malformed",
+                    "annotation_name": "human_approval",
                     "result.label": "approved",
                     "result.score": 1.0,
                     "metadata": {"response": approved_response},
                 },
                 {
                     "span_id": "span-malformed",
+                    "annotation_name": "human_approval",
                     "result.label": "rejected",
                     "result.score": 0.0,
                     "metadata": {"response": rejected_response},
@@ -361,11 +375,13 @@ class TestPropertyAccess:
             return_value=pd.DataFrame(
                 [
                     {
+                        "annotation_name": "human_approval",
                         "result.label": "approved",
                         "result.score": 1.0,
                         "metadata": {"response": {"recommended_agent": "video_search"}},
                     },
                     {
+                        "annotation_name": "human_approval",
                         "result.label": "rejected",
                         "result.score": 0.0,
                         "metadata": {
@@ -440,11 +456,13 @@ class TestPropertyAccess:
             return_value=pd.DataFrame(
                 [
                     {
+                        "annotation_name": "human_approval",
                         "result.label": "approved",
                         "result.score": 1.0,
                         "metadata": {"response": {"recommended_agent": "video_search"}},
                     },
                     {
+                        "annotation_name": "human_approval",
                         "result.label": "rejected",
                         "result.score": 0.0,
                         "metadata": {
@@ -662,3 +680,102 @@ class TestExtractPromptAndResponse:
         response = extractor._extract_response_from_annotation(annotation_row, span_row)
 
         assert response == "span route"
+
+
+@pytest.mark.unit
+class TestReviewAnnotationVerdicts:
+    """A review's verdict is its label; the routing score is the reviewer's
+    confidence in that label, not a rating."""
+
+    @staticmethod
+    def _row(name, label, score, span_id="s1"):
+        return pd.Series(
+            {
+                "span_id": span_id,
+                "annotation_name": name,
+                "result.label": label,
+                "result.score": score,
+            }
+        )
+
+    @pytest.mark.parametrize(
+        ("label", "score", "verdict"),
+        [
+            ("wrong", 0.95, "rejected"),
+            ("correct", 0.3, "approved"),
+            ("correct_routing", 0.9, "approved"),
+            ("wrong_routing", 0.9, "rejected"),
+            ("ambiguous", 0.9, None),
+            ("insufficient_info", 0.9, None),
+        ],
+    )
+    def test_a_routing_review_is_read_by_its_label(self, label, score, verdict):
+        from cogniverse_finetuning.dataset.preference_extractor import (
+            classify_preference_annotation,
+        )
+
+        row = self._row("routing_annotation", label, score)
+
+        assert classify_preference_annotation(row, "routing") == verdict
+
+    def test_an_unknown_review_label_raises_naming_it(self):
+        from cogniverse_finetuning.dataset.preference_extractor import (
+            classify_preference_annotation,
+        )
+
+        row = self._row("routing_annotation", "unknown_label", 0.9, span_id="s7")
+
+        with pytest.raises(ValueError) as raised:
+            classify_preference_annotation(row, "routing")
+
+        assert str(raised.value) == (
+            "routing_annotation on span s7 has label 'unknown_label', not one of "
+            "['correct', 'correct_routing', 'wrong', 'wrong_routing', "
+            "'ambiguous', 'insufficient_info']"
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "label", "score"),
+        [
+            ("online_eval.routing_confidence", "pass", 0.97),
+            ("online_eval.routing_confidence", None, 0.97),
+            ("result_relevance", "relevant", 1.0),
+            ("profile_selection_annotation", "correct", 0.9),
+            ("human_approval", None, 0.95),
+        ],
+    )
+    def test_annotations_that_are_not_reviews_of_this_agent_are_not_verdicts(
+        self, name, label, score
+    ):
+        from cogniverse_finetuning.dataset.preference_extractor import (
+            classify_preference_annotation,
+        )
+
+        assert (
+            classify_preference_annotation(self._row(name, label, score), "routing")
+            is None
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "label", "score", "verdict"),
+        [
+            ("human_approval", "approved", 1.0, "approved"),
+            ("human_approval", "rejected", 0.0, "rejected"),
+            ("item_status_update", "auto_approved", 1.0, "approved"),
+            ("item_status_update", "pending_review", 0.0, None),
+            ("human_approval", "approved", 0.1, None),
+            ("human_review_rejected", "rejected", 0.0, "rejected"),
+            ("item_status_update", "regenerated", 0.0, None),
+        ],
+    )
+    def test_an_approval_record_is_read_by_label_and_rating(
+        self, name, label, score, verdict
+    ):
+        from cogniverse_finetuning.dataset.preference_extractor import (
+            classify_preference_annotation,
+        )
+
+        assert (
+            classify_preference_annotation(self._row(name, label, score), "routing")
+            == verdict
+        )

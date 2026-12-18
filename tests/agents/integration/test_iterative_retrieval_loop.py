@@ -60,7 +60,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_lm]
 
 
 @pytest.fixture
-def dspy_lm(ensure_host_ollama):
+def dspy_lm(ensure_served_llms):
     """Pin the golden-producing gate calls to reproducible sampling."""
     import dspy
 

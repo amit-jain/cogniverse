@@ -9,11 +9,15 @@ references an unbound tensor and ranking collapses.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_vespa.search_backend import VespaSearchBackend
+
+SHIPPED_SCHEMAS = Path(__file__).resolve().parents[3] / "configs" / "schemas"
 
 
 @pytest.fixture
@@ -122,6 +126,39 @@ def test_strategy_timeout_forwarded_to_query(backend: VespaSearchBackend) -> Non
     assert params["timeout"] == "2.0s"
 
 
+def test_a_frame_search_carries_the_budget_its_shipped_ranking_declares(
+    backend: VespaSearchBackend,
+) -> None:
+    """The frame schema's two-phase rankings score every patch of every frame
+    in their first phase and get 10 s; its one-phase binary ranking gets 2 s."""
+    backend._schema_loader = FilesystemSchemaLoader(SHIPPED_SCHEMAS)
+    rankings = backend._load_ranking_strategies()["video_colpali_smol500_mv_frame"]
+    tokens = np.full((2, 320), 0.1, dtype=np.float32)
+
+    sent = {
+        ranking: backend._build_query(
+            query_text="two men play pool",
+            query_embeddings=tokens,
+            rank_config=rankings[ranking],
+            ranking_profile=ranking,
+            schema_name="video_colpali_smol500_mv_frame_acme",
+            limit=10,
+            filters={},
+            correlation_id="t",
+        )
+        for ranking in ("default", "phased", "binary_binary")
+    }
+
+    assert {
+        ranking: (params["ranking"], params["timeout"])
+        for ranking, params in sent.items()
+    } == {
+        "default": ("default", "10.0s"),
+        "phased": ("phased", "10.0s"),
+        "binary_binary": ("binary_binary", "2.0s"),
+    }
+
+
 def test_top_k_above_default_hit_cap_raises_native_limits(
     backend: VespaSearchBackend,
 ) -> None:
@@ -209,6 +246,59 @@ def test_default_nearest_neighbor_remains_approximate(
         'AND user_id contains "scientists"'
     )
     assert "approximate: false" not in params["yql"]
+
+
+def _sign_bit_query(backend: VespaSearchBackend, ranking: str, limit: int) -> dict:
+    """A query on the shipped EmbeddingGemma 2 image schema, its rank settings
+    extracted from the schema as the backend extracts them."""
+    from cogniverse_vespa.ranking_strategy_extractor import RankingStrategyExtractor
+
+    info = RankingStrategyExtractor().extract_from_schema(
+        SHIPPED_SCHEMAS / "image_embeddinggemma2_sv_schema.json"
+    )[ranking]
+    return backend._build_query(
+        query_text="a red kite",
+        query_embeddings={
+            "qtb": np.zeros(96, dtype=np.int8),
+            "qt": np.zeros(768, dtype=np.float32),
+        },
+        rank_config={
+            "use_nearestneighbor": info.use_nearestneighbor,
+            "nearestneighbor_field": info.nearestneighbor_field,
+            "nearestneighbor_tensor": info.nearestneighbor_tensor,
+            "rerank_count": info.rerank_count,
+            "inputs": info.inputs,
+        },
+        ranking_profile=ranking,
+        schema_name="image_embeddinggemma2_sv_acme_acme",
+        limit=limit,
+        filters={},
+        correlation_id="rerank-candidates",
+    )
+
+
+@pytest.mark.parametrize(
+    ("ranking", "limit", "candidates"),
+    [
+        # A reranking profile retrieves the candidates its second phase orders.
+        ("phased", 2, 100),
+        ("default", 10, 100),
+        ("phased", 250, 250),
+        # One phase: as many as were asked for.
+        ("binary_binary", 2, 2),
+    ],
+)
+def test_a_reranking_profile_retrieves_the_candidates_it_reranks(
+    backend: VespaSearchBackend, ranking: str, limit: int, candidates: int
+) -> None:
+    params = _sign_bit_query(backend, ranking, limit)
+
+    assert params["yql"] == (
+        "select * from image_embeddinggemma2_sv_acme_acme where "
+        f"{{targetHits: {candidates}, hnsw.exploreAdditionalHits: 200}}"
+        "nearestNeighbor(embedding_binary, qtb)"
+    )
+    assert (params["hits"], params["ranking"]) == (limit, ranking)
 
 
 def test_nearest_neighbor_approximate_rejects_non_boolean(

@@ -9,12 +9,12 @@ of that deployment and forward to the same in-cluster LLM the runtime uses
 
 The test asserts the actual routing DECISION the deployed router makes, read
 from its own Prometheus counter ``llm_decision_match_total{decision_name=...}``.
-Sending a real completion as a given tenant tier + content through the deployed
-Envoy must increment exactly the decision the router should pick:
+Sending a real completion as a given tenant tier through the deployed Envoy
+must increment the decision the router picks for that tier, whatever the
+prompt says:
 
-  * free tier                -> ``free-default``          (basic model)
-  * pro tier + technical     -> ``pro-technical-keyword`` (reasoning model)
-  * pro tier + non-technical -> ``pro-default``           (no reasoning)
+  * free tier -> ``free-default`` (basic model, reasoning off)
+  * pro tier  -> ``pro-default``  (reasoning model, thinking allowed)
 
 A non-empty completion also proves the Envoy -> ext_proc -> LLM path end to end.
 """
@@ -111,12 +111,10 @@ def _port_forward(svc: str, remote_port: int, ready_path: str | None):
 
 @pytest.fixture(scope="session")
 def sr_endpoints(deployed_stack):
-    """Wait for the deployed router's classifier, then port-forward its Envoy
-    entry + metrics port."""
-    # The router serves a placeholder classifier while it downloads its
-    # bundle (~GB) on first boot; requests routed during that window skip
-    # signal evaluation. ``startup_complete`` in the router log marks the
-    # real classifier ready.
+    """Wait for the deployed router to load its config, then port-forward its
+    Envoy entry + metrics port."""
+    # ``startup_complete`` in the router log is its own account of having
+    # loaded the mounted config.
     deadline = time.time() + 900
     while time.time() < deadline:
         logs = _kc("logs", f"deployment/{_ROUTER_SVC}", "--tail", "200", timeout=30)
@@ -125,13 +123,13 @@ def sr_endpoints(deployed_stack):
         time.sleep(5)
     else:
         tail = _kc("logs", f"deployment/{_ROUTER_SVC}", "--tail", "40").stdout
-        pytest.fail(f"deployed semantic-router classifier not ready in 900s\n{tail}")
+        pytest.fail(f"deployed semantic-router not started in 900s\n{tail}")
 
     envoy_proc, envoy_port = _port_forward(_ENVOY_SVC, 8801, None)
     metrics_proc, metrics_port = _port_forward(_ROUTER_SVC, 9190, "/metrics")
     envoy_url = f"http://127.0.0.1:{envoy_port}/v1"
     try:
-        # The router's classifier is ready well before the upstream LLM it
+        # The router is ready well before the upstream LLM it
         # proxies (the vllm student pod loads its model for minutes), and Envoy
         # returns 503 "upstream connect error" until the backend is serving.
         # Warm up through the full path until a completion actually comes back.
@@ -228,19 +226,20 @@ _CASES = [
         "pro-tenant",
         "pro",
         "design a recursive algorithm and analyze its time complexity",
-        "pro-technical-keyword",
+        "pro-default",
     ),
     ("pro-tenant", "pro", "what is a good movie to watch tonight?", "pro-default"),
 ]
 
 
 @pytest.mark.parametrize("tenant_id,tier,prompt,expected_decision", _CASES)
-def test_tier_and_content_route_to_expected_decision(
+def test_the_tier_routes_to_its_decision_whatever_the_prompt(
     sr_endpoints, tenant_id, tier, prompt, expected_decision
 ):
-    """A real request as this tenant+content must increment exactly the
-    decision the router is supposed to pick — proving tier gating + content
-    routing work end to end against the deployed stack."""
+    """A real request as this tenant must increment the decision the router
+    binds to its tier — a prompt full of technical terms and one with none
+    land on the same pro decision — proving tier gating works end to end
+    against the deployed stack."""
     metrics_url = sr_endpoints["metrics_url"]
     before = _decision_count(metrics_url, expected_decision)
 

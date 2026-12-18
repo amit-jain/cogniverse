@@ -15,6 +15,7 @@ dependencies = [
     "cogniverse-core",
     "cogniverse-synthetic",
     "cogniverse-vespa",
+    "cogniverse-evaluation",
     # Cross-replica canonical records for regenerated approval items.
     "redis==5.2.1",
     # FastAPI File/Form upload parameters.
@@ -28,6 +29,14 @@ dependencies = [
     "langextract==1.2.1",
     # MLflow for experiment tracking
     "mlflow==3.11.1",
+    # Document graph extraction from PDFs
+    "pypdf2==3.0.1",
+    # Code parsing for graph extraction and code-chunk ingestion
+    "tree-sitter==0.25.2",
+    "tree-sitter-python==0.25.0",
+    "tree-sitter-javascript==0.25.0",
+    "tree-sitter-typescript==0.23.2",
+    "tree-sitter-go==0.25.0",
 ]
 
 [project.optional-dependencies]
@@ -36,10 +45,10 @@ dependencies = [
 # these — install only for offline dev / local-path tests.
 torch-local = [
     "torch==2.8.0",
-    "transformers==4.56.2",
-    "colpali-engine==0.3.13",
-    "sentence-transformers==5.1.1",
-    "gliner==0.2.26",
+    "transformers==5.3.0",
+    "colpali-engine==0.3.18",
+    "sentence-transformers==5.3.0",
+    "gliner==0.2.30",
 ]
 
 [tool.uv.sources]
@@ -48,6 +57,7 @@ cogniverse-foundation = { workspace = true }
 cogniverse-core = { workspace = true }
 cogniverse-synthetic = { workspace = true }
 cogniverse-vespa = { workspace = true }
+cogniverse-evaluation = { workspace = true }
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

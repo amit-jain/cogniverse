@@ -34,7 +34,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
 
 from cogniverse_core.agents.base import AgentBase, AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.common.agent_models import AgentEndpoint
@@ -178,6 +179,40 @@ if (process.env.SCENARIO === 'sequence') {
     }
   }
   console.log(JSON.stringify(outcomes));
+  process.exit(0);
+}
+
+if (process.env.SCENARIO === 'streams') {
+  const outcomes = await Promise.all(
+    process.env.AGENTS.split(',').map(async (agentId) => {
+      const events = [];
+      let error = null;
+      try {
+        const agent = new HttpAgent({
+          agentId,
+          url: `${WEB}/ui-api/copilotkit/agent/${agentId}/run`,
+          threadId: `streams-${agentId}`,
+          headers: { 'x-cogniverse-tenant': process.env.TENANT },
+        });
+        agent.setMessages([{ id: 'u1', role: 'user', content: process.env.QUERY }]);
+        await agent.runAgent(
+          { runId: `run-${agentId}` },
+          {
+            onEvent: ({ event }) => {
+              const shown = { type: event.type };
+              for (const field of ['message', 'code', 'delta']) if (field in event) shown[field] = event[field];
+              events.push(shown);
+            },
+          },
+        );
+      } catch (caught) {
+        error = caught instanceof Error ? caught.message : String(caught);
+      }
+      return { agent: agentId, events, error };
+    }),
+  );
+  const health = await fetch(`${WEB}/healthz`);
+  console.log(JSON.stringify({ outcomes, health: [health.status, await health.json()] }));
   process.exit(0);
 }
 
@@ -353,12 +388,34 @@ class WebBarrierAgent(AgentBase[WebInput, WebSearchOutput, WebDeps]):
         )
 
 
+# The web server's body timeout in the stream tests, and how long the quiet
+# agent's turn sends nothing: twice that timeout.
+BODY_TIMEOUT_S = 2
+QUIET_S = 2 * BODY_TIMEOUT_S
+# A keep-alive interval well inside BODY_TIMEOUT_S.
+TEST_KEEPALIVE_INTERVAL_S = 0.5
+
+
+class WebQuietAgent(AgentBase[WebInput, WebSearchOutput, WebDeps]):
+    """Reports nothing for ``QUIET_S``, as a slow LM step does, then answers."""
+
+    async def _process_impl(self, input: WebInput) -> WebSearchOutput:
+        await asyncio.sleep(QUIET_S)
+        return WebSearchOutput(summary=f"[{input.tenant_id}] quiet: {input.query}")
+
+
 _AGENT_CLASSES = {
     "search_agent": f"{__name__}:WebSearchAgent",
     "tool_agent": f"{__name__}:WebToolAgent",
     "barrier_agent": f"{__name__}:WebBarrierAgent",
+    "quiet_agent": f"{__name__}:WebQuietAgent",
 }
-_TOKEN_STREAMING = {"search_agent": True, "tool_agent": False, "barrier_agent": False}
+_TOKEN_STREAMING = {
+    "search_agent": True,
+    "tool_agent": False,
+    "barrier_agent": False,
+    "quiet_agent": False,
+}
 AGENTS = list(_AGENT_CLASSES)
 
 
@@ -386,6 +443,7 @@ def live_runtime(session_state_lifespan):
                 streams_answer_tokens=_TOKEN_STREAMING[agent_name],
             )
         )
+    replaced = dict(ConfigLoader.AGENT_CLASSES)
     ConfigLoader.AGENT_CLASSES.update(_AGENT_CLASSES)
     dispatcher = AgentDispatcher(
         agent_registry=registry, config_manager=config_manager, schema_loader=None
@@ -406,8 +464,8 @@ def live_runtime(session_state_lifespan):
         yield SimpleNamespace(url=url, keys=keys)
 
     openai_compat.set_dispatcher_provider(None)
-    for agent_name in _AGENT_CLASSES:
-        ConfigLoader.AGENT_CLASSES.pop(agent_name, None)
+    ConfigLoader.AGENT_CLASSES.clear()
+    ConfigLoader.AGENT_CLASSES.update(replaced)
 
 
 @pytest.fixture(scope="module")
@@ -960,3 +1018,241 @@ def test_the_server_stops_after_a_grace_period_with_a_request_in_flight(
         hung.close()
     assert 5 <= stopped_after < 8
     assert outcome == ["RemoteDisconnected"]
+
+
+STREAM_ENV = {"COGNIVERSE_WEB_RUNTIME_BODY_TIMEOUT_S": str(BODY_TIMEOUT_S)}
+STUB_KEY = "stub-runtime-key"
+STUB_AGENTS = ["cut_agent", "doomed_agent", "steady_agent"]
+STEADY_REPLY = "steady reply"
+
+
+def _stream_ended(reason: str) -> dict:
+    """The ``RUN_ERROR`` a run ends with when the runtime's stream fails."""
+    return {
+        "type": "RUN_ERROR",
+        "message": (
+            f"The Cogniverse runtime stream ended before the run finished ({reason})."
+        ),
+        "code": "runtime_stream_ended",
+    }
+
+
+@pytest.fixture()
+def stub_runtime():
+    """A runtime whose ``/ag-ui`` streams fail on cue, on a real socket.
+
+    ``cut_agent`` sends ``RUN_STARTED`` and drops the connection.
+    ``doomed_agent`` and ``steady_agent`` each send ``RUN_STARTED`` and wait
+    until both are in flight; the doomed run's connection is then dropped,
+    and the steady run answers once it has been."""
+    in_flight = threading.Barrier(2, timeout=30)
+    doomed_cut = threading.Event()
+    app = FastAPI()
+
+    @app.get("/admin/tenants/{tenant}")
+    def tenant(tenant: str):
+        return {"tenant_full_id": tenant}
+
+    @app.post("/admin/harness/keys")
+    def mint():
+        return {"key": STUB_KEY, "key_hash": "stub-key-hash"}
+
+    @app.delete("/admin/harness/keys/{key_hash}")
+    def revoke(key_hash: str):
+        return {"revoked": key_hash}
+
+    @app.get("/agents/")
+    def listed():
+        return {"agents": STUB_AGENTS}
+
+    @app.post("/ag-ui/{agent}")
+    async def run(agent: str, request: Request):
+        assert request.headers["authorization"] == f"Bearer {STUB_KEY}"
+        body = await request.json()
+
+        def frame(event: dict) -> str:
+            return f"data: {json.dumps(event)}\n\n"
+
+        async def events():
+            yield frame(
+                {
+                    "type": "RUN_STARTED",
+                    "threadId": body["threadId"],
+                    "runId": body["runId"],
+                }
+            )
+            if agent != "cut_agent":
+                await asyncio.to_thread(in_flight.wait)
+            if agent == "steady_agent":
+                await asyncio.to_thread(doomed_cut.wait, 30)
+                for event in (
+                    {
+                        "type": "TEXT_MESSAGE_START",
+                        "messageId": "m1",
+                        "role": "assistant",
+                    },
+                    {
+                        "type": "TEXT_MESSAGE_CONTENT",
+                        "messageId": "m1",
+                        "delta": STEADY_REPLY,
+                    },
+                    {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+                    {
+                        "type": "RUN_FINISHED",
+                        "threadId": body["threadId"],
+                        "runId": body["runId"],
+                    },
+                ):
+                    yield frame(event)
+                return
+            doomed_cut.set()
+            # Raising mid-body makes uvicorn drop the connection, as a
+            # runtime pod that dies mid-run does.
+            raise ConnectionAbortedError(f"{agent} dropped its stream")
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    with serve_app(app) as url:
+        yield url
+
+
+def test_a_run_whose_runtime_stays_silent_past_the_body_timeout_fails_and_the_server_stays_up(
+    web_client_dir, live_runtime, telemetry_sink
+):
+    """The runtime's keep-alive interval (15 s) is longer than the server's
+    body timeout here, so the quiet turn's silence trips it: the run ends on
+    ``RUN_ERROR`` naming the timeout, and the server answers the next
+    request."""
+    assert ag_ui.KEEPALIVE_INTERVAL_S > QUIET_S
+    with web_server_process(
+        web_client_dir,
+        live_runtime.url,
+        telemetry_url=telemetry_sink[0],
+        env=STREAM_ENV,
+    ) as server:
+        result = _drive(
+            web_client_dir, server.url, SCENARIO="streams", AGENTS="quiet_agent"
+        )
+        assert server.proc.poll() is None
+    assert result == {
+        "outcomes": [
+            {
+                "agent": "quiet_agent",
+                "events": [
+                    {"type": "RUN_STARTED"},
+                    {"type": "STEP_STARTED"},
+                    {"type": "CUSTOM"},
+                    _stream_ended("Body Timeout Error"),
+                ],
+                "error": None,
+            }
+        ],
+        "health": [200, {"status": "ok"}],
+    }
+
+
+def test_keep_alives_carry_a_run_through_a_silence_longer_than_the_body_timeout(
+    web_client_dir, live_runtime, telemetry_sink, monkeypatch
+):
+    """With the runtime's keep-alives inside the body timeout, the same quiet
+    turn runs to its answer through the server."""
+    monkeypatch.setattr(ag_ui, "KEEPALIVE_INTERVAL_S", TEST_KEEPALIVE_INTERVAL_S)
+    with web_server_process(
+        web_client_dir,
+        live_runtime.url,
+        telemetry_url=telemetry_sink[0],
+        env=STREAM_ENV,
+    ) as server:
+        result = _drive(
+            web_client_dir, server.url, SCENARIO="streams", AGENTS="quiet_agent"
+        )
+        assert server.proc.poll() is None
+    assert result == {
+        "outcomes": [
+            {
+                "agent": "quiet_agent",
+                "events": [
+                    {"type": "RUN_STARTED"},
+                    {"type": "STEP_STARTED"},
+                    {"type": "CUSTOM"},
+                    {"type": "TEXT_MESSAGE_START"},
+                    {
+                        "type": "TEXT_MESSAGE_CONTENT",
+                        "delta": f"[{TENANT}] quiet: {QUERY}",
+                    },
+                    {"type": "TEXT_MESSAGE_END"},
+                    {"type": "STATE_SNAPSHOT"},
+                    {"type": "STEP_FINISHED"},
+                    {"type": "RUN_FINISHED"},
+                ],
+                "error": None,
+            }
+        ],
+        "health": [200, {"status": "ok"}],
+    }
+
+
+def test_a_dropped_runtime_stream_fails_the_run_and_the_server_stays_up(
+    web_client_dir, stub_runtime, telemetry_sink
+):
+    """The runtime drops a run's connection mid-run: the run ends on
+    ``RUN_ERROR`` saying so, and the server serves the next run and request."""
+    with web_server_process(
+        web_client_dir, stub_runtime, telemetry_url=telemetry_sink[0], env=STREAM_ENV
+    ) as server:
+        first = _drive(
+            web_client_dir, server.url, SCENARIO="streams", AGENTS="cut_agent"
+        )
+        second = _drive(
+            web_client_dir, server.url, SCENARIO="streams", AGENTS="cut_agent"
+        )
+        assert server.proc.poll() is None
+    cut = {
+        "outcomes": [
+            {
+                "agent": "cut_agent",
+                "events": [{"type": "RUN_STARTED"}, _stream_ended("other side closed")],
+                "error": None,
+            }
+        ],
+        "health": [200, {"status": "ok"}],
+    }
+    assert (first, second) == (cut, cut)
+
+
+def test_a_dropped_stream_leaves_a_concurrent_run_to_finish(
+    web_client_dir, stub_runtime, telemetry_sink
+):
+    """Two runs are in flight on one server; one runtime stream is dropped,
+    and the other then runs to its end with every event."""
+    with web_server_process(
+        web_client_dir, stub_runtime, telemetry_url=telemetry_sink[0], env=STREAM_ENV
+    ) as server:
+        result = _drive(
+            web_client_dir,
+            server.url,
+            SCENARIO="streams",
+            AGENTS="doomed_agent,steady_agent",
+        )
+        assert server.proc.poll() is None
+    assert result == {
+        "outcomes": [
+            {
+                "agent": "doomed_agent",
+                "events": [{"type": "RUN_STARTED"}, _stream_ended("other side closed")],
+                "error": None,
+            },
+            {
+                "agent": "steady_agent",
+                "events": [
+                    {"type": "RUN_STARTED"},
+                    {"type": "TEXT_MESSAGE_START"},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": STEADY_REPLY},
+                    {"type": "TEXT_MESSAGE_END"},
+                    {"type": "RUN_FINISHED"},
+                ],
+                "error": None,
+            },
+        ],
+        "health": [200, {"status": "ok"}],
+    }

@@ -2,18 +2,20 @@
 
 Serves ``GET /v1/models`` (with ``max_model_len`` when ``context_window`` is
 set), ``POST /tokenize`` (four template tokens per message plus one per
-whitespace-separated word) and ``POST /v1/chat/completions`` (answers
-``reply``, or ``chat_error`` as ``(status, error body)``). Every request body
-is appended to ``received`` as ``(path, body)``. With ``hold_until`` set, each
-chat completion is held until that many are in flight at once (or
-``hold_timeout_s`` passes); ``max_in_flight`` records the most seen together.
+whitespace-separated word, ``stub_token_count``) and
+``POST /v1/chat/completions`` (answers ``reply``, or ``reply(request body)``
+when it is callable, or ``chat_error`` as ``(status, error body)``). Every
+request body is appended to ``received`` as ``(path, body)``. With
+``hold_until`` set, each chat completion is held until that many are in
+flight at once (or ``hold_timeout_s`` passes); ``max_in_flight`` records the
+most seen together.
 """
 
 from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,11 +47,16 @@ class LLMEndpointStub:
         self.server.server_close()
 
 
+def stub_token_count(messages: list[dict[str, Any]]) -> int:
+    """What the stub's ``/tokenize`` counts for ``messages``."""
+    return sum(4 + len(str(message["content"]).split()) for message in messages)
+
+
 def serve_llm_endpoint(
     *,
     model: str = "google/gemma-4-e4b-it",
     context_window: int | None = None,
-    reply: str = "ok",
+    reply: str | Callable[[dict[str, Any]], str] = "ok",
     chat_error: tuple[int, dict[str, Any]] | None = None,
     hold_until: int | None = None,
     hold_timeout_s: float = 3.0,
@@ -79,11 +86,9 @@ def serve_llm_endpoint(
             body = json.loads(self.rfile.read(length))
             received.append((self.path, body))
             if self.path == "/tokenize":
-                count = sum(
-                    4 + len(str(message["content"]).split())
-                    for message in body["messages"]
+                self._answer(
+                    200, {"count": stub_token_count(body["messages"]), "tokens": []}
                 )
-                self._answer(200, {"count": count, "tokens": []})
                 return
             if chat_error is not None:
                 self._answer(*chat_error)
@@ -97,12 +102,12 @@ def serve_llm_endpoint(
                         lambda: in_flight["now"] >= hold_until, timeout=hold_timeout_s
                     )
             try:
-                self._answer_completion()
+                self._answer_completion(body)
             finally:
                 with arrivals:
                     in_flight["now"] -= 1
 
-        def _answer_completion(self) -> None:
+        def _answer_completion(self, body: dict[str, Any]) -> None:
             self._answer(
                 200,
                 {
@@ -113,7 +118,10 @@ def serve_llm_endpoint(
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": reply},
+                            "message": {
+                                "role": "assistant",
+                                "content": reply(body) if callable(reply) else reply,
+                            },
                             "finish_reason": "stop",
                         }
                     ],

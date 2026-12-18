@@ -79,7 +79,8 @@ class ProcessorManager:
         inference services (from ``SystemConfig.inference_service_urls``).
         Any processor whose strategy declares ``inference_service`` has
         that key replaced with a concrete ``endpoint`` URL before the
-        processor is constructed; the processor never sees a service name.
+        processor is constructed, and ``voice_detection_service`` with
+        ``voice_endpoint``; the processor never sees a service name.
         Pass ``{}`` when no remote services are deployed — strategies that
         request one will then raise at init.
 
@@ -87,54 +88,74 @@ class ProcessorManager:
         constructed — the description strategy is skipped at execution time,
         so it needs neither the processor nor a ``vlm_endpoint``.
         """
-        all_requirements = {}
-
-        # Get all strategies from the strategy set
-        strategies = strategy_set.get_all_strategies()
-
-        # Collect requirements from all strategies
-        for strategy in strategies:
-            if isinstance(strategy, BaseStrategy):
-                requirements = strategy.get_required_processors()
-                all_requirements.update(requirements)
-
-                strategy_name = type(strategy).__name__
-                self.logger.info(
-                    f"🔧 {strategy_name} requires: {list(requirements.keys())}"
-                )
-
-        # Descriptions disabled → the VLM strategy is skipped at execution, so
-        # don't build its processor (nor require a vlm_endpoint it won't use).
-        if not generate_descriptions:
-            all_requirements.pop("vlm", None)
-
+        all_requirements = self._strategy_requirements(
+            strategy_set, generate_descriptions
+        )
+        self.logger.info(f"🔧 Strategies require: {sorted(all_requirements)}")
         self._resolve_service_urls(all_requirements, service_urls)
         self._init_from_requirements(all_requirements)
+
+    @staticmethod
+    def _strategy_requirements(
+        strategy_set, generate_descriptions: bool
+    ) -> dict[str, dict[str, Any]]:
+        """Processor configs the strategies ask for, without the description
+        processors when descriptions are off."""
+        requirements: dict[str, dict[str, Any]] = {}
+        for strategy in strategy_set.get_all_strategies():
+            if isinstance(strategy, BaseStrategy):
+                requirements.update(strategy.get_required_processors())
+        if not generate_descriptions:
+            requirements.pop("vlm", None)
+            requirements.pop("chunk_description", None)
+        return requirements
+
+    @classmethod
+    def required_services(
+        cls, strategy_set, generate_descriptions: bool = True
+    ) -> frozenset[str]:
+        """The inference services ``initialize_from_strategies`` resolves for
+        a strategy set."""
+        return frozenset(
+            service
+            for config in cls._strategy_requirements(
+                strategy_set, generate_descriptions
+            ).values()
+            for service_key in cls._SERVICE_ENDPOINT_KEYS
+            if (service := config.get(service_key))
+        )
 
     def _resolve_service_urls(
         self,
         requirements: dict[str, dict[str, Any]],
         service_urls: dict[str, str],
     ) -> None:
-        """Substitute ``inference_service`` keys with concrete ``endpoint`` URLs.
+        """Substitute each ``_SERVICE_ENDPOINT_KEYS`` service name with its URL.
 
         Processors stay env-agnostic and receive a literal URL. A profile
         that requests a service which is not deployed fails loud here so
         the mismatch surfaces at pipeline init, not at first ingest.
         """
         for processor_name, processor_config in requirements.items():
-            service_name = processor_config.pop("inference_service", None)
-            if not service_name:
-                continue
-            url = service_urls.get(service_name)
-            if not url:
-                available = sorted(service_urls)
-                raise ValueError(
-                    f"Processor {processor_name!r} requests "
-                    f"inference_service={service_name!r} but no URL is "
-                    f"configured. Deployed services: {available}."
-                )
-            processor_config["endpoint"] = url
+            for service_key, endpoint_key in self._SERVICE_ENDPOINT_KEYS.items():
+                service_name = processor_config.pop(service_key, None)
+                if not service_name:
+                    continue
+                url = service_urls.get(service_name)
+                if not url:
+                    available = sorted(service_urls)
+                    raise ValueError(
+                        f"Processor {processor_name!r} requests "
+                        f"{service_key}={service_name!r} but no URL is "
+                        f"configured. Deployed services: {available}."
+                    )
+                processor_config[endpoint_key] = url
+
+    # The processor config key each service name is replaced under.
+    _SERVICE_ENDPOINT_KEYS = {
+        "inference_service": "endpoint",
+        "voice_detection_service": "voice_endpoint",
+    }
 
     # Processor types handled directly by ProcessingStrategySet._process_segmentation()
     # — they do not require a processor plugin, so skip them gracefully.

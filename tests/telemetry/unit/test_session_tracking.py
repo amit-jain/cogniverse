@@ -220,7 +220,7 @@ class TestSearchRouterSessionIntegration:
         assert request.model_dump() == {
             "query": "test query",
             "profile": None,
-            "strategy": "default",
+            "strategy": None,
             "result_granularity": None,
             "top_k": 10,
             "filters": {},

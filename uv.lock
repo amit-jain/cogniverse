@@ -649,7 +649,6 @@ dependencies = [
     { name = "modal" },
     { name = "msgpack" },
     { name = "numpy" },
-    { name = "ollama" },
     { name = "openai-whisper" },
     { name = "opencv-python" },
     { name = "opentelemetry-api" },
@@ -676,11 +675,6 @@ dependencies = [
     { name = "torch", version = "2.8.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
     { name = "torch", version = "2.8.0+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
     { name = "transformers" },
-    { name = "tree-sitter" },
-    { name = "tree-sitter-go" },
-    { name = "tree-sitter-javascript" },
-    { name = "tree-sitter-python" },
-    { name = "tree-sitter-typescript" },
     { name = "umap-learn" },
     { name = "uvicorn" },
     { name = "xgboost" },
@@ -769,12 +763,12 @@ requires-dist = [
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
     { name = "cogniverse-telemetry-phoenix", editable = "libs/telemetry-phoenix" },
     { name = "cogniverse-vespa", editable = "libs/vespa" },
-    { name = "colpali-engine", specifier = "==0.3.13" },
+    { name = "colpali-engine", specifier = "==0.3.18" },
     { name = "dspy", specifier = "==3.4.0" },
     { name = "dspy-ai", specifier = "==3.4.0" },
     { name = "fastapi", specifier = "==0.141.1" },
     { name = "faster-whisper", specifier = "==1.2.1" },
-    { name = "gliner", specifier = "==0.2.26" },
+    { name = "gliner", specifier = "==0.2.30" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "inspect-ai", specifier = "==0.3.272" },
     { name = "isort", marker = "extra == 'dev'", specifier = ">=5.12.0" },
@@ -787,7 +781,6 @@ requires-dist = [
     { name = "msgpack", specifier = "==1.1.2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.8.0" },
     { name = "numpy", specifier = "==2.4.4" },
-    { name = "ollama", specifier = "==0.6.1" },
     { name = "openai-whisper", specifier = "==20250625" },
     { name = "opencv-python", specifier = "==4.13.0.92" },
     { name = "openshell", marker = "extra == 'sandbox'", specifier = ">=0.0.13" },
@@ -817,7 +810,7 @@ requires-dist = [
     { name = "safety", marker = "extra == 'dev'", specifier = ">=3.0.0" },
     { name = "scikit-learn", specifier = "==1.8.0" },
     { name = "scipy", specifier = "==1.17.1" },
-    { name = "sentence-transformers", specifier = "==5.1.1" },
+    { name = "sentence-transformers", specifier = "==5.3.0" },
     { name = "spacy", specifier = "==3.8.14" },
     { name = "tabulate", specifier = "==0.10.0" },
     { name = "torch", specifier = "==2.8.0" },
@@ -833,12 +826,7 @@ requires-dist = [
     { name = "torchvision", marker = "sys_platform != 'darwin' and extra == 'cuda'", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "cogniverse", extra = "cuda" } },
     { name = "torchvision", marker = "sys_platform == 'linux' and extra == 'rocm'", index = "https://download.pytorch.org/whl/rocm6.4", conflict = { package = "cogniverse", extra = "rocm" } },
     { name = "torchvision", marker = "sys_platform != 'linux' and extra == 'rocm'" },
-    { name = "transformers", specifier = "==4.56.2" },
-    { name = "tree-sitter", specifier = "==0.25.2" },
-    { name = "tree-sitter-go", specifier = "==0.25.0" },
-    { name = "tree-sitter-javascript", specifier = "==0.25.0" },
-    { name = "tree-sitter-python", specifier = "==0.25.0" },
-    { name = "tree-sitter-typescript", specifier = "==0.23.2" },
+    { name = "transformers", specifier = "==5.3.0" },
     { name = "umap-learn", specifier = "==0.5.12" },
     { name = "uvicorn", specifier = "==0.44.0" },
     { name = "xgboost", specifier = "==3.2.0" },
@@ -854,7 +842,7 @@ dev = [
     { name = "mypy", specifier = ">=1.17.1" },
     { name = "prometheus-client", specifier = "==0.25.0" },
     { name = "py7zr", specifier = "==1.1.4" },
-    { name = "pylate", specifier = "==1.4.0" },
+    { name = "pylate", specifier = "==1.6.0" },
     { name = "pytest-playwright", specifier = ">=0.7.2" },
     { name = "ruff", specifier = ">=0.12.9" },
     { name = "tomli-w", specifier = ">=1.0.0" },
@@ -873,17 +861,24 @@ name = "cogniverse-agents"
 source = { editable = "libs/agents" }
 dependencies = [
     { name = "cogniverse-core" },
+    { name = "cogniverse-evaluation" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
     { name = "cogniverse-vespa" },
     { name = "langextract" },
     { name = "mlflow" },
+    { name = "pypdf2" },
     { name = "python-multipart" },
     { name = "redis" },
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "spacy" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-javascript" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-typescript" },
     { name = "xgboost" },
 ]
 
@@ -902,22 +897,29 @@ torch-local = [
 [package.metadata]
 requires-dist = [
     { name = "cogniverse-core", editable = "libs/core" },
+    { name = "cogniverse-evaluation", editable = "libs/evaluation" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
     { name = "cogniverse-vespa", editable = "libs/vespa" },
-    { name = "colpali-engine", marker = "extra == 'torch-local'", specifier = "==0.3.13" },
-    { name = "gliner", marker = "extra == 'torch-local'", specifier = "==0.2.26" },
+    { name = "colpali-engine", marker = "extra == 'torch-local'", specifier = "==0.3.18" },
+    { name = "gliner", marker = "extra == 'torch-local'", specifier = "==0.2.30" },
     { name = "langextract", specifier = "==1.2.1" },
     { name = "mlflow", specifier = "==3.11.1" },
+    { name = "pypdf2", specifier = "==3.0.1" },
     { name = "python-multipart", specifier = "==0.0.26" },
     { name = "redis", specifier = "==5.2.1" },
     { name = "scikit-learn", specifier = "==1.8.0" },
     { name = "scipy", specifier = "==1.17.1" },
-    { name = "sentence-transformers", marker = "extra == 'torch-local'", specifier = "==5.1.1" },
+    { name = "sentence-transformers", marker = "extra == 'torch-local'", specifier = "==5.3.0" },
     { name = "spacy", specifier = "==3.8.14" },
     { name = "torch", marker = "extra == 'torch-local'", specifier = "==2.8.0" },
-    { name = "transformers", marker = "extra == 'torch-local'", specifier = "==4.56.2" },
+    { name = "transformers", marker = "extra == 'torch-local'", specifier = "==5.3.0" },
+    { name = "tree-sitter", specifier = "==0.25.2" },
+    { name = "tree-sitter-go", specifier = "==0.25.0" },
+    { name = "tree-sitter-javascript", specifier = "==0.25.0" },
+    { name = "tree-sitter-python", specifier = "==0.25.0" },
+    { name = "tree-sitter-typescript", specifier = "==0.23.2" },
     { name = "xgboost", specifier = "==3.2.0" },
 ]
 provides-extras = ["torch-local"]
@@ -927,6 +929,7 @@ name = "cogniverse-cli"
 source = { editable = "libs/cli" }
 dependencies = [
     { name = "click" },
+    { name = "cogniverse-agents" },
     { name = "cogniverse-foundation" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -936,11 +939,13 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
     { name = "setuptools-scm" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = "==8.1.8" },
+    { name = "cogniverse-agents", editable = "libs/agents" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "fastapi", specifier = "==0.141.1" },
     { name = "httpx", specifier = "==0.28.1" },
@@ -950,6 +955,7 @@ requires-dist = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rich", specifier = "==14.3.4" },
     { name = "setuptools-scm", specifier = ">=8" },
+    { name = "uvicorn", specifier = "==0.44.0" },
 ]
 
 [[package]]
@@ -959,6 +965,7 @@ dependencies = [
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "av" },
+    { name = "boto3" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "dspy" },
@@ -966,12 +973,18 @@ dependencies = [
     { name = "fsspec" },
     { name = "litellm" },
     { name = "mem0ai" },
+    { name = "msgpack" },
+    { name = "opencv-python" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-instrumentation" },
     { name = "opentelemetry-sdk" },
+    { name = "pillow" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "redis" },
     { name = "s3fs" },
+    { name = "soundfile" },
+    { name = "transformers" },
 ]
 
 [package.optional-dependencies]
@@ -991,6 +1004,7 @@ requires-dist = [
     { name = "aiohttp", specifier = "==3.13.5" },
     { name = "av", specifier = "==13.1.0" },
     { name = "black", marker = "extra == 'dev'", specifier = "==26.3.1" },
+    { name = "boto3", specifier = "==1.43.46" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "dspy", specifier = "==3.4.0" },
@@ -998,18 +1012,24 @@ requires-dist = [
     { name = "fsspec", specifier = "==2026.2.0" },
     { name = "litellm", specifier = "==1.95.0" },
     { name = "mem0ai", specifier = "==1.0.11" },
+    { name = "msgpack", specifier = "==1.1.2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==1.20.0" },
+    { name = "opencv-python", specifier = "==4.13.0.92" },
     { name = "opentelemetry-api", specifier = "==1.41.0" },
     { name = "opentelemetry-instrumentation", specifier = "==0.62b0" },
     { name = "opentelemetry-sdk", specifier = "==1.41.0" },
+    { name = "pillow", specifier = "==12.2.0" },
     { name = "pydantic", specifier = "==2.13.5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.0.3" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = "==1.3.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12.0" },
     { name = "pyyaml", specifier = "==6.0.3" },
+    { name = "redis", specifier = "==5.2.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.10" },
     { name = "s3fs", specifier = "==2026.2.0" },
+    { name = "soundfile", specifier = "==0.13.1" },
+    { name = "transformers", specifier = "==5.3.0" },
 ]
 provides-extras = ["dev"]
 
@@ -1017,26 +1037,34 @@ provides-extras = ["dev"]
 name = "cogniverse-evaluation"
 source = { editable = "libs/evaluation" }
 dependencies = [
+    { name = "arize-phoenix-client" },
+    { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "inspect-ai" },
     { name = "litellm" },
     { name = "numpy" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "pandas" },
     { name = "pillow" },
     { name = "scikit-learn" },
+    { name = "tabulate" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "arize-phoenix-client", specifier = "==3.5.0" },
+    { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "inspect-ai", specifier = "==0.3.272" },
     { name = "litellm", specifier = "==1.95.0" },
     { name = "numpy", specifier = "==2.4.4" },
+    { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.41.0" },
     { name = "pandas", specifier = "==2.3.3" },
     { name = "pillow", specifier = "==12.2.0" },
     { name = "scikit-learn", specifier = "==1.8.0" },
+    { name = "tabulate", specifier = "==0.10.0" },
 ]
 
 [[package]]
@@ -1048,9 +1076,9 @@ dependencies = [
     { name = "cogniverse-agents" },
     { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
-    { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
     { name = "datasets" },
+    { name = "gliclass" },
     { name = "huggingface-hub" },
     { name = "mlflow" },
     { name = "modal" },
@@ -1074,19 +1102,19 @@ requires-dist = [
     { name = "cogniverse-agents", editable = "libs/agents" },
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
-    { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
     { name = "datasets", specifier = "==4.8.4" },
+    { name = "gliclass", specifier = "==0.1.22" },
     { name = "huggingface-hub", specifier = ">=0.28.0" },
     { name = "mlflow", specifier = "==3.11.1" },
     { name = "modal", specifier = "==1.4.1" },
     { name = "pandas", specifier = "==2.3.3" },
-    { name = "peft", specifier = "==0.17.1" },
+    { name = "peft", specifier = "==0.20.0" },
     { name = "pyarrow", specifier = "==23.0.1" },
     { name = "scipy", specifier = "==1.17.1" },
-    { name = "sentence-transformers", specifier = "==5.1.1" },
+    { name = "sentence-transformers", specifier = "==5.3.0" },
     { name = "torch", specifier = "==2.8.0" },
-    { name = "transformers", specifier = "==4.56.2" },
+    { name = "transformers", specifier = "==5.3.0" },
     { name = "trl", specifier = "==1.1.0" },
 ]
 
@@ -1124,12 +1152,14 @@ requires-dist = [
 name = "cogniverse-messaging"
 source = { editable = "libs/messaging" }
 dependencies = [
+    { name = "cogniverse-foundation" },
     { name = "httpx" },
     { name = "python-telegram-bot", extra = ["webhooks"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "python-telegram-bot", extras = ["webhooks"], specifier = "==22.7" },
 ]
@@ -1144,10 +1174,12 @@ dependencies = [
     { name = "boto3" },
     { name = "cogniverse-agents" },
     { name = "cogniverse-core" },
+    { name = "cogniverse-evaluation" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
     { name = "cogniverse-synthetic" },
     { name = "cogniverse-telemetry-phoenix" },
+    { name = "cogniverse-vespa" },
     { name = "fastapi" },
     { name = "httpr" },
     { name = "librosa" },
@@ -1174,13 +1206,12 @@ agents = [
 ]
 all = [
     { name = "cogniverse-agents" },
-    { name = "cogniverse-vespa" },
+]
+finetuning = [
+    { name = "cogniverse-finetuning" },
 ]
 torch-local = [
     { name = "cogniverse-agents", extra = ["torch-local"] },
-]
-vespa = [
-    { name = "cogniverse-vespa" },
 ]
 whisper-local = [
     { name = "faster-whisper" },
@@ -1198,12 +1229,13 @@ requires-dist = [
     { name = "cogniverse-agents", marker = "extra == 'all'", editable = "libs/agents" },
     { name = "cogniverse-agents", extras = ["torch-local"], marker = "extra == 'torch-local'", editable = "libs/agents" },
     { name = "cogniverse-core", editable = "libs/core" },
+    { name = "cogniverse-evaluation", editable = "libs/evaluation" },
+    { name = "cogniverse-finetuning", marker = "extra == 'finetuning'", editable = "libs/finetuning" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
     { name = "cogniverse-synthetic", editable = "libs/synthetic" },
     { name = "cogniverse-telemetry-phoenix", editable = "libs/telemetry-phoenix" },
-    { name = "cogniverse-vespa", marker = "extra == 'all'", editable = "libs/vespa" },
-    { name = "cogniverse-vespa", marker = "extra == 'vespa'", editable = "libs/vespa" },
+    { name = "cogniverse-vespa", editable = "libs/vespa" },
     { name = "fastapi", specifier = "==0.141.1" },
     { name = "faster-whisper", marker = "extra == 'whisper-local'", specifier = "==1.2.1" },
     { name = "httpr", specifier = "==0.4.1" },
@@ -1221,11 +1253,11 @@ requires-dist = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "redis", specifier = "==5.2.1" },
     { name = "threadpoolctl", specifier = "==3.6.0" },
-    { name = "transformers", specifier = "==4.56.2" },
+    { name = "transformers", specifier = "==5.3.0" },
     { name = "umap-learn", specifier = "==0.5.12" },
     { name = "uvicorn", specifier = "==0.44.0" },
 ]
-provides-extras = ["agents", "all", "torch-local", "vespa", "whisper-local"]
+provides-extras = ["agents", "all", "finetuning", "torch-local", "whisper-local"]
 
 [[package]]
 name = "cogniverse-sdk"
@@ -1255,6 +1287,7 @@ dependencies = [
     { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
+    { name = "cogniverse-vespa" },
     { name = "dspy" },
     { name = "dspy-ai" },
     { name = "fastapi" },
@@ -1268,6 +1301,7 @@ requires-dist = [
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
+    { name = "cogniverse-vespa", editable = "libs/vespa" },
     { name = "dspy", specifier = "==3.4.0" },
     { name = "dspy-ai", specifier = "==3.4.0" },
     { name = "fastapi", specifier = "==0.141.1" },
@@ -1284,7 +1318,9 @@ dependencies = [
     { name = "arize-phoenix-otel" },
     { name = "cogniverse-core" },
     { name = "cogniverse-evaluation" },
+    { name = "cogniverse-foundation" },
     { name = "pandas" },
+    { name = "plotly" },
 ]
 
 [package.metadata]
@@ -1293,7 +1329,9 @@ requires-dist = [
     { name = "arize-phoenix-otel", specifier = "==0.17.1" },
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-evaluation", editable = "libs/evaluation" },
+    { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "pandas", specifier = "==2.3.3" },
+    { name = "plotly", specifier = "==6.7.0" },
 ]
 
 [[package]]
@@ -1303,6 +1341,8 @@ dependencies = [
     { name = "cogniverse-core" },
     { name = "cogniverse-foundation" },
     { name = "cogniverse-sdk" },
+    { name = "httpr" },
+    { name = "ijson" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "pyvespa" },
@@ -1314,6 +1354,8 @@ requires-dist = [
     { name = "cogniverse-core", editable = "libs/core" },
     { name = "cogniverse-foundation", editable = "libs/foundation" },
     { name = "cogniverse-sdk", editable = "libs/sdk" },
+    { name = "httpr", specifier = "==0.4.1" },
+    { name = "ijson", specifier = "==3.5.0" },
     { name = "numpy", specifier = "==2.4.4" },
     { name = "pydantic", specifier = "==2.13.5" },
     { name = "pyvespa", specifier = "==1.1.2" },
@@ -1340,7 +1382,7 @@ wheels = [
 
 [[package]]
 name = "colpali-engine"
-version = "0.3.13"
+version = "0.3.18"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -1358,9 +1400,9 @@ dependencies = [
     { name = "torchvision", version = "0.23.0+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
     { name = "transformers" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b6/45/dc7a65931ca634a82b1636ec3291510219080779e11bbf9f842e1570b37b/colpali_engine-0.3.13.tar.gz", hash = "sha256:57ca2f359055551327267d0b0ff9af134d62dc33a658b2c8c776fc9967b0191f", size = 176246, upload-time = "2025-11-15T18:37:50.553Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dd/0e/3b9692f60170cc345ee5aec108f83c16e762e3f074be5683498af98e042a/colpali_engine-0.3.18.tar.gz", hash = "sha256:0d7dc57ccb348d4cfe6a63b104857da145fd9783344644399dab798f98347808", size = 204202, upload-time = "2026-08-22T14:10:17.532Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/93/e9afe4ef301c762a619ef5d66e345bec253fe2e2c230ff8b7d572f6351ee/colpali_engine-0.3.13-py3-none-any.whl", hash = "sha256:4f6225a4368cd17716fa8c2e0f20024490c745a1d5f84afab7e4d71790f48002", size = 88557, upload-time = "2025-11-15T18:37:48.922Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/54/2e97a9d5332dda5bb706be070c2191b0584ac8649b78679ea662d0da5386/colpali_engine-0.3.18-py3-none-any.whl", hash = "sha256:9f04fa89d123b174a9c9e5fa31824776644e9331c37c1d79768e16e3fe5be9d4", size = 112353, upload-time = "2026-08-22T14:10:15.961Z" },
 ]
 
 [[package]]
@@ -1678,10 +1720,11 @@ wheels = [
 
 [[package]]
 name = "fast-plaid"
-version = "1.3.0.280"
+version = "1.4.6.280"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastkmeans" },
+    { name = "filelock" },
     { name = "joblib" },
     { name = "maturin" },
     { name = "numpy" },
@@ -1690,12 +1733,13 @@ dependencies = [
     { name = "torch", version = "2.8.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-cpu') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm')" },
     { name = "torch", version = "2.8.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
     { name = "torch", version = "2.8.0+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
+    { name = "usearch" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ac/94/a4ecac5f78842cf2d0e5b76a064794fd4ab42b3ece719e9f63a63a0c7b7d/fast_plaid-1.3.0.280-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:626a1a42cf0222064dd0e3b799f4803e6afac849fd6f7280dd039a0887558e0a", size = 1562957, upload-time = "2025-12-04T15:04:56.615Z" },
-    { url = "https://files.pythonhosted.org/packages/b4/69/0197f5bd53aac3466fe313c60d1ebe3effde1acc5304f79911e3b5bbe12c/fast_plaid-1.3.0.280-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:f8accad597af89d2cfc0db928cbfcbaae2e075512235ae4bdbf82b789a5248bb", size = 1968384, upload-time = "2025-12-04T15:04:58.11Z" },
-    { url = "https://files.pythonhosted.org/packages/3b/4c/95e51851ad6db5a8b8e33c31dab1b852124db13f640bba44329b98c7992b/fast_plaid-1.3.0.280-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:493c9d88f86152cbe4bd15594570b5dfe31da9d42e991d1dd922e6ec423e027c", size = 1562974, upload-time = "2025-12-04T15:05:01.534Z" },
-    { url = "https://files.pythonhosted.org/packages/e6/5c/49e8dde3b4a3c41e69ec5b358dfb047d7a797126844e1a0054746df7fefc/fast_plaid-1.3.0.280-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:961d6253397e8c6e4a8428eca7b10ad58cd6441f979a5bf94268deb2f8f02af7", size = 1968632, upload-time = "2025-12-04T15:05:02.981Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/6b/ab5e0816a889aa86e56ed29e19c157596567b716d9e9a000a318abdf1130/fast_plaid-1.4.6.280-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c348faff004d3e5a5403d557197ea3d436a150942db9423dd03f81cb9c60007f", size = 1615481, upload-time = "2026-03-25T11:04:02.741Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/fb/5a9976cfbe28457d69ea60b3662a7fce17d677221031d59e1a29108f4e72/fast_plaid-1.4.6.280-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:def1eccc9021d5fae6f0bfa48be32b56db8f74b4c7ce7a1ec16145ff9c7a77ee", size = 2032762, upload-time = "2026-03-25T11:04:04.05Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/da/4fc55dae037abb91cccc7cb56f41f164448cbc4c5d0a9bbb593db5f98780/fast_plaid-1.4.6.280-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:a765a7c42c934b7aab685ba99f3b2f1eca5bad4142c83d83f33230b0e35b1d67", size = 1615694, upload-time = "2026-03-25T11:04:07.492Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/86/8a06cf3ebd7d9b869bec4e4fd08f00cc720703b131f08955f5116081ad7f/fast_plaid-1.4.6.280-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:fadb3c2523ff28512a66acaaaa0941842350c76c7bc832fa780463eb4dd1c83b", size = 2032905, upload-time = "2026-03-25T11:04:08.756Z" },
 ]
 
 [[package]]
@@ -1914,12 +1958,32 @@ wheels = [
 ]
 
 [[package]]
+name = "gliclass"
+version = "0.1.22"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scikit-learn" },
+    { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra != 'extra-10-cogniverse-cpu' and extra != 'extra-10-cogniverse-cuda' and extra != 'extra-10-cogniverse-rocm')" },
+    { name = "torch", version = "2.8.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-cpu') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm')" },
+    { name = "torch", version = "2.8.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
+    { name = "torch", version = "2.8.0+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm')" },
+    { name = "transformers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/17/bc/f4480c09c86b3849a9261144572f30827f897ff769ac81d70f33cb3fe76a/gliclass-0.1.22.tar.gz", hash = "sha256:43ae1509ddf87c87e1feb8dec64ec3212de0ff9af529ab1f51b4bad7fffde144", size = 160525, upload-time = "2026-10-31T16:29:24.499Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d5/fb/8aa349f460fdcf081340523dfd90d64d069384a321d61593fe3b8f4b35cb/gliclass-0.1.22-py3-none-any.whl", hash = "sha256:f29c471fe373985288efa4d69f838957e7b70d729b9628fc5135e1b67e9085e9", size = 132964, upload-time = "2026-10-31T16:29:22.912Z" },
+]
+
+[[package]]
 name = "gliner"
-version = "0.2.26"
+version = "0.2.30"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
-    { name = "onnxruntime" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "safetensors" },
     { name = "sentencepiece" },
     { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra != 'extra-10-cogniverse-cpu' and extra != 'extra-10-cogniverse-cuda' and extra != 'extra-10-cogniverse-rocm')" },
     { name = "torch", version = "2.8.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-cogniverse-cpu') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm')" },
@@ -1928,9 +1992,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "transformers" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/18/e199cb97147c4a9260c75e4caf51e17be6ff969b0604a029c9c62810cbe0/gliner-0.2.26.tar.gz", hash = "sha256:6783be92b4b81caa878dcc4269ba37800207c37118d8ff9be028b93bddd6813d", size = 181224, upload-time = "2026-03-19T15:07:22.707Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/03/3a/8b035ee9be6351a565690376851d01293c1327f0b6c00a537c9646a54585/gliner-0.2.30.tar.gz", hash = "sha256:836374222a1e27ae044b3fd07e12f52cb327e1a268de092371a4190a90ee6bf5", size = 372006, upload-time = "2026-10-31T16:30:04.239Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7c/6e/d54d3d2867e29b68a22b144f570c8204209647fccc7879cec5218d6ed5fb/gliner-0.2.26-py3-none-any.whl", hash = "sha256:b9baa47641efb90b9d069add0528ed2464d137991ff097f42b0cab37a91ba991", size = 170429, upload-time = "2026-03-19T15:07:19.914Z" },
+    { url = "https://files.pythonhosted.org/packages/15/ea/6e5cfe1eda660db6e9418db102193fd044f32308522ada59998ded7a1a3a/gliner-0.2.30-py3-none-any.whl", hash = "sha256:ab5d43a8f1c69e76ed296ee6ad5e4c438060ef1c4484fd9c26b21598fbae4865", size = 307783, upload-time = "2026-10-31T16:30:02.637Z" },
 ]
 
 [[package]]
@@ -2265,21 +2329,22 @@ wheels = [
 
 [[package]]
 name = "huggingface-hub"
-version = "0.36.2"
+version = "1.16.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
     { name = "hf-xet" },
+    { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
-    { name = "requests" },
     { name = "tqdm" },
+    { name = "typer" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/b7/8cb61d2eece5fb05a83271da168186721c450eb74e3c31f7ef3169fa475b/huggingface_hub-0.36.2.tar.gz", hash = "sha256:1934304d2fb224f8afa3b87007d58501acfda9215b334eed53072dd5e815ff7a", size = 649782, upload-time = "2026-02-06T09:24:13.098Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/48/0f/ed994dbade67a54407c28cab96ef845e0e6d25500be56aca6394f8bfc9dd/huggingface_hub-1.16.1.tar.gz", hash = "sha256:7f1dc4c5ec21aed69be630ad0c3378616be16f3de1a47b141c0e812965d9c832", size = 792534, upload-time = "2026-05-21T18:40:00.908Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a8/af/48ac8483240de756d2438c380746e7130d1c6f75802ef22f3c6d49982787/huggingface_hub-0.36.2-py3-none-any.whl", hash = "sha256:48f0c8eac16145dfce371e9d2d7772854a4f591bcb56c9cf548accf531d54270", size = 566395, upload-time = "2026-02-06T09:24:11.133Z" },
+    { url = "https://files.pythonhosted.org/packages/49/79/621a7dbb80c70974f73a597275351ebe03ce5bc65cb5f8f4acb5859252bc/huggingface_hub-1.16.1-py3-none-any.whl", hash = "sha256:64340de934b9ce37857ef85a82de72f5629e8a270f9119eabb12bf495eb53c22", size = 668176, upload-time = "2026-05-21T18:39:58.596Z" },
 ]
 
 [[package]]
@@ -3532,6 +3597,21 @@ wheels = [
 ]
 
 [[package]]
+name = "numkong"
+version = "7.8.7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/76/c97568d40965b2d2c66278e5388bfa2827e86bbd12bce90c08107bf1f73b/numkong-7.8.7.tar.gz", hash = "sha256:493da996d6fd2396174cb01f67863d7bee1ed55decbef3aba6f7240515b07426", size = 1202057, upload-time = "2026-11-01T00:52:26.315Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/a2/a4207d3961ad0fcc522b6f1ea3b4a04a4ea3e0452bfe7cca89517b2592c0/numkong-7.8.7-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:d5f2aabb7a1a4bdc87bdc60893f8dda71929fbcc926466da370a46a912cd575c", size = 820153, upload-time = "2026-11-01T00:50:54.002Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/a6/923c69c791ec3297877835f9006039e1a854f9df8616aff8a8311f52365f/numkong-7.8.7-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:ff3219ce70c637c2c99e557ed5445dbbd2db436b5fd830d0d3abcfbdc075fbc8", size = 10580244, upload-time = "2026-11-01T00:51:01.312Z" },
+    { url = "https://files.pythonhosted.org/packages/98/da/fe91dbbb8f889fe8aeca7714011097166e0633bf5c6cc0f91cfd0aa889d3/numkong-7.8.7-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:c91b23ac7ca8a9b3ae071350657a4fd25388575831ae60f2ecc975fce2b8b31a", size = 10423745, upload-time = "2026-11-01T00:51:11.292Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/23/c0861c5488f8753dd2d7c8a35c354d14b727bac92a1cf2d7d184b10b728d/numkong-7.8.7-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:86020d03ad570c085f78f89d80d3f9b4358efc374d1dc8c0db9234b6dd0ab815", size = 820151, upload-time = "2026-11-01T00:51:18.722Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/60/af23cc10bd006f6551a7de049bc42b8f8c8e0b22d4ad11676be062104d1d/numkong-7.8.7-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:c8f8731d3f5b05fbb5597f18fd6b44a7530c921eef76230986755e995b56a3be", size = 10580053, upload-time = "2026-11-01T00:51:25.508Z" },
+    { url = "https://files.pythonhosted.org/packages/32/e6/2e10ba43027b024abb9faa2bcca3bd29af5b691e2932534d072ff2880336/numkong-7.8.7-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:0d7d8b34aba090b4b49656afe8dc78e4c88fb55ab74095c5407f3a6a39174c81", size = 10424092, upload-time = "2026-11-01T00:51:34.12Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/7f/a6e1d917ccffddc8744e60d0b7e21decc1b62b76773b06e2a5e1940c3c1c/numkong-7.8.7-cp313-cp313-pyemscripten_2025_0_wasm32.whl", hash = "sha256:9f3cc65df0e61bc6c41b900768f0619b6d8e41b5f9f8580e98bfd819e1ebddfc", size = 383126, upload-time = "2026-11-01T00:51:36.119Z" },
+]
+
+[[package]]
 name = "numpy"
 version = "2.4.4"
 source = { registry = "https://pypi.org/simple" }
@@ -3675,19 +3755,6 @@ version = "12.8.90"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/eb/86626c1bbc2edb86323022371c39aa48df6fd8b0a1647bc274577f72e90b/nvidia_nvtx_cu12-12.8.90-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5b17e2001cc0d751a5bc2c6ec6d26ad95913324a4adb86788c944f8ce9ba441f", size = 89954, upload-time = "2025-03-07T01:42:44.131Z" },
-]
-
-[[package]]
-name = "ollama"
-version = "0.6.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "httpx" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9d/5a/652dac4b7affc2b37b95386f8ae78f22808af09d720689e3d7a86b6ed98e/ollama-0.6.1.tar.gz", hash = "sha256:478c67546836430034b415ed64fa890fd3d1ff91781a9d548b3325274e69d7c6", size = 51620, upload-time = "2025-11-13T23:02:17.416Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/47/4f/4a617ee93d8208d2bcf26b2d8b9402ceaed03e3853c754940e2290fed063/ollama-0.6.1-py3-none-any.whl", hash = "sha256:fc4c984b345735c5486faeee67d8a265214a31cbb828167782dc642ce0a2bf8c", size = 14354, upload-time = "2025-11-13T23:02:16.292Z" },
 ]
 
 [[package]]
@@ -4064,7 +4131,7 @@ wheels = [
 
 [[package]]
 name = "peft"
-version = "0.17.1"
+version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -4081,9 +4148,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "transformers" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/b8/2e79377efaa1e5f0d70a497db7914ffd355846e760ffa2f7883ab0f600fb/peft-0.17.1.tar.gz", hash = "sha256:e6002b42517976c290b3b8bbb9829a33dd5d470676b2dec7cb4df8501b77eb9f", size = 568192, upload-time = "2025-08-21T09:25:22.703Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/08/02541a2c29be7c78698f73d438bc0e733b214f3f35ec5db79fca8da8fc61/peft-0.20.0.tar.gz", hash = "sha256:4769c8093a4ca145fd6fb3fd4dd50449675f5fe46434ad1e98b285a132d4b1d0", size = 880503, upload-time = "2026-07-28T13:46:01.85Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/fe/a2da1627aa9cb6310b6034598363bd26ac301c4a99d21f415b1b2855891e/peft-0.17.1-py3-none-any.whl", hash = "sha256:3d129d64def3d74779c32a080d2567e5f7b674e77d546e3585138216d903f99e", size = 504896, upload-time = "2025-08-21T09:25:18.974Z" },
+    { url = "https://files.pythonhosted.org/packages/28/79/13bcabb8048126422d5c4b880575d40886c726f354db88cfeed4325525bb/peft-0.20.0-py3-none-any.whl", hash = "sha256:0fbba16ffebfad3de96e06f2da6860fd860292324b85b6141909fa1e26ea9233", size = 775777, upload-time = "2026-07-28T13:45:59.809Z" },
 ]
 
 [[package]]
@@ -4468,7 +4535,7 @@ wheels = [
 
 [[package]]
 name = "pylate"
-version = "1.4.0"
+version = "1.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -4478,13 +4545,12 @@ dependencies = [
     { name = "ninja" },
     { name = "pandas" },
     { name = "sentence-transformers" },
-    { name = "sqlitedict" },
     { name = "transformers" },
     { name = "ujson" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ca/8f/5237e95fe5257db28cc4c08c1fe213648049a58bbd83f71f473dd99675fe/pylate-1.4.0.tar.gz", hash = "sha256:84195153f7c99bdb57dd9d773cfdd0a1fe9dfab0b06da0d8dd79621f7c0d550d", size = 689035, upload-time = "2026-02-25T08:30:57.142Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/08/a2efcf42ef9ff3c58013bdb662efc69858f62ca4d0cba90b370dbf6b9a9d/pylate-1.6.0.tar.gz", hash = "sha256:fe8aaa649d47f56c2b95183df9b910500f4257cf3c0c7cf353223c48a0059a0c", size = 752817, upload-time = "2026-06-11T09:27:35.785Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1f/d8/020533bb8a778212aaa28b5018700ff361f0d2d4f42c34e22c4c6e249b27/pylate-1.4.0-py3-none-any.whl", hash = "sha256:d633c7fcc058b7786e11e14d303fe79e91e1b4a5e263a1e619e6fe6f77a27c2b", size = 149351, upload-time = "2026-02-25T08:30:55.416Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/59/ffd6033d13c7b8a8ef342a7aa4b91745da6ed2351cde9fc755e2da2c7a43/pylate-1.6.0-py3-none-any.whl", hash = "sha256:4048c7eda307f5915963fa52dbef4799624b3f774de5e53a66425cc0043fc25a", size = 185614, upload-time = "2026-06-11T09:27:34.432Z" },
 ]
 
 [[package]]
@@ -5112,11 +5178,11 @@ wheels = [
 
 [[package]]
 name = "sentence-transformers"
-version = "5.1.1"
+version = "5.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
-    { name = "pillow" },
+    { name = "numpy" },
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-cuda') or (extra == 'extra-10-cogniverse-cpu' and extra == 'extra-10-cogniverse-rocm') or (extra == 'extra-10-cogniverse-cuda' and extra == 'extra-10-cogniverse-rocm') or (extra != 'extra-10-cogniverse-cpu' and extra != 'extra-10-cogniverse-cuda' and extra != 'extra-10-cogniverse-rocm')" },
@@ -5127,9 +5193,9 @@ dependencies = [
     { name = "transformers" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/47/7d61a19ba7e6b5f36f0ffff5bbf032a1c1913612caac611e12383069eda0/sentence_transformers-5.1.1.tar.gz", hash = "sha256:8af3f844b2ecf9a6c2dfeafc2c02938a87f61202b54329d70dfd7dfd7d17a84e", size = 374434, upload-time = "2025-09-22T11:28:27.54Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/26/448453925b6ce0c29d8b54327caa71ee4835511aef02070467402273079c/sentence_transformers-5.3.0.tar.gz", hash = "sha256:414a0a881f53a4df0e6cbace75f823bfcb6b94d674c42a384b498959b7c065e2", size = 403330, upload-time = "2026-03-12T14:53:40.778Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/21/4670d03ab8587b0ab6f7d5fa02a95c3dd6b1f39d0e40e508870201f3d76c/sentence_transformers-5.1.1-py3-none-any.whl", hash = "sha256:5ed544629eafe89ca668a8910ebff96cf0a9c5254ec14b05c66c086226c892fd", size = 486574, upload-time = "2025-09-22T11:28:26.311Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/9c/2fa7224058cad8df68d84bafee21716f30892cecc7ad1ad73bde61d23754/sentence_transformers-5.3.0-py3-none-any.whl", hash = "sha256:dca6b98db790274a68185d27a65801b58b4caf653a4e556b5f62827509347c7d", size = 512390, upload-time = "2026-03-12T14:53:39.035Z" },
 ]
 
 [[package]]
@@ -5363,12 +5429,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a5/3d/ce71cfa82c50a373fd2148b3c870be05027155ce791dc9a5dcf439790b8b/sqlalchemy-2.0.49-cp313-cp313t-musllinux_1_2_x86_64.whl", hash = "sha256:46796877b47034b559a593d7e4b549aba151dae73f9e78212a3478161c12ab08", size = 3477769, upload-time = "2026-04-03T17:06:02.787Z" },
     { url = "https://files.pythonhosted.org/packages/e5/30/8519fdde58a7bdf155b714359791ad1dc018b47d60269d5d160d311fdc36/sqlalchemy-2.0.49-py3-none-any.whl", hash = "sha256:ec44cfa7ef1a728e88ad41674de50f6db8cfdb3e2af84af86e0041aaf02d43d0", size = 1942158, upload-time = "2026-04-03T16:53:44.135Z" },
 ]
-
-[[package]]
-name = "sqlitedict"
-version = "2.1.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/12/9a/7620d1e9dcb02839ed6d4b14064e609cdd7a8ae1e47289aa0456796dd9ca/sqlitedict-2.1.0.tar.gz", hash = "sha256:03d9cfb96d602996f1d4c2db2856f1224b96a9c431bdd16e78032a72940f9e8c", size = 21846, upload-time = "2022-12-03T13:39:13.102Z" }
 
 [[package]]
 name = "sqlparse"
@@ -5828,23 +5888,22 @@ wheels = [
 
 [[package]]
 name = "transformers"
-version = "4.56.2"
+version = "5.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "filelock" },
     { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "packaging" },
     { name = "pyyaml" },
     { name = "regex" },
-    { name = "requests" },
     { name = "safetensors" },
     { name = "tokenizers" },
     { name = "tqdm" },
+    { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e5/82/0bcfddd134cdf53440becb5e738257cc3cf34cf229d63b57bfd288e6579f/transformers-4.56.2.tar.gz", hash = "sha256:5e7c623e2d7494105c726dd10f6f90c2c99a55ebe86eef7233765abd0cb1c529", size = 9844296, upload-time = "2025-09-19T15:16:26.778Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/1a/70e830d53ecc96ce69cfa8de38f163712d2b43ac52fbd743f39f56025c31/transformers-5.3.0.tar.gz", hash = "sha256:009555b364029da9e2946d41f1c5de9f15e6b1df46b189b7293f33a161b9c557", size = 8830831, upload-time = "2026-03-04T17:41:46.119Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/70/26/2591b48412bde75e33bfd292034103ffe41743cacd03120e3242516cd143/transformers-4.56.2-py3-none-any.whl", hash = "sha256:79c03d0e85b26cb573c109ff9eafa96f3c8d4febfd8a0774e8bba32702dd6dde", size = 11608055, upload-time = "2025-09-19T15:16:23.736Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/88/ae8320064e32679a5429a2c9ebbc05c2bf32cefb6e076f9b07f6d685a9b4/transformers-5.3.0-py3-none-any.whl", hash = "sha256:50ac8c89c3c7033444fb3f9f53138096b997ebb70d4b5e50a2e810bf12d3d29a", size = 10661827, upload-time = "2026-03-04T17:41:42.722Z" },
 ]
 
 [[package]]
@@ -6021,16 +6080,18 @@ wheels = [
 
 [[package]]
 name = "ujson"
-version = "5.10.0"
+version = "5.12.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f0/00/3110fd566786bfa542adb7932d62035e0c0ef662a8ff6544b6643b3d6fd7/ujson-5.10.0.tar.gz", hash = "sha256:b3cd8f3c5d8c7738257f1018880444f7b7d9b66232c64649f562d7ba86ad4bc1", size = 7154885, upload-time = "2024-05-14T02:02:34.233Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/3e/c35530c5ffc25b71c59ae0cd7b8f99df37313daa162ce1e2f7925f7c2877/ujson-5.12.0.tar.gz", hash = "sha256:14b2e1eb528d77bc0f4c5bd1a7ebc05e02b5b41beefb7e8567c9675b8b13bcf4", size = 7158451, upload-time = "2026-03-11T22:19:30.397Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a8/47/dd03fd2b5ae727e16d5d18919b383959c6d269c7b948a380fdd879518640/ujson-5.10.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:a9d2edbf1556e4f56e50fab7d8ff993dbad7f54bac68eacdd27a8f55f433578e", size = 51807, upload-time = "2024-05-14T02:01:05.25Z" },
-    { url = "https://files.pythonhosted.org/packages/04/81/668707e5f2177791869b624be4c06fb2473bf97ee33296b18d1cf3092af7/ujson-5.10.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:f8ccb77b3e40b151e20519c6ae6d89bfe3f4c14e8e210d910287f778368bb3d1", size = 53686, upload-time = "2024-05-14T02:01:07.618Z" },
-    { url = "https://files.pythonhosted.org/packages/f2/2c/6990f4ccb41ed93744aaaa3786394bca0875503f97690622f3cafc0adfde/ujson-5.10.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:604a046d966457b6cdcacc5aa2ec5314f0e8c42bae52842c1e6fa02ea4bda42e", size = 1043576, upload-time = "2024-05-14T02:01:14.39Z" },
-    { url = "https://files.pythonhosted.org/packages/32/8a/9b748eb543c6cabc54ebeaa1f28035b1bd09c0800235b08e85990734c41e/ujson-5.10.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:38d5d36b4aedfe81dfe251f76c0467399d575d1395a1755de391e58985ab1c2e", size = 51806, upload-time = "2024-05-14T02:01:20.593Z" },
-    { url = "https://files.pythonhosted.org/packages/b4/9d/8061934f960cdb6dd55f0b3ceeff207fcc48c64f58b43403777ad5623d9e/ujson-5.10.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d7d0e0ceeb8fe2468c70ec0c37b439dd554e2aa539a8a56365fd761edb418988", size = 53693, upload-time = "2024-05-14T02:01:23.742Z" },
-    { url = "https://files.pythonhosted.org/packages/45/ed/582c4daba0f3e1688d923b5cb914ada1f9defa702df38a1916c899f7c4d1/ujson-5.10.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:b9500e61fce0cfc86168b248104e954fead61f9be213087153d272e817ec7b4f", size = 1043580, upload-time = "2024-05-14T02:01:31.447Z" },
+    { url = "https://files.pythonhosted.org/packages/25/46/d0b3af64dcdc549f9996521c8be6d860ac843a18a190ffc8affeb7259687/ujson-5.12.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:ca0c7ce828bb76ab78b3991904b477c2fd0f711d7815c252d1ef28ff9450b052", size = 53910, upload-time = "2026-03-11T22:18:19.502Z" },
+    { url = "https://files.pythonhosted.org/packages/34/c9/c5f236af5abe06b720b40b88819d00d10182d2247b1664e487b3ed9229cf/ujson-5.12.0-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:085b6ce182cdd6657481c7c4003a417e0655c4f6e58b76f26ee18f0ae21db827", size = 57463, upload-time = "2026-03-11T22:18:22.924Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/9c/80acff0504f92459ed69e80a176286e32ca0147ac6a8252cd0659aad3227/ujson-5.12.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:93bc91fdadcf046da37a214eaa714574e7e9b1913568e93bb09527b2ceb7f759", size = 1089742, upload-time = "2026-03-11T22:18:26.738Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/2f/9159f6f399b3f572d20847a2b80d133e3a03c14712b0da4971a36879fb64/ujson-5.12.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:e0dd3676ea0837cd70ea1879765e9e9f6be063be0436de9b3ea4b775caf83654", size = 53910, upload-time = "2026-03-11T22:18:32.829Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/17/0d36c2fee0a8d8dc37b011ccd5bbdcfaff8b8ec2bcfc5be998661cdc935b/ujson-5.12.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2ea6206043385343aff0b7da65cf73677f6f5e50de8f1c879e557f4298cac36a", size = 57465, upload-time = "2026-03-11T22:18:36.644Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/4c/e0e34107715bb4dd2d4dcc1ce244d2f074638837adf38aff85a37506efe4/ujson-5.12.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:6ad57654570464eb1b040b5c353dee442608e06cff9102b8fcb105565a44c9ed", size = 1089748, upload-time = "2026-03-11T22:18:40.473Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/b3/9496ec399ec921e434a93b340bd5052999030b7ac364be4cbe5365ac6b20/ujson-5.12.0-graalpy312-graalpy250_312_native-macosx_11_0_arm64.whl", hash = "sha256:64df53eef4ac857eb5816a56e2885ccf0d7dff6333c94065c93b39c51063e01d", size = 57999, upload-time = "2026-03-11T22:19:14.385Z" },
+    { url = "https://files.pythonhosted.org/packages/58/10/978d89dded6bb1558cd46ba78f4351198bd2346db8a8ee1a94119022ce40/ujson-5.12.0-graalpy312-graalpy250_312_native-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:efae5df7a8cc8bdb1037b0f786b044ce281081441df5418c3a0f0e1f86fe7bb3", size = 55736, upload-time = "2026-03-11T22:19:16.496Z" },
 ]
 
 [[package]]
@@ -6070,6 +6131,27 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c7/24/5f1b3bdffd70275f6661c76461e25f024d5a38a46f04aaca912426a2b1d3/urllib3-2.6.3.tar.gz", hash = "sha256:1b62b6884944a57dbe321509ab94fd4d3b307075e0c2eae991ac71ee15ad38ed", size = 435556, upload-time = "2026-01-07T16:24:43.925Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/08/aaaad47bc4e9dc8c725e68f9d04865dbcb2052843ff09c97b08904852d84/urllib3-2.6.3-py3-none-any.whl", hash = "sha256:bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4", size = 131584, upload-time = "2026-01-07T16:24:42.685Z" },
+]
+
+[[package]]
+name = "usearch"
+version = "2.26.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numkong" },
+    { name = "numpy" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d2/1d/0a70661ac69c73eeebff79c5cb5dd8b0286594a7dd61f7c7b691956ea2a9/usearch-2.26.6.tar.gz", hash = "sha256:eefb8dc019ad5a184f6089b22f20b91b3961720e504e97ba2718ad62ed65674b", size = 1083797, upload-time = "2026-10-25T03:14:33.156Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/49/28/59e9e3be440dfb9da6c8fa9cd0cbd0c7f2dfcc6ddf9aa2250277c6bce8e2/usearch-2.26.6-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:e740949e92b5de4f39bb0bfb27216bb5c1889a556ce754b2ce4748a03c6b903a", size = 887038, upload-time = "2026-10-25T03:13:04.506Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/36/2f8c9f7dc10ab3568c6ae01372f37699f2d05b65f0004dfc791da08e01fc/usearch-2.26.6-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:641eb30cd60a22cd09930087061768cb3a8a55828596791b67c96fcb5416ac17", size = 455223, upload-time = "2026-10-25T03:13:07.781Z" },
+    { url = "https://files.pythonhosted.org/packages/51/11/716f573035c96bc63d71b28cd8c5e0e543d6afaab743c9b748f3adb86036/usearch-2.26.6-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:87eb3dca11c131497a146d8098ed548610f38787a7b37675781572564cb391d1", size = 2354614, upload-time = "2026-10-25T03:13:11.557Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/b2/b48779c03332d13853aa8e8d9b48a26b2c6af64ae7e421e7ed24130d25c0/usearch-2.26.6-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:8e6aaedd8849afcb15002a3ea77a11ae758f2cd0b2d69ed17aa716e110936b2a", size = 2412950, upload-time = "2026-10-25T03:13:14.791Z" },
+    { url = "https://files.pythonhosted.org/packages/00/d1/71d3de00e2aa01ad02881461f80312477759d8e3ee5114edaf76a453277f/usearch-2.26.6-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:c52d545dc557b58ec804061eb187cef36f3cf3b0a4cbd46fb288ec380abaa047", size = 887094, upload-time = "2026-10-25T03:13:19.784Z" },
+    { url = "https://files.pythonhosted.org/packages/78/79/31d0beb3ab81003499c7a06edba7273cbe04d00ceebf71a75f873420a0d4/usearch-2.26.6-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:9803ae36ab7ba67d2273e81761092ab4fb98556318c9f12755f4427e5332f2a7", size = 455223, upload-time = "2026-10-25T03:13:22.9Z" },
+    { url = "https://files.pythonhosted.org/packages/43/f0/7ff76fb2d4844573d070a398e2b8e77dc107fa86cfc7eba90fc61ebc7afe/usearch-2.26.6-cp313-cp313-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6b8ab886ca02ffdfd11ee8ed97fc4d9bdccba283f25860b5e75d597f7a01fde2", size = 2354913, upload-time = "2026-10-25T03:13:26.157Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/79/0c9bea85bfcc3dd170663fb8df00a76b2b24528afc0687fe3a9ef293feee/usearch-2.26.6-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:feada96278046f6691e7c27f009ea6b871f32eceebf24b8c3617530dab595f76", size = 2412943, upload-time = "2026-10-25T03:13:30.735Z" },
 ]
 
 [[package]]

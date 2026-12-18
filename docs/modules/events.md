@@ -160,8 +160,8 @@ with an error event, the listing drops it, and a cancel answers `stopped`.
 
 **Ending.** A workflow ends when its producer appends the terminal event with
 `finish(event)`. An ingestion job ends with its terminal status
-(`finish_ingestion(state, ...)`, or the queue worker's `complete` / `failed` /
-`cancelled` status). An ended task keeps its events for its retention
+(`finish_ingestion(state, ...)`, or the queue worker's `complete` / `partial` /
+`failed` / `cancelled` status). An ended task keeps its events for its retention
 (`WORKFLOW_EVENT_RETENTION_S`, 30 minutes, for a workflow; the status stream's
 `STATUS_STREAM_TTL_SECONDS` for an ingestion job) after its last event.
 
@@ -229,8 +229,8 @@ An ingestion job's events are its status stream `ingest:status:<id>`, the one
   the task id. The pipeline's events are stored as status entries
   `{"state": "running", "ingest_id", "event": <task event>}`; its own
   end-of-job event is held until the job's outcome is recorded, then stored with
-  the terminal status `complete`, `failed` or `cancelled` (with `result`, and
-  `error`/`error_type` or `reason`). A cancellation stops the pipeline before
+  the terminal status `complete`, `partial`, `failed` or `cancelled` (with
+  `result`, and `error`/`error_type` or `reason`). A cancellation stops the pipeline before
   its next video.
 - **Queue-driven ingestion** (`/ingestion/upload`) registers the job's task at
   submit. The worker that claims the job attaches to it for the run: a job
@@ -252,8 +252,10 @@ An ingestion job's events are its status stream `ingest:status:<id>`, the one
 carrying the pipeline's event reports that event; otherwise `queued` maps to a
 `pending` `StatusEvent`, `running` and `retrying` to `working` ones (phase =
 state, message = `error`), `complete` to a `CompleteEvent` with the entry's
-`result`, `failed` to an `ErrorEvent` (`recoverable=False`) and `cancelled` to a
-`cancelled` `StatusEvent` with the `reason`. Each event's id and timestamp come
+`result`, `partial` to an `ErrorEvent` (`PartialIngestion`, `recoverable=True`,
+`context.segment_errors` naming the segments not indexed), `failed` to an
+`ErrorEvent` (`recoverable=False`) and `cancelled` to a `cancelled`
+`StatusEvent` with the `reason`. Each event's id and timestamp come
 from its stream entry, so a replay reports the same events.
 
 ## API Endpoints

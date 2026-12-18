@@ -15,7 +15,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from cogniverse_foundation.config.unified_config import (
+    RoutingConfigUnified,
+    SystemConfig,
+)
 from cogniverse_runtime.agent_dispatcher import AgentDispatcher
+from tests.utils.stub_search import memory_config_manager
 
 
 class _StopHere(Exception):
@@ -56,15 +61,20 @@ async def test_gateway_load_artifact_runs_off_the_event_loop(monkeypatch):
     d._verify_egress = lambda *a, **k: None
     d._get_rail_chains = lambda *a, **k: None
     d._resolve_gliner_url = lambda *a, **k: None
-    # The gateway build seeds GLiNER deps from the tenant routing config.
-    d._config_manager = SimpleNamespace(
-        get_routing_config=lambda tenant_id: SimpleNamespace(
+    # The gateway build seeds GLiNER deps from the tenant routing config and
+    # reads the tenant's sources, through the production ConfigManager.
+    d._config_manager = memory_config_manager()
+    d._config_manager.set_system_config(SystemConfig(inference_service_urls={}))
+    d._config_manager.set_routing_config(
+        RoutingConfigUnified(
+            tenant_id="acme:acme",
             gliner_model="urchade/gliner_multi-v2.1",
             gliner_threshold=0.3,
             gliner_device="cpu",
             fast_path_confidence_threshold=0.7,
             enable_fast_path=True,
-        )
+        ),
+        tenant_id="acme:acme",
     )
 
     loop_thread = threading.get_ident()

@@ -127,7 +127,7 @@ from cogniverse_foundation.config.unified_config import LLMEndpointConfig, LLMCo
 # Primary (student) LLM — used at runtime by all agents
 primary = LLMEndpointConfig(
     model="openai/google/gemma-4-e4b-it",
-    api_base="http://localhost:11434/v1",   # in-cluster vLLM or Ollama
+    api_base="http://localhost:29010/v1",   # vLLM student (k3d host port)
     temperature=0.1,
     max_tokens=1000,
     request_timeout=120.0,   # fail-fast timeout in seconds (default: 120.0)
@@ -191,7 +191,7 @@ Routing is opt-in and disabled by default (`SemanticRouterConfig.enabled = False
 
 ### 1b. Agent Registry Configuration
 
-The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 23 agents in `ConfigLoader.AGENT_CLASSES`, matching the 23 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
+The `agents` section in `config.json` defines agent URLs for A2A discovery via `AgentRegistry`. There are 25 agents in `ConfigLoader.AGENT_CLASSES`, matching the 25 entries in `config.json`'s `agents` section. Schema shape (2 representative entries):
 
 ```json
 {
@@ -212,11 +212,13 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 }
 ```
 
-**Full roster (all 23 agents, grouped by function):**
+**Full roster (all 25 agents, grouped by function):**
 
 | Group | Agent key | Port | Enabled | Capabilities |
 |---|---|---|---|---|
 | Search & Analysis | `search_agent` | 8002 | true | search, video_search, retrieval |
+| Search & Analysis | `code_search_agent` | 8002 | true | search, retrieval |
+| Search & Analysis | `wiki_search_agent` | 8002 | true | search, retrieval |
 | Search & Analysis | `text_analysis_agent` | 8003 | true | text_analysis, sentiment, classification |
 | Search & Analysis | `image_search_agent` | 8006 | true | image_search, visual_analysis |
 | Search & Analysis | `audio_analysis_agent` | 8007 | true | audio_analysis, transcription |
@@ -243,7 +245,7 @@ The `agents` section in `config.json` defines agent URLs for A2A discovery via `
 Knowledge-graph, reasoning, and federation agents ship `"enabled": false` by default — operators opt in per deployment. `audit_explanation_agent` is the one exception in that group, enabled by default.
 
 **Key Points:**
-- Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `orchestrator_agent`, `search_agent`) — all 23 keys above have a matching entry
+- Agent keys must match `AGENT_CLASSES` in `config_loader.py` (e.g., `orchestrator_agent`, `search_agent`) — all 25 keys above have a matching entry
 - `ConfigLoader.load_agents()` validates each agent class is importable and registers metadata (capabilities, URL) in the `AgentRegistry`
 - Set `"enabled": false` to disable an agent without removing its config
 - In unified runtime mode, all agents share the same runtime URL; per-request `tenant_id`, `profile`, and `session_id` arrive in the task payload
@@ -288,7 +290,7 @@ for the full routing architecture.
 
 ```mermaid
 flowchart LR
-    Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._is_complex<br/>GLiNER + rule-based heuristics</span>"]
+    Query["<span style='color:#000'>Query</span>"] --> Gateway["<span style='color:#000'>GatewayAgent._is_complex<br/>GLiNER + router judgement</span>"]
 
     Gateway -->|simple| SimpleRoute["<span style='color:#000'>SIMPLE_ROUTE_MAP<br/>static (modality, generation_type) → agent</span>"]
     Gateway -->|complex| Orchestrator["<span style='color:#000'>OrchestratorAgent</span>"]
@@ -311,6 +313,8 @@ flowchart LR
 - Fast path: `enable_fast_path` (default `True`), `fast_path_confidence_threshold` (0.4)
 
 - GLiNER settings: `gliner_model`, `gliner_threshold`, `gliner_device`
+- Router: `router_enabled` (default `True`); asks the `gliclass` inference service, when the deployment runs it, whether a query needs several steps, and chooses the source with it when a calibrated `gateway_router` adapter exists for the tenant or `__system__`
+- Search rewrite: `search_query_rewrite` (default `False`); True rewrites each dispatched search's query with the search agent's optimizer before searching it
 
 - Auto-optimization: `enable_auto_optimization`, `optimization_interval_seconds`, `min_samples_for_optimization`, `min_unique_queries`, `optimizer_floors`, `training_selection`, `optimization_gap_share`, `optimization_skip_above_score`
 
@@ -783,8 +787,8 @@ config = {"llm_model": "gpt-4"}  # No validation
 # (SystemConfig is global — no tenant_id)
 TEMPLATES = {
     "development": SystemConfig(
-        llm_model="gpt-3.5-turbo",
-        base_url="http://localhost:11434",
+        llm_model="openai/google/gemma-4-e4b-it",
+        base_url="http://localhost:29010/v1",
         backend_url="http://localhost",
         backend_port=8080,
         telemetry_url="http://localhost:6006"

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Literal, Mapping, get_args
 
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 from cogniverse_foundation.common.entity_types import ENTITY_TYPES
 
 APPROVED_SYNTHETIC_AGENT_TYPES = frozenset(
     {
         "entity_extraction",
+        "gateway_router",
         "profile_selection",
         "query_enhancement",
         "routing",
@@ -16,6 +18,7 @@ APPROVED_SYNTHETIC_AGENT_TYPES = frozenset(
 )
 
 APPROVED_SYNTHETIC_OUTPUT_FIELDS = {
+    "gateway_router": "label",
     "profile_selection": "selected_profile",
     "query_enhancement": "enhanced_query",
     "routing": "chosen_agent",
@@ -205,5 +208,11 @@ def validate_approved_training_values(
         _validate_profile(values, context)
     elif agent_type == "query_enhancement":
         _validate_query_enhancement(values, context, query)
+    elif agent_type == "gateway_router":
+        label = _non_empty_string(values, "label", context)
+        if label not in ROUTER_SOURCES:
+            raise ValueError(
+                f"{context} label {label!r} is not one of {list(ROUTER_SOURCES)}"
+            )
     else:
         _non_empty_string(values, "chosen_agent", context)

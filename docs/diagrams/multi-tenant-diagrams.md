@@ -799,7 +799,7 @@ sequenceDiagram
         TenantMgr->>Backend: create_metadata_document(schema="organization_metadata", doc_id="acme")
     end
 
-    loop For each base_schema in request.base_schemas (default: video_colpali_smol500_mv_frame)
+    loop For each base_schema in request.base_schemas (default: the default video profile's schema, agent_memories, provenance)
         TenantMgr->>Registry: deploy_schema(tenant_id="acme:trial", base_schema_name)
         Registry->>Registry: get_tenant_schema_name → "..._acme_trial"
         Registry-->>TenantMgr: schema deployed

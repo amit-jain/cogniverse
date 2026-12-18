@@ -544,7 +544,9 @@ class TestIngestionEvents:
                 "error_type": "IngestPipelineError",
             },
         ):
-            await ingest_queue.publish_status(shared_state_redis, job, status)
+            await ingest_queue.publish_status(
+                shared_state_redis, job, status, tenant_id=TENANT
+            )
 
         try:
             read = await store.read(job, kind=INGESTION)
@@ -552,6 +554,7 @@ class TestIngestionEvents:
             listed = await store.list_active(TENANT)
         finally:
             await shared_state_redis.delete(ingest_queue._status_stream_key(job))
+            await shared_state_redis.srem(ingest_queue.tenant_ingests_key(TENANT), job)
         events = [
             stream_event(INGESTION, job, TENANT, entry, data)
             for _, entry, data in read.events
@@ -577,6 +580,59 @@ class TestIngestionEvents:
         assert [event["event_id"] for event in events] == [
             f"evt_{entry}" for _, entry, _ in read.events
         ]
+        assert read.closed is True
+        assert late_cancel == "finished"
+        assert listed == []
+
+    async def test_a_partial_status_ends_the_task_as_a_recoverable_error(
+        self, shared_state_redis
+    ):
+        """``partial`` is terminal: the task ends, a late cancel finds it
+        finished, and its event is a recoverable error naming the segments
+        that were not indexed, never a completion."""
+        job = f"job-{uuid.uuid4().hex}"
+        store = _store(
+            shared_state_redis,
+            ingestion_stream_prefix=ingest_queue.STATUS_STREAM_KEY_PREFIX,
+        )
+        await store.register_queued(job, TENANT)
+        failure = {"segment_id": "v_seg_2", "error_type": "HTTPError", "error": "503"}
+        for status in (
+            {"state": "queued", "ingest_id": job},
+            {
+                "state": "partial",
+                "ingest_id": job,
+                "error": "embedding stage fed 3 of 4 documents; 1 segment failed",
+                "error_type": "PartialIngestion",
+                "result": {"documents_fed": 3, "segment_errors": [failure]},
+            },
+        ):
+            await ingest_queue.publish_status(
+                shared_state_redis, job, status, tenant_id=TENANT
+            )
+
+        try:
+            read = await store.read(job, kind=INGESTION)
+            late_cancel = await store.cancel(INGESTION, job, "late")
+            listed = await store.list_active(TENANT)
+        finally:
+            await shared_state_redis.delete(ingest_queue._status_stream_key(job))
+            await shared_state_redis.srem(ingest_queue.tenant_ingests_key(TENANT), job)
+        events = [
+            stream_event(INGESTION, job, TENANT, entry, data)
+            for _, entry, data in read.events
+        ]
+
+        assert [event["event_type"] for event in events] == ["status", "error"]
+        assert {
+            key: events[1][key]
+            for key in ("error_type", "error_message", "context", "recoverable")
+        } == {
+            "error_type": "PartialIngestion",
+            "error_message": "embedding stage fed 3 of 4 documents; 1 segment failed",
+            "context": {"segment_errors": [failure]},
+            "recoverable": True,
+        }
         assert read.closed is True
         assert late_cancel == "finished"
         assert listed == []

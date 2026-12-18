@@ -36,6 +36,11 @@ def _meta_get(ann_row: "pd.Series", key: str, default: Any = None) -> Any:
     return default
 
 
+def review_annotation_name(agent_type: str) -> str:
+    """Name of the review annotations stored on ``agent_type``'s spans."""
+    return f"{agent_type}_annotation"
+
+
 class LLMAnnotationNotFoundError(LookupError):
     """The span carries no annotation to approve."""
 
@@ -109,7 +114,7 @@ class AnnotationStorage:
         telemetry_manager = get_telemetry_manager()
         self.telemetry_config = telemetry_manager.config
         self.agent_type = agent_type
-        self.annotation_name = f"{agent_type}_annotation"
+        self.annotation_name = review_annotation_name(agent_type)
 
         # Get unified tenant project name for annotations
         self.project_name = self.telemetry_config.get_project_name(tenant_id)

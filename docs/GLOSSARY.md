@@ -28,7 +28,7 @@ Pydantic model that all agent outputs must extend. Provides validation and seria
 Central registry for discovering and accessing agents. Agents register themselves with capabilities for routing; registrations made over HTTP are shared through Redis, so every runtime process serves the same agents.
 
 ### AudioAnalysisAgent
-A2A agent (`cogniverse_agents/audio_analysis_agent.py`) that transcribes audio with Whisper and searches it in Vespa via transcript (BM25), acoustic (CLAP nearest-neighbor), or hybrid modes. One of the 23 agents registered in `configs/config.json` under `agents.audio_analysis_agent` (enabled by default).
+A2A agent (`cogniverse_agents/audio_analysis_agent.py`) that transcribes audio with Whisper and searches it in Vespa via transcript (BM25), acoustic (CLAP nearest-neighbor), or hybrid modes. One of the 25 agents registered in `configs/config.json` under `agents.audio_analysis_agent` (enabled by default).
 
 ### AuditExplanationAgent
 A2A agent (`cogniverse_agents/audit_explanation_agent.py`) that explains why a given answer memory was produced — its derivation chain, per-source trust, and any active contradictions. Registered under `agents.audit_explanation_agent` and enabled by default, unlike the 8 knowledge-layer agents that ship disabled in `configs/config.json`.
@@ -116,7 +116,10 @@ Checkpoint + resume for long-running optimization / auto-eval workflows in `cogn
 Vector representation of content for similarity search. Different models produce different dimensions (128, 768, 1024).
 
 ### EmbeddingGemma 2
-Single-vector embedding model (`google/embeddinggemma-2`, 768-dim) that places text, video and audio in one space. Served by `vllm_omni_embed`; used by the `video_embeddinggemma2_sv_chunk_6s` and `audio_embeddinggemma2` profiles.
+Single-vector embedding model (`google/embeddinggemma-2`, 768-dim) that places text, video, images and audio in one space. Served by `vllm_omni_embed`; used by the `video_embeddinggemma2_sv_chunk_6s`, `video_embeddinggemma2_sv_chunk_30s`, `image_embeddinggemma2_sv` and `audio_embeddinggemma2` profiles.
+
+### pplx-embed
+Single-vector text embedding model (`perplexity-ai/pplx-embed-v1-0.6b`, 1024-dim) whose vectors are stored as its own 8-bit values, `round(tanh(x) * 127)`, compared by cosine. Served by `pplx_embed`; used by the `document_text_pplx` profile.
 
 ### EmbeddingGenerator
 Embedding subsystem that generates embeddings and feeds them to backends, handling multi-vector and single-vector strategies. The concrete implementation is `EmbeddingGeneratorImpl`, constructed via `EmbeddingGeneratorFactory` / `create_embedding_generator`.
@@ -264,7 +267,7 @@ Record attached to every memory write describing its origin. Fields: `written_by
 Evaluation metric: fraction of top-K results that are relevant.
 
 ### Processor
-Pluggable component in ingestion pipeline. Examples: `KeyframeProcessor`, `AudioTranscriber`, `VLMDescriptor`.
+Pluggable component in ingestion pipeline. Examples: `KeyframeProcessor`, `AudioProcessor`, `VLMProcessor`.
 
 ### Profile
 Named configuration for backend, embedding model, and search strategy. Examples: `video_colpali_mv_frame`.

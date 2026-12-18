@@ -1,0 +1,1104 @@
+"""A query the gateway routes to another source also searches the tenant's wiki.
+
+A test-owned Vespa holds the tenants' config, schema registry and adapter
+registry, the document windows fed through each tenant's ingestion backend with
+the served LateOn encoder, and the wiki pages the production WikiManager wrote
+with the served DenseOn embedder. The router and GLiNER answer from recordings
+through the production clients over HTTP.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import http.server
+import json
+import logging
+import socket
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import dspy
+import pytest
+import requests
+
+from cogniverse_agents.adapter_loader import ActiveAdapterResolver
+from cogniverse_agents.document_agent import DocumentAgentDeps
+from cogniverse_core.common.agent_models import AgentEndpoint
+from cogniverse_core.common.models import semantic_embedder
+from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
+from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID, canonical_tenant_id
+from cogniverse_core.conversation import ConversationStore
+from cogniverse_core.registries.agent_registry import AgentRegistry
+from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.inference_service import (
+    InferenceServiceUnavailableError,
+)
+from cogniverse_foundation.config.manager import ConfigManager
+from cogniverse_foundation.config.unified_config import (
+    BackendProfileConfig,
+    RoutingConfigUnified,
+    SystemConfig,
+)
+from cogniverse_foundation.config.utils import get_config
+from cogniverse_runtime.admin import tenant_manager
+from cogniverse_runtime.agent_dispatcher import (
+    CITABLE_WIKI_FILTERS,
+    GROUNDING_SEARCH_TIMEOUT_KEY,
+    AgentDispatcher,
+)
+from cogniverse_runtime.harness_turn import extract_answer_text
+from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
+from cogniverse_vespa.config.config_store import VespaConfigStore
+from tests.utils.recorded_endpoints import (
+    GLICLASS_MODEL,
+    recorded_gliclass_router,
+    recorded_gliner_client,
+)
+from tests.utils.vespa_docker import VespaDockerManager
+from tests.utils.vespa_test_helpers import feed_text_documents
+
+pytestmark = [pytest.mark.integration, pytest.mark.no_shared_vespa]
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+SCHEMAS_DIR = _REPO_ROOT / "configs" / "schemas"
+_SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
+_PROFILES = _SHIPPED["backend"]["profiles"]
+
+DOCUMENT_PROFILE = DocumentAgentDeps.model_fields["text_profile"].default
+WIKI_PROFILE = _SHIPPED["backend"]["default_profiles"]["wiki"]["profile"]
+DOCUMENT_SCHEMA = _PROFILES[DOCUMENT_PROFILE]["schema_name"]
+WIKI_SCHEMA = _PROFILES[WIKI_PROFILE]["schema_name"]
+COLBERT_MODEL = _PROFILES[DOCUMENT_PROFILE]["embedding_model"]
+_SERVICE_URLS = {
+    service: "http://inference.invalid"
+    for data in _PROFILES.values()
+    for service in [(data.get("inference_services") or {}).get("embedding")]
+    if service
+}
+SHIPPED_GROUNDING_BUDGET_S = _SHIPPED[GROUNDING_SEARCH_TIMEOUT_KEY]
+
+ALPHA = "wikibeside:alpha"
+BETA = "wikibeside:beta"
+NO_WIKI = "wikibeside:nowiki"
+
+DOC_QUERY = "which snow footage did we pick for the safety reel"
+WIKI_QUERY = "what did the wiki record about the hive inspections"
+SUMMARY_QUERY = "give me the gist of the safety reel footage choice"
+ANSWERS = {
+    f"{ROUTER_QUERY_PREFIX}{DOC_QUERY}": {"document": 0.95, "wiki": 0.05},
+    f"{ROUTER_QUERY_PREFIX}{WIKI_QUERY}": {"document": 0.04, "wiki": 0.96},
+    f"{ROUTER_QUERY_PREFIX}{SUMMARY_QUERY}": {"document": 0.93, "wiki": 0.07},
+}
+GLINER_ANSWERS = {
+    SUMMARY_QUERY: [
+        {
+            "text": "gist",
+            "label": "summary_request",
+            "score": 0.82,
+            "start": 12,
+            "end": 16,
+        }
+    ]
+}
+THRESHOLDS = {
+    "bind": 0.9,
+    "top2_floor": 0.3,
+    "holdout": 40,
+    "bound": 30,
+    "bound_right": 29,
+    "top2": 6,
+    "top2_right": 6,
+}
+
+ALPHA_DOCUMENTS = (
+    {
+        "id": "alpha_shot_list",
+        "title": "Safety Reel Shot List",
+        "text": (
+            "Snow footage under review for the winter safety reel: a drone pass "
+            "over the blizzard convoy, the avalanche control blast and the ski "
+            "patrol sled descent."
+        ),
+    },
+    {
+        "id": "alpha_dredging",
+        "title": "Harbour Dredging Survey",
+        "text": (
+            "The dredging survey recorded silt accumulation across the tidal "
+            "basin and recommends removing sediment from the northern berth."
+        ),
+    },
+)
+# (query, response) of each session saved on purpose in the tenant's wiki;
+# the first is the page that records the decision DOC_QUERY asks about.
+ALPHA_PAGES = (
+    (
+        "which snow footage did we pick for the safety reel",
+        "For the winter safety reel we picked the drone pass over the blizzard "
+        "convoy; the avalanche control blast was dropped because its audio "
+        "clipped.",
+    ),
+    (
+        "how often are the hives inspected",
+        "Hive inspections run every nine days in summer and stop once the "
+        "colonies cluster for winter.",
+    ),
+    (
+        "who signs off the harbour dredging budget",
+        "The port engineer signs off the dredging budget after the silt survey "
+        "is reviewed.",
+    ),
+)
+BETA_DOCUMENTS = (
+    {
+        "id": "beta_poster_brief",
+        "title": "Fundraiser Poster Brief",
+        "text": (
+            "Candidate photographs for the spring fundraiser poster: the "
+            "lighthouse at dusk and the harbour market at noon."
+        ),
+    },
+    {
+        "id": "beta_tide_table",
+        "title": "Tide Table Notes",
+        "text": (
+            "The tide table lists the high and low water times for the harbour "
+            "on every day of the year."
+        ),
+    },
+)
+BETA_PAGES = (
+    (
+        "which photo did we choose for the fundraiser poster",
+        "We chose the lighthouse photograph at dusk for the spring fundraiser poster.",
+    ),
+    (
+        "when is the tide table printed",
+        "The tide table is printed every March for the harbour office.",
+    ),
+)
+# (query, answer) of a reply the dispatcher filed in the tenant's wiki: an
+# earlier answer to DOC_QUERY, worded to match it better than any saved page.
+ALPHA_FILED = (
+    (
+        DOC_QUERY,
+        "We picked the drone pass over the blizzard convoy for the safety reel "
+        "snow footage.",
+    ),
+)
+BETA_FILED = (
+    (
+        DOC_QUERY,
+        "No snow footage was picked for a safety reel; the poster uses a "
+        "lighthouse photograph.",
+    ),
+)
+NO_WIKI_DOCUMENTS = tuple(
+    {**entry, "id": entry["id"].replace("alpha_", "nowiki_")}
+    for entry in ALPHA_DOCUMENTS
+)
+
+# The key set of the gateway's reply for a document search, and for a wiki
+# search, as the routed search alone returns them.
+DOCUMENT_REPLY_KEYS = {
+    "status",
+    "agent",
+    "message",
+    "results_count",
+    "results",
+    "span_id",
+    "downstream_result",
+    "gateway",
+}
+WIKI_REPLY_KEYS = {
+    "status",
+    "agent",
+    "message",
+    "results_count",
+    "results",
+    "profile",
+    "profiles",
+    "degraded_profiles",
+    "query_rewrite",
+    "search_mode",
+    "modality",
+    "span_id",
+    "downstream_result",
+    "gateway",
+}
+SUMMARY_REPLY_KEYS = {
+    "status",
+    "agent",
+    "message",
+    "grounding",
+    "result",
+    "downstream_result",
+    "gateway",
+}
+
+
+@dataclasses.dataclass
+class Stack:
+    http_port: int
+    config_manager: ConfigManager
+    schema_loader: FilesystemSchemaLoader
+    adapters: object
+    denseon: object
+    pages: dict
+    filed: dict
+    wiki_managers: object
+
+
+def _doc_ids(hits) -> list:
+    return [hit["document_id"] for hit in hits]
+
+
+def _wiki_ids(hits) -> list:
+    return [hit["id"] for hit in hits]
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _adapter(adapters, tenant_id: str) -> None:
+    adapter_id = adapters.register_adapter(
+        tenant_id=tenant_id,
+        name="gateway_router",
+        version=uuid.uuid4().hex[:6],
+        base_model=GLICLASS_MODEL,
+        model_type="classifier",
+        training_method="classifier_lora",
+        adapter_path=f"/adapters/{tenant_id}",
+        agent_type="gateway_router",
+        adapter_uri=f"s3://router-adapters/{tenant_id}/{uuid.uuid4().hex[:6]}",
+        metrics={"router_thresholds": THRESHOLDS},
+    )
+    adapters.activate_adapter(adapter_id)
+
+
+def _wait_for_documents(http_port: int, schema: str, count: int) -> None:
+    """Block until ``schema`` answers a query with exactly ``count`` documents."""
+    deadline = time.monotonic() + 60
+    while True:
+        response = requests.get(
+            f"http://localhost:{http_port}/search/",
+            params={"yql": f"select * from {schema} where true", "hits": 0},
+            timeout=10,
+        )
+        total = (
+            response.json().get("root", {}).get("fields", {}).get("totalCount")
+            if response.status_code == 200
+            else None
+        )
+        if total == count:
+            return
+        if time.monotonic() > deadline:
+            pytest.fail(f"{schema} holds {total} documents 60s after its feed")
+        time.sleep(0.5)
+
+
+@pytest.fixture(scope="module")
+def services():
+    with (
+        recorded_gliclass_router(ANSWERS) as (router, _),
+        recorded_gliner_client(
+            [],
+            model_name=RoutingConfigUnified(tenant_id=ALPHA).gliner_model,
+            answers=GLINER_ANSWERS,
+        ) as gliner,
+    ):
+        yield {"router_url": router._url, "gliner_url": gliner._url}
+
+
+@pytest.fixture(scope="module")
+def beside_vespa():
+    """A Vespa this module owns, carrying the metadata schemas."""
+    from cogniverse_vespa.metadata_schemas import (
+        create_adapter_registry_schema,
+        create_config_metadata_schema,
+        create_organization_metadata_schema,
+        create_tenant_metadata_schema,
+    )
+    from cogniverse_vespa.vespa_schema_manager import VespaSchemaManager
+    from tests.conftest import _shared_vespa_application_package
+
+    manager = VespaDockerManager()
+    info = manager.start_container(f"wiki-beside-{uuid.uuid4().hex}")
+    try:
+        manager.wait_for_config_ready(info)
+        package = _shared_vespa_application_package(
+            [
+                create_organization_metadata_schema(),
+                create_tenant_metadata_schema(),
+                create_config_metadata_schema(),
+                create_adapter_registry_schema(),
+            ]
+        )
+        VespaSchemaManager(
+            backend_endpoint="http://localhost", backend_port=info["config_port"]
+        )._deploy_package(lambda: package)
+        manager.wait_for_application_ready(info)
+        yield info
+    finally:
+        manager.stop_container(info)
+
+
+def _seed_tenant(
+    stack_parts: dict, tenant_id: str, documents: tuple, pages: tuple, filed: tuple
+) -> tuple:
+    """The tenant's profiles, its deployed schemas, its documents fed through
+    its ingestion backend, and its wiki sessions written by the production
+    WikiManager: ``pages`` saved on purpose, ``filed`` filed as replies.
+    Returns the saved pages' ids and the filed pages' ids, each in writing
+    order."""
+    from cogniverse_runtime.ingestion.processors.embedding_generator.backend_factory import (  # noqa: E501
+        BackendFactory,
+    )
+
+    config_manager = stack_parts["config_manager"]
+    names = [DOCUMENT_PROFILE] + ([WIKI_PROFILE] if pages else [])
+    for name in names:
+        config_manager.add_backend_profile(
+            BackendProfileConfig.from_dict(name, _PROFILES[name]), tenant_id=tenant_id
+        )
+    backend = BackendFactory.create(
+        "vespa",
+        tenant_id,
+        {},
+        config_manager=config_manager,
+        schema_loader=stack_parts["schema_loader"],
+    )
+    backend.schema_registry.deploy_schemas(
+        tenant_id, [_PROFILES[name]["schema_name"] for name in names]
+    )
+    safe = canonical_tenant_id(tenant_id).replace(":", "_")
+    fed = feed_text_documents(
+        backend_client=backend,
+        schema_name=DOCUMENT_SCHEMA,
+        inference_url=stack_parts["pylate_url"],
+        model_name=COLBERT_MODEL,
+        documents=documents,
+        corpus_id=f"{safe}_corpus",
+    )
+    assert (fed.documents_fed, fed.documents_processed, fed.errors) == (
+        len(documents),
+        len(documents),
+        [],
+    )
+    page_ids, filed_ids = [], []
+    if pages:
+        wiki = stack_parts["wiki_managers"](tenant_id)
+        page_ids = [
+            wiki.save_session(
+                query=query,
+                response=response,
+                entities=[],
+                agent_name="summarizer_agent",
+            ).doc_id
+            for query, response in pages
+        ]
+        filed_ids = [
+            wiki.file_answer(
+                query=query,
+                answer=answer,
+                sources=[],
+                agent_name="summarizer_agent",
+            ).doc_id
+            for query, answer in filed
+        ]
+    http_port = stack_parts["http_port"]
+    _wait_for_documents(http_port, f"{DOCUMENT_SCHEMA}_{safe}", len(documents))
+    if pages:
+        # The sessions and the index page the last write rebuilt.
+        _wait_for_documents(
+            http_port, f"{WIKI_SCHEMA}_{safe}", len(pages) + len(filed) + 1
+        )
+    return page_ids, filed_ids
+
+
+@pytest.fixture(scope="module")
+def stack(beside_vespa, services, pylate_server, served_semantic_embedder):
+    from cogniverse_core.adapters import AdapterRegistry
+    from cogniverse_runtime.main import build_wiki_manager_factory
+    from cogniverse_vespa.registry.adapter_store import VespaAdapterStore
+
+    http_port = beside_vespa["http_port"]
+    BackendRegistry.clear_instances()
+    config_manager = ConfigManager(
+        store=VespaConfigStore(backend_url="http://localhost", backend_port=http_port)
+    )
+    config_manager.set_system_config(
+        SystemConfig(
+            backend_url="http://localhost",
+            backend_port=http_port,
+            inference_service_urls={
+                **_SERVICE_URLS,
+                "colbert_pylate": pylate_server,
+                "gliclass": services["router_url"],
+                "gliner": services["gliner_url"],
+            },
+        )
+    )
+    schema_loader = FilesystemSchemaLoader(SCHEMAS_DIR)
+    previous = (tenant_manager._config_manager, tenant_manager._schema_loader)
+    tenant_manager.set_config_manager(config_manager)
+    tenant_manager.set_schema_loader(schema_loader)
+    adapters = AdapterRegistry(
+        store=VespaAdapterStore(backend_url="http://localhost", backend_port=http_port)
+    )
+
+    def resolve_wiki_backend():
+        return BackendRegistry.get_instance().get_ingestion_backend(
+            name="vespa",
+            tenant_id=SYSTEM_TENANT_ID,
+            config={"backend": {"url": "http://localhost", "port": http_port}},
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+        )
+
+    stack_parts = {
+        "http_port": http_port,
+        "config_manager": config_manager,
+        "schema_loader": schema_loader,
+        "pylate_url": pylate_server,
+        "wiki_managers": build_wiki_manager_factory(
+            resolve_wiki_backend,
+            get_config(SYSTEM_TENANT_ID, config_manager),
+            config_manager,
+        ),
+    }
+    try:
+        seeded = {
+            tenant_id: _seed_tenant(
+                stack_parts, tenant_id, documents, tenant_pages, tenant_filed
+            )
+            for tenant_id, documents, tenant_pages, tenant_filed in (
+                (ALPHA, ALPHA_DOCUMENTS, ALPHA_PAGES, ALPHA_FILED),
+                (BETA, BETA_DOCUMENTS, BETA_PAGES, BETA_FILED),
+                (NO_WIKI, NO_WIKI_DOCUMENTS, (), ()),
+            )
+        }
+        for tenant_id in (ALPHA, BETA):
+            _adapter(adapters, tenant_id)
+        yield Stack(
+            http_port=http_port,
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+            adapters=adapters,
+            denseon=served_semantic_embedder,
+            pages={tenant_id: saved for tenant_id, (saved, _) in seeded.items()},
+            filed={tenant_id: filed for tenant_id, (_, filed) in seeded.items()},
+            wiki_managers=stack_parts["wiki_managers"],
+        )
+    finally:
+        tenant_manager.set_config_manager(previous[0])
+        tenant_manager.set_schema_loader(previous[1])
+        BackendRegistry.clear_instances()
+
+
+def _dispatcher(stack: Stack, dispatcher_cls=AgentDispatcher) -> AgentDispatcher:
+    """A dispatcher serving the shipped document, wiki and summarizer agents."""
+    registry = AgentRegistry(tenant_id=ALPHA, config_manager=stack.config_manager)
+    for name in (
+        "gateway_agent",
+        "document_agent",
+        "wiki_search_agent",
+        "summarizer_agent",
+    ):
+        entry = _SHIPPED["agents"][name]
+        registry.register_agent(
+            AgentEndpoint(
+                name=name,
+                url=entry["url"],
+                capabilities=list(entry["capabilities"]),
+                streams_answer_tokens=entry.get("streams_answer_tokens", False),
+            )
+        )
+    dispatcher = dispatcher_cls(
+        agent_registry=registry,
+        config_manager=stack.config_manager,
+        schema_loader=stack.schema_loader,
+    )
+    dispatcher._adapter_resolver = ActiveAdapterResolver(
+        registry_factory=lambda: stack.adapters, ttl_s=0.0
+    )
+    return dispatcher
+
+
+class _RecordingDispatcher(AgentDispatcher):
+    """Records each search it runs: (tenant, source, agent, top_k)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.searches: list = []
+
+    async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+        self.searches.append(
+            (tenant_id, kwargs.get("modality"), kwargs.get("agent_name"), top_k)
+        )
+        return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+    async def _execute_document_search_task(self, query, tenant_id, top_k):
+        self.searches.append((tenant_id, "document", "document_agent", top_k))
+        return await super()._execute_document_search_task(query, tenant_id, top_k)
+
+
+class _StubEncoderService(http.server.BaseHTTPRequestHandler):
+    """Answers every request with ``delay_s`` and then a 503."""
+
+    delay_s = 0.0
+
+    def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        time.sleep(type(self).delay_s)
+        self.send_response(503)
+        self.end_headers()
+        self.wfile.write(b"encoder unavailable")
+
+    def log_message(self, *args):
+        return
+
+
+@contextlib.contextmanager
+def _encoder_service(delay_s: float):
+    handler = type("_Stub", (_StubEncoderService,), {"delay_s": delay_s})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _denseon_at(url: str, served):
+    """The wiki's query embedder served at ``url`` for the block."""
+    semantic_embedder.configure_semantic_embedder_defaults(
+        remote_url=url, model_name=served.model_id
+    )
+    try:
+        yield
+    finally:
+        semantic_embedder.configure_semantic_embedder_defaults(
+            remote_url=served.base_url, model_name=served.model_id
+        )
+        semantic_embedder.reset_semantic_embedder_cache()
+
+
+@contextlib.contextmanager
+def _inference_at(config_manager: ConfigManager, service: str, url: str):
+    """The inference ``service`` served at ``url`` for the block."""
+    original = config_manager.get_system_config()
+    config_manager.set_system_config(
+        dataclasses.replace(
+            original,
+            inference_service_urls={
+                **original.inference_service_urls,
+                service: url,
+            },
+        )
+    )
+    try:
+        yield
+    finally:
+        config_manager.set_system_config(original)
+
+
+def _grounding_budget(monkeypatch, tmp_path: Path, budget_s: float) -> None:
+    """Serve the session's config with ``budget_s`` as the grounding budget."""
+    import os
+
+    source = Path(os.environ["COGNIVERSE_CONFIG"])
+    blob = json.loads(source.read_text())
+    blob[GROUNDING_SEARCH_TIMEOUT_KEY] = budget_s
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(blob))
+    (tmp_path / "schemas").symlink_to(SCHEMAS_DIR, target_is_directory=True)
+    monkeypatch.setenv("COGNIVERSE_CONFIG", str(path))
+
+
+def _wiki_warnings(caplog) -> list:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "cogniverse_runtime.agent_dispatcher"
+        and record.levelno == logging.WARNING
+        and record.getMessage().startswith("Wiki search")
+    ]
+
+
+async def test_a_query_routed_to_documents_also_reads_the_wiki(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    documents = await dispatcher._execute_document_search_task(DOC_QUERY, ALPHA, 10)
+    wiki = await dispatcher._execute_search_task(
+        DOC_QUERY,
+        ALPHA,
+        3,
+        modality="wiki",
+        agent_name="wiki_search_agent",
+        filters=CITABLE_WIKI_FILTERS,
+    )
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+
+    decision, hives, dredging = stack.pages[ALPHA]
+    assert set(reply) == DOCUMENT_REPLY_KEYS | {"wiki"}
+    assert (reply["agent"], reply["gateway"]["routed_to"]) == (
+        "gateway_agent",
+        "document_agent",
+    )
+    assert _doc_ids(reply["results"]) == ["alpha_shot_list", "alpha_dredging"]
+    assert reply["downstream_result"] == documents
+    assert reply["wiki"] == {
+        "agent": "wiki_search_agent",
+        "profile": WIKI_PROFILE,
+        "results": wiki["results"],
+        "results_count": 3,
+    }
+    # The three slots hold the pages saved on purpose: the filed earlier answer
+    # to this query, which matches it best, and the index page are left out.
+    found = _wiki_ids(reply["wiki"]["results"])
+    assert (found[0], sorted(found[1:])) == (decision, sorted([hives, dredging]))
+    assert sorted(dispatcher.searches) == [
+        (ALPHA, "document", "document_agent", 10),
+        (ALPHA, "wiki", "wiki_search_agent", 3),
+    ]
+
+
+async def test_a_wiki_search_held_to_citable_pages_leaves_filed_ones_out_at_any_depth(
+    stack,
+):
+    dispatcher = _dispatcher(stack)
+    (filed,) = stack.filed[ALPHA]
+
+    beside = await dispatcher._search_beside("wiki", DOC_QUERY, ALPHA, 10, None, {})
+    unheld = await dispatcher._execute_search_task(
+        DOC_QUERY, ALPHA, 10, modality="wiki", agent_name="wiki_search_agent"
+    )
+
+    decision, hives, dredging = stack.pages[ALPHA]
+    found = _wiki_ids(beside["results"])
+    assert (found[0], sorted(found[1:])) == (decision, sorted([hives, dredging]))
+    # The same search without the hold finds the filed answer and the index
+    # page too, ranked below every saved page although the filed answer
+    # matches the query best: each origin's tier adds 1000000 to the match.
+    everything = _wiki_ids(unheld["results"])
+    assert (everything[0], sorted(everything[1:3]), everything[3:]) == (
+        decision,
+        sorted([hives, dredging]),
+        [filed, "wiki_index_wikibeside_alpha"],
+    )
+    match = {hit["id"]: hit["score"] % 1_000_000 for hit in unheld["results"]}
+    assert max(match, key=match.get) == filed
+
+
+async def test_a_query_routed_to_the_wiki_searches_it_once(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    wiki = await dispatcher._execute_search_task(
+        WIKI_QUERY, ALPHA, 10, modality="wiki", agent_name="wiki_search_agent"
+    )
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(WIKI_QUERY, {}, ALPHA)
+
+    assert set(reply) == WIKI_REPLY_KEYS
+    assert reply["gateway"]["routed_to"] == "wiki_search_agent"
+    assert dispatcher.searches == [(ALPHA, "wiki", "wiki_search_agent", 10)]
+    assert reply["results"] == wiki["results"]
+    # A query routed to the wiki finds every page: the pages saved on purpose
+    # first, then the filed answer, then the index page.
+    decision, hives, dredging = stack.pages[ALPHA]
+    found = _wiki_ids(reply["results"])
+    assert (found[0], sorted(found[1:3]), found[3:]) == (
+        hives,
+        sorted([decision, dredging]),
+        [*stack.filed[ALPHA], "wiki_index_wikibeside_alpha"],
+    )
+
+
+async def test_a_tenant_without_a_wiki_gets_the_routed_reply_alone(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    documents = await dispatcher._execute_document_search_task(DOC_QUERY, NO_WIKI, 10)
+    dispatcher.searches.clear()
+
+    reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, NO_WIKI)
+
+    assert set(reply) == DOCUMENT_REPLY_KEYS
+    assert (reply["gateway"]["router_decision"], reply["gateway"]["routed_to"]) == (
+        "single_source",
+        "document_agent",
+    )
+    assert dispatcher.searches == [(NO_WIKI, "document", "document_agent", 10)]
+    assert _doc_ids(reply["results"]) == ["nowiki_shot_list", "nowiki_dredging"]
+    assert reply["downstream_result"] == documents
+
+
+async def test_a_failed_wiki_search_is_named_beside_the_routed_hits(stack, caplog):
+    dispatcher = _dispatcher(stack)
+    documents = await dispatcher._execute_document_search_task(DOC_QUERY, ALPHA, 10)
+
+    with _encoder_service(delay_s=0.0) as stub, _denseon_at(stub, stack.denseon):
+        reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+
+    reason = (
+        "wiki search failed: EncoderUnavailableError: Query encoder for profile "
+        f"'{WIKI_PROFILE}' is unavailable — local encoder did not serve the "
+        "request: HTTPError"
+    )
+    assert reply["wiki"] == {"degraded": reason}
+    assert set(reply) == DOCUMENT_REPLY_KEYS | {"wiki"}
+    assert _doc_ids(reply["results"]) == ["alpha_shot_list", "alpha_dredging"]
+    assert reply["downstream_result"] == documents
+    assert _wiki_warnings(caplog) == [
+        f"Wiki search beside the routed source degraded for tenant {ALPHA}: {reason}"
+    ]
+
+
+async def test_a_wiki_search_past_its_budget_is_named_and_left_behind(
+    stack, monkeypatch, tmp_path
+):
+    budget_s = 2.0
+    _grounding_budget(monkeypatch, tmp_path, budget_s)
+    dispatcher = _dispatcher(stack)
+    documents = await dispatcher._execute_document_search_task(DOC_QUERY, ALPHA, 10)
+
+    with (
+        _encoder_service(delay_s=budget_s + 2.0) as stub,
+        _denseon_at(stub, stack.denseon),
+    ):
+        started = time.perf_counter()
+        reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+        elapsed = time.perf_counter() - started
+
+    assert reply["wiki"] == {"degraded": "wiki search timed out after 2 s"}
+    assert _doc_ids(reply["results"]) == ["alpha_shot_list", "alpha_dredging"]
+    assert reply["downstream_result"] == documents
+    assert budget_s <= elapsed < budget_s + 1.5, (
+        f"a {budget_s}s wiki budget returned in {elapsed:.2f}s"
+    )
+
+
+async def test_a_failed_routed_search_raises_and_cancels_the_wiki_search(stack):
+    hold_s = 20.0
+    entered = asyncio.Event()
+    outcomes = []
+
+    class _HeldWikiDispatcher(AgentDispatcher):
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            entered.set()
+            try:
+                await asyncio.sleep(hold_s)
+            except asyncio.CancelledError:
+                outcomes.append("cancelled")
+                raise
+            outcomes.append("finished")
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+        async def _execute_downstream_agent(self, *args, **kwargs):
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            return await super()._execute_downstream_agent(*args, **kwargs)
+
+    dead = f"http://127.0.0.1:{_free_port()}"
+    with _inference_at(stack.config_manager, "colbert_pylate", dead):
+        dispatcher = _dispatcher(stack, _HeldWikiDispatcher)
+        started = time.perf_counter()
+        with pytest.raises(InferenceServiceUnavailableError) as raised:
+            await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+        elapsed = time.perf_counter() - started
+
+    assert (raised.value.service, str(raised.value)) == (
+        "colbert_pooling",
+        f"remote ColBERT pooling sidecar unreachable for model {COLBERT_MODEL!r} "
+        f"at {dead}",
+    )
+    assert outcomes == ["cancelled"]
+    assert elapsed < hold_s
+
+
+async def test_a_config_store_outage_fails_the_call_before_any_search(stack):
+    dispatcher = _dispatcher(stack, _RecordingDispatcher)
+    # Builds the tenant's gateway and rails, so the next call's first store
+    # read is whether the tenant serves a wiki.
+    await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+    dispatcher.searches.clear()
+    dead_port = _free_port()
+    dispatcher._config_manager = ConfigManager(
+        store=VespaConfigStore(backend_url="http://127.0.0.1", backend_port=dead_port)
+    )
+
+    with pytest.raises(ConfigStoreUnavailableError) as raised:
+        await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+
+    message = str(raised.value)
+    assert message.startswith(
+        "Failed to read Vespa config visit after 5 attempts over "
+    ), message
+    assert (
+        f"ConnectionError: HTTPConnectionPool(host='127.0.0.1', port={dead_port}): "
+        "Max retries exceeded with url: /document/v1/config_metadata/"
+        "config_metadata/docid/?wantedDocumentCount=1000&selection="
+        "config_metadata.tenant_id+%3D%3D+%22wikibeside%3Aalpha%22+and+"
+        "config_metadata.scope+%3D%3D+%22backend%22"
+    ) in message
+    assert dispatcher.searches == []
+
+
+async def test_the_routed_search_and_the_wiki_search_run_together(stack):
+    delay_s = 2.0
+    barrier = asyncio.Barrier(2)
+    met = []
+
+    class _PairedDispatcher(AgentDispatcher):
+        armed = False
+
+        async def _meet(self, leg: str) -> None:
+            if self.armed:
+                await asyncio.wait_for(barrier.wait(), timeout=10)
+                met.append(leg)
+                await asyncio.sleep(delay_s)
+
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            await self._meet("wiki")
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+        async def _execute_downstream_agent(self, *args, **kwargs):
+            await self._meet("routed")
+            return await super()._execute_downstream_agent(*args, **kwargs)
+
+    dispatcher = _dispatcher(stack, _PairedDispatcher)
+    # Builds the tenant's gateway and search agents before the legs are timed.
+    warm = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+    dispatcher.armed = True
+
+    started = time.perf_counter()
+    reply = await dispatcher._execute_gateway_task(DOC_QUERY, {}, ALPHA)
+    elapsed = time.perf_counter() - started
+
+    assert sorted(met) == ["routed", "wiki"]
+    assert delay_s <= elapsed < 2 * delay_s, (
+        f"two legs each held {delay_s}s returned in {elapsed:.2f}s"
+    )
+    assert (_doc_ids(reply["results"]), reply["wiki"]) == (
+        ["alpha_shot_list", "alpha_dredging"],
+        warm["wiki"],
+    )
+
+
+async def test_concurrent_gateway_calls_each_read_their_own_tenants_wiki(stack):
+    per_tenant = 4
+    barrier = asyncio.Barrier(2 * per_tenant)
+
+    class _AllInFlightDispatcher(AgentDispatcher):
+        armed = False
+
+        async def _execute_search_task(self, query, tenant_id, top_k, **kwargs):
+            if self.armed:
+                await asyncio.wait_for(barrier.wait(), timeout=30)
+            return await super()._execute_search_task(query, tenant_id, top_k, **kwargs)
+
+    dispatcher = _dispatcher(stack, _AllInFlightDispatcher)
+    alone = {}
+    for tenant_id in (ALPHA, BETA):
+        documents = await dispatcher._execute_document_search_task(
+            DOC_QUERY, tenant_id, 10
+        )
+        wiki = await dispatcher._execute_search_task(
+            DOC_QUERY,
+            tenant_id,
+            3,
+            modality="wiki",
+            agent_name="wiki_search_agent",
+            filters=CITABLE_WIKI_FILTERS,
+        )
+        alone[tenant_id] = (_doc_ids(documents["results"]), _wiki_ids(wiki["results"]))
+    dispatcher.armed = True
+
+    tenants = [ALPHA, BETA] * per_tenant
+    replies = await asyncio.gather(
+        *(
+            dispatcher._execute_gateway_task(DOC_QUERY, {}, tenant_id)
+            for tenant_id in tenants
+        )
+    )
+
+    assert [
+        (_doc_ids(reply["results"]), _wiki_ids(reply["wiki"]["results"]))
+        for reply in replies
+    ] == [alone[tenant_id] for tenant_id in tenants]
+    alpha_decision, alpha_hives, alpha_dredging = stack.pages[ALPHA]
+    beta_poster, beta_tides = stack.pages[BETA]
+    assert (sorted(alone[ALPHA][0]), alone[ALPHA][1][0]) == (
+        ["alpha_dredging", "alpha_shot_list"],
+        alpha_decision,
+    )
+    assert sorted(alone[BETA][0]) == ["beta_poster_brief", "beta_tide_table"]
+    assert sorted(alone[BETA][1]) == sorted([beta_poster, beta_tides])
+
+
+async def test_a_summary_for_a_wiki_tenant_grounds_on_the_routed_source_and_the_wiki(
+    stack, ensure_served_llms
+):
+    from cogniverse_runtime.main import preload_served_context_windows
+    from tests.fixtures.llm import wait_for_test_lm_to_answer
+
+    wait_for_test_lm_to_answer()
+    preload_served_context_windows(
+        get_config(
+            tenant_id=ALPHA, config_manager=stack.config_manager
+        ).get_llm_config(),
+        stack.config_manager.get_system_config().inference_service_urls,
+    )
+    dispatcher = _dispatcher(stack)
+
+    reply = await dispatcher._execute_gateway_task(SUMMARY_QUERY, {}, ALPHA)
+
+    assert set(reply) == SUMMARY_REPLY_KEYS
+    assert (
+        reply["gateway"]["complexity"],
+        reply["gateway"]["generation_type"],
+        reply["gateway"]["routed_to"],
+    ) == ("simple", "summary", "summarizer_agent")
+    grounding = reply["grounding"]
+    assert (
+        grounding["modalities"],
+        grounding["profiles"],
+        grounding["degraded_profiles"],
+        grounding["undeployed_profiles"],
+        grounding["result_count"],
+    ) == (
+        ["document", "wiki"],
+        [DOCUMENT_PROFILE, WIKI_PROFILE],
+        [],
+        [],
+        # Every document window, and every wiki session with the index page.
+        len(ALPHA_DOCUMENTS) + len(ALPHA_PAGES) + len(ALPHA_FILED) + 1,
+    )
+
+
+# Three prior exchanges put the dispatch at turn 4, the wiki's auto-file
+# threshold for an agent that is not on its always-file list.
+PRIOR_TURNS = (
+    ("which hive frames need replacing", "Frames 3 and 7 need replacing."),
+    ("when is the next hive inspection", "The next inspection is on Thursday."),
+    ("who keeps the apiary log", "The beekeeper on duty keeps the apiary log."),
+)
+
+
+def _wait_feedable(http_port: int, schema: str) -> None:
+    """Block until ``schema`` accepts document reads (activation finished)."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            response = requests.get(
+                f"http://localhost:{http_port}/document/v1/{schema}/{schema}"
+                "/docid/__readiness__",
+                timeout=5,
+            )
+            if response.status_code in (200, 404):
+                return
+        except requests.RequestException:
+            pass
+        if time.monotonic() > deadline:
+            pytest.fail(f"{schema} did not become feedable within 60s")
+        time.sleep(1)
+
+
+async def test_a_listed_reply_is_not_filed_and_the_turn_keeps_the_wiki_section(
+    stack, conversation_ledger, ensure_served_llms, monkeypatch
+):
+    from cogniverse_core.memory.manager import (
+        Mem0MemoryManager,
+        affirm_memory_profile,
+    )
+    from cogniverse_runtime.routers import wiki as wiki_router
+    from tests.fixtures.llm import make_dspy_lm, wait_for_test_lm_to_answer
+
+    wait_for_test_lm_to_answer()
+    dspy.configure(lm=make_dspy_lm())
+    # Conversation turns are written with infer=False and read back by
+    # filter, so the store never calls its LM; its endpoint is a closed port.
+    # The runtime affirms the memory profile at startup.
+    affirm_memory_profile(stack.config_manager)
+    memory = Mem0MemoryManager(tenant_id=ALPHA)
+    memory.initialize(
+        backend_host="http://localhost",
+        backend_port=stack.http_port,
+        backend_config_port=stack.http_port + 10991,
+        llm_model="openai/no-llm",
+        embedding_model=stack.denseon.model_id,
+        llm_base_url=f"http://127.0.0.1:{_free_port()}/v1",
+        embedder_base_url=stack.denseon.base_url,
+        config_manager=stack.config_manager,
+        schema_loader=stack.schema_loader,
+        auto_create_schema=True,
+    )
+    safe = canonical_tenant_id(ALPHA).replace(":", "_")
+    for schema in (f"agent_memories_{safe}", f"provenance_{safe}"):
+        _wait_feedable(stack.http_port, schema)
+    conversations = ConversationStore(memory, ALPHA)
+    monkeypatch.setattr(wiki_router, "_wiki_manager_factory", stack.wiki_managers)
+    dispatcher = _dispatcher(stack)
+    dispatcher.set_conversation_ledger(conversation_ledger)
+    dispatcher._conversation_store_factory = lambda tenant_id: conversations
+    context_id = f"wiki-beside-{uuid.uuid4().hex}"
+    for query, answer in PRIOR_TURNS:
+        await (
+            await dispatcher.record_conversation_turn(
+                ALPHA, context_id, query, {"answer": answer}
+            )
+        )
+    wiki = stack.wiki_managers(ALPHA)
+    filed = []
+    try:
+        reply = await dispatcher.dispatch(
+            "gateway_agent",
+            DOC_QUERY,
+            context={"tenant_id": ALPHA, "context_id": context_id},
+        )
+        while dispatcher._background_tasks:
+            await asyncio.gather(*list(dispatcher._background_tasks))
+        assert await dispatcher.drain_conversation_saves() is True
+
+        deadline = time.monotonic() + 30
+        while True:
+            filed = [
+                page
+                for page in wiki._list_pages()
+                if page.get("page_type") == "session"
+                and page.get("agent_used") == "gateway_agent"
+            ]
+            turns = conversations.get_history(context_id, max_turns=None)
+            if len(turns) == 2 * len(PRIOR_TURNS) + 2:
+                break
+            if time.monotonic() > deadline:
+                break
+            await asyncio.sleep(0.5)
+    finally:
+        for page in filed:
+            wiki.delete_page(page["doc_id"])
+        Mem0MemoryManager._instances.clear()
+
+    routed_answer = extract_answer_text(reply["downstream_result"])
+    head, separator, section = reply["answer"].partition("\n\nFrom the wiki:\n")
+    assert (head, separator) == (routed_answer, "\n\nFrom the wiki:\n")
+    assert [line.split(": ", 1)[0] for line in section.split("\n")] == [
+        f"- {hit['metadata']['title']}" for hit in reply["wiki"]["results"]
+    ]
+    # The reply lists what it found and writes no answer, so nothing is filed.
+    assert "written" not in reply
+    assert filed == []
+    assert turns[-2:] == [
+        {"role": "user", "content": DOC_QUERY},
+        {"role": "assistant", "content": reply["answer"]},
+    ]

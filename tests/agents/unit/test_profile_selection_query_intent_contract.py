@@ -35,14 +35,14 @@ EXPECTED_PROFILE_QUERY_INTENTS = (
 
 
 def _profile_selection_example_profiles() -> dict[str, str]:
-    from cogniverse_agents.profile_selection_agent import (
-        tenant_usable_profile_names,
-    )
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import (
         BackendProfileConfig,
         SystemConfig,
         profile_embedding_service,
+    )
+    from cogniverse_synthetic.utils.profile_servability import (
+        tenant_usable_profile_names,
     )
     from tests.utils.memory_store import (
         InMemoryConfigStore,
@@ -61,6 +61,7 @@ def _profile_selection_example_profiles() -> dict[str, str]:
             profile_type="video",
             embedding_type="single_vector",
             model_loader="embeddinggemma2",
+            modalities=("video", "audio"),
         ).to_dict(),
     )
     config_manager = ConfigManager(store=InMemoryConfigStore())

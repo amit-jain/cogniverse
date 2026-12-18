@@ -5,6 +5,7 @@
        runtime's imagesByBackend so the workflow always matches the
        runtime's torch wheel variant. Falls back to the legacy
        runtime.image block when imagesByBackend isn't populated. */}}
+{{- $teacherOnDemand := include "cogniverse.inferenceOnDemand" .Values.inference.vllm_llm_teacher }}
 {{- $workflowBackend := default "cuda" .Values.runtime.backend }}
 {{- $workflowImage := .Values.runtime.image }}
 {{- if .Values.runtime.imagesByBackend }}
@@ -101,10 +102,82 @@ spec:
           type: Directory
       {{- end }}
 {{- end }}
+{{- if or $teacherOnDemand (include "cogniverse.gpuRunEnabled" .) }}
+---
+# Restores serving left paused by a lease run that was deleted before its
+# exit handler ran.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: {{ $fullName }}-serving-pause-reaper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: optimization
+spec:
+  schedule: {{ .Values.argo.optimization.servingPauseReaper.schedule | quote }}
+  timezone: "UTC"
+  concurrencyPolicy: "Forbid"
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    entrypoint: reap
+    serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
+    volumes:
+    - name: config
+      configMap:
+        name: {{ $fullName }}-config
+    {{- if .Values.devMode.enabled }}
+    - name: src-libs
+      hostPath:
+        path: {{ .Values.devMode.hostPath }}/libs
+        type: Directory
+    - name: src-scripts
+      hostPath:
+        path: {{ .Values.devMode.hostPath }}/scripts
+        type: Directory
+    {{- end }}
+    templates:
+    - name: reap
+      steps:
+      - - name: restore-recorded-pause
+          templateRef:
+            name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+            template: restore-recorded-pause
+{{- end }}
+{{- if include "cogniverse.gpuRunEnabled" . }}
+---
+# Weekly router-adapter training: the shared optimization runner's GPU run
+# (pause serving, train in the trainer image, restore) for one tenant.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: {{ $fullName }}-router-adapter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: optimization
+spec:
+  schedule: {{ .Values.argo.optimization.gpuRun.schedule | quote }}
+  timezone: "UTC"
+  concurrencyPolicy: "Forbid"
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    workflowTemplateRef:
+      name: {{ include "cogniverse.optimizationWorkflowTemplateName" . }}
+    arguments:
+      parameters:
+      - name: mode
+        value: router-adapter
+      - name: tenant-id
+        value: {{ .Values.runtime.qualityMonitor.tenantId | default "default" | quote }}
+{{- end }}
 {{- if .Values.argo.optimization.agentOptimization.enabled }}
 ---
-# Weekly agent optimization — runs all DSPy-based optimizers in parallel,
-# then workflow optimizer, then restarts runtime to pick up new artifacts.
+# Weekly agent optimization — derives the profile labels, runs the DSPy
+# optimizers with the teacher, restores serving, runs the workflow optimizer,
+# then restarts runtime to pick up new artifacts.
 apiVersion: argoproj.io/v1alpha1
 kind: CronWorkflow
 metadata:
@@ -121,6 +194,9 @@ spec:
   failedJobsHistoryLimit: 3
   workflowSpec:
     entrypoint: optimize-all-agents
+    {{- if $teacherOnDemand }}
+    onExit: restore-serving
+    {{- end }}
     arguments:
       parameters:
       - name: tenant-id
@@ -147,7 +223,80 @@ spec:
     templates:
     - name: optimize-all-agents
       steps:
-      # Step 1: Run all DSPy-based optimizers in parallel
+      - - name: profile-ground-truth
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: check-profile-ground-truth
+          arguments:
+            parameters:
+            - name: tenant-id
+              value: "{{`{{workflow.parameters.tenant-id}}`}}"
+      # Profile labels come from searching the ground truth, so they are
+      # derived before the teacher run stops the query encoders. Without an
+      # uploaded ground truth Argo omits the profile steps, so the run records
+      # them as skipped instead of succeeding on no work.
+      - - name: profile-labels
+          when: "{{`{{steps.profile-ground-truth.outputs.result}}`}} == present"
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: run-optimizer
+          arguments:
+            parameters:
+            - name: mode
+              value: profile
+            - name: tenant-id
+              value: "{{`{{workflow.parameters.tenant-id}}`}}"
+            - name: lookback-hours
+              value: "48"
+            - name: stage
+              value: labels
+      - - name: train-agents
+          template: train-agents
+          arguments:
+            parameters:
+            - name: profile-ground-truth
+              value: "{{`{{steps.profile-ground-truth.outputs.result}}`}}"
+      {{- if $teacherOnDemand }}
+      - - name: restore-serving
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: restore-serving
+      {{- end }}
+      # Workflow optimization depends on the agent artifacts and needs no
+      # teacher.
+      - - name: workflow
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: run-optimizer
+          arguments:
+            parameters:
+            - name: mode
+              value: workflow
+            - name: tenant-id
+              value: "{{`{{workflow.parameters.tenant-id}}`}}"
+            - name: lookback-hours
+              value: "48"
+      # Restart runtime to pick up new artifacts
+      - - name: restart-runtime
+          template: restart-deployment
+    - name: train-agents
+      inputs:
+        parameters:
+        - name: profile-ground-truth
+      {{- if $teacherOnDemand }}
+      # entity-extraction, simba and profile call the teacher: the run holds
+      # it from making room until the optimizers exit.
+      synchronization:
+        mutex:
+          name: {{ include "cogniverse.teacherMutexName" . }}
+      {{- end }}
+      steps:
+      {{- if $teacherOnDemand }}
+      - - name: make-room
+          templateRef:
+            name: {{ $fullName }}-optimization-runner
+            template: make-room-for-teacher
+      {{- end }}
       - - name: gateway-thresholds
           templateRef:
             name: {{ $fullName }}-optimization-runner
@@ -189,19 +338,8 @@ spec:
             # tighter feedback so 48h is the right scope for them.
             - name: lookback-hours
               value: "168"
-        - name: profile-ground-truth
-          templateRef:
-            name: {{ $fullName }}-optimization-runner
-            template: check-profile-ground-truth
-          arguments:
-            parameters:
-            - name: tenant-id
-              value: "{{`{{workflow.parameters.tenant-id}}`}}"
-      # Step 2: Profile selection, only for a tenant that uploaded a ground
-      # truth. Without one Argo omits the step, so the run records it as
-      # skipped instead of succeeding on no work or failing on absent input.
       - - name: profile
-          when: "{{`{{steps.profile-ground-truth.outputs.result}}`}} == present"
+          when: "{{`{{inputs.parameters.profile-ground-truth}}`}} == present"
           templateRef:
             name: {{ $fullName }}-optimization-runner
             template: run-optimizer
@@ -213,30 +351,20 @@ spec:
               value: "{{`{{workflow.parameters.tenant-id}}`}}"
             - name: lookback-hours
               value: "48"
-      # Step 3: Workflow optimization (depends on agent artifacts)
-      - - name: workflow
+    {{- if $teacherOnDemand }}
+    # Every run restores again on exit: one stopped between its steps skips
+    # its own restore and still ends Succeeded. Each restore step is
+    # idempotent, and the mutex keeps it off a run that is still training.
+    - name: restore-serving
+      steps:
+      - - name: restore-serving
           templateRef:
             name: {{ $fullName }}-optimization-runner
-            template: run-optimizer
-          arguments:
-            parameters:
-            - name: mode
-              value: workflow
-            - name: tenant-id
-              value: "{{`{{workflow.parameters.tenant-id}}`}}"
-            - name: lookback-hours
-              value: "48"
-      # Step 4: Restart runtime to pick up new artifacts
-      - - name: restart-runtime
-          template: restart-deployment
-
+            template: restore-serving
+    {{- end }}
     - name: restart-deployment
-      # bitnami/kubectl stopped publishing versioned tags on Docker Hub
-      # (only :latest + manifest signatures remain), so the previous
-      # :1.33 image never pulled. rancher/kubectl publishes stable
-      # v1.33.x tags — keep us on the same kubectl minor as the cluster.
       container:
-        image: rancher/kubectl:v1.33.9
+        image: {{ .Values.argo.kubectlImage | quote }}
         command: ["kubectl"]
         args:
           - "rollout"
@@ -373,14 +501,14 @@ spec:
 {{ include "cogniverse.inferenceApiKeyEnv" . | nindent 10 }}
         - name: LLM_ENDPOINT
           value: {{ include "cogniverse.primaryLLMEndpoint" . | quote }}
-        - name: LLM_ENGINE
-          value: {{ .Values.llm.engine | quote }}
         - name: LLM_MODEL
-          value: {{ .Values.llm.model | quote }}
+          value: {{ include "cogniverse.primaryLLMModelBare" . | quote }}
+        # The optimizer CLI's synthetic mode: measured peak 0.395 GiB, 0.51
+        # cores; requested as the run-optimizer step is.
         resources:
           requests:
-            cpu: "2"
-            memory: "4Gi"
+            cpu: "1"
+            memory: "768Mi"
           limits:
             cpu: "4"
             memory: "8Gi"
@@ -407,6 +535,66 @@ spec:
       - name: src-scripts
         hostPath:
           path: {{ .Values.devMode.hostPath }}/scripts
+          type: Directory
+      {{- end }}
+{{- end }}
+{{- if .Values.argo.optimization.questionBank.enabled }}
+---
+# Daily question bank: one day's slice of the monitored tenant's bank sent
+# through the gateway, one question at a time.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: {{ $fullName }}-question-bank
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cogniverse.labels" . | nindent 4 }}
+    app.kubernetes.io/component: optimization
+spec:
+  schedule: {{ .Values.argo.optimization.questionBank.schedule | quote }}
+  timezone: "UTC"
+  concurrencyPolicy: "Forbid"
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    entrypoint: question-bank
+    serviceAccountName: {{ include "cogniverse.serviceAccountName" . }}
+    templates:
+    - name: question-bank
+      container:
+        image: "{{ $workflowImage.repository }}:{{ $workflowImage.tag }}"
+        imagePullPolicy: {{ $workflowImage.pullPolicy }}
+        command: ["python", "-m", "cogniverse_runtime.question_bank_cli"]
+        args:
+          - "--tenant-id"
+          - {{ .Values.runtime.qualityMonitor.tenantId | default "default" | quote }}
+          - "--runtime-url"
+          - "http://{{ $fullName }}-runtime:{{ .Values.runtime.service.port }}"
+          - "--phoenix-url"
+          - "http://{{ $fullName }}-phoenix:{{ .Values.phoenix.service.port }}"
+          - "--phoenix-grpc"
+          - "{{ $fullName }}-phoenix:4317"
+          - "--count"
+          - {{ .Values.argo.optimization.questionBank.questionsPerDay | quote }}
+          - "--timeout"
+          - {{ .Values.argo.optimization.questionBank.timeoutSeconds | quote }}
+        resources:
+          requests:
+            cpu: 100m
+            memory: "512Mi"
+          limits:
+            cpu: "1"
+            memory: "1Gi"
+        {{- if .Values.devMode.enabled }}
+        volumeMounts:
+        - name: src-libs
+          mountPath: /app/libs
+        {{- end }}
+      {{- if .Values.devMode.enabled }}
+      volumes:
+      - name: src-libs
+        hostPath:
+          path: {{ .Values.devMode.hostPath }}/libs
           type: Directory
       {{- end }}
 {{- end }}
@@ -453,7 +641,7 @@ spec:
           - "--llm-model"
           # Use the BARE model id (no ``openai/`` prefix) because
           # quality_monitor_cli posts directly to /v1/chat/completions
-          # via httpx; vLLM/Ollama match against the served model name
+          # via httpx; vLLM matches against the served model name
           # which is ``google/gemma-4-e4b-it``, NOT the DSPy/litellm
           # provider-routed form ``openai/google/gemma-4-e4b-it``
           # that the prefixed helper returns.
@@ -872,6 +1060,32 @@ rules:
 - apiGroups: ["apps"]
   resources: ["deployments"]
   verbs: ["get", "patch"]
+{{- $teacherRunScales := list }}
+{{- if $teacherOnDemand }}
+{{- $teacherRunScales = append $teacherRunScales (printf "%s-vllm-llm-teacher" $fullName) }}
+{{- end }}
+{{- if or $teacherOnDemand (include "cogniverse.gpuRunEnabled" .) }}
+{{- range (include "cogniverse.teacherRunPauses" . | fromJsonArray) }}
+{{- $teacherRunScales = append $teacherRunScales .deployment }}
+{{- end }}
+{{- end }}
+{{- if $teacherRunScales }}
+# A teacher run scales the on-demand teacher and the services it stops for
+# room, a GPU run the services it stops, and nothing else.
+- apiGroups: ["apps"]
+  resources: ["deployments/scale"]
+  resourceNames: {{ toJson $teacherRunScales }}
+  verbs: ["get", "patch"]
+# ``kubectl rollout status`` watches each one it started until it is ready,
+# and ``kubectl wait --for=delete`` each stopped one's pods until they exit.
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  resourceNames: {{ toJson $teacherRunScales }}
+  verbs: ["list", "watch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

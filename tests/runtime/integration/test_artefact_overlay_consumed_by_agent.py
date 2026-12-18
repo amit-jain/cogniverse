@@ -277,6 +277,7 @@ class TestServedAgentModulesAreOverlayReachable:
     """
 
     def test_every_serve_target_predictor_is_overlay_reachable(self):
+        from cogniverse_agents.cited_answer_agent import CitedAnswerModule
         from cogniverse_agents.detailed_report_agent import ReportGenerationModule
         from cogniverse_agents.search_agent import SearchOptimizationModule
         from cogniverse_agents.summarizer_agent import SummarizationModule
@@ -288,6 +289,7 @@ class TestServedAgentModulesAreOverlayReachable:
             "search_agent": SearchOptimizationModule,
             "summarizer_agent": SummarizationModule,
             "detailed_report_agent": ReportGenerationModule,
+            "cited_answer_agent": CitedAnswerModule,
         }
 
         for _mode, (served_agent, predictor_attr) in _SERVE_TARGET.items():

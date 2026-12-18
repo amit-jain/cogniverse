@@ -175,8 +175,11 @@ class Backend(IngestionBackend, SearchBackend):
     # get_document(document_id) -> Optional[Document]
     # batch_get_documents(document_ids) -> List[Optional[Document]]
     # get_statistics() -> Dict[str, Any]
+    # count_sources(profile, tenant_id) -> int
     # health_check() -> bool
     # get_embedding_requirements(schema_name) -> Dict[str, Any]
+    # iter_documents(schema=None, fields=None, filters=None,
+    #                max_documents=None) -> Iterator[Dict[str, Any]]
     # export_embeddings(schema=None, max_documents=None, filters=None,
     #                   include_embeddings=True) -> List[Dict[str, Any]]
 
@@ -776,9 +779,11 @@ cogniverse_sdk/
 - `get_document(document_id)`: Retrieve a document by ID
 - `batch_get_documents(document_ids)`: Retrieve multiple documents by ID
 - `get_statistics()`: Get search backend statistics
+- `count_sources(profile, tenant_id)`: Count the distinct sources the tenant holds in the profile's index (one per video, image or document, however many segments it was indexed as); raises `SchemaNotDeployedError` for a schema the tenant has not deployed
 - `health_check()`: Check backend health
 - `get_embedding_requirements(schema_name)`: Get embedding requirements for schema
-- `export_embeddings(schema=None, max_documents=None, filters=None, include_embeddings=True)`: Read up to `max_documents` documents of a deployed schema, each as its `id` and stored fields (embeddings included unless `include_embeddings` is False); raises when the backend cannot be read
+- `iter_documents(schema=None, fields=None, filters=None, max_documents=None)`: Yield up to `max_documents` documents of a deployed schema one at a time, each as its `id` and stored fields (only `fields` when given), holding only the documents in hand; raises `RuntimeError` when the backend cannot be read in full, so documents already yielded are never the whole read
+- `export_embeddings(schema=None, max_documents=None, filters=None, include_embeddings=True)`: Read up to `max_documents` documents of a deployed schema into one list, each as its `id` and stored fields (tensor fields left out when `include_embeddings` is False); raises when the backend cannot be read
 
 **Methods (IngestionBackend):**
 
@@ -1059,6 +1064,11 @@ result_dict = result.to_dict()
 # }
 ```
 
+`HIT_TEXT_FIELDS` names every text field a shipped schema returns on a hit
+(`segment_description`, `audio_transcript`, `full_text`, `image_description`,
+`source_code`, `content`), in the order an answer reads them; the dispatcher's
+answer context and the orchestrator's evidence read a hit's text through it.
+
 `source_title_key(title)` returns the key golden evaluation sets name a source
 by: the title's basename without its file extension (`v_-uJnucdW6DY.mp4` →
 `v_-uJnucdW6DY`; a non-alphabetic suffix such as `clip.2024` is kept).
@@ -1207,7 +1217,7 @@ strategies = schema_loader.load_ranking_strategies()
 ```python
 from cogniverse_sdk.interfaces.backend import SearchBackend
 from cogniverse_sdk.document import Document, ContentType, SearchResult
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 class MyCustomSearchBackend(SearchBackend):
     """Custom search backend implementation (simplified example)"""
@@ -1243,6 +1253,10 @@ class MyCustomSearchBackend(SearchBackend):
         """Get backend statistics"""
         return {"document_count": len(self.documents)}
 
+    def count_sources(self, profile: str, tenant_id: str) -> int:
+        """Distinct sources the tenant holds in the profile's index"""
+        return len({doc.metadata.get("source_id", doc.id) for doc in self.documents.values()})
+
     def health_check(self) -> bool:
         """Check backend health"""
         return self.endpoint is not None
@@ -1251,13 +1265,18 @@ class MyCustomSearchBackend(SearchBackend):
         """Get embedding requirements for schema"""
         return {"dimension": 768, "type": "float"}
 
+    def iter_documents(
+        self, schema=None, fields=None, filters=None, max_documents=None
+    ) -> Iterator[Dict[str, Any]]:
+        """Yield documents one at a time with their stored fields"""
+        for doc_id, doc in list(self.documents.items())[:max_documents]:
+            yield {"id": doc_id, "title": doc.title}
+
     def export_embeddings(
         self, schema=None, max_documents=None, filters=None, include_embeddings=True
     ) -> List[Dict[str, Any]]:
         """Read documents with their stored fields"""
-        return [{"id": doc_id, **doc} for doc_id, doc in self.documents.items()][
-            :max_documents
-        ]
+        return list(self.iter_documents(schema, None, filters, max_documents))
 
 # Usage
 backend = MyCustomSearchBackend()

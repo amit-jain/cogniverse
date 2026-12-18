@@ -245,7 +245,7 @@ class TraceToInstructionConverter:
         logger.info(f"Found {len(annotations_df)} annotations")
 
         # 3. Filter for approved annotations only (for supervised fine-tuning)
-        approved_annotations = self._filter_approved(annotations_df)
+        approved_annotations = self._filter_approved(annotations_df, agent_type)
         logger.info(f"Found {len(approved_annotations)} approved annotations")
 
         if len(approved_annotations) < min_annotations:
@@ -303,12 +303,15 @@ class TraceToInstructionConverter:
         mask = spans_df["name"].str.lower().str.contains("|".join(keywords), na=False)
         return spans_df[mask].copy()
 
-    def _filter_approved(self, annotations_df: pd.DataFrame) -> pd.DataFrame:
+    def _filter_approved(
+        self, annotations_df: pd.DataFrame, agent_type: str
+    ) -> pd.DataFrame:
         """
         Filter for approved annotations.
 
         Args:
             annotations_df: All annotations
+            agent_type: Agent whose review annotations give the verdict
 
         Returns:
             DataFrame with approved annotations only
@@ -319,6 +322,7 @@ class TraceToInstructionConverter:
         classifications = annotations_df.apply(
             classify_preference_annotation,
             axis=1,
+            agent_type=agent_type,
         )
         return annotations_df[classifications == "approved"].copy()
 

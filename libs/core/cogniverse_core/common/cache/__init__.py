@@ -11,7 +11,13 @@ from .backends.s3 import (
     configured_s3_backend_defaults,
 )
 from .backends.structured_filesystem import StructuredFilesystemBackend
-from .base import BackendConfig, CacheBackend, CacheConfig, CacheManager
+from .base import (
+    BackendConfig,
+    CacheBackend,
+    CacheBackendError,
+    CacheConfig,
+    CacheManager,
+)
 from .pipeline_cache import PipelineArtifactCache
 from .registry import CacheBackendRegistry
 
@@ -40,6 +46,7 @@ def require_s3_cache_backend_defaults(
 
 __all__ = [
     "CacheBackend",
+    "CacheBackendError",
     "CacheConfig",
     "CacheManager",
     "BackendConfig",

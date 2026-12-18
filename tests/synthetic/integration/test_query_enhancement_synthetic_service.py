@@ -315,10 +315,10 @@ async def test_service_reports_dropped_candidate_reason_in_metadata_and_logs(
 @pytest.mark.asyncio
 async def test_real_lm_query_agent_labels_grounded_terms(
     qe_service,
-    ensure_host_ollama,
+    ensure_served_llms,
     dspy_test_lm,
 ):
-    _ = ensure_host_ollama
+    _ = ensure_served_llms
     agent = QueryEnhancementAgent(deps=QueryEnhancementDeps())
     agent.bind_config_manager(qe_service.service.config_manager)
     agent.telemetry_manager = RecordingTelemetryManager()

@@ -15,7 +15,7 @@ This guide covers verified, implemented deployment patterns:
 ### Core Services
 - **Vespa**: Multi-tenant vector database (ports 8080, 19071)
 - **Phoenix**: Telemetry dashboard + OTLP collector (ports 6006, 4317)
-- **Ollama**: Local LLM inference (port 11434)
+- **vLLM student**: chat model `google/gemma-4-e4b-it` for DSPy, agents and judges (port 8000; host port 29010 on k3d)
 
 ### Runtime and Agents
 The deployed system runs a single **Runtime** process (port 8000) that
@@ -73,11 +73,11 @@ flowchart TB
 
     Search --> Vespa["<span style='color:#000'>Vespa<br/>Port 8080, 19071<br/>Vector Database</span>"]
     Runtime -.-> Phoenix["<span style='color:#000'>Phoenix<br/>Port 6006, 4317<br/>Telemetry</span>"]
-    Summarizer --> Ollama["<span style='color:#000'>Ollama<br/>Port 11434<br/>Local LLM</span>"]
+    Summarizer --> Student["<span style='color:#000'>vLLM student<br/>Port 8000<br/>Chat LLM</span>"]
 
     Vespa --> VespaData[("<span style='color:#000'>Video Embeddings</span>")]
     Phoenix --> PhoenixData[("<span style='color:#000'>Experiments</span>")]
-    Ollama --> OllamaData[("<span style='color:#000'>Models</span>")]
+    Student --> StudentData[("<span style='color:#000'>Models</span>")]
 
     style Client fill:#90caf9,stroke:#1565c0,color:#000
     style Runtime fill:#ffcc80,stroke:#ef6c00,color:#000
@@ -90,22 +90,22 @@ flowchart TB
     style EntityExt fill:#ce93d8,stroke:#7b1fa2,color:#000
     style Vespa fill:#a5d6a7,stroke:#388e3c,color:#000
     style Phoenix fill:#a5d6a7,stroke:#388e3c,color:#000
-    style Ollama fill:#a5d6a7,stroke:#388e3c,color:#000
+    style Student fill:#a5d6a7,stroke:#388e3c,color:#000
     style VespaData fill:#b0bec5,stroke:#546e7a,color:#000
     style PhoenixData fill:#b0bec5,stroke:#546e7a,color:#000
-    style OllamaData fill:#b0bec5,stroke:#546e7a,color:#000
+    style StudentData fill:#b0bec5,stroke:#546e7a,color:#000
 ```
 
 The diagram above shows the core dispatch path with a representative
-subset of agents. All 23 registered agent classes are dispatched the
+subset of agents. All 25 registered agents are dispatched the
 same way, through the in-process `AgentRegistry` — none of them run as
 separate deployments.
 
 ### Complete Agent Roster
 
-`configs/config.json` `agents.*` registers 23 agents. 14 are enabled
-by default; the 9 disabled ones are knowledge-graph and multi-tenant
-federation agents still under active development.
+`configs/config.json` `agents.*` registers 25 agents. 17 are enabled
+by default; the 8 disabled ones are knowledge-graph and multi-tenant
+federation agents.
 
 **Generation + Routing Agents**
 
@@ -124,6 +124,8 @@ federation agents still under active development.
 | Agent | Enabled | Purpose |
 |-------|---------|---------|
 | `search_agent` | yes | Multi-modal retrieval agent that searches Vespa across video/image/text/audio/document modalities with DSPy query rewriting and RRF ensemble fusion. |
+| `code_search_agent` | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance. |
+| `wiki_search_agent` | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance. |
 | `image_search_agent` | yes | ColPali multi-vector image similarity search against Vespa, with semantic and hybrid (BM25+ColPali) modes and image-to-image lookup. |
 | `document_agent` | yes | Dual-strategy document search: ColPali visual (page-as-image), ColBERT/BM25 text, or hybrid, with keyword-based auto strategy selection. |
 | `text_analysis_agent` | yes | Runtime-configurable DSPy text analysis agent (sentiment/summary/entities) with per-tenant persisted config and its own FastAPI `/analyze` endpoint. |
@@ -155,7 +157,7 @@ federation agents still under active development.
 | `cross_tenant_comparison_agent` | no | Read-only A2A agent that compares per-tenant views of one subject across all tenants in an org via the federation read path. |
 | `federated_query_agent` | no | Read-only A2A agent that answers a free-text query by aggregating federated reads across multiple tenants in the same org, with an optional RLM summariser. |
 
-None of the 23 agents run on their own port in a deployed cluster —
+None of the 25 agents run on their own port in a deployed cluster —
 they are all dispatched in-process by the Runtime. See
 [Runtime and Agents](#runtime-and-agents) above for which ones also
 expose a standalone dev-mode FastAPI server.
@@ -188,20 +190,16 @@ docker run -d --name phoenix \
   -e PHOENIX_WORKING_DIR=/data \
   arizephoenix/phoenix:latest
 
-# Start Ollama
-docker run -d --name ollama \
-  -p 11434:11434 \
-  -v ollama-data:/root/.ollama \
-  ollama/ollama:latest
-
-# Pull required Ollama models
-docker exec ollama ollama pull gemma3:4b
-
 # Verify services
 curl http://localhost:8080/ApplicationStatus  # Vespa
 curl http://localhost:6006/health            # Phoenix
-curl http://localhost:11434/api/tags         # Ollama
+curl http://localhost:29010/v1/models        # chat LLM
 ```
+
+The chat LLM is the endpoint at `llm_config.primary.api_base` in
+`configs/config.json` (`http://localhost:29010/v1`, the vLLM student of a
+`cogniverse up` cluster); point it at any OpenAI-compatible endpoint
+serving `google/gemma-4-e4b-it`.
 
 ### Service Ports
 
@@ -211,10 +209,10 @@ curl http://localhost:11434/api/tags         # Ollama
 | **Vespa Config** | 19071 | HTTP | Schema deployment |
 | **Phoenix** | 6006 | HTTP | Telemetry & experiments dashboard |
 | **Phoenix OTLP** | 4317 | gRPC | OTLP span collection (served by Phoenix) |
-| **Ollama** | 11434 | HTTP | LLM inference API |
+| **vLLM student** | 8000 (k3d host: 29010) | HTTP | OpenAI-compatible chat completions |
 | **Runtime** | 8000 | HTTP | REST API + in-process A2A JSON-RPC entry point |
 
-None of the 23 agents registered under `configs/config.json`
+None of the 25 agents registered under `configs/config.json`
 `agents.*` (see [Complete Agent Roster](#complete-agent-roster) above)
 have their own port in a deployed cluster — all are dispatched
 in-process by the Runtime. Only `search_agent.py`, `summarizer_agent.py`,
@@ -285,14 +283,13 @@ any tool-specific location.
 #### Strategy A — fully local
 
 ```bash
-cogniverse up          # flags: --llm auto|builtin|external, --llm-url,
+cogniverse up          # flags: --llm builtin|external, --llm-url,
                        # --image-source, --messaging, --sandbox, --sandbox-endpoint
 cogniverse status
 ```
 
 `cogniverse up` runs, in order: environment detection (a running k3d
-cluster counts as local); prerequisite check; host-LLM probe on `:11434`
-(`--llm auto`); k3d cluster create with NodePort range `1-65535`, workspace
+cluster counts as local); prerequisite check; k3d cluster create with NodePort range `1-65535`, workspace
 / HF-cache / host-storage mounts and AMD GPU device mounts, then CoreDNS
 upstreams pinned to `1.1.1.1 8.8.8.8` (cluster start fails if pinning
 fails); image build + `k3d image import` + prune of the superseded
@@ -303,11 +300,22 @@ warn-and-skip when the local value is absent); Argo controller install;
 sandbox wiring; `helm install/upgrade` of release `cogniverse` into
 namespace `cogniverse`; workflow-template deploy; `kubectl wait` for pod
 readiness (300s); port-forwards and HTTP health checks (Vespa `:19071`,
-Runtime `:28000`, Web client `:28400`, Phoenix `:26006`, LLM `:11434`, Argo
-`:2746`).
+Runtime `:28000`, Web client `:28400`, Phoenix `:26006`, Argo `:2746`).
+
+`--llm builtin` (the default) serves the chat model from the in-cluster
+vLLM student. `--llm external --llm-url <url>` sets
+`runtime.primaryLLM.apiBase` to that OpenAI-compatible endpoint and
+disables the student.
 
 Re-sync cluster Secrets later with `cogniverse secrets sync`
 (`--required` fails instead of warning).
+
+The k3d cluster is a single node whose memory the release reserves almost
+fully, so nothing rolls with a surge pod: the model, runtime and storage
+Deployments use `Recreate`, and `values.k3s.yaml` sets
+`global.rollingUpdate` to `maxSurge: 0, maxUnavailable: 1` for the two that
+roll pod by pod (web, ingestor). Elsewhere `global.rollingUpdate` is empty
+and they keep the Kubernetes default.
 
 #### Strategy B — local cluster + Modal-hosted inference
 
@@ -537,10 +545,13 @@ The schema names inside the schema JSON files do not include the
 | `video_colpali_smol500_mv_frame_schema.json` | `video_colpali_smol500_mv_frame` | `video_colpali_smol500_mv_frame` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
 | `video_colqwen_omni_mv_chunk_30s_schema.json` | `video_colqwen_omni_mv_chunk_30s` | `video_colqwen_omni_mv_chunk_30s` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
 | `video_embeddinggemma2_sv_chunk_6s_schema.json` | `video_embeddinggemma2_sv_chunk_6s` | `video_embeddinggemma2_sv_chunk_6s` | google/embeddinggemma-2 | 768 | `_<tenant_id>` |
+| `video_embeddinggemma2_sv_chunk_30s_schema.json` | `video_embeddinggemma2_sv_chunk_30s` | `video_embeddinggemma2_sv_chunk_30s` | google/embeddinggemma-2 | 768 sign bits (96 bytes) | `_<tenant_id>` |
 | `image_colpali_mv_schema.json` | `image_colpali_mv` | `image_colpali_mv` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
+| `image_embeddinggemma2_sv_schema.json` | `image_embeddinggemma2_sv` | `image_embeddinggemma2_sv` | google/embeddinggemma-2 | 768 sign bits (96 bytes) | `_<tenant_id>` |
 | `audio_content_schema.json` | `audio_content` | `audio_clap_semantic` | laion/clap-htsat-unfused | 128 per token + 512 dense | `_<tenant_id>` |
 | `audio_embeddinggemma2_schema.json` | `audio_embeddinggemma2` | `audio_embeddinggemma2` | google/embeddinggemma-2 | 768 dense | `_<tenant_id>` |
 | `document_text_schema.json` | `document_text` | `document_text_semantic` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
+| `document_text_pplx_schema.json` | `document_text_pplx` | `document_text_pplx` | perplexity-ai/pplx-embed-v1-0.6b | 1024 8-bit values | `_<tenant_id>` |
 | `document_visual_schema.json` | `document_visual` | `document_visual_colpali` | TomoroAI/tomoro-colqwen3-embed-4b | 320 per patch | `_<tenant_id>` |
 | `lateon_mv_schema.json` | `lateon_mv` | `lateon_mv` | lightonai/LateOn | 128 per token | `_<tenant_id>` |
 | `code_lateon_mv_schema.json` | `code_lateon_mv` | `code_lateon_mv` | lightonai/LateOn-Code-edge | 48 per token | `_<tenant_id>` |
@@ -646,17 +657,6 @@ curl -s http://localhost:4317 || echo "Phoenix OTLP not reachable"
 
 # Check Phoenix logs
 docker logs phoenix
-```
-
-### Ollama Model Issues
-
-```bash
-# List installed models
-docker exec ollama ollama list
-
-# Remove and re-pull model
-docker exec ollama ollama rm gemma3:4b
-docker exec ollama ollama pull gemma3:4b
 ```
 
 ---

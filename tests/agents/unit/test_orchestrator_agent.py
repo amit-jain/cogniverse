@@ -1,23 +1,26 @@
 """Unit tests for OrchestratorAgent"""
 
 import asyncio
+import inspect
 import json
 import logging
 import re
 import threading
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
+from typing import Any, Callable, Dict, List
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import dspy
+import httpx
 import pytest
 
 from cogniverse_agents.background_memory_writes import drain_background_memory_writes
-from cogniverse_agents.gateway_agent import MODALITY_LABELS
 from cogniverse_agents.orchestrator_agent import (
     AccumulatedEvidence,
     AgentStep,
     FusionStrategy,
+    ModalityCoverage,
     OrchestrationModule,
     OrchestrationPlan,
     OrchestrationResult,
@@ -27,6 +30,7 @@ from cogniverse_agents.orchestrator_agent import (
     OrchestratorOutput,
     _search_results_from_completed,
 )
+from cogniverse_core.common.router_vocabulary import ROUTER_SOURCES
 from cogniverse_core.events import (
     InMemoryEventQueue,
     TaskCancelled,
@@ -243,8 +247,489 @@ class TestOrchestratorInputValidation:
         ]
 
 
+_BOTH_QUERY = "Find videos and documents about people shoveling"
+_AGENTS_URL = "http://agents.test"
+
+
+def _video_payload(searched: str) -> Dict[str, Any]:
+    """A search_agent answer as the runtime returns it, for ``searched``."""
+    message = f"Found 2 results for '{searched}'"
+    return {
+        "status": "success",
+        "agent": "search_agent",
+        "message": message,
+        "results_count": 2,
+        "profile": "video_colpali_smol500_mv_frame",
+        "modality": "video",
+        "results": [
+            {
+                "document_id": "v_-pkfcMUIEMo_seg_38",
+                "score": 14.38,
+                "metadata": {
+                    "video_id": "v_-pkfcMUIEMo",
+                    "segment_description": "An outdoor scene covered in snow.",
+                    "start_time": 38.0,
+                    "end_time": 39.0,
+                },
+            },
+            {
+                "document_id": "v_-pkfcMUIEMo_seg_100",
+                "score": 13.9,
+                "metadata": {
+                    "video_id": "v_-pkfcMUIEMo",
+                    "segment_description": "A man outdoors in a snowy environment.",
+                    "start_time": 100.0,
+                    "end_time": 101.0,
+                },
+            },
+        ],
+        "answer": (
+            f"{message}\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy environment."
+        ),
+    }
+
+
+# The live document_agent answer for _BOTH_QUERY on the walkthrough tenant.
+_DOCUMENT_PAYLOAD = {
+    "status": "success",
+    "agent": "document_agent",
+    "message": f"Found 2 documents for '{_BOTH_QUERY}'",
+    "results_count": 2,
+    "results": [
+        {
+            "document_id": "b4de02abf357ef617c08aa5c7c17a7aec50d3bcb1757d12c7b8789f508b34808",
+            "title": "evaluation_dataset.pdf",
+            "page_number": 1,
+            "page_count": 1,
+            "document_type": "pdf",
+            "content_preview": "",
+            "relevance_score": 0.01639344262295082,
+            "strategy_used": "hybrid",
+            "metadata": {},
+        },
+        {
+            "document_id": "6a88860882dc1c45b36e4845eb17e2e07a1bfe2535cdfde8dfac3fa98130e27f",
+            "title": "testset__evaluation__processed__descriptions__v_-pkfcMUIEMo.txt",
+            "page_number": None,
+            "page_count": 1,
+            "document_type": "txt",
+            "content_preview": " seen from behind, is wearing a black and white outfit",
+            "relevance_score": 0.01639344262295082,
+            "strategy_used": "hybrid",
+            "metadata": {},
+        },
+    ],
+    "span_id": "4f27a35737d8b2d4",
+    "answer": (
+        f"Found 2 documents for '{_BOTH_QUERY}'\n"
+        "- evaluation_dataset.pdf\n"
+        "- testset__evaluation__processed__descriptions__v_-pkfcMUIEMo.txt: "
+        "seen from behind, is wearing a black and white outfit"
+    ),
+}
+
+_ENHANCED_QUERY = "people shoveling snow or dirt"
+_ENHANCEMENT_PAYLOAD = {
+    "status": "success",
+    "agent": "query_enhancement_agent",
+    "original_query": _BOTH_QUERY,
+    "enhanced_query": _ENHANCED_QUERY,
+    "query_variants": [],
+}
+
+# The fused answer's document section: the document step's hits under the
+# question as asked.
+_DOCUMENT_SECTION = (
+    "**Document** (document)\n\n"
+    f"Found 2 results for '{_BOTH_QUERY}'\n"
+    "- evaluation_dataset.pdf\n"
+    "- testset__evaluation__processed__descriptions__v_-pkfcMUIEMo.txt: "
+    "seen from behind, is wearing a black and white outfit"
+)
+
+
+def _serve_agents_over_http(
+    orchestrator_agent, respond: Callable[[str, Dict[str, Any]], Any]
+) -> List[tuple]:
+    """Point the orchestrator's registry at three runtime agents served over
+    a real httpx client; ``respond(agent_name, body)`` answers each POST.
+
+    The planner is offered document_agent (the tenant serves documents) and
+    plans query enhancement then video search, the plan the live planner made
+    for ``_BOTH_QUERY``. Returns the ``(agent_name, modality)`` of every POST
+    in arrival order; a plan step carries no modality.
+    """
+    endpoints = {}
+    for agent_name in ("query_enhancement_agent", "search_agent", "document_agent"):
+        endpoint = Mock()
+        endpoint.name = agent_name
+        endpoint.url = _AGENTS_URL
+        endpoint.process_endpoint = f"/agents/{agent_name}/process"
+        endpoint.timeout = 5
+        endpoints[agent_name] = endpoint
+    registry = orchestrator_agent.registry
+    registry.get_agent = Mock(side_effect=endpoints.get)
+    registry.list_agents = Mock(return_value=[*registry.agents, "document_agent"])
+    orchestrator_agent.dspy_module.forward = Mock(
+        return_value=dspy.Prediction(
+            agent_sequence="query_enhancement_agent,search_agent",
+            parallel_steps="",
+            reasoning="enhance the query, then search videos",
+        )
+    )
+    orchestrator_agent._ensure_memory_for_tenant = Mock()
+    orchestrator_agent.get_relevant_context = Mock(return_value="")
+    orchestrator_agent.remember_success = Mock()
+
+    posts: List[tuple] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        agent_name = request.url.path.split("/")[2]
+        posts.append((agent_name, body.get("modality")))
+        answer = respond(agent_name, body)
+        if inspect.isawaitable(answer):
+            answer = await answer
+        if isinstance(answer, httpx.Response):
+            return answer
+        return httpx.Response(200, json=answer)
+
+    orchestrator_agent._http_client_override = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler)
+    )
+    return posts
+
+
+def _healthy_agents(agent_name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    if agent_name == "query_enhancement_agent":
+        return _ENHANCEMENT_PAYLOAD
+    if agent_name == "search_agent":
+        # The search agent searches the enhancement it is handed, so the
+        # plan's step and the coverage leg answer under different queries.
+        return _video_payload(body.get("enhanced_query") or body["query"])
+    if agent_name == "document_agent":
+        return _DOCUMENT_PAYLOAD
+    raise AssertionError(f"unexpected agent {agent_name}")
+
+
+class _RecordedSpan:
+    def __init__(self):
+        self.attrs: Dict[str, Any] = {}
+        self.status = None
+
+    def set_attribute(self, key, value):
+        self.attrs[key] = value
+
+    def set_status(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class _RecordingTelemetry:
+    """A telemetry manager that keeps every span the agent opens."""
+
+    def __init__(self):
+        self.spans: List[tuple[str, _RecordedSpan]] = []
+
+    def span(self, name, **_kwargs):
+        span = _RecordedSpan()
+        self.spans.append((name, span))
+        return span
+
+
+def _result_groups(output: OrchestratorOutput) -> List[str]:
+    """The agents whose payload the web client renders as a result group
+    (``resultGroupsOf``: each orchestration step whose payload has a
+    ``results`` list)."""
+    return [
+        name
+        for name, payload in output.agent_results.items()
+        if isinstance(payload, dict) and isinstance(payload.get("results"), list)
+    ]
+
+
 class TestDetectedModalityCoverage:
     """Coverage prepass must resolve every detected modality exactly once."""
+
+    @pytest.mark.asyncio
+    async def test_video_and_document_request_returns_a_document_result_group(
+        self, orchestrator_agent
+    ):
+        """A request the gateway detected as video + document gets document
+        hits beside the video hits although the planner chose only video
+        search: the document coverage leg's answer is a step of the run."""
+        posts = _serve_agents_over_http(orchestrator_agent, _healthy_agents)
+
+        output = await orchestrator_agent._process_impl(
+            OrchestratorInput(
+                query=_BOTH_QUERY,
+                tenant_id="test:unit",
+                modality="both",
+                detected_modalities=["video", "document"],
+                generation_type="raw_results",
+            )
+        )
+
+        assert [post for post in posts if post[1] is not None] == [
+            ("search_agent", "video"),
+            ("document_agent", "document"),
+        ]
+        assert {name for name, modality in posts if modality is None} == {
+            "query_enhancement_agent",
+            "search_agent",
+        }
+        assert [step["agent_name"] for step in output.plan_steps] == [
+            "query_enhancement_agent",
+            "search_agent",
+        ]
+        assert list(output.agent_results) == [
+            "query_enhancement_agent",
+            "search_agent",
+            "document_agent",
+        ]
+        assert output.agent_results["search_agent"] == _video_payload(_ENHANCED_QUERY)
+        assert output.agent_results["document_agent"] == _DOCUMENT_PAYLOAD
+        assert _result_groups(output) == ["search_agent", "document_agent"]
+        assert output.metadata["modality_coverage"] == [
+            {"modality": "video", "agent": "search_agent", "status": "success"},
+            {"modality": "document", "agent": "document_agent", "status": "success"},
+        ]
+        assert output.final_output["status"] == "success"
+        assert output.final_output["fusion_quality"]["modalities"] == [
+            "video",
+            "document",
+        ]
+        assert output.final_output["aggregated_content"].endswith(
+            "\n\n" + _DOCUMENT_SECTION
+        )
+        assert output.execution_summary == (
+            "Executed 2/2 steps (2 successful). "
+            "Agents: query_enhancement_agent, search_agent. "
+            "Plan: enhance the query, then search videos\n"
+            "Coverage: video via search_agent (success), "
+            "document via document_agent (success)."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_coverage_leg_is_not_counted_as_a_planned_task(
+        self, orchestrator_agent
+    ):
+        """The document coverage leg answers beside the plan's two steps; the
+        orchestration span counts only the plan's completed steps, so the
+        workflow optimizer's reader accepts the span it records."""
+        from cogniverse_agents.routing.orchestration_evaluator import (
+            OrchestrationEvaluator,
+        )
+
+        _serve_agents_over_http(orchestrator_agent, _healthy_agents)
+        telemetry = _RecordingTelemetry()
+        orchestrator_agent.telemetry_manager = telemetry
+
+        output = await orchestrator_agent._process_impl(
+            OrchestratorInput(
+                query=_BOTH_QUERY,
+                tenant_id="test:unit",
+                modality="both",
+                detected_modalities=["video", "document"],
+                generation_type="raw_results",
+            )
+        )
+
+        assert list(output.agent_results) == [
+            "query_enhancement_agent",
+            "search_agent",
+            "document_agent",
+        ]
+        [span] = [
+            s for name, s in telemetry.spans if name == "cogniverse.orchestration"
+        ]
+        recorded = json.loads(span.attrs["output.value"])
+        assert (
+            recorded["agent_sequence"],
+            recorded["success"],
+            recorded["tasks_completed"],
+        ) == (["query_enhancement_agent", "search_agent"], True, 2)
+
+        execution = OrchestrationEvaluator._extract_workflow_execution(
+            {
+                **{f"attributes.{k}": v for k, v in span.attrs.items()},
+                "status_code": span.status.status_code.name,
+                "context.span_id": "span-1",
+            },
+            "test:unit",
+        )
+        assert (
+            execution.agent_sequence,
+            execution.task_count,
+            execution.success,
+            execution.metadata["tasks_completed"],
+        ) == (["query_enhancement_agent", "search_agent"], 2, True, 2)
+
+    @staticmethod
+    def _http_503(agent_name: str, body: Dict[str, Any]) -> httpx.Response:
+        return httpx.Response(
+            503,
+            request=httpx.Request("POST", f"{_AGENTS_URL}/agents/{agent_name}/process"),
+        )
+
+    @staticmethod
+    def _expected_503_detail() -> str:
+        response = httpx.Response(
+            503,
+            request=httpx.Request(
+                "POST", f"{_AGENTS_URL}/agents/document_agent/process"
+            ),
+        )
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            response.raise_for_status()
+        return f"HTTPStatusError: {raised.value}"
+
+    @staticmethod
+    def _read_timeout(agent_name: str, body: Dict[str, Any]):
+        raise httpx.ReadTimeout("document_agent did not answer within 5s")
+
+    @staticmethod
+    def _status_error(agent_name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "status": "error",
+            "agent": "document_agent",
+            "message": "document index unavailable",
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failure", "detail"),
+        [
+            ("_http_503", None),
+            ("_read_timeout", "ReadTimeout: document_agent did not answer within 5s"),
+            ("_status_error", "status 'error': document index unavailable"),
+        ],
+    )
+    async def test_a_failed_document_leg_is_a_named_failure_of_the_run(
+        self, orchestrator_agent, failure, detail
+    ):
+        """The document leg failing leaves the video hits, records the
+        document agent's failure under its name with the modality and the
+        cause, and makes the run partial: the request asked for documents and
+        did not get them."""
+        fail = getattr(self, failure)
+        if detail is None:
+            detail = self._expected_503_detail()
+
+        def respond(agent_name, body):
+            if agent_name == "document_agent":
+                return fail(agent_name, body)
+            return _healthy_agents(agent_name, body)
+
+        _serve_agents_over_http(orchestrator_agent, respond)
+
+        output = await orchestrator_agent._process_impl(
+            OrchestratorInput(
+                query=_BOTH_QUERY,
+                tenant_id="test:unit",
+                modality="both",
+                detected_modalities=["video", "document"],
+                generation_type="raw_results",
+            )
+        )
+
+        assert output.agent_results["document_agent"] == {
+            "status": "error",
+            "agent": "document_agent",
+            "modality": "document",
+            "message": (
+                "Coverage retrieval for modality 'document' via document_agent "
+                f"failed: {detail}"
+            ),
+        }
+        assert output.agent_results["search_agent"] == _video_payload(_ENHANCED_QUERY)
+        assert _result_groups(output) == ["search_agent"]
+        assert output.metadata["modality_coverage"] == [
+            {"modality": "video", "agent": "search_agent", "status": "success"},
+            {"modality": "document", "agent": "document_agent", "status": "error"},
+        ]
+        assert output.final_output["status"] == "partial"
+        assert output.final_output["message"] == (
+            "Some orchestration steps did not complete successfully"
+        )
+        assert _DOCUMENT_SECTION not in output.final_output["aggregated_content"]
+        assert output.execution_summary == (
+            "Executed 2/2 steps (2 successful). "
+            "Agents: query_enhancement_agent, search_agent. "
+            "Plan: enhance the query, then search videos\n"
+            "Coverage: video via search_agent (success), "
+            "document via document_agent (error)."
+        )
+
+    @pytest.mark.asyncio
+    async def test_concurrent_requests_keep_their_own_coverage(
+        self, orchestrator_agent
+    ):
+        """One orchestrator serves concurrent requests: a video + document
+        request and a video-only request, their video legs in flight together,
+        each return only the coverage they asked for."""
+        video_legs = 0
+        both_in_flight = asyncio.Event()
+
+        async def respond(agent_name, body):
+            nonlocal video_legs
+            if body.get("modality") == "video":
+                video_legs += 1
+                if video_legs == 2:
+                    both_in_flight.set()
+                await asyncio.wait_for(both_in_flight.wait(), timeout=10)
+            return _healthy_agents(agent_name, body)
+
+        posts = _serve_agents_over_http(orchestrator_agent, respond)
+
+        both, video_only = await asyncio.wait_for(
+            asyncio.gather(
+                orchestrator_agent._process_impl(
+                    OrchestratorInput(
+                        query=_BOTH_QUERY,
+                        tenant_id="test:unit",
+                        modality="both",
+                        detected_modalities=["video", "document"],
+                    )
+                ),
+                orchestrator_agent._process_impl(
+                    OrchestratorInput(
+                        query="Find videos of people shoveling",
+                        tenant_id="test:unit",
+                        modality="video",
+                        detected_modalities=["video"],
+                    )
+                ),
+            ),
+            timeout=60,
+        )
+
+        assert video_legs == 2
+        assert sorted(post for post in posts if post[1] is not None) == [
+            ("document_agent", "document"),
+            ("search_agent", "video"),
+            ("search_agent", "video"),
+        ]
+        assert _result_groups(both) == ["search_agent", "document_agent"]
+        assert both.agent_results["document_agent"] == _DOCUMENT_PAYLOAD
+        assert both.metadata["modality_coverage"] == [
+            {"modality": "video", "agent": "search_agent", "status": "success"},
+            {"modality": "document", "agent": "document_agent", "status": "success"},
+        ]
+        assert list(video_only.agent_results) == [
+            "query_enhancement_agent",
+            "search_agent",
+        ]
+        assert video_only.metadata["modality_coverage"] == [
+            {"modality": "video", "agent": "search_agent", "status": "success"},
+        ]
 
     @pytest.mark.asyncio
     async def test_collect_detected_modality_evidence_resolves_all_detected_modalities(
@@ -255,6 +740,8 @@ class TestDetectedModalityCoverage:
             "image_search_agent",
             "audio_analysis_agent",
             "document_agent",
+            "code_search_agent",
+            "wiki_search_agent",
         ]
         endpoints = {}
         for idx, agent_name in enumerate(endpoint_names):
@@ -295,15 +782,16 @@ class TestDetectedModalityCoverage:
         client.post = AsyncMock(side_effect=_fake_post)
         orchestrator_agent._http_client_override = client
 
-        evidence = await orchestrator_agent._collect_detected_modality_evidence(
-            query="compare videos, documents, audio, image, and text",
+        coverage = await orchestrator_agent._collect_detected_modality_evidence(
+            query="compare videos, documents, audio, image, code and the wiki",
             tenant_id="test:unit",
             detected_modalities=[
                 "video",
                 "document",
                 "audio",
                 "image",
-                "text",
+                "code",
+                "wiki",
             ],
             top_k=2,
         )
@@ -315,7 +803,8 @@ class TestDetectedModalityCoverage:
             "document",
             "audio",
             "image",
-            "text",
+            "code",
+            "wiki",
         ]
         assert [
             call.kwargs["json"]["agent_name"] for call in client.post.await_args_list
@@ -324,14 +813,35 @@ class TestDetectedModalityCoverage:
             "document_agent",
             "audio_analysis_agent",
             "image_search_agent",
-            "document_agent",
+            "code_search_agent",
+            "wiki_search_agent",
         ]
-        assert {snippet["modality"] for snippet in evidence} == {
+        assert {snippet["modality"] for snippet in coverage.evidence} == {
             "video",
             "document",
             "audio",
             "image",
-            "text",
+            "code",
+            "wiki",
+        }
+        assert coverage.legs == [
+            {"modality": "video", "agent": "search_agent", "status": "success"},
+            {"modality": "document", "agent": "document_agent", "status": "success"},
+            {"modality": "audio", "agent": "audio_analysis_agent", "status": "success"},
+            {"modality": "image", "agent": "image_search_agent", "status": "success"},
+            {"modality": "code", "agent": "code_search_agent", "status": "success"},
+            {"modality": "wiki", "agent": "wiki_search_agent", "status": "success"},
+        ]
+        assert {
+            name: [hit["document_id"] for hit in result["results"]]
+            for name, result in coverage.agent_results.items()
+        } == {
+            "search_agent": ["video-doc"],
+            "document_agent": ["document-doc"],
+            "audio_analysis_agent": ["audio-doc"],
+            "image_search_agent": ["image-doc"],
+            "code_search_agent": ["code-doc"],
+            "wiki_search_agent": ["wiki-doc"],
         }
 
     @pytest.mark.asyncio
@@ -344,14 +854,23 @@ class TestDetectedModalityCoverage:
             )
         )
         agents_config = shipped_config["agents"]
-        gateway_modalities = list(MODALITY_LABELS)
-        assert gateway_modalities, "Gateway modality set must not be empty"
+        gateway_modalities = list(ROUTER_SOURCES)
+        assert gateway_modalities == [
+            "video",
+            "image",
+            "audio",
+            "document",
+            "code",
+            "wiki",
+        ]
 
         endpoint_names = [
             "search_agent",
             "image_search_agent",
             "audio_analysis_agent",
             "document_agent",
+            "code_search_agent",
+            "wiki_search_agent",
         ]
         endpoints = {}
         for idx, agent_name in enumerate(endpoint_names):
@@ -377,10 +896,11 @@ class TestDetectedModalityCoverage:
 
         assert resolved == {
             "video": "search_agent",
-            "text": "document_agent",
-            "audio": "audio_analysis_agent",
             "image": "image_search_agent",
+            "audio": "audio_analysis_agent",
             "document": "document_agent",
+            "code": "code_search_agent",
+            "wiki": "wiki_search_agent",
         }
 
 
@@ -538,24 +1058,26 @@ class TestOrchestratorAgent:
         """The orchestrator must call the modality-coverage prepass with the
         full detected modality set."""
         coverage = AsyncMock(
-            return_value=[
-                {
-                    "source_doc_id": "video-1",
-                    "segment_id": "0",
-                    "ts_start": 0.0,
-                    "ts_end": 1.0,
-                    "text": "video evidence",
-                    "modality": "video",
-                },
-                {
-                    "source_doc_id": "doc-1",
-                    "segment_id": "0",
-                    "ts_start": 0.0,
-                    "ts_end": 1.0,
-                    "text": "document evidence",
-                    "modality": "document",
-                },
-            ]
+            return_value=ModalityCoverage(
+                evidence=[
+                    {
+                        "source_doc_id": "video-1",
+                        "segment_id": "0",
+                        "ts_start": 0.0,
+                        "ts_end": 1.0,
+                        "text": "video evidence",
+                        "modality": "video",
+                    },
+                    {
+                        "source_doc_id": "doc-1",
+                        "segment_id": "0",
+                        "ts_start": 0.0,
+                        "ts_end": 1.0,
+                        "text": "document evidence",
+                        "modality": "document",
+                    },
+                ]
+            )
         )
         monkeypatch.setattr(
             orchestrator_agent,
@@ -610,6 +1132,65 @@ class TestOrchestratorAgent:
             tenant_id="acme:prod",
             detected_modalities=["video", "document"],
             top_k=10,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_bound_route_binds_the_plan_the_loop_runs(
+        self, orchestrator_agent, monkeypatch
+    ):
+        """The planner's image search step runs as video search when the
+        gateway's router bound the query to video."""
+        monkeypatch.setattr(
+            orchestrator_agent,
+            "_collect_detected_modality_evidence",
+            AsyncMock(return_value=ModalityCoverage(evidence=[])),
+            raising=False,
+        )
+        orchestrator_agent._ensure_memory_for_tenant = Mock()
+        orchestrator_agent.get_relevant_context = Mock(return_value="")
+        orchestrator_agent._create_plan = AsyncMock(
+            return_value=OrchestrationPlan(
+                query="what is the man wearing",
+                steps=[
+                    AgentStep(agent_name="query_enhancement_agent", reasoning="r"),
+                    AgentStep(
+                        agent_name="image_search_agent", depends_on=[0], reasoning="r"
+                    ),
+                ],
+            )
+        )
+        loop = AsyncMock(
+            return_value=AccumulatedEvidence(
+                evidence=[],
+                iterations_executed=1,
+                exit_reason="sufficient",
+                final_gate_output={},
+            )
+        )
+        orchestrator_agent._iterative_retrieval_loop = loop
+        orchestrator_agent._aggregate_results = Mock(
+            return_value={"status": "success", "results": {}}
+        )
+        orchestrator_agent.remember_success = Mock()
+        orchestrator_agent._emit_orchestration_outcome = AsyncMock()
+
+        await orchestrator_agent._process_impl(
+            OrchestratorInput(
+                query="what is the man wearing",
+                tenant_id="acme:prod",
+                modality="video",
+                detected_modalities=["video"],
+                router_decision="bound",
+            )
+        )
+
+        plan = loop.await_args.kwargs["plan"]
+        assert (
+            [(step.agent_name, step.depends_on) for step in plan.steps],
+            plan.retrieval_bound_by,
+        ) == (
+            [("query_enhancement_agent", []), ("search_agent", [0])],
+            "router",
         )
 
     @pytest.mark.asyncio
@@ -1344,19 +1925,30 @@ class TestOrchestratorFusion:
         assert strategy == FusionStrategy.TEMPORAL
 
     def test_fuse_by_score(self, orchestrator_agent):
-        """Each step's answer under its agent, highest confidence first."""
+        """Each step's answer under its agent and the modality it searched,
+        highest confidence first, labelled with the confidence the step
+        reported; a step that reported none is labelled without one."""
         task_results = {
             "image_search_agent": {
                 "agent": "image_search_agent",
                 "modality": "image",
                 "text": "Found 1 images for 'dogs'\n- img_7 · score 0.810: a dog",
                 "confidence": 0.3,
+                "reported_confidence": 0.3,
             },
             "video_search_agent": {
                 "agent": "video_search_agent",
                 "modality": "video",
                 "text": "Found 1 results for 'dogs'\n- v_2 · score 0.920: a dog runs",
                 "confidence": 0.9,
+                "reported_confidence": 0.9,
+            },
+            "document_agent": {
+                "agent": "document_agent",
+                "modality": "document",
+                "text": "Found 1 documents for 'dogs'\n- dogs.pdf",
+                "confidence": 0.5,
+                "reported_confidence": None,
             },
         }
 
@@ -1364,13 +1956,99 @@ class TestOrchestratorFusion:
 
         assert fused == {
             "content": (
-                "**Video search** (video, confidence 0.75)\n\n"
+                "**Video search** (video, confidence 0.90)\n\n"
                 "Found 1 results for 'dogs'\n- v_2 · score 0.920: a dog runs\n\n"
-                "**Image search** (image, confidence 0.25)\n\n"
+                "**Document** (document)\n\n"
+                "Found 1 documents for 'dogs'\n- dogs.pdf\n\n"
+                "**Image search** (image, confidence 0.30)\n\n"
                 "Found 1 images for 'dogs'\n- img_7 · score 0.810: a dog"
             ),
-            "confidence": pytest.approx(0.75),
+            "confidence": pytest.approx((0.81 + 0.25 + 0.09) / 1.7),
         }
+
+    def test_a_video_search_and_a_document_search_are_labelled_by_what_they_searched(
+        self, orchestrator_agent
+    ):
+        """The live plan for "Find videos and documents about people
+        shoveling": the search step searched videos and the document step
+        documents; neither reported a confidence, so neither label claims
+        one."""
+        output = orchestrator_agent._aggregate_results(
+            _BOTH_QUERY,
+            {
+                "search_agent": _video_payload(_ENHANCED_QUERY),
+                "document_agent": _DOCUMENT_PAYLOAD,
+            },
+        )
+
+        assert output["fusion_strategy"] == "score"
+        assert output["fusion_quality"] == {
+            "strategy": "score",
+            "modality_count": 2,
+            "modalities": ["video", "document"],
+            "confidence": pytest.approx(0.5),
+        }
+        assert output["aggregated_content"] == (
+            "**Search** (video)\n\n"
+            f"Found 2 results for '{_BOTH_QUERY}'\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy "
+            "environment.\n\n" + _DOCUMENT_SECTION
+        )
+
+    def test_a_step_is_labelled_with_the_confidence_it_reported(
+        self, orchestrator_agent
+    ):
+        """Two steps reporting 0.9 and 0.3 are labelled 0.90 and 0.30, not
+        with their 0.75 / 0.25 shares of the total."""
+        output = orchestrator_agent._aggregate_results(
+            _BOTH_QUERY,
+            {
+                "search_agent": {**_video_payload(_BOTH_QUERY), "confidence": 0.3},
+                "document_agent": {**_DOCUMENT_PAYLOAD, "confidence": 0.9},
+            },
+        )
+
+        assert output["aggregated_content"] == (
+            "**Document** (document, confidence 0.90)\n\n"
+            f"Found 2 results for '{_BOTH_QUERY}'\n"
+            "- evaluation_dataset.pdf\n"
+            "- testset__evaluation__processed__descriptions__v_-pkfcMUIEMo.txt: "
+            "seen from behind, is wearing a black and white outfit\n\n"
+            "**Search** (video, confidence 0.30)\n\n"
+            f"Found 2 results for '{_BOTH_QUERY}'\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy "
+            "environment."
+        )
+
+    def test_a_comparison_files_a_video_search_under_video(self, orchestrator_agent):
+        """Hierarchical fusion groups each step under the modality it
+        searched: the search step's video hits under "Video results", the
+        summary under "Text results"."""
+        output = orchestrator_agent._aggregate_results(
+            "Compare the videos and the summary of people shoveling",
+            {
+                "search_agent": _video_payload(_BOTH_QUERY),
+                "summarizer_agent": {
+                    "status": "success",
+                    "agent": "summarizer_agent",
+                    "result": {"summary": "Two clips show snow being cleared."},
+                    "answer": "Two clips show snow being cleared.",
+                },
+            },
+        )
+
+        assert output["fusion_strategy"] == "hierarchical"
+        assert output["aggregated_content"] == (
+            "## Video results\n\n**Search**\n\n"
+            "Found 2 results for 'Compare the videos and the summary of people "
+            "shoveling'\n"
+            "- v_-pkfcMUIEMo.mp4 (0:38–0:39): An outdoor scene covered in snow.\n"
+            "- v_-pkfcMUIEMo.mp4 (1:40–1:41): A man outdoors in a snowy "
+            "environment.\n\n"
+            "## Text results\n\n**Summarizer**\n\nTwo clips show snow being cleared."
+        )
 
     def test_fuse_hierarchically(self, orchestrator_agent):
         """Answers grouped under a heading per modality, video before text."""
@@ -1477,6 +2155,7 @@ class TestOrchestratorFusion:
                 "agent": "search_agent",
                 "message": f"Found 1 results for '{rewrite}'",
                 "results": [{"id": "57985f49_seg_3", "score": 14.826}],
+                "modality": "video",
                 "answer": f"Found 1 results for '{rewrite}'\n{hit_lines}",
             },
             "summarizer_agent": {
@@ -1498,6 +2177,14 @@ class TestOrchestratorFusion:
             "summarize what they show'\n"
             f"{hit_lines}"
         )
+        # A summary of the searched videos adds no modality to fuse across.
+        assert output["fusion_strategy"] == "simple"
+        assert output["fusion_quality"] == {
+            "strategy": "simple",
+            "modality_count": 1,
+            "modalities": ["video"],
+            "confidence": pytest.approx(0.5),
+        }
 
     def test_a_search_that_found_nothing_names_the_question_asked(
         self, orchestrator_agent
@@ -2136,6 +2823,46 @@ class TestEnsureMemoryForTenant:
         assert kwargs["tenant_id"] == "acme:prod"
         assert kwargs["agent_name"] == "orchestrator_agent"
 
+    def test_an_endpoint_without_api_base_skips_init_naming_the_key(
+        self, orchestrator_agent, caplog
+    ):
+        orchestrator_agent._config_manager.get_system_config = Mock(
+            return_value=self._system_config()
+        )
+        cfg = MagicMock()
+        cfg.get_llm_config.return_value.resolve.return_value = LLMEndpointConfig(
+            model="openai/google/gemma-4-e4b-it", api_base=None
+        )
+        bootstrap = MagicMock(backend_url="http://vespa", backend_port=8080)
+        initialized_before = set(orchestrator_agent._memory_initialized_tenants)
+        with (
+            patch("cogniverse_foundation.config.utils.get_config", return_value=cfg),
+            patch(
+                "cogniverse_foundation.config.bootstrap.BootstrapConfig"
+                ".from_environment",
+                return_value=bootstrap,
+            ),
+            patch.object(OrchestratorAgent, "initialize_memory", autospec=True) as init,
+            caplog.at_level(
+                logging.WARNING, logger="cogniverse_agents.orchestrator_agent"
+            ),
+        ):
+            orchestrator_agent._ensure_memory_for_tenant("acme:prod")
+
+        assert init.call_args_list == []
+        assert orchestrator_agent._memory_initialized_tenants == initialized_before
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "cogniverse_agents.orchestrator_agent"
+        ] == [
+            "Memory initialization failed for tenant 'acme:prod': "
+            "orchestrator_agent memory needs the LLM endpoint: set "
+            "llm_config.primary.api_base or "
+            "llm_config.overrides.orchestrator_agent.api_base. "
+            "Continuing without memory support."
+        ]
+
     def test_second_call_for_same_tenant_is_a_noop(self, orchestrator_agent):
         orchestrator_agent._memory_initialized_tenants.add("acme:prod")
         with patch.object(
@@ -2233,6 +2960,47 @@ class TestEvidenceCoercionCrashSafety:
         )
         assert snippet["ts_start"] == 125.7
         assert snippet["ts_end"] == 130.2
+
+    @pytest.mark.parametrize(
+        ("field", "text"),
+        [
+            ("segment_description", "a man lifts a barbell"),
+            ("audio_transcript", "the dog barks twice"),
+            ("full_text", "Quarterly revenue rose four percent."),
+            ("image_description", "a red bicycle against a wall"),
+            ("source_code", "def add(a, b):\n    return a + b"),
+            ("content", "Wiki page body"),
+        ],
+    )
+    def test_a_search_hit_carries_its_schema_text_as_evidence(self, field, text):
+        """A search hit nests its schema fields under ``metadata``
+        (``_format_public_result``); each text field reaches the evidence."""
+        snippet = OrchestratorAgent._coerce_evidence_snippet(
+            {
+                "id": "doc-7",
+                "document_id": "doc-7",
+                "score": 0.42,
+                "metadata": {field: text, "audio_title": "clip.wav"},
+            }
+        )
+        assert snippet == {
+            "source_doc_id": "doc-7",
+            "segment_id": "",
+            "ts_start": 0.0,
+            "ts_end": 0.0,
+            "text": text,
+            "score": 0.42,
+        }
+
+    def test_an_agents_own_text_comes_before_the_schema_text(self):
+        snippet = OrchestratorAgent._coerce_evidence_snippet(
+            {
+                "document_id": "doc-8",
+                "content_preview": "preview the agent wrote",
+                "metadata": {"full_text": "the whole page"},
+            }
+        )
+        assert snippet["text"] == "preview the agent wrote"
 
     def test_rank_evidence_non_numeric_score_does_not_crash_sort(self):
         ranked = OrchestratorAgent._rank_evidence_for_metadata(
@@ -2353,6 +3121,7 @@ class TestOrchestrationTerminalOutcome:
         orchestrator_agent.get_relevant_context = lambda query: ""
         orchestrator_agent.workflow_intelligence = None
         orchestrator_agent.remember_success = Mock()
+        orchestrator_agent.remember_failure = Mock()
         orchestrator_agent._create_plan = AsyncMock(
             return_value=OrchestrationPlan(
                 query="find evidence",
@@ -2386,6 +3155,7 @@ class TestOrchestrationTerminalOutcome:
         }
         assert await drain_background_memory_writes(5.0) is True
         assert orchestrator_agent.remember_success.call_count == 0
+        assert orchestrator_agent.remember_failure.call_count == 0
 
     @pytest.mark.asyncio
     async def test_a_shared_orchestrator_remembers_through_the_requests_tenant(
@@ -2408,6 +3178,7 @@ class TestOrchestrationTerminalOutcome:
             "backend_host": "http://localhost",
             "backend_port": 8080,
             "llm_model": "test-llm",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000/v1",
             "embedder_base_url": "http://localhost:8000",
             "config_manager": MagicMock(),
             "schema_loader": MagicMock(),
@@ -2634,6 +3405,19 @@ def _pinned_plan(query: str) -> OrchestrationPlan:
     )
 
 
+def _plan(*agents, depends=None):
+    from cogniverse_agents.orchestrator_agent import AgentStep, OrchestrationPlan
+
+    depends = depends or {}
+    return OrchestrationPlan(
+        query="what is the man wearing",
+        steps=[
+            AgentStep(agent_name=name, depends_on=depends.get(i, []), reasoning="r")
+            for i, name in enumerate(agents)
+        ],
+    )
+
+
 class TestLoopRoundsRerunOnlyWhatTheGapChanges:
     """Rounds after the first re-run query enhancement and search only:
     entity extraction and profile selection answer the user's question, not
@@ -2806,7 +3590,7 @@ class TestLoopRoundsRerunOnlyWhatTheGapChanges:
     async def test_a_stopped_loop_answers_from_the_rounds_it_ran(
         self, loop_orchestrator
     ):
-        from cogniverse_runtime.messaging import (
+        from cogniverse_core.messaging import (
             InboundMessage,
             get_inbound_queue_registry,
             reset_inbound_queue_registry_for_testing,
@@ -3056,3 +3840,168 @@ class TestTheLastRoundsGateRunsAlongsideTheAnswer:
         ]
         assert pending == []
         assert "summarizer_agent" not in sink
+
+
+def _shape(plan):
+    return (
+        [(step.agent_name, step.depends_on) for step in plan.steps],
+        plan.retrieval_bound_by,
+    )
+
+
+class TestRouterBindsTheRetrievalStep:
+    """A confident router decision binds the plan's retrieval agent; an
+    unsure one leaves the planner's choice."""
+
+    def test_a_bound_video_route_replaces_an_image_search_step(self):
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan("query_enhancement_agent", "image_search_agent", depends={1: [0]})
+
+        assert _shape(bind_retrieval(plan, "bound", ["video"])) == (
+            [("query_enhancement_agent", []), ("search_agent", [0])],
+            "router",
+        )
+
+    @pytest.mark.parametrize(
+        "agents, expected",
+        [
+            (
+                ("query_enhancement_agent", "search_agent"),
+                [("query_enhancement_agent", []), ("search_agent", [0])],
+            ),
+            (
+                ("query_enhancement_agent", "audio_analysis_agent"),
+                [("query_enhancement_agent", []), ("image_search_agent", [0])],
+            ),
+        ],
+        ids=["second-index-kept", "third-index-replaced-by-the-first"],
+    )
+    def test_top_two_allows_either_retrieval_agent(self, agents, expected):
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan(*agents, depends={1: [0]})
+
+        assert _shape(bind_retrieval(plan, "top2", ["image", "video"])) == (
+            expected,
+            "router",
+        )
+
+    @pytest.mark.parametrize("decision", ["unsure", "router_unavailable", None])
+    def test_an_unsure_or_absent_route_leaves_the_planner_s_choice(self, decision):
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan("query_enhancement_agent", "image_search_agent", depends={1: [0]})
+
+        assert _shape(bind_retrieval(plan, decision, ["video"])) == (
+            [("query_enhancement_agent", []), ("image_search_agent", [0])],
+            None,
+        )
+
+    def test_a_replacement_that_repeats_a_retrieval_agent_keeps_one_step(self):
+        """image and video search both planned, the route bound to video: one
+        search_agent step remains and the summary depends on it once."""
+        from cogniverse_agents.orchestrator_agent import bind_retrieval
+
+        plan = _plan(
+            "image_search_agent",
+            "search_agent",
+            "summarizer_agent",
+            depends={2: [0, 1]},
+        )
+
+        assert _shape(bind_retrieval(plan, "bound", ["video"])) == (
+            [("search_agent", []), ("summarizer_agent", [0])],
+            "router",
+        )
+
+
+class TestPlanOutcome:
+    """A plan is remembered as a success only when every retrieval step
+    brought content back and the evidence gate said sufficient; zero hits or
+    a gate that never said sufficient is remembered as a failure; a run cut
+    short by its budget, its clock or the user, or one whose steps did not all
+    answer, is not remembered."""
+
+    HITS = {"agent": "search_agent", "results": [{"id": "a"}]}
+    NO_IMAGES = {"agent": "image_search_agent", "results": []}
+    NO_AUDIO = {"agent": "audio_analysis_agent", "results": []}
+
+    @pytest.mark.parametrize(
+        "agent_results, exit_reason, expected",
+        [
+            ({"search_agent": HITS}, "sufficient", ("success", None)),
+            (
+                {"image_search_agent": NO_IMAGES},
+                "sufficient",
+                ("failure", "no results from image_search_agent"),
+            ),
+            (
+                {"search_agent": HITS, "image_search_agent": NO_IMAGES},
+                "sufficient",
+                ("failure", "no results from image_search_agent"),
+            ),
+            (
+                {"image_search_agent": NO_IMAGES, "audio_analysis_agent": NO_AUDIO},
+                "max_iter",
+                (
+                    "failure",
+                    "no results from image_search_agent, audio_analysis_agent",
+                ),
+            ),
+            (
+                {"search_agent": HITS},
+                "max_iter",
+                ("failure", "results judged insufficient after every round"),
+            ),
+            (
+                {"image_search_agent": NO_IMAGES},
+                "wall_clock",
+                (
+                    "failure",
+                    "no results from image_search_agent",
+                ),
+            ),
+            ({"search_agent": HITS}, "wall_clock", (None, None)),
+            ({"search_agent": HITS}, "token_budget", (None, None)),
+            ({"search_agent": HITS}, "user_stop", (None, None)),
+            ({"search_agent": HITS}, "in_progress", (None, None)),
+            (
+                {"text_analysis_agent": {"status": "success", "answer": "positive"}},
+                "sufficient",
+                ("success", None),
+            ),
+            (
+                {"search_agent": {"status": "error", "message": "503"}},
+                "sufficient",
+                (None, None),
+            ),
+        ],
+        ids=[
+            "hits-sufficient",
+            "zero-hits",
+            "one-of-two-empty",
+            "two-empty",
+            "max-iter",
+            "zero-hits-at-wall-clock",
+            "wall-clock",
+            "token-budget",
+            "user-stop",
+            "in-progress",
+            "no-retrieval",
+            "errored-step",
+        ],
+    )
+    def test_the_outcome_follows_hits_and_the_gate(
+        self, agent_results, exit_reason, expected
+    ):
+        from cogniverse_agents.orchestrator_agent import plan_outcome
+
+        status = (
+            "success"
+            if all(
+                r.get("status", "success") == "success" for r in agent_results.values()
+            )
+            else "partial"
+        )
+        assert plan_outcome(agent_results, exit_reason, status) == expected

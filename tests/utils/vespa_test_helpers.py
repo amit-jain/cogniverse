@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import shutil
 import socket
 import threading
 import time
@@ -51,6 +52,7 @@ def shipped_profile(
     process_type: str | None = None,
     extract_keyframes: bool | None = None,
     model_loader: str | None = None,
+    modalities: tuple[str, ...] | None = None,
 ) -> BackendProfileConfig:
     """Select one shipped profile by capabilities and resolve its base schema."""
     profiles = {
@@ -70,6 +72,10 @@ def shipped_profile(
             or profile.pipeline_config.get("extract_keyframes") == extract_keyframes
         )
         and (model_loader is None or profile.model_loader == model_loader)
+        and (
+            modalities is None
+            or tuple(profile.extra_config.get("modalities") or ()) == modalities
+        )
     }
     if len(matches) != 1:
         criteria = {
@@ -78,6 +84,7 @@ def shipped_profile(
             "process_type": process_type,
             "extract_keyframes": extract_keyframes,
             "model_loader": model_loader,
+            "modalities": modalities,
         }
         raise ValueError(
             f"Expected exactly one shipped profile for {criteria}; "
@@ -169,6 +176,51 @@ class IngestionBackendAdapter:
             "failed_documents": failed,
             "total_documents": len(documents),
         }
+
+
+class RecordingFeeds(IngestionBackendAdapter):
+    """Feeds through ``client`` and records each feed's document ids in
+    order; feed number ``refused`` goes to ``unknown``, a client of a schema
+    the live Vespa does not have, which refuses every document."""
+
+    def __init__(self, client, unknown, refused: int | None = None):
+        super().__init__(client)
+        self._live = client
+        self._unknown = unknown
+        self._refused = refused
+        self.batches: List[List[str]] = []
+
+    def ingest_documents(self, documents, schema_name):
+        self.batches.append([document.id for document in documents])
+        refused = len(self.batches) == self._refused
+        self._client = self._unknown if refused else self._live
+        return super().ingest_documents(documents, schema_name)
+
+
+def stored_document_ids(http_port: int, schema: str) -> set:
+    """Every document id ``schema`` holds on the test Vespa, by visiting
+    document/v1 to the end."""
+    import httpx
+
+    from cogniverse_vespa.ingestion_client import document_namespace
+
+    ids, continuation = set(), None
+    while True:
+        params = {"wantedDocumentCount": 500, "fieldSet": "[id]"}
+        if continuation:
+            params["continuation"] = continuation
+        response = httpx.get(
+            f"http://localhost:{http_port}/document/v1/"
+            f"{document_namespace(schema)}/{schema}/docid",
+            params=params,
+            timeout=30,
+        )
+        response.raise_for_status()
+        body = response.json()
+        ids |= {d["id"].rsplit("::", 1)[-1] for d in body.get("documents", [])}
+        continuation = body.get("continuation")
+        if not continuation:
+            return ids
 
 
 def feed_text_documents(
@@ -314,14 +366,36 @@ def schema_tensor_dim(base_schema_name: str, field_name: str) -> int:
     raise KeyError(f"{base_schema_name} has no field named {field_name!r}")
 
 
+def schemas_with_budgets(root: Path, budgets: Dict[str, Dict[str, float]]) -> Path:
+    """A copy of configs/schemas under ``root`` in which each rank profile
+    named by ``budgets`` (schema, then ranking, to seconds) declares that time
+    budget."""
+    schemas = root / "schemas"
+    shutil.copytree(
+        _SCHEMAS_DIR, schemas, ignore=shutil.ignore_patterns("ranking_strategies.json")
+    )
+    for schema_name, rankings in budgets.items():
+        path = schemas / f"{schema_name}_schema.json"
+        schema = json.loads(path.read_text())
+        for ranking, budget_s in rankings.items():
+            [profile] = [p for p in schema["rank_profiles"] if p["name"] == ranking]
+            profile["timeout"] = budget_s
+        path.write_text(json.dumps(schema))
+    return schemas
+
+
 @contextlib.contextmanager
 def serve_search_route(
-    config_manager: ConfigManager, *, tenants: Iterable[str]
+    config_manager: ConfigManager,
+    *,
+    tenants: Iterable[str],
+    schemas_dir: Path = _SCHEMAS_DIR,
 ) -> Iterator[str]:
     """Serve the runtime ``/search`` router over a real socket.
 
-    The router reads ``config_manager`` and the shipped schemas; a request for
-    a tenant outside ``tenants`` fails the tenant-existence check. Yields the
+    The router reads ``config_manager`` and the schemas in ``schemas_dir``
+    (the shipped ones by default); a request for a tenant outside ``tenants``
+    fails the tenant-existence check. Yields the
     base URL. Callers that switch ``config_manager``'s system config between
     tests also clear ``BackendRegistry`` instances, since the shared search
     backend keeps the manager it was first built with.
@@ -345,7 +419,7 @@ def serve_search_route(
         config_manager
     )
     app.dependency_overrides[search.get_schema_loader_dependency] = lambda: (
-        FilesystemSchemaLoader(_SCHEMAS_DIR)
+        FilesystemSchemaLoader(schemas_dir)
     )
 
     with socket.socket() as probe:
@@ -395,6 +469,74 @@ NON_IDEAL_STATE_ANSWER = {
             "results": 1,
             "resultsFull": 0,
         },
+    }
+}
+
+
+# A float_float query on 1,000 DOCCI images (tenant qp:docci) whose ranking
+# outran its 2 s budget: HTTP 200, no errors, coverage degraded by timeout
+# alone, the hits ranked before the soft timeout. Recorded from Vespa 8.668.5
+# on 2026-11-24 with a 200-token query.
+SOFT_TIMEOUT_ANSWER = {
+    "root": {
+        "id": "toplevel",
+        "relevance": 1.0,
+        "fields": {"totalCount": 319},
+        "coverage": {
+            "coverage": 32,
+            "documents": 319,
+            "degraded": {
+                "match-phase": False,
+                "timeout": True,
+                "adaptive-timeout": False,
+                "non-ideal-state": False,
+            },
+            "full": False,
+            "nodes": 1,
+            "results": 1,
+            "resultsFull": 0,
+        },
+        "children": [
+            {
+                "id": "id:content:image_colpali_mv_qp_docci::0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882_seg_0",
+                "relevance": 30.434998102486134,
+                "source": "cogniverse_content",
+                "fields": {
+                    "sddocname": "image_colpali_mv_qp_docci",
+                    "documentid": "id:content:image_colpali_mv_qp_docci::0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882_seg_0",
+                    "image_id": "0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882",
+                    "image_title": "test_03969.jpg",
+                    "source_url": "s3://cogniverse-ingest/qp:docci/0383dbec2cd4a863cf28691fc1ed0dbea5c37363d2bd3009ead5fdbe745a1882.jpg",
+                    "creation_timestamp": 1795507080927,
+                },
+            },
+            {
+                "id": "id:content:image_colpali_mv_qp_docci::d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6_seg_0",
+                "relevance": 30.31982032954693,
+                "source": "cogniverse_content",
+                "fields": {
+                    "sddocname": "image_colpali_mv_qp_docci",
+                    "documentid": "id:content:image_colpali_mv_qp_docci::d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6_seg_0",
+                    "image_id": "d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6",
+                    "image_title": "test_00432.jpg",
+                    "source_url": "s3://cogniverse-ingest/qp:docci/d7012e4229708d02f71986066ef694abcb265e76f6882679f612c24448b6f3a6.jpg",
+                    "creation_timestamp": 1795507080269,
+                },
+            },
+            {
+                "id": "id:content:image_colpali_mv_qp_docci::19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093_seg_0",
+                "relevance": 29.60606314241886,
+                "source": "cogniverse_content",
+                "fields": {
+                    "sddocname": "image_colpali_mv_qp_docci",
+                    "documentid": "id:content:image_colpali_mv_qp_docci::19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093_seg_0",
+                    "image_id": "19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093",
+                    "image_title": "test_03118.jpg",
+                    "source_url": "s3://cogniverse-ingest/qp:docci/19d6723a2b1d71781cbe8dc31ff50d3561bf5fd42533e24aa8073792e5edf093.jpg",
+                    "creation_timestamp": 1795507018143,
+                },
+            },
+        ],
     }
 }
 

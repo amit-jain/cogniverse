@@ -32,7 +32,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cogniverse_agents.profile_selection_agent import tenant_usable_profile_names
 from cogniverse_foundation.common.tenant_utils import canonical_tenant_id
 from cogniverse_foundation.config.unified_config import (
     SyntheticGeneratorConfig,
@@ -50,6 +49,7 @@ from cogniverse_synthetic.topics import (
     topic_source_text,
 )
 from cogniverse_synthetic.utils.agent_inference import AgentInferrer
+from cogniverse_synthetic.utils.profile_servability import tenant_usable_profile_names
 from tests.e2e.artifacts import _atomic_artifact
 from tests.e2e.cluster import (
     KUBECTL_CONTEXT,
@@ -65,7 +65,7 @@ from tests.e2e.conftest import (
     _ensure_sample_content_ingested,
     _ingest_sample_documents,
     _matching_sample_results,
-    assert_orchestrated,
+    assert_complex_reply,
     expected_gateway_routing,
 )
 from tests.e2e.conftest import (
@@ -225,9 +225,7 @@ class TestRoutingPipeline:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # Across the calibrator's whole GLiNER range the only entity is
         # video_content ("videos", 0.339 at 0.15; none at 0.5) and the keyword
         # cue is video, so the modality and generation type never move.
@@ -240,7 +238,7 @@ class TestRoutingPipeline:
             assert "downstream_result" in data
             assert gw["confidence"] >= gw["fast_path_confidence_threshold"]
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
     def test_routing_no_longer_returns_inline_entities(self):
         """Routing agent no longer returns entities/enhanced_query at top level.
@@ -313,14 +311,12 @@ class TestRoutingPipeline:
         data = resp.json()
         assert data["status"] == "success"
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
-        # GLiNER tags "animal videos" video_content at 0.709 across the whole
-        # 0.15-0.5 range and nothing else, so modality and confidence are fixed.
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
+        # The router ranks video first without binding it, so the source it
+        # searches beside does not count against the fast path.
         assert gw["modality"] == "video", gw
         assert gw["generation_type"] == "raw_results", gw
-        assert gw["confidence"] == pytest.approx(0.709, abs=0.001), gw
+        assert (gw["router_decision"], gw["confidence"]) == ("unsure", 1.0), gw
         if gw["complexity"] == "simple":
             # Content assertion: animal video query should produce search results
             downstream = data["downstream_result"]
@@ -340,7 +336,7 @@ class TestRoutingPipeline:
                     f"Results should be ranked by {score_key} descending, got: {scores}"
                 )
         else:
-            assert_orchestrated(data, query, gw)
+            assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e
@@ -412,12 +408,10 @@ class TestQueryEnhancementViaGateway:
         assert resp.status_code == 200
         data = resp.json()
         gw = data["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        )
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw)
         # "analysis" is a complexity keyword, so this is complex at any threshold.
         assert gw["complexity"] == "complex", gw
-        assert_orchestrated(data, query, gw)
+        assert_complex_reply(data, query, gw)
 
 
 @pytest.mark.e2e
@@ -671,6 +665,7 @@ class TestProfileCRUD:
                         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                         "embedding_type": "multi_vector",
                         "model_loader": "colpali",
+                        "extra_config": {"default_ranking": "default"},
                         "deploy_schema": False,
                     },
                 )
@@ -723,6 +718,7 @@ class TestProfileCRUD:
                         "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
                         "embedding_type": "multi_vector",
                         "model_loader": "colpali",
+                        "extra_config": {"default_ranking": "default"},
                         "deploy_schema": False,
                     },
                 )
@@ -825,9 +821,7 @@ class TestProfileCRUD:
         neighbour_body = neighbour.json()
         assert neighbour_body["status"] == "success", neighbour_body
         gw = neighbour_body["gateway"]
-        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(
-            query, gw
-        ), gw
+        assert (gw["complexity"], gw["routed_to"]) == expected_gateway_routing(gw), gw
 
         with httpx.Client(base_url=RUNTIME, timeout=120.0) as client:
             remaining = client.get("/admin/profiles", params={"tenant_id": tenant_id})
@@ -1042,7 +1036,7 @@ class TestSyntheticDataAPI:
             "status": "healthy",
             "service": "synthetic-data-generation",
             "generators": data["generators"],
-            "optimizers": 7,
+            "optimizers": 8,
         }
         assert isinstance(data["generators"], int)
         assert 0 <= data["generators"] <= 7
@@ -1058,6 +1052,10 @@ class TestSyntheticDataAPI:
             "entity_extraction": (
                 "Entity extraction. Learns to extract typed entities (and "
                 "relationships) from query text."
+            ),
+            "router_queries": (
+                "Index router. Writes search queries from the tenant's own items, "
+                "labelled with the index that holds each item."
             ),
             "query_enhancement": (
                 "Query enhancement. Learns to broaden a user query with expansion "

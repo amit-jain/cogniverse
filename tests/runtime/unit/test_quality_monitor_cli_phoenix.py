@@ -127,6 +127,8 @@ class TestMissingEndpointsStopTheMonitor:
             "acme",
             "--llm-model",
             "test-model",
+            "--llm-base-url",
+            "http://cogniverse-vllm-llm-student:8000/v1",
             "--annotation-cycle",
             *argv_extra,
         ]
@@ -185,6 +187,8 @@ class TestPhoenixUrlReachesTelemetryManager:
             "acme",
             "--llm-model",
             "test-model",
+            "--llm-base-url",
+            "http://cogniverse-vllm-llm-student:8000/v1",
             "--phoenix-url",
             "http://example:26006",
             "--annotation-cycle",
@@ -200,7 +204,7 @@ class TestPhoenixUrlReachesTelemetryManager:
             patch.object(
                 quality_monitor_cli, "run_annotation_cycle", side_effect=_fake_cycle
             ),
-            patch("cogniverse_evaluation.quality_monitor.QualityMonitor"),
+            patch("cogniverse_runtime.quality_monitor.QualityMonitor"),
             patch("sys.argv", argv),
         ):
             with pytest.raises(SystemExit) as excinfo:

@@ -33,8 +33,9 @@ against that list passes, not "it runs".
 
 **Integration tests hit the real boundary.** Real Vespa, real Phoenix, real
 Redis, real MinIO — in Docker, managed by the test's own fixture — and real
-models served remotely: the chat LLMs on Modal, every other model by the
-`cogniverse-e2e` cluster. No test starts a model container or process on this
+models served remotely: every model, chat LLMs included, by the
+`cogniverse-e2e` cluster, with Modal used only when the cluster does not serve
+the model. No test starts a model container or process on this
 host (`docs/testing/TESTING_GUIDE.md`, "Model endpoints"). No mocks at a
 boundary, no exceptions. But a real boundary with a weak assertion is
 the same empty test with a slower setup: hitting real Vespa and asserting only

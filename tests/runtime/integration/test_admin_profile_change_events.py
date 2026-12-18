@@ -65,6 +65,7 @@ def _body(tenant_id: str, name: str, description: str = "") -> dict:
         "embedding_model": "vidore/colsmol-500m",
         "embedding_type": "multi_vector",
         "model_loader": "colpali",
+        "extra_config": {"default_ranking": "default"},
         "deploy_schema": False,
     }
 

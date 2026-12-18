@@ -2,6 +2,11 @@
 # Requires Docker Desktop memory ≥ 48Gi (Settings → Resources → Memory)
 global:
   storageClass: "local-path"
+  # The overlay reserves the single node almost fully, so a surge pod would
+  # sit Pending and the rollout would never finish.
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
 
 # Mount the workspace libs into runtime/quality-monitor so code edits take
 # effect on pod restart without rebuilding the Docker image. The k3d
@@ -65,6 +70,24 @@ inference:
       pullPolicy: Never
     service:
       type: NodePort
+  # The gateway's index router; inert until a tenant's routing config names it.
+  gliclass:
+    enabled: true
+    image:
+      tag: "0.1.0-dev"
+      pullPolicy: Never
+    imagesByDevice:
+      cpu:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      cuda:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      rocm:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+    service:
+      type: NodePort
   # vLLM-served ASR ships enabled in base values.yaml (the default
   # video-ingestion profiles hard-require transcription), so the
   # deployment-lifecycle e2e already exercises the full chart wiring.
@@ -94,6 +117,9 @@ inference:
       type: NodePort
   # Dev override for the DenseOn dense-embedding pod.
   denseon:
+    service:
+      type: NodePort
+  pplx_embed:
     service:
       type: NodePort
   # Dev override for the EmbeddingGemma 2 omni-embedding pod, which runs the
@@ -208,8 +234,7 @@ runtime:
   # four at the measured per-process peak.
   workers: 4
   # Liveness/readiness probe config inherited from values.yaml (TCP socket
-  # for liveness, /health/live HTTP for readiness). Overriding periods here
-  # for k3s so initial delay accounts for cold Ollama pulls.
+  # for liveness, /health/live HTTP for readiness), with a longer start on k3s.
   livenessProbe:
     initialDelaySeconds: 300
     periodSeconds: 30
@@ -223,15 +248,17 @@ runtime:
   # Guaranteed QoS (request == limit) — Burstable invites kernel OOMKill
   # under cumulative vLLM + Vespa + Phoenix pressure. Pairs with the
   # Recreate deployment strategy so the request doesn't block rollout.
+  # 8Gi holds the four uvicorn workers at their measured peak (7.46Gi) and
+  # leaves the node room for a workflow step (2 CPU, 4Gi).
   resources:
     requests:
-      cpu: "4"
+      cpu: "2"
       # Inference runs in dedicated pods, so runtime holds only FastAPI,
       # DSPy, the agent registry, Phoenix span batchers and the mem0 LRU.
-      memory: "12Gi"
+      memory: "8Gi"
     limits:
       cpu: "16"
-      memory: "12Gi"
+      memory: "8Gi"
   # Turn on POST /admin/debug/memsnap for the dev cluster. Off in prod.
   env:
     COGNIVERSE_DEBUG_MEM: "1"
@@ -282,32 +309,6 @@ phoenix:
     limits:
       cpu: "2"
       memory: "4Gi"
-
-llm:
-  engine: ollama
-  device: cpu
-  ollama:
-    service:
-      type: NodePort
-    persistence:
-      storageClass: "local-path"
-      size: "20Gi"
-    # Ollama serializes requests per model and keeps context state resident
-    # per conversation. Under orchestration load (detailed_report_agent fires
-    # multiple agents → multiple LLM calls → parallel context windows) a
-    # 16Gi cap OOMKilled and hung the complex-query e2e path. 20Gi covers
-    # gemma3:4b + concurrent conversation context on CPU. requests == limits
-    # puts the pod in Guaranteed memory QoS — under node pressure Ollama
-    # cannot be evicted for exceeding its request baseline.
-    resources:
-      requests:
-        cpu: "2"
-        memory: "20Gi"
-      limits:
-        cpu: "4"
-        memory: "20Gi"
-    nodeSelector: {}
-    tolerations: []
 
 ingress:
   enabled: true

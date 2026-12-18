@@ -15,8 +15,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from cogniverse_agents.optimizer.strategy_learner import strategy_namespace
 from cogniverse_core.memory.manager import Mem0MemoryManager
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from cogniverse_foundation.config.agent_config import (
+    AgentConfig,
+    DSPyModuleType,
+    ModuleConfig,
+)
 from cogniverse_foundation.config.manager import ConfigManager
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.routers import tenant
@@ -25,6 +31,28 @@ from tests.utils.async_polling import wait_for_vespa_indexing
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
 logger = logging.getLogger(__name__)
+
+SEARCH_STRATEGY_NAMESPACE = strategy_namespace("search_agent")
+
+
+def _configure_search_agent():
+    """Give test_tenant the search_agent config that names its strategy
+    namespace in the tenant's strategy listing."""
+    tenant._config_manager.set_agent_config(
+        "test_tenant",
+        "search_agent",
+        AgentConfig(
+            agent_name="search_agent",
+            agent_version="1.0.0",
+            agent_description="search_agent",
+            agent_url="http://localhost:8000/agents/search_agent",
+            capabilities=[],
+            skills=[],
+            module_config=ModuleConfig(
+                module_type=DSPyModuleType.PREDICT, signature="q -> a"
+            ),
+        ),
+    )
 
 
 @pytest.fixture(scope="module")
@@ -192,46 +220,55 @@ class TestTenantMemoryDelete:
     ):
         client, mm = tenant_api_client
         vespa_url = f"http://localhost:{shared_memory_vespa['http_port']}"
+        strategy_text = "I prefer using Rust for all systems programming tasks"
+        _configure_search_agent()
+        mm.clear_agent_memory("test_tenant", SEARCH_STRATEGY_NAMESPACE)
+        try:
+            # infer=False stores the literal content directly — the LLM
+            # extraction pass is not under test here and may store nothing.
+            mm.add_memory(
+                content=strategy_text,
+                tenant_id="test_tenant",
+                agent_name=SEARCH_STRATEGY_NAMESPACE,
+                infer=False,
+            )
 
-        # infer=False stores the literal content directly — the LLM
-        # extraction pass is not under test here and may store nothing.
-        mm.add_memory(
-            content="I prefer using Rust for all systems programming tasks",
-            tenant_id="test_tenant",
-            agent_name="_strategy_store",
-            infer=False,
-        )
+            client.post(
+                "/test_tenant/memories",
+                json={"text": "I prefer TensorFlow over PyTorch for deep learning"},
+            )
 
-        client.post(
-            "/test_tenant/memories",
-            json={"text": "I prefer TensorFlow over PyTorch for deep learning"},
-        )
+            wait_for_vespa_indexing(
+                backend_url=vespa_url, delay=3, description="memory add"
+            )
 
-        wait_for_vespa_indexing(
-            backend_url=vespa_url, delay=3, description="memory add"
-        )
+            before = client.get("/test_tenant/memories?type=strategy")
+            assert before.status_code == 200
+            assert [
+                (m["memory"], m["type"], m["owned"]) for m in before.json()["memories"]
+            ] == [(strategy_text, "strategy", False)]
 
-        before_strategies = client.get("/test_tenant/memories?type=strategy")
-        strategy_count_before = before_strategies.json()["count"]
+            resp = client.delete("/test_tenant/memories")
+            assert resp.status_code == 200
+            assert resp.json()["status"] == "cleared"
 
-        resp = client.delete("/test_tenant/memories")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "cleared"
+            wait_for_vespa_indexing(
+                backend_url=vespa_url, delay=3, description="memory clear"
+            )
 
-        wait_for_vespa_indexing(
-            backend_url=vespa_url, delay=3, description="memory clear"
-        )
+            resp = client.get("/test_tenant/memories?type=preference")
+            assert resp.status_code == 200
+            assert resp.json()["count"] == 0, "User memories should be gone after clear"
 
-        resp = client.get("/test_tenant/memories?type=preference")
-        assert resp.status_code == 200
-        assert resp.json()["count"] == 0, "User memories should be gone after clear"
-
-        resp = client.get("/test_tenant/memories?type=strategy")
-        assert resp.status_code == 200
-        assert resp.json()["count"] >= strategy_count_before, (
-            f"Strategies should survive user clear: had {strategy_count_before}, "
-            f"now {resp.json()['count']}"
-        )
+            resp = client.get("/test_tenant/memories?type=strategy")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert [(m["memory"], m["type"], m["owned"]) for m in data["memories"]] == [
+                (strategy_text, "strategy", False)
+            ]
+            assert data["count"] == 1
+        finally:
+            mm.clear_agent_memory("test_tenant", SEARCH_STRATEGY_NAMESPACE)
 
 
 @pytest.mark.integration
@@ -246,28 +283,38 @@ class TestTenantMemoryTypeFilter:
     def test_strategy_type_returns_not_owned(
         self, tenant_api_client, shared_memory_vespa
     ):
-        """Strategies created by system are visible but not owned."""
+        """Strategies live in each configured agent's strategy namespace and
+        are visible but not owned."""
         client, mm = tenant_api_client
         vespa_url = f"http://localhost:{shared_memory_vespa['http_port']}"
+        namespace = SEARCH_STRATEGY_NAMESPACE
+        text = "For temporal queries use chunk-level video retrieval with 30s windows"
+        _configure_search_agent()
+        mm.clear_agent_memory("test_tenant", namespace)
+        try:
+            mm.add_memory(
+                content=text,
+                tenant_id="test_tenant",
+                agent_name=namespace,
+                infer=False,
+            )
 
-        mm.add_memory(
-            content="For temporal queries use chunk-level video retrieval with 30s windows",
-            tenant_id="test_tenant",
-            agent_name="_strategy_store",
-            infer=False,
-        )
+            wait_for_vespa_indexing(
+                backend_url=vespa_url, delay=3, description="strategy add"
+            )
 
-        wait_for_vespa_indexing(
-            backend_url=vespa_url, delay=3, description="strategy add"
-        )
+            resp = client.get("/test_tenant/memories?type=strategy")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert [(m["memory"], m["type"], m["owned"]) for m in data["memories"]] == [
+                (text, "strategy", False)
+            ]
+            assert data["count"] == 1
 
-        resp = client.get("/test_tenant/memories?type=strategy")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["count"] >= 1, "Strategy memory should be found"
-        for mem in data["memories"]:
-            assert mem["type"] == "strategy"
-            assert mem["owned"] is False
+            preferences = client.get("/test_tenant/memories?type=preference").json()
+            assert text not in {m["memory"] for m in preferences["memories"]}
+        finally:
+            mm.clear_agent_memory("test_tenant", namespace)
 
 
 @pytest.mark.integration

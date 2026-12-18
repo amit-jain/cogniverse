@@ -1,0 +1,102 @@
+{
+ "api_error_status": null,
+ "credential_expires_at": "2000-01-01T00:00:00.000Z",
+ "duration_api_ms": 659,
+ "duration_ms": 1024,
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "fast_mode_state": "off",
+ "first_content_frame_ms": 962,
+ "is_error": false,
+ "modelUsage": {
+  "claude-sonnet-5-5": {
+   "cacheCreationEphemeral1hInputTokens": 580,
+   "cacheCreationEphemeral5mInputTokens": 0,
+   "cacheCreationInputTokens": 580,
+   "cacheReadInputTokens": 0,
+   "canonicalModel": "claude-sonnet-5-5",
+   "contextWindow": 1000000,
+   "costBasis": "list",
+   "costUSD": 0.002364,
+   "inputTokens": 2,
+   "maxOutputTokens": 128000,
+   "outputTokens": 4,
+   "provider": "firstParty",
+   "thinkingTokens": 0,
+   "webSearchRequests": 0
+  }
+ },
+ "num_turns": 1,
+ "permission_denials": [],
+ "queued_turn_count": 0,
+ "result": "pong",
+ "result_index": 0,
+ "safety_stops": 0,
+ "session_id": "5829f67a-a740-46ac-b660-711420de887f",
+ "stop_reason": "end_turn",
+ "subagent_stats": {
+  "by_type": {},
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "system": 0,
+   "user": 0
+  },
+  "max_depth": 0,
+  "refused": {
+   "budget": 0,
+   "concurrency_limit": 0,
+   "depth_limit": 0
+  },
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "spawned": 0,
+  "spawned_by_subagents": 0,
+  "started_in_background": 0
+ },
+ "subtype": "success",
+ "terminal_reason": "completed",
+ "time_to_request_ms": 364,
+ "total_cost_usd": 0.002364,
+ "ttft_ms": 1006,
+ "ttft_stream_ms": 961,
+ "type": "result",
+ "usage": {
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 580,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "cache_creation_input_tokens": 580,
+  "cache_read_input_tokens": 0,
+  "fallback_credit": null,
+  "inference_geo": "global",
+  "input_tokens": 2,
+  "iterations": [
+   {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 580,
+     "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 580,
+    "cache_read_input_tokens": 0,
+    "input_tokens": 2,
+    "output_tokens": 4,
+    "type": "message"
+   }
+  ],
+  "output_tokens": 4,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_fetch_requests": 0,
+   "web_search_requests": 0
+  },
+  "service_tier": "standard",
+  "speed": "standard"
+ },
+ "uuid": "29c209be-bfe4-41b1-a89c-9dc44ea763c0"
+}

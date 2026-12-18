@@ -5,7 +5,7 @@ import { jsonError, requestTenant, tenantFetch, type TenantKeys } from './tenant
 const ALLOWED = [
   /^\/admin\/organizations(\/[^/]+)?$/,
   /^\/admin\/organizations\/[^/]+\/tenants$/,
-  /^\/admin\/tenants(\/[^/]+(\/tier)?)?$/,
+  /^\/admin\/tenants(\/[^/]+(\/tier|\/golden_set_ground_truth)?)?$/,
   /^\/admin\/router-tiers$/,
   /^\/admin\/base-schemas$/,
   /^\/admin\/profiles(\/[^/]+(\/deploy)?)?$/,
@@ -31,7 +31,7 @@ const ALLOWED = [
   /^\/ag-ui\/threads\/[^/]+\/evaluation$/,
   /^\/agents\/$/,
   /^\/agents\/annotations\/labels$/,
-  /^\/agents\/annotations\/queue(\/[^/]+\/(assign|complete))?$/,
+  /^\/agents\/annotations\/queue(\/enqueue|\/[^/]+\/(assign|complete))?$/,
   /^\/ingestion\/(upload|profiles)$/,
   /^\/ingestion\/[^/]+\/(events|status)$/,
 ];
@@ -48,7 +48,7 @@ export function isAllowedRuntimePath(path: string): boolean {
  * Forwards ``request`` (whose path starts with ``mount``) to the same path on
  * the runtime, streaming both bodies, so server-sent event routes stay live.
  * An ``/ag-ui`` route goes with the harness key of the tenant the request
- * names; the runtime takes every other route's tenant from its path.
+ * names; the runtime takes every other route's tenant from its path or query.
  */
 export async function forwardToRuntime(
   config: ServerConfig,

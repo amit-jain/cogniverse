@@ -105,8 +105,8 @@ class DynamicDSPyMixin:
             model=ensure_provider_prefix(model),
             api_base=base_url,
             # litellm's openai client refuses to dispatch with a null key even
-            # against an in-cluster vLLM/Ollama endpoint that ignores auth —
-            # hand it the no-auth sentinel (matches the chart + worker).
+            # against an in-cluster vLLM endpoint that ignores auth — hand it
+            # the no-auth sentinel (matches the chart + worker).
             api_key=api_key or "placeholder-no-auth-needed",
             temperature=config.llm_temperature,
             max_tokens=config.llm_max_tokens or 1000,

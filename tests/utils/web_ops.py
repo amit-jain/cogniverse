@@ -41,6 +41,7 @@ from fastapi import FastAPI
 from cogniverse_agents.routing.annotation_queue import AnnotationQueue
 from cogniverse_core.common.tenant_utils import parse_tenant_id
 from cogniverse_core.memory.manager import Mem0MemoryManager, affirm_memory_profile
+from cogniverse_core.redis_client import close_redis, get_redis
 from cogniverse_core.registries.agent_registry import AgentRegistry
 from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
@@ -51,7 +52,6 @@ from cogniverse_runtime.cluster_events import CONFIG_EVENT_HANDLERS, ClusterEven
 from cogniverse_runtime.harness_keys import HarnessKeyStore
 from cogniverse_runtime.ingestion_worker import status_api
 from cogniverse_runtime.ingestion_worker import worker as ingest_worker
-from cogniverse_runtime.ingestion_worker.redis_client import close_redis, get_redis
 from cogniverse_runtime.ingestion_worker.worker import WorkerConfig, _claim_loop
 from cogniverse_runtime.routers import (
     admin,
@@ -132,13 +132,14 @@ def serve_ops_runtime(
         tm.set_cluster_events(events)
         tm.set_task_event_store(task_events)
         admin.set_cluster_events(events)
-        agents.set_annotation_queue(
-            AnnotationQueue(
-                shared_state,
-                key_prefix=annotation_queue_prefix
-                or f"web-ops-test:annotation-queue:{uuid.uuid4().hex[:8]}",
-            )
+        annotation_queue = AnnotationQueue(
+            shared_state,
+            key_prefix=annotation_queue_prefix
+            or f"web-ops-test:annotation-queue:{uuid.uuid4().hex[:8]}",
         )
+        agents.set_annotation_queue(annotation_queue)
+        tm.set_annotation_queue(annotation_queue)
+        tm.set_ingestion_redis(shared_state)
         stop = asyncio.Event()
         worker = None
         if ingest_processor is not None:
@@ -162,6 +163,8 @@ def serve_ops_runtime(
                 ingest_worker._task_events = None
             await close_redis()
             agents.set_annotation_queue(None)
+            tm.set_annotation_queue(None)
+            tm.set_ingestion_redis(None)
             tm.set_cluster_events(None)
             tm.set_task_event_store(None)
             admin.set_cluster_events(None)

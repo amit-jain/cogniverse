@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from cogniverse_foundation.config.semantic_router import TEACHER_SERVICE
+from cogniverse_foundation.config.semantic_router import PRO_SERVICE, TEACHER_SERVICE
 from cogniverse_foundation.config.token_budget import (
     ContextWindowEndpointUnreachableError,
     clear_context_window_memo,
@@ -137,6 +137,39 @@ class TestStartupReadsTheServingWindows:
             (8192, 32768),
             ["/v1/models"],
             ["/v1/models"],
+        )
+
+    def test_a_deployed_pro_pod_s_window_is_read_and_the_teacher_s_is_not(self):
+        student, student_base, student_received = _serve_listing(
+            "google/gemma-4-e4b-it", 8192
+        )
+        teacher, teacher_base, teacher_received = _serve_listing(
+            "google/gemma-4-31b-it", 32768
+        )
+        pro, pro_base, pro_received = _serve_listing("pro-model", 16384)
+        llm_config = _llm_config(student_base, teacher_base)
+        llm_config.pro = LLMEndpointConfig(model="openai/pro-model", api_base=pro_base)
+        try:
+            preload_served_context_windows(
+                llm_config, {PRO_SERVICE: pro_base, TEACHER_SERVICE: teacher_base}
+            )
+            windows = (
+                resolve_context_window(
+                    student_base, declared=None, model=STUDENT_MODEL
+                ).tokens,
+                resolve_context_window(
+                    pro_base, declared=None, model="openai/pro-model"
+                ).tokens,
+            )
+        finally:
+            student.shutdown()
+            teacher.shutdown()
+            pro.shutdown()
+        assert (windows, student_received, pro_received, teacher_received) == (
+            (8192, 16384),
+            ["/v1/models"],
+            ["/v1/models"],
+            [],
         )
 
     def test_a_teacher_that_does_not_serve_the_pro_tier_is_not_read(self):

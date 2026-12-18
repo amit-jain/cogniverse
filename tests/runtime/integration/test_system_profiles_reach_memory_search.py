@@ -6,7 +6,6 @@ import json
 import re
 from pathlib import Path
 
-import numpy as np
 import pytest
 from fastapi import FastAPI
 
@@ -17,20 +16,20 @@ MEMORY_SCHEMA = "agent_memories_test_unit"
 EMBEDDING_DIMS = 768
 
 
-def _memory_query() -> dict:
-    """The query dict BackendVectorStore.search builds for a memory read."""
-    return {
-        "query": "what did we learn",
-        "type": "memory",
-        "profile": "agent_memories",
-        "schema_name": MEMORY_SCHEMA,
-        "strategy": "semantic_search",
-        "top_k": 5,
-        "filters": {},
-        "query_embeddings": np.array([0.01] * EMBEDDING_DIMS),
-        "tenant_id": TENANT,
-        "nearest_neighbor_approximate": False,
-    }
+def _memory_search(backend_resolver) -> list:
+    """Search the tenant's memories through the vector store Mem0 reads with."""
+    from cogniverse_core.memory.backend_vector_store import BackendVectorStore
+
+    store = BackendVectorStore(
+        collection_name=MEMORY_SCHEMA,
+        backend_resolver=backend_resolver,
+        embedding_model_dims=EMBEDDING_DIMS,
+        tenant_id=TENANT,
+        profile="agent_memories",
+    )
+    return store.search(
+        query="what did we learn", vectors=[0.01] * EMBEDDING_DIMS, limit=5
+    )
 
 
 def _schemas_queried(bodies: list) -> set[str]:
@@ -83,22 +82,27 @@ async def _memory_search_schemas(
 
     shipped = _shipped_backend_section()
     async with lifespan(FastAPI()):
-        backend = get_backend_registry().get_ingestion_backend(
-            "vespa",
-            tenant_id=TENANT,
-            config={
-                "url": "http://localhost",
-                "port": http_port,
-                "schema_name": "video_colpali_smol500_mv_frame",
-                "backend": shipped,
-                "profiles": shipped["profiles"],
-                "default_profiles": shipped.get("default_profiles", {}),
-            },
-            config_manager=create_default_config_manager(),
-            schema_loader=FilesystemSchemaLoader("configs/schemas"),
-        )
-        assert "agent_memories" not in backend.config["profiles"]
-        backend.search(_memory_query())
+        config_manager = create_default_config_manager()
+        schema_loader = FilesystemSchemaLoader("configs/schemas")
+
+        def resolve_backend():
+            return get_backend_registry().get_ingestion_backend(
+                "vespa",
+                tenant_id=TENANT,
+                config={
+                    "url": "http://localhost",
+                    "port": http_port,
+                    "schema_name": "video_colpali_smol500_mv_frame",
+                    "backend": shipped,
+                    "profiles": shipped["profiles"],
+                    "default_profiles": shipped.get("default_profiles", {}),
+                },
+                config_manager=config_manager,
+                schema_loader=schema_loader,
+            )
+
+        assert "agent_memories" not in resolve_backend().config["profiles"]
+        assert _memory_search(resolve_backend) == []
 
     return _schemas_queried(bodies)
 

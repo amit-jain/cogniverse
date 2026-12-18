@@ -74,7 +74,7 @@ def test_every_invalid_example_is_named_in_the_refusal():
         (
             {"optimizer": "workflow", "reviewer": "op", "examples": [EXAMPLE]},
             "Unknown optimizer 'workflow'; expected one of entity_extraction, "
-            "profile, query_enhancement, routing.",
+            "profile, query_enhancement, router_queries, routing.",
         ),
         (
             {"optimizer": "query_enhancement", "reviewer": "op", "examples": []},

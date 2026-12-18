@@ -655,7 +655,7 @@ The Utils Module provides production-ready utilities that support the entire Cog
 
 ### Best Practices
 
-1. **Always use retry logic** for external service calls (Vespa, Ollama, HTTP APIs)
+1. **Always use retry logic** for external service calls (Vespa, vLLM, HTTP APIs)
 2. **Monitor retry statistics** to identify systemic issues
 3. **Use OutputManager singleton** for all file I/O to maintain consistency
 

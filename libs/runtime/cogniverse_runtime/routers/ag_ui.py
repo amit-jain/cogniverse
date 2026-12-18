@@ -29,6 +29,9 @@ back, so a client restores a conversation from the runtime. A run streams:
 - ``RUN_FINISHED``, or ``RUN_ERROR`` when the turn failed or its reply could
   not be saved to the thread.
 
+While a run sends no event for ``KEEPALIVE_INTERVAL_S`` it sends a
+``: keep-alive`` SSE comment, until its last event.
+
 Per-run parameters travel in ``forwardedProps.cogniverse``: ``top_k`` (how
 many hits a searching agent returns, 1-100) and ``search_results`` (hits the
 client already shows, which an answer agent such as the summarizer is grounded
@@ -128,6 +131,12 @@ router = APIRouter()
 STATUS_EVENT = "cogniverse.status"
 # The step every run opens with, before the agent reports a phase.
 START_PHASE = "starting"
+
+# An SSE comment, which clients skip, sent while a run is silent so no idle
+# timeout between the runtime and a client (the web server's 300 s body
+# timeout, a proxy's 60 s read timeout) cuts a run on a slow step.
+KEEPALIVE_FRAME = ": keep-alive\n\n"
+KEEPALIVE_INTERVAL_S = 15.0
 
 
 # The forwardedProps key a client's per-run parameters travel under; the
@@ -524,6 +533,53 @@ async def _stream_run(
         ) as frames:
             async for frame in frames:
                 yield frame
+
+
+# Runs whose stream closed still unwinding; held so none is collected mid-unwind.
+_unwinding_runs: "set[asyncio.Task[None]]" = set()
+
+
+async def _kept_alive(frames: AsyncIterator[str]) -> AsyncIterator[str]:
+    """``frames``, with ``KEEPALIVE_FRAME`` after every ``KEEPALIVE_INTERVAL_S``
+    without a frame, ending with the last of ``frames``.
+
+    ``frames`` is drained by a task of its own, so waiting for the next frame
+    can time out without interrupting the run. Closing this iterator before
+    the run ends cancels that task and waits for it to unwind.
+    """
+    queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+
+    async def drain() -> None:
+        try:
+            async with aclosing(frames) as source:
+                async for frame in source:
+                    queue.put_nowait(frame)
+        finally:
+            queue.put_nowait(None)
+
+    run = asyncio.create_task(drain())
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(KEEPALIVE_INTERVAL_S):
+                    frame = await queue.get()
+            except TimeoutError:
+                yield KEEPALIVE_FRAME
+                continue
+            if frame is None:
+                break
+            yield frame
+        await run
+    finally:
+        if not run.done():
+            run.cancel()
+            _unwinding_runs.add(run)
+            run.add_done_callback(_unwinding_runs.discard)
+            try:
+                await asyncio.shield(run)
+            except asyncio.CancelledError:
+                # This stream is being cancelled too; the run unwinds regardless.
+                pass
 
 
 async def _run_frames(
@@ -999,14 +1055,17 @@ async def run_agent(
         )
 
     return StreamingResponse(
-        _stream_run(
-            dispatcher,
-            agent_name,
-            run_input,
-            dispatch_args,
-            tenant_id,
-            to_external_tools(run_input),
-            parameters,
+        _kept_alive(
+            _stream_run(
+                dispatcher,
+                agent_name,
+                run_input,
+                dispatch_args,
+                tenant_id,
+                to_external_tools(run_input),
+                parameters,
+            )
         ),
         media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

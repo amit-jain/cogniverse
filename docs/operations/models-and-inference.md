@@ -19,25 +19,28 @@ Cogniverse runs five classes of inference services:
 | **Visual / multimodal embeddings** | ColPali/ColQwen (one pod, one model, shared by both retrieval families) for video/image patch embeddings, EmbeddingGemma 2 for single-vector video-chunk and audio embeddings. |
 | **Text embeddings** | ColBERT-style late-interaction (LateOn, served by the PyLate sidecar) for documents/code, DenseOn (ModernBERT, served by vLLM) for query/single-vector text. |
 | **Audio (ASR + acoustic embeddings)** | Whisper transcription of audio files; CLAP for a joint audio/text acoustic embedding space. |
-| **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), InsightFace face embeddings (knowledge-graph face clustering). |
+| **Vision/NLP sidecars** | GLiNER zero-shot entity extraction (gateway routing + entity extraction agents), GLiClass index routing with per-tenant LoRA adapters, InsightFace face embeddings (knowledge-graph face clustering). |
 
 Each service lives in `charts/cogniverse/values.yaml` under the
-`inference:` block (or under top-level `llm:` for the LLM serving
-path). The chart renders one Deployment + Service per enabled service.
+`inference:` block. The chart renders one Deployment + Service per enabled
+service.
 
 ---
 
 ## vLLM build
 
-Every vLLM service runs the same vLLM build: the official `vllm/vllm-openai`,
-`vllm/vllm-openai-cpu` and `vllm/vllm-openai-rocm` images tagged
+Every CPU and CUDA vLLM service runs one vLLM build: the official
+`vllm/vllm-openai` and `vllm/vllm-openai-cpu` images tagged
 `nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (vLLM
-`0.32.0rc1.dev190+g3f1bcfd82`, transformers 5.19.0; the CPU and CUDA tags are
-multi-arch), and `deploy/vllm_audio` builds on the same tags. `VLLM_IMAGE_TAG`
-in `libs/foundation/cogniverse_foundation/inference_specs.py` is the tag the
-Modal apps use; the chart values files and the audio Dockerfile pin the same
-literal, and `tests/charts/test_inference_chart.py` fails when any of them
-diverge.
+`0.32.0rc1.dev190+g3f1bcfd82`, multi-arch), `VLLM_IMAGE_TAG`. Every ROCm one
+runs `vllm/vllm-openai-rocm:v0.35.0`, `VLLM_ROCM_IMAGE_TAG`: it runs Gemma 4's
+256- and 512-wide attention heads on the RDNA kernels (`--attention-backend
+ROCM_RDNA_ATTN`, which the answer pod selects), and its ROCm runtime keeps no
+thread polling an idle GPU. Both constants live in
+`libs/foundation/cogniverse_foundation/inference_specs.py`; `deploy/vllm_audio`
+builds on the same tags, the chart values files and the audio Dockerfile pin
+the same literals, and `tests/charts/test_inference_chart.py` fails when any of
+them diverge.
 
 ## LLM serving
 
@@ -48,39 +51,40 @@ diverge.
 | Chart key | `inference.vllm_llm_student` |
 | Model | `google/gemma-4-e4b-it`, pinned revision `ee0ef602…` passed to `vllm serve --revision` |
 | Image (CPU / CUDA) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` / `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
-| Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
+| Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29010 |
-| Default state | **`enabled: false`** in base `values.yaml` — turned on by the ROCm overlay (`values.rocm.yaml` sets `enabled: true`, `llm.engine: vllm`, `llm.builtin.enabled: false`) |
+| Default state | **`enabled: true`** in base `values.yaml` (CPU); `values.rocm.yaml` moves it to ROCm; `values.modal-llm.yaml` disables it and serves the chat model off-cluster |
 | ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
+| Multimodal processor cache | off (`--mm-processor-cache-gb 0`): every described keyframe is a new image, so the cache never hits |
+| Thinking | `--reasoning-parser gemma4`: a reply that thought returns the thinking in `reasoning` and only the answer in `content` |
 
-The **base default LLM engine is Ollama**, not the vLLM student (see
-[Optional: Ollama instead of vLLM](#optional-ollama-instead-of-vllm) below —
-despite the name, Ollama is what a fresh CPU install and the local k3d dev
-overlay (`values.k3s.yaml`) actually run). The vLLM student pod is the
-production path used once a ROCm (or manually configured CUDA) GPU is
-available: when enabled, it becomes the primary chat LLM used by every agent
-for DSPy/litellm calls. The Helm template (`cogniverse.primaryLLMModel` in
-`templates/_helpers.tpl`) always prepends the `openai/` provider prefix
-and writes the resulting model id verbatim into `config.json`;
+The student is the primary chat LLM every agent, judge and DSPy module
+calls. The Helm template (`cogniverse.primaryLLMModel` in
+`templates/_helpers.tpl`) writes `runtime.primaryLLM.model` when set, else
+`openai/` plus the student's model, verbatim into `config.json`;
 `create_dspy_lm()` passes it through unchanged. The actual destination
-is determined by `api_base`, not the prefix.
+is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 
 ### Teacher (DSPy optimization only)
 
 | Field | Value |
 |---|---|
 | Chart key | `inference.vllm_llm_teacher` |
-| Model | `cyankiwi/Qwen3.6-27B-AWQ-INT4` (AWQ-INT4, ~14 GiB) |
+| Model | `Qwen/Qwen3-14B-AWQ` (AWQ-INT4, 9.3 GiB of weights) |
+| Thinking | `--reasoning-parser qwen3`; optimization requests switch it off (`llm_config.teacher.extra_body.chat_template_kwargs.enable_thinking: false`) and take their reasoning as an output field |
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
-| Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
+| Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29011 |
-| Default state | **`enabled: false`, `replicaCount: 0`** — scale-to-zero |
+| Default state | **`enabled: true`, `replicaCount: 0`** — on demand |
 | `--max-model-len` | 262144 |
 
-The teacher is **scaled to zero by default** because it's only needed
-when `cogniverse_runtime.optimization_cli` runs prompt optimization with
-a teacher configured (the larger model proposes few-shot demos for the
-optimizer to evaluate). Bring it up before optimization runs:
+The teacher is **on demand**: it is needed only while
+`cogniverse_runtime.optimization_cli` runs a mode that calls it (the larger
+model proposes few-shot demos for the optimizer to evaluate), and each such
+run scales it up and back down itself (see the optimization runner in
+[argo-workflows.md](argo-workflows.md#workflow-steps)). An on-demand service is
+left out of `INFERENCE_SERVICE_URLS` and the startup sequence, and the router
+serves the pro tier from the student. To bring it up by hand:
 
 ```bash
 kubectl scale deployment/cogniverse-vllm-llm-teacher -n cogniverse --replicas=1
@@ -96,62 +100,93 @@ by `cogniverse_runtime.optimization_cli`. See the
 [ColPali/ColQwen embedding flow](#visual-embeddings) for the runtime
 side that consumes the optimized program.
 
-### Optional: Ollama instead of vLLM
+### Off-cluster chat model
 
-| Field | Value |
-|---|---|
-| Chart key | `llm.ollama` (active when `llm.engine: ollama`) |
-| Model | `gemma3:4b` (configurable via `llm.model`) |
-| Image | `ollama/ollama:0.20.5` (official) |
-| Deployment style | StatefulSet + PVC for the model cache |
-| Default state | **the base default** — `values.yaml` and the local k3d dev overlay (`values.k3s.yaml`) both ship `llm.engine: ollama`, `llm.builtin.enabled: true` (implicit default) |
-
-Ollama is what a fresh CPU install and local development actually run;
-"instead of vLLM" here means instead of the `vllm_llm_student` pod described
-above, which is disabled until the ROCm (or a manually configured CUDA)
-overlay turns it on. Use Ollama on machines without a vLLM-ready GPU.
-The Helm template (`cogniverse.primaryLLMModel`) writes `openai/<model>`
-into `config.json` regardless of engine; `llm.engine` only selects the
-`api_base` URL (pointing at the in-cluster Ollama `/v1` endpoint in this
-case). Modern Ollama exposes `/v1/chat/completions`, so the OpenAI-compat
-wire contract routes to it unchanged.
-
-### Optional: external LLM endpoint
-
-Set `llm.engine: external` and `llm.external.url: <your-endpoint>` to
-deploy nothing and route runtime LLM calls to a host-side or
-third-party endpoint (e.g. `http://host.k3d.internal:11434` for a
-host-running Ollama).
+Set `runtime.primaryLLM.apiBase` to an OpenAI-compatible `/v1` URL (and
+`runtime.primaryLLM.model` when it serves another model id) with
+`inference.vllm_llm_student.enabled=false` to route every chat call there
+and deploy no student; `values.modal-llm.yaml` does this for Modal. The chart
+refuses to render with the student disabled and `apiBase` unset, or with
+`apiBase` naming the student's own Service.
 
 ### Route through the vLLM Semantic Router
 
 `cogniverse up` deploys the vLLM Semantic Router (Envoy front-end + the router)
 in front of the LLM backend, and the runtime routes every agent's LLM call
 through it. Envoy has one cluster per backend and routes on the catalog model
-the router selected (`x-selected-model`): `basic-chat` goes to the same LLM the
+the router selected (`x-vsr-route-model`): `basic-chat` goes to the same LLM the
 runtime would otherwise call directly — the chart's `srUpstream*` helpers derive
-its host/port from `primaryLLMEndpoint`, so it tracks the `llm.engine` in use
-(ollama → the `-llm` service, vllm → the `-vllm-llm-student` service, external →
-the configured URL) — and `pro-reasoning` goes to the teacher, whose `srTeacher*`
-helpers derive from `llmTeacherEndpoint` (`inference.vllm_llm_teacher`, or its
-`externalUrl`). A render with the router on and no served teacher fails. Claim
+its host/port from `primaryLLMEndpoint` (the `-vllm-llm-student` Service, or
+`runtime.primaryLLM.apiBase` when set) — and `pro-reasoning` goes to the
+backend `srProEndpoint` names, on Envoy's `llm_teacher` cluster. That is the pro
+pod (`inference.vllm_llm_pro`, or its `externalUrl`) when it serves; otherwise
+the teacher (`inference.vllm_llm_teacher`, or its `externalUrl`). With no pro
+pod and no served teacher, or with
+`inference.vllm_llm_teacher.trainingOnly: true`, the router serves
+`pro-reasoning` from the student and the render prints a
+`pro_model_unavailable` warning. Claim
 extraction during ingestion keeps the direct primary LLM endpoint. The division
 of labor:
 
-- **cogniverse** sends only *who* the tenant is — the tenant identity
+- **cogniverse** sends *who* the tenant is — the tenant identity
   (`x-authz-user-id` = `tenant_id`) and its tier (`x-authz-user-groups`,
-  the tenant's stored tier). It does **not** classify the request.
-- **the router** gates the tenant's allowed model set by tier (its authz
-  signal — which requires the identity header and refuses to evaluate role
-  bindings without it) and classifies the request content itself
-  (domain/complexity) to pick the model + reasoning mode.
+  the tenant's stored tier) — and names the router entry the call takes
+  (`auto`, `cogniverse-classification`, `cogniverse-vision`,
+  `cogniverse-short-reasoning` or `cogniverse-answer`).
+- **the router** picks the model + reasoning mode from the tier and the entry
+  (its authz signal requires the identity header and refuses to evaluate role
+  bindings without it). It does not read the request content and loads no
+  model. It drops both identity headers before forwarding to a backend.
 
-The router's own policy — model catalog, tier→role bindings, and the
-content-driven decisions — lives in the chart at
-`charts/cogniverse/files/semantic-router/config.yaml` (v0.3 schema). The default
-ships a `pro`/`free` tier split and a "technical domain → reasoning model"
-decision; extend the `providers.models` / `routing.decisions` there as you add
-models.
+The router's own policy — model catalog, tier→role bindings, entrypoints and
+one recipe of decisions per entry — lives in the chart at
+`charts/cogniverse/files/semantic-router/config.yaml` (v0.5 schema):
+
+| Entry (model name) | Recipe | pro | free / base |
+|---|---|---|---|
+| `auto` | `default` | `pro-reasoning`, thinking allowed | `basic-chat`, reasoning off |
+| `cogniverse-short-reasoning` | `short-reasoning` | `pro-reasoning`, thinking allowed | `basic-chat`, reasoning off |
+| `cogniverse-classification` | `classification` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
+| `cogniverse-vision` | `vision` | `basic-chat`, reasoning off | `basic-chat`, reasoning off |
+| `cogniverse-answer` | `answer` | `pro-reasoning`, reasoning off | `pro-reasoning`, reasoning off |
+
+`cogniverse-answer` is the entry the cited answer writer takes. It reaches the
+pro pod while one serves (`inference.vllm_llm_pro.enabled` with `replicaCount`
+above 0, or its `externalUrl`). Without one it reaches the
+teacher only while one is served (`inference.vllm_llm_teacher.replicaCount`
+above 0, or its `externalUrl`) and not marked `trainingOnly`; otherwise
+`pro-reasoning` is the student. The
+writer sends every found item it may cite, 1,500 characters of each passage,
+so the model serving it needs a `--max-model-len` that holds them: 16384 was
+measured to, the teacher's shipped 4096 does not.
+
+### Pro model (written answers)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.vllm_llm_pro` |
+| Model | `google/gemma-4-12B-it-qat-w4a16-ct` (Google's quantization-aware 4-bit W4A16 build) |
+| Draft model | `inference.vllm_llm_pro.draft`, empty by default; `values.rocm.yaml` speculates 4 tokens with `google/gemma-4-12B-it-assistant`, which model-warm caches beside the model |
+| Thinking | `--reasoning-parser gemma4` |
+| Image | same as the student |
+| NodePort | 29013 |
+| Default state | **`enabled: false`**; `values.rocm.yaml` and `values.cuda.yaml` enable it |
+| `--max-model-len` | 16384 |
+| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, compiled (no `--enforce-eager`), `--attention-backend ROCM_RDNA_ATTN --block-size 16`, 20Gi; after `vllm_colpali` in `inferenceStartup.sequence` |
+
+Enabled, it serves `pro-reasoning` in place of the teacher, so a training-only
+teacher and a larger answer model run side by side. The chart writes its
+endpoint to `llm_config.pro`, and the runtime budgets answer prompts against
+it. On the ROCm host it holds the pool reservation `vllm_colpali` would: the
+overlay runs it with ColPali off.
+
+Where thinking is allowed the model decides how much to think. Every decision
+caches responses on the exact request, partitioned by tenant. Extend
+`providers.models` and a recipe's `decisions` there as you add models.
+
+The router names its choice on every response: `x-vsr-selected-recipe`,
+`x-vsr-selected-decision`, `x-vsr-selected-model`, and `x-vsr-response-path`
+(`upstream`, or `cache` for an answer served from the response cache).
 
 #### `SemanticRouterConfig` — the cogniverse side
 
@@ -200,18 +235,18 @@ the stub upstream receives is the payload production built, field for field.
 The `SemanticRouterConfig` dataclass defaults to disabled, so unconfigured
 library use is a no-op — but `cogniverse up` turns routing on by default
 (`semanticRouter.enabled: true`). Opt out with
-`cogniverse up ... --set semanticRouter.enabled=false`. The router downloads
-its classifier bundle on first boot into a model-cache PVC. Its startup probe
-allows 30 minutes for that cold download because model pulls can be serialized
-on a shared development host; warm starts reuse the PVC. Coverage:
+`cogniverse up ... --set semanticRouter.enabled=false`. The router is ready
+within seconds of starting; it downloads each served model's tokenizer into
+its PVC in the background. Coverage:
 `tests/foundation/integration/test_semantic_router_e2e.py` self-launches the
 real router+Envoy+stub via `docker run` (on the image digests
-`charts/cogniverse/values.yaml` deploys) and asserts the tier/content decisions;
+`charts/cogniverse/values.yaml` deploys) and asserts the per-tier decisions;
 `tests/e2e/deployment/test_semantic_router_deploy_e2e.py` rides the
 `deployed_stack` fixture (its own isolated k3d cluster running the full chart)
-and asserts the routing *decision* per tenant tier + content against the
+and asserts the routing *decision* per tenant tier against the
 deployed router's `llm_decision_match_total` metric; `tests/charts/test_semantic_router_chart.py`
-pins the rendered upstream endpoint and served model per `llm.engine`.
+pins the rendered upstream endpoint and served model for the student Service
+and for an off-cluster `runtime.primaryLLM.apiBase`.
 
 ---
 
@@ -233,10 +268,10 @@ chart key.
 | Model | `TomoroAI/tomoro-colqwen3-embed-4b`, pinned revision `bf790bd8…` passed to `vllm serve --revision` |
 | Image (base `values.yaml`, no device overlay) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `enabled: false` |
 | Image (k3d local dev, `values.k3s.yaml`) | No override: inherits the disabled official CPU vLLM definition from `values.yaml` |
-| Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed` |
+| Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:v0.35.0` (official), `engine: vllm_token_embed` |
 | Image (CUDA) | `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `replicaCount: 3` |
 | NodePort | 29001 |
-| Default state | Disabled in base and k3d-only composition; the ROCm and CUDA overlays enable it |
+| Default state | Disabled in base, k3d-only and ROCm compositions; the CUDA overlay enables it. On ROCm, enabling it means disabling `vllm_llm_pro` |
 | Batching (ROCm) | `--max-num-seqs 16`: up to sixteen concurrent queries share one forward pass. `--max-num-batched-tokens 1536` and `--max-model-len 1536` keep the vision encoder at one 1024-patch image per step |
 
 The k3s overlay changes neither this service's image nor its enabled state, so
@@ -252,19 +287,25 @@ contract.
 | Chart key | `inference.vllm_omni_embed` |
 | Model | `google/embeddinggemma-2` (740M, 768-dim, pinned revision `914f7f89…` passed to `vllm serve --revision`) |
 | Image | `cogniverse/vllm-audio-{cpu,cuda,rocm}`, the image `vllm_asr` runs: vLLM serves `input_audio` parts only with the audio packages installed |
-| Engine | `vllm_embed`, plus `--runner pooling --max-model-len 8192 --limit-mm-per-prompt '{"image":1,"video":1,"audio":1}' --media-io-kwargs '{"video":{"fps":1}}'` |
+| Engine | `vllm_embed`, plus `--runner pooling --max-model-len 8192 --limit-mm-per-prompt '{"image":1,"video":1,"audio":1}' --media-io-kwargs '{"video":{"fps":1}}' --mm-processor-cache-gb 0` |
 | Endpoint | `POST /v1/embeddings` with one chat message whose content is a text part (queries) or `video_url` and `input_audio` parts (documents), and `add_special_tokens: true` |
 | NodePort | 29003 |
 | ROCm GPU memory | `--gpu-memory-utilization 0.08`; TunableOp replays tuned shapes without tuning new ones |
 | Default state | disabled in `values.yaml`; enabled by `values.rocm.yaml` and `values.cuda.yaml`. Served only by the cluster: `InferenceServiceSpec.modal_deployable` is false and the Modal lifecycle refuses it |
 
 Video is sampled at one frame per second. Queries carry the prompt
-`task: search result | query: `; video and audio documents carry no prompt,
+`task: search result | query: `; video, image and audio documents carry no prompt,
 since the model takes task prefixes on text only. Without `add_special_tokens` vLLM's chat path drops BOS and EOS and the
 vectors drift from the model's own encoding. Used by the
 `video_embeddinggemma2_sv_chunk_6s` profile (each 6 s chunk's frames and audio
-in one input) and the `audio_embeddinggemma2` profile (one vector per audio
-window of at most 10 s).
+in one input), the `video_embeddinggemma2_sv_chunk_30s` profile (each 30 s
+chunk's frames), the `image_embeddinggemma2_sv` profile (one vector per
+image, from the file's bytes as stored) and the `audio_embeddinggemma2`
+profile (one vector per audio window of at most 10 s).
+
+Ingesting under `video_embeddinggemma2_sv_chunk_30s` also calls `vllm_llm_pro`
+once per chunk, with four frames, for the chunk's description; ingest fails at
+pipeline start when that service is not deployed.
 
 ---
 
@@ -318,6 +359,28 @@ DenseOn uses the same vLLM pooling runner as the ColBERT path, but
 `vllm_embed` pools to a single dense vector per input (no per-token
 reshape), matching DenseOn's dense-retrieval semantics.
 
+### pplx-embed (single-vector text, stored as 8-bit values)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.pplx_embed` |
+| Model | `perplexity-ai/pplx-embed-v1-0.6b` (0.6B, 1024-dim, mean pooling), pinned revision `2c4d510d…` passed to `vllm serve --revision` |
+| Image | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` (official) |
+| Engine | `vllm_embed`, plus `--runner pooling --trust-remote-code --hf-overrides '{"architectures": ["Qwen3ForCausalLM"], "is_causal": false}' --pooler-config '{"seq_pooling_type": "MEAN", "use_activation": false}' --max-model-len 8192` |
+| Endpoint | `POST /v1/embeddings` with `{"model", "input": [texts]}`, at most 16 texts per request; no prompt on queries or documents |
+| NodePort | 29014 |
+| Memory | 4 GiB (measured 2.3 GiB steady, 3.0 GiB peak); `--gpu-memory-utilization 0.05` on ROCm |
+| Default state | disabled in `values.yaml` and in `values.rocm.yaml`, which carries its ROCm image and GPU share; set `inference.pplx_embed.enabled=true` to serve it. Served only by the cluster |
+
+The model's own code is a bidirectional Qwen3, which vLLM serves as Qwen3
+with causal masking off. The client turns each float vector into the model's
+8-bit form, `round(tanh(x) * 127)`, compared by cosine
+(`model_loaders.pplx_int8`); documents and queries are stored and sent in that
+form. Document text is cut into windows of at most 6,000 characters
+(`PPLX_WINDOW_CHARS`), each ending after whitespace where there is one; a text
+the server refuses as too long fails its document. Used by the
+`document_text_pplx` profile.
+
 ---
 
 ## Audio (ASR + acoustic embeddings)
@@ -328,7 +391,7 @@ reshape), matching DenseOn's dense-retrieval semantics.
 |---|---|
 | Chart key | `inference.vllm_asr` |
 | Model | `openai/whisper-large-v3-turbo` on ROCm/CUDA, pinned revision `41f01f3f…` passed to `vllm serve --revision`; `openai/whisper-tiny` unpinned in the CPU overlay |
-| Image | `cogniverse/vllm-audio-{cpu,cuda,rocm}` (CUSTOM, `deploy/vllm_audio/Dockerfile`: the device's `vllm/vllm-openai*:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` image plus `soundfile` and `librosa`) |
+| Image | `cogniverse/vllm-audio-{cpu,cuda,rocm}` (CUSTOM, `deploy/vllm_audio/Dockerfile`: the device's vLLM image (`vllm/vllm-openai-cpu` / `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2`, `vllm/vllm-openai-rocm:v0.35.0`) plus `soundfile` and `librosa`) |
 | Engine | `vllm_transcription` |
 | NodePort | 29005 |
 | Default state | enabled |
@@ -354,8 +417,9 @@ most nine requests per phrase checked).
 | Model | `laion/clap-htsat-unfused` (~1.7 GiB) |
 | Revision | `8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a` |
 | Image | `cogniverse/clap-embed` (CUSTOM, `deploy/clap_embed/Dockerfile`, module `cogniverse_cli.modal_inference.servers.clap`) |
-| Endpoints | `POST /embed/audio`, `POST /embed/text` (one joint space) |
-| Health | `GET /health` loads the pinned model, then returns `{"status": "ready", "model": "laion/clap-htsat-unfused", "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"}` |
+| Endpoints | `POST /embed/audio`, `POST /embed/text` (one joint space), `POST /detect/voice`, `GET /detect/voice/rule` |
+| Voice detection models | Silero VAD 6.3 (inside the `silero-vad` wheel) and FireRedVAD's audio event model (`FireRedTeam/FireRedVAD` at `7990aaccc6b7aec1e527743bd30201f2c4a03b8c`, `AED/`, baked into the image at `/opt/voice-events` with a SHA256 check) |
+| Health | `GET /health` loads the pinned model and the voice detection models, then returns `{"status": "ready", "model": "laion/clap-htsat-unfused", "model_revision": "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"}` |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8000; TCP liveness on port 8000 |
 | NodePort | 29008 |
 | Default state | disabled |
@@ -363,6 +427,35 @@ most nine requests per phrase checked).
 A clip longer than CLAP's 10 s input is embedded as consecutive windows of at
 most 10 s, and `/embed/audio` returns the normalized mean of the normalized
 window vectors, so one clip always maps to one vector.
+
+`POST /detect/voice` takes one transcription chunk as `{"audio_b64": ...}`
+(16 kHz mono WAV of at most 30 s; anything else is HTTP 400) and returns
+`{"heard", "voiced_s", "clear_s", "event_share", "rule"}`:
+
+| Field | Meaning |
+|---|---|
+| `voiced_s` | seconds of 32 ms windows Silero scores at 0.5 or more |
+| `clear_s` | seconds of windows Silero scores at 0.8 or more |
+| `event_share` | share of the chunk's 10 ms frames the event model hears as speech (0.4 or more) or singing (0.5 or more), each track averaged over 5 frames |
+| `heard` | `none` when `voiced_s` is at most 0.128 and `event_share` at most 0.35; otherwise `speech` when `clear_s` is above 2.0, else `voice` |
+| `rule` | 16 hex digits naming the rule the answer was made under |
+
+`GET /detect/voice/rule` returns `{"rule", "limits", "libraries",
+"event_model_sha256"}`: every limit above by its constant's name, the installed
+versions of `silero-vad`, `fireredvad` and `kaldi-native-fbank`, and the SHA-256
+of the event model's `model.pth.tar` and `cmvn.ark`. `rule` is the first 16 hex
+digits of the SHA-256 of those three fields as compact JSON with sorted keys,
+so a changed limit, library or model file is another rule. Ingestion caches a
+transcript under the rule it was made under; a detector answering under
+another rule is not served it.
+
+The same audio always gets the same answer. A chunk with no samples is `none`.
+Remote transcription asks it before each chunk (profile
+`inference_services.voice_detection`): `none` is not transcribed, `voice` is
+transcribed and left out when no answer is usable, `speech` must transcribe.
+The event model's checkpoint is loaded as tensors only. A detector that cannot
+load answers HTTP 503, one that fails on a chunk HTTP 500, each with
+`clap_embed: voice detector <load|inference> failed (<ExceptionType>): <cause>`.
 
 When the sidecar is deployed, `AudioEmbeddingGenerator` routes acoustic
 embeddings to it via `inference_service_urls["clap_embed"]` (ingestion
@@ -379,7 +472,9 @@ The runtime pods also need `NUMBA_CACHE_DIR` writable (set by the
 chart) or librosa's numba JIT crashes with "no locator available".
 If the pinned CLAP model cannot load, `/health` returns HTTP 503 and its
 `detail` matches
-`clap_embed: model laion/clap-htsat-unfused load failed (<ExceptionType>): <cause>`.
+`clap_embed: model laion/clap-htsat-unfused load failed (<ExceptionType>): <cause>`;
+if the voice detection models cannot load, it matches
+`clap_embed: voice detector load failed (<ExceptionType>): <cause>`.
 Readiness therefore keeps the pod out of the
 Service while the TCP liveness probe leaves the running process available for
 diagnosis and recovery.
@@ -388,8 +483,8 @@ diagnosis and recovery.
 
 ## Vision/NLP sidecars
 
-These two sidecars keep heavy ML dependencies (torch + gliner,
-torch + insightface) out of the slim runtime image. Both are FastAPI
+These sidecars keep heavy ML dependencies (torch + gliner, torch + gliclass +
+peft, torch + insightface) out of the slim runtime image. All are FastAPI
 services with a model-backed `/health` readiness and model-identity endpoint
 plus one predict route. Their liveness probes check only the TCP serving
 socket, so a model load fault cannot create a Kubernetes restart loop.
@@ -431,6 +526,27 @@ pinned in the Dockerfile because the graph traces one and runs on the other.
 cluster's gliner pod: the baked export's `source.json` names the pinned
 checkpoint, the server runs it on ONNX Runtime with as many threads as the
 pod's CPU limit, and its entities match the PyTorch checkpoint's.
+
+### GLiClass (source router, `gliclass` sidecar)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.gliclass` |
+| Model | `knowledgator/gliclass-v4-edge` at revision `885af1af8a07edf4ed34df83ca0d995ed8201283` (pinned; `MODEL_NAME`/`MODEL_REVISION` and the request `model` must match) |
+| Image | `cogniverse/gliclass{,-cuda,-rocm}` by `inference.gliclass.device` (CUSTOM, `deploy/gliclass/Dockerfile` built with `TORCH_BACKEND=<device>`: the CPU or CUDA torch wheel, or the `rocm/pytorch` base on rocm, + `cogniverse_cli.modal_inference.servers.gliclass`) |
+| Endpoint | `POST /classify` `{"queries": [str], "questions": [{"instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}]}` -> `{"answers": [{"predictions": [{key: prob}], "adapter_id"}], "model", "model_revision"}`, one answer per question in order; at most `CLASSIFY_MAX_QUERIES` (16) queries holding at most `CLASSIFY_MAX_CHARS` (4000) characters together and `CLASSIFY_MAX_QUESTIONS` (4) questions, each question scored in one pass under its own adapter, all under one hold of the model lock (16 queries add ~460 MiB to the pod's 3.14 GiB peak); more answer 422 |
+| Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU); a question without one is scored by the base model with every adapter disabled |
+| Errors | 422 for a request naming another model, no question, a question with fewer than two labels, or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when the adapter of any question cannot be fetched or loaded (no question of the request is answered); 503 when the base model cannot load |
+| Health | `GET /health` loads the pinned model on `DEVICE` (`cpu` or `cuda`; a GPU the process cannot see fails the load), then returns `{"status": "ready", "model", "model_revision", "adapters_loaded", "device"}` |
+| Inference | PyTorch on `inference.gliclass.device` (`cpu` by default; `rocm`, as `values.rocm.yaml` sets, mounts the GPU and sets `DEVICE=cuda`), float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
+| Memory | 4224Mi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
+| Kubernetes probes | HTTP `GET /health` readiness on port 8080; TCP liveness on port 8080 |
+| NodePort | 29012 |
+| Default state | disabled; enabled by `values.k3s.yaml` |
+
+The caller sends each text as the adapter saw it in training; the router
+prefixes its queries. Scores match `ClassifierFinetuner.predict` for the same
+base, adapter, texts and labels.
 
 ### InsightFace (face embeddings, `face_embed` sidecar)
 
@@ -494,6 +610,7 @@ keyframes`.
 |---|---|---|
 | `vllm_llm_student` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai` / `vllm/vllm-openai-rocm` | No (official) |
 | `vllm_llm_teacher` | same as student | No |
+| `vllm_llm_pro` | same as student | No |
 | `vllm_colpali` (base and CPU/k3d dev composition; disabled) | `vllm/vllm-openai-cpu` | No |
 | `vllm_colpali` (ROCm 7.12+ / CUDA) | `vllm/vllm-openai-rocm` / `vllm/vllm-openai` | No |
 | `vllm_asr` | `cogniverse/vllm-audio-{cpu,cuda,rocm}` | **Yes** (`deploy/vllm_audio/Dockerfile`, one build per device) |
@@ -501,10 +618,20 @@ keyframes`.
 | `colbert_pylate` | `cogniverse/pylate` | **Yes** (`deploy/pylate/Dockerfile`) |
 | `code_colbert_pylate` | `cogniverse/pylate` (shared image, built once) | **Yes** (`deploy/pylate/Dockerfile`) |
 | `denseon` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
+| `pplx_embed` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
 | `clap_embed` | `cogniverse/clap-embed` | **Yes** (`deploy/clap_embed/`) |
 | `gliner` | `cogniverse/gliner` | **Yes** (`deploy/gliner/Dockerfile`) |
+| `gliclass` | `cogniverse/gliclass{,-cuda,-rocm}` | **Yes** (`deploy/gliclass/Dockerfile`, one build per device) |
 | `face_embed` | `cogniverse/face-embed` | **Yes** (`deploy/face_embed/`) |
-| `llm.builtin` (Ollama) | `ollama/ollama` | No (official) |
+
+The trainer an `argo.optimization.gpuRun` step runs is
+`cogniverse/finetuning-rocm` (`deploy/finetuning/Dockerfile`): the runtime and
+finetuning packages at their `uv.lock` versions on the ROCm torch its
+`rocm/pytorch` base ships (torch and the CUDA wheels only torch pulls in are
+pruned from the locked set). It is built when the deploy enables `gpuRun`, as
+`values.rocm.yaml` does, for the repository `argo.optimization.gpuRun.image.repository`
+names; a repository with no trainer build is refused. Its tag is set through
+`argo.optimization.gpuRun.image.tag`.
 
 Custom images are built locally by `cogniverse up` (which calls
 `build_images()` in `libs/cli/cogniverse_cli/images.py`) and imported
@@ -559,15 +686,23 @@ from Secret `cogniverse-inference-api-key` (synced by
 `cogniverse secrets sync`). Deploy and warm the Modal side with
 `cogniverse inference modal deploy/warm <svc>`.
 
-`externalUrl` is rejected at render time on `vllm_llm_student` and
-`vllm_llm_teacher`: the LLM endpoints are derived by their own chart helpers
-and are overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead.
+`externalUrl` is rejected at render time on `vllm_llm_student`: that endpoint
+is overridden via `runtime.primaryLLM.apiBase`/`model`/`apiKey` instead.
 
-### Selected video profile (`config.defaultProfiles.video`)
+On `vllm_llm_teacher`, `externalUrl` names the endpoint training jobs call as
+their teacher (`llm_config.teacher.api_base`) and renders no teacher pod. With
+`trainingOnly: true` that endpoint answers training only: it is left out of
+`INFERENCE_SERVICE_URLS` and every served answer stays on the student. The chat client sends
+`COGNIVERSE_INFERENCE_API_KEY` as the bearer. On a development host the
+endpoint can be `cogniverse teacher-bridge serve` (see
+[CLI](../modules/cli.md#teacher-bridge)), started with a token file holding
+that key and `model` set to the id the bridge serves.
+
+### Selected default profiles (`config.defaultProfiles`)
 
 The reference deployment is `values.k3s.yaml` + `values.rocm.yaml` +
-`values.modal-llm.yaml` on an AMD Strix Halo host: ColPali and ASR in-cluster,
-the student and teacher LMs on external endpoints.
+`values.modal-llm.yaml` on an AMD Strix Halo host: EmbeddingGemma 2, ASR and
+the pro model in-cluster, the student and teacher LMs on external endpoints.
 
 With the Modal LLM apps undeployed the runtime stays ready and search keeps
 serving. Each worker's first LM call gets Modal's 404; after it, calls to that
@@ -582,19 +717,32 @@ out the cold start.
 `config.defaultProfiles.video` names the profile the chart writes to
 `backend.default_profiles.video` (profile only; search takes the ranking from
 the profile's schema) and `active_video_profile`, and the one profile the
-schema-deployment job deploys. The base values select none; `values.rocm.yaml`
-and `values.cuda.yaml` select `video_colpali_smol500_mv_frame`. The render
-fails, naming the profile and key, unless every service in the selected
-profile's `inference_services` has `enabled: true` or an `externalUrl`, and
-unless a description `vlm_endpoint` on the in-cluster `vllm_llm_student`
-Service has that service enabled. `values.cuda.yaml` deploys no student, so a
-CUDA composition sets `runtime.primaryLLM.apiBase` or composes
-`values.modal-llm.yaml`.
+schema-deployment job deploys. `config.defaultProfiles.image` names the
+profile `backend.default_profiles.image` selects for a photo search or upload
+that names none. The base values select neither.
+
+| Overlay | `video` | `image` |
+|---|---|---|
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` |
+| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` |
+
+The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
+overlays enable. On the ROCm host the pro model takes ColPali's share of the
+unified pool, so photos there default to the EmbeddingGemma 2 profile;
+`image_colpali_mv` needs `vllm_colpali`, which only the CUDA overlay runs.
+
+For each of `video` and `image`, the render fails, naming the key, the
+profile and the service, unless the selected profile is of that type, every
+service in its `inference_services` has `enabled: true` or an `externalUrl`,
+and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
+has that service enabled.
 
 `config.defaultProfiles.audio` (`audio_clap_semantic` in the base values)
 names the profile `backend.default_profiles.audio` selects when an audio search
 names none; with two shipped audio profiles a type-only search has no other
-way to pick one.
+way to pick one. `config.defaultProfiles.code` (`code_lateon_mv`) and
+`config.defaultProfiles.wiki` (`wiki_semantic`) are the profiles
+`code_search_agent` and `wiki_search_agent` search.
 
 ---
 
@@ -674,10 +822,15 @@ pass with tuning on writes a new file.
 `inference.<service>.tunableOpTuning: false` renders
 `PYTORCH_TUNABLEOP_TUNING=0`: tuned shapes from the results file still apply,
 and a shape the file lacks runs the default kernel instead of being tuned on
-the request path. `vllm_colpali` sets it on the ROCm overlay. Its batched step
-lengths vary with the mix of concurrent queries and images, and tuning one new
-length stalls every queued request (31 s for a new 1,031-token image length,
-against 0.76 s once tuned).
+the request path. The ROCm overlay sets it on `vllm_colpali` and
+`vllm_omni_embed`, whose batched step lengths vary with the mix of concurrent
+inputs: tuning one new length stalls every queued request (31 s for a new
+1,031-token image length, against 0.76 s once tuned). It also sets it on
+`vllm_llm_student` and `vllm_llm_teacher`, which run `--enforce-eager`: each
+step runs at its own token count, so every new prompt length is a new shape,
+and tuning them stalled a 176-token student answer for 75 s.
+`tests/charts/test_inference_chart.py` fails any eager-mode ROCm server that
+tunes.
 
 ---
 

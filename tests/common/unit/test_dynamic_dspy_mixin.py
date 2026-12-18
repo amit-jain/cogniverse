@@ -67,7 +67,7 @@ class TestDynamicDSPyMixin:
             skills=[],
             module_config=module_config,
             llm_model="gpt-4",
-            llm_base_url="http://localhost:11434",
+            llm_base_url="http://cogniverse-vllm-llm-student:8000",
         )
 
     @pytest.fixture
@@ -118,10 +118,10 @@ class TestDynamicDSPyMixin:
             mock_lm.assert_called_once()
             call_args = mock_lm.call_args
             assert call_args[0][0] == "openai/gpt-4"
-            assert call_args[1]["api_base"] == "http://localhost:11434"
+            assert call_args[1]["api_base"] == "http://cogniverse-vllm-llm-student:8000"
 
-    def test_bare_ollama_model_gains_provider_prefix(self, agent_config, monkeypatch):
-        """A bare ollama tag like ``gemma3:4b`` must reach dspy.LM as
+    def test_bare_model_tag_gains_provider_prefix(self, agent_config, monkeypatch):
+        """A bare model tag like ``gemma3:4b`` must reach dspy.LM as
         ``openai/gemma3:4b`` — litellm rejects the bare id with "LLM
         Provider NOT provided", which is the live e2e agent-500 bug."""
         agent_config.llm_model = "gemma3:4b"
@@ -627,7 +627,7 @@ class TestActiveAdapterRouting:
                 module_type=DSPyModuleType.PREDICT, signature="_MixinSignature"
             ),
             llm_model="gpt-4",
-            llm_base_url="http://localhost:11434",
+            llm_base_url="http://cogniverse-vllm-llm-student:8000",
         )
 
     def test_lm_routes_to_active_adapter_model(self):

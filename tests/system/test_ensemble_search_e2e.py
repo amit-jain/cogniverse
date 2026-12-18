@@ -27,9 +27,8 @@ from cogniverse_agents.search_agent import SearchInput
 logger = logging.getLogger(__name__)
 
 # Ingestion embeds through the profile's inference_services.embedding
-# service; the tomoro model these profiles pin cannot load in-process
-# (pylate caps transformers below the 4.57 it needs), so the endpoint
-# must be provisioned or every document fails to embed.
+# service; the tomoro model these profiles pin is served only by vLLM, so
+# the endpoint must be provisioned or every document fails to embed.
 pytestmark = [pytest.mark.requires_inference("vllm_colpali")]
 
 
@@ -85,26 +84,13 @@ def ensemble_system_setup():
 
         logger.info(f"✅ Ingested {len(test_docs)} test documents")
 
-        # Define profiles (simulating different embedding models with same schema for E2E)
-        # In production, these would be different schemas with different embedding dimensions
+        # The ensemble runs over the profiles the test tenant's config serves;
+        # every leg's backend search reaches the one deployed schema.
         schema_name = manager.default_test_schema
         profiles = {
-            "colpali_profile": {
-                "schema": schema_name,
-                "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                "embedding_dim": 320,
-            },
-            "embeddinggemma2_profile": {
-                "schema": schema_name,
-                "embedding_model": "google/embeddinggemma-2",
-                "embedding_dim": 768,
-            },
-            "colqwen_profile": {
-                "schema": schema_name,
-                "embedding_model": "TomoroAI/tomoro-colqwen3-embed-4b",
-                "embedding_dim": 320,
-            },
+            name: {"schema": schema_name} for name in manager.get_deployed_profiles()
         }
+        assert len(profiles) == 3, sorted(profiles)
 
         yield {
             "http_port": ensemble_http_port,
@@ -401,6 +387,7 @@ class TestEnsembleSearchEndToEnd:
         import numpy as np
 
         # Create mock that simulates realistic profile-specific results
+        first_profile, second_profile, _ = profiles
         original_search = agent._get_backend().search
 
         def realistic_profile_search(query_dict):
@@ -408,7 +395,7 @@ class TestEnsembleSearchEndToEnd:
             profile = query_dict.get("profile")
 
             # Simulate profile-specific result patterns
-            if profile == "colpali_profile":
+            if profile == first_profile:
                 return _create_mock_search_results(
                     [
                         ("test_video_0", 0.95),
@@ -416,7 +403,7 @@ class TestEnsembleSearchEndToEnd:
                         ("test_video_2", 0.85),
                     ]
                 )
-            elif profile == "embeddinggemma2_profile":
+            elif profile == second_profile:
                 return _create_mock_search_results(
                     [
                         ("test_video_1", 0.92),  # Overlap with colpali
@@ -424,7 +411,7 @@ class TestEnsembleSearchEndToEnd:
                         ("test_video_0", 0.80),  # Overlap with colpali
                     ]
                 )
-            else:  # colqwen_profile
+            else:  # third profile
                 return _create_mock_search_results(
                     [
                         ("test_video_4", 0.93),
@@ -506,14 +493,15 @@ class TestEnsembleSearchEndToEnd:
 
         import numpy as np
 
+        failing_profile = list(profiles)[1]
         original_search = agent._get_backend().search
 
         def failing_profile_search(query_dict):
             """Simulate one profile failing"""
             profile = query_dict.get("profile")
 
-            if profile == "embeddinggemma2_profile":
-                raise Exception("EmbeddingGemma 2 profile unavailable")
+            if profile == failing_profile:
+                raise Exception(f"{failing_profile} unavailable")
 
             # Other profiles succeed
             return _create_mock_search_results(
@@ -545,20 +533,29 @@ class TestEnsembleSearchEndToEnd:
                     )
                 )
 
-            # VALIDATE: Ensemble still succeeded despite one failure
+            # The failed leg is reported degraded; the two that ran fuse.
+            served = [name for name in profiles if name != failing_profile]
             assert result.search_mode == "ensemble"
-
-            # Should have results from 2/3 profiles
-            logger.info(
-                f"✅ Error recovery validated: {result.total_results} results from 2/3 profiles"
-            )
+            assert result.profiles == served
+            assert result.degraded_profiles == [
+                {"profile": failing_profile, "reason": "search_failed"}
+            ]
+            assert [
+                (r["id"], r["rrf_score"], r["profile_ranks"], r["num_profiles"])
+                for r in result.results
+            ] == [
+                ("test_video_0", 2 / 60, {name: 0 for name in served}, 2),
+                ("test_video_1", 2 / 61, {name: 1 for name in served}, 2),
+            ]
+            assert result.total_results == 2
 
         finally:
             agent._get_backend().search = original_search
 
 
 def _create_mock_search_results(doc_scores):
-    """Helper to create mock SearchResult objects for testing"""
+    """SearchResult stand-ins carrying the source_id the Vespa backend stamps
+    on every hit, which the ensemble fuses source-granular legs on."""
     from unittest.mock import Mock
 
     results = []
@@ -568,6 +565,7 @@ def _create_mock_search_results(doc_scores):
         result.document.id = doc_id
         result.document.metadata = {
             "doc_id": doc_id,
+            "source_id": doc_id,
             "title": f"Title for {doc_id}",
         }
         result.score = score

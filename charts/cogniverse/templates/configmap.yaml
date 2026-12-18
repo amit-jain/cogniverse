@@ -1,5 +1,5 @@
 {{- $fullName := include "cogniverse.fullname" . -}}
-{{- include "cogniverse.validateDefaultVideoProfile" . -}}
+{{- include "cogniverse.validateDefaultProfiles" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

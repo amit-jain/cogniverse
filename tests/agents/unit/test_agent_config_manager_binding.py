@@ -141,6 +141,7 @@ _MEMORY_AGENTS = [(n, c) for n, c in _AGENT_CLASSES if issubclass(c, MemoryAware
 EXPECTED_MEMORY_AGENTS = {
     "AuditExplanationAgent",
     "CitationTracingAgent",
+    "CitedAnswerAgent",
     "CodingAgent",
     "ContradictionReconciliationAgent",
     "CrossTenantComparisonAgent",
@@ -156,6 +157,7 @@ EXPECTED_MEMORY_AGENTS = {
     "ProfileSelectionAgent",
     "QueryEnhancementAgent",
     "SearchAgent",
+    "SearchPlanAgent",
     "SummarizerAgent",
     "TemporalReasoningAgent",
     "TextAnalysisAgent",

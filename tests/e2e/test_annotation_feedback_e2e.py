@@ -127,6 +127,21 @@ def _deployed_runtime_settings() -> tuple[str | None, str | None]:
     return hostpath, image
 
 
+def _deployed_gpu_modes() -> frozenset[str]:
+    """The optimization modes the deployed runtime names as GPU runs; the
+    chart renders them on the condition that also renders the optimization
+    template's GPU trainer volumes."""
+    from cogniverse_runtime.config_loader import parse_gpu_modes
+
+    out = _kubectl(
+        "get", "deployment", "cogniverse-runtime", "-n", NAMESPACE, "-o", "json"
+    )
+    assert out.returncode == 0, out.stderr
+    container = json.loads(out.stdout)["spec"]["template"]["spec"]["containers"][0]
+    env = {e["name"]: e.get("value", "") for e in container.get("env", [])}
+    return parse_gpu_modes(env.get("OPTIMIZATION_GPU_MODES", ""))
+
+
 def _ensure_annotation_crons_applied() -> None:
     """Apply the chart's two annotation CronWorkflows to the cluster.
 
@@ -525,7 +540,7 @@ async def test_feedback_workflow_runs_and_spawns_real_recompile(cluster_telemetr
         )
         assert runner["container"]["image"] == deployed_image
         assert runner["container"]["resources"] == {
-            "requests": {"cpu": "2", "memory": "4Gi"},
+            "requests": {"cpu": "1", "memory": "768Mi"},
             "limits": {"cpu": "4", "memory": "8Gi"},
         }
         assert workflow_template["spec"]["synchronization"]["mutex"]["name"] == (
@@ -535,6 +550,8 @@ async def test_feedback_workflow_runs_and_spawns_real_recompile(cluster_telemetr
         expected_volumes = {"config"}
         if dev_hostpath:
             expected_volumes |= {"src-libs", "src-scripts"}
+        if _deployed_gpu_modes():
+            expected_volumes |= {"kfd", "dri", "router-model-cache", "adapter-cache"}
         assert template_volumes == expected_volumes
 
         # And that recompile (gateway-thresholds — no LM needed) runs to

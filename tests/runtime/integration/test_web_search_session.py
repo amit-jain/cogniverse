@@ -206,6 +206,7 @@ def runtime_url(telemetry, workflow_state_redis_url):
             capabilities=["web_summary"],
         )
     )
+    replaced = dict(ConfigLoader.AGENT_CLASSES)
     ConfigLoader.AGENT_CLASSES["summarizer_agent"] = f"{__name__}:GroundedSummarizer"
     dispatcher = AgentDispatcher(
         agent_registry=registry,
@@ -255,7 +256,8 @@ def runtime_url(telemetry, workflow_state_redis_url):
         yield url
     openai_compat.set_dispatcher_provider(None)
     openai_compat.set_api_keys({})
-    ConfigLoader.AGENT_CLASSES.pop("summarizer_agent", None)
+    ConfigLoader.AGENT_CLASSES.clear()
+    ConfigLoader.AGENT_CLASSES.update(replaced)
 
 
 @pytest.fixture()
@@ -942,11 +944,21 @@ class TestSearchWorkspace:
         expect(metrics.nth(2).locator("dd")).to_have_text(payload["profile"])
         expect(metrics.nth(3).locator("dd")).to_have_text(payload["search_mode"])
         expect(search.locator(".result-title")).to_have_text(["Tower at night"])
+        assert payload["modality"] == "video"
+        expect(search.locator(".result-meta")).to_have_text(["video"])
         expect(
             search.get_by_text("Showing 1 of 2; the rest score below 0.7.")
         ).to_be_visible()
-        expect(search.locator(".result-id").nth(1)).to_have_text(
-            "Video tower_night · Document id:video:video::tower_night"
+        ids = search.locator(".result-card .result-ids")
+        toggle = ids.get_by_role("button", name="Ids")
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(ids.locator("dl")).to_have_count(0)
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        expect(ids.get_by_label("Ids of Tower at night")).to_be_visible()
+        expect(ids.locator("dt")).to_have_text(["Id", "Document"])
+        expect(ids.locator("dd")).to_have_text(
+            ["tower_night", "id:video:video::tower_night"]
         )
         expect(session).to_contain_text(f"Session {thread[:8]}1 turn")
         assert backend_top_ks == [2, 2]

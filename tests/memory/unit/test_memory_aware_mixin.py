@@ -35,7 +35,7 @@ MEMORY_INIT_DEFAULTS = {
     "backend_port": 8080,
     "llm_model": "test-llm",
     "embedding_model": "lightonai/DenseOn",
-    "llm_base_url": "http://localhost:11434/v1",
+    "llm_base_url": "http://cogniverse-vllm-llm-student:8000/v1",
     "embedder_base_url": "http://localhost:8000",
     "config_manager": MagicMock(),
     "schema_loader": MagicMock(),
@@ -89,6 +89,26 @@ class TestMemoryAwareMixin:
         assert agent._memory_initialized is True
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
+    def test_initialize_memory_requires_the_llm_endpoint(
+        self, mock_manager_class, agent
+    ):
+        """Mem0's fact extraction calls the LLM endpoint; a caller that names
+        none is refused before any manager is built."""
+        without_llm = {
+            k: v for k, v in MEMORY_INIT_DEFAULTS.items() if k != "llm_base_url"
+        }
+
+        with pytest.raises(TypeError) as excinfo:
+            agent.initialize_memory("test_agent", "test_tenant", **without_llm)
+
+        assert str(excinfo.value) == (
+            "MemoryAwareMixin.initialize_memory() missing 1 required "
+            "keyword-only argument: 'llm_base_url'"
+        )
+        assert mock_manager_class.call_args_list == []
+        assert agent.is_memory_enabled() is False
+
+    @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
     def test_initialize_memory_with_vespa_config(self, mock_manager_class, agent):
         """Test memory initialization with Vespa configuration"""
         from cogniverse_core.memory.schema import KnowledgeRegistry
@@ -106,7 +126,7 @@ class TestMemoryAwareMixin:
             backend_port=9090,
             llm_model="test-llm",
             embedding_model="lightonai/DenseOn",
-            llm_base_url="http://localhost:11434/v1",
+            llm_base_url="http://cogniverse-vllm-llm-student:8000/v1",
             embedder_base_url="http://denseon.local:8000",
             config_manager=mock_cm,
             schema_loader=mock_sl,
@@ -129,7 +149,7 @@ class TestMemoryAwareMixin:
             "backend_port": 9090,
             "llm_model": "test-llm",
             "embedding_model": "lightonai/DenseOn",
-            "llm_base_url": "http://localhost:11434/v1",
+            "llm_base_url": "http://cogniverse-vllm-llm-student:8000/v1",
             "llm_api_key": None,
             "embedder_base_url": "http://denseon.local:8000",
             "config_manager": mock_cm,
@@ -398,10 +418,16 @@ class TestMemoryAwareMixin:
         success = agent.remember_success("test query", "test result", {"key": "value"})
 
         assert success is True
-        # Verify content includes SUCCESS marker
-        call_args = mock_manager.add_memory.call_args
-        assert "SUCCESS" in call_args[1]["content"]
-        assert "test query" in call_args[1]["content"]
+        kwargs = dict(mock_manager.add_memory.call_args.kwargs)
+        assert kwargs.pop("content") == (
+            "SUCCESS - Successfully answered: test query. The answer was: test result"
+        )
+        assert kwargs == {
+            "tenant_id": agent._memory_tenant_id,
+            "agent_name": "test_agent",
+            "metadata": {"key": "value"},
+            "infer": False,
+        }
 
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")
     def test_remember_failure(self, mock_manager_class, agent):
@@ -419,10 +445,16 @@ class TestMemoryAwareMixin:
         success = agent.remember_failure("test query", "test error")
 
         assert success is True
-        # Verify content includes FAILURE marker
-        call_args = mock_manager.add_memory.call_args
-        assert "FAILURE" in call_args[1]["content"]
-        assert "test error" in call_args[1]["content"]
+        kwargs = dict(mock_manager.add_memory.call_args.kwargs)
+        assert kwargs.pop("content") == (
+            "FAILURE - Failed attempt: test query. Error encountered: test error"
+        )
+        assert kwargs == {
+            "tenant_id": agent._memory_tenant_id,
+            "agent_name": "test_agent",
+            "metadata": None,
+            "infer": False,
+        }
 
     @pytest.mark.asyncio
     @patch("cogniverse_agents.memory_aware_mixin.Mem0MemoryManager")

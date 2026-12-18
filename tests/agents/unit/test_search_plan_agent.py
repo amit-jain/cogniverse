@@ -1,0 +1,377 @@
+"""The plan of a several-step request's further searches, made from what its
+first search found: what the planner reads, what its answer becomes, and what
+happens when the LM does not answer."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import dspy
+import pytest
+from dspy.utils.exceptions import AdapterParseError, LMTransportError
+
+from cogniverse_agents.search_plan_agent import (
+    FOUND_ITEM_TEXT_CHARS,
+    MAX_PLANNED_SEARCHES,
+    PAST_OUTCOMES_CHARS,
+    SEARCH_PLAN_SPAN,
+    FoundItem,
+    PlannedSearch,
+    SearchPlanAgent,
+    SearchPlanDeps,
+    SearchPlanInput,
+    SearchPlanOutput,
+    collection_lines,
+    found_lines,
+    kept_searches,
+)
+from cogniverse_foundation.telemetry.span_contract import OP_SEARCH_PLAN
+from tests.agents.unit._recording_telemetry import (
+    FailingTelemetryManager,
+    RecordingTelemetryManager,
+)
+from tests.utils.recorded_endpoints import RECORDED_REFUSAL, recorded_completion_lm
+
+QUERY = "compare the snow clips and write up how they differ"
+FOUND = [
+    FoundItem(
+        source="video",
+        title="Snow  day\nshovelling",
+        text="A man  shovels\nsnow off a driveway   while a plough passes.",
+    ),
+    FoundItem(source="wiki", title="", text=""),
+    FoundItem(source="document", title="Road report", text="x" * 300),
+]
+FOUND_TEXT = (
+    "[1] video: Snow day shovelling - A man shovels snow off a driveway "
+    "while a plough passes.\n"
+    "[2] wiki: (untitled)\n"
+    "[3] document: Road report - " + "x" * FOUND_ITEM_TEXT_CHARS
+)
+COLLECTIONS_TEXT = (
+    "video = Videos: recordings with motion over time, showing actions and "
+    "events, often with speech and sound\n"
+    "document = Documents: PDFs and scanned pages such as forms, letters, "
+    "reports and papers, with text, tables and charts\n"
+    "wiki = Wiki: the team's own pages recording decisions, plans and "
+    "summaries of its content"
+)
+SOURCES = ["video", "document", "wiki"]
+
+
+def _search(query: str, source: str) -> PlannedSearch:
+    return PlannedSearch(query=query, source=source)
+
+
+def _answer(wants: str, *searches: tuple) -> str:
+    return json.dumps(
+        {
+            "wants": wants,
+            "searches": [{"query": q, "source": s} for q, s in searches],
+        }
+    )
+
+
+def _input(**overrides) -> SearchPlanInput:
+    return SearchPlanInput(
+        **{
+            "query": QUERY,
+            "tenant_id": "acme:prod",
+            "found": FOUND,
+            "sources": SOURCES,
+            "searched": [("video", QUERY), ("wiki", QUERY)],
+            "past_outcomes": "1. SUCCESS - a snow comparison searched video twice",
+            "budget_s": 10.0,
+            **overrides,
+        }
+    )
+
+
+def _agent(telemetry=None) -> SearchPlanAgent:
+    agent = SearchPlanAgent(deps=SearchPlanDeps())
+    agent.telemetry_manager = telemetry
+    return agent
+
+
+def test_found_items_are_numbered_lines_with_collapsed_text_cut_to_length():
+    assert "\n".join(found_lines(FOUND)) == FOUND_TEXT
+    assert found_lines([]) == []
+
+
+def test_collections_are_the_tenants_sources_with_what_each_holds():
+    assert collection_lines(tuple(SOURCES)) == COLLECTIONS_TEXT
+
+
+class TestKeptSearches:
+    def test_a_search_in_a_source_the_tenant_does_not_serve_is_refused(self):
+        planned = [_search("plough on a road", "video"), _search("sirens", "audio")]
+
+        assert kept_searches(planned, SOURCES, []) == (
+            [_search("plough on a road", "video")],
+            [_search("sirens", "audio")],
+        )
+
+    def test_repeats_blanks_and_the_first_search_are_left_out(self):
+        planned = [
+            _search("  Compare the SNOW clips and write up how they differ ", "video"),
+            _search(QUERY, "document"),
+            _search("plough  on a road", "video"),
+            _search("Plough on a road", "video"),
+            _search("   ", "wiki"),
+        ]
+
+        assert kept_searches(planned, SOURCES, [("video", QUERY)]) == (
+            [_search(QUERY, "document"), _search("plough on a road", "video")],
+            [],
+        )
+
+    def test_the_first_searches_up_to_the_limit_run_in_plan_order(self):
+        planned = [_search(f"part {n}", "video") for n in range(6)]
+
+        kept, refused = kept_searches(planned, SOURCES, [])
+
+        assert MAX_PLANNED_SEARCHES == 4
+        assert (kept, refused) == (planned[:4], [])
+
+
+class TestThePlan:
+    async def test_the_planner_reads_the_request_the_found_items_and_the_sources(
+        self,
+    ):
+        requests: list = []
+        answer = _answer(
+            "written", ("snow plough clearing a road", "video"), ("sirens", "audio")
+        )
+        telemetry = RecordingTelemetryManager()
+        with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+            out = await _agent(telemetry).process(_input())
+
+        assert out == SearchPlanOutput(
+            wants="written",
+            searches=[_search("snow plough clearing a road", "video")],
+            refused=[_search("sirens", "audio")],
+        )
+        [request] = requests
+        system, user = request["messages"]
+        assert (system["role"], user["role"]) == ("system", "user")
+        assert user["content"] == (
+            f"[[ ## request ## ]]\n{QUERY}\n\n"
+            f"[[ ## found ## ]]\n{FOUND_TEXT}\n\n"
+            f"[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
+            "[[ ## past_outcomes ## ]]\n"
+            "1. SUCCESS - a snow comparison searched video twice\n\n"
+            "[[ ## missing ## ]]\n\n\n"
+            "Respond with a JSON object in the following order of fields: "
+            "`wants` (must be formatted as a valid Python Literal['list', "
+            "'written']), then `searches` (must be formatted as a valid Python "
+            "list[PlannedSearch])."
+        )
+        schema = request["response_format"]["json_schema"]["schema"]
+        assert schema["required"] == ["wants", "searches"]
+        assert schema["properties"]["wants"]["enum"] == ["list", "written"]
+        assert schema["$defs"]["PlannedSearch"]["properties"]["source"]["enum"] == [
+            "video",
+            "image",
+            "audio",
+            "document",
+            "code",
+            "wiki",
+        ]
+        assert [call["name"] for call in telemetry.calls] == [
+            "SearchPlanAgent.process",
+            SEARCH_PLAN_SPAN,
+        ]
+        recorded = telemetry.spans[1].attributes
+        assert (recorded["input.value"], recorded["operation"]) == (
+            QUERY,
+            OP_SEARCH_PLAN,
+        )
+        assert json.loads(recorded["output.value"]) == {
+            "found": FOUND_TEXT.split("\n"),
+            "sources": SOURCES,
+            "past_outcomes": "1. SUCCESS - a snow comparison searched video twice",
+            "missing": "",
+            "wants": "written",
+            "searches": [{"query": "snow plough clearing a road", "source": "video"}],
+            "refused": [{"query": "sirens", "source": "audio"}],
+        }
+
+    async def test_a_plan_with_no_further_search_is_an_empty_list(self):
+        with recorded_completion_lm(_answer("list")) as lm, dspy.context(lm=lm):
+            out = await _agent().process(_input())
+
+        assert out == SearchPlanOutput(wants="list", searches=[], refused=[])
+
+    async def test_past_outcomes_reach_the_planner_cut_to_length(self):
+        requests: list = []
+        outcomes = "o" * (PAST_OUTCOMES_CHARS + 500)
+        with recorded_completion_lm(_answer("list"), requests) as lm:
+            with dspy.context(lm=lm):
+                await _agent().process(_input(past_outcomes=outcomes, found=[]))
+
+        user = requests[0]["messages"][1]["content"]
+        assert (
+            f"[[ ## found ## ]]\n\n\n[[ ## collections ## ]]\n{COLLECTIONS_TEXT}\n\n"
+            f"[[ ## past_outcomes ## ]]\n{'o' * PAST_OUTCOMES_CHARS}\n\n"
+            "[[ ## missing ## ]]\n\n\n"
+            "Respond with"
+        ) in user
+
+    @pytest.mark.expects_telemetry_loss_warning
+    async def test_a_plan_span_that_cannot_be_recorded_leaves_the_plan(self, caplog):
+        class _PlanSpanFails(RecordingTelemetryManager):
+            def span(self, name, tenant_id, start_time=None):
+                if name == SEARCH_PLAN_SPAN:
+                    return FailingTelemetryManager().span(name, tenant_id)
+                return super().span(name, tenant_id, start_time)
+
+        with recorded_completion_lm(_answer("list")) as lm, dspy.context(lm=lm):
+            out = await _agent(_PlanSpanFails()).process(_input())
+
+        assert out == SearchPlanOutput(wants="list", searches=[], refused=[])
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "cogniverse_agents.search_plan_agent"
+        ] == [
+            "Failed to emit search plan telemetry: tenant=acme:prod "
+            "error=collector unreachable"
+        ]
+
+
+class TestTheLMDoesNotAnswer:
+    async def test_an_answer_outside_the_schema_raises(self):
+        with recorded_completion_lm(RECORDED_REFUSAL) as lm, dspy.context(lm=lm):
+            with pytest.raises(AdapterParseError) as raised:
+                await _agent().process(_input())
+
+        assert raised.value.lm_response == RECORDED_REFUSAL
+
+    async def test_a_source_outside_the_vocabulary_raises(self):
+        answer = _answer("list", ("the quarterly numbers", "spreadsheet"))
+        with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+            with pytest.raises(AdapterParseError) as raised:
+                await _agent().process(_input())
+
+        assert "LM response violates the output schema" in str(raised.value)
+        assert "spreadsheet" in str(raised.value)
+
+    async def test_an_lm_that_is_down_raises(self):
+        lm = dspy.LM(
+            model="openai/dead",
+            api_base="http://127.0.0.1:9/v1",
+            api_key="not-required",
+            cache=False,
+            num_retries=0,
+            timeout=3,
+        )
+        with dspy.context(lm=lm):
+            with pytest.raises(LMTransportError) as raised:
+                await _agent().process(_input())
+
+        assert str(raised.value) == (
+            "[openai/dead] failed to connect to 127.0.0.1:9: "
+            "[Errno 111] Connection refused"
+        )
+
+    async def test_an_answer_past_the_budget_raises_at_the_budget(self):
+        hold_s = 3.0
+
+        def slow(_request):
+            time.sleep(hold_s)
+            return _answer("list")
+
+        with recorded_completion_lm(slow) as lm, dspy.context(lm=lm):
+            started = time.perf_counter()
+            with pytest.raises(asyncio.TimeoutError):
+                await _agent().process(_input(budget_s=0.5))
+            elapsed = time.perf_counter() - started
+
+        assert 0.5 <= elapsed < hold_s
+
+
+async def test_concurrent_plans_each_read_their_own_found_items():
+    """Eight requests on one agent, all at the LM together: each plan answers
+    the request whose found items it was sent."""
+    count = 8
+    barrier = asyncio.Barrier(count)
+    loop = asyncio.get_running_loop()
+
+    def answer(request):
+        asyncio.run_coroutine_threadsafe(barrier.wait(), loop).result(timeout=20)
+        user = request["messages"][1]["content"]
+        number = user.split("[1] video: clip ")[1].split(" ")[0]
+        assert f"[[ ## request ## ]]\nrequest {number}\n" in user
+        return _answer("list", (f"more about clip {number}", "video"))
+
+    agent = _agent()
+    with recorded_completion_lm(answer) as lm, dspy.context(lm=lm):
+        outs = await asyncio.gather(
+            *(
+                agent.process(
+                    _input(
+                        query=f"request {n}",
+                        found=[FoundItem(source="video", title=f"clip {n} x")],
+                        searched=[],
+                    )
+                )
+                for n in range(count)
+            )
+        )
+
+    assert outs == [
+        SearchPlanOutput(
+            wants="list", searches=[_search(f"more about clip {n}", "video")]
+        )
+        for n in range(count)
+    ]
+
+
+async def test_what_an_answer_lacked_reaches_the_planner_and_no_search_repeats():
+    """A second plan reads what the written answer lacked and leaves out every
+    search the request already ran, whichever round ran it."""
+    requests: list = []
+    answer = _answer(
+        "written",
+        ("snow plough clearing a road", "video"),
+        ("road closures in the storm", "document"),
+    )
+    with recorded_completion_lm(answer, requests) as lm, dspy.context(lm=lm):
+        out = await _agent().process(
+            _input(
+                missing="which roads were closed",
+                searched=[
+                    ("video", QUERY),
+                    ("video", "Snow  plough clearing a ROAD"),
+                ],
+            )
+        )
+
+    assert out == SearchPlanOutput(
+        wants="written", searches=[_search("road closures in the storm", "document")]
+    )
+    assert (
+        "[[ ## missing ## ]]\nwhich roads were closed\n\nRespond with"
+        in requests[0]["messages"][1]["content"]
+    )
+
+
+def test_an_item_found_at_several_passages_shows_the_start_of_each():
+    from cogniverse_agents.search_plan_agent import found_lines
+
+    item = FoundItem(
+        source="document",
+        title="guide.md",
+        text="An  overview.",
+        passages=["An  overview.", "", "Scores\nare combined by weight."],
+    )
+
+    assert found_lines([item]) == [
+        "[1] document: guide.md - An overview. ... Scores are combined by weight."
+    ]
+    assert found_lines([item], 6) == ["[1] document: guide.md - An ove ... Scores"]
+    assert found_lines([FoundItem(source="image", title="a.png", passages=[])]) == [
+        "[1] image: a.png"
+    ]

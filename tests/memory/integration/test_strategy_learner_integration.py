@@ -11,11 +11,16 @@ import pandas as pd
 import pytest
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
-from cogniverse_agents.optimizer.strategy_learner import StrategyLearner
+from cogniverse_agents.optimizer.strategy_learner import (
+    StrategyLearner,
+    strategy_namespace,
+)
 from tests.utils.async_polling import wait_for_vespa_indexing
 from tests.utils.llm_config import get_llm_base_url, get_llm_model
 
 logger = logging.getLogger(__name__)
+
+SEARCH_STRATEGY_NAMESPACE = strategy_namespace("search")
 
 EXPECTED_PATTERN_PROJECTIONS = [
     (
@@ -153,19 +158,15 @@ def memory_manager(shared_memory_vespa, shared_denseon):
 
     yield manager
 
-    try:
-        manager.clear_agent_memory("test_tenant", "_strategy_store")
-    except Exception:
-        pass
     Mem0MemoryManager._instances.clear()
 
 
 @pytest.fixture(autouse=True)
 def clear_strategy_namespace(memory_manager):
-    memory_manager.clear_agent_memory("test_tenant", "_strategy_store_search")
+    memory_manager.clear_agent_memory("test_tenant", SEARCH_STRATEGY_NAMESPACE)
     wait_for_vespa_indexing(delay=1)
     yield
-    memory_manager.clear_agent_memory("test_tenant", "_strategy_store_search")
+    memory_manager.clear_agent_memory("test_tenant", SEARCH_STRATEGY_NAMESPACE)
 
 
 @pytest.fixture
@@ -500,7 +501,7 @@ class TestLLMDistillation:
         wait_for_vespa_indexing(delay=2)
         stored = memory_manager.get_all_memories(
             tenant_id="test_tenant",
-            agent_name="_strategy_store_search",
+            agent_name=SEARCH_STRATEGY_NAMESPACE,
         )
         stored_llm = [
             memory

@@ -11,6 +11,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from cogniverse_foundation.config.unified_config import (
+    SYNTHETIC_GENERATOR_CONFIG_TYPES,
+    SYNTHETIC_OPTIMIZER_CONFIG_FIELDS,
     BackendConfig,
     SyntheticGeneratorConfig,
 )
@@ -34,6 +36,7 @@ _PROFILE_TYPED_FIELDS: dict[str, type] = {
 }
 _AGENT_KEYS = {
     "capabilities",
+    "description",
     "enabled",
     "modalities",
     "streams_answer_tokens",
@@ -182,7 +185,6 @@ def _validate_backend(
         _require_keys(
             selection,
             required={"profile"},
-            optional={"strategy"},
             source=f"backend.default_profiles.{modality}",
         )
         profile_name = _require_string(
@@ -193,11 +195,6 @@ def _validate_backend(
             raise ValueError(
                 f"backend.default_profiles.{modality}.profile references "
                 f"unknown profile {profile_name!r}"
-            )
-        if "strategy" in selection:
-            _require_string(
-                selection["strategy"],
-                f"backend.default_profiles.{modality}.strategy",
             )
 
     raw["tenant_id"] = tenant_id
@@ -280,16 +277,7 @@ def _validate_optimizer_configs(raw: Any) -> None:
     )
     _require_keys(
         optimizers,
-        required={
-            "cross_modal",
-            "entity_extraction",
-            "modality",
-            "profile",
-            "query_enhancement",
-            "routing",
-            "unified",
-            "workflow",
-        },
+        required=set(SYNTHETIC_GENERATOR_CONFIG_TYPES),
         source="synthetic.optimizer_configs",
     )
     for optimizer_name, optimizer in optimizers.items():
@@ -298,20 +286,7 @@ def _validate_optimizer_configs(raw: Any) -> None:
             optimizer,
             f"synthetic.optimizer_configs.{optimizer_name}",
         )
-        required_fields = {
-            "modality": {"optimizer_type", "agent_mappings"},
-            "routing": {
-                "optimizer_type",
-                "dspy_modules",
-                "profile_scoring_rules",
-            },
-            "profile": {"optimizer_type", "profile_scoring_rules"},
-            "entity_extraction": {"optimizer_type", "profile_scoring_rules"},
-            "cross_modal": {"optimizer_type", "profile_scoring_rules"},
-            "query_enhancement": {"optimizer_type", "profile_scoring_rules"},
-            "unified": {"optimizer_type", "profile_scoring_rules"},
-            "workflow": {"optimizer_type", "profile_scoring_rules"},
-        }[optimizer_name]
+        required_fields = set(SYNTHETIC_OPTIMIZER_CONFIG_FIELDS[optimizer_name])
         _require_keys(
             optimizer,
             required=required_fields,
@@ -410,6 +385,8 @@ def _validate_agents(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
             agent["streams_answer_tokens"], bool
         ):
             raise ValueError(f"agents.{name}.streams_answer_tokens must be a boolean")
+        if "description" in agent:
+            _require_string(agent["description"], f"agents.{name}.description")
         enabled = agent.get("enabled", _MISSING)
         if not isinstance(enabled, bool):
             raise ValueError(f"agents.{name}.enabled must be a boolean")

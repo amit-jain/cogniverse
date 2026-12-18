@@ -23,7 +23,7 @@ The Search & Reranking Module provides intelligent post-retrieval result optimiz
 
 ### Key Features
 - **Multi-Modal Reranking**: Cross-modal relevance, temporal alignment, complementarity analysis
-- **Learned Reranking**: LiteLLM-based neural rerankers (Cohere, Jina, Together AI, Ollama)
+- **Learned Reranking**: LiteLLM-based neural rerankers (Cohere, Jina, Together AI, self-hosted OpenAI-compatible)
 - **Hybrid Fusion**: Weighted ensemble, cascade, and consensus strategies
 - **Configurable Backend**: Pure heuristic, pure learned, or hybrid approaches
 - **Search Service**: Unified search orchestration with query encoding and backend integration
@@ -80,7 +80,7 @@ flowchart TB
     InitialResults --> Strategy["<span style='color:#000'>Strategy Selection (search router)<br/>• Reads reranking strategy from config<br/>• Routes to appropriate reranker</span>"]
 
     Strategy --> Heuristic["<span style='color:#000'>Heuristic Reranker<br/>• Cross-modal<br/>• Temporal<br/>• Complementary<br/>• Diversity</span>"]
-    Strategy --> Learned["<span style='color:#000'>Learned Reranker<br/>• LiteLLM API<br/>• Cohere<br/>• Together AI<br/>• Jina AI<br/>• Ollama local</span>"]
+    Strategy --> Learned["<span style='color:#000'>Learned Reranker<br/>• LiteLLM API<br/>• Cohere<br/>• Together AI<br/>• Jina AI<br/>• Self-hosted</span>"]
     Strategy --> Hybrid["<span style='color:#000'>Hybrid Reranker<br/>• Weighted<br/>• Cascade<br/>• Consensus</span>"]
 
     Heuristic --> Reranked["<span style='color:#000'>Reranked Results top_n<br/>• Updated relevance scores<br/>• Modality-aware ordering<br/>• Diversity optimization</span>"]
@@ -219,6 +219,8 @@ class SearchBackend(ABC):
 
 - `get_statistics() -> Dict[str, Any]`: Backend statistics (document count, index size, etc.)
 
+- `count_sources(profile: str, tenant_id: str) -> int`: Distinct sources (videos, images, documents) the tenant holds in the profile's index, each counted once however many segments it has; raises `SchemaNotDeployedError` when the tenant has not deployed the profile's schema
+
 ---
 
 ### 3. Shared Types (types.py)
@@ -255,7 +257,7 @@ class RerankerSearchResult:
 
 `QueryModality` is a closed taxonomy shared with the offline routing/optimization
 pipeline (`routing/modality_*` modules, `routing/xgboost_meta_models.py`,
-`evaluation/quality_monitor.py`) — it doubles as a dict key for per-modality
+`runtime/quality_monitor.py`) — it doubles as a dict key for per-modality
 analytics buckets and XGBoost feature schemas, so adding or removing a value is a
 training-contract change for the offline optimization pipeline, not a local edit.
 
@@ -312,7 +314,8 @@ def search(
         tenant_id: Tenant identifier
         top_k: Number of results to return
         filters: Optional filters (date range, etc.)
-        ranking_strategy: Optional ranking strategy override
+        ranking_strategy: Rank profile to search with. ``None`` takes the
+            profile's ``default_ranking``, or the schema's only rank profile.
 
     Returns:
         List of SearchResult objects
@@ -451,7 +454,7 @@ class LearnedReranker:
     - Cohere: rerank-english-v3.0
     - Together AI: Llama-Rank (ColBERT-style)
     - Jina AI: jina-reranker-v2-base-multilingual
-    - Ollama: bge-reranker-v2-m3, mxbai-rerank-large-v2
+    - Self-hosted OpenAI-compatible (api_base): bge-reranker-v2-m3, mxbai-rerank-large-v2
     - Any LiteLLM-supported reranker
     """
 
@@ -476,9 +479,9 @@ class LearnedReranker:
             "model": "cohere",
             "supported_models": {
               "cohere": "cohere/rerank-english-v3.0",
-              "ollama_bge": "openai/bge-reranker-v2-m3"
+              "bge": "openai/bge-reranker-v2-m3"
             },
-            "api_base": "http://localhost:11434/v1"  # For Ollama (OpenAI-compat endpoint)
+            "api_base": "http://<reranker-host>:8000/v1"  # self-hosted OpenAI-compatible reranker
           }
         }
         """
@@ -517,7 +520,7 @@ async def rerank(
 
 - Unified API for all reranking models
 
-- For Ollama: uses OpenAI-compatible endpoint with custom `api_base`
+- Self-hosted rerankers: `openai/<model>` against the OpenAI-compatible endpoint in `api_base`
 
 - On failure, `rerank`/`rerank_sync` log the error and **re-raise** — they do not
   silently fall back to the original order. Callers that want a heuristic
@@ -657,9 +660,9 @@ reranked_dicts = await rerank_result_dicts(
 
 ---
 
-### 9. Evaluation Bridge (cogniverse_evaluation/core/reranking.py)
+### 9. Evaluation Bridge (cogniverse_runtime/trace_reranking.py)
 
-**Package:** `cogniverse_evaluation` (Core Layer)
+**Package:** `cogniverse_runtime` (Application Layer)
 
 The evaluation harness reranks each trace's retrieved results with the same
 live reranker the search path ships, via the shared `rerank_result_dicts`
@@ -733,16 +736,16 @@ numbers.
 }
 ```
 
-**Pure Learned (Ollama Local)**:
+**Pure Learned (Self-hosted)**:
 ```json
 {
   "reranking": {
     "enabled": true,
-    "model": "ollama_bge",
+    "model": "bge",
     "supported_models": {
-      "ollama_bge": "openai/bge-reranker-v2-m3"
+      "bge": "openai/bge-reranker-v2-m3"
     },
-    "api_base": "http://localhost:11434/v1"
+    "api_base": "http://<reranker-host>:8000/v1"
   }
 }
 ```
@@ -767,11 +770,11 @@ The hybrid settings below apply to requests that select the `hybrid` strategy.
 {
   "reranking": {
     "enabled": true,
-    "model": "ollama_bge",
+    "model": "bge",
     "supported_models": {
-      "ollama_bge": "openai/bge-reranker-v2-m3"
+      "bge": "openai/bge-reranker-v2-m3"
     },
-    "api_base": "http://localhost:11434/v1",
+    "api_base": "http://<reranker-host>:8000/v1",
     "hybrid_strategy": "cascade"
   }
 }
@@ -1025,12 +1028,12 @@ these as starting points to validate against your own deployment.
 - Cost: ~$0.002 per 1000 docs
 - Rate limits: API-dependent
 
-**Learned Reranking (Ollama Local)**:
+**Learned Reranking (Self-hosted)**:
 
 - Latency: 100-300ms for 100 results
 - Memory: 2-4GB (model loaded)
 - CPU/GPU: Medium-High
-- Cost: Free (local inference)
+- Cost: no per-call fee (self-hosted inference)
 
 **Hybrid Cascade**:
 
@@ -1126,7 +1129,7 @@ except Exception as e:
 - `tests/routing/unit/test_multi_modal_reranker.py`: Heuristic scoring logic (`TestMultiModalReranker`, `TestRankingDiversity`)
 - `tests/routing/unit/test_learned_reranker.py`: `LearnedReranker` config loading, `rerank`/`rerank_sync`/`get_model_info` (mocked LiteLLM)
 - `tests/routing/unit/test_learned_reranker_integration.py`: End-to-end learned + hybrid reranking scenarios (`TestLearnedRerankingIntegration`, `TestHybridRerankingIntegration`, `TestRerankingOAICompat`, `TestRerankingCorrectsRetrievalOrder`) — named "integration" but lives in `unit/` and mocks LiteLLM
-- `tests/evaluation/unit/test_reranking.py`: `apply_reranking_to_traces` evaluation bridge (reorders trace results, no-op on unknown strategy, timestamp parsing)
+- `tests/runtime/unit/test_trace_reranking.py`: `apply_reranking_to_traces` evaluation bridge (reorders trace results, no-op on unknown strategy, timestamp parsing)
 
 **Example Test** (adapted from `tests/routing/unit/test_multi_modal_reranker.py::test_cross_modal_score`):
 ```python
@@ -1168,7 +1171,7 @@ def test_cross_modal_score():
 ### Integration Tests
 
 **Location**: `tests/routing/unit/test_learned_reranker_integration.py` and
-`tests/evaluation/unit/test_reranking.py` (there is no `tests/routing/integration/`
+`tests/runtime/unit/test_trace_reranking.py` (there is no `tests/routing/integration/`
 suite dedicated to reranking; that directory covers deep-research, feature, and
 trace-connectivity integration instead).
 
@@ -1243,7 +1246,7 @@ print(f"Learned: {time*1000:.1f}ms")  # dominated by the network round-trip to t
 - **[backends.md](backends.md)**: Vespa `SearchBackend` implementation provides the initial search results this module reranks
 - **[cache.md](cache.md)**: General-purpose caching infrastructure (filesystem/S3/MinIO backends) that can be used to cache reranked results, as shown in Scalability Strategies above — reranking has no dedicated built-in cache
 - **[telemetry.md](telemetry.md)**: `search_span`, `encode_span`, and `backend_search_span` instrument the search/rerank path
-- **[evaluation.md](evaluation.md)**: `apply_reranking_to_traces` reruns the live reranker over evaluation traces (see Evaluation Bridge above); `core/solvers.py` also constructs `SearchService` directly to run fresh searches
+- **[evaluation.md](evaluation.md)**: `apply_reranking_to_traces` reruns the live reranker over evaluation traces (see Evaluation Bridge above); the evaluation batch solver takes it as its `reranker=` callable
 
 ---
 
@@ -1253,7 +1256,7 @@ print(f"Learned: {time*1000:.1f}ms")  # dominated by the network round-trip to t
 
 2. Experiment with `MultiModalReranker` to understand heuristic scoring
 
-3. Try `LearnedReranker` with Ollama for local neural reranking
+3. Try `LearnedReranker` with a self-hosted `bge` reranker
 
 4. Compare `HybridReranker` strategies with A/B tests
 

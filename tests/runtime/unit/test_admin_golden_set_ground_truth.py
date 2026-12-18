@@ -85,6 +85,8 @@ async def test_upload_persists_canonical_blob_and_activates_version(monkeypatch)
             "ground_truth": "basketball",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": " video ",
+            "set": " highlights ",
         }
     ]
 
@@ -111,6 +113,8 @@ async def test_upload_persists_canonical_blob_and_activates_version(monkeypatch)
             "ground_truth": "basketball",
             "query_type": "question",
             "source": "tenant_upload",
+            "modality": "video",
+            "set": "highlights",
         }
     ]
     assert stub.save_calls == [
@@ -127,6 +131,41 @@ async def test_upload_persists_canonical_blob_and_activates_version(monkeypatch)
         }
     ]
     assert stub.activate_calls == [("config", "golden_set_ground_truth", 1)]
+
+
+@pytest.mark.parametrize(
+    "row,detail",
+    [
+        (
+            {"query": "q", "expected_videos": ["v-1"], "set": "s"},
+            "golden_set_ground_truth row 1 needs a non-empty 'modality' string, "
+            "got None",
+        ),
+        (
+            {"query": "q", "expected_videos": ["v-1"], "modality": "video", "set": " "},
+            "golden_set_ground_truth row 1 needs a non-empty 'set' string, got ' '",
+        ),
+        (
+            {"query": "q", "expected_videos": ["v-1"], "modality": "text", "set": "s"},
+            "golden_set_ground_truth row 1 modality 'text' is not one of "
+            "['audio', 'code', 'document', 'image', 'video', 'wiki']",
+        ),
+    ],
+    ids=["no-modality", "blank-set", "text-modality"],
+)
+@pytest.mark.asyncio
+async def test_upload_rejects_a_row_without_a_searchable_modality_or_set(
+    monkeypatch, row, detail
+):
+    app, stub = _build_app(monkeypatch)
+    try:
+        response = await _put(app, "/admin/tenants/acme/golden_set_ground_truth", [row])
+    finally:
+        admin_router._reset_admin_overrides_for_tests()
+
+    assert (response.status_code, response.json()) == (400, {"detail": detail})
+    assert stub.save_calls == []
+    assert stub.activate_calls == []
 
 
 @pytest.mark.asyncio

@@ -393,7 +393,7 @@ class ConfigError(Exception):
 raise BackendError(f"Failed to connect to {url}")
 ```
 
-**Note:** The codebase uses `BackendError` from `cogniverse_runtime.ingestion.exceptions`. For configuration errors, define project-specific exception classes as needed.
+**Note:** The codebase uses `BackendError` from `cogniverse_core.ingestion.exceptions`. For configuration errors, define project-specific exception classes as needed.
 
 ### Return vs Raise
 

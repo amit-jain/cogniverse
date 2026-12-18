@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 # Vespa document namespace the knowledge-graph schema feeds under.
 _GRAPH_NAMESPACE = "graph_content"
 _GRAPH_BASE_SCHEMA = "knowledge_graph"
+_EDGE_DELETE_PAGE = 400
+_EDGE_DELETE_ROUNDS = 1000
 
 
 class GraphManager:
@@ -516,6 +518,39 @@ class GraphManager:
         if target_node_id:
             conditions.append(f"target_node_id contains {yql_quote(target_node_id)}")
         return self._search_filtered(conditions, top_k=100)
+
+    def delete_edges_from(self, source_doc_id: str) -> int:
+        """Delete every edge extracted from ``source_doc_id``. Returns how
+        many were deleted.
+
+        Nodes stay: a node is shared by every source naming its entity. A
+        query or delete that fails raises; edges deleted before it stay
+        deleted and a repeat deletes the rest.
+        """
+        if not source_doc_id:
+            raise ValueError("delete_edges_from requires a source_doc_id")
+        deleted: set = set()
+        for _ in range(_EDGE_DELETE_ROUNDS):
+            pending = {
+                hit["doc_id"]
+                for hit in self._visit(
+                    "edge", top_k=_EDGE_DELETE_PAGE, source_doc_id=source_doc_id
+                )
+            } - deleted
+            if not pending:
+                return len(deleted)
+            with leased_backend(self._resolve_backend) as backend:
+                for doc_id in sorted(pending):
+                    backend.delete_document_fields(
+                        doc_id,
+                        schema_name=self._schema_name,
+                        namespace=_GRAPH_NAMESPACE,
+                    )
+            deleted |= pending
+        raise RuntimeError(
+            f"Edges of source {source_doc_id!r} were still listed after "
+            f"{len(deleted)} deletes in {_EDGE_DELETE_ROUNDS} rounds"
+        )
 
     def get_edge_by_id(self, edge_id: str) -> Optional[Dict[str, Any]]:
         """Fetch a single edge's fields by its deterministic ``edge_id``.

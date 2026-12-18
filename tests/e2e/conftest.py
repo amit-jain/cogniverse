@@ -33,7 +33,11 @@ import pytest
 from cogniverse_cli.images import DEPLOY_INPUT_PATHS
 from cogniverse_cli.secrets import read_secret
 
-from cogniverse_agents.gateway_agent import SIMPLE_ROUTE_MAP, GatewayAgent
+from cogniverse_agents.gateway_agent import (
+    RETRIEVAL_AGENT_OF_SOURCE,
+    SIMPLE_ROUTE_MAP,
+)
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_foundation.config.bootstrap import INFERENCE_API_KEY_ENV
 from cogniverse_foundation.config.inference_auth import (
     endpoint_root,
@@ -60,10 +64,14 @@ from tests.e2e.collection import (
     _telegram_real_flow_deselections,
 )
 from tests.e2e.cron_guard import (
+    SESSION_TRIGGER_HOLD_SECONDS,
     _cron_session_token,
     _restore_cronworkflows,
     _restore_stale_cronworkflows,
     _suspend_cronworkflows_for_session,
+    hold_quality_triggers,
+    release_quality_triggers,
+    session_trigger_holder,
 )
 from tests.e2e.inference import (
     E2EGatewayError,
@@ -103,8 +111,9 @@ pytest_fixture_setup = tenants.pytest_fixture_setup
 pytest_runtest_call = tenants.pytest_runtest_call
 
 
-def expected_gateway_routing(query: str, gw: dict) -> tuple[str, str]:
-    """Return the expected gateway complexity and route for a response."""
+def expected_gateway_routing(gw: dict) -> tuple[str, str]:
+    """Return the expected gateway complexity and route for a response, from
+    the decision the response's gateway block reports."""
     confidence = gw["confidence"]
     threshold = gw["fast_path_confidence_threshold"]
     if confidence < threshold:
@@ -113,24 +122,86 @@ def expected_gateway_routing(query: str, gw: dict) -> tuple[str, str]:
         complexity = "complex"
     elif gw["generation_type"] == "detailed_report":
         complexity = "complex"
+    elif gw["steps_decision"] == "several":
+        complexity = "complex"
     else:
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        if query_words & GatewayAgent._COMPLEXITY_KEYWORDS:
-            complexity = "complex"
-        elif any(marker in query_lower for marker in GatewayAgent._MULTI_STEP_MARKERS):
-            complexity = "complex"
-        elif query_lower.count(",") >= 3 or query_lower.count(" and ") >= 2:
-            complexity = "complex"
-        else:
-            complexity = "simple"
+        complexity = "simple"
 
-    if complexity == "complex":
+    if (
+        gw["steps_decision"] == "several"
+        and gw["modality"] in RETRIEVAL_AGENT_OF_SOURCE
+        and gw["generation_type"] != "detailed_report"
+    ):
+        routed_to = SEARCH_PLAN_AGENT
+    elif complexity == "complex":
         routed_to = "orchestrator_agent"
     else:
         route_key = (gw["modality"], gw["generation_type"])
         routed_to = SIMPLE_ROUTE_MAP.get(route_key, "orchestrator_agent")
     return complexity, routed_to
+
+
+def assert_complex_reply(data: dict, query: str, gw: dict) -> None:
+    """The payload the dispatcher builds for a query the gateway judged
+    complex: the planned search's when the router marked it several steps in
+    one source, the orchestrator's otherwise."""
+    if gw["routed_to"] == SEARCH_PLAN_AGENT:
+        assert_planned_search(data, query, gw)
+    else:
+        assert_orchestrated(data, query, gw)
+
+
+def assert_planned_search(data: dict, query: str, gw: dict) -> None:
+    """The reply of a query searched first and planned from what that found:
+    the first search's reply shape, the fused hits and the plan that ran."""
+    assert data["status"] == "success", data
+    assert data["agent"] == "gateway_agent", data
+    assert gw["steps_decision"] == "several", gw
+    hits = data["results"]
+    assert data["results_count"] == len(hits), data
+    assert data["message"] == (
+        f"Found {len(hits)} results for '{query}'"
+        if hits
+        else f"No results found for '{query}'"
+    ), data
+    plan = data["plan"]
+    assert set(plan) == {"status", "wants", "searches", "refused"}, plan
+    assert plan["status"] == "planned", plan
+    assert plan["wants"] in ("list", "written"), plan
+    assert plan["refused"] == [], plan
+    assert len(plan["searches"]) <= 4, plan
+    for search in plan["searches"]:
+        assert set(search) == {"query", "source", "results_count"}, search
+        assert search["source"] in RETRIEVAL_AGENT_OF_SOURCE, search
+        assert search["query"] == " ".join(search["query"].split()), search
+    planned = [(s["source"], s["query"].lower()) for s in plan["searches"]]
+    assert len(set(planned)) == len(planned), plan
+    # The first search merges the routed source with the one searched beside
+    # it; each planned search adds its own.
+    sources = {gw["modality"], *(s["source"] for s in plan["searches"])}
+    if "searched_with" in data:
+        sources.add(data["searched_with"]["source"])
+    assert {hit["source"] for hit in hits} <= sources, (sources, hits)
+
+
+def assert_searched_beside(data: dict, gw: dict, sources: set[str]) -> dict:
+    """The fast-path reply of a query the router bound to no single source:
+    its top-ranked source answers and the next-ranked one is searched beside
+    it. Returns each source's own hits."""
+    assert gw["router_decision"] in ("top2", "unsure"), gw
+    assert gw["complexity"] == "simple", gw
+    beside = data["searched_with"]
+    assert {gw["modality"], beside["source"]} == sources, (gw, beside["source"])
+    assert gw["routed_to"] == RETRIEVAL_AGENT_OF_SOURCE[gw["modality"]], gw
+    assert (beside["status"], beside["agent"]) == (
+        "success",
+        RETRIEVAL_AGENT_OF_SOURCE[beside["source"]],
+    ), beside
+    assert beside["results_count"] == len(beside["results"]), beside
+    routed = data["downstream_result"]
+    assert routed["status"] == "success", routed
+    assert {hit["source"] for hit in data["results"]} <= sources, data["results"]
+    return {gw["modality"]: routed["results"], beside["source"]: beside["results"]}
 
 
 def assert_orchestrated(data: dict, query: str, gw: dict) -> None:
@@ -142,6 +213,7 @@ def assert_orchestrated(data: dict, query: str, gw: dict) -> None:
         "modality": gw["modality"],
         "generation_type": gw["generation_type"],
         "confidence": gw["confidence"],
+        "router_decision": gw["router_decision"],
     }, data
     orchestration = data["orchestration_result"]
     assert orchestration["query"] == query, orchestration
@@ -1816,8 +1888,8 @@ def e2e_stack(request, resolved_inference_endpoints):
     service fails the run instead of quietly standing in for Modal.
 
     After the stack is healthy (reused or fresh) the E2E tenant + schemas +
-    sample data are (idempotently) bootstrapped and CronWorkflows suspended
-    for the session.
+    sample data are (idempotently) bootstrapped, CronWorkflows suspended and
+    the quality monitor's triggers held for the session.
     """
     _require_modal_inference_endpoints(
         request.session.items,
@@ -1982,22 +2054,35 @@ def e2e_stack(request, resolved_inference_endpoints):
                 "Session pre-flight: failed to suspend cronworkflow(s): "
                 f"{', '.join(_cron_result_failures(suspend_result))}"
             )
-        _reconcile_orphan_schemas()
-        _bootstrap_tenant_and_schemas()
-        _ingest_sample_video()
-        _ingest_sample_frame()
-        _ingest_sample_audio()
-        _ingest_sample_documents()
-        _ingest_evaluation_text_corpus()
+        # The quality monitor's triggers start teacher runs that pause search;
+        # the session holds them as it holds the scheduled ones.
+        trigger_holder = session_trigger_holder(_cron_session_token())
         try:
-            yield
+            hold_quality_triggers(trigger_holder, SESSION_TRIGGER_HOLD_SECONDS)
+        except RuntimeError as exc:
+            pytest.fail(f"Session pre-flight: {exc}")
+        try:
+            _reconcile_orphan_schemas()
+            _bootstrap_tenant_and_schemas()
+            _ingest_sample_video()
+            _ingest_sample_frame()
+            _ingest_sample_audio()
+            _ingest_sample_documents()
+            _ingest_evaluation_text_corpus()
+            try:
+                yield
+            finally:
+                restore_result = _restore_cronworkflows(cron_restore)
+                if _cron_result_failures(restore_result):
+                    pytest.fail(
+                        "Session teardown: failed to restore cronworkflow(s): "
+                        f"{', '.join(_cron_result_failures(restore_result))}"
+                    )
         finally:
-            restore_result = _restore_cronworkflows(cron_restore)
-            if _cron_result_failures(restore_result):
-                pytest.fail(
-                    "Session teardown: failed to restore cronworkflow(s): "
-                    f"{', '.join(_cron_result_failures(restore_result))}"
-                )
+            try:
+                release_quality_triggers(trigger_holder)
+            except RuntimeError as exc:
+                pytest.fail(f"Session teardown: {exc}")
     finally:
         # Only delete a disposable cluster created and owned by this session.
         if force_fresh and created_this_session:
@@ -2297,6 +2382,21 @@ _TRACKED_E2E_VIDEO = (
 
 
 @pytest.fixture(scope="session")
+def query_path_tenants(tmp_path_factory) -> dict[str, dict[str, dict]]:
+    """The query-path corpus seeded into its two tenants from the cluster's
+    mirror of the media: tenant -> item name -> ``{"id", "source", "profile",
+    "existing"}``."""
+    from tests.e2e import query_path_corpus, query_path_media
+
+    manifest = query_path_media.load_manifest()
+    with query_path_corpus.mirror_store() as (s3, bucket):
+        media = query_path_media.fetch_mirror(
+            manifest, s3, bucket, tmp_path_factory.mktemp("query_path_media")
+        )
+    return query_path_corpus.seed(manifest, media)
+
+
+@pytest.fixture(scope="session")
 def real_document_path():
     path = DATA_ROOT / "testset" / "dataset_summary.md"
     if not path.exists():
@@ -2473,6 +2573,19 @@ def _runtime_deployment_env() -> dict[str, str]:
     return env
 
 
+@pytest.fixture(scope="session")
+def deployed_optimize_modes() -> list[str]:
+    """The modes the deployed runtime starts on demand, sorted: the optimizer
+    pod's modes and the GPU modes its deployment env names."""
+    from cogniverse_runtime.config_loader import parse_gpu_modes
+    from cogniverse_runtime.routers.tenant import _MANUAL_OPTIMIZE_MODES
+
+    gpu_modes = parse_gpu_modes(
+        _runtime_deployment_env().get("OPTIMIZATION_GPU_MODES", "")
+    )
+    return sorted({*_MANUAL_OPTIMIZE_MODES, *gpu_modes})
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -2567,12 +2680,22 @@ def assert_telegram_chunks(chunks, response):
         f"the reply must carry the agent's message {response['message']!r}; "
         f"got {joined!r}"
     )
-    for result in (response.get("results") or [])[:5]:
-        title = (
-            result.get("video_title")
-            or result.get("title")
-            or result.get("source_id", "Unknown")
+    for position, result in enumerate((response.get("results") or [])[:5], 1):
+        # A public-shaped hit keeps its source's title under metadata.
+        metadata = result.get("metadata") or {}
+        title = next(
+            (
+                value
+                for key in ("video_title", "title", "source_id")
+                for value in (result.get(key), metadata.get(key))
+                if value
+            ),
+            "Unknown",
         )
-        assert title in joined, (
-            f"the reply must list the returned result {title!r}; got {joined!r}"
+        # A hit of a merged list is listed after the source it came from.
+        source = result.get("source")
+        listed = f"[{source}] {title}" if source else title
+        assert f"\n{position}. {listed}" in joined, (
+            f"the reply must list the returned result {listed!r} at "
+            f"{position}; got {joined!r}"
         )

@@ -12,12 +12,37 @@ import asyncio
 import logging
 import re
 import time
-from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 from pydantic import Field
 
+from cogniverse_agents.search_plan_agent import SEARCH_PLAN_AGENT
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
+from cogniverse_core.common.models.model_loaders import (
+    GliclassAdapterUnavailable,
+    GliclassQuestion,
+)
+from cogniverse_core.common.router_vocabulary import (
+    ROUTER_INSTRUCTION,
+    ROUTER_QUERY_PREFIX,
+    ROUTER_SOURCES,
+    STEPS_CRITERIA,
+    STEPS_INSTRUCTION,
+    WANTS_CRITERIA,
+    WANTS_INSTRUCTION,
+)
 from cogniverse_core.common.tenant_utils import require_tenant_id
 from cogniverse_core.common.utils.async_bridge import run_coro_blocking
 from cogniverse_foundation.telemetry.span_contract import (
@@ -32,17 +57,22 @@ logger = logging.getLogger(__name__)
 # GLiNER label mappings
 # ---------------------------------------------------------------------------
 
-# Experimentally tuned: 7 labels (1 per modality + 2 generation types) produce
+# Experimentally tuned: 7 labels (5 content labels + 2 generation types) produce
 # significantly higher GLiNER confidence scores than the original 21 labels.
 # Average top score: 0.56 (vs 0.41 with 21 labels). Zero missed queries.
 # See experiment in docs/superpowers/specs/2026-04-08-a2a-architecture-restructuring-design.md
-MODALITY_LABELS: Dict[str, List[str]] = {
-    "video": ["video_content"],
-    "text": ["text_information"],
-    "audio": ["audio_content"],
-    "image": ["image_content"],
-    "document": ["document_content"],
-}
+# Each content label with the source it names, in the order GLiNER sees them.
+_GLINER_SOURCE_LABELS: Tuple[Tuple[str, str], ...] = (
+    ("video_content", "video"),
+    ("text_information", "document"),
+    ("audio_content", "audio"),
+    ("image_content", "image"),
+    ("document_content", "document"),
+)
+
+MODALITY_LABELS: Dict[str, List[str]] = {}
+for _label, _source in _GLINER_SOURCE_LABELS:
+    MODALITY_LABELS.setdefault(_source, []).append(_label)
 
 GENERATION_LABELS: Dict[str, List[str]] = {
     "summary": ["summary_request"],
@@ -50,9 +80,9 @@ GENERATION_LABELS: Dict[str, List[str]] = {
 }
 
 # Flat list of all labels for GLiNER predict_entities
-ALL_LABELS: List[str] = [
-    label for labels in MODALITY_LABELS.values() for label in labels
-] + [label for labels in GENERATION_LABELS.values() for label in labels]
+ALL_LABELS: List[str] = [label for label, _ in _GLINER_SOURCE_LABELS] + [
+    label for labels in GENERATION_LABELS.values() for label in labels
+]
 
 # Deterministic modality keywords. GLiNER (gliner_large-v2.1) is zero-shot and
 # phrasing-sensitive against the synthetic *_content labels: it tags "video
@@ -79,8 +109,14 @@ MODALITY_KEYWORDS: Dict[str, frozenset] = {
         }
     ),
     "image": frozenset({"image", "images", "photo", "photos", "picture", "pictures"}),
-    "document": frozenset({"document", "documents", "pdf", "pdfs", "doc", "docs"}),
-    "text": frozenset({"text", "article", "articles"}),
+    "document": frozenset(
+        {"document", "documents", "pdf", "pdfs", "doc", "docs"}
+        | {"text", "article", "articles", "note", "notes"}
+    ),
+    "code": frozenset(
+        {"code", "codebase", "function", "functions", "repository", "repo"}
+    ),
+    "wiki": frozenset({"wiki"}),
 }
 
 # Confidence assigned to a modality detected only by keyword (no GLiNER entity).
@@ -88,40 +124,158 @@ MODALITY_KEYWORDS: Dict[str, frozenset] = {
 # the simple fast path rather than spilling to the orchestrator.
 KEYWORD_MODALITY_CONFIDENCE = 0.5
 
-# Backend profile types that hold each modality's content. A caller with a
-# routed modality that needs the profiles carrying it (answer-agent grounding)
-# reads the mapping here instead of re-deriving one.
-MODALITY_PROFILE_TYPES: Dict[str, frozenset] = {
-    "video": frozenset({"video"}),
-    "image": frozenset({"image"}),
-    "audio": frozenset({"audio"}),
-    "document": frozenset({"document", "wiki"}),
-    "text": frozenset({"document", "wiki"}),
+
+def sources_of_profiles(profiles: Iterable[Tuple[str, Any]]) -> Tuple[str, ...]:
+    """The sources ``(name, profile)`` pairs can be searched in, in
+    ``ROUTER_SOURCES`` order: the profiles' types."""
+    served_types = {(profile.type or "").lower() for _, profile in profiles}
+    return tuple(source for source in ROUTER_SOURCES if source in served_types)
+
+
+def served_sources(config_manager: Any, tenant_id: str) -> Tuple[str, ...]:
+    """The sources ``tenant_id`` can be searched in, in ``ROUTER_SOURCES``
+    order: the types of its servable profiles. Blocking: it reads the config
+    store."""
+    from cogniverse_synthetic.utils.profile_servability import (
+        servable_tenant_profiles,
+    )
+
+    return sources_of_profiles(servable_tenant_profiles(config_manager, tenant_id))
+
+
+RouterDecisionName = Literal[
+    "bound",
+    "top2",
+    "unsure",
+    "single_source",
+    "router_off",
+    "router_unavailable",
+    "adapter_unavailable",
+]
+
+
+@dataclass(frozen=True)
+class RouterBinding:
+    """What one tenant's queries are routed with: the router service client
+    (None when the router is off for the tenant), the labels (the tenant's
+    sources in router order, each with its criterion), the source adapter
+    ``(id, uri)`` with the thresholds calibrated with it (None when the
+    router does not choose the tenant's source), and the adapters ``(id,
+    uri)`` for the one-search or several-steps question and for the
+    answer-or-items question (None: the router's base model answers it)."""
+
+    client: Any
+    labels: Mapping[str, str]
+    adapter: Optional[Tuple[str, str]]
+    bind: Optional[float]
+    top2_floor: Optional[float]
+    steps_adapter: Optional[Tuple[str, str]]
+    wants_adapter: Optional[Tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class RouterDecision:
+    """The router's answer for one query; ``modality`` is None when the router
+    is off or could not answer and GLiNER decides among the tenant's sources."""
+
+    decision: RouterDecisionName
+    modality: Optional[str]
+    detected: Tuple[str, ...]
+    confidence: float
+    probabilities: Mapping[str, float]
+    adapter_id: Optional[str]
+
+
+StepsDecisionName = Literal[
+    "one", "several", "router_off", "router_unavailable", "adapter_unavailable"
+]
+
+
+@dataclass(frozen=True)
+class StepsDecision:
+    """Whether one search answers a query or it needs several steps;
+    ``several`` is that label's probability, None when the router did not
+    answer, and ``adapter_id`` the adapter asked (None: the base model)."""
+
+    decision: StepsDecisionName
+    several: Optional[float]
+    adapter_id: Optional[str] = None
+
+
+WantsDecisionName = Literal[
+    "answer", "items", "router_off", "router_unavailable", "adapter_unavailable"
+]
+
+
+@dataclass(frozen=True)
+class WantsDecision:
+    """Whether a query asks a question to answer or describes items to find;
+    ``answer`` is that label's probability, None when the router did not
+    answer, and ``adapter_id`` the adapter asked (None: the base model)."""
+
+    decision: WantsDecisionName
+    answer: Optional[float]
+    adapter_id: Optional[str] = None
+
+
+def decide_source(
+    probabilities: Mapping[str, float],
+    bind: Optional[float],
+    top2_floor: Optional[float],
+) -> Tuple[str, str, Tuple[str, ...], float]:
+    """``(decision, source, detected, confidence)``. The source is the top
+    one: ``bound`` when its probability reaches ``bind``; otherwise ``top2``
+    when the second's reaches ``top2_floor``, else ``unsure``."""
+    ranked = sorted(probabilities.items(), key=lambda item: -item[1])
+    (top, top_p), (second, second_p) = ranked[0], ranked[1]
+    if bind is not None and top_p >= bind:
+        return "bound", top, (top,), top_p
+    if top2_floor is not None and second_p >= top2_floor:
+        return "top2", top, (top, second), top_p
+    return "unsure", top, (top,), top_p
+
+
+def source_searched_beside(
+    decision: Optional[str], probabilities: Mapping[str, float]
+) -> Optional[str]:
+    """The source searched beside the routed one: the router's next-ranked
+    source when it did not bind the top one. The wiki is never it; the wiki is
+    searched beside every routed source on its own."""
+    if decision not in ("top2", "unsure"):
+        return None
+    ranked = sorted(probabilities.items(), key=lambda item: -item[1])
+    return next((source for source, _ in ranked[1:] if source != "wiki"), None)
+
+
+# ---------------------------------------------------------------------------
+# Simple route map: (source, generation_type) -> agent name
+# ---------------------------------------------------------------------------
+
+# The agent that searches each source, one agent per source, so an agent's
+# name also names its source (in reviews, spans and plans). Code and wiki run
+# the search agent's search on their own default profile.
+RETRIEVAL_AGENT_OF_SOURCE: Dict[str, str] = {
+    "video": "search_agent",
+    "image": "image_search_agent",
+    "audio": "audio_analysis_agent",
+    "document": "document_agent",
+    "code": "code_search_agent",
+    "wiki": "wiki_search_agent",
+}
+SOURCE_OF_AGENT: Dict[str, str] = {
+    agent: source for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
 }
 
-# ---------------------------------------------------------------------------
-# Simple route map: (modality, generation_type) -> agent name
-# ---------------------------------------------------------------------------
-
 SIMPLE_ROUTE_MAP: Dict[Tuple[str, str], str] = {
-    # raw_results
-    ("video", "raw_results"): "search_agent",
-    ("text", "raw_results"): "search_agent",
-    ("audio", "raw_results"): "audio_analysis_agent",
-    ("image", "raw_results"): "image_search_agent",
-    ("document", "raw_results"): "document_agent",
-    # summary
-    ("video", "summary"): "summarizer_agent",
-    ("text", "summary"): "summarizer_agent",
-    ("audio", "summary"): "summarizer_agent",
-    ("image", "summary"): "summarizer_agent",
-    ("document", "summary"): "summarizer_agent",
-    # detailed_report
-    ("video", "detailed_report"): "detailed_report_agent",
-    ("text", "detailed_report"): "detailed_report_agent",
-    ("audio", "detailed_report"): "detailed_report_agent",
-    ("image", "detailed_report"): "detailed_report_agent",
-    ("document", "detailed_report"): "detailed_report_agent",
+    **{
+        (source, "raw_results"): agent
+        for source, agent in RETRIEVAL_AGENT_OF_SOURCE.items()
+    },
+    **{(source, "summary"): "summarizer_agent" for source in ROUTER_SOURCES},
+    **{
+        (source, "detailed_report"): "detailed_report_agent"
+        for source in ROUTER_SOURCES
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -130,37 +284,50 @@ SIMPLE_ROUTE_MAP: Dict[Tuple[str, str], str] = {
 
 
 def keyword_modalities(query: str) -> Tuple[str, ...]:
-    """Modalities named by literal keyword in the query (model-independent)."""
+    """Sources named by literal keyword in the query (model-independent), in
+    ``ROUTER_SOURCES`` order."""
     words = set(re.findall(r"[a-z]+", query.lower()))
     return tuple(
-        modality for modality, keywords in MODALITY_KEYWORDS.items() if words & keywords
+        source for source in ROUTER_SOURCES if words & MODALITY_KEYWORDS[source]
     )
 
 
 def modality_scores(
-    entities: List[Dict[str, Any]], query: str = ""
+    entities: List[Dict[str, Any]],
+    query: str = "",
+    sources: Optional[Tuple[str, ...]] = None,
 ) -> Dict[str, float]:
-    """Score every modality the entities or the query's keywords name."""
+    """Score every source the entities or the query's keywords name, kept to
+    ``sources`` when given (the tenant's)."""
     scores: Dict[str, float] = {}
     for entity in entities:
-        for modality, labels in MODALITY_LABELS.items():
+        for source, labels in MODALITY_LABELS.items():
             if entity["label"] in labels:
-                scores[modality] = max(scores.get(modality, 0.0), entity["score"])
+                scores[source] = max(scores.get(source, 0.0), entity["score"])
 
-    for modality in keyword_modalities(query):
-        scores.setdefault(modality, KEYWORD_MODALITY_CONFIDENCE)
+    for source in keyword_modalities(query):
+        scores.setdefault(source, KEYWORD_MODALITY_CONFIDENCE)
+    if sources is not None:
+        scores = {
+            source: score for source, score in scores.items() if source in sources
+        }
     return scores
 
 
-def detected_modalities(entities: List[Dict[str, Any]], query: str = "") -> List[str]:
-    """The full detected modality set, in ``MODALITY_LABELS`` order.
+def detected_modalities(
+    entities: List[Dict[str, Any]],
+    query: str = "",
+    sources: Optional[Tuple[str, ...]] = None,
+) -> List[str]:
+    """The full detected source set, in ``ROUTER_SOURCES`` order, kept to
+    ``sources`` when given.
 
-    Empty means the query names no modality. Passing ``entities=[]`` runs the
+    Empty means the query names no source. Passing ``entities=[]`` runs the
     keyword branch alone — the classification a caller without GLiNER output
     (answer-agent grounding on a direct dispatch) gets from this same function.
     """
-    scores = modality_scores(entities, query)
-    return [modality for modality in MODALITY_LABELS if modality in scores]
+    scores = modality_scores(entities, query, sources)
+    return [source for source in ROUTER_SOURCES if source in scores]
 
 
 # ---------------------------------------------------------------------------
@@ -184,8 +351,8 @@ class GatewayOutput(AgentOutput):
     complexity: Literal["simple", "complex"] = Field(
         ..., description="Query complexity classification"
     )
-    modality: Literal["video", "text", "audio", "image", "document", "both"] = Field(
-        ..., description="Detected content modality"
+    modality: Literal["video", "image", "audio", "document", "code", "wiki", "both"] = (
+        Field(..., description="The source the query is routed to")
     )
     detected_modalities: List[str] = Field(
         default_factory=list,
@@ -197,7 +364,14 @@ class GatewayOutput(AgentOutput):
     generation_type: Literal["raw_results", "summary", "detailed_report"] = Field(
         ..., description="Requested generation type"
     )
-    routed_to: str = Field(..., description="Target agent name or 'orchestrator_agent'")
+    routed_to: str = Field(
+        ...,
+        description=(
+            "The agent a simple query runs on, 'search_plan_agent' for a "
+            "query searched first and planned from its results, else "
+            "'orchestrator_agent'"
+        ),
+    )
     confidence: float = Field(
         ..., ge=0.0, le=1.0, description="Classification confidence"
     )
@@ -219,6 +393,38 @@ class GatewayOutput(AgentOutput):
             "inference service outage from a genuinely low-confidence "
             "classification."
         ),
+    )
+    router_decision: Optional[RouterDecisionName] = Field(
+        None,
+        description=(
+            "How the router decided the source; None when the tenant serves no source"
+        ),
+    )
+    router_probabilities: Dict[str, float] = Field(
+        default_factory=dict,
+        description="The router's probability per index it scored",
+    )
+    steps_decision: Optional[StepsDecisionName] = Field(
+        None,
+        description=(
+            "Whether the router judged one search or several steps; None when "
+            "the tenant serves no source"
+        ),
+    )
+    steps_several_probability: Optional[float] = Field(
+        None,
+        description="The router's probability that the query needs several steps",
+    )
+    wants_decision: Optional[WantsDecisionName] = Field(
+        None,
+        description=(
+            "Whether the router judged the query a question to answer or a "
+            "description of items to find; None when the tenant serves no source"
+        ),
+    )
+    wants_answer_probability: Optional[float] = Field(
+        None,
+        description="The router's probability that the query asks a question",
     )
 
 
@@ -283,6 +489,11 @@ def _validate_threshold(value: Any) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 
+async def _no_router_decisions() -> Tuple[None, None, None]:
+    """The router's decisions for a gateway built without a router."""
+    return None, None, None
+
+
 class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
     """Classify and route queries without an LLM call.
 
@@ -307,6 +518,98 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         self._gliner_model = None
         self._thresholds = _RoutingThresholds(
             deps.fast_path_confidence_threshold, deps.gliner_threshold
+        )
+        self._router: Optional[RouterBinding] = None
+
+    def set_router(self, binding: Optional[RouterBinding]) -> None:
+        """Serve this tenant's source decisions from ``binding`` (None: GLiNER
+        decides). Published in one assignment; a request reads it once."""
+        self._router = binding
+
+    def _ask_router(
+        self, binding: RouterBinding, query: str
+    ) -> Tuple[RouterDecision, StepsDecision, WantsDecision]:
+        """The router's source, steps and wants decisions for ``query``.
+        Blocking: one HTTP call carrying every question the router is asked
+        (the source question when it chooses the tenant's source, the steps
+        and wants questions whenever it is on). A call that fails leaves all
+        undecided: GLiNER chooses the source and the query is taken as one
+        search for items."""
+        source_adapter = binding.adapter[0] if binding.adapter else None
+        steps_adapter = binding.steps_adapter[0] if binding.steps_adapter else None
+        wants_adapter = binding.wants_adapter[0] if binding.wants_adapter else None
+        single = len(binding.labels) == 1
+        if single:
+            (only,) = binding.labels
+            routed = RouterDecision(
+                "single_source", only, (only,), 1.0, {only: 1.0}, source_adapter
+            )
+        else:
+            routed = RouterDecision("router_off", None, (), 0.0, {}, None)
+        if binding.client is None:
+            return (
+                routed,
+                StepsDecision("router_off", None),
+                WantsDecision("router_off", None),
+            )
+        ask_source = not single and binding.adapter is not None
+        questions = [
+            GliclassQuestion(STEPS_INSTRUCTION, STEPS_CRITERIA, binding.steps_adapter),
+            GliclassQuestion(WANTS_INSTRUCTION, WANTS_CRITERIA, binding.wants_adapter),
+        ]
+        if ask_source:
+            questions.insert(
+                0, GliclassQuestion(ROUTER_INSTRUCTION, binding.labels, binding.adapter)
+            )
+        try:
+            answers = binding.client.classify_questions(
+                [f"{ROUTER_QUERY_PREFIX}{query}"], questions
+            )
+        except GliclassAdapterUnavailable as exc:
+            logger.error(
+                "Router adapter unavailable; GLiNER decides, query taken as "
+                "one search for items: %s",
+                exc,
+            )
+            failed = "adapter_unavailable"
+        except Exception as exc:
+            logger.error(
+                "Router unavailable; GLiNER decides, query taken as one "
+                "search for items: %s",
+                exc,
+            )
+            failed = "router_unavailable"
+        else:
+            failed = None
+        if failed is not None:
+            if ask_source:
+                routed = RouterDecision(failed, None, (), 0.0, {}, source_adapter)
+            return (
+                routed,
+                StepsDecision(failed, None, steps_adapter),
+                WantsDecision(failed, None, wants_adapter),
+            )
+        if ask_source:
+            (probabilities,) = answers[0]
+            decision, modality, detected, confidence = decide_source(
+                probabilities, binding.bind, binding.top2_floor
+            )
+            routed = RouterDecision(
+                decision, modality, detected, confidence, probabilities, source_adapter
+            )
+        (steps,), (wants,) = answers[-2:]
+        return (
+            routed,
+            StepsDecision(
+                "several" if steps["several"] > steps["one"] else "one",
+                steps["several"],
+                steps_adapter,
+            ),
+            WantsDecision(
+                "answer" if wants["answer"] > wants["items"] else "items",
+                wants["answer"],
+                wants_adapter,
+            ),
         )
 
     def _load_artifact(self) -> None:
@@ -485,36 +788,48 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         ], False
 
     def _keyword_modalities(self, query: str) -> Tuple[str, ...]:
-        """Modalities named by literal keyword in the query (model-independent)."""
+        """Sources named by literal keyword in the query (model-independent)."""
         return keyword_modalities(query)
 
     def _modality_scores(
-        self, entities: List[Dict[str, Any]], query: str = ""
+        self,
+        entities: List[Dict[str, Any]],
+        query: str = "",
+        sources: Optional[Tuple[str, ...]] = None,
     ) -> Dict[str, float]:
-        """Return modality scores across every detected modality."""
-        return modality_scores(entities, query)
+        """Return source scores across every detected source."""
+        return modality_scores(entities, query, sources)
 
     def _detected_modalities(
-        self, entities: List[Dict[str, Any]], query: str = ""
+        self,
+        entities: List[Dict[str, Any]],
+        query: str = "",
+        sources: Optional[Tuple[str, ...]] = None,
     ) -> List[str]:
-        """Return the full ordered detected modality set."""
-        return detected_modalities(entities, query)
+        """Return the full ordered detected source set."""
+        return detected_modalities(entities, query, sources)
 
     def _classify_modality(
-        self, entities: List[Dict[str, Any]], query: str = ""
+        self,
+        entities: List[Dict[str, Any]],
+        query: str = "",
+        sources: Optional[Tuple[str, ...]] = None,
     ) -> Tuple[str, float]:
-        """Determine the dominant modality from extracted entities.
+        """Determine the dominant source from extracted entities, among
+        ``sources`` (the tenant's) when given.
 
-        Returns (modality, confidence). GLiNER entity scores take precedence;
-        modalities named only by keyword are folded in at
+        Returns (source, confidence). GLiNER entity scores take precedence;
+        sources named only by keyword are folded in at
         KEYWORD_MODALITY_CONFIDENCE so the gateway stays robust to GLiNER
         misses and partial multi-modal tagging. If the combined set spans
-        multiple modalities, returns ("both", max_score).
+        multiple sources, returns ("both", max_score). With no signal it is
+        the tenant's first source (video when unknown) at zero confidence,
+        which sends the query to the orchestrator.
         """
-        modality_scores = self._modality_scores(entities, query)
+        modality_scores = self._modality_scores(entities, query, sources)
 
         if not modality_scores:
-            return "video", 0.0  # default modality, zero confidence
+            return (sources[0] if sources else "video"), 0.0
 
         if len(modality_scores) > 1:
             return "both", max(modality_scores.values())
@@ -544,102 +859,48 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         best_type = max(gen_scores, key=gen_scores.get)  # type: ignore[arg-type]
         return best_type, gen_scores[best_type]
 
-    # Keywords that signal multi-step or analytical queries requiring orchestration
-    _COMPLEXITY_KEYWORDS = frozenset(
-        {
-            "analyze",
-            "analyse",
-            "compare",
-            "contrast",
-            "summarize",
-            "summarise",
-            "explain",
-            "evaluate",
-            "correlate",
-            "investigate",
-            "review",
-            "assess",
-            "combine",
-            "merge",
-            "synthesize",
-            "synthesise",
-            "report",
-        }
-    )
-
-    _MULTI_STEP_MARKERS = frozenset(
-        {
-            "then",
-            "after that",
-            "followed by",
-            "and also",
-            "additionally",
-            "step by step",
-            "first",
-            "finally",
-            "next",
-        }
-    )
-
     def _is_complex(
         self,
-        query: str,
         modality: str,
         generation_type: str,
-        entities: List[Dict[str, Any]],
         confidence: float,
+        several_steps: bool,
         fast_path_threshold: Optional[float] = None,
     ) -> bool:
-        """Decide whether a query needs orchestration.
+        """Whether a query needs orchestration: the tenant's fast path is off,
+        ``confidence`` is below the fast-path threshold, two media were named
+        (``modality == "both"``), a detailed report was asked for, or the
+        router judged it to need several steps.
 
-        Complex if ANY of:
-        - No modality signal (confidence below threshold — neither GLiNER nor
-          keyword could classify the query)
-        - Multiple modalities detected ("both")
-        - Generation type is detailed_report (always needs search → analysis → report)
-        - Query contains analysis/comparison/synthesis verbs
-        - Query contains multi-step markers ("then", "after that", "first...next")
-        - Query has multiple clauses (3+ commas or 2+ "and")
-        - The fast path is disabled for this tenant (enable_fast_path=False)
-
-        ``fast_path_threshold`` lets a request pass the value from its captured
-        threshold snapshot; when omitted it falls back to the live deps value.
+        ``fast_path_threshold`` is the value from the request's threshold
+        snapshot; when omitted the live deps value applies.
         """
         threshold = (
             fast_path_threshold
             if fast_path_threshold is not None
             else self.deps.fast_path_confidence_threshold
         )
-        # Fast path disabled for this tenant → orchestrate every query.
-        if not self.deps.enable_fast_path:
-            return True
-        # No modality signal at all → can't fast-path → orchestrate. A query
-        # GLiNER missed but a modality keyword caught arrives here with
-        # KEYWORD_MODALITY_CONFIDENCE (>= threshold) and stays simple.
-        if confidence < threshold:
-            return True
-        if modality == "both":
-            return True
+        return (
+            not self.deps.enable_fast_path
+            or confidence < threshold
+            or modality == "both"
+            or generation_type == "detailed_report"
+            or several_steps
+        )
 
-        # detailed_report always needs orchestration: search → analyze → write
-        if generation_type == "detailed_report":
-            return True
-
-        # Check for analysis/synthesis verbs
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        if query_words & self._COMPLEXITY_KEYWORDS:
-            return True
-
-        # Check for multi-step markers
-        if any(marker in query_lower for marker in self._MULTI_STEP_MARKERS):
-            return True
-
-        # Multiple clauses suggest a compound query
-        if query_lower.count(",") >= 3 or query_lower.count(" and ") >= 2:
-            return True
-
-        return False
+    def _is_planned_search(
+        self, modality: str, generation_type: str, several_steps: bool
+    ) -> bool:
+        """Whether a query is searched in its one routed source first and its
+        further searches planned from what that finds: the router judged it to
+        need several steps, the tenant's fast path is on, and it asked for no
+        detailed report."""
+        return (
+            several_steps
+            and self.deps.enable_fast_path
+            and modality in RETRIEVAL_AGENT_OF_SOURCE
+            and generation_type != "detailed_report"
+        )
 
     # ------------------------------------------------------------------
     # Telemetry
@@ -706,6 +967,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         started_ns: int,
         thresholds: Optional["_RoutingThresholds"] = None,
         entity_extraction_failed: bool = False,
+        routed: Optional[RouterDecision] = None,
+        steps: Optional[StepsDecision] = None,
+        wants: Optional[WantsDecision] = None,
     ) -> None:
         """Emit a cogniverse.routing span with the gateway's decision.
 
@@ -753,6 +1017,17 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
                         # RoutingEvaluator / QualityMonitor don't recalibrate
                         # thresholds off entity-extraction failures.
                         "entity_extraction_failed": entity_extraction_failed,
+                        "router_decision": routed.decision if routed else None,
+                        "router_adapter_id": routed.adapter_id if routed else None,
+                        "router_probabilities": (
+                            dict(routed.probabilities) if routed else {}
+                        ),
+                        "steps_decision": steps.decision if steps else None,
+                        "steps_adapter_id": steps.adapter_id if steps else None,
+                        "steps_several_probability": (steps.several if steps else None),
+                        "wants_decision": wants.decision if wants else None,
+                        "wants_adapter_id": wants.adapter_id if wants else None,
+                        "wants_answer_probability": (wants.answer if wants else None),
                     },
                     operation=OP_ROUTING,
                 )
@@ -776,35 +1051,67 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
         # GLiNER.predict_entities is sync, CPU-heavy (~200-500ms per call),
         # and would otherwise run on the event loop thread — starving every
         # other request including /health/live (readiness failure, pod
-        # marked NotReady under concurrent orchestration load).
-        entities, entity_extraction_failed = await asyncio.to_thread(
-            self._extract_entities, input.query, thresholds.gliner
+        # marked NotReady under concurrent orchestration load). The router
+        # call does not read the entities, so both are asked at once.
+        router = self._router
+        (
+            (entities, entity_extraction_failed),
+            (routed, steps, wants),
+        ) = await asyncio.gather(
+            asyncio.to_thread(self._extract_entities, input.query, thresholds.gliner),
+            asyncio.to_thread(self._ask_router, router, input.query)
+            if router is not None
+            else _no_router_decisions(),
         )
-        modality, modality_confidence = self._classify_modality(entities, input.query)
-        detected_modalities = self._detected_modalities(entities, input.query)
+        several_steps = steps is not None and steps.decision == "several"
+        if routed is not None and routed.modality is not None:
+            modality, modality_confidence = routed.modality, routed.confidence
+            detected_modalities = list(routed.detected)
+        else:
+            sources = tuple(router.labels) if router is not None else None
+            modality, modality_confidence = self._classify_modality(
+                entities, input.query, sources
+            )
+            detected_modalities = self._detected_modalities(
+                entities, input.query, sources
+            )
         generation_type, gen_confidence = self._classify_generation_type(entities)
 
         # Conservative: low confidence in either dimension pushes borderline queries
         # to the orchestrator. This is safer for a gateway that should err on caution.
-        overall_confidence = min(modality_confidence, gen_confidence)
+        # A source the router did not bind is searched with the next-ranked
+        # one beside it, so its probability does not count against the fast
+        # path.
+        two_sources = routed is not None and routed.decision in ("top2", "unsure")
+        overall_confidence = (
+            gen_confidence if two_sources else min(modality_confidence, gen_confidence)
+        )
         is_complex = self._is_complex(
-            input.query,
             modality,
             generation_type,
-            entities,
             overall_confidence,
+            several_steps,
             fast_path_threshold=thresholds.fast_path_confidence,
         )
 
-        if is_complex:
+        if is_complex and self._is_planned_search(
+            modality, generation_type, several_steps
+        ):
+            complexity = "complex"
+            routed_to = SEARCH_PLAN_AGENT
+            reasoning = (
+                f"Searched in {modality} first, then planned from what it "
+                "finds: the router judged it to need several steps"
+            )
+        elif is_complex:
             complexity = "complex"
             routed_to = "orchestrator_agent"
             reasoning = self._build_complex_reasoning(
-                input.query,
                 modality,
                 generation_type,
                 entities,
                 overall_confidence,
+                several_steps,
                 fast_path_threshold=thresholds.fast_path_confidence,
             )
         else:
@@ -844,6 +1151,9 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             started_ns=started_ns,
             thresholds=thresholds,
             entity_extraction_failed=entity_extraction_failed,
+            routed=routed,
+            steps=steps,
+            wants=wants,
         )
 
         return GatewayOutput(
@@ -858,15 +1168,21 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             gliner_threshold=thresholds.gliner,
             reasoning=reasoning,
             entity_extraction_failed=entity_extraction_failed,
+            router_decision=routed.decision if routed is not None else None,
+            router_probabilities=dict(routed.probabilities) if routed else {},
+            steps_decision=steps.decision if steps is not None else None,
+            steps_several_probability=steps.several if steps is not None else None,
+            wants_decision=wants.decision if wants is not None else None,
+            wants_answer_probability=wants.answer if wants is not None else None,
         )
 
     def _build_complex_reasoning(
         self,
-        query: str,
         modality: str,
         generation_type: str,
         entities: List[Dict[str, Any]],
         confidence: float,
+        several_steps: bool,
         fast_path_threshold: Optional[float] = None,
     ) -> str:
         reasons = []
@@ -883,21 +1199,10 @@ class GatewayAgent(A2AAgent[GatewayInput, GatewayOutput, GatewayDeps]):
             reasons.append(f"low confidence ({confidence:.2f} < {threshold})")
         if generation_type == "detailed_report":
             reasons.append("detailed report requires multi-step pipeline")
+        if several_steps:
+            reasons.append("the router judged it to need several steps")
 
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        matched_keywords = query_words & self._COMPLEXITY_KEYWORDS
-        if matched_keywords:
-            reasons.append(f"analysis keywords: {', '.join(sorted(matched_keywords))}")
-
-        matched_markers = [m for m in self._MULTI_STEP_MARKERS if m in query_lower]
-        if matched_markers:
-            reasons.append(f"multi-step markers: {', '.join(matched_markers)}")
-
-        if query_lower.count(",") >= 3 or query_lower.count(" and ") >= 2:
-            reasons.append("compound query (multiple clauses)")
-
-        if not reasons:
-            reasons.append("classified as complex by gateway")
+        if not self.deps.enable_fast_path:
+            reasons.append("fast path disabled for this tenant")
 
         return f"Orchestrator needed: {'; '.join(reasons)}"

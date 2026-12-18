@@ -639,7 +639,7 @@ class TestSearchEndpoint:
                 ),
                 "failure": "VespaSearchDegraded",
                 "profile": "video_colpali_smol500_mv_frame",
-                "strategy": "default",
+                "strategy": None,
             }
         }
         assert "soft timeout" not in resp.text
@@ -679,7 +679,7 @@ class TestSearchEndpoint:
     def test_search_request_defaults(self):
         """SearchRequest model has correct defaults."""
         req = SearchRequest(query="test query")
-        assert req.strategy == "default"
+        assert (req.strategy, req.result_granularity) == (None, None)
         assert req.result_granularity is None
         assert req.top_k == 10
         assert req.stream is False
@@ -922,7 +922,7 @@ class TestSearchEndpoint:
                 "message": "Search failed; the runtime log names the cause.",
                 "failure": "RuntimeError",
                 "profile": None,
-                "strategy": "default",
+                "strategy": None,
             }
         }
         assert "Backend unavailable" not in resp.text
@@ -1041,8 +1041,8 @@ class TestSearchStreaming:
         # status event + error event, built from typed fields only
         assert events[0]["type"] == "status"
         message = (
-            "Search with profile 'video_colpali_smol500_mv_frame' failed; the "
-            "runtime log names the cause."
+            "Search with profile 'video_embeddinggemma2_sv_chunk_30s' failed; "
+            "the runtime log names the cause."
         )
         assert events[1:] == [
             {
@@ -1053,8 +1053,8 @@ class TestSearchStreaming:
                     "error": "search_failed",
                     "message": message,
                     "failure": "RuntimeError",
-                    "profile": "video_colpali_smol500_mv_frame",
-                    "strategy": "default",
+                    "profile": "video_embeddinggemma2_sv_chunk_30s",
+                    "strategy": None,
                 },
             }
         ]

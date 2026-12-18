@@ -13,6 +13,8 @@ dependencies = [
     "cogniverse-sdk",
     "cogniverse-core",
     "cogniverse-foundation",
+    "httpr==0.4.1",
+    "ijson==3.5.0",
     "pyvespa==1.1.2",
     "numpy==2.4.4",
     "pydantic==2.13.5",
@@ -40,3 +42,6 @@ packages = ["cogniverse_vespa"]
 
 [project.entry-points."cogniverse.adapter.stores"]
 vespa = "cogniverse_vespa.registry.adapter_store:VespaAdapterStore"
+
+[project.entry-points."cogniverse.config.stores"]
+vespa = "cogniverse_vespa.config.config_store:VespaConfigStore"

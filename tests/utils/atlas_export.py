@@ -32,13 +32,13 @@ def _exporter_class():
 
 
 class FixtureBackend:
-    """A SearchBackend's ``export_embeddings`` answering fixed documents."""
+    """A SearchBackend's ``iter_documents`` answering fixed documents."""
 
     def __init__(self, documents: List[Dict[str, Any]]) -> None:
         self.documents = documents
 
-    def export_embeddings(self, schema, max_documents=None, filters=None, **_):
-        return self.documents[:max_documents] if max_documents else self.documents
+    def iter_documents(self, schema, fields=None, filters=None, max_documents=None):
+        return iter(self.documents[:max_documents] if max_documents else self.documents)
 
 
 def _blocks(direction: np.ndarray, rng: np.random.Generator) -> Dict[str, Any]:

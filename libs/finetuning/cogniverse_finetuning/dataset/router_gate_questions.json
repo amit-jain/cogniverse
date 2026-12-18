@@ -1,0 +1,484 @@
+{
+  "questions": [
+    {
+      "source": "video",
+      "query": "woman doing yoga poses on a paddleboard in the middle of a lake"
+    },
+    {
+      "source": "video",
+      "query": "two boxers sparring in a ring while their coach shouts from the corner"
+    },
+    {
+      "source": "video",
+      "query": "chef flipping pancakes in a pan at a breakfast diner"
+    },
+    {
+      "source": "video",
+      "query": "climber reaching for a hold on an overhanging cliff with the sea below"
+    },
+    {
+      "source": "video",
+      "query": "skier carving down a powder slope between pine trees"
+    },
+    {
+      "source": "video",
+      "query": "drone shot following a red car along a coastal road"
+    },
+    {
+      "source": "video",
+      "query": "marching band in white uniforms parading down a main street"
+    },
+    {
+      "source": "video",
+      "query": "man changing a flat tyre on the hard shoulder of a motorway"
+    },
+    {
+      "source": "video",
+      "query": "fisherman hauling a big fish into a small wooden boat"
+    },
+    {
+      "source": "video",
+      "query": "couple dancing the tango in a town square at dusk"
+    },
+    {
+      "source": "video",
+      "query": "how to tie a tie, filmed from the front in a mirror"
+    },
+    {
+      "source": "video",
+      "query": "cat knocking a glass off the edge of a table"
+    },
+    {
+      "source": "video",
+      "query": "tennis rally on a clay court seen from behind the baseline"
+    },
+    {
+      "source": "video",
+      "query": "kids splashing each other in a paddling pool in the back garden"
+    },
+    {
+      "source": "video",
+      "query": "time-lapse of clouds rolling over a mountain ridge"
+    },
+    {
+      "source": "video",
+      "query": "barista pouring a heart shape into a latte"
+    },
+    {
+      "source": "video",
+      "query": "goalkeeper diving to save a penalty in the rain"
+    },
+    {
+      "source": "video",
+      "query": "who gets soaked when the water balloon bursts at the picnic"
+    },
+    {
+      "source": "video",
+      "query": "breakdancers spinning on their heads inside a circle of people"
+    },
+    {
+      "source": "video",
+      "query": "lumberjack splitting logs with an axe outside a cabin"
+    },
+    {
+      "source": "image",
+      "query": "red umbrella lying open on a wet cobbled street"
+    },
+    {
+      "source": "image",
+      "query": "aerial photo of a river winding through an autumn forest"
+    },
+    {
+      "source": "image",
+      "query": "portrait of an old woman knitting beside a window"
+    },
+    {
+      "source": "image",
+      "query": "close-up of a bee on a sunflower"
+    },
+    {
+      "source": "image",
+      "query": "empty wooden pier running out into a foggy lake"
+    },
+    {
+      "source": "image",
+      "query": "team photo of a football squad holding up a trophy"
+    },
+    {
+      "source": "image",
+      "query": "hand-drawn treasure map with a dotted path to an X"
+    },
+    {
+      "source": "image",
+      "query": "bowl of ramen with a halved soft-boiled egg, shot from above"
+    },
+    {
+      "source": "image",
+      "query": "neon OPEN sign glowing in a shop window at night"
+    },
+    {
+      "source": "image",
+      "query": "pencil sketch of a cat curled up asleep"
+    },
+    {
+      "source": "image",
+      "query": "lighthouse on a rocky headland under a dark stormy sky"
+    },
+    {
+      "source": "image",
+      "query": "selfie of three friends on a mountain summit"
+    },
+    {
+      "source": "image",
+      "query": "flat lay of a laptop, notebook and reading glasses on a desk"
+    },
+    {
+      "source": "image",
+      "query": "yellow taxi in a traffic jam on a rainy evening"
+    },
+    {
+      "source": "image",
+      "query": "child's crayon drawing of a house with a big sun in the corner"
+    },
+    {
+      "source": "image",
+      "query": "padlocks clipped to the railing of a bridge"
+    },
+    {
+      "source": "image",
+      "query": "zebra crossing seen from directly above with people walking over it"
+    },
+    {
+      "source": "image",
+      "query": "poster for a jazz night with a saxophone on it"
+    },
+    {
+      "source": "image",
+      "query": "picture of an astronaut floating outside a space station window"
+    },
+    {
+      "source": "image",
+      "query": "screenshot of a weather app showing rain every day this week"
+    },
+    {
+      "source": "audio",
+      "query": "acoustic guitar strummed slowly with someone humming along"
+    },
+    {
+      "source": "audio",
+      "query": "owl hooting in a forest at night"
+    },
+    {
+      "source": "audio",
+      "query": "airport announcement giving the final call for a flight to Lisbon"
+    },
+    {
+      "source": "audio",
+      "query": "vacuum cleaner going back and forth over a carpet"
+    },
+    {
+      "source": "audio",
+      "query": "woman with a British accent giving a lecture on photosynthesis"
+    },
+    {
+      "source": "audio",
+      "query": "slow sad melody played on a violin"
+    },
+    {
+      "source": "audio",
+      "query": "podcast hosts arguing about which pizza toppings are best"
+    },
+    {
+      "source": "audio",
+      "query": "lawnmower starting up and cutting grass"
+    },
+    {
+      "source": "audio",
+      "query": "ice cubes clinking in a glass as a drink is poured"
+    },
+    {
+      "source": "audio",
+      "query": "microwave beeping three times when it finishes"
+    },
+    {
+      "source": "audio",
+      "query": "voice note giving directions to the cabin, turn left at the petrol station and look for a green gate"
+    },
+    {
+      "source": "audio",
+      "query": "recording of a beekeeper explaining why you should move slowly around the hive"
+    },
+    {
+      "source": "audio",
+      "query": "phone message from the landlord saying the rent is going up in March"
+    },
+    {
+      "source": "audio",
+      "query": "radio piece about a village trying to keep its last post office open"
+    },
+    {
+      "source": "audio",
+      "query": "historian arguing in a lecture that the Vikings reached America long before Columbus"
+    },
+    {
+      "source": "audio",
+      "query": "best man's speech about the groom's disastrous first date with the bride"
+    },
+    {
+      "source": "audio",
+      "query": "money podcast saying to clear your credit card debt before you start investing"
+    },
+    {
+      "source": "audio",
+      "query": "head teacher announcing a new rule about phones in class at a school assembly"
+    },
+    {
+      "source": "audio",
+      "query": "someone saying the parcel was left with the neighbour at number 12"
+    },
+    {
+      "source": "audio",
+      "query": "where is the interview with the cheesemaker talking about ageing cheddar in a cave"
+    },
+    {
+      "source": "document",
+      "query": "how much memory does Istio take on the minimal profile"
+    },
+    {
+      "source": "document",
+      "query": "why do our pods show 2/2 ready after the mesh was switched on"
+    },
+    {
+      "source": "document",
+      "query": "how many 5xx errors in a row before the mesh stops sending traffic to Vespa"
+    },
+    {
+      "source": "document",
+      "query": "at what CPU or memory use does the runtime start adding replicas"
+    },
+    {
+      "source": "document",
+      "query": "what's the p95 target for a routing decision"
+    },
+    {
+      "source": "document",
+      "query": "what error rate counts as critical degradation"
+    },
+    {
+      "source": "document",
+      "query": "how many coding task sandboxes can run at the same time"
+    },
+    {
+      "source": "document",
+      "query": "sandbox gateway exits saying the K8s namespace is not ready"
+    },
+    {
+      "source": "document",
+      "query": "how often does the runtime probe the sandbox gateway's health"
+    },
+    {
+      "source": "document",
+      "query": "how do I write the coding agent's proposed changes to my local files"
+    },
+    {
+      "source": "document",
+      "query": "which programming languages can the code graph extractor parse"
+    },
+    {
+      "source": "document",
+      "query": "does an upload fail when knowledge graph extraction breaks"
+    },
+    {
+      "source": "document",
+      "query": "how many hops can a graph path query go"
+    },
+    {
+      "source": "document",
+      "query": "can I change the embedding model of a profile after creating it"
+    },
+    {
+      "source": "document",
+      "query": "two of us edited the same backend profile and one change disappeared"
+    },
+    {
+      "source": "document",
+      "query": "does a keyframe record when its scene starts and ends"
+    },
+    {
+      "source": "document",
+      "query": "at what frame rate are keyframes pulled for the frame-based video profile"
+    },
+    {
+      "source": "document",
+      "query": "how do I take the stack down but keep the data"
+    },
+    {
+      "source": "document",
+      "query": "what exit code does the graph command return when the runtime is unreachable"
+    },
+    {
+      "source": "document",
+      "query": "minimum cluster size for a production Kubernetes install"
+    },
+    {
+      "source": "code",
+      "query": "function that escapes quotes and backslashes before a value goes into a YQL string"
+    },
+    {
+      "source": "code",
+      "query": "how many extra candidates the nearest-neighbour search explores beyond its target hits"
+    },
+    {
+      "source": "code",
+      "query": "raise when a Vespa query comes back with status 200 but errors under root"
+    },
+    {
+      "source": "code",
+      "query": "give the sandbox gateway container a restart policy so it comes back after a reboot"
+    },
+    {
+      "source": "code",
+      "query": "where is the largest allowed upload size set"
+    },
+    {
+      "source": "code",
+      "query": "choose how many few-shot demos and rounds to use from the size of the training set"
+    },
+    {
+      "source": "code",
+      "query": "threshold for one person to count as the subject when linking captions to people"
+    },
+    {
+      "source": "code",
+      "query": "list of relations a knowledge graph claim is allowed to use"
+    },
+    {
+      "source": "code",
+      "query": "which folders the indexer skips when it walks a codebase"
+    },
+    {
+      "source": "code",
+      "query": "walk up from the current directory to find the monorepo root"
+    },
+    {
+      "source": "code",
+      "query": "cap on pending background memory writes for a single tenant"
+    },
+    {
+      "source": "code",
+      "query": "how long the approvals route waits for a decision to be applied"
+    },
+    {
+      "source": "code",
+      "query": "how many documents are held before each feed during embedding generation"
+    },
+    {
+      "source": "code",
+      "query": "where is the ffmpeg thread count for cutting video chunks set"
+    },
+    {
+      "source": "code",
+      "query": "how often the AG-UI stream sends a keep-alive while a run is silent"
+    },
+    {
+      "source": "code",
+      "query": "hard deadline on one fetch of a media file from object storage"
+    },
+    {
+      "source": "code",
+      "query": "where is the distance threshold for clustering faces set"
+    },
+    {
+      "source": "code",
+      "query": "split a long bot reply into pieces that fit Telegram's message limit"
+    },
+    {
+      "source": "code",
+      "query": "compute mean reciprocal rank from retrieved and expected items"
+    },
+    {
+      "source": "code",
+      "query": "error raised when an agent's outbound request targets a host not on its allow-list"
+    },
+    {
+      "source": "wiki",
+      "query": "which clip did we pick to open the spring showcase"
+    },
+    {
+      "source": "wiki",
+      "query": "why was the pumpkin carving video left out of the kids' playlist"
+    },
+    {
+      "source": "wiki",
+      "query": "who agreed to check the subtitles on the cooking series"
+    },
+    {
+      "source": "wiki",
+      "query": "agreed caption for the marathon finish clip"
+    },
+    {
+      "source": "wiki",
+      "query": "can the wedding footage go in our ads or is it internal only"
+    },
+    {
+      "source": "wiki",
+      "query": "what did the customer advisory board ask us to change on the search page"
+    },
+    {
+      "source": "wiki",
+      "query": "who took over the monthly usage report"
+    },
+    {
+      "source": "wiki",
+      "query": "why did we stop the overnight re-indexing trial"
+    },
+    {
+      "source": "wiki",
+      "query": "what did we decide about uploads from expired trial accounts"
+    },
+    {
+      "source": "wiki",
+      "query": "how long did the Japanese subtitle trial run before we called it"
+    },
+    {
+      "source": "wiki",
+      "query": "when are we reviewing the image tagging rules again"
+    },
+    {
+      "source": "wiki",
+      "query": "which tenant gets the new audio search first"
+    },
+    {
+      "source": "wiki",
+      "query": "what did finance agree to for this quarter's GPU spend"
+    },
+    {
+      "source": "wiki",
+      "query": "why didn't we renew the stock footage licence"
+    },
+    {
+      "source": "wiki",
+      "query": "who is our contact at the music library for the trailer track"
+    },
+    {
+      "source": "wiki",
+      "query": "what did we conclude from the transcription trial on noisy phone calls"
+    },
+    {
+      "source": "wiki",
+      "query": "is the farmers' market footage cleared for public use"
+    },
+    {
+      "source": "wiki",
+      "query": "what did the retro say went wrong with the October release"
+    },
+    {
+      "source": "wiki",
+      "query": "which customers did we promise early access to the coding agent"
+    },
+    {
+      "source": "wiki",
+      "query": "what was agreed about blurring faces in street footage"
+    }
+  ]
+}

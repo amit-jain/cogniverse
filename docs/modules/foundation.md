@@ -67,10 +67,13 @@ flowchart TB
         AgentConfigFile["<span style='color:#000'>agent_config.py<br/>AgentConfig, DSPy settings</span>"]
         LlmFactory["<span style='color:#000'>llm_factory.py<br/>create_dspy_lm()</span>"]
         InferenceAuth["<span style='color:#000'>inference_auth.py<br/>inference_headers</span>"]
+        InferenceServiceFile["<span style='color:#000'>inference_service.py<br/>parse_inference_service_urls, require_in_process_backend</span>"]
+        EntrypointEnv["<span style='color:#000'>entrypoint_env.py<br/>resolve_library_env_defaults</span>"]
         SemanticRouterFile["<span style='color:#000'>semantic_router.py<br/>apply_semantic_routing, create_routed_lm</span>"]
         LmResponseCache["<span style='color:#000'>lm_response_cache.py<br/>TenantScopedLMCache</span>"]
         LmEndpointAvailability["<span style='color:#000'>lm_endpoint_availability.py<br/>LMEndpointAvailability, LMEndpointNotServing</span>"]
         Utils["<span style='color:#000'>utils.py<br/>ConfigUtils, create_default_config_manager</span>"]
+        StoreRegistry["<span style='color:#000'>store_registry.py<br/>ConfigStoreRegistry</span>"]
         ApiMixin["<span style='color:#000'>api_mixin.py<br/>ConfigAPIMixin (FastAPI endpoints)</span>"]
         Bootstrap["<span style='color:#000'>bootstrap.py<br/>BootstrapConfig</span>"]
         VespaStore["<span style='color:#000'>VespaConfigStore<br/>(in cogniverse_vespa)</span>"]
@@ -142,9 +145,12 @@ flowchart TB
     style AgentConfigFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style LlmFactory fill:#ffb74d,stroke:#ef6c00,color:#000
     style InferenceAuth fill:#ffb74d,stroke:#ef6c00,color:#000
+    style InferenceServiceFile fill:#ffb74d,stroke:#ef6c00,color:#000
+    style EntrypointEnv fill:#ffb74d,stroke:#ef6c00,color:#000
     style ArgoClientFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style SemanticRouterFile fill:#ffb74d,stroke:#ef6c00,color:#000
     style Utils fill:#ffb74d,stroke:#ef6c00,color:#000
+    style StoreRegistry fill:#ffb74d,stroke:#ef6c00,color:#000
     style ApiMixin fill:#ffb74d,stroke:#ef6c00,color:#000
     style Bootstrap fill:#ffb74d,stroke:#ef6c00,color:#000
     style VespaStore fill:#ffb74d,stroke:#ef6c00,color:#000
@@ -206,7 +212,13 @@ flowchart TB
   propagate, and callers receive isolated profile values.
   `ConfigUtils(tenant_id, config_manager).backend_profiles()` returns that
   merged catalog, reading only the backend configs.
-- Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore)
+- Pluggable backend persistence via `ConfigStore` interface (VespaConfigStore).
+  `create_default_config_manager()` builds a new store per call: the class
+  registered under the bootstrap's `backend.type` in the
+  `cogniverse.config.stores` entry-point group
+  (`ConfigStoreRegistry.plugin_class`), constructed with `BACKEND_URL` and
+  `BACKEND_PORT`. An unregistered type raises `ValueError` naming the
+  registered ones.
 
 ```python
 from cogniverse_foundation.config.utils import create_default_config_manager
@@ -234,7 +246,7 @@ other URLs get no headers. `endpoint_root(url)` reduces any endpoint URL
 (`.../v1`, `.../v1/chat/completions`) to that root.
 
 The runtime API and ingestion worker parse `INFERENCE_SERVICE_URLS` with
-`cogniverse_runtime.inference_services.parse_inference_service_urls`. The
+`cogniverse_foundation.config.inference_service.parse_inference_service_urls`. The
 runtime API persists the parsed endpoints into `SystemConfig`; the ingestion
 worker pins them on its `ConfigManager` with `pin_inference_service_urls`, so
 its reads carry them without writing to the store.
@@ -247,6 +259,7 @@ its reads carry them without writing to the store.
 | `set_system_config(system_config)` | Set global system configuration |
 | `pin_inference_service_urls(service_urls)` | Serve `service_urls` as `SystemConfig.inference_service_urls` on this manager's reads, without persisting them |
 | `get_agent_config(tenant_id, agent_name)` | Get agent configuration |
+| `list_agent_names(tenant_id)` | Sorted names of the agents with an agent config for the tenant; raises when the store cannot be read |
 | `set_agent_config(tenant_id, agent_name, agent_config)` | Set agent configuration |
 | `get_agent_config_history(tenant_id, agent_name, limit=10)` | Get version history after canonicalizing the tenant identifier |
 | `get_routing_config(tenant_id="your_org:production", service="gateway_agent")` | Get routing configuration |
@@ -431,7 +444,7 @@ embedding service must resolve to a URL in `inference_service_urls`
 be in `deployed_schemas` (`PROFILE_SCHEMA_NOT_DEPLOYED` otherwise).
 `profile_is_servable` is the boolean form. The deployed set is per tenant and
 comes from `cogniverse_core.registries.schema_registry.tenant_deployed_schema_names`;
-callers in `cogniverse_agents.profile_selection_agent` compose the two, so this
+callers in `cogniverse_synthetic.utils.profile_servability` compose the two, so this
 module keeps no dependency on core.
 
 `tenant_profile_servability(config_manager, tenant_id)` there lists the
@@ -630,25 +643,27 @@ router_config = SemanticRouterConfig(
     classification_model="openai/cogniverse-classification",
     vision_model="openai/cogniverse-vision",
     short_reasoning_model="openai/cogniverse-short-reasoning",
+    answer_model="openai/cogniverse-answer",
 )
 ```
 
 When `enabled`, `cogniverse_foundation.config.semantic_router` rewrites an `LLMEndpointConfig` to target `semantic_router_url` instead of the model backend, sets `model` to the router entry the call site takes (the router resolves models by its own catalog, aliases and entrypoints, not raw provider ids), and attaches two authz headers per request: tenant identity (`user_id_header`, default `x-authz-user-id`) and tenant tier (`tier_header`, default `x-authz-user-groups`, the caller's resolved `RouterTier`). When disabled, the endpoint passes through unchanged. The tier is the tenant's stored attribute: `cogniverse_foundation.config.tenant_tiers` holds it in the config store under scope `ROUTING` / service `semantic_router` / key `tenant_tier`, `resolve_tenant_tier(config_accessor, tenant_id)` reads it through a per-tenant `RefreshingCache` (refreshed off the request thread after `TENANT_TIER_REFRESH_S`, 15 s; never served past `TENANT_TIER_MAX_STALENESS_S`, 30 s) invalidated by every write in the process, an unset tenant is `DEFAULT_ROUTER_TIER`, and a store failure routes as `DEFAULT_ROUTER_TIER` with a WARNING. Claim extraction during ingestion keeps the direct primary endpoint.
 
-Each call site names its router entry. `CLASSIFICATION_CALL_SITES` (entity extraction, gateway, orchestrator, profile selection, query enhancement, search) produce a bounded output and send `classification_model`, which names the chart router's `cogniverse-classification` entrypoint: its recipe chooses the decision from the tenant tier alone, so no domain classifier runs; every tier's bounded call is served by `basic-chat` (it never crosses to the teacher), and the decision's exact response cache still applies. `SHORT_REASONING_CALL_SITES` (deep-research decomposition and evidence evaluation) send `short_reasoning_model`, which names the `cogniverse-short-reasoning` entrypoint: its recipe also tests the tier alone and serves `pro-reasoning` with reasoning on for pro and `basic-chat` with reasoning off for free and base, with the same exact response cache. `FREE_FORM_CALL_SITES` send `routed_model` (the `auto` alias), where the router classifies the content and may promote the call to the reasoning model; a call site in neither set takes `auto`. Every decision in every routing profile caches with `mode: exact`: on the router's embedding model the closest different-content pair in the evaluation corpus scores higher than the weakest equivalent pair, so no similarity threshold is admissible.
+Each call site names its router entry. `CLASSIFICATION_CALL_SITES` (entity extraction, gateway, orchestrator, profile selection, query enhancement, the search planner, and the search, code search and wiki search agents) produce a bounded output and send `classification_model`, which names the chart router's `cogniverse-classification` entrypoint: its recipe chooses the decision from the tenant tier alone; every tier's bounded call is served by `basic-chat` (it never crosses to the teacher), and the decision's exact response cache still applies. `SHORT_REASONING_CALL_SITES` (deep-research decomposition and evidence evaluation) send `short_reasoning_model`, which names the `cogniverse-short-reasoning` entrypoint: its recipe also tests the tier alone and serves `pro-reasoning` with reasoning on for pro and `basic-chat` with reasoning off for free and base, with the same exact response cache. `ANSWER_CALL_SITES` (the cited answer writer) send `answer_model`, which names the `cogniverse-answer` entrypoint: its recipe tests the tier alone and serves `pro-reasoning` with reasoning off to every tier, with the same exact response cache. `FREE_FORM_CALL_SITES` send `routed_model` (the `auto` alias), whose recipe serves `pro-reasoning` with thinking allowed for pro and `basic-chat` with reasoning off for free and base; a call site in no set takes `auto`. No recipe reads the request content. Every decision in every recipe caches with `mode: exact`.
 
-When the router is enabled but `inference.vllm_llm_teacher` is neither enabled
-nor external, the chart serves `pro-reasoning` from the student's Envoy
+When the router is enabled, `inference.vllm_llm_pro` is not serving and
+`inference.vllm_llm_teacher` is neither served
+(enabled with `replicaCount` above 0) nor external, the chart serves
+`pro-reasoning` from the student's Envoy
 cluster and provider model. Helm NOTES and the rendered manifest name
-`pro_model_unavailable`; each pro decision, including `short-reasoning-pro`, carries
-`tier_degraded: pro_model_unavailable`. A served teacher uses its own cluster
-and has neither warning nor degradation marker.
+`pro_model_unavailable`, and written answers are then served by the student
+too. A serving pro pod, or without one a served teacher, uses its own cluster and has no warning.
 
 | Function | Description |
 |----------|-------------|
 | `resolve_semantic_router_headers(config, tenant_id)` | Resolve the two authz headers, or `None` when disabled |
 | `apply_semantic_routing(endpoint, config, tenant_id, tier, call_site)` | Return a routed copy of `endpoint`, or the original when disabled |
-| `routed_model_for(config, call_site)` | `classification_model` for a call site in `CLASSIFICATION_CALL_SITES`, `short_reasoning_model` for one in `SHORT_REASONING_CALL_SITES`, `routed_model` otherwise |
+| `routed_model_for(config, call_site)` | `classification_model` for a call site in `CLASSIFICATION_CALL_SITES`, `short_reasoning_model` for one in `SHORT_REASONING_CALL_SITES`, `answer_model` for one in `ANSWER_CALL_SITES`, `routed_model` otherwise |
 | `create_routed_lm(endpoint, config, tenant_id, tier, call_site)` | `apply_semantic_routing` + the shared LM construction; returns a `RoutedLM` (`cogniverse_foundation.config.routed_lm`), which sends a call carrying image parts on `vision_model` (the chart's `cogniverse-vision` entry, serving the multimodal student for every tier) and records the completion's `model` on the current span as `llm.served_model` (`LLM_SERVED_MODEL_ATTRIBUTE`) |
 | `record_served_model(response)` | Stamp a completion's `model` on the current span; a no-op outside any span |
 | `ingest_lm_context_for(endpoint)` | Return a direct `dspy.context` for ingestion-time LM calls (claim extraction); never routed |
@@ -669,7 +684,7 @@ A failed routed completion raises a `RoutedLMCallFailed` subclass from `cogniver
 
 `ContextWindowExceeded` is the model endpoint refusing a prompt that, with the completion it reserves, overflows its window. It also carries `context_window`, `prompt_tokens` (a lower bound when the endpoint stops counting at the window) and `requested_output_tokens`, read from the endpoint's answer and `None` for one it did not report.
 
-`create_routed_lm(..., pro_endpoint=)` records on the `RoutedLM` every endpoint the router may serve its calls from on its tier, as `served_by` (a tuple of `ServingEndpoint(api_base, model, context_window, num_retries, request_timeout)`). The call site's endpoint is the student: it serves `classification_model` and `vision_model` on every tier and the free-form entries on `free` and `default`. On `pro` the free-form entries are served by `pro_endpoint` and by the student a failed pro call falls back to; `routed_lm_context_for` passes `pro_tier_endpoint(llm_config, inference_service_urls, endpoint)` — the configured teacher when `TEACHER_SERVICE` (`vllm_llm_teacher`) is deployed, the student when it is not, `None` when it is deployed with no teacher endpoint configured. `served_by` is empty when `pro_endpoint` is `None` or the call site's endpoint is the router itself. `RoutedLM.prompt_allowance()` returns `None` for an empty `served_by`; otherwise each endpoint's `ServingEndpoint.allowance(reserved)` — its `TokenBudget` (served, else declared, window less this LM's `max_tokens`), a `shared_served_message_counter` on its `/tokenize`, reading the window and counting each waiting up to its `request_timeout` so a cold endpoint is waited for (`resolve_context_window(..., timeout_seconds=)`, `CONTEXT_WINDOW_TIMEOUT_SECONDS` 5 otherwise), and a margin of `ROUTED_PROMPT_MARGIN_TOKENS` (32) — combined by `combined_allowance`: the budget of the allowance with the fewest tokens, and a counter that asks every endpoint and reports the largest overrun shifted onto that one, so a request is within it exactly when it fits every endpoint. `prompt_allowance_for(messages)` is the allowance of the entry the messages are sent on: a request carrying image parts goes to the vision entry, served by the student alone. A direct `BodyBoundedLM` (`create_dspy_lm`, which passes the endpoint's `context_window` as `declared_context_window`) has the allowance of its own `api_base` with no margin, reading its window and counting waiting up to the LM's request timeout; it is `None` for an LM naming no `api_base`. `fit_text(text, allowance=)` (`token_budget`) bounds one free-text prompt to an allowance: a text whose UTF-8 bytes plus `SINGLE_TURN_TEMPLATE_TOKENS` (32) are within it is returned unchanged without a count; otherwise it is counted as a single user message and, when over, cut to its longest leading run of characters that fits together with `cut_notice(kept, total)`, the line appended to say what is shown. It raises `PromptBudgetExceededError` when the notice alone overflows and `TokenCountUnavailableError` when the endpoint cannot count. `fit_lines(lines, allowance=, render=, head=, tail=)` bounds a prompt field built of lines, most important first: `render(text)` is the request the field's text is sent in, and the text is `head`, the kept lines and `tail` joined by newlines. All lines are returned after one count when they fit; otherwise the longest leading run of whole lines that fits is kept, and the line after it is cut to its longest leading run of characters that fits with `line_cut_notice(kept, total)`, or left out when none does. It returns `FittedLines(text, kept_lines, cut_chars, total_lines, input_tokens)` and raises `PromptBudgetExceededError` when `head` and `tail` alone overflow. `TolerantRLM` applies it to every `llm_query` / `llm_query_batched` prompt.
+`create_routed_lm(..., pro_endpoint=)` records on the `RoutedLM` every endpoint the router may serve its calls from on its tier, as `served_by` (a tuple of `ServingEndpoint(api_base, model, context_window, num_retries, request_timeout)`). The call site's endpoint is the student: it serves `classification_model` and `vision_model` on every tier and the free-form entries on `free` and `default`. On `pro` the free-form entries are served by `pro_endpoint` and by the student a failed pro call falls back to; `routed_lm_context_for` passes `pro_tier_endpoint(llm_config, inference_service_urls, endpoint)` — `llm_config.pro` when `PRO_SERVICE` (`vllm_llm_pro`) is deployed; otherwise the configured teacher when `TEACHER_SERVICE` (`vllm_llm_teacher`) is deployed and the student when it is not; `None` when the deployed service has no endpoint configured. The answer entry is served by `pro_endpoint` alone on every tier and has no student fallback: a teacher failure is the call's failure. `served_by` is empty when `pro_endpoint` is `None` or the call site's endpoint is the router itself. `RoutedLM.prompt_allowance()` returns `None` for an empty `served_by`; otherwise each endpoint's `ServingEndpoint.allowance(reserved)` — its `TokenBudget` (served, else declared, window less this LM's `max_tokens`), a `shared_served_message_counter` on its `/tokenize`, reading the window and counting each waiting up to its `request_timeout` so a cold endpoint is waited for (`resolve_context_window(..., timeout_seconds=)`, `CONTEXT_WINDOW_TIMEOUT_SECONDS` 5 otherwise), and a margin of `ROUTED_PROMPT_MARGIN_TOKENS` (32) — combined by `combined_allowance`: the budget of the allowance with the fewest tokens, and a counter that asks every endpoint and reports the largest overrun shifted onto that one, so a request is within it exactly when it fits every endpoint. `prompt_allowance_for(messages)` is the allowance of the entry the messages are sent on: a request carrying image parts goes to the vision entry, served by the student alone. A direct `BodyBoundedLM` (`create_dspy_lm`, which passes the endpoint's `context_window` as `declared_context_window`) has the allowance of its own `api_base` with no margin, reading its window and counting waiting up to the LM's request timeout; it is `None` for an LM naming no `api_base`. `fit_text(text, allowance=)` (`token_budget`) bounds one free-text prompt to an allowance: a text whose UTF-8 bytes plus `SINGLE_TURN_TEMPLATE_TOKENS` (32) are within it is returned unchanged without a count; otherwise it is counted as a single user message and, when over, cut to its longest leading run of characters that fits together with `cut_notice(kept, total)`, the line appended to say what is shown. It raises `PromptBudgetExceededError` when the notice alone overflows and `TokenCountUnavailableError` when the endpoint cannot count. `fit_lines(lines, allowance=, render=, head=, tail=)` bounds a prompt field built of lines, most important first: `render(text)` is the request the field's text is sent in, and the text is `head`, the kept lines and `tail` joined by newlines. All lines are returned after one count when they fit; otherwise the longest leading run of whole lines that fits is kept, and the line after it is cut to its longest leading run of characters that fits with `line_cut_notice(kept, total)`, or left out when none does. It returns `FittedLines(text, kept_lines, cut_chars, total_lines, input_tokens)` and raises `PromptBudgetExceededError` when `head` and `tail` alone overflow. `TolerantRLM` applies it to every `llm_query` / `llm_query_batched` prompt.
 
 `RoutedLM` spends the endpoint's `num_retries` itself, only on `UpstreamRateLimited` and `UpstreamUnavailable` other than `UpstreamNotServing`; errors that are not provider or transport failures propagate unchanged. A timeout or refused connection carries the status litellm stamps on it (408 / 500) and is an `UpstreamUnavailable` regardless.
 
@@ -1018,7 +1033,7 @@ The `cogniverse_foundation/registry/` subpackage provides
 `importlib.metadata` entry points. Subclasses declare an
 entry-point group and a label; the base handles discovery, manual
 registration, conflict detection, tenant-scoped or config-keyed
-caching, and lifecycle-style initialization. Four registries in the
+caching, and lifecycle-style initialization. Five registries in the
 codebase are thin subclasses of this base:
 
 | Registry | Subpackage | Entry-point group | Tenant-scoped |
@@ -1027,6 +1042,7 @@ codebase are thin subclasses of this base:
 | `EvaluationRegistry` | `cogniverse_evaluation.providers.registry` | `cogniverse.evaluation.providers` | yes |
 | `WorkflowStoreRegistry` | `cogniverse_core.registries.workflow_store_registry` | `cogniverse.workflow.stores` | no |
 | `AdapterStoreRegistry` | `cogniverse_core.registries.adapter_store_registry` | `cogniverse.adapter.stores` | no |
+| `ConfigStoreRegistry` | `cogniverse_foundation.config.store_registry` | `cogniverse.config.stores` | no |
 
 ### Defining a new registry
 
@@ -1050,7 +1066,8 @@ default = "my_pkg.stores.default_impl:DefaultStore"
 ```
 
 Callers fetch instances with `MyStoreRegistry.get(name="default",
-config={...})`. Conflict detection is always on — if two installed
+config={...})`, or the class alone with `MyStoreRegistry.plugin_class("default")`
+(both raise `ValueError` naming the available plugins for an unknown name). Conflict detection is always on — if two installed
 packages both register `name="default"` under the same group,
 `discover()` raises `ValueError` rather than silently picking one.
 Discovery runs once per registry even when threads race the first lookup. For a
@@ -1060,6 +1077,13 @@ is merged, so a config payload cannot override the cache's tenant identity.
 `TelemetryRegistry` further keys providers by project plus HTTP and gRPC
 endpoints, so reconfiguring an existing project creates a provider bound to the
 new destinations.
+
+An instance the LRU cache evicts for capacity may still be held by an
+in-flight request, so it is not closed at once: it is queued, and one daemon
+thread per process (`entry-point-evicted-closer`, started on the first
+eviction) closes queued instances oldest first once each has waited
+`_EVICTED_CLOSE_GRACE_S` (60 s). `clear_cache()` and `reset()` close every
+queued instance immediately.
 
 ---
 
@@ -1262,7 +1286,7 @@ with dspy.context(adapter=StructuredJSONAdapter()):
 
 **`bare_model_name(model)`** / **`ensure_provider_prefix(model, default_provider="openai")`**
 (`cogniverse_foundation.dspy.model_format`) — strip or add a litellm provider
-prefix (`ollama`, `ollama_chat`, `hosted_vllm`, `openai`) on a model id, for
+prefix (`hosted_vllm`, `openai`) on a model id, for
 sites that talk to an OpenAI-compatible HTTP API directly and need a bare
 model name (Mem0's embedder/LLM wiring) versus
 sites that need litellm's required `provider/model` form.
@@ -1271,7 +1295,7 @@ sites that need litellm's required `provider/model` form.
 from cogniverse_foundation.dspy.model_format import bare_model_name, ensure_provider_prefix
 
 bare_model_name("hosted_vllm/Qwen/Qwen2.5-7B-Instruct")  # "Qwen/Qwen2.5-7B-Instruct"
-ensure_provider_prefix("gemma3:4b")                       # "openai/gemma3:4b"
+ensure_provider_prefix("google/gemma-4-e4b-it")           # "openai/google/gemma-4-e4b-it"
 ```
 
 ---
@@ -1511,13 +1535,13 @@ flowchart TB
 
 **Not a declared dependency, but imported at runtime:**
 
-- `cogniverse-vespa`: `VespaConfigStore` is imported lazily inside `create_default_config_manager()` — only required when `backend.type == "vespa"`
+- `cogniverse-vespa`: registers `VespaConfigStore` as `vespa` in the `cogniverse.config.stores` entry-point group; `create_default_config_manager()` needs it installed when `backend.type == "vespa"`
 
 **Package Structure — `cogniverse_foundation/common/`:**
 
 The shared, dependency-free helpers that the whole stack uses live here so foundation code (`config/manager.py`, `config/utils.py`, `config/unified_config.py`, `config/api_mixin.py`, `registry/entry_point_registry.py`) can use them without importing upward into `cogniverse-core`:
 
-- `common/tenant_utils.py` — tenant identity helpers (`SYSTEM_TENANT_ID`, `require_tenant_id`, `canonical_tenant_id`, `parse_tenant_id`, `validate_tenant_id`, `get_tenant_storage_path`, `sanitize_k8s_label_value`). `cogniverse_core.common.tenant_utils` re-exports these, so existing `from cogniverse_core.common.tenant_utils import ...` call sites keep working; the runtime-coupled `assert_tenant_exists` stays in core.
+- `common/tenant_utils.py` — tenant identity helpers (`SYSTEM_TENANT_ID`, `require_tenant_id`, `canonical_tenant_id`, `parse_tenant_id`, `validate_tenant_id`, `get_tenant_storage_path`, `sanitize_k8s_label_value`). `cogniverse_core.common.tenant_utils` re-exports these.
 - `common/dspy_module_registry.py` — `DSPyModuleRegistry` / `DSPyOptimizerRegistry`, re-exported from `cogniverse_core.common.dspy_module_registry`.
 
 This keeps the Core → Foundation dependency direction one-way: `cogniverse-foundation` no longer imports `cogniverse-core` and is usable standalone.

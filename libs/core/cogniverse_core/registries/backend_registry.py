@@ -390,6 +390,36 @@ class BackendRegistry:
         return instance
 
     @classmethod
+    def get_metadata_backend(cls, config_manager, schema_loader) -> IngestionBackend:
+        """The cross-tenant metadata backend.
+
+        Bound to the system tenant at the system config's backend endpoint;
+        callers pass the tenant to each schema operation. The backend type is
+        the config's ``backend_type``, ``vespa`` when unset.
+
+        Raises:
+            ValueError: ``config_manager`` or ``schema_loader`` is None.
+        """
+        if config_manager is None:
+            raise ValueError("config_manager is required for the metadata backend")
+        if schema_loader is None:
+            raise ValueError("schema_loader is required for the metadata backend")
+
+        from cogniverse_foundation.config.utils import get_config
+
+        config = get_config(tenant_id="system", config_manager=config_manager)
+        return cls.get_ingestion_backend(
+            config.get("backend_type", "vespa"),
+            tenant_id="system",
+            config={
+                "url": config.get("backend_url"),
+                "port": config.get("backend_port"),
+            },
+            config_manager=config_manager,
+            schema_loader=schema_loader,
+        )
+
+    @classmethod
     def get_search_backend(
         cls,
         name: str,
@@ -620,13 +650,9 @@ class BackendRegistry:
             )
 
 
-# Global registry instance
-_backend_registry = BackendRegistry()
-
-
 def get_backend_registry() -> BackendRegistry:
-    """Get the global BackendRegistry instance."""
-    return _backend_registry
+    """Get the BackendRegistry singleton."""
+    return BackendRegistry.get_instance()
 
 
 def register_ingestion_backend(
@@ -639,7 +665,7 @@ def register_ingestion_backend(
         name: Backend name
         backend_class: Backend class implementing IngestionBackend
     """
-    _backend_registry.register_ingestion(name, backend_class)
+    BackendRegistry.register_ingestion(name, backend_class)
 
 
 def register_search_backend(name: str, backend_class: Type[SearchBackend]) -> None:
@@ -650,7 +676,7 @@ def register_search_backend(name: str, backend_class: Type[SearchBackend]) -> No
         name: Backend name
         backend_class: Backend class implementing SearchBackend
     """
-    _backend_registry.register_search(name, backend_class)
+    BackendRegistry.register_search(name, backend_class)
 
 
 def register_backend(name: str, backend_class: Type[Backend]) -> None:
@@ -661,4 +687,4 @@ def register_backend(name: str, backend_class: Type[Backend]) -> None:
         name: Backend name
         backend_class: Backend class implementing Backend
     """
-    _backend_registry.register_backend(name, backend_class)
+    BackendRegistry.register_backend(name, backend_class)

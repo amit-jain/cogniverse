@@ -3,7 +3,7 @@
 _vllmRocmImage: &vllmRocmImage
   rocm:
     repository: vllm/vllm-openai-rocm
-    tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+    tag: v0.35.0
     pullPolicy: IfNotPresent
 
 # This host shares one memory pool between CPU and GPU, and the enabled
@@ -14,16 +14,22 @@ inferenceStartup:
   sequence:
     - vllm_llm_teacher
     - vllm_colpali
+    - vllm_llm_pro
     - vllm_llm_student
     - vllm_omni_embed
     - vllm_asr
     - denseon
     - colbert_pylate
     - code_colbert_pylate
+    - pplx_embed
 
 inference:
+  # Off: the default video and photo profiles encode with EmbeddingGemma 2,
+  # and ColPali's pool reservation is the one the answer pod holds. Turning
+  # it on means turning vllm_llm_pro off, and with it the 30-second video
+  # default, whose chunk descriptions the pro model writes.
   vllm_colpali:
-    enabled: true
+    enabled: false
     model: TomoroAI/tomoro-colqwen3-embed-4b
     device: rocm
     gpuCount: 1
@@ -148,6 +154,17 @@ inference:
       - "8"
       - "--limit-mm-per-prompt"
       - '{"video":0,"image":4}'
+      # Every keyframe described is a new image, so the processor cache
+      # (4 GiB in each of the API and engine processes by default) never
+      # hits and only fills the pod's memory.
+      - "--mm-processor-cache-gb"
+      - "0"
+      - "--reasoning-parser"
+      - "gemma4"
+    # Eager mode runs every step at its own token count, so each new prompt
+    # length is a new GEMM shape; tuning one stalls decoding (75 s for a
+    # 176-token answer). Tuned shapes still apply.
+    tunableOpTuning: false
     resources:
       limits:
         cpu: "4"
@@ -157,12 +174,11 @@ inference:
         memory: "24Gi"
 
   # Qwen3 14B at AWQ-INT4 needs ~9.29 GiB of weights before any KV cache.
-  # Resident alongside the serving set: the enabled fractions sum to 0.66 of
-  # the pool with it. Required by the DSPy compile path, which builds
-  # teacher_settings for every optimization job.
+  # On demand: a teacher run (argo.optimization.teacherRun) stops the
+  # paused services for room and starts it for the run's duration.
   vllm_llm_teacher:
     enabled: true
-    replicaCount: 1
+    replicaCount: 0
     device: rocm
     gpuCount: 1
     imagesByDevice: *vllmRocmImage
@@ -177,6 +193,10 @@ inference:
       - "0.20"
       - "--max-num-seqs"
       - "1"
+      - "--reasoning-parser"
+      - "qwen3"
+    # Eager mode, like the student: a new prompt length is a new GEMM shape.
+    tunableOpTuning: false
     resources:
       limits:
         cpu: "4"
@@ -185,10 +205,52 @@ inference:
         cpu: "4"
         memory: "20Gi"
 
+  # Gemma 4 12B at AWQ-INT4: writes answers and describes each 30-second
+  # chunk of the default video profile. It holds the pool reservation
+  # vllm_colpali would (docs/operations/models-and-inference.md).
+  vllm_llm_pro:
+    enabled: true
+    device: rocm
+    gpuCount: 1
+    imagesByDevice: *vllmRocmImage
+    # Gemma 4's 256- and 512-wide attention heads run on the RDNA kernels
+    # (ROCM_RDNA_ATTN over 16-token KV blocks).
+    extraArgs:
+      - "--max-model-len"
+      - "16384"
+      # 0.17 = 16.3 GiB against the 96 GiB pool: the 4-bit weights, the
+      # draft model and a 16384-token cache at max-num-seqs 4.
+      - "--gpu-memory-utilization"
+      - "0.17"
+      - "--max-num-seqs"
+      - "4"
+      - "--reasoning-parser"
+      - "gemma4"
+      - "--attention-backend"
+      - "ROCM_RDNA_ATTN"
+      - "--block-size"
+      - "16"
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_pro"].draft_model_id and
+    # draft_model_revision.
+    draft:
+      model: google/gemma-4-12B-it-assistant
+      revision: 3b0b0a4a3b31b5556516329227fb55f275c23c9f
+      numSpeculativeTokens: 4
+    # Prompt lengths vary per request, so each is a GEMM shape the results
+    # file may lack; tuning one would stall the queued requests.
+    tunableOpTuning: false
+
+  # The router's three questions run on the GPU, in the rocm/pytorch image
+  # built for it.
+  gliclass:
+    device: rocm
+
   # PyLate pods reuse the locally built cogniverse/pylate image — the
   # build bakes the host's torch backend (rocm here), so no per-device
   # image override is needed. device: rocm still drives the kfd/dri
   # mounts and maps DEVICE to torch's cuda namespace.
+  # Memory peak 2.54 GiB over two days of serving (pod cgroup memory.peak,
+  # 2026-11-12); reserved with margin.
   colbert_pylate:
     enabled: true
     device: rocm
@@ -196,11 +258,12 @@ inference:
     resources:
       limits:
         cpu: "4"
-        memory: "4Gi"
+        memory: "3.25Gi"
       requests:
         cpu: "1"
-        memory: "4Gi"
+        memory: "3.25Gi"
 
+  # Kernel memory peak 1.70 GiB over a day of serving; reserved with margin.
   code_colbert_pylate:
     enabled: true
     device: rocm
@@ -208,10 +271,37 @@ inference:
     resources:
       limits:
         cpu: "4"
-        memory: "4Gi"
+        memory: "2Gi"
       requests:
         cpu: "1"
-        memory: "4Gi"
+        memory: "2Gi"
+
+  # Peaks measured on this host (cgroup memory.peak) through the 2026-11-04
+  # walkthrough and the audio ingests after it: gliner 3.87 GiB, CLAP
+  # 1.17 GiB, face 1.25 GiB. Each reservation is its peak plus margin.
+  gliner:
+    resources:
+      limits:
+        memory: "6Gi"
+      requests:
+        memory: "6Gi"
+
+  # Hears each chunk before vllm_asr transcribes it; the default video
+  # profile binds ``inference_services.voice_detection`` here.
+  clap_embed:
+    enabled: true
+    resources:
+      limits:
+        memory: "2Gi"
+      requests:
+        memory: "2Gi"
+
+  face_embed:
+    resources:
+      limits:
+        memory: "2Gi"
+      requests:
+        memory: "2Gi"
 
   denseon:
     enabled: true
@@ -228,6 +318,27 @@ inference:
       requests:
         cpu: "1"
         memory: "4Gi"
+
+  # Off: the overlay's enabled pods already fill this host. Its GPU settings
+  # apply wherever inference.pplx_embed.enabled is set. Helm replaces lists,
+  # so this repeats every base extraArg.
+  pplx_embed:
+    enabled: false
+    device: rocm
+    gpuCount: 1
+    imagesByDevice: *vllmRocmImage
+    extraArgs:
+      - "--runner"
+      - "pooling"
+      - "--trust-remote-code"
+      - "--hf-overrides"
+      - '{"architectures": ["Qwen3ForCausalLM"], "is_causal": false}'
+      - "--pooler-config"
+      - '{"seq_pooling_type": "MEAN", "use_activation": false}'
+      - "--max-model-len"
+      - "8192"
+      - "--gpu-memory-utilization"
+      - "0.05"
 
   # Helm replaces lists, so this repeats every base extraArg.
   vllm_omni_embed:
@@ -267,13 +378,31 @@ inference:
 runtime:
   backend: rocm
   tunableOp: true
+  # Peak 355 MiB in an annotation cycle, 588 MiB between cycles
+  # (test_runtime_process_memory); 0.30 GiB through the walkthrough.
+  qualityMonitor:
+    resources:
+      limits:
+        memory: "1Gi"
+      requests:
+        memory: "1Gi"
 
-llm:
-  engine: vllm
-  model: google/gemma-4-e4b-it
-  builtin:
-    enabled: false
+# values.k3s.yaml's 16Gi does not fit the cluster-services share of
+# test_gpu_memory_budget; 13.5Gi fills it.
+vespa:
+  resources:
+    limits:
+      memory: "13.5Gi"
+    requests:
+      memory: "13.5Gi"
 
 config:
   defaultProfiles:
-    video: video_colpali_smol500_mv_frame
+    video: video_embeddinggemma2_sv_chunk_30s
+    image: image_embeddinggemma2_sv
+
+# The GPU trains the router adapters (argo.optimization.gpuRun).
+argo:
+  optimization:
+    gpuRun:
+      enabled: true

@@ -638,15 +638,27 @@ def test_search_lifespan_builds_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     lifespan imported cogniverse_core.schemas.schema_loader (nonexistent) and
     crashed with ModuleNotFoundError before the agent was ever built.
 
-    The shipped profile routes embedding through the ``vllm_colpali`` sidecar
-    and the encoder factory fails loud when no URL is configured. In production
+    The shipped default video profile routes embedding through its
+    ``inference_services.embedding`` sidecar and the encoder factory fails
+    loud when no URL is configured. In production
     ``main.py`` bridges the ``INFERENCE_SERVICE_URLS`` env into
     ``SystemConfig.inference_service_urls`` at startup; mirror that bridge here
     with a loopback URL — the remote encoder stores the URL without contacting
     it, so the real construction path runs hermetically.
     """
+    import json
+    from pathlib import Path
+
     import cogniverse_foundation.config.utils as config_utils
     from cogniverse_core.query.encoders import QueryEncoderFactory
+
+    shipped = json.loads(
+        (Path(__file__).resolve().parents[3] / "configs" / "config.json").read_text()
+    )
+    default_profile = config_utils.resolve_default_profile(shipped)
+    embedding_service = shipped["backend"]["profiles"][default_profile][
+        "inference_services"
+    ]["embedding"]
 
     monkeypatch.setenv("BACKEND_URL", "http://localhost")
     monkeypatch.setenv("BACKEND_PORT", "8080")
@@ -661,7 +673,7 @@ def test_search_lifespan_builds_agent(monkeypatch: pytest.MonkeyPatch) -> None:
         cfg._ensure_system_config()
         cfg._system_config.inference_service_urls = {
             **(cfg._system_config.inference_service_urls or {}),
-            "vllm_colpali": "http://127.0.0.1:9",
+            embedding_service: "http://127.0.0.1:9",
         }
         return cfg
 
@@ -675,7 +687,7 @@ def test_search_lifespan_builds_agent(monkeypatch: pytest.MonkeyPatch) -> None:
             # The encoder resolved the sidecar URL (remote mode) instead of
             # crashing on the missing-URL fail-loud or loading a local model.
             encoder = sa_module.search_agent.query_encoder
-            assert encoder._remote_client.endpoint_url == "http://127.0.0.1:9"
+            assert encoder._loader.client.endpoint_url == "http://127.0.0.1:9"
 
             acme = sa_module.tenant_search_agent("acme")
             assert type(acme) is sa_module.SearchAgent

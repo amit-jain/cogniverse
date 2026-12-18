@@ -150,16 +150,26 @@ class GatewayAgent(RealGatewayAgent):
         )
 
 
-def _dispatcher():
+def _dispatcher(config_manager=None):
     registry = MagicMock()
-    config_manager = MagicMock()
     schema_loader = MagicMock()
     dispatcher = AgentDispatcher(
         agent_registry=registry,
-        config_manager=config_manager,
+        config_manager=config_manager or MagicMock(),
         schema_loader=schema_loader,
     )
     return dispatcher
+
+
+def _config_manager_of_tenants_serving_nothing():
+    """A real config manager whose tenants store no profile and deploy no
+    schema, so a gateway route reads that the tenant serves no wiki."""
+    from cogniverse_foundation.config.manager import ConfigManager
+    from tests.utils.memory_store import InMemoryConfigStore
+
+    store = InMemoryConfigStore()
+    store.initialize()
+    return ConfigManager(store=store)
 
 
 def _span(spans, name):
@@ -257,7 +267,7 @@ async def test_search_dispatch_roots_process_and_children(monkeypatch):
 @pytest.mark.asyncio
 async def test_gateway_dispatch_stays_off_process_wrapper(monkeypatch):
     manager, exporter = _recording_telemetry_manager()
-    dispatcher = _dispatcher()
+    dispatcher = _dispatcher(_config_manager_of_tenants_serving_nothing())
     monkeypatch.setattr(
         "cogniverse_foundation.telemetry.manager.get_telemetry_manager",
         lambda: manager,

@@ -21,6 +21,7 @@ from cogniverse_foundation.telemetry.context import (
     serialize_search_results,
 )
 from cogniverse_foundation.telemetry.span_contract import search_result_row
+from cogniverse_sdk.document import HIT_TEXT_FIELDS, Document, SearchResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -83,6 +84,91 @@ def test_row_carries_the_stored_source_title_for_objects_and_dicts():
     }
     assert (from_dict["source_id"], from_dict["source_title"]) == ("c0ffee", "v_a.mp4")
     assert untitled["source_title"] is None
+
+
+# A video frame of the query-path corpus as its schema returns it.
+FRAME_DESCRIPTION = (
+    "This video frame captures a man performing a weightlifting exercise "
+    "indoors.\n\n**Objects:**\n*   A barbell loaded with weight plates is "
+    "visible, held by the man. The plates are green and red."
+)
+FRAME_TRANSCRIPT = "That'd do. More power! Not bad."
+FRAME_SOURCE = "178dd6860d6bdc47cf1bd29a1ce6b29b684d8674a31fd58c9bb18e8b7064558c"
+
+
+def _frame() -> SearchResult:
+    return SearchResult(
+        Document(
+            id=f"{FRAME_SOURCE}_seg_7",
+            metadata={
+                "segment_description": FRAME_DESCRIPTION,
+                "audio_transcript": FRAME_TRANSCRIPT,
+                "source_id": FRAME_SOURCE,
+                "source_title": "v_-HpCLXdtcas.mkv",
+                "video_title": "v_-HpCLXdtcas.mkv",
+            },
+        ),
+        7.834064245223999,
+    )
+
+
+def test_a_video_frame_row_carries_its_description_and_transcript():
+    """The search agent records ``SearchResult.to_dict()``, which keeps the
+    schema's fields under ``metadata``; the row reads them there as it does
+    on the result itself."""
+    expected = {
+        "document_id": f"{FRAME_SOURCE}_seg_7",
+        "video_id": FRAME_SOURCE,
+        "source_id": FRAME_SOURCE,
+        "source_title": "v_-HpCLXdtcas.mkv",
+        "id": f"{FRAME_SOURCE}_seg_7",
+        "score": 7.834064245223999,
+        "content": f"{FRAME_DESCRIPTION}\n{FRAME_TRANSCRIPT}",
+    }
+
+    assert search_result_row(_frame()) == expected
+    assert search_result_row(_frame().to_dict()) == expected
+
+
+@pytest.mark.parametrize("field", HIT_TEXT_FIELDS)
+def test_every_shipped_schema_text_field_is_a_rows_text(field):
+    nested = search_result_row(
+        {"document_id": "d1", "score": 0.5, "metadata": {field: f"text of {field}"}}
+    )
+    top_level = search_result_row({"id": "d1", "score": 0.5, field: f"text of {field}"})
+
+    assert (nested["content"], top_level["content"]) == (
+        f"text of {field}",
+        f"text of {field}",
+    )
+
+
+def test_a_result_with_no_schema_text_field_falls_back_in_order():
+    rows = [
+        search_result_row({"id": "d1", **fields})
+        for fields in (
+            {"text_content": "body", "description": "about", "title": "Name"},
+            {"description": "about", "text": "words", "title": "Name"},
+            {"text": "words", "title": "Name"},
+            {"title": "Name"},
+            {},
+        )
+    ]
+
+    assert [row["content"] for row in rows] == ["body", "about", "words", "Name", ""]
+
+
+def test_a_result_field_beats_the_same_field_under_metadata():
+    row = search_result_row(
+        {
+            "id": "d1",
+            "content": "top",
+            "source_title": "Top title",
+            "metadata": {"content": "nested", "source_title": "Nested title"},
+        }
+    )
+
+    assert (row["content"], row["source_title"]) == ("top", "Top title")
 
 
 def test_top3_event_accepts_dict_rows():

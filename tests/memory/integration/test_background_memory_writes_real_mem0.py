@@ -1,11 +1,13 @@
 """Agent memory writes run in the background against real Mem0.
 
-Real Vespa and real DenseOn back the Mem0 store; the LLM Mem0 extracts facts
-with is a local OpenAI-compatible endpoint this module runs, so a test can
-hold a write at the model, fail it, or count how many writes reach the model
-at once. The agent path is DocumentAgent's real ``search_documents`` (with its
-document backend stubbed, since memory is the boundary under test) and the
-mixin's ``write_memory_in_background``.
+Real Vespa and real DenseOn back the Mem0 store. Outcome writes are stored as
+written, so the one boundary call a write makes is its DenseOn embed; this
+module puts a proxy in front of the real DenseOn that can hold a write's embed,
+fail it, or count how many reach it at once, and passes every search embed
+straight through. Mem0's model points at a port nothing listens on: a write
+that called it would fail. The agent path is DocumentAgent's real
+``search_documents`` (with its document backend stubbed, since memory is the
+boundary under test) and the mixin's ``write_memory_in_background``.
 """
 
 from __future__ import annotations
@@ -14,9 +16,10 @@ import asyncio
 import http.server
 import json
 import logging
-import re
+import socket
 import threading
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,26 +45,49 @@ from tests.utils.tenant_helpers import MEM0_ROUNDTRIP_TENANT_ID, MEMORY_TENANT_I
 pytestmark = [pytest.mark.integration]
 
 # The search itself is one real memory read (DenseOn embed + Vespa query);
-# a write held at the model is held far longer than this.
+# a write held at the embedder is held far longer than this.
 RESPONSE_BOUND_S = 20.0
-SHORT_MODEL_TIMEOUT_S = 3.0
-MODEL_HOLD_LIMIT_S = 120.0
-_TOKEN = re.compile(r"bgmem-[0-9a-f]{12}")
+SHORT_EMBED_TIMEOUT_S = 3.0
+EMBED_HOLD_LIMIT_S = 120.0
+# What a write embeds: the outcome statement under DenseOn's document prompt.
+_WRITE_PREFIX = "document: SUCCESS - Successfully answered: "
 
 
 def _token() -> str:
     return f"bgmem-{uuid.uuid4().hex[:12]}"
 
 
-class _ControlledLLM:
-    """OpenAI-compatible chat endpoint answering Mem0's two extraction calls.
+def _filing_success(token: str) -> str:
+    return (
+        f"SUCCESS - Successfully answered: filing {token}. "
+        "The answer was: {'result_count': 1}"
+    )
 
-    The fact-extraction call returns the request's token as the one fact; the
-    update call adds it. ``hold`` parks every call until ``release``;
-    ``fail`` answers every call with a 500.
+
+def _document_success(token: str) -> str:
+    return (
+        f"SUCCESS - Successfully answered: filing {token}. The answer was: "
+        "{'result_count': 1, 'strategy': 'text', 'top_result': 'Quarterly filing'}"
+    )
+
+
+def _dead_port_url() -> str:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    return f"http://127.0.0.1:{port}/v1"
+
+
+class _ControlledEmbedder:
+    """Proxy to the real DenseOn ``/v1/embeddings``.
+
+    A write's embed (``_WRITE_PREFIX``) is counted and is subject to ``hold``
+    (parked until ``release``) and ``fail`` (answered with a 500); every other
+    embed is forwarded untouched.
     """
 
-    def __init__(self):
+    def __init__(self, upstream: str):
+        self.upstream = upstream.rstrip("/")
         self.lock = threading.Lock()
         self.released = threading.Event()
         self.released.set()
@@ -76,8 +102,11 @@ class _ControlledLLM:
                 pass
 
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                prompt = json.dumps(body["messages"])
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                inputs = json.loads(raw)["input"]
+                if not any(text.startswith(_WRITE_PREFIX) for text in inputs):
+                    self.forward(raw)
+                    return
                 with endpoint.lock:
                     endpoint.in_flight += 1
                     endpoint.max_in_flight = max(
@@ -85,62 +114,36 @@ class _ControlledLLM:
                     )
                     endpoint.requests += 1
                 try:
-                    endpoint.released.wait(MODEL_HOLD_LIMIT_S)
+                    endpoint.released.wait(EMBED_HOLD_LIMIT_S)
                     if endpoint.fail:
-                        self.respond(
-                            500,
-                            {
-                                "error": {
-                                    "message": "bgmem model overloaded",
-                                    "type": "server_error",
-                                }
-                            },
-                        )
+                        self.send_response(500, "bgmem embedder overloaded")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
                         return
-                    token = _TOKEN.findall(prompt)[-1]
-                    if "smart memory manager" in prompt:
-                        content = {
-                            "memory": [
-                                {"id": "0", "text": f"{token} answered", "event": "ADD"}
-                            ]
-                        }
-                    else:
-                        content = {"facts": [f"{token} answered"]}
-                    self.respond(
-                        200,
-                        {
-                            "id": "chatcmpl-bgmem",
-                            "object": "chat.completion",
-                            "created": 0,
-                            "model": body["model"],
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "message": {
-                                        "role": "assistant",
-                                        "content": json.dumps(content),
-                                    },
-                                    "finish_reason": "stop",
-                                }
-                            ],
-                            "usage": {
-                                "prompt_tokens": 3,
-                                "completion_tokens": 2,
-                                "total_tokens": 5,
-                            },
-                        },
-                    )
+                    self.forward(raw)
                 finally:
                     with endpoint.lock:
                         endpoint.in_flight -= 1
 
-            def respond(self, status, payload):
-                encoded = json.dumps(payload).encode()
+            def forward(self, raw: bytes):
+                request = urllib.request.Request(
+                    f"{endpoint.upstream}{self.path}",
+                    data=raw,
+                    headers={
+                        key: value
+                        for key, value in self.headers.items()
+                        if key.lower() not in ("host", "content-length")
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=60) as upstream:
+                    body = upstream.read()
+                    status = upstream.status
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(encoded)
+                self.wfile.write(body)
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -148,7 +151,7 @@ class _ControlledLLM:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.server.server_port}/v1"
+        return f"http://127.0.0.1:{self.server.server_port}"
 
     def hold(self) -> None:
         self.released.clear()
@@ -164,7 +167,7 @@ class _ControlledLLM:
                     return
             time.sleep(0.02)
         raise AssertionError(
-            f"{count} model call(s) never arrived ({self.requests} did)"
+            f"{count} write embed(s) never arrived ({self.requests} did)"
         )
 
     def wait_in_flight(self, count: int, timeout: float = 30.0) -> None:
@@ -175,7 +178,7 @@ class _ControlledLLM:
                     return
             time.sleep(0.02)
         raise AssertionError(
-            f"{count} memory write(s) never reached the model ({self.in_flight})"
+            f"{count} memory write(s) never reached the embedder ({self.in_flight})"
         )
 
 
@@ -206,9 +209,7 @@ def _config_manager(shared_memory_vespa, shared_denseon) -> ConfigManager:
     return config_manager
 
 
-def _initialize(
-    agent, *, tenant_id, shared_memory_vespa, shared_denseon, llm, agent_name
-):
+def _initialize(agent, *, tenant_id, shared_memory_vespa, embedder, agent_name):
     """What the dispatcher's ``_init_agent_memory`` does for one request."""
     agent.set_tenant_for_context(tenant_id)
     return agent.initialize_memory(
@@ -217,12 +218,12 @@ def _initialize(
         backend_host="http://localhost",
         backend_port=shared_memory_vespa["http_port"],
         backend_config_port=shared_memory_vespa["config_port"],
-        llm_model="bgmem-extractor",
-        llm_base_url=llm.url,
+        llm_model="bgmem-unused",
+        llm_base_url=_dead_port_url(),
         llm_api_key="bgmem-stub",
         embedding_model="lightonai/DenseOn",
-        embedder_base_url=shared_denseon,
-        config_manager=_config_manager(shared_memory_vespa, shared_denseon),
+        embedder_base_url=embedder.url,
+        config_manager=_config_manager(shared_memory_vespa, embedder.url),
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         auto_create_schema=False,
     )
@@ -238,9 +239,9 @@ def _memoryless(agent_cls):
     return agent
 
 
-def _document_agent(*, shared_memory_vespa, shared_denseon, llm, agent_name):
+def _document_agent(*, shared_memory_vespa, embedder, agent_name):
     """A DocumentAgent whose memory is real Mem0 over real Vespa + DenseOn,
-    extracting with ``llm``; only its document backend is stubbed."""
+    embedding through ``embedder``; only its document backend is stubbed."""
     agent = _memoryless(DocumentAgent)
 
     async def search_text(query, limit):
@@ -253,8 +254,7 @@ def _document_agent(*, shared_memory_vespa, shared_denseon, llm, agent_name):
             agent,
             tenant_id=MEMORY_TENANT_ID,
             shared_memory_vespa=shared_memory_vespa,
-            shared_denseon=shared_denseon,
-            llm=llm,
+            embedder=embedder,
             agent_name=agent_name,
         )
         is True
@@ -269,40 +269,37 @@ async def memory_env(shared_memory_vespa, shared_denseon):
 
 
 @pytest.fixture
-async def memory_env_with_short_model_timeout(
+async def memory_env_with_short_embed_timeout(
     shared_memory_vespa, shared_denseon, monkeypatch
 ):
-    """``memory_env`` whose Mem0 model calls time out after
-    ``SHORT_MODEL_TIMEOUT_S`` instead of the shipped bound."""
-    from cogniverse_core.memory import manager as manager_module
+    """``memory_env`` whose write embeds time out after
+    ``SHORT_EMBED_TIMEOUT_S`` instead of the shipped bound."""
+    from cogniverse_core.memory import mem0_embedder
 
-    monkeypatch.setattr(
-        manager_module, "MEM0_LLM_CALL_TIMEOUT_S", SHORT_MODEL_TIMEOUT_S, raising=False
-    )
+    monkeypatch.setattr(mem0_embedder, "MEM0_EMBED_TIMEOUT_S", SHORT_EMBED_TIMEOUT_S)
     async for env in _memory_env(shared_memory_vespa, shared_denseon):
         yield env
 
 
 async def _memory_env(shared_memory_vespa, shared_denseon):
     assert await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S) is True
-    llm = _ControlledLLM()
-    llm.thread.start()
+    embedder = _ControlledEmbedder(shared_denseon)
+    embedder.thread.start()
     Mem0MemoryManager._instances.clear()
     agent_name = f"bg_memory_{uuid.uuid4().hex[:8]}"
     agent = _document_agent(
         shared_memory_vespa=shared_memory_vespa,
-        shared_denseon=shared_denseon,
-        llm=llm,
+        embedder=embedder,
         agent_name=agent_name,
     )
     try:
-        yield SimpleNamespace(llm=llm, agent=agent, agent_name=agent_name)
+        yield SimpleNamespace(embedder=embedder, agent=agent, agent_name=agent_name)
     finally:
-        llm.release()
+        embedder.release()
         await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S)
         agent.clear_memory()
-        llm.server.shutdown()
-        llm.server.server_close()
+        embedder.server.shutdown()
+        embedder.server.server_close()
         Mem0MemoryManager._instances.clear()
 
 
@@ -350,7 +347,7 @@ async def test_the_search_answers_before_its_slow_memory_write_and_the_write_lan
     memory_env,
 ):
     token = _token()
-    memory_env.llm.hold()
+    memory_env.embedder.hold()
 
     started = time.monotonic()
     results = await asyncio.wait_for(
@@ -358,10 +355,10 @@ async def test_the_search_answers_before_its_slow_memory_write_and_the_write_lan
         timeout=RESPONSE_BOUND_S,
     )
     answered_after = time.monotonic() - started
-    # The write reached the model and is parked there, after the answer.
-    memory_env.llm.wait_in_flight(1)
+    # The write reached the embedder and is parked there, after the answer.
+    memory_env.embedder.wait_in_flight(1)
     stored_when_answered = _stored(memory_env, [token])
-    memory_env.llm.release()
+    memory_env.embedder.release()
     drained = await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S)
 
     print(f"ANSWERED_WITH_WRITE_HELD_S={answered_after:.3f}")
@@ -369,8 +366,8 @@ async def test_the_search_answers_before_its_slow_memory_write_and_the_write_lan
     assert answered_after < RESPONSE_BOUND_S
     assert stored_when_answered == []
     assert drained is True
-    assert _stored_eventually(memory_env, [token], [f"{token} answered"]) == [
-        f"{token} answered"
+    assert _stored_eventually(memory_env, [token], [_document_success(token)]) == [
+        _document_success(token)
     ]
 
 
@@ -379,7 +376,7 @@ async def test_a_failing_memory_write_is_logged_and_the_search_is_unaffected(
     memory_env, caplog
 ):
     token = _token()
-    memory_env.llm.fail = True
+    memory_env.embedder.fail = True
 
     with caplog.at_level(logging.ERROR):
         results = await asyncio.wait_for(
@@ -395,7 +392,7 @@ async def test_a_failing_memory_write_is_logged_and_the_search_is_unaffected(
     failures = [
         r.getMessage()
         for r in caplog.records
-        if r.levelno >= logging.ERROR and "bgmem model overloaded" in r.getMessage()
+        if r.levelno >= logging.ERROR and "bgmem embedder overloaded" in r.getMessage()
     ]
     assert len(failures) == 1
     assert MEMORY_TENANT_ID in failures[0]
@@ -404,7 +401,7 @@ async def test_a_failing_memory_write_is_logged_and_the_search_is_unaffected(
 
 
 @pytest.mark.asyncio
-async def test_background_writes_reach_the_model_at_the_bounded_concurrency(
+async def test_background_writes_reach_the_embedder_at_the_bounded_concurrency(
     memory_env, caplog
 ):
     from cogniverse_agents.background_memory_writes import (
@@ -415,7 +412,7 @@ async def test_background_writes_reach_the_model_at_the_bounded_concurrency(
     assert len(labels) * MEMORY_WRITE_MAX_PENDING_PER_TENANT == MEMORY_WRITE_MAX_PENDING
     tokens = [_token() for _ in range(MEMORY_WRITE_MAX_PENDING)]
     overflow_token = _token()
-    memory_env.llm.hold()
+    memory_env.embedder.hold()
 
     queued = [
         _queue_success_labelled(
@@ -423,19 +420,19 @@ async def test_background_writes_reach_the_model_at_the_bounded_concurrency(
         )
         for i, token in enumerate(tokens)
     ]
-    memory_env.llm.wait_in_flight(MEMORY_WRITE_CONCURRENCY)
+    memory_env.embedder.wait_in_flight(MEMORY_WRITE_CONCURRENCY)
     with caplog.at_level(logging.WARNING):
         overflow = _queue_success_labelled(memory_env, overflow_token, "bgmem:t4")
-    # Every write is queued and the model is held: nothing more may start.
+    # Every write is queued and the embedder is held: nothing more may start.
     time.sleep(1.0)
-    in_flight_while_held = memory_env.llm.in_flight
-    memory_env.llm.release()
+    in_flight_while_held = memory_env.embedder.in_flight
+    memory_env.embedder.release()
     drained = await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S)
 
     assert queued == [True] * MEMORY_WRITE_MAX_PENDING
     assert overflow is False
     assert in_flight_while_held == MEMORY_WRITE_CONCURRENCY
-    assert memory_env.llm.max_in_flight == MEMORY_WRITE_CONCURRENCY
+    assert memory_env.embedder.max_in_flight == MEMORY_WRITE_CONCURRENCY
     dropped = [
         r.getMessage()
         for r in caplog.records
@@ -445,31 +442,31 @@ async def test_background_writes_reach_the_model_at_the_bounded_concurrency(
     assert "bgmem:t4" in dropped[0]
     assert memory_env.agent_name in dropped[0]
     assert drained is True
-    expected = sorted(f"{token} answered" for token in tokens)
+    expected = sorted(_filing_success(token) for token in tokens)
     assert _stored_eventually(memory_env, tokens, expected) == expected
     assert _stored(memory_env, [overflow_token]) == []
 
 
 @pytest.mark.asyncio
-async def test_a_hung_model_times_out_and_frees_the_writers_for_queued_writes(
-    memory_env_with_short_model_timeout, caplog
+async def test_a_hung_embedder_times_out_and_frees_the_writers_for_queued_writes(
+    memory_env_with_short_embed_timeout, caplog
 ):
-    """Both writers' calls hang at the model; each times out, is logged, and
-    frees its writer, so the write queued behind them reaches the model while
-    the hung calls are still open."""
-    env = memory_env_with_short_model_timeout
+    """Both writers' embeds hang at the embedder; each times out, is logged,
+    and frees its writer, so the write queued behind them reaches the embedder
+    while the hung calls are still open."""
+    env = memory_env_with_short_embed_timeout
     tokens = [_token() for _ in range(MEMORY_WRITE_CONCURRENCY + 1)]
-    env.llm.hold()
+    env.embedder.hold()
 
     with caplog.at_level(logging.ERROR):
         for token in tokens:
             assert _queue_success(env, token) is True
         try:
-            env.llm.wait_requests(
-                MEMORY_WRITE_CONCURRENCY + 1, timeout=10 * SHORT_MODEL_TIMEOUT_S
+            env.embedder.wait_requests(
+                MEMORY_WRITE_CONCURRENCY + 1, timeout=10 * SHORT_EMBED_TIMEOUT_S
             )
         finally:
-            env.llm.release()
+            env.embedder.release()
         drained = await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S)
 
     assert drained is True
@@ -482,8 +479,8 @@ async def test_a_hung_model_times_out_and_frees_the_writers_for_queued_writes(
     ]
     assert len(timed_out) == MEMORY_WRITE_CONCURRENCY
     assert all(env.agent_name in message for message in timed_out)
-    assert _stored_eventually(env, [tokens[-1]], [f"{tokens[-1]} answered"]) == [
-        f"{tokens[-1]} answered"
+    assert _stored_eventually(env, [tokens[-1]], [_filing_success(tokens[-1])]) == [
+        _filing_success(tokens[-1])
     ]
     assert _stored(env, tokens[:-1]) == []
 
@@ -493,16 +490,16 @@ async def test_shutdown_drain_logs_the_writes_still_pending_at_its_budget(
     memory_env, caplog
 ):
     tokens = [_token() for _ in range(MEMORY_WRITE_CONCURRENCY + 1)]
-    memory_env.llm.hold()
+    memory_env.embedder.hold()
     for token in tokens:
         assert _queue_success(memory_env, token) is True
-    memory_env.llm.wait_in_flight(MEMORY_WRITE_CONCURRENCY)
+    memory_env.embedder.wait_in_flight(MEMORY_WRITE_CONCURRENCY)
 
     with caplog.at_level(logging.WARNING):
         started = time.monotonic()
         drained_at_budget = await drain_background_memory_writes(1.0)
         drain_elapsed = time.monotonic() - started
-    memory_env.llm.release()
+    memory_env.embedder.release()
     drained_after_release = await drain_background_memory_writes(
         MEMORY_WRITE_DRAIN_TIMEOUT_S
     )
@@ -518,9 +515,11 @@ async def test_shutdown_drain_logs_the_writes_still_pending_at_its_budget(
     label = f"{MEMORY_TENANT_ID}/{memory_env.agent_name}"
     assert report[0].count(label) == len(tokens)
     assert drained_after_release is True
-    # The writes already at the model land; the one still queued at the
+    # The writes already at the embedder land; the one still queued at the
     # budget was cancelled and is named in the report instead.
-    landed = sorted(f"{token} answered" for token in tokens[:MEMORY_WRITE_CONCURRENCY])
+    landed = sorted(
+        _filing_success(token) for token in tokens[:MEMORY_WRITE_CONCURRENCY]
+    )
     assert _stored_eventually(memory_env, tokens, landed) == landed
 
 
@@ -536,8 +535,8 @@ async def shared_search_agent(shared_memory_vespa, shared_denseon):
     each request binds its tenant's memory on it. Memory is real Mem0 over
     real Vespa + DenseOn; only the video search backend is stubbed."""
     assert await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S) is True
-    llm = _ControlledLLM()
-    llm.thread.start()
+    embedder = _ControlledEmbedder(shared_denseon)
+    embedder.thread.start()
     Mem0MemoryManager._instances.clear()
     agent_name = f"bg_shared_{uuid.uuid4().hex[:8]}"
     agent = _memoryless(SearchAgent)
@@ -554,8 +553,7 @@ async def shared_search_agent(shared_memory_vespa, shared_denseon):
             agent,
             tenant_id=tenant_id,
             shared_memory_vespa=shared_memory_vespa,
-            shared_denseon=shared_denseon,
-            llm=llm,
+            embedder=embedder,
             agent_name=agent_name,
         )
 
@@ -567,8 +565,8 @@ async def shared_search_agent(shared_memory_vespa, shared_denseon):
             Mem0MemoryManager(tenant_id=tenant_id).clear_agent_memory(
                 tenant_id=tenant_id, agent_name=agent_name
             )
-        llm.server.shutdown()
-        llm.server.server_close()
+        embedder.server.shutdown()
+        embedder.server.server_close()
         Mem0MemoryManager._instances.clear()
 
 
@@ -641,7 +639,14 @@ async def test_a_queued_write_lands_in_its_tenant_store_after_another_tenant_reb
         release_blockers.set()
     assert await drain_background_memory_writes(MEMORY_WRITE_DRAIN_TIMEOUT_S) is True
 
-    expected = [(MEMORY_TENANT_ID, f"{token} answered")]
+    expected = [
+        (
+            MEMORY_TENANT_ID,
+            f"SUCCESS - Successfully answered: filing {token}. The answer was: "
+            "{'result_count': 1, 'top_result': {'id': 'd1', 'score': 0.9, "
+            "'title': 'd1'}}",
+        )
+    ]
     assert [r["id"] for r in results] == ["d1"]
     assert (
         _store_rows_eventually(MEMORY_TENANT_ID, env.agent_name, token, expected)
@@ -681,8 +686,8 @@ async def test_concurrent_synchronous_writes_on_a_shared_agent_keep_their_tenant
     )
 
     assert written == [True, True]
-    expected_a = [(MEMORY_TENANT_ID, f"{token_a} answered")]
-    expected_b = [(MEM0_ROUNDTRIP_TENANT_ID, f"{token_b} answered")]
+    expected_a = [(MEMORY_TENANT_ID, _filing_success(token_a))]
+    expected_b = [(MEM0_ROUNDTRIP_TENANT_ID, _filing_success(token_b))]
     assert (
         _store_rows_eventually(MEMORY_TENANT_ID, env.agent_name, token_a, expected_a)
         == expected_a

@@ -26,10 +26,10 @@ Cogniverse consists of **12 independent packages** organized in a **layered arch
 
 | Package | Description | Dependencies |
 |---------|-------------|--------------|
-| **cogniverse-core** | Business logic and system configuration | cogniverse-foundation, cogniverse-sdk, cogniverse-evaluation |
-| **cogniverse-agents** | Agent implementations | cogniverse-sdk, cogniverse-core, cogniverse-synthetic |
+| **cogniverse-core** | Business logic and system configuration | cogniverse-foundation, cogniverse-sdk |
+| **cogniverse-agents** | Agent implementations | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-evaluation |
 | **cogniverse-vespa** | Vespa backend integration | cogniverse-sdk, cogniverse-core |
-| **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-core, cogniverse-synthetic (agents/vespa optional) |
+| **cogniverse-runtime** | FastAPI server runtime | cogniverse-sdk, cogniverse-foundation, cogniverse-core, cogniverse-synthetic, cogniverse-vespa, cogniverse-agents, cogniverse-evaluation, cogniverse-telemetry-phoenix |
 
 ### Other Packages
 
@@ -67,7 +67,7 @@ flowchart LR
 
 **Publishing Scripts Handle the Release Set**
 
-Pushing a `v*` tag drives CI, which builds + publishes these packages (`build_packages.sh` / `publish_packages.sh`); hatch-vcs stamps each from the tag. `build_packages.sh` builds them together with every internal package they require — the release set, in dependency order: sdk, foundation, core, evaluation, synthetic, vespa, agents, telemetry-phoenix, runtime.
+Pushing a `v*` tag drives CI, which builds + publishes these packages (`build_packages.sh` / `publish_packages.sh`); hatch-vcs stamps each from the tag. `build_packages.sh` builds them together with every internal package they require — the release set, in dependency order: sdk, foundation, core, evaluation, vespa, synthetic, agents, telemetry-phoenix, runtime.
 
 **Note:** `publish_packages.sh` uploads exactly the artifacts listed in `dist/BUILD_MANIFEST.json` — the whole release set, sdk through runtime. finetuning, cli and messaging are not built or published by the scripts.
 
@@ -109,8 +109,8 @@ libs/
 ├── finetuning/              # cogniverse-finetuning
 ├── APPLICATION LAYER
 ├── runtime/                 # cogniverse-runtime
-├── cli/                     # cogniverse-cli (standalone, no cogniverse deps)
-└── messaging/               # cogniverse-messaging (standalone, no cogniverse deps)
+├── cli/                     # cogniverse-cli (depends on foundation, agents)
+└── messaging/               # cogniverse-messaging (depends on cogniverse-foundation only)
 ```
 
 **Key File: `pyproject.toml` (Foundation Layer Example)**
@@ -176,10 +176,10 @@ dependencies = [
 # these — install only for offline dev / local-path tests.
 torch-local = [
     "torch==2.8.0",
-    "transformers==4.56.2",
-    "colpali-engine==0.3.13",
-    "sentence-transformers==5.1.1",
-    "gliner==0.2.26",
+    "transformers==5.3.0",
+    "colpali-engine==0.3.18",
+    "sentence-transformers==5.3.0",
+    "gliner==0.2.30",
 ]
 
 [tool.uv.sources]
@@ -330,11 +330,8 @@ which builds and publishes everything at `0.2.0`:
 Each release image also gets an **SBOM + build provenance** attached and is
 **signed** (keyless cosign / Sigstore) in the same job, so consumers can scan
 and verify it. For **air-gapped** clusters, `mirror-third-party.yml`
-(`workflow_dispatch`) copies the third-party images (vespa/phoenix/ollama/redis/
-minio/vllm/envoy/…) — enumerated from a chart render — into a registry you name.
-
-> The old `scripts/version_bump.py` (rewriting a hardcoded `version` in every
-> file) is superseded — the version lives in git, not in the files.
+(`workflow_dispatch`) copies the third-party images (vespa/phoenix/redis/minio/
+vllm/envoy/…) — enumerated from a chart render — into a registry you name.
 
 ### Image tags: release vs. dev
 

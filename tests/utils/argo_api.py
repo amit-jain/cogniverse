@@ -12,6 +12,7 @@ import json
 import os
 import socket
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -209,3 +210,47 @@ def set_workflow_status(kubeconfig, name: str, status: dict) -> None:
         json.dumps({"status": status}),
     )
     assert patched.returncode == 0, patched.stderr
+
+
+class StoppedWorkflowEnder:
+    """Ends each Workflow Argo was told to stop, as the workflow controller
+    does once a stopped run's exit handler is done: the phase becomes
+    ``Failed``. A name in ``held`` stays as it is, a run whose exit handler
+    is still running."""
+
+    FINISHED = frozenset({"Succeeded", "Failed", "Error"})
+
+    def __init__(self, kubeconfig) -> None:
+        self.kubeconfig = kubeconfig
+        self.held: set[str] = set()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(0.3):
+            listed = _kubectl(
+                self.kubeconfig, "get", "workflows", "-n", "cogniverse", "-o", "json"
+            )
+            if listed.returncode != 0:
+                continue
+            for item in json.loads(listed.stdout)["items"]:
+                name = item["metadata"]["name"]
+                phase = (item.get("status") or {}).get("phase")
+                if (
+                    (item.get("spec") or {}).get("shutdown")
+                    and phase not in self.FINISHED
+                    and name not in self.held
+                ):
+                    set_workflow_status(
+                        self.kubeconfig,
+                        name,
+                        {"phase": "Failed", "message": "Stopped with strategy 'Stop'"},
+                    )
+
+    def __enter__(self) -> "StoppedWorkflowEnder":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join(timeout=10)

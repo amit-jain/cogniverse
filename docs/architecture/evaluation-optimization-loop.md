@@ -235,7 +235,7 @@ Every `--mode` value `python -m cogniverse_runtime.optimization_cli` accepts:
 |---|---|
 | `cleanup` | Daily cleanup workflow: memory + logs + temp files + config vacuum |
 | `monthly-reports` | Generates the monthly usage + performance report |
-| `triggered` | Compiles DSPy modules for `--agents` from a scored `--trigger-dataset`; runs `StrategyLearner` afterward |
+| `triggered` | Compiles DSPy modules for `--agents` from a scored `--trigger-dataset`, and gives the answer writer worked examples from its recorded answers; runs `StrategyLearner` afterward |
 | `simba` | Compiles `QueryEnhancementAgent`'s module from a scored trigger dataset (name is historical — still uses `BootstrapFewShot`) |
 | `workflow` | Compiles orchestration workflow strategies via `WorkflowIntelligence` |
 | `gateway-thresholds` | Recalibrates `fast_path_confidence_threshold` / `gliner_threshold` from `cogniverse.gateway` spans |
@@ -485,7 +485,7 @@ compiled module still runs on the agent's regular (smaller/faster) LM in product
 
 Trigger thresholds live in `AutomationRulesConfig` (`cogniverse_agents.routing.config`),
 consumed by the annotation cycles in `quality_monitor_cli`, and
-`QualityMonitor.QualityThresholds` (`cogniverse_evaluation.quality_monitor`), consumed by
+`QualityMonitor.QualityThresholds` (`cogniverse_runtime.quality_monitor`), consumed by
 the quality-monitor Deployment — not by a live in-process RL loop:
 
 | Config | Field | Default | Meaning |
@@ -498,9 +498,11 @@ the quality-monitor Deployment — not by a live in-process RL loop:
 | `OptimizationTriggersConfig` | `enable_reflective_recompile` | True | Recompile an all-failure agent (empty positives trainset) with `dspy.GEPA` reflective prompt evolution instead of skipping; on for the three servable agents |
 | `OptimizationTriggersConfig` | `min_reflective_failures` | 10 | Minimum rows in the post-split GEPA trainset (not the raw failing-row count) before a reflective recompile runs |
 | `OptimizationTriggersConfig` | `reflective_max_metric_calls` | 60 | GEPA metric-call budget cap for a reflective recompile |
+| `OptimizationTriggersConfig` | `cited_answer_accept_floor` | 0.95 | Share of written answers the citation check must accept; below it the quality monitor flags the answer writer `OPTIMIZE`; in (0, 1] |
 | `FeedbackConfig` | `min_annotations_for_update` | 10 | Minimum new annotations in a polling cycle before triggering an optimizer update |
 | `QualityThresholds` | `golden_mrr_drop_pct` | 0.10 | Golden-set MRR drop that flags `OPTIMIZE` |
 | `QualityThresholds` | `live_score_floor` | 0.5 | Live-traffic LLM-judge score floor that flags `OPTIMIZE` |
+| `QualityThresholds` | `cited_answer_accept_floor` | 0.95 | Floor on the answer writer's live score, set from the `OptimizationTriggersConfig` value of the same name |
 | `QualityThresholds` | `min_samples_for_verdict` | 10 | Minimum live samples before a verdict is issued for an agent |
 
 Each batch optimization run (see the diagram above) builds a `dspy.Example` trainset from
@@ -520,6 +522,14 @@ per-request overlay serves it on the next dispatch. A losing candidate never tou
 traffic; it is recorded in the experiments ledger with `promoted=False` and a
 `rejection_reason`. Every version is snapshotted, so `--mode rollback` restores a prior
 one, and operators can still stage a manual canary via `promote_to_canary`.
+
+For the answer writer `--mode triggered` compiles nothing: it picks worked examples from the
+writer's own accepted answers (up to two of each answer shape, each reduced to the items it cites),
+fills the shapes still short from the writer's rewrites of rejected answers, cuts them to what fits
+the window the writer is served on, and promotes the writer carrying them through the same gate.
+Its probes are held-out accepted answers (the candidate must still be accepted and still answer)
+and held-out rejected ones (the candidate must be accepted without repeating the rejected
+sentence). Every call runs on the LM that serves the writer.
 
 **Reflective recompile for all-failure agents.** An agent whose scored rows are all failures has an
 empty positives trainset, so `BootstrapFewShot` (which imitates good exemplars) has nothing to compile.
@@ -633,7 +643,7 @@ and `AnnotationStorage` — plus two scheduled cycles in
   a loop inside the quality-monitor Deployment): identifies spans needing review per agent
   type, drops already-annotated spans, caps at
   `optimization_triggers.max_annotations_per_cycle`, and POSTs the worklist to the
-  runtime's `POST /agents/annotations/queue/enqueue`. The "already-annotated" check
+  tenant's queue, `POST /agents/annotations/queue/enqueue?tenant_id=<tenant>`. The "already-annotated" check
   (`AnnotationStorage.query_annotated_spans`) needs the tenant project's spans
   regardless of agent type, so `run_annotation_cycle` fetches that window once via
   `AnnotationStorage.fetch_project_spans` and passes the shared frame into every
@@ -644,7 +654,8 @@ and `AnnotationStorage` — plus two scheduled cycles in
   spans alone, by id in batches of 200. Enqueue timestamps must include an
   ISO-8601 timezone offset; the queue normalizes them to UTC and records assignment,
   deadline, and completion timestamps in UTC.
-- Reviewers work the queue over REST (`assign` / `complete`) or the web client;
+- Reviewers work a tenant's queue over REST (`assign` / `complete`, each naming the
+  tenant) or the web client;
   completion claims the request, persists the label durably, and only then marks it
   completed, so a telemetry outage leaves the item open for retry instead of losing the
   label, and of concurrent completions exactly one writes a label.
@@ -670,7 +681,7 @@ sequenceDiagram
     AA->>AA: _classify_routing_outcome + _needs_annotation<br/>(confidence_threshold=0.6, very_low_confidence=0.3,<br/>boundary 0.6-0.75)
     Note over AA: Priority: HIGH (very low confidence /<br/>failure), MEDIUM (ambiguous),<br/>LOW (edge cases)
 
-    AA->>Q: enqueue_batch(requests)
+    AA->>Q: for_tenant(tenant).enqueue_batch(requests)
     Note over Q: SLA deadline by priority:<br/>HIGH=4h, MEDIUM=24h, LOW=72h
 
     AA->>LLM: annotate(request)  [temperature=0.3]
@@ -854,7 +865,7 @@ stored in `output.value` at write time.
 
 ## Continuous Quality Monitoring
 
-The Quality Monitor (`cogniverse_evaluation.quality_monitor.QualityMonitor`) runs in its own Deployment (`cogniverse-quality-monitor`) and reaches the runtime over its Service DNS name, so a monitor crash never drops the runtime Service endpoints. It applies two independent evaluation strategies on a schedule and triggers Argo optimization workflows when quality falls below threshold.
+The Quality Monitor (`cogniverse_runtime.quality_monitor.QualityMonitor`) runs in its own Deployment (`cogniverse-quality-monitor`) and reaches the runtime over its Service DNS name, so a monitor crash never drops the runtime Service endpoints. It applies two independent evaluation strategies on a schedule and triggers Argo optimization workflows when quality falls below threshold.
 
 ### Dual Evaluation Strategy
 
@@ -894,8 +905,8 @@ flowchart TD
     style SKIP fill:#b0bec5,stroke:#546e7a,color:#000
 ```
 
-- **Golden set evaluation**: runs curated queries against the runtime API, scores with IR metrics (MRR, NDCG@K, Precision@5). When MRR improves, the baseline is updated in Phoenix. Verdict flips to `OPTIMIZE` when MRR drops ≥ `golden_mrr_drop_pct` (10%) from the stored baseline.
-- **Live traffic evaluation**: samples recent spans from Phoenix (default: 20 per agent, `min_samples_for_verdict`=10 required before a verdict is issued), uses an LLM judge to assess quality. Verdict flips to `OPTIMIZE` when a per-agent score falls below `live_score_floor` (0.5) or degrades more than `golden_mrr_drop_pct` (10%) from that agent's baseline.
+- **Golden set evaluation**: runs curated queries against the runtime API, scores with IR metrics (MRR, NDCG@K, Precision@5). When MRR improves, the baseline is updated in Phoenix. Each row names its modality (searched on the tenant's default profile for it) and its set; MRR, nDCG and P@5 are kept per set. Verdict flips to `OPTIMIZE` when the overall MRR or any one set's MRR drops ≥ `golden_mrr_drop_pct` (10%) from the stored baseline.
+- **Live traffic evaluation**: samples recent spans from Phoenix (default: 20 per agent, `min_samples_for_verdict`=10 required before a verdict is issued), uses an LLM judge to assess quality. Verdict flips to `OPTIMIZE` when a per-agent score falls below `live_score_floor` (0.5) or degrades more than `golden_mrr_drop_pct` (10%) from that agent's baseline. The answer writer is not judged: every `cogniverse.cited_answer` span in the window is scored from its recorded `check` (1.0 accepted, 0.0 rejected), and its verdict flips to `OPTIMIZE` when the accepted share falls below `cited_answer_accept_floor` (0.95). Its accepted answers are the trigger dataset's high-scoring rows and its rejected answers the low-scoring rows, each with the request, the items the writer read and what it wrote.
 - **XGBoost `TrainingDecisionModel`**, once trained, then runs on every verdict (not only `OPTIMIZE` ones) and can move it either direction: override a naive `OPTIMIZE` down to `SKIP` when expected improvement is too low, or upgrade a naive `SKIP` up to `OPTIMIZE` when data volume/staleness signals warrant it. While it is untrained the threshold verdicts stand: whether there is enough data to train is each optimizer's population floor (lookback spans plus approved synthetic data), not a live-sample count.
 
 The monitor also **grows the golden set** by promoting high-scoring live queries (score ≥ 0.8) into the curated evaluation dataset.

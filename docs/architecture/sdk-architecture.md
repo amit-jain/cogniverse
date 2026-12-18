@@ -365,7 +365,7 @@ cogniverse_synthetic/
 ```text
 cogniverse_agents/
 ├── __init__.py
-├── *_agent*.py         # 23 agent implementations at package root (see Agent Catalog below)
+├── *_agent*.py         # 25 agent entries; code_search_agent and wiki_search_agent are SearchAgent instances at package root (see Agent Catalog below)
 ├── memory_aware_mixin.py, graph_bindable.py, adapter_loader.py, workflow_types.py, deep_synthesis_workflow.py
 ├── approval/           # Human-in-the-loop approval workflow (human_approval_agent, orchestrator)
 ├── graph/              # Knowledge-graph extraction (claim/entity/face/code extractors, GraphManager)
@@ -385,7 +385,7 @@ cogniverse_agents/
 
 > See `libs/agents/pyproject.toml` - Depends on: cogniverse-sdk, cogniverse-core, cogniverse-synthetic
 
-#### Agent Catalog (23 agents)
+#### Agent Catalog (25 agents)
 
 All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.base`. Ports below are the effective `agents.<name>.url` values in `configs/config.json`; several code-level `__init__` defaults differ from the deployed port and are overridden by config at startup.
 
@@ -393,6 +393,8 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.base
 |---|---|---|---|---|
 | Search & Analysis | `search_agent` | 8002 | yes | Multi-modal Vespa retrieval (video/image/text/audio/document) with DSPy query rewriting and RRF ensemble fusion |
 | Search & Analysis | `text_analysis_agent` | 8003 | yes | Runtime-configurable DSPy sentiment/summary/entity analysis with per-tenant persisted config |
+| Search & Analysis | `code_search_agent` | 8002 | yes | Searches the tenant's code files for the functions, classes and settings the query asks about, with the tenant's default code profile (`code_lateon_mv`); a `SearchAgent` instance |
+| Search & Analysis | `wiki_search_agent` | 8002 | yes | Searches the tenant's wiki pages for the decisions, plans and summaries the query asks about, with the tenant's default wiki profile (`wiki_semantic`); a `SearchAgent` instance |
 | Search & Analysis | `image_search_agent` | 8006 | yes | ColPali multi-vector image similarity search, semantic/hybrid modes, image-to-image lookup |
 | Search & Analysis | `audio_analysis_agent` | 8007 | yes | Whisper transcription + Vespa audio search (transcript/acoustic/hybrid modes) |
 | Search & Analysis | `document_agent` | 8008 | yes | Dual-strategy document search: ColPali visual, ColBERT/BM25 text, or hybrid |
@@ -419,7 +421,7 @@ All agents subclass `A2AAgent` (or its mixins) from `cogniverse_core.agents.base
 
 #### Key Responsibilities
 
-- **Agent Implementations**: 23 A2A agents across Search & Analysis, Generation & Routing, Research & Coding, Knowledge-Graph & Reasoning, and Multi-Tenant & Federation groups (see Agent Catalog above)
+- **Agent Implementations**: 25 A2A agents across Search & Analysis, Generation & Routing, Research & Coding, Knowledge-Graph & Reasoning, and Multi-Tenant & Federation groups (see Agent Catalog above)
 - **Query Processing**: Modality detection, entity extraction with GLiNER, query enhancement
 - **Search Enhancement**: Multi-modal, hybrid, and learned reranking with relevance scoring
 - **Optimization**: DSPy agent optimization with local and Modal GPU providers
@@ -678,6 +680,7 @@ flowchart TD
     synthetic --> sdk
     synthetic --> foundation
     synthetic --> core
+    synthetic --> vespa
 
     %% Implementation Layer dependencies
     agents --> sdk
@@ -690,7 +693,7 @@ flowchart TD
     runtime --> sdk
     runtime --> core
     runtime --> synthetic
-    runtime -.-> vespa
+    runtime --> vespa
     runtime --> agents
     runtime --> phoenix
     finetuning --> sdk
@@ -721,7 +724,7 @@ flowchart TD
 - **Synthetic depends on SDK + Foundation + Core**: consumed by agents (Implementation) and finetuning (Application) layers
 - **Implementation Layer depends on Core**: Agents and Vespa build on Core
 - **Application Layer depends on lower layers**: Runtime depends on SDK + Core + Agents + Synthetic + Telemetry-Phoenix (with optional Vespa); Finetuning depends on SDK + Core + Foundation + Agents + Synthetic
-- **Messaging and CLI have no internal workspace dependencies**: `cogniverse-messaging` and `cogniverse-cli` declare zero `cogniverse-*` packages in `pyproject.toml` — they talk to `cogniverse-runtime` only over HTTP, not via direct import
+- **Messaging and CLI talk to the runtime over HTTP**: `cogniverse-messaging` declares only `cogniverse-foundation`; `cogniverse-cli` declares `cogniverse-foundation` and `cogniverse-agents`, whose graph extractors `cogniverse index` runs locally
 - **No Circular Dependencies**: Clean layered hierarchy with dependencies flowing upward
 - **Optional Dependencies**: Runtime can work without Vespa; agents is required because mounted routers import it when the application starts
 - **Workspace References**: Packages reference each other via `{ workspace = true }`
@@ -755,8 +758,8 @@ Heavy ML dependencies are declared in **root** `pyproject.toml` for shared insta
 [project]
 dependencies = [
     "torch==2.8.0",
-    "transformers==4.56.2",
-    "colpali-engine==0.3.13",
+    "transformers==5.3.0",
+    "colpali-engine==0.3.18",
     # ... shared across all packages
 ]
 ```

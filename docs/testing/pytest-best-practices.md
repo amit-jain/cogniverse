@@ -122,10 +122,9 @@ uv run pytest -m "not slow"
 
 # Run tests declaring an exact inference service
 uv run pytest -m requires_inference
-uv run pytest -m requires_ollama
 
-# Skip tests requiring Ollama (for CI)
-uv run pytest -m "not requires_ollama"
+# Skip tests requiring the test LM
+uv run pytest -m "not requires_lm"
 ```
 
 ### Available Markers
@@ -138,8 +137,7 @@ markers =
     unit: Unit tests for individual components
     integration: Integration tests with multiple components
     slow: Slow tests that take significant time
-    requires_ollama: Tests that require Ollama to be running
-    requires_lm: Tests that require the configured test LM endpoint
+    requires_lm: Tests that require the configured test LM endpoint (probed at runtime)
     requires_gliner: Tests that require GLiNER models
     phoenix: Tests requiring Phoenix
     inspect: Tests requiring Inspect AI
@@ -151,9 +149,11 @@ markers =
     ingestion: Tests for ingestion pipeline
     requires_vespa: Tests that require Vespa backend to be running
     no_shared_vespa: Integration modules that own a non-Vespa boundary
+    no_shared_memory_vespa: Agent integration modules that own a non-Vespa boundary
     requires_docker: Tests that require Docker
     requires_gpu: Tests that require GPU availability
     requires_whisper: Tests that require Whisper models
+    requires_telegram_bot: Tests that require live Telegram bot credentials
     requires_teacher_model: Tests that scale up the vllm-llm-teacher pod (long-running, off by default)
     requires_optimizer_data: Tests that exercise non-router optimizers (workflow / modality / xgboost) end-to-end against the live cluster (slow, off by default)
     requires_cv2: Tests that require OpenCV
@@ -166,6 +166,7 @@ markers =
     browser: Browser-based E2E tests requiring Playwright
     system: System-level end-to-end tests with full infrastructure
     telemetry: Tests for telemetry and observability system
+    isolated_install: Each workspace package installed alone with its declared dependencies (fresh virtualenv per package; own CI job)
 ```
 
 Exact inference markers are registered by `tests/fixtures/inference.py`, not
@@ -216,7 +217,7 @@ class TestSchemaRegistryDeployment:
 
 - Complete in under 2 minutes
 
-- No external API calls (Ollama, OpenAI, etc.)
+- No LM or other external API calls
 
 - Can use Docker containers (Vespa, Phoenix)
 
@@ -290,9 +291,8 @@ immediately for any ColQwen3/Tomoro model name, directing callers to
 
 ```text
 ColQwen3/Tomoro models are remote-only — serve via vLLM and set
-inference_service_url (profile inference_services.embedding). Local
-in-process loading is unsupported (requires transformers>=4.57, blocked
-by the pylate cap).
+inference_service_url (profile inference_services.embedding). They have
+no in-process loader.
 ```
 
 Tests marked `requires_inference("vllm_colpali")` therefore exercise ColPali
@@ -425,7 +425,7 @@ def test_agents_depends_on_foundation_and_core():
         telemetry_config=telemetry_config,
         llm_config=LLMEndpointConfig(
             model="openai/google/gemma-4-e4b-it",
-            api_base="http://localhost:11434/v1",
+            api_base="http://localhost:29010/v1",
         ),
     )
 
@@ -469,63 +469,50 @@ def test_layered_architecture_dependencies():
 
 **Test Tenant-Specific Configuration:**
 ```python
-# tests/test_tenant_isolation.py
+# tests/backends/unit/test_backend_config.py
+# (TestConfigManagerBackendMethods.test_tenant_isolation)
 import pytest
-from cogniverse_agents.search_agent import SearchAgent, SearchAgentDeps
 
-def test_tenant_config_isolation():
-    """Verify tenant IDs are distinct — isolation is enforced per-operation."""
-    # Tenant IDs are plain strings passed to operations (search, schema deploy,
-    # memory add). SystemConfig does not carry a tenant_id field; the backend
-    # URL/port are shared across tenants in the same deployment.
-    tenant_a = "acme_corp"
-    tenant_b = "globex_inc"
+from cogniverse_foundation.config.unified_config import BackendProfileConfig
 
-    assert tenant_a != tenant_b
 
-def test_tenant_schema_naming():
-    """Verify tenant schemas use correct naming convention"""
-    from cogniverse_foundation.config.utils import create_default_config_manager
-    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
-    from pathlib import Path
+class TestConfigManagerBackendMethods:
+    @pytest.fixture
+    def config_manager(self, config_manager_memory):
+        """ConfigManager over an in-memory store (tests/conftest.py)."""
+        return config_manager_memory
 
-    config_manager = create_default_config_manager()
-    schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
-    agent = SearchAgent(
-        deps=SearchAgentDeps(profile="video_colpali_smol500_mv_frame"),
-        config_manager=config_manager,
-        schema_loader=schema_loader,
-    )
+    def test_tenant_isolation(self, config_manager):
+        """The same profile name resolves per tenant."""
+        profile_a = BackendProfileConfig(
+            profile_name="shared_profile", schema_name="schema_a"
+        )
+        profile_b = BackendProfileConfig(
+            profile_name="shared_profile", schema_name="schema_b"
+        )
 
-    # Agent's search service should target tenant-specific schema
-    # tenant_id is per-request on search_by_text()
-    results = agent.search_by_text(
-        query="test",
-        tenant_id="acme_corp",
-        top_k=5,
-    )
+        config_manager.add_backend_profile(profile_a, tenant_id="tenant_a")
+        config_manager.add_backend_profile(profile_b, tenant_id="tenant_b")
 
-def test_tenant_phoenix_project_isolation():
-    """Verify Phoenix projects can be registered per-tenant"""
-    from cogniverse_foundation.telemetry.manager import TelemetryManager
+        retrieved_a = config_manager.get_backend_profile(
+            "shared_profile", tenant_id="tenant_a"
+        )
+        retrieved_b = config_manager.get_backend_profile(
+            "shared_profile", tenant_id="tenant_b"
+        )
 
-    # TelemetryManager is a singleton, configure per-tenant projects
-    telemetry = TelemetryManager()
-
-    # Register tenant-specific projects
-    telemetry.register_project(tenant_id="acme_corp", project_name="acme-project")
-    telemetry.register_project(tenant_id="globex_inc", project_name="globex-project")
-
-    # Verify registration succeeded (projects are stored internally)
-    # Actual project isolation is enforced when creating spans
-    assert telemetry is not None
+        assert retrieved_a.schema_name == "schema_a"
+        assert retrieved_b.schema_name == "schema_b"
 ```
 
 ### Multi-Tenant Data Isolation
 
 **Test Cross-Tenant Data Boundaries:**
 ```python
-# tests/integration/test_multi_tenant_isolation.py
+# Real tests: tests/e2e/test_multiprofile_and_isolation_e2e.py
+# (TestCrossTenantIsolation) and
+# tests/memory/integration/test_mem0_vespa_integration.py
+# (test_multi_tenant_isolation)
 import pytest
 from cogniverse_foundation.config.unified_config import SystemConfig
 from cogniverse_runtime.ingestion.pipeline import VideoIngestionPipeline
@@ -584,8 +571,8 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
         backend_port=8080,
         llm_model="openai/google/gemma-4-e4b-it",
         embedding_model="lightonai/DenseOn",
-        llm_base_url="http://localhost:11434",
-        embedder_base_url="http://localhost:11434",
+        llm_base_url="http://localhost:29010",
+        embedder_base_url="http://localhost:29006",
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
@@ -596,8 +583,8 @@ def test_tenant_memory_isolation(config_manager, schema_loader):
         backend_port=8080,
         llm_model="openai/google/gemma-4-e4b-it",
         embedding_model="lightonai/DenseOn",
-        llm_base_url="http://localhost:11434",
-        embedder_base_url="http://localhost:11434",
+        llm_base_url="http://localhost:29010",
+        embedder_base_url="http://localhost:29006",
         config_manager=config_manager,
         schema_loader=schema_loader,
     )
@@ -666,7 +653,7 @@ def tenant_agent():
         telemetry_config=TelemetryConfig(),
         llm_config=LLMEndpointConfig(
             model="openai/google/gemma-4-e4b-it",
-            api_base="http://localhost:11434/v1",
+            api_base="http://localhost:29010/v1",
         ),
     )
     registry = AgentRegistry(tenant_id="test-tenant", config_manager=config_manager)
@@ -739,14 +726,15 @@ What it does:
 1. Clones `configs/config.json` unchanged into a tmpdir and links its sibling
    `schemas/` directory so relative schema discovery still works.
 2. Sets `COGNIVERSE_CONFIG=<tmpdir>/config.json` for the session.
-3. Tests that request `ensure_host_ollama` then require the production Gemma
-   primary model and, when marked, the distinct teacher model, both served on
-   Modal. The resolver accepts an endpoint only when its authenticated
+3. Tests that request `ensure_served_llms` then require the production Gemma
+   primary model and, when marked, the distinct teacher model, both served by
+   the `cogniverse-e2e` cluster (Modal only when the cluster does not serve
+   one). The resolver accepts an endpoint only when its authenticated
    `/v1/models` lists the exact model and revision, and publishes the verified
    endpoints in a second temporary config. Nothing is started on this host; see
    "Model endpoints" in `docs/testing/TESTING_GUIDE.md`.
 
-Override the Modal lookup via env vars **before pytest starts**:
+Override the endpoint lookup via env vars **before pytest starts**:
 
 ```bash
 INFERENCE_SERVICE_URLS='{"vllm_llm_student":"https://my-gemma.example"}' \

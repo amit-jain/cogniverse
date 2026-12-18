@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.utils.release_memory import quantity_gib
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 
@@ -40,15 +42,16 @@ RESERVED_GIB = {
     "desktop and daemons": 10.0,
     "test containers": 12.0,
     # Pool-allocating pods that declare no fraction, reserved at their
-    # memory limits (2 x 4Gi). See test_pool_pods_declare_a_fraction_or_limit.
-    "pylate pods": 8.0,
-    # CPU-only, but reserved at its limit rather than its request because the
-    # limit is what it may actually take.
-    "gliner": 8.0,
+    # memory limits (3.25Gi + 2Gi). See test_pool_pods_declare_a_fraction_or_limit.
+    "pylate pods": 5.25,
+    # CPU-only, but reserved at their limits rather than their requests
+    # because the limit is what each may actually take.
+    "gliner": 6.0,
+    "gliclass": 4.125,
     "page cache slack": 8.0,
 }
 # Bounded by what is left of system RAM after RESERVED_GIB, not by the nominal
-# pool: 123.46 - 77.5 = 45.96 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
+# pool: 123.46 - 76.875 = 46.585 GiB, and 0.47 * 96 = 45.12 GiB fits inside it.
 MAX_UTILIZATION_SUM = 0.47
 
 pytestmark = pytest.mark.skipif(
@@ -118,8 +121,8 @@ def _rocm_utilizations(*extra: str) -> dict[str, float]:
 def test_reserved_ram_leaves_the_expected_pool_share_for_models():
     reserved = sum(RESERVED_GIB.values())
 
-    assert reserved == 77.5
-    assert round(SYSTEM_RAM_GIB - reserved, 2) == 45.96
+    assert reserved == 76.875
+    assert SYSTEM_RAM_GIB - reserved == pytest.approx(46.585)
     # The ceiling has to be buyable out of what is left after the reservations
     # above, not merely out of the nominal pool.
     assert round(MAX_UTILIZATION_SUM * POOL_GIB, 2) == 45.12
@@ -129,31 +132,31 @@ def test_reserved_ram_leaves_the_expected_pool_share_for_models():
 def test_deployed_rocm_modal_models_fit_the_unified_pool_budget():
     """The configuration this host actually deploys must fit the pool.
 
-    Serving is Modal-backed here, so the two chat models are not resident and
-    only the encoders reserve from the unified pool.
+    Serving is Modal-backed here, so the student and teacher are not resident;
+    the encoders and the pro answer model reserve from the unified pool.
     """
     utilizations = _rocm_utilizations(*MODAL_LLM_VALUES)
 
     assert utilizations == {
-        "vllm_colpali": 0.18,
+        "vllm_llm_pro": 0.17,
         "vllm_omni_embed": 0.08,
         "vllm_asr": 0.04,
         "denseon": 0.05,
     }
 
     total = round(sum(utilizations.values()), 4)
-    assert total == 0.35
+    assert total == 0.34
     assert total <= MAX_UTILIZATION_SUM
-    assert round(total * POOL_GIB, 2) == 33.6
+    assert round(total * POOL_GIB, 2) == 32.64
     # Named headroom: what the budget still has after every model reserves.
-    assert round((MAX_UTILIZATION_SUM - total) * POOL_GIB, 2) == 11.52
+    assert round((MAX_UTILIZATION_SUM - total) * POOL_GIB, 2) == 12.48
 
 
 def test_all_local_serving_exceeds_the_pool_budget_which_is_why_modal_is_default():
     """All-local serving does not fit this host, and the numbers say by how much.
 
     Measured rather than asserted: with the chat models resident the declared
-    fractions sum to 0.77 of a 96 GiB pool -- 73.92 GiB -- against a 45.12 GiB
+    fractions sum to 0.76 of a 96 GiB pool -- 72.96 GiB -- against a 45.12 GiB
     ceiling. Peak GTT during a full run with everything resident measured
     56-59 GiB, and the three hard freezes on this host all began with the
     stack idle at that residency. Modal serving is the resolution; this pins
@@ -162,7 +165,7 @@ def test_all_local_serving_exceeds_the_pool_budget_which_is_why_modal_is_default
     utilizations = _rocm_utilizations()
 
     assert utilizations == {
-        "vllm_colpali": 0.18,
+        "vllm_llm_pro": 0.17,
         "vllm_llm_student": 0.22,
         "vllm_llm_teacher": 0.2,
         "vllm_omni_embed": 0.08,
@@ -171,10 +174,10 @@ def test_all_local_serving_exceeds_the_pool_budget_which_is_why_modal_is_default
     }
 
     total = round(sum(utilizations.values()), 4)
-    assert total == 0.77
+    assert total == 0.76
     assert total > MAX_UTILIZATION_SUM
-    assert round(total * POOL_GIB, 2) == 73.92
-    assert round((total - MAX_UTILIZATION_SUM) * POOL_GIB, 2) == 28.8
+    assert round(total * POOL_GIB, 2) == 72.96
+    assert round((total - MAX_UTILIZATION_SUM) * POOL_GIB, 2) == 27.84
 
 
 def _pool_pods(*extra: str) -> dict[str, dict]:
@@ -218,7 +221,7 @@ def test_pool_pods_declare_a_fraction_or_limit():
     pods = _pool_pods()
 
     assert pods == {
-        "vllm_colpali": {"fraction": 0.18, "limit_gib": 20.0},
+        "vllm_llm_pro": {"fraction": 0.17, "limit_gib": 20.0},
         "vllm_llm_student": {"fraction": 0.22, "limit_gib": 24.0},
         "vllm_llm_teacher": {"fraction": 0.2, "limit_gib": 20.0},
         "vllm_omni_embed": {"fraction": 0.08, "limit_gib": 8.0},
@@ -226,8 +229,8 @@ def test_pool_pods_declare_a_fraction_or_limit():
         "denseon": {"fraction": 0.05, "limit_gib": 4.0},
         # PyTorch services: the caching allocator has no fraction knob, so
         # their declared bound is the memory limit, reserved above.
-        "colbert_pylate": {"fraction": None, "limit_gib": 4.0},
-        "code_colbert_pylate": {"fraction": None, "limit_gib": 4.0},
+        "colbert_pylate": {"fraction": None, "limit_gib": 3.25},
+        "code_colbert_pylate": {"fraction": None, "limit_gib": 2.0},
     }
 
     unbounded = {
@@ -246,10 +249,26 @@ def test_fraction_free_pool_pods_are_reserved_at_their_limits():
     )
 
     assert limit_bounded == ["code_colbert_pylate", "colbert_pylate"]
-    assert sum(pods[name]["limit_gib"] for name in limit_bounded) == 8.0
+    assert sum(pods[name]["limit_gib"] for name in limit_bounded) == 5.25
     # The reserve above must cover them, or they are consuming pool the
     # budget already promised to something else.
-    assert RESERVED_GIB["pylate pods"] == 8.0
+    assert RESERVED_GIB["pylate pods"] == 5.25
+
+
+def test_cpu_inference_services_are_reserved_at_their_rendered_limits():
+    limits = {}
+    for document in _render("--set", "inference.gliclass.enabled=true"):
+        if document.get("kind") != "Deployment":
+            continue
+        component = document["metadata"]["labels"].get(
+            "app.kubernetes.io/component", ""
+        )
+        name = component.removeprefix("inference-")
+        if name in ("gliner", "gliclass"):
+            container = document["spec"]["template"]["spec"]["containers"][0]
+            limits[name] = quantity_gib(container["resources"]["limits"]["memory"])
+
+    assert limits == {name: RESERVED_GIB[name] for name in ("gliner", "gliclass")}
 
 
 def test_budget_guard_rejects_an_unbounded_pool_pod():
@@ -329,3 +348,21 @@ def test_request_bounds_render_as_plain_integers():
     for service, bounds in _pylate_request_limits().items():
         for name, value in bounds.items():
             assert str(int(value)) == value, f"{service}.{name} is not an integer"
+
+
+def test_a_teacher_run_keeps_the_pool_within_the_budget():
+    """While a teacher run holds the teacher, the services it pauses
+    (argo.optimization.teacherRun.pauses) are stopped; what stays resident,
+    teacher included, must fit the same cap as serving."""
+    values = yaml.safe_load((CHART_PATH / "values.yaml").read_text())
+    pauses = set(values["argo"]["optimization"]["teacherRun"]["pauses"])
+    utilizations = _rocm_utilizations()
+
+    running = {k: v for k, v in utilizations.items() if k not in pauses}
+
+    assert running == {
+        "vllm_llm_student": 0.22,
+        "vllm_llm_teacher": 0.2,
+        "denseon": 0.05,
+    }
+    assert round(sum(running.values()), 4) <= MAX_UTILIZATION_SUM

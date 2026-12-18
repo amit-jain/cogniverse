@@ -9,13 +9,17 @@ results" — diverging from ``search_backend``, which raise_for_status()es on 4x
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from cogniverse_agents.audio_analysis_agent import AudioAnalysisAgent
 from cogniverse_agents.document_agent import DocumentAgent
-from cogniverse_agents.image_search_agent import ImageSearchAgent
+from cogniverse_agents.image_search_agent import ImageSearchAgent, ImageSearchDeps
 from cogniverse_agents.search.vespa_query import VespaSearchError
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+from tests.fixtures.shipped_config import shipped_profiles_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -50,7 +54,7 @@ def patch_vespa_400(monkeypatch):
     # so patching the module attribute binds before each call.
     monkeypatch.setattr(
         "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda *a, **k: _Resp400(),
+        lambda endpoint, params, *, timeout_s, correlation_id: _Resp400(),
     )
 
 
@@ -62,15 +66,21 @@ class _Enc:
 
 @pytest.mark.asyncio
 async def test_image_search_raises_on_4xx(patch_vespa_400):
-    agent = ImageSearchAgent.__new__(ImageSearchAgent)
-    agent._tenant_id = "acme:acme"
-    agent._deployed_image_schema = True
-    agent._vespa_endpoint = "http://vespa:8080"
+    agent = ImageSearchAgent(
+        deps=ImageSearchDeps(
+            tenant_id="acme:acme",
+            vespa_endpoint="http://vespa:8080",
+            image_profile="image_colpali_mv",
+            image_schema="image_colpali_mv",
+            deployed_image_schema=True,
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
+        )
+    )
     with pytest.raises(VespaSearchError, match="400"):
         await agent._search_vespa(
             query_embedding=np.zeros((2, 3), dtype=np.float32),
             query_text="q",
-            search_mode="semantic",
+            ranking="float_float",
             limit=5,
         )
 
@@ -82,16 +92,16 @@ async def test_document_text_search_raises_on_4xx(patch_vespa_400, monkeypatch):
     agent = DocumentAgent.__new__(DocumentAgent)
     agent._tenant_id = "acme:acme"
     agent._vespa_endpoint = "http://vespa:8080"
+    agent._encoder_config = shipped_profiles_config()
+    agent._text_profile = "document_text_semantic"
+    agent.schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
     with pytest.raises(VespaSearchError, match="400"):
         await agent._search_text("q", 5)
 
 
 @pytest.mark.asyncio
 async def test_audio_transcript_search_raises_on_4xx(monkeypatch):
-    from pathlib import Path
-
     from cogniverse_agents.audio_analysis_agent import AudioAnalysisDeps
-    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
     from cogniverse_foundation.config.manager import ConfigManager
     from cogniverse_foundation.config.unified_config import SystemConfig
     from cogniverse_vespa.search_backend import VespaSearchBackend

@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cogniverse_core.common.media import DEFAULT_VIDEO_EXTENSIONS
+from cogniverse_core.common.models.model_loaders import (
+    SEGMENT_OVERLAP_SECONDS,
+    SEGMENT_SECONDS,
+)
+from cogniverse_foundation.config.unified_config import transcription_services_error
 
 from .processor_base import BaseStrategy
 
@@ -24,6 +29,24 @@ CODE_EXTENSIONS = {
     "typescript": {".ts", ".tsx"},
     "go": {".go"},
 }
+# The content type of an uploaded file, by suffix: an upload that names no
+# profile goes to the default profile of this type.
+UPLOAD_TYPE_EXTENSIONS = {
+    "video": frozenset(DEFAULT_VIDEO_EXTENSIONS),
+    "image": frozenset(IMAGE_EXTENSIONS),
+    "audio": frozenset(AUDIO_EXTENSIONS),
+    "document": frozenset(DOCUMENT_EXTENSIONS),
+    "code": frozenset().union(*CODE_EXTENSIONS.values()),
+}
+
+
+def upload_content_type(filename: str | None) -> str | None:
+    """The content type whose files carry ``filename``'s suffix, or None."""
+    suffix = Path(filename or "").suffix.lower()
+    for content_type, suffixes in UPLOAD_TYPE_EXTENSIONS.items():
+        if suffix in suffixes:
+            return content_type
+    return None
 
 
 def ingested_files(segmentation: BaseStrategy) -> tuple[str, frozenset[str]]:
@@ -141,8 +164,8 @@ class SingleVectorSegmentationStrategy(BaseStrategy):
     def __init__(
         self,
         strategy: Literal["chunks", "windows", "global"] = "chunks",
-        segment_duration: float = 6.0,
-        segment_overlap: float = 1.0,
+        segment_duration: float = SEGMENT_SECONDS,
+        segment_overlap: float = SEGMENT_OVERLAP_SECONDS,
     ):
         self.strategy = strategy
         self.segment_duration = segment_duration
@@ -202,10 +225,11 @@ class AudioTranscriptionStrategy(BaseStrategy):
     When ``inference_service`` is set (e.g. ``"vllm_asr"``), the
     AudioProcessor runs in remote mode: it POSTs the audio multipart
     to the vLLM Whisper pod's ``/v1/audio/transcriptions`` endpoint
-    instead of loading a local Whisper model. The processor stays
-    env-agnostic — ProcessorManager resolves the service name to a URL
-    and substitutes ``endpoint`` into the processor config before
-    construction.
+    instead of loading a local Whisper model, after asking the voice
+    detector of ``voice_detection_service`` (e.g. ``"clap_embed"``) what
+    each chunk carries. The processor stays env-agnostic — ProcessorManager
+    resolves each service name to a URL and substitutes ``endpoint`` and
+    ``voice_endpoint`` into the processor config before construction.
     """
 
     def __init__(
@@ -213,20 +237,28 @@ class AudioTranscriptionStrategy(BaseStrategy):
         model: str = "base",
         language: str = "auto",
         inference_service: str | None = None,
+        voice_detection_service: str | None = None,
     ):
         # Default to the "base" Whisper model (~150MB) to keep the ingestion
         # pod's memory footprint bounded. Profiles that genuinely need larger
         # accuracy should set "model": "large-v3" (3GB) or another tier
         # explicitly in the profile's strategy params.
+        mismatch = transcription_services_error(
+            inference_service, voice_detection_service
+        )
+        if mismatch:
+            raise ValueError(mismatch)
         self.model = model
         self.language = language
         self.inference_service = inference_service
+        self.voice_detection_service = voice_detection_service
 
     def get_required_processors(self) -> dict[str, dict[str, Any]]:
         """Audio transcription requires audio processor."""
         config: dict[str, Any] = {"model": self.model, "language": self.language}
         if self.inference_service:
             config["inference_service"] = self.inference_service
+            config["voice_detection_service"] = self.voice_detection_service
         return {"audio": config}
 
 
@@ -275,6 +307,54 @@ class VLMDescriptionStrategy(BaseStrategy):
             )
         # Sync VLM HTTP call (multi-hour timeout) — keep off the event loop.
         return await asyncio.to_thread(processor.generate_descriptions, segments)
+
+
+class ChunkDescriptionStrategy(BaseStrategy):
+    """Describe each chunk of a video from frames spread over it, through the
+    vision chat service the profile names under
+    ``inference_services.description``."""
+
+    def __init__(
+        self,
+        inference_service: str | None = None,
+        frames: int = 4,
+        in_flight: int = 2,
+        timeout: float = 120.0,
+    ):
+        self.inference_service = inference_service
+        self.frames = frames
+        self.in_flight = in_flight
+        self.timeout = timeout
+
+    def get_required_processors(self) -> dict[str, dict[str, Any]]:
+        config: dict[str, Any] = {
+            "frames": self.frames,
+            "in_flight": self.in_flight,
+            "timeout": self.timeout,
+        }
+        if self.inference_service:
+            config["inference_service"] = self.inference_service
+            config["service_name"] = self.inference_service
+        return {"chunk_description": config}
+
+    async def generate_descriptions(
+        self,
+        segments: Any,
+        video_path: Path,
+        pipeline_context: Any,
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
+        processor = pipeline_context.processor_manager.get_processor(
+            "chunk_description"
+        )
+        if processor is None:
+            raise ValueError(
+                "ChunkDescriptionStrategy requires a 'chunk_description' "
+                "processor but none was initialised for profile "
+                f"{getattr(pipeline_context, 'schema_name', 'unknown')!r}: name "
+                "the service under the profile's inference_services.description."
+            )
+        return await asyncio.to_thread(processor.describe_chunks, video_path, segments)
 
 
 class NoDescriptionStrategy(BaseStrategy):
@@ -406,7 +486,7 @@ class CodeSegmentationStrategy(BaseStrategy):
     """Parse source code files into AST-aware chunks using tree-sitter.
 
     Each source file is parsed into function, method, class, and top-level
-    block segments. The structured text per chunk includes: name + signature +
+    variable segments. The structured text per chunk includes: name + signature +
     docstring + body — the same representation colgrep uses.
 
     Walks directories, respects .gitignore, filters by language extensions.
@@ -489,9 +569,12 @@ class CodeSegmentationStrategy(BaseStrategy):
 
         segments = []
         self._extract_segments(tree.root_node, source_bytes, file_path, segments)
+        segments.extend(
+            self._module_variables(tree.root_node, source_bytes, file_path, lang_name)
+        )
+        segments.sort(key=lambda segment: segment["metadata"]["line_start"])
 
         if not segments:
-            # If no functions/classes found, treat entire file as one segment
             text = source_bytes.decode("utf-8", errors="replace")
             segments.append(
                 {
@@ -568,6 +651,76 @@ class CodeSegmentationStrategy(BaseStrategy):
         for child in node.children:
             self._extract_segments(child, source, file_path, segments)
 
+    _VARIABLE_STATEMENTS = {
+        "lexical_declaration",  # JS/TS
+        "variable_declaration",  # JS/TS
+        "var_declaration",  # Go
+        "const_declaration",  # Go
+    }
+    _VARIABLE_SPECS = {"variable_declarator", "var_spec", "const_spec"}
+    _FUNCTION_VALUES = {"arrow_function", "function_expression", "class"}
+
+    def _module_variables(
+        self, root, source: bytes, file_path: Path, lang_name: str
+    ) -> list[dict[str, Any]]:
+        """One segment per top-level assignment or variable declaration.
+        Declarations whose value is a function are left to the function walk."""
+        segments = []
+        for statement in root.children:
+            name = self._module_variable_name(statement)
+            if name is None:
+                continue
+            text = source[statement.start_byte : statement.end_byte].decode(
+                "utf-8", errors="replace"
+            )
+            segments.append(
+                {
+                    "content": text,
+                    "metadata": {
+                        "file": str(file_path),
+                        "type": "variable",
+                        "name": name,
+                        "signature": text.split("\n", 1)[0],
+                        "line_start": statement.start_point[0] + 1,
+                        "line_end": statement.end_point[0] + 1,
+                        "language": lang_name,
+                    },
+                }
+            )
+        return segments
+
+    @classmethod
+    def _module_variable_name(cls, statement) -> str | None:
+        """The first name a top-level statement binds, or None when it is not
+        a variable binding."""
+        node = statement
+        if node.type == "export_statement":
+            node = node.child_by_field_name("declaration")
+            if node is None:
+                return None
+        if node.type == "expression_statement" and node.named_child_count == 1:
+            assignment = node.named_children[0]
+            target = assignment.child_by_field_name("left")
+            if (
+                assignment.type != "assignment"
+                or assignment.child_by_field_name("right") is None
+                or target.type not in ("identifier", "pattern_list", "tuple_pattern")
+            ):
+                return None
+            first = target if target.type == "identifier" else target.named_children[0]
+            return first.text.decode("utf-8", errors="replace")
+        if node.type not in cls._VARIABLE_STATEMENTS:
+            return None
+        specs = [c for c in node.named_children if c.type in cls._VARIABLE_SPECS]
+        if not specs or any(
+            value is not None and value.type in cls._FUNCTION_VALUES
+            for value in (spec.child_by_field_name("value") for spec in specs)
+        ):
+            return None
+        return (
+            specs[0].child_by_field_name("name").text.decode("utf-8", errors="replace")
+        )
+
     @staticmethod
     def _extract_name(node) -> str:
         """Extract the name identifier from an AST node."""
@@ -612,10 +765,11 @@ class CodeSegmentationStrategy(BaseStrategy):
 
 
 class DocumentTextEmbeddingStrategy(BaseStrategy):
-    """Generate ColBERT multi-vector embeddings (128-dim per token) for document text.
+    """Embed document text with the profile's text model: ColBERT token
+    vectors (``model_loader: colbert``) or pplx-embed 8-bit vectors
+    (``model_loader: pplx_embed``).
 
-    The ColBERT model is loaded through the model loader infrastructure
-    (ModelLoaderFactory → ColBERTModelLoader) in EmbeddingGeneratorImpl.
+    The model is loaded through ModelLoaderFactory in EmbeddingGeneratorImpl.
     This strategy only wraps the results and delegates embedding generation
     to the pipeline's embedding generator.
     """
@@ -763,6 +917,8 @@ class SingleVectorEmbeddingStrategy(BaseStrategy):
             ]
         if "transcript" in results:
             wrapped_results["results"]["transcript"] = results["transcript"]
+        if "descriptions" in results:
+            wrapped_results["results"]["descriptions"] = results["descriptions"]
 
         return await pipeline_context.generate_embeddings(wrapped_results)
 

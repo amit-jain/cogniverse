@@ -9,13 +9,13 @@ mirroring the base search_backend._process_results contract.
 from __future__ import annotations
 
 import pytest
-from vespa.exceptions import VespaError
 
 from cogniverse_agents.search.vespa_query import (
     VespaSearchDegraded,
     vespa_hit_fields,
     vespa_search_children,
 )
+from cogniverse_vespa.search_timeout import SearchTimedOut
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
 
@@ -85,33 +85,50 @@ class _DegradedHTTPResponse:
 
 @pytest.mark.asyncio
 async def test_document_text_search_raises_on_degraded_body(monkeypatch):
-    """search_documents must surface a soft-timeout, not flatten it to []."""
+    """search_documents surfaces a soft timeout as the query that ran out of
+    its ranking's budget, sent once."""
+    from pathlib import Path
+
     import numpy as np
 
     from cogniverse_agents.document_agent import DocumentAgent, DocumentAgentDeps
+    from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
+    from tests.fixtures.shipped_config import shipped_profiles_config
 
-    monkeypatch.setattr(
-        "cogniverse_agents.search.vespa_query.vespa_search_post",
-        lambda *a, **k: _DegradedHTTPResponse(),
-    )
+    posted = []
+
+    def post(url, json=None, timeout=None):
+        posted.append((url, json["ranking.profile"], json["timeout"], timeout))
+        return _DegradedHTTPResponse()
+
+    monkeypatch.setattr("requests.post", post)
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
             tenant_id="t1",
             vespa_endpoint="http://localhost:1",
             deployed_document_schemas=("document_text",),
+            encoder_config=shipped_profiles_config(),
+            schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
         )
     )
     # Bypass the lazy ColBERT load — the seam under test is the Vespa response.
     agent._text_query_encoder = type(
         "_Enc", (), {"encode": staticmethod(lambda q: np.zeros((4, 128), np.float32))}
     )()
-    with pytest.raises(VespaSearchDegraded, match="errors"):
+    with pytest.raises(SearchTimedOut) as raised:
         await agent.search_documents(query="quarterly report", strategy="text", limit=3)
+    assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+        "document_text_t1_t1",
+        "hybrid_float_bm25",
+        2.0,
+    )
+    assert posted == [("http://localhost:1/search/", "hybrid_float_bm25", "2.0s", 7.0)]
 
 
 @pytest.mark.asyncio
 async def test_audio_transcript_search_raises_on_degraded_body(monkeypatch):
-    """search_audio must surface a soft-timeout through both except layers."""
+    """search_audio surfaces a soft timeout through both except layers as the
+    query that ran out of its ranking's budget."""
     from pathlib import Path
 
     from cogniverse_agents.audio_analysis_agent import (
@@ -186,10 +203,15 @@ async def test_audio_transcript_search_raises_on_degraded_body(monkeypatch):
         lambda: _ConnCtx(_DegradedHTTPResponse()),
     )
     backend._vespa_search_backend = search_backend
-    with pytest.raises(VespaError, match="errors"):
+    with pytest.raises(SearchTimedOut) as raised:
         await agent.search_audio(
             query="keynote speech", search_mode="transcript", limit=3
         )
+    assert (raised.value.schema, raised.value.ranking, raised.value.timeout_s) == (
+        "audio_content_t1_t1",
+        "transcript_search",
+        2.0,
+    )
 
 
 def test_a_hit_without_fields_raises_degraded_naming_the_hit():

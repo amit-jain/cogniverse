@@ -359,6 +359,12 @@ class TestCreateCluster:
         assert f"{sample_drop}:{sample_drop}@loadbalancer" not in port_flags
         assert len(port_flags) == len(DEFAULT_PORTS) - 1
 
+    def test_every_published_port_names_its_service(self) -> None:
+        """A start-time port conflict names the service that needs the port:
+        every published port has a name, and no name is kept for a port the
+        loadbalancer does not publish (6443 is the API port k3d adds)."""
+        assert set(cluster._SERVICE_BY_NODE_PORT) == set(DEFAULT_PORTS) | {6443}
+
 
 class TestHasExistingK8s:
     """Tests for :func:`has_existing_k8s`."""

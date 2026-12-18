@@ -32,29 +32,28 @@ from cogniverse_foundation.inference_specs import (
     InferenceServiceSpec,
     get_inference_service_spec,
 )
-from cogniverse_runtime.ingestion.strategy_factory import (
-    INFERENCE_SERVICE_PARAM,
-    StrategyFactory,
+from cogniverse_runtime.ingestion.processor_manager import ProcessorManager
+from cogniverse_runtime.ingestion.strategy_factory import StrategyFactory
+from tests.utils.hermetic_llm import (
+    CHAT_SERVICES,
+    TEST_INFERENCE_API_KEY,
+    ensure_llm_endpoint,
 )
-from tests.utils.hermetic_llm import CHAT_SERVICES, ensure_llm_endpoint
 from tests.utils.model_resolution import ModelResolution, record
 from tests.utils.vllm_sidecar import _DiscoveredClusterEndpoint
 
 _PROVIDER_ORDER = ("e2e", "dev", "modal")
 _REQUIRED_SERVICES_ATTR = "_cogniverse_required_inference_services"
 _MODAL_SERVICES_ATTR = "_cogniverse_modal_inference_services"
-TEST_INFERENCE_API_KEY = "cogniverse-test-inference"
 _SHIPPED_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "config.json"
 
 
 def profile_inference_services(profile: Mapping[str, Any]) -> frozenset[str]:
-    """Every inference service the profile's strategies resolve at pipeline init."""
-    strategy_set = StrategyFactory.create_from_profile_config(dict(profile))
-    return frozenset(
-        service
-        for strategy in strategy_set.get_all_strategies()
-        for processor_config in strategy.get_required_processors().values()
-        if (service := processor_config.get(INFERENCE_SERVICE_PARAM))
+    """Every inference service the profile's pipeline resolves at init."""
+    pipeline_config = profile.get("pipeline_config") or {}
+    return ProcessorManager.required_services(
+        StrategyFactory.create_from_profile_config(dict(profile)),
+        generate_descriptions=pipeline_config.get("generate_descriptions", True),
     )
 
 
@@ -87,8 +86,10 @@ _MODEL_LIST_SERVICES = frozenset(
         "denseon",
         "vllm_llm_student",
         "vllm_llm_teacher",
+        "vllm_llm_pro",
         "vllm_asr",
         "vllm_omni_embed",
+        "pplx_embed",
     }
 )
 
@@ -435,8 +436,9 @@ class DiscoveredEndpointProvider:
 
 
 class ChatModelProvider:
-    """The only provider for the chat services: Modal, or an explicit
-    ``INFERENCE_SERVICE_URLS`` entry, through ``tests.utils.hermetic_llm``."""
+    """The only provider for the chat services: an explicit
+    ``INFERENCE_SERVICE_URLS`` entry, the e2e cluster, then Modal, through
+    ``tests.utils.hermetic_llm``."""
 
     name = "llm"
     services = frozenset(CHAT_SERVICES)

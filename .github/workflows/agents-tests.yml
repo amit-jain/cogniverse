@@ -20,15 +20,18 @@ on:
       - 'pyproject.toml'
       - '.github/workflows/agents-tests.yml'
       # test_example_selection.py and the integration modules read the shipped
-      # config; test_claim_extractor_dspy.py the testset summary;
+      # config; test_claim_extractor_dspy.py the testset summary and a corpus note;
       # test_face_pipeline_real_video.py the sample video;
       # test_training_data_span_contracts.py optimization_cli.py.
       - 'configs/config.json'
       - 'data/testset/dataset_summary.md'
+      - 'tests/e2e/data/query_path/notes/models-and-inference.md'
       - 'tests/system/resources/**'
       - 'libs/runtime/cogniverse_runtime/optimization_cli.py'
       # test_agents_declared_dependencies.py reads the lock.
       - 'uv.lock'
+      # test_query_rewrite_grounding.py reads the sample retrieval queries.
+      - 'data/testset/evaluation/sample_videos_retrieval_queries.json'
   pull_request:
     branches: [ main, develop ]
     paths:
@@ -47,15 +50,18 @@ on:
       - 'pytest.ini'
       - 'pyproject.toml'
       # test_example_selection.py and the integration modules read the shipped
-      # config; test_claim_extractor_dspy.py the testset summary;
+      # config; test_claim_extractor_dspy.py the testset summary and a corpus note;
       # test_face_pipeline_real_video.py the sample video;
       # test_training_data_span_contracts.py optimization_cli.py.
       - 'configs/config.json'
       - 'data/testset/dataset_summary.md'
+      - 'tests/e2e/data/query_path/notes/models-and-inference.md'
       - 'tests/system/resources/**'
       - 'libs/runtime/cogniverse_runtime/optimization_cli.py'
       # test_agents_declared_dependencies.py reads the lock.
       - 'uv.lock'
+      # test_query_rewrite_grounding.py reads the sample retrieval queries.
+      - 'data/testset/evaluation/sample_videos_retrieval_queries.json'
 
 env:
   CARGO_NET_RETRY: "10"
@@ -253,23 +259,16 @@ jobs:
         echo "📊 To run all integration tests locally:"
         echo "   uv run --no-sync python -m pytest tests/agents/integration/ -v"
         echo "🔧 To run with external services:"
-        echo "   uv run --no-sync python -m pytest tests/agents/integration/ -m 'integration and not requires_ollama' -v"
+        echo "   uv run --no-sync python -m pytest tests/agents/integration/ -m 'integration and not requires_lm' -v"
     
     - name: Pre-pull Vespa Docker image
       run: |
         docker pull vespaengine/vespa:8.668.5
         df -h
 
-    - name: Cache Ollama binary and test model
-      uses: actions/cache@v4
-      with:
-        path: ~/.ollama
-        key: ollama-qwen2.5-0.5b-v1
-
     - name: Run integration tests (CI Fast)
       timeout-minutes: 30
       env:
-        TEST_LLM_MODEL: "qwen2.5:0.5b"
         COVERAGE_FILE: .coverage
       run: |
         # Run only ci_fast integration tests for quick CI feedback (2-3 minutes vs 50-60 minutes)

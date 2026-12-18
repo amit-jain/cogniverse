@@ -97,6 +97,7 @@ idle = status("VmRSS")
 result = asyncio.run(worker._default_processor(
     job, service_urls=spec["service_urls"],
     mark_graph_pending=mark_graph_pending, graph_deadline_s=1800,
+    schemas_dir=Path(spec["schemas_dir"]),
 ))
 done.set()
 sampler.join()
@@ -144,6 +145,7 @@ def test_a_chunk_ingest_of_a_720p_clip_peaks_under_700_mib(
         "tenant": "ingestmemory:chunk",
         "profile": PROFILE,
         "clip": str(CLIP),
+        "schemas_dir": str(REPO_ROOT / "configs" / "schemas"),
     }
     done = subprocess.run(
         [sys.executable, "-c", _WORKER_SCRIPT],

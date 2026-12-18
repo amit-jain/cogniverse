@@ -1,6 +1,14 @@
 import { useState } from 'react';
 import { Alert, Panel, useAction } from '../common';
-import { compactDate, downloadJson, fileSafe, goldenSample, type GoldenEntry } from '../framework';
+import { goldenSetSaved, saveGoldenSet } from '../evaluation';
+import {
+  compactDate,
+  downloadJson,
+  fileSafe,
+  goldenSample,
+  goldenSetFromDataset,
+  type GoldenEntry,
+} from '../framework';
 import { buildGoldenDataset } from './api';
 
 export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt: (size: number) => void }) {
@@ -8,6 +16,9 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
   const [lookback, setLookback] = useState('30');
   const [dataset, setDataset] = useState<Record<string, GoldenEntry>>();
   const [untitled, setUntitled] = useState(0);
+  const [unplaced, setUnplaced] = useState(0);
+  // Each build starts the golden set save over.
+  const [builds, setBuilds] = useState(0);
   const [filename, setFilename] = useState(`golden_dataset_${fileSafe(tenant)}_${compactDate(new Date())}.json`);
   const building = useAction();
   const size = dataset ? Object.keys(dataset).length : 0;
@@ -27,6 +38,8 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
               const body = await buildGoldenDataset(tenant, minRating, days);
               setDataset(body.dataset);
               setUntitled(body.untitled_results);
+              setUnplaced(body.unplaced_searches);
+              setBuilds((n) => n + 1);
               onBuilt(Object.keys(body.dataset).length);
             });
           }}
@@ -55,6 +68,11 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
         {dataset && <p role="status">Built a golden dataset of {size} queries.</p>}
         {dataset && untitled > 0 && (
           <p className="muted">{untitled} annotated results carry no source title and were left out.</p>
+        )}
+        {dataset && unplaced > 0 && (
+          <p className="muted">
+            {unplaced} annotated searches ran on a profile of no searchable modality and were left out.
+          </p>
         )}
       </Panel>
       {dataset && size > 0 && (
@@ -88,8 +106,32 @@ export function GoldenDatasetTab({ tenant, onBuilt }: { tenant: string; onBuilt:
               <button onClick={() => downloadJson(filename, dataset)}>Download JSON</button>
             </div>
           </Panel>
+          <SaveAsGoldenSet key={builds} tenant={tenant} dataset={dataset} />
         </>
       )}
     </>
+  );
+}
+
+function SaveAsGoldenSet({ tenant, dataset }: { tenant: string; dataset: Record<string, GoldenEntry> }) {
+  const [notice, setNotice] = useState('');
+  const saving = useAction();
+  return (
+    <Panel title="Golden set">
+      <p className="muted">Saving replaces the golden set of {tenant} the Evaluation view scores searches against.</p>
+      <div className="inline-form">
+        <button
+          disabled={saving.pending}
+          onClick={() => {
+            setNotice('');
+            saving.run(async () => setNotice(goldenSetSaved(await saveGoldenSet(tenant, goldenSetFromDataset(dataset)))));
+          }}
+        >
+          {saving.pending ? 'Saving…' : 'Save as golden set'}
+        </button>
+      </div>
+      {saving.error && <Alert>{saving.error}</Alert>}
+      {notice && <Alert tone="ok">{notice}</Alert>}
+    </Panel>
   );
 }

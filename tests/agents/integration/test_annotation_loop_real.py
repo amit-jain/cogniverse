@@ -102,7 +102,7 @@ async def test_identify_enqueue_complete_persist_dedupe(
 
             assert result["identified"] >= 1
             assert result["enqueued"] >= 1
-            queue = agents_router.get_annotation_queue()
+            queue = first_queue.for_tenant(tenant_id)
             request = await queue.get(span_id)
             assert request is not None
             assert request.tenant_id == tenant_id
@@ -113,6 +113,7 @@ async def test_identify_enqueue_complete_persist_dedupe(
             # must persist durably (persisted: true) before completion.
             resp = await client.post(
                 f"/agents/annotations/queue/{span_id}/complete",
+                params={"tenant_id": tenant_id},
                 json={"label": "wrong", "reasoning": "should have gone to music"},
             )
             assert resp.status_code == 200, resp.text
@@ -152,4 +153,4 @@ async def test_identify_enqueue_complete_persist_dedupe(
                 http_client=client,
             )
         assert rerun["already_annotated"] >= 1
-        assert await agents_router.get_annotation_queue().get(span_id) is None
+        assert await empty_queue.for_tenant(tenant_id).get(span_id) is None

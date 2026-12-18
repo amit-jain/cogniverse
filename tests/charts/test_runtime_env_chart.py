@@ -128,7 +128,7 @@ class TestIngestorMinioEnv:
         assert ingestor["MINIO_DEFAULT_BUCKET"] == runtime.get("MINIO_DEFAULT_BUCKET")
 
     def test_ingestor_llm_env_and_config_track_primary_endpoint(self):
-        manifests = _render_chart("llm.engine=vllm")
+        manifests = _render_chart()
         ingestor = _ingestor_container_env(manifests)
         runtime = _runtime_container_env(manifests)
         config_json = _config_json(manifests)
@@ -158,6 +158,29 @@ class TestIngestorMinioEnv:
 
 @pytest.mark.unit
 @pytest.mark.ci_fast
+class TestRuntimeAdapterCache:
+    def test_the_runtime_downloads_published_adapters_to_its_own_empty_dir(self):
+        manifests = _render_chart(values=("values.k3s.yaml", "values.rocm.yaml"))
+        (runtime,) = [
+            d
+            for d in manifests
+            if d["kind"] == "Deployment"
+            and d["metadata"]["name"] == "cogniverse-runtime"
+        ]
+        pod = runtime["spec"]["template"]["spec"]
+        (container,) = [c for c in pod["containers"] if c["name"] == "runtime"]
+
+        assert _runtime_container_env(manifests)["COGNIVERSE_ADAPTER_CACHE"] == (
+            "/adapter-cache"
+        )
+        assert [
+            m for m in container["volumeMounts"] if m["name"] == "adapter-cache"
+        ] == [{"name": "adapter-cache", "mountPath": "/adapter-cache"}]
+        assert [v for v in pod["volumes"] if v["name"] == "adapter-cache"] == [
+            {"name": "adapter-cache", "emptyDir": {}}
+        ]
+
+
 class TestRuntimeInstrumentationEnv:
     def test_openinference_dspy_enabled(self):
         env = _runtime_container_env(_render_chart())
@@ -181,6 +204,32 @@ class TestRuntimeInstrumentationEnv:
             _render_chart("runtime.iterRetrieval.wallClockMs=45000")
         )
         assert env.get("ITER_RETRIEVAL_WALL_CLOCK_MS") == "45000"
+
+
+class TestRuntimeOptimizationGpuModes:
+    """The runtime offers a GPU optimization mode on demand exactly where the
+    optimization template trains it in the GPU trainer image."""
+
+    def test_the_rocm_stack_offers_the_router_adapter_run(self):
+        from cogniverse_runtime.optimization_options import ROUTER_ADAPTER_MODE
+
+        env = _runtime_container_env(
+            _render_chart(values=("values.k3s.yaml", "values.rocm.yaml"))
+        )
+        assert env["OPTIMIZATION_GPU_MODES"] == ROUTER_ADAPTER_MODE
+
+    def test_every_listed_gpu_mode_is_offered(self):
+        env = _runtime_container_env(
+            _render_chart(
+                "argo.optimization.gpuRun.modes={router-adapter,another-gpu-mode}",
+                values=("values.k3s.yaml", "values.rocm.yaml"),
+            )
+        )
+        assert env["OPTIMIZATION_GPU_MODES"] == "router-adapter,another-gpu-mode"
+
+    def test_a_stack_without_the_gpu_trainer_offers_none(self):
+        env = _runtime_container_env(_render_chart(values="values.k3s.yaml"))
+        assert env["OPTIMIZATION_GPU_MODES"] == ""
 
 
 def _render_refusal(*set_args: str) -> str:

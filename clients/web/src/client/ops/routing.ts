@@ -1,5 +1,7 @@
-/** A tenant's routing decisions as the runtime reports them, and the figures
- * the Routing view draws from them. */
+/** A tenant's routing decisions as the runtime reports them, the figures
+ * the Routing view draws from them, and the tenant's annotation queue. */
+
+import { seg } from './http';
 
 export interface DecisionLabel {
   label: string;
@@ -252,6 +254,31 @@ export function shownCandidates(
       priorities.includes(candidate.priority) &&
       (showLlmLabelled || labels[candidate.span_id]?.annotator !== 'llm'),
   );
+}
+
+const QUEUE = '/agents/annotations/queue';
+
+/** The runtime path of ``tenant``'s annotation queue, or of a route under
+ * it (``enqueue``, or a request and an action on it). */
+export function queuePath(tenant: string, ...rest: string[]): string {
+  return `${[QUEUE, ...rest.map(seg)].join('/')}?tenant_id=${seg(tenant)}`;
+}
+
+/** The annotation queue's request for ``candidate``, owned by ``tenant``. */
+export function annotationRequest(tenant: string, candidate: AnnotationCandidate) {
+  return {
+    span_id: candidate.span_id,
+    timestamp: candidate.start_time,
+    query: candidate.query,
+    chosen_agent: candidate.chosen_agent,
+    routing_confidence: candidate.confidence,
+    outcome: candidate.outcome,
+    priority: candidate.priority,
+    reason: candidate.reason,
+    context: {},
+    agent_type: 'routing',
+    tenant_id: tenant,
+  };
 }
 
 /** Who labelled a decision, as the view names it. */

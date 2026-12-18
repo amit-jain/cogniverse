@@ -175,15 +175,18 @@ def _hit_field(item: Mapping[str, Any], keys: Iterable[str]) -> Optional[str]:
 
 def _format_search_results(results: List[Any], limit: int = 10) -> str:
     """Render search hits as lines a person reads: each hit by its title (the
-    video, document, image or clip it is from) and, for a video segment, its
-    time range, then the first line of what it shows. A hit's backend
-    document id is never shown."""
+    video, document, image or clip it is from), after its source when a merged
+    list tags it, and, for a video segment, its time range, then the first
+    line of what it shows. A hit's backend document id is never shown."""
     lines: List[str] = []
     for position, item in enumerate(results[:limit], start=1):
         if not isinstance(item, Mapping):
             continue
         title = _hit_field(item, _HIT_TITLE_KEYS)
         line = title or f"Result {position}"
+        source = _first_text(item, ("source",))
+        if source is not None:
+            line = f"[{source}] {line}"
         temporal = item.get("temporal_info")
         if isinstance(temporal, Mapping):
             start, end = temporal.get("start_time"), temporal.get("end_time")
@@ -196,6 +199,60 @@ def _format_search_results(results: List[Any], limit: int = 10) -> str:
                 line += f": {snippet}"
         lines.append(f"- {line}")
     return "\n".join(lines)
+
+
+def _format_written(written: Mapping[str, Any]) -> str:
+    """A reply's written answer: its text with ``[n]`` marks, each cited item
+    by its number, source and title, and the part of the request the items
+    left unanswered."""
+    lines = [str(written["text"]), "", "Sources:"]
+    lines += [
+        f"[{source['n']}] [{source['source']}] "
+        f"{source['title'] or 'Result ' + str(source['n'])}"
+        for source in written["sources"]
+    ]
+    if written.get("missing"):
+        lines += ["", f"Not answered: {written['missing']}"]
+    return "\n".join(lines)
+
+
+def _format_unwritten(written: Any) -> Optional[str]:
+    """The section a reply adds after its hits when the answer it was asked
+    to write from them could not be written."""
+    if not isinstance(written, Mapping):
+        return None
+    if written.get("status") == "unavailable":
+        return f"Written answer: unavailable ({written.get('reason')})"
+    if written.get("status") == "unanswered":
+        return f"Not answered: {written.get('missing')}"
+    return None
+
+
+def _format_wiki(wiki: Any) -> Optional[str]:
+    """The section a reply's ``wiki`` block adds after its hits: the pages
+    the tenant's wiki search found, or why that search did not run."""
+    if not isinstance(wiki, Mapping):
+        return None
+    pages = wiki.get("results")
+    if isinstance(pages, list) and pages:
+        body = _format_search_results(pages)
+        if body:
+            return f"From the wiki:\n{body}"
+    degraded = wiki.get("degraded")
+    if isinstance(degraded, str) and degraded.strip():
+        return f"From the wiki: unavailable ({degraded.strip()})"
+    return None
+
+
+def _format_searched_with(searched_with: Any) -> Optional[str]:
+    """Why the hits are the routed search's alone: the reason the paired
+    source's search, which names that source, did not run."""
+    if not isinstance(searched_with, Mapping):
+        return None
+    degraded = searched_with.get("degraded")
+    if isinstance(degraded, str) and degraded.strip():
+        return f"Partial results: {degraded.strip()}."
+    return None
 
 
 def _describe_entities(payload: Mapping[str, Any]) -> str:
@@ -317,12 +374,31 @@ def _from_payload(payload: Mapping[str, Any]) -> Optional[str]:
 def _extract(result: Mapping[str, Any]) -> Optional[str]:
     _raise_if_error(result, f"agent '{result.get('agent', 'unknown')}'")
 
+    # A stamped ``answer`` already carries the wiki section.
     text = _from_payload(result)
     if text is not None:
         return text
 
+    found = _from_envelope(result)
+    if found is None:
+        return None
+    sections = (
+        found,
+        _format_unwritten(result.get("written")),
+        _format_searched_with(result.get("searched_with")),
+        _format_wiki(result.get("wiki")),
+    )
+    return "\n\n".join(section for section in sections if section is not None)
+
+
+def _from_envelope(result: Mapping[str, Any]) -> Optional[str]:
+    # A gateway reply's own hits are its downstream's, or those merged with
+    # the search beside it, so they are rendered from the reply itself.
     downstream = result.get("downstream_result")
-    if isinstance(downstream, Mapping):
+    own_hits = result.get("results")
+    if isinstance(downstream, Mapping) and not (
+        isinstance(own_hits, list) and own_hits
+    ):
         nested = _extract(downstream)
         if nested is not None:
             return nested
@@ -338,6 +414,10 @@ def _extract(result: Mapping[str, Any]) -> Optional[str]:
                 return nested
         elif isinstance(payload, str) and payload.strip():
             return payload.strip()
+
+    written = result.get("written")
+    if isinstance(written, Mapping) and written.get("status") == "written":
+        return _format_written(written)
 
     message = result.get("message")
     if isinstance(message, str) and message.strip():
@@ -366,7 +446,17 @@ def extract_answer_text(result: Mapping[str, Any]) -> str:
     wrapper's downstream result, then the envelope's message plus its hits
     (each by title and time range). An entity extraction, query enhancement or
     profile selection result reads as one sentence; any other result declaring
-    no text at all renders as structured JSON of its payload.
+    no text at all renders as structured JSON of its payload. A hit that a
+    merged list tags with its source reads ``[<source>] <title>``. A reply
+    carrying a written answer reads as that answer, ``Sources:`` and each
+    cited item as ``[n] [<source>] <title>``, in place of the message and
+    hits. Each section that follows comes after a blank line: ``Written
+    answer: unavailable (<reason>)`` when a wanted answer was not written,
+    ``Not answered: <what is missing>`` when the hits answered none of it,
+    ``Partial results:
+    <reason>.`` when the paired source's search did not run, then the reply's
+    ``wiki`` block, ``From the wiki:`` and its pages rendered as hits, or
+    ``From the wiki: unavailable (<reason>)``.
 
     Raises:
         NoAnswerError: the result is an error envelope or carries no payload.

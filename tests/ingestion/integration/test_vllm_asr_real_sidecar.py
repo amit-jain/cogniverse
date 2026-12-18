@@ -32,6 +32,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     LOOP_BREAKING_TEMPERATURE,
     REPEATED_SPEECH_AGREEMENT,
     TRANSCRIBE_ATTEMPTS,
+    EmptyTranscriptError,
     compression_ratio,
     pcm16_wav_samples,
     reaches_chunk_end,
@@ -39,11 +40,13 @@ from cogniverse_core.common.models.whisper_transcription import (
     split_for_whisper,
     word_agreement,
 )
+from cogniverse_core.ingestion.exceptions import ContentProcessingError
 from cogniverse_foundation.inference_specs import (
     VLLM_IMAGE_TAG,
     get_inference_service_spec,
 )
 from cogniverse_runtime.ingestion.processors.audio_processor import AudioProcessor
+from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = [
     pytest.mark.requires_docker,
@@ -62,6 +65,20 @@ def vllm_asr_url(remote_inference):
     return remote_inference.resolve("vllm_asr").base_url
 
 
+@pytest.fixture(scope="module")
+def voice_url(remote_inference):
+    """The cluster's voice detector, on its sound-embedding pod."""
+    return remote_inference.resolve("clap_embed").base_url
+
+
+@pytest.fixture
+def replayed_voice():
+    """Hears clear speech in every chunk, as the cluster's detector does in
+    the narrated clip the recorded answers are of."""
+    with ScriptedVoiceDetector() as running:
+        yield running.url
+
+
 def _silent_wav(path, seconds: float = 1.0, sample_rate: int = 16000) -> None:
     samples = np.zeros(int(sample_rate * seconds), dtype=np.int16)
     with wave.open(str(path), "w") as wav:
@@ -71,28 +88,45 @@ def _silent_wav(path, seconds: float = 1.0, sample_rate: int = 16000) -> None:
         wav.writeframes(samples.tobytes())
 
 
-def test_audio_processor_remote_against_real_vllm(vllm_asr_url, tmp_path):
+def test_silence_is_heard_as_no_voice_and_never_sent_to_the_cluster(
+    vllm_asr_url, voice_url, tmp_path
+):
     audio_path = tmp_path / "silence.wav"
     _silent_wav(audio_path, seconds=1.0)
-
-    processor = AudioProcessor(
-        logging.getLogger("test"),
-        model=MODEL,
-        language="en",
-        endpoint=vllm_asr_url,
+    (chunk,) = split_for_whisper(
+        pcm16_wav_samples(AudioProcessor._extract_audio_wav(audio_path))
     )
-    transcript = processor.transcribe_audio(audio_path, output_dir=tmp_path)
 
-    assert "error" not in transcript, (
-        f"remote transcription must succeed; got error: {transcript.get('error')!r}"
-    )
-    assert transcript["video_id"] == "silence"
-    assert isinstance(transcript.get("full_text"), str)
-    assert isinstance(transcript.get("segments"), list)
-    assert "whisper" in transcript.get("model", "").lower(), transcript.get("model")
+    with _Server([chunk], upstream=vllm_asr_url) as server:
+        transcript = AudioProcessor(
+            logging.getLogger("test"),
+            model=MODEL,
+            language="en",
+            endpoint=server.url,
+            voice_endpoint=voice_url,
+        ).transcribe_audio(audio_path, output_dir=tmp_path)
 
+    assert server.requests == []
+    assert transcript["voice_chunks"] == [
+        {"chunk_index": 0, "start_s": 0.0, "end_s": 1.0, "heard": "none"}
+    ]
+    assert {
+        k: v
+        for k, v in transcript.items()
+        if k not in ("transcription_time", "voice_chunks")
+    } == {
+        "video_id": "silence",
+        "video_path": str(audio_path),
+        "model": MODEL,
+        "language": "en",
+        "duration": 1.0,
+        "full_text": "",
+        "segments": [],
+        "dropped_chunks": [],
+    }
     written = tmp_path / "transcripts" / "silence_transcript.json"
-    assert written.exists(), "AudioProcessor must persist the transcript JSON"
+    assert list((tmp_path / "transcripts").iterdir()) == [written]
+    assert json.loads(written.read_text()) == transcript
 
 
 # 126 s of English speech: five chunks.
@@ -151,9 +185,13 @@ NIGHTLY_TRANSCRIPT = (
 )
 
 
-def _processor(endpoint: str) -> AudioProcessor:
+def _processor(endpoint: str, voice_endpoint: str) -> AudioProcessor:
     return AudioProcessor(
-        logging.getLogger("test"), model=MODEL, language="auto", endpoint=endpoint
+        logging.getLogger("test"),
+        model=MODEL,
+        language="auto",
+        endpoint=endpoint,
+        voice_endpoint=voice_endpoint,
     )
 
 
@@ -354,14 +392,16 @@ def test_the_recorded_cluster_answers_keep_their_shape(speech_chunks):
 
 
 def test_the_nightly_answers_replayed_transcribe_the_clip_from_its_timed_answers(
-    speech_chunks, tmp_path
+    speech_chunks, replayed_voice, tmp_path
 ):
     # Recorded from the nightly cluster server: the timed answers of chunks 0-3
     # reach their chunk's end, so only chunk 4 (timed to 5.84 of 8.29 s) is
     # asked again without timestamps, and chunk 3's looping json answers are
     # never asked for.
     with _Server(speech_chunks, answer=_replay("live-nightly")) as server:
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        transcript = _processor(server.url, replayed_voice).transcribe_audio(
+            SPEECH_CLIP, tmp_path
+        )
 
     assert "error" not in transcript, transcript.get("error")
     assert server.requests == [
@@ -402,7 +442,7 @@ def test_the_nightly_answers_replayed_transcribe_the_clip_from_its_timed_answers
 
 
 def test_a_partial_timed_answer_and_json_loops_replayed_keep_every_word(
-    speech_chunks, tmp_path, caplog
+    speech_chunks, replayed_voice, tmp_path, caplog
 ):
     # Recorded at temperature 0 from the cluster: chunk 3's timed answer stops
     # at 23.0 of 29.5 s, and its json answer loops at 0.0, 0.2 and 0.4. The
@@ -412,7 +452,9 @@ def test_a_partial_timed_answer_and_json_loops_replayed_keep_every_word(
         _Server(speech_chunks, answer=_replayed) as server,
         caplog.at_level(logging.WARNING, logger="test"),
     ):
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        transcript = _processor(server.url, replayed_voice).transcribe_audio(
+            SPEECH_CLIP, tmp_path
+        )
 
     assert "error" not in transcript, transcript.get("error")
     third = speech_chunks[3]
@@ -468,11 +510,13 @@ def test_a_partial_timed_answer_and_json_loops_replayed_keep_every_word(
 
 
 def test_concurrent_transcriptions_through_one_processor_match_a_lone_one(
-    speech_chunks, tmp_path
+    speech_chunks, replayed_voice, tmp_path
 ):
     with _Server(speech_chunks, answer=_replayed) as server:
-        alone = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path / "alone")
-        processor = _processor(server.url)
+        alone = _processor(server.url, replayed_voice).transcribe_audio(
+            SPEECH_CLIP, tmp_path / "alone"
+        )
+        processor = _processor(server.url, replayed_voice)
         ready = threading.Barrier(3)
 
         def run(index: int) -> dict:
@@ -492,12 +536,24 @@ def test_concurrent_transcriptions_through_one_processor_match_a_lone_one(
 
 
 def test_every_chunk_follows_the_request_contract_on_the_cluster(
-    vllm_asr_url, speech_chunks, tmp_path
+    vllm_asr_url, voice_url, speech_chunks, tmp_path
 ):
     with _Server(speech_chunks, upstream=vllm_asr_url) as server:
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        transcript = _processor(server.url, voice_url).transcribe_audio(
+            SPEECH_CLIP, tmp_path
+        )
 
     assert "error" not in transcript, transcript.get("error")
+    # The cluster's detector hears the narration as clear speech throughout.
+    assert transcript["voice_chunks"] == [
+        {
+            "chunk_index": chunk.index,
+            "start_s": chunk.start_s,
+            "end_s": chunk.end_s,
+            "heard": "speech",
+        }
+        for chunk in speech_chunks
+    ]
     assert server.languages[0] is None
     assert set(server.languages[1:]) == {"en"}
     for chunk in speech_chunks:
@@ -554,7 +610,7 @@ def repeated_speech_wav(tmp_path_factory):
 
 
 def test_speech_that_repeats_is_transcribed_on_the_cluster(
-    vllm_asr_url, repeated_speech_wav, tmp_path, caplog
+    vllm_asr_url, voice_url, repeated_speech_wav, tmp_path, caplog
 ):
     """Each chunk holds the same ten seconds three times, so a faithful answer
     compresses like a decode loop. Whatever the server answers this run, the
@@ -568,7 +624,7 @@ def test_speech_that_repeats_is_transcribed_on_the_cluster(
         _Server(chunks, upstream=vllm_asr_url) as server,
         caplog.at_level(logging.WARNING, logger="test"),
     ):
-        transcript = _processor(server.url).transcribe_audio(
+        transcript = _processor(server.url, voice_url).transcribe_audio(
             repeated_speech_wav, tmp_path
         )
 
@@ -613,7 +669,7 @@ def test_speech_that_repeats_is_transcribed_on_the_cluster(
 
 
 def test_an_empty_timed_answer_is_asked_again_at_the_next_temperature(
-    vllm_asr_url, speech_chunks, tmp_path
+    vllm_asr_url, voice_url, speech_chunks, tmp_path
 ):
     first_timed = []
 
@@ -626,7 +682,9 @@ def test_an_empty_timed_answer_is_asked_again_at_the_next_temperature(
     with _Server(
         speech_chunks, upstream=vllm_asr_url, rewrite=blank_chunk_1s_first_timed
     ) as server:
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        transcript = _processor(server.url, voice_url).transcribe_audio(
+            SPEECH_CLIP, tmp_path
+        )
 
     assert "error" not in transcript, transcript.get("error")
     assert first_timed == ["0.0"]
@@ -634,7 +692,7 @@ def test_an_empty_timed_answer_is_asked_again_at_the_next_temperature(
 
 
 def test_a_chunk_never_timed_keeps_its_untimed_text_as_one_segment(
-    vllm_asr_url, speech_chunks, tmp_path, caplog
+    vllm_asr_url, voice_url, speech_chunks, tmp_path, caplog
 ):
     """Chunk 1's timed answers come back empty, so its json answer spans it.
     Which json answer that is follows from what the server answered: the one
@@ -652,7 +710,9 @@ def test_a_chunk_never_timed_keeps_its_untimed_text_as_one_segment(
         ) as server,
         caplog.at_level(logging.WARNING, logger="test"),
     ):
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        transcript = _processor(server.url, voice_url).transcribe_audio(
+            SPEECH_CLIP, tmp_path
+        )
 
     assert "error" not in transcript, transcript.get("error")
     asked = [t for fmt, t in server.of_chunk(1) if fmt == J]
@@ -709,7 +769,7 @@ def test_a_chunk_never_timed_keeps_its_untimed_text_as_one_segment(
 
 
 def test_an_untimed_answer_looping_on_every_attempt_is_left_out_of_the_transcript(
-    vllm_asr_url, speech_chunks, tmp_path
+    vllm_asr_url, voice_url, speech_chunks, tmp_path
 ):
     chunk = speech_chunks[1]
 
@@ -725,13 +785,17 @@ def test_an_untimed_answer_looping_on_every_attempt_is_left_out_of_the_transcrip
     with _Server(
         speech_chunks, upstream=vllm_asr_url, rewrite=blank_and_loop_chunk_1
     ) as server:
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        transcript = _processor(server.url, voice_url).transcribe_audio(
+            SPEECH_CLIP, tmp_path
+        )
 
     dropped = [
         {
             "chunk_index": 1,
             "start_s": chunk.start_s,
             "end_s": chunk.end_s,
+            "heard": "speech",
+            "reason": "garbled",
             "compression_ratios": [compression_ratio(loop) for loop in LOOPS.values()],
         }
     ]
@@ -756,20 +820,27 @@ def test_an_untimed_answer_looping_on_every_attempt_is_left_out_of_the_transcrip
 
 
 def test_a_server_answering_empty_for_speech_fails_the_transcription(
-    vllm_asr_url, speech_chunks, tmp_path
+    vllm_asr_url, voice_url, speech_chunks, tmp_path
 ):
     with _Server(
         speech_chunks, upstream=vllm_asr_url, rewrite=lambda index, fields: ""
     ) as server:
-        transcript = _processor(server.url).transcribe_audio(SPEECH_CLIP, tmp_path)
+        with pytest.raises(ContentProcessingError) as raised:
+            _processor(server.url, voice_url).transcribe_audio(SPEECH_CLIP, tmp_path)
 
-    assert set(transcript) == {"video_id", "error", "full_text", "segments"}
-    assert (transcript["full_text"], transcript["segments"]) == ("", [])
-    assert transcript["error"].startswith(f"{SPEECH_CLIP}: chunk 0 (0.00-")
-    assert transcript["error"].endswith(
+    assert raised.value.context == {
+        "original_type": "EmptyTranscriptError",
+        "content_path": str(SPEECH_CLIP),
+        "stage": "transcription",
+        "profile": None,
+    }
+    assert type(raised.value.__cause__) is EmptyTranscriptError
+    assert raised.value.args[0].startswith(f"{SPEECH_CLIP}: chunk 0 (0.00-")
+    assert raised.value.args[0].endswith(
         "carries sound but came back with an empty transcript on all "
         f"{TRANSCRIBE_ATTEMPTS} attempts"
     )
+    assert list((tmp_path / "transcripts").iterdir()) == []
     assert server.of_chunk(0) == [
         (fmt, t) for t in FALLBACK_TEMPERATURES for fmt in (V, J)
     ]

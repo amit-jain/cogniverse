@@ -99,8 +99,7 @@ def _expected_state(module):
             "dspy_version": dspy.__version__,
             "module": _MODULE_PATH[type(module).__name__],
             "state": json.loads(json.dumps(module.dump_state())),
-        },
-        sort_keys=True,
+        }
     )
 
 
@@ -109,6 +108,7 @@ def test_serve_target_maps_compile_names_to_dispatch_agents():
         "search": ("search_agent", "search_optimizer"),
         "summary": ("summarizer_agent", "summarizer"),
         "report": ("detailed_report_agent", "report_generator"),
+        "cited_answer": ("cited_answer_agent", "writer"),
     }
 
 
@@ -399,8 +399,9 @@ class TestPromotionGateKnobs:
         assert _promotion_gate_from_config("acme:acme", config_manager=cm) == GATE
 
 
-@pytest.mark.parametrize("agent_name", ["search", "summary", "report"])
+@pytest.mark.parametrize("agent_name", ["search", "summary", "report", "cited_answer"])
 def test_triggered_compile_uses_the_served_signature(agent_name):
+    from cogniverse_agents.cited_answer_agent import CitedAnswerSignature
     from cogniverse_agents.detailed_report_agent import ReportGenerationSignature
     from cogniverse_agents.search_agent import SearchOptimizationSignature
     from cogniverse_agents.summarizer_agent import SummaryGenerationSignature
@@ -414,6 +415,7 @@ def test_triggered_compile_uses_the_served_signature(agent_name):
         "search": SearchOptimizationSignature,
         "summary": SummaryGenerationSignature,
         "report": ReportGenerationSignature,
+        "cited_answer": CitedAnswerSignature,
     }[agent_name]
     assert _signature_for_agent(agent_name) is expected
     module = _served_module(agent_name)
@@ -463,8 +465,7 @@ async def test_triggered_publishes_the_complete_compiled_module_state():
                 "dspy_version": dspy.__version__,
                 "module": "cogniverse_agents.summarizer_agent.SummarizationModule",
                 "state": expected,
-            },
-            sort_keys=True,
+            }
         )
     }
 

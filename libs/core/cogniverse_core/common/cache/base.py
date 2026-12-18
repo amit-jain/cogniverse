@@ -10,6 +10,18 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple, Type
 logger = logging.getLogger(__name__)
 
 
+class CacheBackendError(Exception):
+    """A cache backend failed a read; distinct from a miss, which is ``None``."""
+
+    def __init__(self, backend: str, tier: int, key: str, cause: Exception):
+        self.backend = backend
+        self.tier = tier
+        self.key = key
+        super().__init__(
+            f"Cache backend {backend} (tier {tier}) failed reading key {key!r}: {cause}"
+        )
+
+
 class CacheBackend(ABC):
     """Abstract base class for cache backends"""
 
@@ -19,7 +31,7 @@ class CacheBackend(ABC):
 
     @abstractmethod
     async def get(self, key: str) -> Optional[Any]:
-        """Retrieve value from cache"""
+        """Retrieve value from cache; ``None`` on a miss, raises on failure"""
         pass
 
     @abstractmethod
@@ -135,17 +147,20 @@ class CacheManager:
                 )
 
     async def get(self, key: str) -> Optional[Any]:
-        """Get from cache, checking tiers in order"""
+        """Get from cache, checking tiers in order.
+
+        Returns ``None`` only when every tier misses. A tier that fails raises
+        ``CacheBackendError`` so an outage is never read as a miss.
+        """
         for i, backend in enumerate(self.backends):
             try:
                 value = await backend.get(key)
-                if value is not None:
-                    self._bump("hits")
-                    # Populate higher priority tiers
-                    await self._populate_higher_tiers(key, value, i)
-                    return value
             except Exception as e:
-                logger.warning(f"Error getting from {backend.__class__.__name__}: {e}")
+                raise CacheBackendError(backend.__class__.__name__, i, key, e) from e
+            if value is not None:
+                self._bump("hits")
+                await self._populate_higher_tiers(key, value, i)
+                return value
 
         self._bump("misses")
         return None
