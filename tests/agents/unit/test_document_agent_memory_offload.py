@@ -38,6 +38,7 @@ def _agent(**overrides):
     agent._memory_tenant_id = "acme:acme"
     agent.get_relevant_context = lambda query, top_k=3: ""
     agent._deployed_strategy = lambda strategy: strategy
+    agent._encoder_config = None
     for name, value in overrides.items():
         setattr(agent, name, value)
     return agent

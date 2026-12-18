@@ -26,7 +26,6 @@ import pytest
 import requests
 
 from cogniverse_agents.adapter_loader import ActiveAdapterResolver
-from cogniverse_agents.document_agent import DocumentAgentDeps
 from cogniverse_core.common.agent_models import AgentEndpoint
 from cogniverse_core.common.models import semantic_embedder
 from cogniverse_core.common.router_vocabulary import ROUTER_QUERY_PREFIX
@@ -50,6 +49,7 @@ from cogniverse_runtime.agent_dispatcher import (
     CITABLE_WIKI_FILTERS,
     GROUNDING_SEARCH_TIMEOUT_KEY,
     AgentDispatcher,
+    document_search_target,
 )
 from cogniverse_runtime.harness_turn import extract_answer_text
 from cogniverse_sdk.interfaces.config_store import ConfigStoreUnavailableError
@@ -69,7 +69,9 @@ SCHEMAS_DIR = _REPO_ROOT / "configs" / "schemas"
 _SHIPPED = json.loads((_REPO_ROOT / "configs" / "config.json").read_text())
 _PROFILES = _SHIPPED["backend"]["profiles"]
 
-DOCUMENT_PROFILE = DocumentAgentDeps.model_fields["text_profile"].default
+DOCUMENT_PROFILE = document_search_target(_SHIPPED["backend"], lambda schema: False)[
+    "text_profile"
+]
 WIKI_PROFILE = _SHIPPED["backend"]["default_profiles"]["wiki"]["profile"]
 DOCUMENT_SCHEMA = _PROFILES[DOCUMENT_PROFILE]["schema_name"]
 WIKI_SCHEMA = _PROFILES[WIKI_PROFILE]["schema_name"]

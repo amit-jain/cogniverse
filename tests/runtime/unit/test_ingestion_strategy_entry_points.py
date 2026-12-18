@@ -47,7 +47,7 @@ def test_every_shipped_profile_names_a_registered_strategy():
     registered = set(IngestionStrategyRegistry.list_available())
 
     assert {entry for entry in named if entry[2] not in registered} == set()
-    assert len(named) == 52
+    assert len(named) == 56
 
 
 def test_unknown_class_raises_naming_the_registered_ones():

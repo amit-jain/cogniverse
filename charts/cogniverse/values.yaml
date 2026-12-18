@@ -1881,12 +1881,12 @@ config:
 
   # Profiles that backend.default_profiles selects per type when a search or
   # an upload names none; video also sets active_video_profile. Empty selects
-  # no profile. The CPU defaults enable no visual embedder, so the device
-  # overlays that do make the video and image selections.
+  # no profile. These values enable no visual or acoustic embedder, so the
+  # overlays that do make the video, image and audio selections.
   defaultProfiles:
     video: ""
     image: ""
-    audio: audio_clap_semantic
+    audio: ""
     document: document_text_semantic
     code: code_lateon_mv
     wiki: wiki_semantic

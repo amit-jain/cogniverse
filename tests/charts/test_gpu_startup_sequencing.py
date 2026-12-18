@@ -240,6 +240,8 @@ def test_consecutive_disabled_entries_are_all_skipped():
         "inference.denseon.enabled=false",
         "--set",
         "config.defaultProfiles.video=",
+        "--set",
+        "config.defaultProfiles.audio=",
     )
 
     gated = {

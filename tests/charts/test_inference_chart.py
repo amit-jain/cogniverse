@@ -1092,23 +1092,21 @@ def _shipped_default_profiles() -> dict:
     return local["backend"]["default_profiles"]
 
 
-def test_base_values_select_no_video_or_image_profile():
-    """The base values are the CPU defaults, and no visual embedder is enabled
-    there, so they select no video or image profile rather than one nothing
-    serves."""
+def test_base_values_select_no_video_image_or_audio_profile():
+    """The base values enable no visual or acoustic embedder, so they select
+    no video, image or audio profile rather than one nothing serves."""
     config = _chart_config(_render())
 
     assert _values("values.yaml")["config"]["defaultProfiles"] == {
         "video": "",
         "image": "",
-        "audio": "audio_clap_semantic",
+        "audio": "",
         "document": "document_text_semantic",
         "code": "code_lateon_mv",
         "wiki": "wiki_semantic",
     }
     assert _values("values.yaml")["config"]["defaultProfilesBeside"] == {}
     assert config["backend"]["default_profiles"] == {
-        "audio": {"profile": "audio_clap_semantic"},
         "document": {"profile": "document_text_semantic"},
         "code": {"profile": "code_lateon_mv"},
         "wiki": {"profile": "wiki_semantic"},
@@ -1322,22 +1320,26 @@ def test_rocm_composition_with_the_external_student_serves_the_selected_frame_pr
     )
 
 
+_CLAP_AUDIO_DEFAULT = {"audio": {"profile": "audio_clap_semantic"}}
+
+
 @pytest.mark.parametrize(
-    "values",
+    ("values", "audio"),
     [
-        _cli_values_stack("cpu", use_k3d=True),
-        _cli_values_stack(None, use_k3d=False),
+        # values.k3s.yaml runs clap_embed and selects the profile it serves.
+        (_cli_values_stack("cpu", use_k3d=True), _CLAP_AUDIO_DEFAULT),
+        (_cli_values_stack(None, use_k3d=False), {}),
         # Operator helm composition; the CLI never layers overlays on prod.
-        ("values.prod.yaml", "values.cpu.yaml"),
+        (("values.prod.yaml", "values.cpu.yaml"), {}),
     ],
     ids=["cli-k3d-cpu", "cli-prod", "operator-prod-cpu"],
 )
-def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...]):
+def test_cpu_composition_omits_visual_ingestion(values: tuple[str, ...], audio: dict):
     docs = _render(*_PROD_SECRETS, values=values)
     config = _chart_config(docs)
 
     assert config["backend"]["default_profiles"] == {
-        "audio": {"profile": "audio_clap_semantic"},
+        **audio,
         "document": {"profile": "document_text_semantic"},
         "code": {"profile": "code_lateon_mv"},
         "wiki": {"profile": "wiki_semantic"},
@@ -1577,9 +1579,30 @@ def test_a_document_default_bound_to_an_undeployed_service_is_refused():
     ), stderr
 
 
+def test_an_audio_default_bound_to_an_undeployed_service_is_refused():
+    """The base values run no acoustic embedder, so an audio default needs
+    the overlay that enables its services."""
+    stderr = _composition_failure(
+        _cli_values_stack(None, use_k3d=False),
+        *_PROD_SECRETS,
+        "config.defaultProfiles.audio=audio_clap_semantic",
+    )
+
+    assert stderr == (
+        "config.defaultProfiles.audio=audio_clap_semantic binds "
+        "inference_services.acoustic_embedding to clap_embed: set "
+        "inference.clap_embed.enabled=true or inference.clap_embed.externalUrl"
+    ), stderr
+
+
 @pytest.mark.parametrize(
     ("set_args", "message"),
     [
+        (
+            ("config.defaultProfilesBeside.document={document_embeddinggemma2_sv}",),
+            "config.defaultProfilesBeside.document repeats "
+            "config.defaultProfiles.document=document_embeddinggemma2_sv",
+        ),
         (
             ("config.defaultProfilesBeside.document={document_text_pplx}",),
             "config.defaultProfilesBeside.document=document_text_pplx binds "
@@ -1605,7 +1628,13 @@ def test_a_document_default_bound_to_an_undeployed_service_is_refused():
             "config.defaultProfiles.document selects no profile",
         ),
     ],
-    ids=["undeployed-service", "unknown", "another-type", "no-default"],
+    ids=[
+        "repeats-default",
+        "undeployed-service",
+        "unknown",
+        "another-type",
+        "no-default",
+    ],
 )
 def test_a_profile_beside_the_document_default_is_held_to_the_same_checks(
     set_args: tuple[str, ...], message: str

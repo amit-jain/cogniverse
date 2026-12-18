@@ -454,12 +454,15 @@ def test_a_teacher_mode_makes_room_runs_and_restores_under_one_mutex():
 
 
 def test_the_restore_counts_follow_the_chart_replica_counts():
-    # Both visual defaults encode on vllm_omni_embed, so they go with it.
+    # Every default that encodes on vllm_omni_embed goes with it.
     docs = _render(
         "ingestor.replicaCount=3",
         "inference.vllm_omni_embed.enabled=false",
         "config.defaultProfiles.video=",
         "config.defaultProfiles.image=",
+        "config.defaultProfiles.audio=audio_clap_semantic",
+        "config.defaultProfiles.document=document_text_semantic",
+        "config.defaultProfilesBeside.document=null",
     )
     templates = _templates(_one(docs, "WorkflowTemplate", RUNNER)["spec"])
     assert templates["restore-serving"]["steps"][2] == [

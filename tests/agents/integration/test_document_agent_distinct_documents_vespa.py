@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import requests
+import yaml
 
 import cogniverse_agents.search.vespa_query as vespa_query_module
 from cogniverse_agents.document_agent import (
@@ -72,8 +73,13 @@ QUERY = "a person shoveling snow"
 SCHEMAS_DIR = Path("configs/schemas")
 DESCRIPTIONS_DIR = Path("data/testset/evaluation/processed/descriptions")
 PROFILES = json.loads(Path("configs/config.json").read_text())["backend"]["profiles"]
-TEXT_PROFILE = DocumentAgentDeps.model_fields["text_profile"].default
-VISUAL_PROFILE = DocumentAgentDeps.model_fields["visual_profile"].default
+# The ColPali page profile and the text profile beside it, as the CUDA
+# overlay selects them.
+_CUDA_CONFIG = yaml.safe_load(Path("charts/cogniverse/values.cuda.yaml").read_text())[
+    "config"
+]
+VISUAL_PROFILE = _CUDA_CONFIG["defaultProfiles"]["document"]
+(TEXT_PROFILE,) = _CUDA_CONFIG["defaultProfilesBeside"]["document"]
 
 # document_id -> (video, keyframes): a text file of those keyframes'
 # descriptions, one paragraph each.

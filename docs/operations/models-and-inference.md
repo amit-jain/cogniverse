@@ -725,12 +725,14 @@ that names none, and `config.defaultProfiles.document` the one for documents.
 beside a type's default (`backend.default_profiles.<type>.beside`): an upload
 naming no profile goes to the default and to each profile beside it that
 reads the file, so a PDF is indexed as page images and as text pieces and a
-Markdown file as text pieces only. The base values select no video or image
-profile.
+Markdown file as text pieces only. The base values enable no visual or
+acoustic embedder and select no video, image or audio profile;
+`values.k3s.yaml` runs `clap_embed` and selects `audio_clap_semantic`.
 
 | Values | `video` | `image` | `audio` | `document` (beside) |
 |---|---|---|---|---|
-| `values.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
+| `values.yaml` | none | none | none | `document_text_semantic` |
+| `values.k3s.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
 | `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_embeddinggemma2` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
 | `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
 
@@ -744,12 +746,13 @@ overlays enable. On the ROCm host the pro model takes ColPali's share of the
 unified pool, so photos there default to the EmbeddingGemma 2 profile;
 `image_colpali_mv` needs `vllm_colpali`, which only the CUDA overlay runs.
 
-For each of `video`, `image` and `document`, and each profile beside one of
-them, the render fails, naming the key, the
+For each of `video`, `image`, `audio` and `document`, and each profile beside
+one of them, the render fails, naming the key, the
 profile and the service, unless the selected profile is of that type, every
 service in its `inference_services` has `enabled: true` or an `externalUrl`,
 and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
-has that service enabled.
+has that service enabled. A beside list that repeats its default
+fails the render too.
 
 `config.defaultProfiles.audio` names the profile
 `backend.default_profiles.audio` selects when an audio search names none; with

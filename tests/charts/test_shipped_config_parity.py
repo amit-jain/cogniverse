@@ -89,8 +89,8 @@ _COLPALI_DOCUMENT = {
 # The profiles the code and wiki search agents search.
 _SELECTED_CODE = {"code": {"profile": "code_lateon_mv"}}
 _SELECTED_TEXT = {**_SELECTED_CODE, "wiki": {"profile": "wiki_semantic"}}
-# What the base values select: no visual embedder is enabled there.
-_BASE_SOURCES = {**_CLAP_AUDIO, **_TEXT_DOCUMENT, **_SELECTED_TEXT}
+# What the base values select: no visual or acoustic embedder is enabled there.
+_BASE_SOURCES = {**_TEXT_DOCUMENT, **_SELECTED_TEXT}
 # The memory-limited selection: every media type on EmbeddingGemma 2.
 _SELECTED = {
     **_SELECTED_VIDEO,
@@ -187,9 +187,10 @@ def _composed_chart_config(values: tuple[str, ...], *set_args: str) -> dict[str,
                 "inference.vllm_asr.enabled=false",
                 "inference.vllm_asr.externalUrl=https://asr.example.com",
                 "inference.clap_embed.externalUrl=https://voice.example.com",
+                "config.defaultProfiles.audio=audio_clap_semantic",
                 "runtime.primaryLLM.apiBase=https://student.example.com/v1",
             ),
-            {**_FRAME_VIDEO, **_BASE_SOURCES},
+            {**_FRAME_VIDEO, **_CLAP_AUDIO, **_BASE_SOURCES},
         ),
     ],
     ids=["base", "k3s-rocm-modal", "prod-cuda-student", "prod-external"],

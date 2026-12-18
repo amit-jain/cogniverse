@@ -702,21 +702,24 @@ true
 {{- end -}}
 
 {{/*
-Fails the render when config.defaultProfiles.video, .image or .document, or a
-config.defaultProfilesBeside entry of one of them, selects a profile this
-composition cannot serve. Reads each profile from the rendered config.json:
+Fails the render when config.defaultProfiles.video, .image, .audio or
+.document, or a config.defaultProfilesBeside entry of one of them, selects a
+profile this composition cannot serve. Reads each profile from the rendered config.json:
 it must be a profile of that type, and every inference_services key it binds
 needs an enabled service or an externalUrl. A beside list needs a default to
-sit beside.
+sit beside and does not repeat it.
 */}}
 {{- define "cogniverse.validateDefaultProfiles" -}}
 {{- $selections := list -}}
-{{- range $modality := list "video" "image" "document" -}}
+{{- range $modality := list "video" "image" "audio" "document" -}}
 {{- $beside := index ($.Values.config.defaultProfilesBeside | default dict) $modality | default list -}}
 {{- $name := index $.Values.config.defaultProfiles $modality -}}
 {{- if $name -}}
 {{- $selections = append $selections (dict "key" (printf "config.defaultProfiles.%s" $modality) "modality" $modality "name" $name) -}}
 {{- range $other := $beside -}}
+{{- if eq $other $name -}}
+{{- fail (printf "config.defaultProfilesBeside.%s repeats config.defaultProfiles.%s=%s" $modality $modality $name) -}}
+{{- end -}}
 {{- $selections = append $selections (dict "key" (printf "config.defaultProfilesBeside.%s" $modality) "modality" $modality "name" $other) -}}
 {{- end -}}
 {{- else if $beside -}}
