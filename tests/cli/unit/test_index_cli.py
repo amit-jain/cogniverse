@@ -341,3 +341,129 @@ def test_a_partial_ingest_ends_the_poll_as_an_error_naming_its_segments(
     )
     # The run summary prints each error's first 100 characters.
     assert f"    a.py: 202 {message[:100]}\n" in capture_console.getvalue()
+
+
+def _fan_out_runtime(statuses: dict, uploads: list):
+    """A runtime that starts one ingest per default profile of a document:
+    the reply leads with the page ingest and lists the text ingest beside it."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ingestion/upload":
+            uploads.append(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "ingest_id": "i-pages",
+                    "state": "queued",
+                    "profile": "document_embeddinggemma2_sv",
+                    "beside": [
+                        {
+                            "ingest_id": "i-text",
+                            "state": "queued",
+                            "profile": "document_text_semantic",
+                        }
+                    ],
+                },
+            )
+        for ingest_id, status in statuses.items():
+            if request.url.path == f"/ingestion/{ingest_id}/status":
+                return httpx.Response(200, json=status)
+        if request.url.path == "/graph/upsert":
+            return httpx.Response(200, json={"nodes_upserted": 0, "edges_upserted": 0})
+        return httpx.Response(404, text=f"unexpected path {request.url.path}")
+
+    return handler
+
+
+def _complete(documents_fed: int, chunks: int) -> dict:
+    return {
+        "state": "complete",
+        "latest": {"result": {"chunks": chunks, "documents_fed": documents_fed}},
+    }
+
+
+def test_a_document_names_no_profile_and_every_ingest_it_starts_is_awaited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runtime picks the tenant's document profiles; the file counts as
+    indexed once each ingest it started has completed."""
+    (tmp_path / "guide.pdf").write_bytes(b"%PDF-1.4 stub")
+    uploads: list[bytes] = []
+    _mount_httpx(
+        monkeypatch,
+        _fan_out_runtime(
+            {"i-pages": _complete(3, 3), "i-text": _complete(7, 7)}, uploads
+        ),
+    )
+
+    summary = index_cli.index_files(
+        root=tmp_path,
+        content_type="docs",
+        tenant_id="acme:acme",
+        runtime_url="http://runtime.test",
+    )
+
+    assert (
+        summary["files_indexed"],
+        summary["chunks_created"],
+        summary["documents_fed"],
+        summary["errors"],
+    ) == (1, 10, 10, 0)
+    [upload] = uploads
+    assert b'name="tenant_id"' in upload
+    assert b'name="profile"' not in upload
+
+
+def test_an_explicit_profile_is_sent_with_a_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "guide.pdf").write_bytes(b"%PDF-1.4 stub")
+    uploads: list[bytes] = []
+    _mount_httpx(
+        monkeypatch,
+        _fan_out_runtime(
+            {"i-pages": _complete(3, 3), "i-text": _complete(7, 7)}, uploads
+        ),
+    )
+
+    index_cli.index_files(
+        root=tmp_path,
+        content_type="docs",
+        tenant_id="acme:acme",
+        profile="document_text_pplx",
+        runtime_url="http://runtime.test",
+    )
+
+    [upload] = uploads
+    assert b'name="profile"\r\n\r\ndocument_text_pplx\r\n' in upload
+
+
+def test_an_ingest_beside_the_first_that_fails_fails_the_file_naming_its_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capture_console: io.StringIO,
+) -> None:
+    (tmp_path / "guide.pdf").write_bytes(b"%PDF-1.4 stub")
+    _mount_httpx(
+        monkeypatch,
+        _fan_out_runtime(
+            {
+                "i-pages": _complete(3, 3),
+                "i-text": {"state": "failed", "latest": {"error": "colbert down"}},
+            },
+            [],
+        ),
+    )
+
+    summary = index_cli.index_files(
+        root=tmp_path,
+        content_type="docs",
+        tenant_id="acme:acme",
+        runtime_url="http://runtime.test",
+    )
+
+    assert (summary["files_indexed"], summary["errors"]) == (0, 1)
+    assert (
+        "ingest i-text (document_text_semantic) did not complete: state='failed'"
+        in capture_console.getvalue()
+    )

@@ -11,10 +11,9 @@
    and relationships out of each file and upserts them to the graph via
    ``/graph/upsert``. The graph is queryable via ``cogniverse graph``.
 
-The ``docs`` type fans out per file extension to the right content
-profile (text → ``document_text_semantic``, video → video profile,
-image → image profile, audio → audio profile). Code only maps to
-``code_lateon_mv``.
+The ``docs`` type uploads each file without naming a profile, so the runtime
+indexes it under the tenant's default profiles for its content type, and
+waits for every ingest that starts. Code maps to ``code_lateon_mv``.
 """
 
 import dataclasses
@@ -62,28 +61,32 @@ CODE_EXTENSIONS = {
     ".zig",
 }
 
-DOCS_EXT_TO_PROFILE = {
-    ".md": "document_text_semantic",
-    ".txt": "document_text_semantic",
-    ".rst": "document_text_semantic",
-    ".html": "document_text_semantic",
-    ".htm": "document_text_semantic",
-    ".pdf": "document_text_semantic",
-    ".mp4": "video_colpali_smol500_mv_frame",
-    ".mov": "video_colpali_smol500_mv_frame",
-    ".mkv": "video_colpali_smol500_mv_frame",
-    ".avi": "video_colpali_smol500_mv_frame",
-    ".webm": "video_colpali_smol500_mv_frame",
-    ".jpg": "image_colpali_mv",
-    ".jpeg": "image_colpali_mv",
-    ".png": "image_colpali_mv",
-    ".webp": "image_colpali_mv",
-    ".gif": "image_colpali_mv",
-    ".wav": "audio_clap_semantic",
-    ".mp3": "audio_clap_semantic",
-    ".m4a": "audio_clap_semantic",
-    ".flac": "audio_clap_semantic",
-}
+# Files the ``docs`` type uploads; the runtime indexes each under the
+# tenant's default profiles for its content type.
+DOCS_EXTENSIONS = frozenset(
+    {
+        ".md",
+        ".txt",
+        ".rst",
+        ".html",
+        ".htm",
+        ".pdf",
+        ".mp4",
+        ".mov",
+        ".mkv",
+        ".avi",
+        ".webm",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".gif",
+        ".wav",
+        ".mp3",
+        ".m4a",
+        ".flac",
+    }
+)
 
 GRAPH_TEXT_EXTENSIONS = {".md", ".txt", ".rst", ".html", ".htm", ".pdf"}
 
@@ -186,24 +189,25 @@ def collect_files(root: Path, content_type: str) -> List[Path]:
                 continue
             if ext in CODE_EXTENSIONS:
                 continue
-            if ext in DOCS_EXT_TO_PROFILE:
+            if ext in DOCS_EXTENSIONS:
                 files.append(path)
 
     return sorted(files)
 
 
-def _profile_for_file(path: Path, content_type: str) -> str:
-    """Return the Vespa profile to use for a given file."""
+def _profile_for_file(path: Path, content_type: str) -> Optional[str]:
+    """The profile an upload names: the code profile for code, and none for a
+    document, which the runtime indexes under the tenant's defaults."""
     if content_type == "code":
         return "code_lateon_mv"
-    return DOCS_EXT_TO_PROFILE.get(path.suffix.lower(), "document_text_semantic")
+    return None
 
 
 def _upload_file(
     client: httpx.Client,
     file_path: Path,
     rel_path: Path,
-    profile: str,
+    profile: Optional[str],
     tenant_id: str,
     poll_timeout_s: float = 900.0,
 ) -> Optional[Dict]:
@@ -217,7 +221,7 @@ def _upload_file(
             "/ingestion/upload",
             files={"file": (str(rel_path), f, "application/octet-stream")},
             data={
-                "profile": profile,
+                **({"profile": profile} if profile else {}),
                 "backend": "vespa",
                 "tenant_id": tenant_id,
             },
@@ -225,15 +229,44 @@ def _upload_file(
     if resp.status_code not in (200, 202):
         return {"error": resp.text[:200], "status": resp.status_code}
     body = resp.json()
-    ingest_id = body.get("ingest_id")
-    if not ingest_id:
+    if not body.get("ingest_id"):
         return {
             "error": f"no ingest_id in upload response: {str(body)[:200]}",
             "status": resp.status_code,
         }
 
+    # One ingest per profile the runtime indexes the file under.
     deadline = time.monotonic() + poll_timeout_s
-    state = body.get("state", "queued")
+    totals = {"chunks_created": 0, "documents_fed": 0}
+    first: Dict = {}
+    for position, ingest in enumerate([body, *(body.get("beside") or [])]):
+        ingest_id = ingest["ingest_id"]
+        label = (
+            f"ingest {ingest_id}"
+            if position == 0
+            else f"ingest {ingest_id} ({ingest.get('profile')})"
+        )
+        outcome = _await_ingest(
+            client, ingest_id, label, ingest.get("state", "queued"), deadline
+        )
+        if "error" in outcome:
+            return {**outcome, "status": resp.status_code}
+        for key in totals:
+            totals[key] += outcome[key]
+        if position == 0:
+            first = outcome
+    return {
+        "status": "success",
+        "ingest_id": body["ingest_id"],
+        "video_id": first.get("video_id"),
+        **totals,
+    }
+
+
+def _await_ingest(
+    client: httpx.Client, ingest_id: str, label: str, state: str, deadline: float
+) -> Dict:
+    """Poll ``ingest_id`` to a terminal state: what it fed, or an ``error``."""
     latest: Dict = {}
     while time.monotonic() < deadline:
         status = client.get(f"/ingestion/{ingest_id}/status")
@@ -252,34 +285,20 @@ def _upload_file(
         )
         return {
             "error": (
-                f"ingest {ingest_id} was partial, failed segments: {failed}; "
-                f"{latest.get('error')}"
-            ),
-            "status": resp.status_code,
+                f"{label} was partial, failed segments: {failed}; {latest.get('error')}"
+            )
         }
     if state != "complete":
-        return {
-            "error": f"ingest {ingest_id} did not complete: state={state!r}",
-            "status": resp.status_code,
-        }
+        return {"error": f"{label} did not complete: state={state!r}"}
     result = latest.get("result", {}) or {}
     documents_fed = result.get("documents_fed", 0)
     if not isinstance(documents_fed, int) or isinstance(documents_fed, bool):
         return {
-            "error": (
-                f"ingest {ingest_id} completed with invalid documents_fed="
-                f"{documents_fed!r}"
-            ),
-            "status": resp.status_code,
+            "error": f"{label} completed with invalid documents_fed={documents_fed!r}"
         }
     if documents_fed <= 0:
-        return {
-            "error": (f"ingest {ingest_id} completed without feeding any documents"),
-            "status": resp.status_code,
-        }
+        return {"error": f"{label} completed without feeding any documents"}
     return {
-        "status": "success",
-        "ingest_id": ingest_id,
         "video_id": result.get("video_id"),
         "chunks_created": result.get("chunks", result.get("keyframes", 0)),
         "documents_fed": documents_fed,
