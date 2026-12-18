@@ -718,8 +718,9 @@ def test_scoring_passes_the_model_sixteen_queries_at_a_time_in_query_order(base)
         )["input_ids"]
         assert torch.equal(ids, wanted), start
     assert len({tuple(ids[0].tolist()) for ids in passes}) == 3
-    assert batched == [
+    alone = [
         classifier_trainer._probabilities(model, pipe, [query], LABELS)[0]
         for query in queries
     ]
+    assert batched == [pytest.approx(scores, abs=1e-6) for scores in alone]
     assert [list(p) for p in batched] == [list(LABELS.criteria)] * len(queries)

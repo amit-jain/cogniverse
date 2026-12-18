@@ -58,8 +58,8 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
 
     steps:
     - uses: actions/checkout@v4
@@ -145,12 +145,17 @@ jobs:
           --cov-report=xml:coverage_core.xml
 
     - name: Run core unit tests
+      # 4.5 min on a hosted runner, 8 min on four local cores. A test stuck
+      # for five minutes dumps every thread's stack, and the step fails with
+      # its log instead of the job being cancelled without one.
+      timeout-minutes: 20
       run: |
         uv run --no-sync python -m pytest \
           tests/core/unit tests/memory/unit \
           tests/utils/test_kg_lookup.py tests/utils/test_memory_store.py \
           tests/utils/test_backend_registry_state.py \
           -m unit \
+          -o faulthandler_timeout=300 \
           -v --tb=short \
           --cov=libs/core/cogniverse_core \
           --cov-append \
@@ -174,7 +179,7 @@ jobs:
         if-no-files-found: warn
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -200,7 +205,7 @@ jobs:
       continue-on-error: true
 
   test-imports:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
 
     steps:
@@ -228,7 +233,7 @@ jobs:
         echo "All core imports successful"
 
   integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     needs: unit-tests
 

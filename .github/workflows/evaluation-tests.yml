@@ -43,7 +43,7 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ['3.12']
@@ -117,7 +117,7 @@ jobs:
         if-no-files-found: warn
 
   integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
     timeout-minutes: 30
 
@@ -208,7 +208,7 @@ jobs:
       if: always()  # Always cleanup, even if tests fail
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     
     steps:
     - uses: actions/checkout@v3
@@ -232,7 +232,7 @@ jobs:
       continue-on-error: true
 
   test-cli:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
     
     steps:
@@ -264,7 +264,7 @@ jobs:
         uv run --no-sync python -m cogniverse_evaluation.cli test --help
 
   coverage-report:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [unit-tests, integration-tests]
     if: always() && (needs.unit-tests.result == 'success' || needs.integration-tests.result == 'success')
     

@@ -37,7 +37,7 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       matrix:
@@ -122,7 +122,7 @@ jobs:
 
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     
     steps:
     - uses: actions/checkout@v3
@@ -146,7 +146,7 @@ jobs:
       continue-on-error: true
 
   test-cli:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: unit-tests
     
     steps:
@@ -171,7 +171,7 @@ jobs:
         uv run --no-sync python -c "from cogniverse_agents.gateway_agent import GatewayAgent; print('Gateway imports successful')"
 
   coverage-report:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [unit-tests]
     
     steps:

@@ -313,7 +313,7 @@ on: [push, pull_request]
 
 jobs:
   agents-ci-fast:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5  # Fast tests should complete in < 2 minutes
     steps:
       - uses: actions/checkout@v3
@@ -331,7 +331,7 @@ jobs:
             --cov-fail-under=37
 
   agents-full:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v3

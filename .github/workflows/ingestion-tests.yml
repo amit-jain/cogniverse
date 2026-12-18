@@ -45,7 +45,7 @@ env:
 
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 27
     
     steps:
@@ -115,7 +115,7 @@ jobs:
     
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     
     steps:
     - uses: actions/checkout@v4
@@ -141,7 +141,7 @@ jobs:
       continue-on-error: true
 
   test-cli:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: unit-tests
     
@@ -191,7 +191,7 @@ jobs:
         "
 
   integration-tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 37
     needs: unit-tests
 
@@ -274,7 +274,7 @@ jobs:
         if-no-files-found: warn
 
   coverage-report:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [unit-tests, integration-tests]
     if: always() && (needs.unit-tests.result == 'success' || needs.integration-tests.result == 'success')
     

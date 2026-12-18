@@ -160,8 +160,8 @@ _RUNTIME_UNIT_COMMAND = (
 )
 _PLATFORM_INTEGRATION_COMMAND = (
     "CARGO_NET_RETRY=10 CARGO_HTTP_MULTIPLEXING=false uv run"
-    " python -m pytest tests/events/integration tests/foundation/integration -v -p"
-    " no:cacheprovider --tb=long"
+    " python -m pytest tests/events/integration tests/foundation/integration"
+    " -m 'not requires_lm' -v -p no:cacheprovider --tb=long"
 )
 
 # Every CI selection ci_local runs, unit and integration jobs, in

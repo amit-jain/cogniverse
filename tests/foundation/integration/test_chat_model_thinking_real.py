@@ -16,7 +16,11 @@ import pytest
 
 from tests.utils.hermetic_llm import MODEL, ensure_llm
 
-pytestmark = [pytest.mark.integration]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_lm,
+    pytest.mark.local_only,
+]
 
 QUESTION = "A clip shows a dog running on a beach. Which index holds it: video or code?"
 SCHEMA = {
