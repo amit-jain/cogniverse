@@ -935,6 +935,9 @@ class TestAudioAnalysisAgentStreaming:
 
         agent = AudioAnalysisAgent(
             deps=AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 vespa_endpoint=f"http://localhost:{vespa_instance['http_port']}",
                 tenant_id=STREAM_TENANT,
                 config_manager=config_manager,

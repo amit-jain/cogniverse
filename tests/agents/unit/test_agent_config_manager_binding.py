@@ -254,7 +254,13 @@ def _build_audio_agent(cm: ConfigManager):
     )
 
     return AudioAnalysisAgent(
-        deps=AudioAnalysisDeps(tenant_id=TENANT, config_manager=cm)
+        deps=AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            acoustic_service="clap_embed",
+            tenant_id=TENANT,
+            config_manager=cm,
+        )
     )
 
 
@@ -414,7 +420,14 @@ class TestConstructionWithoutAManagerRaises:
         )
 
         with pytest.raises(AgentConfigurationError) as excinfo:
-            AudioAnalysisAgent(deps=AudioAnalysisDeps(tenant_id=TENANT))
+            AudioAnalysisAgent(
+                deps=AudioAnalysisDeps(
+                    audio_profile="audio_clap_semantic",
+                    audio_schema="audio_content",
+                    acoustic_service="clap_embed",
+                    tenant_id=TENANT,
+                )
+            )
         assert str(excinfo.value) == (
             "AudioAnalysisAgent requires a config_manager; got None. Pass "
             "config_manager=<ConfigManager> to the constructor; the runtime "

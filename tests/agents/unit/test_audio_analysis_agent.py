@@ -38,6 +38,7 @@ from cogniverse_core.common.models.whisper_transcription import (
     pcm16_wav_samples,
 )
 from cogniverse_core.registries.backend_registry import BackendRegistry
+from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from tests.utils.voice_detection_http import ScriptedVoiceDetector
 
 pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
@@ -159,6 +160,9 @@ def voice_detector(_voice_detector_server) -> Iterator[ScriptedVoiceDetector]:
 def _agent_for_remote_transcription(base_url: str, authorization: str):
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            acoustic_service="clap_embed",
             tenant_id="test_tenant",
             whisper_endpoint=base_url,
             whisper_headers={"Authorization": authorization},
@@ -202,7 +206,7 @@ class TestAudioAnalysisAgent:
         self._schema_backend = MagicMock()
         self._schema_backend.schema_exists = MagicMock(return_value=True)
         self._config_manager = _in_memory_config_manager()
-        self._schema_loader = object()
+        self._schema_loader = FilesystemSchemaLoader(Path("configs/schemas"))
         self._schema_backend_patch = patch.object(
             BackendRegistry,
             "get_metadata_backend",
@@ -211,6 +215,9 @@ class TestAudioAnalysisAgent:
         self._resolve_metadata_backend = self._schema_backend_patch.start()
         self.agent = AudioAnalysisAgent(
             deps=AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 vespa_endpoint="http://localhost:8080",
                 whisper_model_size="base",
@@ -233,6 +240,9 @@ class TestAudioAnalysisAgent:
     def test_whisper_headers_reject_non_bearer_credentials(self):
         with pytest.raises(ValueError, match="whisper_headers.*Authorization"):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.internal.example.com",
                 whisper_headers={"Modal-Key": "wrong-auth-scheme"},
@@ -244,6 +254,9 @@ class TestAudioAnalysisAgent:
             ValueError, match="whisper_headers requires whisper_endpoint"
         ):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_headers={"Authorization": "Bearer custom-whisper-key"},
                 config_manager=_in_memory_config_manager(),
@@ -252,6 +265,9 @@ class TestAudioAnalysisAgent:
     def test_custom_whisper_endpoint_accepts_one_canonical_mapping(self):
         agent = AudioAnalysisAgent(
             deps=AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.internal.example.com",
                 whisper_headers={"Authorization": "Bearer custom-whisper-key"},
@@ -274,6 +290,9 @@ class TestAudioAnalysisAgent:
         initial_token = "initial-modal-whisper-key"
         monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", initial_token)
         deps = AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            acoustic_service="clap_embed",
             tenant_id="test_tenant",
             whisper_endpoint="https://whisper.modal.run",
             voice_endpoint="https://clap-embed.modal.run",
@@ -310,6 +329,9 @@ class TestAudioAnalysisAgent:
         with pytest.raises(ValueError) as refused:
             AudioAnalysisDeps(
                 tenant_id="test_tenant",
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 config_manager=_in_memory_config_manager(),
                 **endpoints,
             )
@@ -328,6 +350,9 @@ class TestAudioAnalysisAgent:
             match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
         ):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="http://whisper.internal:8000",
                 voice_endpoint="https://clap-embed.modal.run",
@@ -345,6 +370,9 @@ class TestAudioAnalysisAgent:
 
         with pytest.raises(ValueError, match="whisper_headers.*Modal"):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.modal.run",
                 whisper_headers=headers,
@@ -359,6 +387,9 @@ class TestAudioAnalysisAgent:
 
         with pytest.raises(ValueError, match="Modal inference endpoints require HTTPS"):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="http://whisper.modal.run",
                 config_manager=_in_memory_config_manager(),
@@ -377,6 +408,9 @@ class TestAudioAnalysisAgent:
             match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
         ):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.modal.run",
                 config_manager=_in_memory_config_manager(),
@@ -395,6 +429,9 @@ class TestAudioAnalysisAgent:
             match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
         ):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.modal.run",
                 config_manager=_in_memory_config_manager(),
@@ -405,6 +442,9 @@ class TestAudioAnalysisAgent:
     def test_acoustic_headers_reject_non_bearer_credentials(self):
         with pytest.raises(ValueError, match="acoustic_headers.*Authorization"):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 acoustic_endpoint="https://clap.modal.run",
                 acoustic_headers={"Modal-Key": "wrong-auth-scheme"},
@@ -416,6 +456,9 @@ class TestAudioAnalysisAgent:
             ValueError, match="acoustic_headers requires acoustic_endpoint"
         ):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 acoustic_headers={"Authorization": "Bearer modal-clap-secret"},
                 config_manager=_in_memory_config_manager(),
@@ -427,6 +470,9 @@ class TestAudioAnalysisAgent:
         initial_token = "initial-production-key"
         monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", initial_token)
         deps = AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            audio_schema="audio_content",
+            acoustic_service="clap_embed",
             tenant_id="test_tenant",
             acoustic_endpoint="https://clap.modal.run",
             config_manager=_in_memory_config_manager(),
@@ -455,6 +501,9 @@ class TestAudioAnalysisAgent:
 
         with pytest.raises(ValueError, match="acoustic_headers.*Modal"):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 acoustic_endpoint="https://clap.modal.run",
                 acoustic_headers=headers,
@@ -469,6 +518,9 @@ class TestAudioAnalysisAgent:
             match="Modal inference endpoint requires COGNIVERSE_INFERENCE_API_KEY",
         ):
             AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 acoustic_endpoint="https://clap.modal.run",
                 config_manager=_in_memory_config_manager(),
@@ -900,6 +952,9 @@ class TestAudioAnalysisAgent:
         monkeypatch.setenv("COGNIVERSE_INFERENCE_API_KEY", token)
         agent = AudioAnalysisAgent(
             deps=AudioAnalysisDeps(
+                audio_profile="audio_clap_semantic",
+                audio_schema="audio_content",
+                acoustic_service="clap_embed",
                 tenant_id="test_tenant",
                 whisper_endpoint="https://whisper.modal.run",
                 voice_endpoint=voice_detector.url,
@@ -1055,6 +1110,9 @@ class TestAudioAnalysisAgent:
         with _transcription_server(response) as (base_url, captured_requests):
             agent = AudioAnalysisAgent(
                 deps=AudioAnalysisDeps(
+                    audio_profile="audio_clap_semantic",
+                    audio_schema="audio_content",
+                    acoustic_service="clap_embed",
                     tenant_id="test_tenant",
                     whisper_endpoint=base_url,
                     voice_endpoint=f"http://{host}:{port}",

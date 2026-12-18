@@ -258,6 +258,8 @@ def audio_schema(shared_vespa, pylate_server, clap_url, audio_wav_files):
 def _build_agent(audio_schema, config_manager) -> AudioAnalysisAgent:
     return AudioAnalysisAgent(
         deps=AudioAnalysisDeps(
+            audio_profile="audio_clap_semantic",
+            acoustic_service="clap_embed",
             tenant_id=TENANT,
             vespa_endpoint=f"http://localhost:{audio_schema['http_port']}",
             whisper_model_size="base",
