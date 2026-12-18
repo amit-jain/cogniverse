@@ -1285,6 +1285,11 @@ spec:
           value: {{ $cfg.service.port | quote }}
         - name: HF_HOME
           value: /root/.cache/huggingface
+        {{- if $cfg.device }}
+        - name: DEVICE
+          # PyTorch reuses the cuda:N namespace for ROCm.
+          value: {{ ternary "cuda" $device (eq $device "rocm") | quote }}
+        {{- end }}
         {{- include "cogniverse.hubOfflineEnv" $ | nindent 8 }}
         {{- if and $cfg.objectStore $.Values.minio.enabled }}
         - name: MINIO_ENDPOINT

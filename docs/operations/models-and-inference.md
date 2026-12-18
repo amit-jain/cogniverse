@@ -529,12 +529,12 @@ pod's CPU limit, and its entities match the PyTorch checkpoint's.
 |---|---|
 | Chart key | `inference.gliclass` |
 | Model | `knowledgator/gliclass-v4-edge` at revision `885af1af8a07edf4ed34df83ca0d995ed8201283` (pinned; `MODEL_NAME`/`MODEL_REVISION` and the request `model` must match) |
-| Image | `cogniverse/gliclass` (CUSTOM, `deploy/gliclass/Dockerfile` + `cogniverse_cli.modal_inference.servers.gliclass`) |
+| Image | `cogniverse/gliclass{,-cuda,-rocm}` by `inference.gliclass.device` (CUSTOM, `deploy/gliclass/Dockerfile` built with `TORCH_BACKEND=<device>`: the CPU torch wheel, or the `rocm/pytorch` base on rocm, + `cogniverse_cli.modal_inference.servers.gliclass`) |
 | Endpoint | `POST /classify` `{"queries": [str], "questions": [{"instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}]}` -> `{"answers": [{"predictions": [{key: prob}], "adapter_id"}], "model", "model_revision"}`, one answer per question in order; at most `CLASSIFY_MAX_QUERIES` (16) queries holding at most `CLASSIFY_MAX_CHARS` (4000) characters together and `CLASSIFY_MAX_QUESTIONS` (4) questions, each question scored in one pass under its own adapter, all under one hold of the model lock (16 queries add ~460 MiB to the pod's 3.14 GiB peak); more answer 422 |
 | Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU); a question without one is scored by the base model with every adapter disabled |
 | Errors | 422 for a request naming another model, no question, a question with fewer than two labels, or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when the adapter of any question cannot be fetched or loaded (no question of the request is answered); 503 when the base model cannot load |
-| Health | `GET /health` loads the pinned model, then returns `{"status": "ready", "model", "model_revision", "adapters_loaded"}` |
-| Inference | PyTorch on CPU, float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
+| Health | `GET /health` loads the pinned model on `DEVICE` (`cpu` or `cuda`; a GPU the process cannot see fails the load), then returns `{"status": "ready", "model", "model_revision", "adapters_loaded", "device"}` |
+| Inference | PyTorch on `inference.gliclass.device` (`cpu` by default; `rocm` mounts the GPU and sets `DEVICE=cuda`), float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
 | Memory | 4224Mi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8080; TCP liveness on port 8080 |
 | NodePort | 29012 |
@@ -617,7 +617,7 @@ keyframes`.
 | `pplx_embed` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
 | `clap_embed` | `cogniverse/clap-embed` | **Yes** (`deploy/clap_embed/`) |
 | `gliner` | `cogniverse/gliner` | **Yes** (`deploy/gliner/Dockerfile`) |
-| `gliclass` | `cogniverse/gliclass` | **Yes** (`deploy/gliclass/`) |
+| `gliclass` | `cogniverse/gliclass{,-cuda,-rocm}` | **Yes** (`deploy/gliclass/Dockerfile`, one build per device) |
 | `face_embed` | `cogniverse/face-embed` | **Yes** (`deploy/face_embed/`) |
 
 The trainer an `argo.optimization.gpuRun` step runs is

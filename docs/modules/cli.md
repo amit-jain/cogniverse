@@ -83,8 +83,10 @@ comes from `cogniverse_foundation.inference_specs`, including the
 The GLiClass server (`modal_inference/servers/gliclass.py`) serves
 `POST /classify` for the gateway's router: the pinned
 `knowledgator/gliclass-v4-edge` answering every question of a request, each
-under the LoRA adapter the question names (see
-`docs/operations/models-and-inference.md`).
+under the LoRA adapter the question names, on the device `DEVICE` names (see
+`docs/operations/models-and-inference.md`). Its image is a
+`DEVICE_IMAGE_BUILDS` entry: the service's `device` picks
+`cogniverse/gliclass{,-cuda,-rocm}` and the `TORCH_BACKEND` it is built with.
 
 The PyLate server (`modal_inference/servers/pylate.py`) serves `POST /pooling`
 for per-token embeddings and `POST /windows`, which returns the character spans

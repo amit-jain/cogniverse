@@ -76,6 +76,16 @@ inference:
     image:
       tag: "0.1.0-dev"
       pullPolicy: Never
+    imagesByDevice:
+      cpu:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      cuda:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      rocm:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
     service:
       type: NodePort
   # vLLM-served ASR ships enabled in base values.yaml (the default

@@ -8,6 +8,9 @@ served model with the trainer against the cluster's pod in
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from cogniverse_cli.modal_inference.servers import gliclass as server
 from fastapi.testclient import TestClient
@@ -52,6 +55,19 @@ def test_the_server_pins_the_shipped_spec():
         spec.model_id,
         spec.model_revision,
     )
+
+
+@pytest.mark.parametrize("value", ["cpu", "cuda"])
+def test_a_supported_device_is_taken_as_given(value):
+    assert server.resolve_device(value) == value
+
+
+@pytest.mark.parametrize("value", ["rocm", "cuda:0", "gpu", ""])
+def test_any_other_device_is_refused_by_name(value):
+    with pytest.raises(RuntimeError) as refused:
+        server.resolve_device(value)
+
+    assert str(refused.value) == f"DEVICE must be cpu or cuda, not {value!r}"
 
 
 def _body(queries=("a",), questions=None, **extra):
@@ -240,4 +256,34 @@ def test_an_s3_prefix_without_the_weights_is_refused(object_store, tmp_path):
 
     assert str(caught.value) == (
         "adapter_model.safetensors missing under s3://adapters/tenant/t2"
+    )
+
+
+def test_each_router_image_variant_defaults_to_the_device_its_torch_serves():
+    from cogniverse_cli.images import DEVICE_IMAGE_BUILDS
+
+    dockerfile = (
+        Path(__file__).resolve().parents[2] / "deploy" / "gliclass" / "Dockerfile"
+    ).read_text()
+    defaults = dict(
+        re.findall(
+            r"^FROM \$\{\w+\} AS (\w+)-base\nENV DEVICE=(\S+)$", dockerfile, re.M
+        )
+    )
+    backend_case = dockerfile.split('RUN case "$TORCH_BACKEND" in')[1].split("esac")[0]
+
+    assert defaults == {"rocm": "cuda", "cuda": "cuda", "cpu": "cpu"}
+    assert set(defaults) == set(DEVICE_IMAGE_BUILDS["gliclass"][0])
+    assert {server.resolve_device(device) for device in defaults.values()} == {
+        "cpu",
+        "cuda",
+    }
+    assert re.findall(r"^\s+([\w*]+)\) ", backend_case, re.M) == [
+        "rocm",
+        "cuda",
+        "cpu",
+        "*",
+    ]
+    assert backend_case.rstrip().endswith(
+        """*) echo "unknown TORCH_BACKEND '$TORCH_BACKEND'" >&2; exit 1 ;; \\"""
     )

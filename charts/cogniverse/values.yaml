@@ -1698,10 +1698,26 @@ inference:
     externalUrl: ""
     engine: fastapi
     replicaCount: 1
+    device: cpu                    # cpu | cuda | rocm
     image:
       repository: cogniverse/gliclass
       tag: "0.1.0"
       pullPolicy: IfNotPresent
+    # deploy/gliclass built for the device: the CPU torch wheel, or the
+    # official ROCm userspace on the GPU.
+    imagesByDevice:
+      cpu:
+        repository: cogniverse/gliclass
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+      cuda:
+        repository: cogniverse/gliclass-cuda
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+      rocm:
+        repository: cogniverse/gliclass-rocm
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
     service:
       type: ClusterIP
       port: 8080

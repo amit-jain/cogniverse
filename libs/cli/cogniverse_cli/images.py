@@ -56,7 +56,6 @@ SIDECAR_BUILDS = {
     # tag so enabling both services builds the image once.
     "colbert_pylate": ("cogniverse/pylate", "deploy/pylate/Dockerfile", "."),
     "code_colbert_pylate": ("cogniverse/pylate", "deploy/pylate/Dockerfile", "."),
-    "gliclass": ("cogniverse/gliclass", "deploy/gliclass/Dockerfile", "."),
 }
 # The PyLate image bakes the host-matching torch wheel, like the runtime.
 _TORCH_BACKEND_SIDECARS = frozenset({"colbert_pylate", "code_colbert_pylate"})
@@ -80,9 +79,21 @@ _VLLM_AUDIO_BUILD = (
     "deploy/vllm_audio/Dockerfile",
     ".",
 )
+# The GLiClass router carries the torch build of its device: the slim CPU
+# wheel, or the official ROCm userspace on the GPU.
+_ROUTER_BUILD = (
+    {
+        "cpu": "cogniverse/gliclass",
+        "cuda": "cogniverse/gliclass-cuda",
+        "rocm": "cogniverse/gliclass-rocm",
+    },
+    "deploy/gliclass/Dockerfile",
+    ".",
+)
 DEVICE_IMAGE_BUILDS = {
     "vllm_asr": _VLLM_AUDIO_BUILD,
     "vllm_omni_embed": _VLLM_AUDIO_BUILD,
+    "gliclass": _ROUTER_BUILD,
 }
 # colpali and the DenseOn dense embedder are served by stock vLLM, not
 # built here:
@@ -515,8 +526,8 @@ def device_image_services(
     image, mapped to the device they run on.
 
     A service pointed at an upstream image is not built. One pointed at
-    another device's repository is refused: that image derives from the wrong
-    vLLM build for the pod's device.
+    another device's repository is refused: that image is built for another
+    device than the pod's.
     """
     inference = _merged_inference(project_root, values_files)
     first_party = first_party_services(project_root, values_files)
@@ -767,8 +778,8 @@ def build_images(
     passing the overlays helm receives is what brings an enabled sidecar into
     the build; omitting them builds the chart-default set only. The PyLate
     image is shared by colbert_pylate and code_colbert_pylate and builds once.
-    Whisper and EmbeddingGemma 2 build the ``DEVICE_IMAGE_BUILDS`` image for
-    their device. ColPali
+    Whisper, EmbeddingGemma 2 and the GLiClass router build the
+    ``DEVICE_IMAGE_BUILDS`` image for their device. ColPali
     and DenseOn are served by stock vLLM and pulled directly.
 
     The trainer image builds when ``argo.optimization.gpuRun`` is enabled.

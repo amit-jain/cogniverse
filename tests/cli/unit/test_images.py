@@ -79,7 +79,10 @@ def _make_project_root(
         },
     }
     if gpu_run:
-        values["inference"]["gliclass"] = {"enabled": True}
+        values["inference"]["gliclass"] = {
+            "enabled": True,
+            "image": {"repository": "cogniverse/gliclass", "tag": "0.1.0"},
+        }
         values["argo"] = {
             "enabled": True,
             "optimization": {
@@ -1348,6 +1351,82 @@ class TestDeviceImageBuilds:
         )
 
 
+def _with_router(root: Path, device: str, repository: str) -> Path:
+    chart_dir = root / "charts" / "cogniverse"
+    values = yaml.safe_load((chart_dir / "values.yaml").read_text())
+    values["inference"]["gliclass"] = {
+        "enabled": True,
+        "device": device,
+        "image": {"repository": repository, "tag": "0.1.0"},
+    }
+    (chart_dir / "values.yaml").write_text(yaml.safe_dump(values))
+    return root
+
+
+class TestRouterImageBuilds:
+    """The router's image carries the torch build for its device, so the
+    service's device picks both the repository and the build argument."""
+
+    @pytest.mark.parametrize(
+        ("device", "repository"),
+        [("cpu", "cogniverse/gliclass"), ("rocm", "cogniverse/gliclass-rocm")],
+    )
+    @patch("cogniverse_cli.images.subprocess.run")
+    def test_the_router_builds_the_image_of_its_device(
+        self, mock_run: MagicMock, tmp_path: Path, device: str, repository: str
+    ) -> None:
+        _completed(mock_run)
+        root = _with_router(_make_project_root(tmp_path), device, repository)
+
+        built = build_images(root, torch_backend="cpu", versions=DEV_VERSIONS)
+
+        router_tag = f"{repository}:{DEV_TAGS['gliclass']}"
+        assert built == [
+            f"cogniverse/runtime-cpu:{DEV_TAGS['runtime']}",
+            f"cogniverse/web:{DEV_TAGS['web']}",
+            f"cogniverse/gliner:{DEV_TAGS['gliner']}",
+            router_tag,
+        ]
+        assert [
+            call[0][0] for call in mock_run.call_args_list if router_tag in call[0][0]
+        ] == [
+            [
+                "docker",
+                "build",
+                "-f",
+                "deploy/gliclass/Dockerfile",
+                "--build-arg",
+                f"TORCH_BACKEND={device}",
+                "-t",
+                router_tag,
+                ".",
+            ]
+        ]
+        assert dev_image_set_values(
+            root, torch_backend="cpu", versions=DEV_VERSIONS
+        ) == {
+            "runtime.imagesByBackend.cpu.tag": DEV_TAGS["runtime"],
+            "web.image.tag": DEV_TAGS["web"],
+            "inference.gliner.image.tag": DEV_TAGS["gliner"],
+            f"inference.gliclass.imagesByDevice.{device}.tag": DEV_TAGS["gliclass"],
+        }
+
+    def test_a_router_on_the_gpu_with_the_cpu_image_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        from cogniverse_cli.images import device_image_services
+
+        root = _with_router(_make_project_root(tmp_path), "rocm", "cogniverse/gliclass")
+
+        with pytest.raises(RuntimeError) as excinfo:
+            device_image_services(root, None)
+
+        assert str(excinfo.value) == (
+            "inference.gliclass runs on device 'rocm' but resolves image "
+            "'cogniverse/gliclass'; the rocm build is 'cogniverse/gliclass-rocm'."
+        )
+
+
 class TestTrainerImage:
     """The trainer an ``argo.optimization.gpuRun`` step runs is built, tagged
     and verified with the deploy that enables it, on the rocm backend only."""
@@ -1487,7 +1566,7 @@ class TestTrainerImage:
             "web.image.tag": DEV_TAGS["web"],
             "argo.optimization.gpuRun.image.tag": DEV_TAGS["finetuning"],
             "inference.gliner.image.tag": DEV_TAGS["gliner"],
-            "inference.gliclass.image.tag": DEV_TAGS["gliclass"],
+            "inference.gliclass.imagesByDevice.cpu.tag": DEV_TAGS["gliclass"],
         }
 
     def test_verification_names_a_missing_trainer_image(self, tmp_path: Path) -> None:
@@ -1500,6 +1579,7 @@ class TestTrainerImage:
                 built_tags=[
                     f"cogniverse/runtime-rocm:{DEV_TAGS['runtime']}",
                     f"cogniverse/web:{DEV_TAGS['web']}",
+                    f"cogniverse/gliclass:{DEV_TAGS['gliclass']}",
                 ],
                 versions=DEV_VERSIONS,
                 torch_backend="rocm",
@@ -2523,15 +2603,22 @@ class TestDeviceOverlaySidecarTags:
         sidecar, so the overlay `cogniverse up` deploys must put its image in
         the build set, tagged with the image family's own version, on the
         repository the chart renders."""
-        from cogniverse_cli.images import LOCAL_IMAGE_BUILDS, first_party_services
+        from cogniverse_cli.images import (
+            LOCAL_IMAGE_BUILDS,
+            device_image_services,
+            first_party_services,
+        )
 
         k3s = [self._chart("values.k3s.yaml")]
 
         assert enabled_sidecars(self.REPO_ROOT, k3s) == [
             "clap_embed",
             "colbert_pylate",
-            "gliclass",
         ]
+        assert device_image_services(self.REPO_ROOT, k3s) == {
+            "vllm_asr": "cpu",
+            "gliclass": "cpu",
+        }
         overrides = dev_image_set_values(
             self.REPO_ROOT,
             torch_backend="cpu",

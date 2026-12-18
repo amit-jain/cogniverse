@@ -248,3 +248,49 @@ def test_a_question_whose_adapter_cannot_load_fails_the_request_by_name(
     _assert_answer(answers[0]["predictions"], expected["source"])
     _assert_answer(answers[1]["predictions"], expected["steps"])
     assert list(classifier.adapters) == ["source-1", "steps-1"]
+
+
+def test_the_classifier_holds_its_model_on_the_device_it_was_given(
+    tmp_path, gliclass_loaded_from_checkpoint
+):
+    import torch
+
+    base = str(tiny_gliclass(tmp_path / "base"))
+
+    loaded = server.Classifier(base, device="cpu")
+
+    assert loaded.device == "cpu"
+    assert {p.device for p in loaded.model.parameters()} == {torch.device("cpu")}
+
+
+def test_a_gpu_device_the_process_cannot_see_refuses_to_load(
+    tmp_path, monkeypatch, gliclass_loaded_from_checkpoint
+):
+    import torch
+
+    base = str(tiny_gliclass(tmp_path / "base"))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    with pytest.raises(RuntimeError) as refused:
+        server.Classifier(base, device="cuda")
+
+    assert str(refused.value) == (
+        f"gliclass: DEVICE=cuda but torch {torch.__version__} sees no GPU"
+    )
+
+
+def test_health_reports_the_device_the_model_runs_on(served, monkeypatch):
+    classifier, questions, _ = served
+    monkeypatch.setattr(server, "_classifier", classifier)
+    classifier.classify(TEXTS, [questions["source"]])
+
+    response = TestClient(server.app).get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "model": server.MODEL_ID,
+        "model_revision": server.MODEL_REVISION,
+        "adapters_loaded": 1,
+        "device": "cpu",
+    }

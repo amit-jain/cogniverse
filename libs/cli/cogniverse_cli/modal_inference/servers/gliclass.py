@@ -15,6 +15,9 @@ text against the labels the way the trainer does: the pipeline's inputs for
 softmax. The caller sends the texts as the adapters saw them in training
 (the router prefixes its queries).
 
+``DEVICE`` (``cpu`` or ``cuda``; ROCm GPUs are ``cuda`` to torch) picks where
+the model runs. A GPU the process cannot see refuses the load.
+
 Adapter URIs: ``file://<dir>`` or a plain directory, and ``s3://bucket/prefix``
 read from the object store named by ``MINIO_ENDPOINT`` with
 ``MINIO_ACCESS_KEY``/``MINIO_SECRET_KEY``.
@@ -64,6 +67,16 @@ if configured_revision := os.environ.get("MODEL_REVISION"):
             f"MODEL_REVISION must equal pinned revision {MODEL_REVISION}"
         )
 _ADAPTER_CACHE = Path(os.environ.get("ADAPTER_CACHE_DIR", "/tmp/gliclass-adapters"))
+
+
+def resolve_device(value: str) -> str:
+    """The torch device the model runs on; ROCm GPUs are ``cuda`` to torch."""
+    if value not in ("cpu", "cuda"):
+        raise RuntimeError(f"DEVICE must be cpu or cuda, not {value!r}")
+    return value
+
+
+DEVICE = resolve_device(os.environ.get("DEVICE", "cpu"))
 _CGROUP_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
 
 
@@ -200,6 +213,10 @@ class Classifier:
         import torch
         from gliclass import GLiClassModel, ZeroShotClassificationPipeline
 
+        if device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError(
+                f"gliclass: DEVICE=cuda but torch {torch.__version__} sees no GPU"
+            )
         threads = cpu_quota_threads(_CGROUP_CPU_MAX)
         if threads is not None:
             torch.set_num_threads(threads)
@@ -295,8 +312,10 @@ def classifier() -> Classifier:
             from huggingface_hub import snapshot_download
 
             model_dir = snapshot_download(MODEL_ID, revision=MODEL_REVISION)
-            logger.info("Loading GLiClass %s@%s", MODEL_ID, MODEL_REVISION)
-            _classifier = Classifier(model_dir)
+            logger.info(
+                "Loading GLiClass %s@%s on %s", MODEL_ID, MODEL_REVISION, DEVICE
+            )
+            _classifier = Classifier(model_dir, DEVICE)
     return _classifier
 
 
@@ -331,6 +350,7 @@ def health() -> dict:
         "model": MODEL_ID,
         "model_revision": MODEL_REVISION,
         "adapters_loaded": len(loaded.adapters),
+        "device": loaded.device,
     }
 
 

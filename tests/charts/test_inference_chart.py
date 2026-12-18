@@ -37,7 +37,7 @@ from cogniverse_cli.config import (
     compose_values_files,
 )
 from cogniverse_cli.deploy import helm_install
-from cogniverse_cli.images import SIDECAR_BUILDS
+from cogniverse_cli.images import DEVICE_IMAGE_BUILDS, SIDECAR_BUILDS
 from cogniverse_cli.modal_inference.servers import gliclass as gliclass_server
 from cogniverse_cli.modal_inference.servers.clap import ClapEmbedConfig
 from fastapi import Body, FastAPI, HTTPException
@@ -410,6 +410,37 @@ def test_default_colbert_pylate_serves_lateon_via_pylate():
     assert container["ports"] == [{"name": "http", "containerPort": 8000}]
 
 
+@pytest.mark.parametrize("device", ["cpu", "rocm"])
+def test_the_router_renders_the_gpu_access_of_its_device(device):
+    """A router on rocm runs the ROCm image with the GPU's device nodes,
+    groups and node placement and tells torch to use its GPU; on cpu it runs
+    the CPU image with none of them."""
+    overlay = _values("values.k3s.yaml")["inference"]["gliclass"]
+    docs = _render(f"inference.gliclass.device={device}", values="values.k3s.yaml")
+    pod = _inference_deployments(docs)["gliclass"]["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    gpu = device == "rocm"
+
+    assert container["image"] == (
+        f"{DEVICE_IMAGE_BUILDS['gliclass'][0][device]}:"
+        f"{overlay['imagesByDevice'][device]['tag']}"
+    )
+    assert env["DEVICE"] == ("cuda" if gpu else "cpu")
+    assert [m["mountPath"] for m in container["volumeMounts"]] == (
+        ["/root/.cache/huggingface", "/dev/kfd", "/dev/dri", "/dev/shm"]
+        if gpu
+        else ["/root/.cache/huggingface"]
+    )
+    assert container.get("securityContext", {}).get("privileged") is (
+        True if gpu else None
+    )
+    assert pod.get("nodeSelector") == ({"amd.com/gpu.present": "true"} if gpu else None)
+    assert pod.get("securityContext", {}).get("supplementalGroups") == (
+        [992, 44] if gpu else None
+    )
+
+
 def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
     """The gateway's index router runs from the locally built image, warms
     and serves the checkpoint the spec and the server both pin, reaches MinIO
@@ -429,10 +460,12 @@ def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
         gliclass_server.MODEL_REVISION,
     )
     assert container["image"] == (
-        f"{SIDECAR_BUILDS['gliclass'][0]}:{overlay['image']['tag']}"
+        f"{DEVICE_IMAGE_BUILDS['gliclass'][0]['cpu']}:"
+        f"{overlay['imagesByDevice']['cpu']['tag']}"
     )
     assert container["imagePullPolicy"] == "Never"
     env = _inference_env(deps, "gliclass")
+    assert env["DEVICE"] == "cpu"
     assert (env["MODEL_NAME"], env["MODEL_REVISION"]) == (
         spec.model_id,
         spec.model_revision,

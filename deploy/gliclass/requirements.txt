@@ -1,10 +1,9 @@
---extra-index-url https://download.pytorch.org/whl/cpu
 fastapi==0.141.1
 uvicorn[standard]==0.44.0
 pydantic==2.13.5
 # The versions the router adapters are trained with (the workspace lock), so
 # an adapter scores here exactly as ClassifierFinetuner.predict scores it.
-torch==2.8.0
+# torch is installed per backend by the Dockerfile.
 transformers==5.3.0
 peft==0.20.0
 gliclass==0.1.22
