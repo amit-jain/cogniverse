@@ -47,6 +47,7 @@ from cogniverse_foundation.config.utils import resolve_default_profile
 from cogniverse_foundation.inference_specs import (
     INFERENCE_SERVICE_SPECS,
     VLLM_IMAGE_TAG,
+    VLLM_RDNA_IMAGE_TAG,
     get_inference_service_spec,
 )
 from cogniverse_runtime.admin.profile_models import SchemaDeploymentResponse
@@ -441,6 +442,64 @@ def test_the_router_renders_the_gpu_access_of_its_device(device):
     )
 
 
+def test_rocm_overlay_writes_answers_with_the_pinned_model_and_its_draft():
+    """On ROCm the answer pod speculates with the spec's pinned draft model,
+    and the model-warm step puts both pinned checkpoints in the cache before
+    the server starts."""
+    spec = INFERENCE_SERVICE_SPECS["vllm_llm_pro"]
+    overlay = _values("values.rocm.yaml")["inference"]["vllm_llm_pro"]
+    pod = _inference_deployments(
+        _render(values=("values.k3s.yaml", "values.rocm.yaml"))
+    )["vllm_llm_pro"]["spec"]["template"]["spec"]
+    server = pod["containers"][0]
+    args = server["args"]
+    warm = next(c for c in pod["initContainers"] if c["name"] == "model-warm")
+    warm_env = {e["name"]: e.get("value") for e in warm["env"]}
+    assert overlay["draft"] == {
+        "model": spec.draft_model_id,
+        "revision": spec.draft_model_revision,
+        "numSpeculativeTokens": 4,
+    }
+    assert json.loads(args[args.index("--speculative-config") + 1]) == {
+        "model": spec.draft_model_id,
+        "revision": spec.draft_model_revision,
+        "num_speculative_tokens": 4,
+    }
+    assert args.count("--speculative-config") == 1
+    assert {
+        k: warm_env[k] for k in ("MODEL", "REVISION", "DRAFT_MODEL", "DRAFT_REVISION")
+    } == {
+        "MODEL": spec.model_id,
+        "REVISION": spec.model_revision,
+        "DRAFT_MODEL": spec.draft_model_id,
+        "DRAFT_REVISION": spec.draft_model_revision,
+    }
+
+
+def test_a_chat_pod_without_a_draft_model_renders_no_draft():
+    pod = _inference_deployments(_render("inference.vllm_llm_pro.enabled=true"))[
+        "vllm_llm_pro"
+    ]["spec"]["template"]["spec"]
+    warm = next(c for c in pod["initContainers"] if c["name"] == "model-warm")
+
+    assert "--speculative-config" not in pod["containers"][0]["args"]
+    assert [e["name"] for e in warm["env"] if e["name"].startswith("DRAFT_")] == []
+
+
+def test_rocm_overlay_runs_the_router_on_the_gpu():
+    overlay = _values("values.k3s.yaml")["inference"]["gliclass"]
+    deps = _inference_deployments(
+        _render(values=("values.k3s.yaml", "values.rocm.yaml"))
+    )
+    container = deps["gliclass"]["spec"]["template"]["spec"]["containers"][0]
+
+    assert container["image"] == (
+        f"{DEVICE_IMAGE_BUILDS['gliclass'][0]['rocm']}:"
+        f"{overlay['imagesByDevice']['rocm']['tag']}"
+    )
+    assert _inference_env(deps, "gliclass")["DEVICE"] == "cuda"
+
+
 def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
     """The gateway's index router runs from the locally built image, warms
     and serves the checkpoint the spec and the server both pin, reaches MinIO
@@ -629,9 +688,10 @@ def _vllm_image_tags(node, found: list[tuple[str, str]]) -> list[tuple[str, str]
 
 
 def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
-    """All vLLM services run one vLLM build. The chart pins it as a literal in
-    each values file and the audio image pins it as its base, so each literal
-    is compared against the constant the Modal apps read."""
+    """All vLLM services run one vLLM build but the ROCm answer pod, which
+    runs the RDNA release. The chart pins each as a literal in the values
+    files and the audio image pins the build as its base, so each literal is
+    compared against the constant the Modal apps read."""
     images = {
         name: sorted(
             _vllm_image_tags(yaml.safe_load((CHART_PATH / name).read_text()), [])
@@ -653,7 +713,10 @@ def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
         "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 6,
         "values.cpu.yaml": [],
         "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 3,
-        "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 7,
+        "values.rocm.yaml": sorted(
+            [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 6
+            + [("vllm/vllm-openai-rocm", VLLM_RDNA_IMAGE_TAG)]
+        ),
     }
     assert audio_bases == [
         ("CPU_BASE", f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}"),
@@ -2234,7 +2297,6 @@ def test_eager_mode_rocm_servers_never_tune_online():
     deps = _inference_deployments(_render(values="values.rocm.yaml"))
 
     assert _eager_rocm_tuning(deps) == {
-        "vllm_llm_pro": "0",
         "vllm_llm_student": "0",
         "vllm_llm_teacher": "0",
     }
@@ -2249,7 +2311,6 @@ def test_eager_mode_tuning_check_flags_a_server_that_tunes():
     )
 
     assert _eager_rocm_tuning(deps) == {
-        "vllm_llm_pro": "0",
         "vllm_llm_student": "1",
         "vllm_llm_teacher": "0",
     }
@@ -2955,7 +3016,7 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
     }
     assert [c["name"] for c in pod["initContainers"]] == ["model-warm"]
     assert pro["metadata"]["name"] == "cogniverse-vllm-llm-pro"
-    assert container["image"] == f"vllm/vllm-openai-rocm:{VLLM_IMAGE_TAG}"
+    assert container["image"] == f"vllm/vllm-openai-rocm:{VLLM_RDNA_IMAGE_TAG}"
     assert container["args"] == [
         "serve",
         spec.model_id,
@@ -2967,13 +3028,25 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
         "8000",
         "--max-model-len",
         "16384",
-        "--enforce-eager",
         "--gpu-memory-utilization",
         "0.17",
         "--max-num-seqs",
         "4",
         "--reasoning-parser",
         "gemma4",
+        "--attention-backend",
+        "ROCM_RDNA_ATTN",
+        "--block-size",
+        "16",
+        "--speculative-config",
+        json.dumps(
+            {
+                "model": spec.draft_model_id,
+                "num_speculative_tokens": 4,
+                "revision": spec.draft_model_revision,
+            },
+            separators=(",", ":"),
+        ),
     ]
     assert container["resources"] == {
         "limits": {"cpu": "4", "memory": "20Gi"},

@@ -1125,6 +1125,14 @@ spec:
           value: {{ $warmModel | quote }}
         - name: REVISION
           value: {{ $warmRevision | quote }}
+        {{- with $cfg.draft }}
+        {{- if .model }}
+        - name: DRAFT_MODEL
+          value: {{ .model | quote }}
+        - name: DRAFT_REVISION
+          value: {{ .revision | quote }}
+        {{- end }}
+        {{- end }}
         - name: HF_HOME
           value: /root/.cache/huggingface
         {{- if $warmFromMinio }}
@@ -1160,11 +1168,12 @@ spec:
           from huggingface_hub import snapshot_download
           from huggingface_hub.utils import LocalEntryNotFoundError
 
-          model = os.environ["MODEL"]
-          revision = os.environ["REVISION"] or None
+          pins = [(os.environ["MODEL"], os.environ["REVISION"] or None)]
+          if os.environ.get("DRAFT_MODEL"):
+              pins.append((os.environ["DRAFT_MODEL"], os.environ["DRAFT_REVISION"] or None))
 
 
-          def cached():
+          def cached(model, revision):
               try:
                   return snapshot_download(
                       repo_id=model, revision=revision, local_files_only=True
@@ -1173,37 +1182,42 @@ spec:
                   return None
 
 
-          path = cached()
-          endpoint = os.environ.get("MINIO_ENDPOINT")
-          if path is None and endpoint:
-              # Tar preserves the snapshots/<sha>/<file> -> blobs/<hash>
-              # symlinks the cache lookup resolves.
-              import boto3
-              from botocore.exceptions import ClientError
+          def warm(model, revision):
+              path = cached(model, revision)
+              endpoint = os.environ.get("MINIO_ENDPOINT")
+              if path is None and endpoint:
+                  # Tar preserves the snapshots/<sha>/<file> -> blobs/<hash>
+                  # symlinks the cache lookup resolves.
+                  import boto3
+                  from botocore.exceptions import ClientError
 
-              s3 = boto3.client(
-                  "s3",
-                  endpoint_url=endpoint,
-                  aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
-                  aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
-              )
-              hub = Path(os.environ["HF_HOME"]) / "hub"
-              hub.mkdir(parents=True, exist_ok=True)
-              tarball = Path(f"/tmp/{model.replace('/', '--')}.tar")
-              try:
-                  s3.download_file(os.environ["MINIO_BUCKET"], f"{model}.tar", str(tarball))
-              except ClientError as e:
-                  print(f"MinIO tarball miss for {model}: {e.response['Error']['Code']}")
+                  s3 = boto3.client(
+                      "s3",
+                      endpoint_url=endpoint,
+                      aws_access_key_id=os.environ["MINIO_ACCESS_KEY"],
+                      aws_secret_access_key=os.environ["MINIO_SECRET_KEY"],
+                  )
+                  hub = Path(os.environ["HF_HOME"]) / "hub"
+                  hub.mkdir(parents=True, exist_ok=True)
+                  tarball = Path(f"/tmp/{model.replace('/', '--')}.tar")
+                  try:
+                      s3.download_file(os.environ["MINIO_BUCKET"], f"{model}.tar", str(tarball))
+                  except ClientError as e:
+                      print(f"MinIO tarball miss for {model}: {e.response['Error']['Code']}")
+                  else:
+                      print(f"MinIO hit: extracting {tarball.stat().st_size:,} bytes")
+                      subprocess.run(["tar", "-xf", str(tarball), "-C", str(hub)], check=True)
+                      tarball.unlink()
+                      path = cached(model, revision)
+              if path is None:
+                  path = snapshot_download(repo_id=model, revision=revision)
+                  print(f"model-warm fetched {model}@{revision or 'main'} into {path}")
               else:
-                  print(f"MinIO hit: extracting {tarball.stat().st_size:,} bytes")
-                  subprocess.run(["tar", "-xf", str(tarball), "-C", str(hub)], check=True)
-                  tarball.unlink()
-                  path = cached()
-          if path is None:
-              path = snapshot_download(repo_id=model, revision=revision)
-              print(f"model-warm fetched {model}@{revision or 'main'} into {path}")
-          else:
-              print(f"model-warm found {model}@{revision or 'main'} in the cache at {path}")
+                  print(f"model-warm found {model}@{revision or 'main'} in the cache at {path}")
+
+
+          for model, revision in pins:
+              warm(model, revision)
         volumeMounts:
         - name: model-cache
           mountPath: /root/.cache/huggingface
@@ -1472,6 +1486,12 @@ spec:
           - "8000"
           {{- range $cfg.extraArgs }}
           - {{ . | quote }}
+          {{- end }}
+          {{- with $cfg.draft }}
+          {{- if .model }}
+          - "--speculative-config"
+          - {{ dict "model" .model "revision" .revision "num_speculative_tokens" (int .numSpeculativeTokens) | toJson | quote }}
+          {{- end }}
           {{- end }}
       {{- else if eq $engine "gliner" }}
       # FastAPI sidecar built from the canonical CLI GLiNER server.

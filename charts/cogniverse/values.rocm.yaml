@@ -212,21 +212,43 @@ inference:
     enabled: true
     device: rocm
     gpuCount: 1
-    imagesByDevice: *vllmRocmImage
+    # vLLM 0.35 runs Gemma 4's 256- and 512-wide attention heads on the RDNA
+    # kernels (ROCM_RDNA_ATTN over 16-token KV blocks), and its ROCm runtime
+    # keeps no thread polling an idle GPU.
+    imagesByDevice:
+      rocm:
+        repository: vllm/vllm-openai-rocm
+        tag: v0.35.0
+        pullPolicy: IfNotPresent
     extraArgs:
       - "--max-model-len"
       - "16384"
-      - "--enforce-eager"
-      # 0.17 = 16.3 GiB against the 96 GiB pool: the AWQ weights plus a
-      # 16384-token cache at max-num-seqs 4.
+      # 0.17 = 16.3 GiB against the 96 GiB pool: the 4-bit weights, the
+      # draft model and a 16384-token cache at max-num-seqs 4.
       - "--gpu-memory-utilization"
       - "0.17"
       - "--max-num-seqs"
       - "4"
       - "--reasoning-parser"
       - "gemma4"
-    # Eager mode, like the student: a new prompt length is a new GEMM shape.
+      - "--attention-backend"
+      - "ROCM_RDNA_ATTN"
+      - "--block-size"
+      - "16"
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_pro"].draft_model_id and
+    # draft_model_revision.
+    draft:
+      model: google/gemma-4-12B-it-assistant
+      revision: 3b0b0a4a3b31b5556516329227fb55f275c23c9f
+      numSpeculativeTokens: 4
+    # Prompt lengths vary per request, so each is a GEMM shape the results
+    # file may lack; tuning one would stall the queued requests.
     tunableOpTuning: false
+
+  # The router's three questions run on the GPU, in the rocm/pytorch image
+  # built for it.
+  gliclass:
+    device: rocm
 
   # PyLate pods reuse the locally built cogniverse/pylate image — the
   # build bakes the host's torch backend (rocm here), so no per-device

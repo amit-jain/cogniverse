@@ -162,13 +162,14 @@ measured to, the teacher's shipped 4096 does not.
 | Field | Value |
 |---|---|
 | Chart key | `inference.vllm_llm_pro` |
-| Model | `cyankiwi/gemma-4-12B-it-AWQ-INT4` (AWQ-INT4) |
+| Model | `google/gemma-4-12B-it-qat-w4a16-ct` (Google's quantization-aware 4-bit W4A16 build) |
+| Draft model | `inference.vllm_llm_pro.draft`, empty by default; `values.rocm.yaml` speculates 4 tokens with `google/gemma-4-12B-it-assistant`, which model-warm caches beside the model |
 | Thinking | `--reasoning-parser gemma4` |
-| Image | same as the student |
+| Image | same as the student; on ROCm `vllm/vllm-openai-rocm:v0.35.0` (`VLLM_RDNA_IMAGE_TAG`) |
 | NodePort | 29013 |
 | Default state | **`enabled: false`**; `values.rocm.yaml` and `values.cuda.yaml` enable it |
 | `--max-model-len` | 16384 |
-| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, 20Gi; after `vllm_colpali` in `inferenceStartup.sequence` |
+| ROCm | `--gpu-memory-utilization 0.17`, `--max-num-seqs 4`, compiled (no `--enforce-eager`), `--attention-backend ROCM_RDNA_ATTN --block-size 16`, 20Gi; after `vllm_colpali` in `inferenceStartup.sequence` |
 
 Enabled, it serves `pro-reasoning` in place of the teacher, so a training-only
 teacher and a larger answer model run side by side. The chart writes its
@@ -529,12 +530,12 @@ pod's CPU limit, and its entities match the PyTorch checkpoint's.
 |---|---|
 | Chart key | `inference.gliclass` |
 | Model | `knowledgator/gliclass-v4-edge` at revision `885af1af8a07edf4ed34df83ca0d995ed8201283` (pinned; `MODEL_NAME`/`MODEL_REVISION` and the request `model` must match) |
-| Image | `cogniverse/gliclass{,-cuda,-rocm}` by `inference.gliclass.device` (CUSTOM, `deploy/gliclass/Dockerfile` built with `TORCH_BACKEND=<device>`: the CPU torch wheel, or the `rocm/pytorch` base on rocm, + `cogniverse_cli.modal_inference.servers.gliclass`) |
+| Image | `cogniverse/gliclass{,-cuda,-rocm}` by `inference.gliclass.device` (CUSTOM, `deploy/gliclass/Dockerfile` built with `TORCH_BACKEND=<device>`: the CPU or CUDA torch wheel, or the `rocm/pytorch` base on rocm, + `cogniverse_cli.modal_inference.servers.gliclass`) |
 | Endpoint | `POST /classify` `{"queries": [str], "questions": [{"instruction": str, "labels": {key: criterion}, "adapter": {"id", "uri"} \| null}]}` -> `{"answers": [{"predictions": [{key: prob}], "adapter_id"}], "model", "model_revision"}`, one answer per question in order; at most `CLASSIFY_MAX_QUERIES` (16) queries holding at most `CLASSIFY_MAX_CHARS` (4000) characters together and `CLASSIFY_MAX_QUESTIONS` (4) questions, each question scored in one pass under its own adapter, all under one hold of the model lock (16 queries add ~460 MiB to the pod's 3.14 GiB peak); more answer 422 |
 | Adapters | LoRA adapters trained by `ClassifierFinetuner`, loaded on first use from `file://` or `s3://` (MinIO, `objectStore: true`), 16 kept loaded (LRU); a question without one is scored by the base model with every adapter disabled |
 | Errors | 422 for a request naming another model, no question, a question with fewer than two labels, or a blank query; 424 `{"error": "adapter_unavailable", "adapter_id", "adapter_uri", "reason"}` when the adapter of any question cannot be fetched or loaded (no question of the request is answered); 503 when the base model cannot load |
 | Health | `GET /health` loads the pinned model on `DEVICE` (`cpu` or `cuda`; a GPU the process cannot see fails the load), then returns `{"status": "ready", "model", "model_revision", "adapters_loaded", "device"}` |
-| Inference | PyTorch on `inference.gliclass.device` (`cpu` by default; `rocm` mounts the GPU and sets `DEVICE=cuda`), float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
+| Inference | PyTorch on `inference.gliclass.device` (`cpu` by default; `rocm`, as `values.rocm.yaml` sets, mounts the GPU and sets `DEVICE=cuda`), float32, at the transformers/peft/gliclass versions the adapters are trained with; the chart's model-warm step puts the checkpoint in the model cache |
 | Memory | 4224Mi request and limit (2.24 GiB anonymous with the checkpoint loaded, about 45 MiB per adapter, measured on the host) |
 | Kubernetes probes | HTTP `GET /health` readiness on port 8080; TCP liveness on port 8080 |
 | NodePort | 29012 |

@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from cogniverse_foundation.inference_specs import get_inference_service_spec
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_PATH = REPO_ROOT / "charts" / "cogniverse"
 
@@ -532,7 +534,7 @@ class TestAnUnservedTeacherUsesTheStudentWithAWarning:
         assert [line for line in result.stdout.splitlines() if "WARNING:" in line] == []
 
 
-PRO_MODEL = "cyankiwi/gemma-4-12B-it-AWQ-INT4"
+PRO_MODEL = get_inference_service_spec("vllm_llm_pro").model_id
 PRO_ENDPOINT_CONFIG = {
     "model": f"openai/{PRO_MODEL}",
     "api_base": "http://cogniverse-vllm-llm-pro:8000/v1",

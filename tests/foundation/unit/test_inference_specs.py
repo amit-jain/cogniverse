@@ -49,8 +49,8 @@ EXPECTED_MODELS = {
         None,
     ),
     "vllm_llm_pro": (
-        "cyankiwi/gemma-4-12B-it-AWQ-INT4",
-        "26b1ea81593d6a085d7bd2c202f6c7b697741f14",
+        "google/gemma-4-12B-it-qat-w4a16-ct",
+        "1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         None,
     ),
     "vllm_asr": (
@@ -169,12 +169,14 @@ def test_cluster_only_services_are_exactly_the_router_the_pro_pod_and_two_embedd
 def test_pro_definition_pins_the_cluster_only_chat_contract():
     assert get_inference_service_spec("vllm_llm_pro") == InferenceServiceSpec(
         name="vllm_llm_pro",
-        model_id="cyankiwi/gemma-4-12B-it-AWQ-INT4",
-        model_revision="26b1ea81593d6a085d7bd2c202f6c7b697741f14",
+        model_id="google/gemma-4-12B-it-qat-w4a16-ct",
+        model_revision="1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee",
         output_dimension=None,
         gpu_candidates=(),
         context_window=16384,
         modal_deployable=False,
+        draft_model_id="google/gemma-4-12B-it-assistant",
+        draft_model_revision="3b0b0a4a3b31b5556516329227fb55f275c23c9f",
     )
 
 
@@ -245,3 +247,37 @@ def test_chat_models_prefer_a_high_bandwidth_gpu():
         candidates = get_inference_service_spec(name).gpu_candidates
         assert candidates[0] in _HIGH_BANDWIDTH_GPUS, name
         assert candidates == ("H100", "A100-80GB", "L40S"), name
+
+
+@pytest.mark.parametrize("revision", [None, "", "main", "master", "latest"])
+def test_a_draft_model_without_an_immutable_revision_is_refused(revision):
+    with pytest.raises(ValueError) as refused:
+        InferenceServiceSpec(
+            name="chat",
+            model_id="org/model",
+            model_revision="0123456789abcdef0123456789abcdef01234567",
+            output_dimension=None,
+            gpu_candidates=(),
+            modal_deployable=False,
+            draft_model_id="org/draft",
+            draft_model_revision=revision,
+        )
+
+    assert str(refused.value) == (
+        "chat: draft_model_revision must identify an immutable artifact"
+    )
+
+
+def test_a_draft_revision_without_a_draft_model_is_refused():
+    with pytest.raises(ValueError) as refused:
+        InferenceServiceSpec(
+            name="chat",
+            model_id="org/model",
+            model_revision="0123456789abcdef0123456789abcdef01234567",
+            output_dimension=None,
+            gpu_candidates=(),
+            modal_deployable=False,
+            draft_model_revision="0123456789abcdef0123456789abcdef01234567",
+        )
+
+    assert str(refused.value) == "chat: draft_model_revision names no draft_model_id"
