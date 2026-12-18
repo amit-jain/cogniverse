@@ -35,6 +35,7 @@ EXPECTED_RELEASE = {
     "cogniverse-vespa",
     "cogniverse-agents",
     "cogniverse-telemetry-phoenix",
+    "cogniverse-finetuning",
     "cogniverse-runtime",
 }
 

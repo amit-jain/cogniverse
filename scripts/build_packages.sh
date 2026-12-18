@@ -29,6 +29,7 @@ PACKAGES=(
     "synthetic"
     "agents"
     "telemetry-phoenix"
+    "finetuning"
     "runtime"
 )
 

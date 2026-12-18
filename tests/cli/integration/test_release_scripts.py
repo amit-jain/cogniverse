@@ -1376,9 +1376,9 @@ def test_publication_with_every_child_failing_exits_nonzero(
         assert f"Failed to publish {name} 0.2.0 (twine exited 1)" in output, (
             describe_run(all_failed)
         )
-    assert f"Failed: 9 package(s): {', '.join(names)}" in output, describe_run(
-        all_failed
-    )
+    assert (
+        f"Failed: {len(EXPECTED_RELEASE)} package(s): {', '.join(names)}" in output
+    ), describe_run(all_failed)
     assert "Uploaded or already present: 0 package(s)" in output, describe_run(
         all_failed
     )
@@ -1419,11 +1419,13 @@ def test_publication_uploads_and_verifies_exactly_the_manifest_artifacts(
     assert registry.proxy.index_reads() == [
         (index_host, f"/simple/{name}/") for name in _manifest_names(dist)
     ]
-    assert "Uploaded or already present: 9 package(s)" in result.stdout, describe_run(
-        result
-    )
     assert (
-        f"Verified 18 file(s) at https://{index_host}/simple/ against the "
+        f"Uploaded or already present: {len(EXPECTED_RELEASE)} package(s)"
+        in result.stdout
+    ), describe_run(result)
+    assert (
+        f"Verified {2 * len(EXPECTED_RELEASE)} file(s) at "
+        f"https://{index_host}/simple/ against the "
         "manifest digests" in result.stdout
     ), describe_run(result)
 
@@ -1446,7 +1448,10 @@ def test_republishing_identical_artifacts_is_the_accepted_duplicate_skip(
     assert registry.proxy.uploads() == [
         ("test.pypi.org", name, 400) for name in expected
     ]
-    assert "Uploaded or already present: 9 package(s)" in genuine_duplicates.stdout
+    assert (
+        f"Uploaded or already present: {len(EXPECTED_RELEASE)} package(s)"
+        in genuine_duplicates.stdout
+    )
 
 
 def test_duplicate_name_with_different_registry_bytes_fails_publication(
@@ -1499,9 +1504,9 @@ def test_authentication_refusal_fails_without_storing_any_file(
     assert registry.proxy.index_reads() == []
     output = result.stdout + result.stderr
     assert "Failed: 1 package(s): cogniverse-sdk" in output, describe_run(result)
-    assert f"Not attempted: 8 package(s): {', '.join(names[1:])}" in output, (
-        describe_run(result)
-    )
+    assert (
+        f"Not attempted: {len(names) - 1} package(s): {', '.join(names[1:])}" in output
+    ), describe_run(result)
 
 
 def test_server_error_mid_release_fails_and_a_rerun_completes_it(
@@ -1513,17 +1518,20 @@ def test_server_error_mid_release_fails_and_a_rerun_completes_it(
     files = list(expected)
     names = _manifest_names(dist)
     vespa_sdist = "cogniverse_vespa-0.2.0.tar.gz"
-    assert files.index(vespa_sdist) == 11
+    vespa = names.index("cogniverse-vespa")
+    stored = files.index(vespa_sdist)
+    assert stored == 2 * vespa + 1
+    assert (names[0], names[-1]) == ("cogniverse-sdk", "cogniverse-runtime")
     registry.proxy.faults[vespa_sdist] = "server-error"
     env = _registry_env(publish_tools, registry)
 
     partial_failure = _run_publish(root, env, "--test", "--yes")
 
     assert partial_failure.returncode != 0, describe_run(partial_failure)
-    assert registry.files() == {name: expected[name] for name in files[:11]}
+    assert registry.files() == {name: expected[name] for name in files[:stored]}
     assert (
         registry.proxy.uploads()
-        == [("test.pypi.org", name, 200) for name in files[:11]]
+        == [("test.pypi.org", name, 200) for name in files[:stored]]
         + [("test.pypi.org", vespa_sdist, 503)] * 5
     )
     assert registry.proxy.index_reads() == []
@@ -1531,9 +1539,10 @@ def test_server_error_mid_release_fails_and_a_rerun_completes_it(
     assert "Failed: 1 package(s): cogniverse-vespa" in output, describe_run(
         partial_failure
     )
-    assert f"Not attempted: 3 package(s): {', '.join(names[6:])}" in output, (
-        describe_run(partial_failure)
-    )
+    assert (
+        f"Not attempted: {len(names) - vespa - 1} package(s): "
+        f"{', '.join(names[vespa + 1 :])}" in output
+    ), describe_run(partial_failure)
 
     registry.proxy.faults.clear()
     registry.proxy.clear()
@@ -1542,8 +1551,8 @@ def test_server_error_mid_release_fails_and_a_rerun_completes_it(
     assert resumed.returncode == 0, describe_run(resumed)
     assert registry.files() == expected
     assert registry.proxy.uploads() == [
-        ("test.pypi.org", name, 400) for name in files[:11]
-    ] + [("test.pypi.org", name, 200) for name in files[11:]]
+        ("test.pypi.org", name, 400) for name in files[:stored]
+    ] + [("test.pypi.org", name, 200) for name in files[stored:]]
 
 
 def test_disconnect_after_the_registry_stored_a_file_fails_and_a_rerun_completes(
@@ -1572,9 +1581,9 @@ def test_disconnect_after_the_registry_stored_a_file_fails_and_a_rerun_completes
     assert "Failed: 1 package(s): cogniverse-core" in output, describe_run(
         partial_failure
     )
-    assert "Uploaded or already present: 8 package(s)" in output, describe_run(
-        partial_failure
-    )
+    assert (
+        f"Uploaded or already present: {len(EXPECTED_RELEASE) - 1} package(s)" in output
+    ), describe_run(partial_failure)
 
     registry.proxy.faults.clear()
     registry.proxy.clear()
@@ -1830,7 +1839,8 @@ def test_index_check_retries_a_transient_index_failure_until_every_file_is_serve
         == [("test.pypi.org", f"/simple/{name}/") for name in names] * 2
     )
     assert (
-        "Verified 18 file(s) at https://test.pypi.org/simple/ against the manifest "
+        f"Verified {2 * len(EXPECTED_RELEASE)} file(s) at "
+        "https://test.pypi.org/simple/ against the manifest "
         "digests" in result.stdout
     ), describe_run(result)
 
@@ -2015,8 +2025,8 @@ def test_workflow_publish_job_verifies_then_publishes_the_manifest_set(
     assert registry.files() == expected
     assert registry.proxy.uploads() == [(upload_host, name, 200) for name in expected]
     assert (
-        f"Verified 18 file(s) at {index_url} against the manifest digests"
-        in published.stdout
+        f"Verified {2 * len(EXPECTED_RELEASE)} file(s) at {index_url} against "
+        "the manifest digests" in published.stdout
     ), describe_run(published)
 
 
