@@ -1000,6 +1000,7 @@ class TestDocumentAgentStreaming:
 
         agent = DocumentAgent(
             deps=DocumentAgentDeps(
+                text_profile="document_text_semantic",
                 vespa_endpoint=f"http://localhost:{vespa_instance['http_port']}",
                 tenant_id=STREAM_TENANT,
                 encoder_config=get_config(STREAM_TENANT, config_manager),

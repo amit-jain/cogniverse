@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
@@ -30,9 +30,15 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from cogniverse_core.common.models.model_loaders import OMNI_QUERY_PROMPT
-from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.query.encoders import (
+    EncoderUnavailableError,
+    QueryEncoderFactory,
+)
+from cogniverse_core.registries.backend_registry import BackendRegistry
 from cogniverse_core.schemas.filesystem_loader import FilesystemSchemaLoader
 from cogniverse_foundation.inference_specs import get_inference_service_spec
+from cogniverse_runtime.admin import tenant_manager
+from cogniverse_runtime.agent_dispatcher import AgentDispatcher
 from cogniverse_runtime.http_errors import (
     QUERY_ENCODER_RETRY_AFTER_S,
     QUERY_ENCODER_UNAVAILABLE,
@@ -464,6 +470,120 @@ def test_a_down_embedder_fails_the_search_naming_the_service(shared_vespa, corpu
             ),
         }
     }
+
+
+@contextmanager
+def _dispatcher(shared_vespa, endpoint: str):
+    """The runtime's dispatcher on the session's Vespa, its embedding service
+    resolving to ``endpoint``, with spans kept off any collector."""
+    import cogniverse_foundation.telemetry.manager as telemetry_manager_module
+    from cogniverse_foundation.telemetry.config import TelemetryConfig
+    from cogniverse_foundation.telemetry.manager import TelemetryManager
+
+    config_manager = _config_manager(shared_vespa, endpoint)
+    held = (tenant_manager._config_manager, tenant_manager._schema_loader)
+    tenant_manager.set_config_manager(config_manager)
+    tenant_manager.set_schema_loader(FilesystemSchemaLoader(SCHEMAS_DIR))
+    installed = None
+    if telemetry_manager_module._telemetry_manager is None:
+        installed = TelemetryManager(TelemetryConfig(enabled=False))
+        telemetry_manager_module._telemetry_manager = installed
+    BackendRegistry._backend_instances.clear()
+    QueryEncoderFactory._encoder_cache.clear()
+    registry = MagicMock()
+    registry.refresh = AsyncMock()
+    try:
+        yield AgentDispatcher(
+            agent_registry=registry,
+            config_manager=config_manager,
+            schema_loader=FilesystemSchemaLoader(SCHEMAS_DIR),
+        )
+    finally:
+        tenant_manager._config_manager, tenant_manager._schema_loader = held
+        if telemetry_manager_module._telemetry_manager is installed:
+            telemetry_manager_module._telemetry_manager = None
+        BackendRegistry._backend_instances.clear()
+        QueryEncoderFactory._encoder_cache.clear()
+
+
+def _pages_found(answer: dict) -> list[tuple]:
+    return [
+        (
+            result["title"],
+            result["page_number"],
+            result["page_count"],
+            result["strategy_used"],
+        )
+        for result in answer["results"]
+    ]
+
+
+def test_a_dispatched_document_search_reads_the_tenants_page_profile(
+    shared_vespa, corpus
+):
+    """The tenant holds pages under the shipped document default and no text
+    pieces, so its document search is the page profile's ranking: each
+    document's best page, in order."""
+    with _dispatcher(shared_vespa, corpus["omni"].url) as dispatcher:
+        answer = asyncio.run(
+            dispatcher._execute_document_search_task(QUERY, corpus["tenant"], 5)
+        )
+        other = asyncio.run(
+            dispatcher._execute_document_search_task(QUERY, corpus["other"], 5)
+        )
+
+    assert _pages_found(answer) == [
+        ("atlas.pdf", 3, 3, "visual"),
+        ("ledger.pdf", 1, 2, "visual"),
+    ]
+    assert _pages_found(other) == [("reef.pdf", 1, 1, "visual")]
+    assert (answer["status"], answer["agent"]) == ("success", "document_agent")
+
+
+def test_dispatched_document_searches_together_each_read_their_own_tenant(
+    shared_vespa, corpus
+):
+    tenants = [corpus["tenant"], corpus["other"]] * 3
+
+    async def search_all(dispatcher):
+        return await asyncio.gather(
+            *(
+                dispatcher._execute_document_search_task(QUERY, tenant, 5)
+                for tenant in tenants
+            )
+        )
+
+    with _dispatcher(shared_vespa, corpus["omni"].url) as dispatcher:
+        answers = asyncio.run(search_all(dispatcher))
+
+    assert [_pages_found(answer) for answer in answers] == [
+        [("atlas.pdf", 3, 3, "visual"), ("ledger.pdf", 1, 2, "visual")],
+        [("reef.pdf", 1, 1, "visual")],
+    ] * 3
+
+
+def test_a_dispatched_document_search_fails_naming_a_down_embedder(
+    shared_vespa, corpus
+):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    try:
+        with _dispatcher(shared_vespa, dead) as dispatcher:
+            with pytest.raises(EncoderUnavailableError) as failure:
+                asyncio.run(
+                    dispatcher._execute_document_search_task(QUERY, corpus["tenant"], 5)
+                )
+    finally:
+        _config_manager(shared_vespa, corpus["omni"].url)
+
+    assert type(failure.value) is EncoderUnavailableError
+    assert str(failure.value).split(": ConnectionError: ")[0] == (
+        f"Query encoder for profile '{PROFILE}' is unavailable — inference "
+        f"service 'vllm_omni_embed' at {dead} did not serve the request: "
+        f"InferenceServiceUnavailableError: vllm_omni_embed at {dead} did not "
+        "answer"
+    )
 
 
 def _drawn_page(draw_on) -> Image.Image:

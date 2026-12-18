@@ -984,6 +984,55 @@ def image_search_target(
     }
 
 
+def document_search_target(
+    backend_config: Dict[str, Any], is_deployed: Callable[[str], bool]
+) -> Dict[str, Any]:
+    """The page and text profiles a document search reads, and which of their
+    base schemas the tenant has deployed.
+
+    The profiles are the tenant's default document profile and those beside
+    it (``resolve_default_profiles``): the one whose segmentation renders
+    pages is the page profile, the other the text profile. A tenant with no
+    document default searches neither.
+
+    Raises:
+        ValueError: The defaults name a profile that is not a document profile,
+            or two page or two text profiles.
+    """
+    from cogniverse_agents.document_agent import PAGE_SEGMENTATION
+    from cogniverse_foundation.config.utils import resolve_default_profiles
+
+    profiles = backend_config.get("profiles") or {}
+    key = "backend.default_profiles.document"
+    chosen: Dict[str, List[str]] = {"page": [], "text": []}
+    for name in resolve_default_profiles({"backend": backend_config}, "document"):
+        config = profiles.get(name)
+        if not isinstance(config, dict) or config.get("type") != "document":
+            raise ValueError(
+                f"{key} names {name!r}, which is not a document profile in "
+                "backend.profiles"
+            )
+        segmentation = ((config.get("strategies") or {}).get("segmentation") or {}).get(
+            "class"
+        )
+        chosen["page" if segmentation == PAGE_SEGMENTATION else "text"].append(name)
+    for kind, names in chosen.items():
+        if len(names) > 1:
+            raise ValueError(
+                f"{key} names two {kind} profiles {tuple(names)}; a document "
+                "search reads one page profile and one text profile"
+            )
+    selected = [*chosen["page"], *chosen["text"]]
+    schemas = [profiles[name].get("schema_name", name) for name in selected]
+    return {
+        "visual_profile": chosen["page"][0] if chosen["page"] else None,
+        "text_profile": chosen["text"][0] if chosen["text"] else None,
+        "deployed_document_schemas": tuple(
+            schema for schema in schemas if is_deployed(schema)
+        ),
+    }
+
+
 class AgentDispatcher:
     """Routes agent tasks to the correct in-process agent implementation.
 
@@ -5413,26 +5462,43 @@ class AgentDispatcher:
             DocumentAgentDeps,
             DocumentSearchInput,
         )
+        from cogniverse_foundation.config.utils import get_config
         from cogniverse_foundation.telemetry.manager import get_telemetry_manager
         from cogniverse_runtime.admin.tenant_manager import get_backend
+        from cogniverse_vespa.config_utils import calculate_config_port
 
         # Tenant schemas deploy on first ingest, so a tenant that ingested
-        # only text documents has no document_visual schema. Querying it
-        # makes Vespa reject the whole search; a registry lookup failure
-        # raises and is not read as an undeployed schema.
+        # only text documents has no page schema. Querying it makes Vespa
+        # reject the whole search; a registry lookup failure raises and is
+        # not read as an undeployed schema.
+        backend_config = (
+            await asyncio.to_thread(
+                get_config, tenant_id=tenant_id, config_manager=self._config_manager
+            )
+        ).get("backend", {})
+        sys_cfg = await asyncio.to_thread(self._config_manager.get_system_config)
         backend = await asyncio.to_thread(get_backend)
-        deployed_document_schemas = []
-        for base_schema in ("document_text", "document_visual"):
-            if await asyncio.to_thread(backend.schema_exists, base_schema, tenant_id):
-                deployed_document_schemas.append(base_schema)
+        target = await asyncio.to_thread(
+            document_search_target,
+            backend_config,
+            lambda schema: backend.schema_exists(schema, tenant_id),
+        )
 
         vespa_endpoint = await asyncio.to_thread(self._get_vespa_endpoint, tenant_id)
         deps = DocumentAgentDeps(
             vespa_endpoint=vespa_endpoint,
             tenant_id=tenant_id,
             encoder_config=await self._build_encoder_config(),
-            deployed_document_schemas=tuple(deployed_document_schemas),
             schema_loader=self._schema_loader,
+            config_manager=self._config_manager,
+            backend_type=sys_cfg.search_backend,
+            backend_config={
+                "url": sys_cfg.backend_url,
+                "port": sys_cfg.backend_port,
+                "config_port": calculate_config_port(sys_cfg.backend_port),
+                "backend": backend_config,
+            },
+            **target,
         )
         agent = DocumentAgent(deps=deps)
         # The search runs in the agent's process span, whose id the envelope

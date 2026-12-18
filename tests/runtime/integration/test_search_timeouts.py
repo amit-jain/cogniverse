@@ -468,6 +468,8 @@ def _document_agent(stack, schema_loader, rankings: dict[str, str]) -> DocumentA
     profiles = {PAGES_SCHEMA: PAGES_PROFILE, TEXT_SCHEMA: TEXT_PROFILE}
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
+            text_profile="document_text_semantic",
+            visual_profile="document_visual_colpali",
             vespa_endpoint=stack["proxy"].url,
             tenant_id=SLOW_TENANT,
             encoder_config={

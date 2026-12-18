@@ -68,6 +68,8 @@ def _document_agent(encoder_config):
 
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
+            text_profile="document_text_semantic",
+            visual_profile="document_visual_colpali",
             vespa_endpoint="http://localhost:8080",
             tenant_id="acme:acme",
             encoder_config=encoder_config,

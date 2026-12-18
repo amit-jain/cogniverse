@@ -104,6 +104,8 @@ async def test_document_text_search_raises_on_degraded_body(monkeypatch):
     monkeypatch.setattr("requests.post", post)
     agent = DocumentAgent(
         deps=DocumentAgentDeps(
+            text_profile="document_text_semantic",
+            visual_profile="document_visual_colpali",
             tenant_id="t1",
             vespa_endpoint="http://localhost:1",
             deployed_document_schemas=("document_text",),

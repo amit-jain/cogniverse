@@ -27,6 +27,10 @@ from cogniverse_agents.search.vespa_query import (
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.query.encoders import QueryEncoderFactory
+from cogniverse_core.registries.backend_registry import (
+    get_backend_registry,
+    leased_backend,
+)
 from cogniverse_foundation.telemetry.span_contract import (
     current_span_id,
     record_search_io_on_current_span,
@@ -34,7 +38,8 @@ from cogniverse_foundation.telemetry.span_contract import (
 
 logger = logging.getLogger(__name__)
 
-_STRATEGY_SCHEMAS = {"visual": "document_visual", "text": "document_text"}
+# Segmentation of a document profile that renders pages to images.
+PAGE_SEGMENTATION = "DocumentVisualSegmentationStrategy"
 # The document schemas' document_mapping.id: text windows and PDF pages of one
 # source share it.
 DOCUMENT_ID_FIELD = "document_id"
@@ -90,19 +95,32 @@ class DocumentAgentDeps(AgentDeps):
         "inference_service_urls so query encoders route through the deployed "
         "sidecar. Required for search; without it encoder resolution fails loud.",
     )
-    text_profile: str = Field(
-        "document_text_semantic",
-        description="config.json profile for the ColBERT text-search encoder",
+    text_profile: Optional[str] = Field(
+        None,
+        description="The tenant's document text profile (ColBERT windows), or "
+        "None when it searches no text profile.",
     )
-    visual_profile: str = Field(
-        "document_visual_colpali",
-        description="config.json profile for the ColPali visual-search encoder",
+    visual_profile: Optional[str] = Field(
+        None,
+        description="The tenant's document page profile (pages as images), or "
+        "None when it searches no page profile.",
     )
     deployed_document_schemas: tuple[str, ...] = Field(
         (),
-        description="Base document schema names deployed for this tenant "
-        "(document_text, document_visual). Strategy selection is restricted "
-        "to these, so a search never queries a schema the tenant lacks.",
+        description="Base schema names of text_profile and visual_profile "
+        "deployed for this tenant. Strategy selection is restricted to these, "
+        "so a search never queries a schema the tenant lacks.",
+    )
+    backend_type: str = Field("vespa", description="Backend type")
+    backend_config: Dict[str, Any] = Field(
+        default_factory=dict,
+        repr=False,
+        description="Merged backend config, including backend.profiles, that "
+        "builds the shared search backend a single-vector page profile "
+        "searches through.",
+    )
+    config_manager: Any = Field(
+        None, repr=False, description="ConfigManager for the shared search backend"
     )
     schema_loader: Any = Field(
         None,
@@ -237,6 +255,10 @@ class DocumentAgent(
         self._text_profile = deps.text_profile
         self._visual_profile = deps.visual_profile
         self._deployed_document_schemas = frozenset(deps.deployed_document_schemas)
+        self._backend_type = deps.backend_type
+        self._backend_config = dict(deps.backend_config or {})
+        if deps.config_manager is not None:
+            self.bind_config_manager(deps.config_manager)
         self.schema_loader = deps.schema_loader
 
         # Encoders resolve lazily through QueryEncoderFactory
@@ -308,7 +330,8 @@ class DocumentAgent(
         # Auto-select strategy if needed
         if strategy == "auto":
             strategy = self._select_strategy(query)
-            if _STRATEGY_SCHEMAS.get(strategy) not in self._deployed_document_schemas:
+            selected = self._strategy_schemas().get(strategy)
+            if selected not in self._deployed_document_schemas:
                 strategy = "hybrid"
             logger.info(f"📊 Auto-selected strategy: {strategy}")
 
@@ -362,6 +385,29 @@ class DocumentAgent(
             # returning [] here made every backend failure read as "no results".
             raise
 
+    def _profile_config(self, profile: str) -> Dict[str, Any]:
+        """``profile`` as the agent's encoder config declares it."""
+        profiles = {}
+        if self._encoder_config is not None:
+            profiles = (self._encoder_config.get("backend") or {}).get("profiles") or {}
+        if profile not in profiles:
+            raise ValueError(
+                f"Document profile {profile!r} is not in the agent's encoder "
+                f"config: {sorted(profiles)}"
+            )
+        return profiles[profile]
+
+    def _strategy_schemas(self) -> Dict[str, str]:
+        """The base schema each strategy the agent has a profile for reads."""
+        return {
+            strategy: self._profile_config(profile).get("schema_name", profile)
+            for strategy, profile in (
+                ("visual", self._visual_profile),
+                ("text", self._text_profile),
+            )
+            if profile
+        }
+
     def _deployed_strategy(self, strategy: str) -> str:
         """Narrow ``strategy`` to the document schemas this tenant has.
 
@@ -369,27 +415,29 @@ class DocumentAgent(
         whole search, so a hybrid request degrades to the deployed half
         instead of failing a search the other half could answer.
         """
+        schemas = self._strategy_schemas()
         available = {
             name
-            for name, base in _STRATEGY_SCHEMAS.items()
+            for name, base in schemas.items()
             if base in self._deployed_document_schemas
         }
         if not available:
             raise ValueError(
                 f"No document schema deployed for tenant '{self._tenant_id}': "
-                f"expected one of {sorted(_STRATEGY_SCHEMAS.values())}"
+                f"expected one of {sorted(schemas.values())}"
             )
-        if strategy not in _STRATEGY_SCHEMAS and strategy != "hybrid":
+        if strategy not in ("visual", "text", "hybrid"):
             strategy = "hybrid"
         if strategy == "hybrid":
-            if available == set(_STRATEGY_SCHEMAS):
+            if available == {"visual", "text"}:
                 return "hybrid"
             return sorted(available)[0]
         if strategy not in available:
+            needed = schemas.get(strategy)
             raise ValueError(
-                f"Document strategy '{strategy}' needs schema "
-                f"'{_STRATEGY_SCHEMAS[strategy]}', which is not deployed for "
-                f"tenant '{self._tenant_id}'"
+                f"Document strategy '{strategy}' needs "
+                + (f"schema '{needed}'" if needed else f"a {strategy} profile")
+                + f", which is not deployed for tenant '{self._tenant_id}'"
             )
         return strategy
 
@@ -533,9 +581,13 @@ class DocumentAgent(
 
         from cogniverse_core.common.tenant_utils import canonical_tenant_id
 
+        profile = self._profile_config(self._visual_profile)
+        if profile.get("embedding_type") == "single_vector":
+            return await self._search_pages(query, limit)
+
         logger.info("🖼️  Using visual strategy (ColPali page-as-image)")
 
-        # ColPali per-token (patch) query embedding (matches document_visual
+        # ColPali per-token (patch) query embedding (matches the page
         # ingestion). The encode is a blocking HTTP/model call — run it off the
         # loop like the Vespa post below (the lambda keeps the lazy encoder
         # build off it too).
@@ -544,7 +596,7 @@ class DocumentAgent(
         )
         ranking = maxsim_profile_ranking(self._visual_profile, self._encoder_config)
 
-        base_schema = _STRATEGY_SCHEMAS["visual"]
+        base_schema = profile.get("schema_name", self._visual_profile)
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
         schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where true"
@@ -577,6 +629,52 @@ class DocumentAgent(
 
         return results
 
+    def _search_backend(self, query_dict: Dict[str, Any]):
+        """Run one search on the shared backend, resolved and held for the
+        call: the registry owns its lifetime."""
+
+        def backend():
+            return get_backend_registry().get_search_backend(
+                self._backend_type,
+                self._backend_config,
+                config_manager=self.config_manager,
+                schema_loader=self.schema_loader,
+            )
+
+        with leased_backend(backend) as leased:
+            return leased.search(query_dict)
+
+    async def _search_pages(self, query: str, limit: int) -> List[DocumentResult]:
+        """The best page of each document on a one-vector-per-page profile,
+        ranked by the profile's default ranking through the shared backend."""
+        logger.info("🖼️  Using visual strategy (one vector per page)")
+        hits = await asyncio.to_thread(
+            self._search_backend,
+            {
+                "query": query,
+                "type": "document",
+                "profile": self._visual_profile,
+                "tenant_id": self._tenant_id,
+                "top_k": limit,
+            },
+        )
+        results = []
+        for hit in hits:
+            fields = hit.document.metadata
+            results.append(
+                DocumentResult(
+                    document_id=fields[DOCUMENT_ID_FIELD],
+                    document_url=fields.get("document_path", ""),
+                    title=fields.get("document_title", ""),
+                    page_number=fields.get("page_number"),
+                    page_count=fields.get("page_count"),
+                    document_type=fields.get("document_type", "pdf"),
+                    relevance_score=hit.score,
+                    strategy_used="visual",
+                )
+            )
+        return results
+
     async def _search_text(self, query: str, limit: int) -> List[DocumentResult]:
         """
         Traditional text-based search
@@ -599,7 +697,9 @@ class DocumentAgent(
         )
         ranking = maxsim_profile_ranking(self._text_profile, self._encoder_config)
 
-        base_schema = _STRATEGY_SCHEMAS["text"]
+        base_schema = self._profile_config(self._text_profile).get(
+            "schema_name", self._text_profile
+        )
         safe_tenant = canonical_tenant_id(self._tenant_id).replace(":", "_")
         schema = f"{base_schema}_{safe_tenant}"
         yql = f"select * from {schema} where userQuery()"
@@ -806,6 +906,8 @@ async def _demo() -> List[DocumentResult]:
 
     deps = DocumentAgentDeps(
         tenant_id=TEST_TENANT_ID,
+        text_profile="document_text_semantic",
+        deployed_document_schemas=("document_text",),
         schema_loader=FilesystemSchemaLoader(Path("configs/schemas")),
     )
     agent = DocumentAgent(deps=deps)
