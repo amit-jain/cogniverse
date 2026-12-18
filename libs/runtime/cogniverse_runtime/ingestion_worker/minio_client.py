@@ -280,6 +280,31 @@ def item_upload_urls(
     ]
 
 
+def tenant_uploads(
+    tenant_id: str, *, bucket: Optional[str] = None
+) -> list[tuple[str, str]]:
+    """``(s3 URL, uploaded file name)`` of every upload stored for
+    ``tenant_id``, in key order.
+
+    An upload is an object directly under the tenant's prefix, named by the
+    sha256 of its bytes with the upload's suffix; keyframes and other derived
+    objects sit deeper. The file name is the one the upload preserved, else
+    the object's own. A store that cannot be listed or read raises.
+    """
+    bucket_name = bucket or _default_bucket()
+    prefix = _tenant_prefix(tenant_id)
+    client = _client(**_REMOVAL_TIMEOUTS)
+    uploads = []
+    for key, _ in _objects_under(client, bucket_name, prefix):
+        name = key[len(prefix) :]
+        if "/" in name or not _ITEM_ID.fullmatch(Path(name).stem):
+            continue
+        metadata = client.head_object(Bucket=bucket_name, Key=key).get("Metadata")
+        preserved = _original_filename((metadata or {}).get("original_filename"))
+        uploads.append((f"s3://{bucket_name}/{key}", preserved or name))
+    return uploads
+
+
 def delete_item_objects(
     tenant_id: str, item_id: str, *, bucket: Optional[str] = None
 ) -> tuple[int, dict[str, str]]:

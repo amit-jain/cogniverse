@@ -856,6 +856,197 @@ def _ingest_response(
     return response
 
 
+class ReindexRequest(BaseModel):
+    """Which stored uploads to index again."""
+
+    tenant_id: str
+    content_type: str
+
+
+@router.post("/reindex")
+async def reindex_uploads(
+    request: ReindexRequest,
+    config_manager: ConfigManager = Depends(get_config_manager_dependency),
+) -> Dict[str, Any]:
+    """Queue every stored upload of one content type under the tenant's
+    default profiles for it.
+
+    Each upload goes to the type's default profile and the profiles beside it
+    that read the file, as a fresh upload naming no profile would. An ingest
+    already run or in flight for an upload and profile is answered with
+    ``existing: true`` and not queued again, so a repeat of the call, or one
+    after a queue outage, queues only what is missing. Uploads no default
+    profile reads are listed under ``unreadable``.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+    from redis.exceptions import RedisError
+
+    from cogniverse_core.redis_client import get_redis
+    from cogniverse_runtime.ingestion.strategies import (
+        UPLOAD_TYPE_EXTENSIONS,
+        upload_content_type,
+    )
+    from cogniverse_runtime.ingestion_worker import minio_client
+    from cogniverse_runtime.ingestion_worker.queue import IngestTenantDeletedError
+    from cogniverse_runtime.ingestion_worker.submit_api import (
+        BackpressureError,
+        enqueue_ingestion,
+    )
+
+    try:
+        tenant_id = require_tenant_id(request.tenant_id, source="/ingestion/reindex")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if request.content_type not in UPLOAD_TYPE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"content_type {request.content_type!r} is not one an upload "
+                f"has: {sorted(UPLOAD_TYPE_EXTENSIONS)}"
+            ),
+        )
+    await assert_tenant_exists(tenant_id)
+
+    try:
+        sys_cfg = await asyncio.to_thread(config_manager.get_system_config)
+    except Exception as exc:
+        raise _upload_profile_unavailable(exc, tenant_id) from exc
+    if not (sys_cfg.redis_url and sys_cfg.minio_endpoint):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": (
+                    "/ingestion/reindex requires the redis queue and MinIO "
+                    "object store to be deployed."
+                ),
+                "missing_env": [
+                    name
+                    for name, value in (
+                        ("redis_url", sys_cfg.redis_url),
+                        ("minio_endpoint", sys_cfg.minio_endpoint),
+                    )
+                    if not value
+                ],
+            },
+        )
+
+    try:
+        uploads = await asyncio.to_thread(minio_client.tenant_uploads, tenant_id)
+    except RuntimeError as exc:
+        raise failure_response(
+            503,
+            "object_store_unconfigured",
+            "The object store is advertised but this runtime is missing one of "
+            "MINIO_DEFAULT_BUCKET, MINIO_ENDPOINT, MINIO_ACCESS_KEY and "
+            "MINIO_SECRET_KEY; enable minio in the chart values or set them.",
+            exc,
+            tenant_id=tenant_id,
+        )
+    except (BotoCoreError, ClientError) as exc:
+        raise failure_response(
+            503,
+            "object_store_unavailable",
+            "The object store did not list the tenant's uploads; retry.",
+            exc,
+            tenant_id=tenant_id,
+        )
+
+    selected = []
+    unreadable = []
+    for source_url, filename in uploads:
+        if upload_content_type(filename) != request.content_type:
+            continue
+        try:
+            profiles = await asyncio.to_thread(
+                _resolve_upload_profiles, tenant_id, None, filename, config_manager
+            )
+        except _UnreadableUpload as exc:
+            unreadable.append(
+                {"source_url": source_url, "filename": filename, "reason": str(exc)}
+            )
+            continue
+        except _NoDefaultUploadProfile as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except _UploadProfileConfigurationError as exc:
+            raise failure_response(
+                503, "upload_profile_unusable", str(exc), exc, tenant_id=tenant_id
+            ) from exc
+        except Exception as exc:
+            raise _upload_profile_unavailable(exc, tenant_id) from exc
+        selected.append((source_url, filename, profiles))
+
+    redis = await get_redis(sys_cfg.redis_url)
+    items = []
+    try:
+        for source_url, filename, profiles in selected:
+            results = await asyncio.gather(
+                *(
+                    enqueue_ingestion(
+                        redis,
+                        task_events=get_task_event_store(),
+                        source_url=source_url,
+                        filename=filename,
+                        profile=profile,
+                        tenant_id=tenant_id,
+                    )
+                    for profile in profiles
+                )
+            )
+            items.append(
+                {
+                    "source_url": source_url,
+                    "filename": filename,
+                    "ingests": [
+                        {
+                            "profile": profile,
+                            "ingest_id": result.ingest_id,
+                            "sha": result.sha,
+                            "state": result.state,
+                            "existing": result.existing,
+                        }
+                        for profile, result in zip(profiles, results)
+                    ],
+                }
+            )
+    except BackpressureError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "axis": exc.rejection.axis,
+                "current": exc.rejection.current,
+                "limit": exc.rejection.limit,
+                "message": exc.rejection.message,
+                "uploads_queued": len(items),
+                "uploads_selected": len(selected),
+            },
+        )
+    except IngestTenantDeletedError as exc:
+        raise failure_response(
+            410,
+            "tenant_deleted",
+            f"Tenant {tenant_id} has been deleted; its uploads are not "
+            "ingested until it is created again.",
+            exc,
+            tenant_id=tenant_id,
+        ) from exc
+    except RedisError as exc:
+        raise failure_response(
+            503,
+            "ingest_queue_unavailable",
+            f"The ingest queue did not answer after {len(items)} of "
+            f"{len(selected)} uploads; repeat the call to queue the rest.",
+            exc,
+            tenant_id=tenant_id,
+        )
+
+    return {
+        "tenant_id": tenant_id,
+        "content_type": request.content_type,
+        "items": items,
+        "unreadable": unreadable,
+    }
+
+
 _ITEM_ID = re.compile(r"[0-9a-f]{64}")
 
 
