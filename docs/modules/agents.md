@@ -2530,7 +2530,7 @@ moves where the request is refused.
 
 **Location:** `libs/agents/cogniverse_agents/document_agent.py`
 
-Document analysis and search with dual strategy support (visual + text). Uses ColPali for visual document understanding and traditional text extraction for semantic search.
+Document analysis and search with dual strategy support (visual + text). The dispatcher passes the tenant's page profile and text profile (`document_search_target`: the default document profile and the profiles beside it; the one whose segmentation renders pages is the page profile) with the base schemas the tenant has deployed. A one-vector-per-page profile (`document_embeddinggemma2_sv`) is searched through the shared search backend, a patch profile (`document_visual_colpali`) with MaxSim. A document both legs find keeps its page and takes the text leg's window. With `reranking.enabled`, the first hits are re-ordered by the second pass (see [search-reranking](search-reranking.md)). Dispatched and streamed searches build the agent the same way (`_document_search_agent`, and `_audio_search_agent` for audio).
 
 A text hit carries the start of its matched window as `content_preview`, the whole window as `metadata.full_text`, the window's page as `page_number` and its heading chain as `metadata.section_headings`.
 

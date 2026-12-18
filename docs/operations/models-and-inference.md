@@ -720,28 +720,43 @@ out the cold start.
 the profile's schema) and `active_video_profile`, and the one profile the
 schema-deployment job deploys. `config.defaultProfiles.image` names the
 profile `backend.default_profiles.image` selects for a photo search or upload
-that names none. The base values select neither.
+that names none, and `config.defaultProfiles.document` the one for documents.
+`config.defaultProfilesBeside.<type>` lists profiles indexed and searched
+beside a type's default (`backend.default_profiles.<type>.beside`): an upload
+naming no profile goes to the default and to each profile beside it that
+reads the file, so a PDF is indexed as page images and as text pieces and a
+Markdown file as text pieces only. The base values select no video or image
+profile.
 
-| Overlay | `video` | `image` |
-|---|---|---|
-| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` |
-| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` |
+| Values | `video` | `image` | `audio` | `document` (beside) |
+|---|---|---|---|---|
+| `values.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_embeddinggemma2` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
+| `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
+
+On the ROCm host every media type embeds with EmbeddingGemma 2
+(`vllm_omni_embed`): `document_embeddinggemma2_sv` stores one vector per
+rendered PDF page. `clap_embed` stays deployed there as the voice detector of
+the video and audio profiles.
 
 The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
 overlays enable. On the ROCm host the pro model takes ColPali's share of the
 unified pool, so photos there default to the EmbeddingGemma 2 profile;
 `image_colpali_mv` needs `vllm_colpali`, which only the CUDA overlay runs.
 
-For each of `video` and `image`, the render fails, naming the key, the
+For each of `video`, `image` and `document`, and each profile beside one of
+them, the render fails, naming the key, the
 profile and the service, unless the selected profile is of that type, every
 service in its `inference_services` has `enabled: true` or an `externalUrl`,
 and a description `vlm_endpoint` on the in-cluster `vllm_llm_student` Service
 has that service enabled.
 
-`config.defaultProfiles.audio` (`audio_clap_semantic` in the base values)
-names the profile `backend.default_profiles.audio` selects when an audio search
-names none; with two shipped audio profiles a type-only search has no other
-way to pick one. `config.defaultProfiles.code` (`code_lateon_mv`) and
+`config.defaultProfiles.audio` names the profile
+`backend.default_profiles.audio` selects when an audio search names none; with
+two shipped audio profiles a type-only search has no other way to pick one.
+A search mode whose rank profile the profile's schema does not declare
+(`semantic` and `hybrid` on `audio_embeddinggemma2`) is refused naming the
+modes the profile has. `config.defaultProfiles.code` (`code_lateon_mv`) and
 `config.defaultProfiles.wiki` (`wiki_semantic`) are the profiles
 `code_search_agent` and `wiki_search_agent` search.
 

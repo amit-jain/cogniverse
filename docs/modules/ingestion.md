@@ -12,7 +12,7 @@ The runtime exposes two ingest entrypoints with different execution models:
 | Endpoint | Path | Pipeline call site |
 |---|---|---|
 | Synchronous | `POST /ingestion/start` | `routers/ingestion.run_ingestion` background task imports `ingestion/` directly |
-| Async (queued) | `POST /ingestion/upload` | Runtime resolves and validates the canonical tenant's requested or configured video profile, uploads to MinIO, then enqueues that exact profile on Redis Streams. The `cogniverse-ingestor` pod runs `python -m cogniverse_runtime.ingestion_worker.worker`, which consumes jobs and calls into `ingestion/` |
+| Async (queued) | `POST /ingestion/upload` | Runtime resolves and validates the canonical tenant's requested profile, or the default profile of the file's content type and each profile beside it that reads the file, uploads to MinIO once, then enqueues one ingest per profile on Redis Streams; the reply carries the first ingest and lists the others under `beside`. `POST /ingestion/reindex` (`tenant_id`, `content_type`) queues every stored upload of that type the same way, answering `existing: true` for ingests already run or in flight. The `cogniverse-ingestor` pod runs `python -m cogniverse_runtime.ingestion_worker.worker`, which consumes jobs and calls into `ingestion/` |
 
 `DELETE /ingestion/items/{item_id}` removes one uploaded item of a tenant: its documents, graph edges, idempotency markers and stored objects (`docs/modules/runtime.md`).
 
@@ -109,7 +109,7 @@ The Ingestion Module transforms raw content files into searchable, multi-modal r
 4. **Embedding Generation** - ColPali, EmbeddingGemma 2, ColQwen, ColBERT embeddings
 5. **Image Processing** - Directory of images presented as keyframes (`ImageSegmentationStrategy`) for ColPali embedding
 6. **Document Processing** - Text extraction and ColBERT semantic embeddings for PDFs/documents
-7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) with ColPali multi-vector page embeddings (`document_visual_colpali` profile → `document_visual` schema)
+7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) and embedded per page: one EmbeddingGemma 2 vector (`document_embeddinggemma2_sv` profile and schema) or ColPali patch vectors (`document_visual_colpali` profile → `document_visual` schema)
 8. **Audio Processing** - CLAP acoustic + ColBERT semantic dual embeddings for audio content, plus standalone audio-file discovery (`AudioFileSegmentationStrategy`)
 9. **Code Processing** - tree-sitter AST-aware chunking of source files (`CodeSegmentationStrategy`) with ColBERT multi-vector embeddings (`CodeTextEmbeddingStrategy`)
 10. **Backend Ingestion** - Feed documents to Vespa search

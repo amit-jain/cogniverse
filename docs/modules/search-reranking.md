@@ -38,6 +38,7 @@ libs/agents/cogniverse_agents/search/
 ├── learned_reranker.py        # LiteLLM neural reranking
 ├── hybrid_reranker.py         # Hybrid fusion strategies
 ├── rerank_service.py          # Strategy selection + dict<->result conversion
+├── second_pass.py             # Late-interaction second pass on the agent path
 ├── temporal_query.py          # Query temporal-range extraction (extract_time_range)
 ├── types.py                   # Shared types (QueryModality, RerankerSearchResult)
 └── rerankers/                 # Reserved for future reranker implementations
@@ -691,6 +692,18 @@ async def apply_reranking_to_traces(
 ```
 
 ---
+
+## Second Pass
+
+`reranking.enabled` turns on `reranking.second_pass` for the sources it lists
+(`document`, `wiki`). `DocumentAgent` and `SearchAgent` then re-order a
+search's first `top_n` hits: the hits that have text are scored against the
+query by MaxSim with the ColBERT encoder of the named `profile`
+(`document_text_semantic`, LateOn), and that order is fused with the retrieval
+order by reciprocal rank (k = 60), ties keeping retrieval order. A hit without
+text, such as a page image, keeps its place in both orders, and hits past
+`top_n` follow unchanged. The encoder is resolved only when two or more hits
+have text; an encoder that does not answer fails the search.
 
 ## Reranking Strategies
 
