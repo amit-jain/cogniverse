@@ -6,6 +6,7 @@ applies it to an agent's LM.
 """
 
 import asyncio
+import concurrent.futures
 import logging
 import threading
 import time
@@ -28,13 +29,10 @@ def _default_registry() -> Any:
 
 
 class _Flight:
+    """One registry read in progress; ``future`` settles with its outcome."""
+
     def __init__(self) -> None:
-        self.done = threading.Event()
-        self.adapter: Any = None
-        self.error: Optional[AdapterLookupError] = None
-
-
-_MISS = object()
+        self.future: concurrent.futures.Future = concurrent.futures.Future()
 
 
 class ActiveAdapterResolver:
@@ -42,9 +40,10 @@ class ActiveAdapterResolver:
 
     An answer, including "no active adapter" (``None``), is kept for
     ``ttl_s``. Concurrent lookups of a key with no fresh answer share one
-    registry read, which runs on a worker thread. A failed read raises
-    ``AdapterLookupError`` for every caller sharing it and is not kept. The
-    registry is built once, on first lookup.
+    registry read, which runs on a worker thread; async callers sharing it
+    wait on the event loop, so only the read holds a thread. A failed read
+    raises ``AdapterLookupError`` for every caller sharing it and is not
+    kept. The registry is built once, on first lookup.
     """
 
     def __init__(
@@ -62,18 +61,52 @@ class ActiveAdapterResolver:
         self._answers: Dict[Tuple[str, str], Tuple[float, Any]] = {}
         self._flights: Dict[Tuple[str, str], _Flight] = {}
 
-    def _fresh(self, key: Tuple[str, str]) -> Any:
-        with self._lock:
-            answer = self._answers.get(key)
-        if answer is not None and answer[0] > self._clock():
-            return answer[1]
-        return _MISS
-
     def _registry_instance(self) -> Any:
         with self._registry_lock:
             if self._registry is None:
                 self._registry = self._registry_factory()
             return self._registry
+
+    def _claim(self, key: Tuple[str, str]) -> Tuple[Any, Optional[_Flight], bool]:
+        """``(answer, None, False)`` for a fresh key; otherwise the key's read
+        in flight and whether this caller started it and must run it."""
+        with self._lock:
+            answer = self._answers.get(key)
+            if answer is not None and answer[0] > self._clock():
+                return answer[1], None, False
+            flight = self._flights.get(key)
+            if flight is not None:
+                return None, flight, False
+            flight = self._flights[key] = _Flight()
+            return None, flight, True
+
+    def _read(self, key: Tuple[str, str], flight: _Flight) -> Any:
+        """Read the registry for ``key`` and settle ``flight`` with the outcome."""
+        tenant_id, agent_type = key
+        try:
+            adapter = self._registry_instance().get_active_adapter(
+                tenant_id, agent_type
+            )
+        except BaseException as exc:
+            error = AdapterLookupError(
+                f"adapter registry lookup failed for tenant {tenant_id!r}, "
+                f"agent type {agent_type!r}: {exc!r}"
+            )
+            error.__cause__ = exc
+            with self._lock:
+                del self._flights[key]
+            flight.future.set_exception(error)
+            if isinstance(exc, Exception):
+                raise error from exc
+            raise
+        now = self._clock()
+        with self._lock:
+            for stale in [k for k, (exp, _) in self._answers.items() if exp <= now]:
+                del self._answers[stale]
+            self._answers[key] = (now + self._ttl_s, adapter)
+            del self._flights[key]
+        flight.future.set_result(adapter)
+        return adapter
 
     def resolve(self, tenant_id: str, agent_type: str) -> Any:
         """Blocking lookup; for worker threads only."""
@@ -88,51 +121,23 @@ class ActiveAdapterResolver:
                 "resolve_async instead"
             )
         key = (tenant_id, agent_type)
-        with self._lock:
-            answer = self._answers.get(key)
-            if answer is not None and answer[0] > self._clock():
-                return answer[1]
-            flight = self._flights.get(key)
-            leader = flight is None
-            if leader:
-                flight = _Flight()
-                self._flights[key] = flight
-        if not leader:
-            flight.done.wait()
-            if flight.error is not None:
-                raise flight.error
-            return flight.adapter
-        try:
-            adapter = self._registry_instance().get_active_adapter(
-                tenant_id, agent_type
-            )
-        except Exception as exc:
-            flight.error = AdapterLookupError(
-                f"adapter registry lookup failed for tenant {tenant_id!r}, "
-                f"agent type {agent_type!r}: {exc!r}"
-            )
-            flight.error.__cause__ = exc
-            raise flight.error from exc
-        else:
-            flight.adapter = adapter
-            now = self._clock()
-            with self._lock:
-                for stale in [k for k, (exp, _) in self._answers.items() if exp <= now]:
-                    del self._answers[stale]
-                self._answers[key] = (now + self._ttl_s, adapter)
+        adapter, flight, leads = self._claim(key)
+        if flight is None:
             return adapter
-        finally:
-            with self._lock:
-                del self._flights[key]
-            flight.done.set()
+        if leads:
+            return self._read(key, flight)
+        return flight.future.result()
 
     async def resolve_async(self, tenant_id: str, agent_type: str) -> Any:
-        """A fresh answer without leaving the loop; otherwise the blocking
-        lookup on a worker thread."""
-        fresh = self._fresh((tenant_id, agent_type))
-        if fresh is not _MISS:
-            return fresh
-        return await asyncio.to_thread(self.resolve, tenant_id, agent_type)
+        """A fresh answer without leaving the loop; otherwise the key's one
+        read on a worker thread, awaited on the loop by every other caller."""
+        key = (tenant_id, agent_type)
+        adapter, flight, leads = self._claim(key)
+        if flight is None:
+            return adapter
+        if leads:
+            return await asyncio.to_thread(self._read, key, flight)
+        return await asyncio.wrap_future(flight.future)
 
 
 _RESOLVER = ActiveAdapterResolver()
