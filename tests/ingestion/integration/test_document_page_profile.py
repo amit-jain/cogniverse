@@ -540,6 +540,20 @@ def test_a_dispatched_document_search_reads_the_tenants_page_profile(
     assert (answer["status"], answer["agent"]) == ("success", "document_agent")
 
 
+def test_a_dispatched_search_for_one_document_returns_the_best_one_alone(
+    shared_vespa, corpus
+):
+    """The shipped second pass retrieves ten candidates for any smaller
+    request; the reply is cut back to the one asked for."""
+    with _dispatcher(shared_vespa, corpus["omni"].url) as dispatcher:
+        answer = asyncio.run(
+            dispatcher._execute_document_search_task(QUERY, corpus["tenant"], 1)
+        )
+
+    assert _pages_found(answer) == [("atlas.pdf", 3, 3, "visual")]
+    assert answer["results_count"] == 1
+
+
 def test_dispatched_document_searches_together_each_read_their_own_tenant(
     shared_vespa, corpus
 ):

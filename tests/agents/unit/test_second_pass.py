@@ -219,3 +219,37 @@ async def test_hits_with_nothing_to_compare_resolve_no_encoder(texts):
     assert await second_pass_order(config, "document", QUERY, texts) == list(
         range(len(texts))
     )
+
+
+def test_a_search_retrieves_as_deep_as_the_second_pass_reorders():
+    """The pass can only promote a hit it was given: a search for fewer hits
+    than ``top_n`` retrieves ``top_n`` and is cut back after the pass."""
+    from cogniverse_agents.search.second_pass import second_pass_depth
+
+    on = {"reranking": {"enabled": True, "second_pass": SETTINGS}}
+    off = {"reranking": {"enabled": False, "second_pass": SETTINGS}}
+
+    assert [
+        second_pass_depth(config, source, requested)
+        for config, source, requested in (
+            (on, "wiki", 3),
+            (on, "document", 10),
+            (on, "document", 25),
+            (on, "video", 3),
+            (off, "wiki", 3),
+            (None, "wiki", 3),
+        )
+    ] == [10, 10, 25, 3, 3, 3]
+
+
+def test_a_hit_retrieved_below_the_requested_count_is_promoted_into_it():
+    """Three hits are asked for and the best text is retrieved fourth. Seen by
+    the pass, its 1/64 + 1/61 passes the second hit's 1/62 + 1/63 and puts
+    the third hit, which the model ranks last, out of the three."""
+    model = _ScoringModel()
+    texts = ["delta", "echo", "alpha", "charlie", "bravo"]
+
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
+
+    assert [texts[i] for i in order][:3] == ["delta", "charlie", "echo"]
+    assert [texts[i] for i in range(3)] == ["delta", "echo", "alpha"]

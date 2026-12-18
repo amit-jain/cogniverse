@@ -16,7 +16,10 @@ import dspy
 from pydantic import Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
-from cogniverse_agents.search.second_pass import second_pass_order
+from cogniverse_agents.search.second_pass import (
+    second_pass_depth,
+    second_pass_order,
+)
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
     maxsim_profile_ranking,
@@ -338,15 +341,16 @@ class DocumentAgent(
 
         strategy = self._deployed_strategy(strategy)
         try:
+            depth = second_pass_depth(self._encoder_config, "document", limit)
             if strategy == "visual":
-                results = await self._search_visual(query, limit)
+                results = await self._search_visual(query, depth)
             elif strategy == "text":
-                results = await self._search_text(query, limit)
+                results = await self._search_text(query, depth)
             elif strategy == "hybrid":
-                results = await self._search_hybrid(query, limit)
+                results = await self._search_hybrid(query, depth)
             else:
                 # Default to hybrid
-                results = await self._search_hybrid(query, limit)
+                results = await self._search_hybrid(query, depth)
 
             order = await second_pass_order(
                 self._encoder_config,
@@ -354,7 +358,7 @@ class DocumentAgent(
                 query,
                 [result.metadata.get("full_text") for result in results],
             )
-            results = [results[i] for i in order]
+            results = [results[i] for i in order][:limit]
 
             logger.info(f"✅ Found {len(results)} document results")
 

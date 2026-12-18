@@ -48,6 +48,16 @@ async def second_pass_order(
     )
 
 
+def second_pass_depth(config: Any, source: str, requested: int) -> int:
+    """How many hits a search of ``source`` retrieves to return ``requested``:
+    as many as the second pass re-orders when it is on for the source, since
+    it can only promote a hit it was given."""
+    settings = second_pass_settings(config)
+    if settings is None or source not in settings["sources"]:
+        return requested
+    return max(requested, settings["top_n"])
+
+
 def _scored(texts: Sequence[Optional[str]], top_n: int) -> List[int]:
     """Positions among the first ``top_n`` hits that have text to score."""
     return [i for i in range(min(top_n, len(texts))) if texts[i] and texts[i].strip()]

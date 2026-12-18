@@ -47,7 +47,10 @@ from pydantic import BaseModel, Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.mixins.rlm_aware_mixin import RLMAwareMixin
-from cogniverse_agents.search.second_pass import second_pass_order
+from cogniverse_agents.search.second_pass import (
+    second_pass_depth,
+    second_pass_order,
+)
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.agents.rlm_options import RLMOptions
@@ -2658,7 +2661,8 @@ class SearchAgent(
         query = input.query
         tenant_id = input.tenant_id
         modality = input.modality
-        top_k = input.top_k
+        requested = input.top_k
+        top_k = second_pass_depth(self.search_config, modality, requested)
 
         self.set_tenant_for_context(tenant_id)
 
@@ -2808,7 +2812,7 @@ class SearchAgent(
             query,
             [result.get("content") for result in results],
         )
-        results = [results[i] for i in order]
+        results = [results[i] for i in order][:requested]
 
         # RLM Processing: Synthesize answer from results if RLM is enabled
         rlm_synthesis = None
