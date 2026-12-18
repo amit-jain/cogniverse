@@ -1003,6 +1003,55 @@
           "binary_dim": 40
         }
       },
+      "document_embeddinggemma2_sv": {
+        "default_ranking": "default",
+        "result_granularity": "source",
+        "type": "document",
+        "description": "EmbeddingGemma 2 single-vector PDF page embeddings, stored as 768 sign bits. Each page is rendered to an image and embedded into one space with text, so a text query retrieves pages directly. Served by the vllm_omni_embed service.",
+        "schema_name": "document_embeddinggemma2_sv",
+        "embedding_model": "google/embeddinggemma-2",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "DocumentVisualSegmentationStrategy",
+            "params": {
+              "max_files": 10000,
+              "dpi": 150
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "DocumentVisualEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "single_vector",
+        "model_loader": "embeddinggemma2",
+        "modalities": [
+          "image"
+        ],
+        "inference_services": {
+          "embedding": "vllm_omni_embed"
+        },
+        "schema_config": {
+          "schema_name": "document_embeddinggemma2_sv",
+          "model_name": "EmbeddingGemma-2",
+          "embedding_dim": 768,
+          "binary_dim": 96
+        }
+      },
       "lateon_mv": {
         "type": "document",
         "description": "General text retrieval with LateOn multi-vector embeddings (128-dim per token). Binary-first MaxSim with bfloat16 rerank.",

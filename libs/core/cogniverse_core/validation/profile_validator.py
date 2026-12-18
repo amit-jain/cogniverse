@@ -573,16 +573,26 @@ class ProfileValidator:
 
     @staticmethod
     def _validate_image_modality(profile: "BackendProfileConfig") -> List[str]:
-        """An image profile on EmbeddingGemma 2 names the image modality; the
-        embedder refuses an image for a profile that does not."""
-        if profile.model_loader != "embeddinggemma2" or profile.type != "image":
+        """A profile that sends EmbeddingGemma 2 images — an image profile, or
+        a document profile whose segmentation renders pages — names the image
+        modality; the embedder refuses an image for a profile that does not."""
+        if profile.model_loader != "embeddinggemma2":
+            return []
+        segmentation = (profile.strategies.get("segmentation") or {}).get("class")
+        if profile.type == "image":
+            kind = "an image profile"
+        elif (
+            profile.type == "document"
+            and segmentation == "DocumentVisualSegmentationStrategy"
+        ):
+            kind = "a document page profile"
+        else:
             return []
         modalities = list(profile.extra_config.get("modalities") or [])
         if "image" in modalities:
             return []
         return [
-            "an image profile on embeddinggemma2 needs 'image' in modalities, "
-            f"got {modalities}"
+            f"{kind} on embeddinggemma2 needs 'image' in modalities, got {modalities}"
         ]
 
     def _strategy_class_exists(self, class_name: str) -> bool:

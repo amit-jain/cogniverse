@@ -725,14 +725,14 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
     def _process_document_visual_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
     ) -> EmbeddingResult:
-        """Process PDF page images: ColPali-embed each page, build document_visual
-        Documents (one per page), feed to backend.
+        """Embed each rendered PDF page with the profile's model and feed one
+        Document per page.
 
-        Each ``segment`` is a rendered page from DocumentVisualSegmentationStrategy
+        Each ``segment`` is a page from DocumentVisualSegmentationStrategy
         carrying ``path`` (page PNG) plus document_id/page_number/page_count/
-        document_path/document_title — mapped onto the document_visual schema
-        fields. The page image is embedded with ColPali via the shared
-        ``_generate_frame_embeddings`` (same multi-vector path as video frames).
+        document_path/document_title, mapped onto the page schema's fields.
+        ``_generate_frame_embeddings`` returns patch vectors for a ColPali
+        profile and one vector for an EmbeddingGemma 2 profile.
         """
         content_id = video_data.get("video_id", "unknown")
 
@@ -751,9 +751,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
 
                 embeddings_np = self._generate_frame_embeddings(page_path)
                 if embeddings_np is None:
-                    raise ValueError(
-                        f"ColPali embedding failed for page {page_path.name}"
-                    )
+                    raise ValueError(f"Embedding failed for page {page_path.name}")
                 embeddings_np = np.asarray(embeddings_np, dtype=np.float32)
 
                 page_number = page.get("page_number", idx + 1)
@@ -785,6 +783,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 doc.add_metadata("document_path", page.get("document_path", ""))
                 doc.add_metadata("page_number", page_number)
                 doc.add_metadata("page_count", page.get("page_count", len(segments)))
+                if video_data.get("source_url"):
+                    doc.add_metadata("source_url", video_data["source_url"])
 
                 documents_processed += 1
                 feeds.add(doc)

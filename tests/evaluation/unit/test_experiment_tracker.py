@@ -169,6 +169,16 @@ class TestExperimentTracker:
             {"profile": "document_text_semantic", "strategies": SIX_COMMON},
             {"profile": "document_visual_colpali", "strategies": SIX_COMMON},
             {
+                "profile": "document_embeddinggemma2_sv",
+                "strategies": [
+                    ("bm25_only", "Text Only"),
+                    ("binary_binary", "Binary"),
+                    ("float_binary", "Float-Binary"),
+                    ("phased", "Phased"),
+                    ("hybrid_binary_bm25", "Hybrid + Desc"),
+                ],
+            },
+            {
                 "profile": "lateon_mv",
                 "strategies": [
                     ("float_float", "Float"),
@@ -288,6 +298,7 @@ class TestExperimentTracker:
             "image_embeddinggemma2_sv",
             "document_text_semantic",
             "document_visual_colpali",
+            "document_embeddinggemma2_sv",
             "lateon_mv",
             "document_text_pplx",
             "video_colqwen_omni_mv_chunk_30s",
@@ -296,7 +307,8 @@ class TestExperimentTracker:
             "code_lateon_mv",
             "tenant_lateon",
         ]
-        assert configs[-1]["strategies"] == configs[5]["strategies"]
+        strategies = {c["profile"]: c["strategies"] for c in configs}
+        assert strategies["tenant_lateon"] == strategies["lateon_mv"]
         assert tracker.configurations == configs
 
     @pytest.mark.unit

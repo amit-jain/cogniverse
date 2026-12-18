@@ -788,6 +788,14 @@ def test_rerank_count_is_the_second_phases_own_and_none_without_one():
             "phased": 100,
             "hybrid_binary_bm25": None,
         },
+        "document_embeddinggemma2_sv": {
+            "default": 100,
+            "bm25_only": None,
+            "binary_binary": None,
+            "float_binary": None,
+            "phased": 100,
+            "hybrid_binary_bm25": None,
+        },
         "video_embeddinggemma2_sv_chunk_30s": {
             "default": 100,
             "bm25_only": None,
