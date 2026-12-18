@@ -29,15 +29,18 @@ service.
 
 ## vLLM build
 
-Every vLLM service runs the same vLLM build: the official `vllm/vllm-openai`,
-`vllm/vllm-openai-cpu` and `vllm/vllm-openai-rocm` images tagged
+Every CPU and CUDA vLLM service runs one vLLM build: the official
+`vllm/vllm-openai` and `vllm/vllm-openai-cpu` images tagged
 `nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (vLLM
-`0.32.0rc1.dev190+g3f1bcfd82`, transformers 5.19.0; the CPU and CUDA tags are
-multi-arch), and `deploy/vllm_audio` builds on the same tags. `VLLM_IMAGE_TAG`
-in `libs/foundation/cogniverse_foundation/inference_specs.py` is the tag the
-Modal apps use; the chart values files and the audio Dockerfile pin the same
-literal, and `tests/charts/test_inference_chart.py` fails when any of them
-diverge.
+`0.32.0rc1.dev190+g3f1bcfd82`, multi-arch), `VLLM_IMAGE_TAG`. Every ROCm one
+runs `vllm/vllm-openai-rocm:v0.35.0`, `VLLM_ROCM_IMAGE_TAG`: it runs Gemma 4's
+256- and 512-wide attention heads on the RDNA kernels (`--attention-backend
+ROCM_RDNA_ATTN`, which the answer pod selects), and its ROCm runtime keeps no
+thread polling an idle GPU. Both constants live in
+`libs/foundation/cogniverse_foundation/inference_specs.py`; `deploy/vllm_audio`
+builds on the same tags, the chart values files and the audio Dockerfile pin
+the same literals, and `tests/charts/test_inference_chart.py` fails when any of
+them diverge.
 
 ## LLM serving
 
@@ -48,7 +51,7 @@ diverge.
 | Chart key | `inference.vllm_llm_student` |
 | Model | `google/gemma-4-e4b-it`, pinned revision `ee0ef602…` passed to `vllm serve --revision` |
 | Image (CPU / CUDA) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` / `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
-| Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
+| Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29010 |
 | Default state | **`enabled: true`** in base `values.yaml` (CPU); `values.rocm.yaml` moves it to ROCm; `values.modal-llm.yaml` disables it and serves the chat model off-cluster |
 | ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
@@ -70,7 +73,7 @@ is determined by `api_base` (`cogniverse.primaryLLMEndpoint`), not the prefix.
 | Model | `Qwen/Qwen3-14B-AWQ` (AWQ-INT4, 9.3 GiB of weights) |
 | Thinking | `--reasoning-parser qwen3`; optimization requests switch it off (`llm_config.teacher.extra_body.chat_template_kwargs.enable_thinking: false`) and take their reasoning as an output field |
 | Image (CPU) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
-| Image (ROCm) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official) |
+| Image (ROCm) | `vllm/vllm-openai-rocm:v0.35.0` (official) |
 | NodePort | 29011 |
 | Default state | **`enabled: true`, `replicaCount: 0`** — on demand |
 | `--max-model-len` | 262144 |
@@ -165,7 +168,7 @@ measured to, the teacher's shipped 4096 does not.
 | Model | `google/gemma-4-12B-it-qat-w4a16-ct` (Google's quantization-aware 4-bit W4A16 build) |
 | Draft model | `inference.vllm_llm_pro.draft`, empty by default; `values.rocm.yaml` speculates 4 tokens with `google/gemma-4-12B-it-assistant`, which model-warm caches beside the model |
 | Thinking | `--reasoning-parser gemma4` |
-| Image | same as the student; on ROCm `vllm/vllm-openai-rocm:v0.35.0` (`VLLM_RDNA_IMAGE_TAG`) |
+| Image | same as the student |
 | NodePort | 29013 |
 | Default state | **`enabled: false`**; `values.rocm.yaml` and `values.cuda.yaml` enable it |
 | `--max-model-len` | 16384 |
@@ -265,7 +268,7 @@ chart key.
 | Model | `TomoroAI/tomoro-colqwen3-embed-4b`, pinned revision `bf790bd8…` passed to `vllm serve --revision` |
 | Image (base `values.yaml`, no device overlay) | `vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `enabled: false` |
 | Image (k3d local dev, `values.k3s.yaml`) | No override: inherits the disabled official CPU vLLM definition from `values.yaml` |
-| Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed` |
+| Image (ROCm 7.12+) | `vllm/vllm-openai-rocm:v0.35.0` (official), `engine: vllm_token_embed` |
 | Image (CUDA) | `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` (official), `engine: vllm_token_embed`, `replicaCount: 3` |
 | NodePort | 29001 |
 | Default state | Disabled in base, k3d-only and ROCm compositions; the CUDA overlay enables it. On ROCm, enabling it means disabling `vllm_llm_pro` |
@@ -388,7 +391,7 @@ the server refuses as too long fails its document. Used by the
 |---|---|
 | Chart key | `inference.vllm_asr` |
 | Model | `openai/whisper-large-v3-turbo` on ROCm/CUDA, pinned revision `41f01f3f…` passed to `vllm serve --revision`; `openai/whisper-tiny` unpinned in the CPU overlay |
-| Image | `cogniverse/vllm-audio-{cpu,cuda,rocm}` (CUSTOM, `deploy/vllm_audio/Dockerfile`: the device's `vllm/vllm-openai*:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2` image plus `soundfile` and `librosa`) |
+| Image | `cogniverse/vllm-audio-{cpu,cuda,rocm}` (CUSTOM, `deploy/vllm_audio/Dockerfile`: the device's vLLM image (`vllm/vllm-openai-cpu` / `vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2`, `vllm/vllm-openai-rocm:v0.35.0`) plus `soundfile` and `librosa`) |
 | Engine | `vllm_transcription` |
 | NodePort | 29005 |
 | Default state | enabled |

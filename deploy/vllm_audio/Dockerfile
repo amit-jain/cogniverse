@@ -6,7 +6,7 @@
 ARG TORCH_BACKEND=cpu
 ARG CPU_BASE=vllm/vllm-openai-cpu:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
 ARG CUDA_BASE=vllm/vllm-openai:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
-ARG ROCM_BASE=vllm/vllm-openai-rocm:nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+ARG ROCM_BASE=vllm/vllm-openai-rocm:v0.35.0
 
 FROM ${CPU_BASE} AS cpu-base
 FROM ${CUDA_BASE} AS cuda-base

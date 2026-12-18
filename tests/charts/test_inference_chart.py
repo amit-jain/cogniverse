@@ -47,7 +47,7 @@ from cogniverse_foundation.config.utils import resolve_default_profile
 from cogniverse_foundation.inference_specs import (
     INFERENCE_SERVICE_SPECS,
     VLLM_IMAGE_TAG,
-    VLLM_RDNA_IMAGE_TAG,
+    VLLM_ROCM_IMAGE_TAG,
     get_inference_service_spec,
 )
 from cogniverse_runtime.admin.profile_models import SchemaDeploymentResponse
@@ -688,10 +688,10 @@ def _vllm_image_tags(node, found: list[tuple[str, str]]) -> list[tuple[str, str]
 
 
 def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
-    """All vLLM services run one vLLM build but the ROCm answer pod, which
-    runs the RDNA release. The chart pins each as a literal in the values
-    files and the audio image pins the build as its base, so each literal is
-    compared against the constant the Modal apps read."""
+    """Every CPU and CUDA vLLM service runs one vLLM build and every ROCm one
+    the ROCm release. The chart pins each as a literal in the values files and
+    the audio image pins them as its bases, so each literal is compared
+    against the constants the Modal apps and the chart read."""
     images = {
         name: sorted(
             _vllm_image_tags(yaml.safe_load((CHART_PATH / name).read_text()), [])
@@ -713,15 +713,12 @@ def test_every_vllm_image_in_every_values_file_runs_the_pinned_build():
         "values.yaml": [("vllm/vllm-openai-cpu", VLLM_IMAGE_TAG)] * 6,
         "values.cpu.yaml": [],
         "values.cuda.yaml": [("vllm/vllm-openai", VLLM_IMAGE_TAG)] * 3,
-        "values.rocm.yaml": sorted(
-            [("vllm/vllm-openai-rocm", VLLM_IMAGE_TAG)] * 6
-            + [("vllm/vllm-openai-rocm", VLLM_RDNA_IMAGE_TAG)]
-        ),
+        "values.rocm.yaml": [("vllm/vllm-openai-rocm", VLLM_ROCM_IMAGE_TAG)] * 7,
     }
     assert audio_bases == [
         ("CPU_BASE", f"vllm/vllm-openai-cpu:{VLLM_IMAGE_TAG}"),
         ("CUDA_BASE", f"vllm/vllm-openai:{VLLM_IMAGE_TAG}"),
-        ("ROCM_BASE", f"vllm/vllm-openai-rocm:{VLLM_IMAGE_TAG}"),
+        ("ROCM_BASE", f"vllm/vllm-openai-rocm:{VLLM_ROCM_IMAGE_TAG}"),
     ]
 
 
@@ -3016,7 +3013,7 @@ def test_the_pro_pod_serves_its_pinned_model_first_and_paces_only_the_student():
     }
     assert [c["name"] for c in pod["initContainers"]] == ["model-warm"]
     assert pro["metadata"]["name"] == "cogniverse-vllm-llm-pro"
-    assert container["image"] == f"vllm/vllm-openai-rocm:{VLLM_RDNA_IMAGE_TAG}"
+    assert container["image"] == f"vllm/vllm-openai-rocm:{VLLM_ROCM_IMAGE_TAG}"
     assert container["args"] == [
         "serve",
         spec.model_id,

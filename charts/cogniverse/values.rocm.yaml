@@ -3,7 +3,7 @@
 _vllmRocmImage: &vllmRocmImage
   rocm:
     repository: vllm/vllm-openai-rocm
-    tag: nightly-3f1bcfd82bb2e93fcd364fc7a5491718453a77e2
+    tag: v0.35.0
     pullPolicy: IfNotPresent
 
 # This host shares one memory pool between CPU and GPU, and the enabled
@@ -212,14 +212,9 @@ inference:
     enabled: true
     device: rocm
     gpuCount: 1
-    # vLLM 0.35 runs Gemma 4's 256- and 512-wide attention heads on the RDNA
-    # kernels (ROCM_RDNA_ATTN over 16-token KV blocks), and its ROCm runtime
-    # keeps no thread polling an idle GPU.
-    imagesByDevice:
-      rocm:
-        repository: vllm/vllm-openai-rocm
-        tag: v0.35.0
-        pullPolicy: IfNotPresent
+    imagesByDevice: *vllmRocmImage
+    # Gemma 4's 256- and 512-wide attention heads run on the RDNA kernels
+    # (ROCM_RDNA_ATTN over 16-token KV blocks).
     extraArgs:
       - "--max-model-len"
       - "16384"
