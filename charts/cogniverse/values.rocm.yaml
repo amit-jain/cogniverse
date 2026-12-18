@@ -143,7 +143,6 @@ inference:
     extraArgs:
       - "--max-model-len"
       - "16384"
-      - "--enforce-eager"
       # 0.22 = 21.1 GiB: ~16 GiB of weights plus a KV pool sized for the
       # max-num-seqs 8 x 16384-token working set below, with activation
       # headroom. The previous 0.30 reserved a KV pool roughly five times
@@ -161,9 +160,20 @@ inference:
       - "0"
       - "--reasoning-parser"
       - "gemma4"
-    # Eager mode runs every step at its own token count, so each new prompt
-    # length is a new GEMM shape; tuning one stalls decoding (75 s for a
-    # 176-token answer). Tuned shapes still apply.
+      # Gemma 4's 256- and 512-wide attention heads on the RDNA kernels.
+      - "--attention-backend"
+      - "ROCM_RDNA_ATTN"
+      - "--block-size"
+      - "16"
+    # Must match INFERENCE_SERVICE_SPECS["vllm_llm_student"].draft_model_id
+    # and draft_model_revision.
+    draft:
+      model: google/gemma-4-E4B-it-assistant
+      revision: 8d0031ea8c2109e2b1e86bb9368a4539b537f80a
+      numSpeculativeTokens: 4
+    # Prompt lengths vary per request, so each is a GEMM shape the results
+    # file may lack; tuning one stalls decoding (75 s for a 176-token
+    # answer). Tuned shapes still apply.
     tunableOpTuning: false
     resources:
       limits:

@@ -281,3 +281,12 @@ def test_a_draft_revision_without_a_draft_model_is_refused():
         )
 
     assert str(refused.value) == "chat: draft_model_revision names no draft_model_id"
+
+
+def test_student_definition_pins_its_draft_model():
+    spec = get_inference_service_spec("vllm_llm_student")
+
+    assert (spec.draft_model_id, spec.draft_model_revision) == (
+        "google/gemma-4-E4B-it-assistant",
+        "8d0031ea8c2109e2b1e86bb9368a4539b537f80a",
+    )

@@ -778,7 +778,6 @@ def test_vllm_llm_student_allows_keyframe_images():
             [
                 "--max-model-len",
                 "16384",
-                "--enforce-eager",
                 "--gpu-memory-utilization",
                 "0.22",
                 "--max-num-seqs",
@@ -789,6 +788,23 @@ def test_vllm_llm_student_allows_keyframe_images():
                 "0",
                 "--reasoning-parser",
                 "gemma4",
+                "--attention-backend",
+                "ROCM_RDNA_ATTN",
+                "--block-size",
+                "16",
+                "--speculative-config",
+                json.dumps(
+                    {
+                        "model": INFERENCE_SERVICE_SPECS[
+                            "vllm_llm_student"
+                        ].draft_model_id,
+                        "num_speculative_tokens": 4,
+                        "revision": INFERENCE_SERVICE_SPECS[
+                            "vllm_llm_student"
+                        ].draft_model_revision,
+                    },
+                    separators=(",", ":"),
+                ),
             ],
         ),
     ],
@@ -2294,7 +2310,6 @@ def test_eager_mode_rocm_servers_never_tune_online():
     deps = _inference_deployments(_render(values="values.rocm.yaml"))
 
     assert _eager_rocm_tuning(deps) == {
-        "vllm_llm_student": "0",
         "vllm_llm_teacher": "0",
     }
 
@@ -2302,14 +2317,13 @@ def test_eager_mode_rocm_servers_never_tune_online():
 def test_eager_mode_tuning_check_flags_a_server_that_tunes():
     deps = _inference_deployments(
         _render(
-            "inference.vllm_llm_student.tunableOpTuning=true",
+            "inference.vllm_llm_teacher.tunableOpTuning=true",
             values="values.rocm.yaml",
         )
     )
 
     assert _eager_rocm_tuning(deps) == {
-        "vllm_llm_student": "1",
-        "vllm_llm_teacher": "0",
+        "vllm_llm_teacher": "1",
     }
 
 
