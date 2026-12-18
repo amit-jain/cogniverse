@@ -1381,15 +1381,19 @@
     },
     "default_profiles": {
 {{- $selected := list }}
-{{- range $modality := list "video" "image" "audio" "code" "wiki" }}
+{{- range $modality := list "video" "image" "audio" "document" "code" "wiki" }}
 {{- with index $.Values.config.defaultProfiles $modality }}
-{{- $selected = append $selected (dict "modality" $modality "profile" .) }}
+{{- $beside := index ($.Values.config.defaultProfilesBeside | default dict) $modality | default list }}
+{{- $selected = append $selected (dict "modality" $modality "profile" . "beside" $beside) }}
 {{- end }}
 {{- end }}
 {{- range $i, $entry := $selected }}
 {{- if $i }},{{ end }}
       {{ $entry.modality | quote }}: {
         "profile": {{ $entry.profile | quote }}
+{{- if $entry.beside }},
+        "beside": {{ $entry.beside | toJson }}
+{{- end }}
       }
 {{- end }}
     }

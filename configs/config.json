@@ -1466,7 +1466,13 @@
         "profile": "image_embeddinggemma2_sv"
       },
       "audio": {
-        "profile": "audio_clap_semantic"
+        "profile": "audio_embeddinggemma2"
+      },
+      "document": {
+        "profile": "document_embeddinggemma2_sv",
+        "beside": [
+          "document_text_semantic"
+        ]
       },
       "code": {
         "profile": "code_lateon_mv"

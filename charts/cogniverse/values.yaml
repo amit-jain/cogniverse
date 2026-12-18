@@ -1887,8 +1887,13 @@ config:
     video: ""
     image: ""
     audio: audio_clap_semantic
+    document: document_text_semantic
     code: code_lateon_mv
     wiki: wiki_semantic
+
+  # Profiles indexed and searched beside a type's default, per content type:
+  # an upload goes to each of them that reads the file.
+  defaultProfilesBeside: {}
 
   # Model configuration
   models:

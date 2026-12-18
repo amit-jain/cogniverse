@@ -135,3 +135,7 @@ config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
     image: image_colpali_mv
+    document: document_visual_colpali
+  defaultProfilesBeside:
+    document:
+      - document_text_semantic

@@ -931,6 +931,26 @@ class TestSyntheticRuntimeConfig:
                 "backend.default_profiles.video.profile references unknown profile "
                 "'missing_profile'",
             ),
+            (
+                lambda sections: sections["backend"]["default_profiles"][
+                    "video"
+                ].update({"beside": "video_fixture"}),
+                "backend.default_profiles.video.beside must be a list of profile names",
+            ),
+            (
+                lambda sections: sections["backend"]["default_profiles"][
+                    "video"
+                ].update({"beside": ["missing_profile"]}),
+                "backend.default_profiles.video.beside references unknown profile "
+                "'missing_profile'",
+            ),
+            (
+                lambda sections: sections["backend"]["default_profiles"][
+                    "video"
+                ].update({"beside": ["video_fixture"]}),
+                "backend.default_profiles.video.beside repeats the default "
+                "profile 'video_fixture'",
+            ),
         ],
     )
     def test_rejects_invalid_default_profile_contract(self, mutate, detail):

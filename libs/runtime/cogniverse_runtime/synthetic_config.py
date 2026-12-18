@@ -185,6 +185,7 @@ def _validate_backend(
         _require_keys(
             selection,
             required={"profile"},
+            optional={"beside"},
             source=f"backend.default_profiles.{modality}",
         )
         profile_name = _require_string(
@@ -196,6 +197,25 @@ def _validate_backend(
                 f"backend.default_profiles.{modality}.profile references "
                 f"unknown profile {profile_name!r}"
             )
+        beside = selection.get("beside", [])
+        if not isinstance(beside, list) or not all(
+            isinstance(name, str) and name.strip() for name in beside
+        ):
+            raise ValueError(
+                f"backend.default_profiles.{modality}.beside must be a list of "
+                "profile names"
+            )
+        for name in beside:
+            if name not in profiles:
+                raise ValueError(
+                    f"backend.default_profiles.{modality}.beside references "
+                    f"unknown profile {name!r}"
+                )
+            if name == profile_name:
+                raise ValueError(
+                    f"backend.default_profiles.{modality}.beside repeats the "
+                    f"default profile {name!r}"
+                )
 
     raw["tenant_id"] = tenant_id
     return BackendConfig.from_dict(raw), copy.deepcopy(default_profiles)
