@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
 from cogniverse_agents.mixins.rlm_aware_mixin import RLMAwareMixin
+from cogniverse_agents.search.second_pass import second_pass_order
 from cogniverse_core.agents.a2a_agent import A2AAgent, A2AAgentConfig
 from cogniverse_core.agents.base import AgentDeps, AgentInput, AgentOutput
 from cogniverse_core.agents.rlm_options import RLMOptions
@@ -2800,6 +2801,14 @@ class SearchAgent(
                     )
                 except EncoderUnavailableError as exc:
                     raise await self._serving_paused_or(exc) from exc
+
+        order = await second_pass_order(
+            self.search_config,
+            modality,
+            query,
+            [result.get("content") for result in results],
+        )
+        results = [results[i] for i in order]
 
         # RLM Processing: Synthesize answer from results if RLM is enabled
         rlm_synthesis = None

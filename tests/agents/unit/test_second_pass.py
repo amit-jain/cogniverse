@@ -1,0 +1,204 @@
+"""The second pass fuses a search's retrieval order with a ColBERT model's
+order by reciprocal rank. The model here is exact arithmetic: every text and
+query is one unit token, so a text's MaxSim score is its dot product with the
+query and the expected orders can be written out."""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pytest
+
+from cogniverse_agents.search.second_pass import (
+    LateInteractionSecondPass,
+    maxsim,
+    second_pass_settings,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.ci_fast]
+
+# text -> its score against QUERY
+SCORES = {"alpha": 0.1, "bravo": 0.2, "charlie": 0.9, "delta": 0.6, "echo": 0.3}
+QUERY = "which one"
+
+
+class _ScoringModel:
+    """One token per text whose first component is the text's score."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[str, ...], bool]] = []
+        self._lock = threading.Lock()
+
+    def encode(self, texts, is_query=False):
+        with self._lock:
+            self.calls.append((tuple(texts), is_query))
+        if is_query:
+            return [[[1.0, 0.0]] for _ in texts]
+        return [[[SCORES[text], 0.0]] for text in texts]
+
+
+def test_maxsim_sums_each_query_tokens_best_match():
+    query = np.array([[1.0, 0.0], [0.0, 1.0]])
+    text = np.array([[0.5, 0.1], [0.2, 0.9], [0.4, 0.4]])
+
+    assert maxsim(query, text) == pytest.approx(0.5 + 0.9)
+
+
+def test_a_hit_the_model_ranks_first_moves_up_and_agreement_stays_put():
+    """Retrieval alpha, bravo, charlie, delta; the model ranks charlie, delta,
+    bravo, alpha. Reciprocal-rank points: charlie 1/63+1/61, alpha 1/61+1/64,
+    bravo 1/62+1/63, delta 1/64+1/62."""
+    model = _ScoringModel()
+    texts = ["alpha", "bravo", "charlie", "delta"]
+
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
+
+    assert [texts[i] for i in order] == ["charlie", "alpha", "bravo", "delta"]
+    assert model.calls == [((QUERY,), True), (tuple(texts), False)]
+
+
+def test_hits_past_top_n_follow_in_retrieval_order_unscored():
+    model = _ScoringModel()
+    texts = ["alpha", "bravo", "charlie", "delta", "echo"]
+
+    order = LateInteractionSecondPass(model, top_n=3).order(QUERY, texts)
+
+    # Among the first three the model ranks charlie, bravo, alpha. alpha and
+    # charlie tie on 1/61 + 1/63 and keep their retrieval order; bravo's 2/62
+    # is lower.
+    assert [texts[i] for i in order] == ["alpha", "charlie", "bravo", "delta", "echo"]
+    assert model.calls[1] == (("alpha", "bravo", "charlie"), False)
+
+
+def test_a_hit_without_text_keeps_its_place_in_both_orders():
+    """The second hit has no text (a page image): the model permutes the
+    others among places 1, 3 and 4, and the textless hit counts place 2 twice."""
+    model = _ScoringModel()
+    texts = ["alpha", None, "charlie", "delta"]
+
+    order = LateInteractionSecondPass(model, top_n=10).order(QUERY, texts)
+
+    # Model places: charlie 1, delta 3, alpha 4. Points: charlie 1/63+1/61,
+    # textless 2/62, delta 1/64+1/63, alpha 1/61+1/64.
+    assert order == [2, 1, 0, 3]
+    assert model.calls[1] == (("alpha", "charlie", "delta"), False)
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [[], ["alpha"], [None, None, None], ["alpha", "", "   "], [None, "bravo"]],
+)
+def test_fewer_than_two_texts_to_compare_leaves_the_order_and_calls_no_model(texts):
+    model = _ScoringModel()
+
+    assert LateInteractionSecondPass(model, top_n=10).order(QUERY, texts) == list(
+        range(len(texts))
+    )
+    assert model.calls == []
+
+
+def test_a_model_failure_reaches_the_caller():
+    class _Down:
+        def encode(self, texts, is_query=False):
+            raise ConnectionError("colbert_pylate refused")
+
+    with pytest.raises(ConnectionError) as failure:
+        LateInteractionSecondPass(_Down(), top_n=10).order(QUERY, ["alpha", "bravo"])
+
+    assert str(failure.value) == "colbert_pylate refused"
+
+
+def test_a_short_answer_from_the_model_is_refused():
+    class _Short(_ScoringModel):
+        def encode(self, texts, is_query=False):
+            return super().encode(texts, is_query)[:1]
+
+    with pytest.raises(RuntimeError) as failure:
+        LateInteractionSecondPass(_Short(), top_n=10).order(QUERY, ["alpha", "bravo"])
+
+    assert str(failure.value) == "second pass encoded 2 texts and got 1 matrices"
+
+
+def test_orders_computed_together_match_the_orders_computed_alone():
+    model = _ScoringModel()
+    second_pass = LateInteractionSecondPass(model, top_n=10)
+    lists = [
+        ["alpha", "bravo", "charlie", "delta"],
+        ["delta", "charlie", "bravo", "alpha"],
+        ["echo", None, "alpha", "charlie"],
+    ] * 4
+    alone = [second_pass.order(QUERY, texts) for texts in lists]
+    together = threading.Barrier(len(lists))
+
+    def order(texts):
+        together.wait(10)
+        return second_pass.order(QUERY, texts)
+
+    with ThreadPoolExecutor(len(lists)) as pool:
+        assert list(pool.map(order, lists)) == alone
+
+
+SETTINGS = {
+    "sources": ["document", "wiki"],
+    "profile": "document_text_semantic",
+    "top_n": 10,
+}
+
+
+def test_settings_are_read_only_when_reranking_is_enabled():
+    assert [
+        second_pass_settings(config)
+        for config in (
+            {},
+            {"reranking": {"enabled": False, "second_pass": SETTINGS}},
+            {"reranking": {"enabled": True, "second_pass": SETTINGS}},
+        )
+    ] == [
+        None,
+        None,
+        {
+            "sources": ("document", "wiki"),
+            "profile": "document_text_semantic",
+            "top_n": 10,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("second_pass", "message"),
+    [
+        (None, "reranking.enabled is true but reranking.second_pass is not an object"),
+        (
+            {**SETTINGS, "sources": ["video"]},
+            "reranking.second_pass.sources must list one or more of "
+            "['document', 'wiki'], got ['video']",
+        ),
+        (
+            {**SETTINGS, "sources": []},
+            "reranking.second_pass.sources must list one or more of "
+            "['document', 'wiki'], got []",
+        ),
+        (
+            {**SETTINGS, "profile": ""},
+            "reranking.second_pass.profile must name the profile whose ColBERT "
+            "encoder scores, got ''",
+        ),
+        (
+            {**SETTINGS, "top_n": 1},
+            "reranking.second_pass.top_n must be an integer of 2 or more, got 1",
+        ),
+        (
+            {**SETTINGS, "top_n": True},
+            "reranking.second_pass.top_n must be an integer of 2 or more, got True",
+        ),
+    ],
+)
+def test_malformed_settings_are_refused_naming_the_key(second_pass, message):
+    with pytest.raises(ValueError) as refused:
+        second_pass_settings(
+            {"reranking": {"enabled": True, "second_pass": second_pass}}
+        )
+
+    assert str(refused.value) == message

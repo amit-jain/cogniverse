@@ -16,6 +16,7 @@ import dspy
 from pydantic import Field
 
 from cogniverse_agents.memory_aware_mixin import MemoryAwareMixin
+from cogniverse_agents.search.second_pass import second_pass_order
 from cogniverse_agents.search.vespa_query import (
     VespaSearchError,
     maxsim_profile_ranking,
@@ -346,6 +347,14 @@ class DocumentAgent(
             else:
                 # Default to hybrid
                 results = await self._search_hybrid(query, limit)
+
+            order = await second_pass_order(
+                self._encoder_config,
+                "document",
+                query,
+                [result.metadata.get("full_text") for result in results],
+            )
+            results = [results[i] for i in order]
 
             logger.info(f"✅ Found {len(results)} document results")
 
@@ -789,12 +798,17 @@ class DocumentAgent(
             if doc_id not in doc_objects:
                 doc_objects[doc_id] = result
 
-        # Add text results
+        # Add text results. A document both legs found keeps its page and
+        # takes the text leg's window.
         for rank, result in enumerate(text_results, 1):
             doc_id = result.document_id
             scores[doc_id] = scores.get(doc_id, 0) + 1 / (k + rank)
             if doc_id not in doc_objects:
                 doc_objects[doc_id] = result
+            else:
+                found = doc_objects[doc_id]
+                found.content_preview = result.content_preview
+                found.metadata = {**found.metadata, **result.metadata}
 
         # Sort by RRF score
         fused = sorted(scores.items(), key=lambda x: x[1], reverse=True)

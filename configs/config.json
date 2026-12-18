@@ -463,7 +463,15 @@
   "max_workers": 4,
   "timeout": 60.0,
   "reranking": {
-    "enabled": false,
+    "enabled": true,
+    "second_pass": {
+      "sources": [
+        "document",
+        "wiki"
+      ],
+      "profile": "document_text_semantic",
+      "top_n": 10
+    },
     "model": "heuristic",
     "hybrid_strategy": "weighted_ensemble",
     "learned_weight": 0.7,
