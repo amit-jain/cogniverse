@@ -487,6 +487,74 @@ def test_an_outline_that_cannot_be_read_fails_the_document(tmp_path):
     assert type(raised.value.__cause__) is TypeError
 
 
+def test_an_outline_that_links_back_on_itself_fails_the_document(tmp_path):
+    """PyPDF2 follows such an outline without end; the document is refused
+    before it is walked."""
+    looped = write_text_pdf(
+        tmp_path / "looped.pdf",
+        [["one"], ["two"]],
+        [(1, "First", 1), (1, "Second", 2)],
+        cyclic_outline=True,
+    )
+
+    with pytest.raises(ContentProcessingError) as raised:
+        _segment(looped)
+
+    assert raised.value.args[0] == (
+        "Cannot read the outline of 'looped.pdf': its entries link back to one "
+        "already listed"
+    )
+    assert type(raised.value.__cause__) is ValueError
+
+
+def test_a_nested_outline_is_not_taken_for_one_that_links_back(tmp_path):
+    nested = write_text_pdf(
+        tmp_path / "nested.pdf",
+        [["one"], ["two"], ["three"]],
+        [(1, "Part", 1), (2, "Chapter", 2), (2, "Appendix", 3), (1, "Index", 3)],
+    )
+
+    [document] = _segment(nested)
+
+    assert [section["headings"] for section in document["sections"]] == [
+        ["Part"],
+        ["Part", "Chapter"],
+        ["Index"],
+    ]
+
+
+def test_document_text_is_extracted_off_the_event_loop(tmp_path, monkeypatch):
+    """The file read and PDF parse block; the segmentation step runs them on
+    a worker thread."""
+    import threading
+
+    from cogniverse_runtime.ingestion import processing_strategy_set
+
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Title\n\nbody")
+    extract = processing_strategy_set.extract_document_text
+    threads: list[int] = []
+
+    def recording(path):
+        threads.append(threading.get_ident())
+        return extract(path)
+
+    monkeypatch.setattr(processing_strategy_set, "extract_document_text", recording)
+
+    async def segment() -> tuple[int, list[dict]]:
+        strategy = DocumentSegmentationStrategy()
+        result = await ProcessingStrategySet(
+            segmentation=strategy
+        )._process_segmentation(strategy, notes, None, _Context(tmp_path))
+        return threading.get_ident(), result["document_files"]
+
+    loop_thread, [document] = asyncio.run(segment())
+
+    assert len(threads) == 1
+    assert threads[0] != loop_thread
+    assert document["extracted_text"] == "# Title\n\nbody"
+
+
 def _whole_text_spans(text: str, size: int, context: str) -> list[tuple[int, int]]:
     """Each piece as the first window cut from its context line followed by
     all the text that remains."""

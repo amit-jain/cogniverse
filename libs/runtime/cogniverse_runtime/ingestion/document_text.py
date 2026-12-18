@@ -144,6 +144,7 @@ def _extract_pdf(doc_path: Path) -> dict[str, Any]:
                 parts.append(page_text + "\n")
                 length += len(page_text) + 1
         try:
+            _refuse_cyclic_outline(reader)
             outline = _outline_headings(reader, reader.outline)
         except Exception as exc:
             raise ContentProcessingError(
@@ -162,6 +163,33 @@ def _extract_pdf(doc_path: Path) -> dict[str, Any]:
         "page_starts": page_starts,
         "sections": _page_sections(outline, page_starts),
     }
+
+
+def _refuse_cyclic_outline(reader) -> None:
+    """Raise when the outline's ``/First`` and ``/Next`` links lead back to an
+    entry already walked: PyPDF2 follows them without end."""
+    root = reader.trailer["/Root"].get("/Outlines")
+    seen: set[tuple[int, int]] = set()
+    pending = (
+        [root.get_object().raw_get("/First")]
+        if root is not None and ("/First" in root.get_object())
+        else []
+    )
+    while pending:
+        reference = pending.pop()
+        key = (
+            getattr(reference, "idnum", id(reference)),
+            getattr(reference, "generation", 0),
+        )
+        if key in seen:
+            raise ValueError("its entries link back to one already listed")
+        seen.add(key)
+        entry = reference.get_object()
+        if not hasattr(entry, "raw_get"):
+            continue
+        for link in ("/First", "/Next"):
+            if link in entry:
+                pending.append(entry.raw_get(link))
 
 
 def _outline_headings(reader, outline, level: int = 1) -> list[tuple[int, int, str]]:

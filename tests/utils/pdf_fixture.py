@@ -59,6 +59,7 @@ def write_text_pdf(
     *,
     unreadable_page: int | None = None,
     broken_outline: bool = False,
+    cyclic_outline: bool = False,
 ) -> Path:
     """Write a PDF whose pages print ``pages`` (one list of lines per page,
     ``None`` for a page without text) under ``outline``: ``(level, title,
@@ -67,7 +68,8 @@ def write_text_pdf(
 
     ``unreadable_page`` gives that page a content stream in a filter PyPDF2
     cannot decode; ``broken_outline`` points the outline's first entry at a
-    number instead of an outline item.
+    number instead of an outline item; ``cyclic_outline`` makes the last
+    top-level entry's ``/Next`` the first one again.
     """
     writer = _writer(pages, list(outline))
     if unreadable_page is not None:
@@ -87,6 +89,10 @@ def write_text_pdf(
                 }
             )
         )
+    if cyclic_outline:
+        first = writer._root_object["/Outlines"]["/First"]
+        last = writer._root_object["/Outlines"]["/Last"]
+        last.get_object()[NameObject("/Next")] = first
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as handle:
         writer.write(handle)

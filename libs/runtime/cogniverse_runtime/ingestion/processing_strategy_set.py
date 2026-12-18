@@ -422,7 +422,8 @@ class ProcessingStrategySet:
 
             document_file_list = []
             for idx, doc_path in enumerate(doc_files):
-                document = extract_document_text(doc_path)
+                # File read and PDF parse block; keep them off the loop.
+                document = await asyncio.to_thread(extract_document_text, doc_path)
                 document_file_list.append(
                     {
                         "document_id": doc_path.stem,
