@@ -55,6 +55,7 @@ them diverge.
 | NodePort | 29010 |
 | Default state | **`enabled: true`** in base `values.yaml` (CPU); `values.rocm.yaml` moves it to ROCm; `values.modal-llm.yaml` disables it and serves the chat model off-cluster |
 | ROCm GPU memory | `--gpu-memory-utilization 0.22` (≈21 GiB of the 96 GiB unified pool) |
+| ROCm serving | compiled (no `--enforce-eager`), `--attention-backend ROCM_RDNA_ATTN --block-size 16`; drafts 4 tokens with `google/gemma-4-E4B-it-assistant` (`inference.vllm_llm_student.draft`), which model-warm caches beside the model |
 | Multimodal processor cache | off (`--mm-processor-cache-gb 0`): every described keyframe is a new image, so the cache never hits |
 | Thinking | `--reasoning-parser gemma4`: a reply that thought returns the thinking in `reasoning` and only the answer in `content` |
 

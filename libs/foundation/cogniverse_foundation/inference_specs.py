@@ -104,6 +104,8 @@ def _spec(
     requires_hf_token: bool = False,
     source_revision: str | None = None,
     context_window: int | None = None,
+    draft_model_id: str | None = None,
+    draft_model_revision: str | None = None,
 ) -> InferenceServiceSpec:
     return InferenceServiceSpec(
         name=name,
@@ -114,6 +116,8 @@ def _spec(
         requires_hf_token=requires_hf_token,
         source_revision=source_revision,
         context_window=context_window,
+        draft_model_id=draft_model_id,
+        draft_model_revision=draft_model_revision,
     )
 
 
@@ -171,6 +175,8 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
             "L40S",
             requires_hf_token=True,
             context_window=8192,
+            draft_model_id="google/gemma-4-E4B-it-assistant",
+            draft_model_revision="8d0031ea8c2109e2b1e86bb9368a4539b537f80a",
         ),
         "vllm_llm_teacher": _spec(
             "vllm_llm_teacher",
