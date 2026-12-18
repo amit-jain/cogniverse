@@ -62,6 +62,14 @@
         ]
       },
       {
+        "name": "page_number",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
         "name": "full_text",
         "type": "string",
         "indexing": [

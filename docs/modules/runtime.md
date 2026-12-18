@@ -119,6 +119,7 @@ cogniverse_runtime/
 │   ├── strategy_registry.py         # StrategyRegistry / get_registry over StrategyConfig
 │   ├── strategy_factory.py          # Profile-driven strategy construction
 │   ├── processing_strategy_set.py
+│   ├── document_text.py             # Document text with its pages and heading chains
 │   └── processors/                  # Per-processor implementations
 │       ├── keyframe_processor.py
 │       ├── chunk_processor.py

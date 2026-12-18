@@ -26,6 +26,7 @@ from cogniverse_core.ingestion.exceptions import (
 )
 from cogniverse_sdk.document import ContentType, Document, ProcessingStatus
 
+from ...document_text import SECTION_SEPARATOR, piece_context, piece_position
 from ..single_vector_processor import spoken_between
 from .embedding_generator import BaseEmbeddingGenerator, EmbeddingResult
 from .token_pooling import pool_document_tokens
@@ -33,6 +34,10 @@ from .token_pooling import pool_document_tokens
 # Most documents held before a feed when a source becomes one document per
 # frame, chunk, page or window.
 FEED_BATCH_SIZE = 50
+# Characters of the text ahead sent with a context line when a piece is cut.
+# Several windows of the document models: about 1,300 characters for LateOn,
+# 6,000 for pplx-embed.
+TEXT_WINDOW_LOOKAHEAD_CHARS = 16384
 
 
 class FeedBatches:
@@ -605,7 +610,9 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
             )
         return self.colbert_model
 
-    def _text_windows(self, text: str) -> list[tuple[int, int]]:
+    def _text_windows(
+        self, text: str, context_at: Callable[[int], str] | None = None
+    ) -> list[tuple[int, int]]:
         """Character spans of ``text`` the encoder represents in full.
 
         A text model embeds at most its document window — 300 tokens for
@@ -614,6 +621,13 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         served model returns the spans that tile the text; each span is
         indexed as its own document and the documents are aggregated per
         source at query time.
+
+        With ``context_at``, a span is embedded behind the context line
+        ``context_at(start)`` gives for its first character, so each span is
+        the first window the model cuts from that line followed by the text
+        ahead: the line and the span fit the window together. The text ahead
+        is sent ``TEXT_WINDOW_LOOKAHEAD_CHARS`` at a time, and further when
+        the model's window reaches past it.
         """
         windows = getattr(self._text_encoder(), "text_windows", None)
         if windows is None:
@@ -623,7 +637,32 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 "inference_services.embedding on the profile so the model is "
                 "served remotely."
             )
-        return windows([text])[0]
+        if context_at is None:
+            return windows([text])[0]
+
+        spans = []
+        lookahead = TEXT_WINDOW_LOOKAHEAD_CHARS
+        start = 0
+        while start < len(text):
+            context = context_at(start)
+            while True:
+                stop = min(start + lookahead, len(text))
+                cut = windows([context + text[start:stop]])[0]
+                # The first window is the one the whole text would give once
+                # a full window follows it or the text ends.
+                if stop == len(text) or len(cut) > 2:
+                    break
+                lookahead *= 2
+            end = start + cut[0][1] - len(context)
+            if end <= start:
+                raise ValueError(
+                    f"The {len(context)}-character context line of the piece at "
+                    f"character {start} leaves no room for text in the window "
+                    f"of {self.model_name!r}."
+                )
+            spans.append((start, end))
+            start = end
+        return spans
 
     def _process_document_segments(
         self, video_data: dict[str, Any], segments: list[dict[str, Any]]
@@ -647,10 +686,24 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         f"Document {doc_info.get('filename', idx)!r} has no extracted text."
                     )
 
-                spans = self._text_windows(text)
+                title = self._resolve_title(
+                    video_data.get("original_filename"),
+                    doc_info.get("filename")
+                    or Path(doc_info.get("path", "")).name
+                    or doc_info.get("document_id", idx),
+                )
+                context_at = functools.partial(piece_context, doc_info, title)
+
+                spans = self._text_windows(text, context_at)
                 total_documents += len(spans)
                 windows = [text[start:end] for start, end in spans]
-                encoded = encoder.encode(windows, is_query=False)
+                encoded = encoder.encode(
+                    [
+                        context_at(start) + window
+                        for (start, _), window in zip(spans, windows)
+                    ],
+                    is_query=False,
+                )
 
                 self.logger.info(
                     f"  📄 Document {doc_info.get('filename', idx)}: "
@@ -660,6 +713,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 for window_index, ((start, end), window_embedding) in enumerate(
                     zip(spans, encoded)
                 ):
+                    page_number, headings = piece_position(doc_info, start)
                     embeddings_np = np.asarray(window_embedding)
                     if embeddings_np.dtype != np.int8:
                         embeddings_np = embeddings_np.astype(np.float32)
@@ -678,18 +732,14 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                         {"type": embeddings_np.dtype.name, "raw": True},
                     )
                     doc.add_metadata("document_id", doc_info.get("document_id", ""))
-                    doc.add_metadata(
-                        "document_title",
-                        self._resolve_title(
-                            video_data.get("original_filename"),
-                            doc_info.get("filename")
-                            or Path(doc_info.get("path", "")).name
-                            or doc_info.get("document_id", idx),
-                        ),
-                    )
+                    doc.add_metadata("document_title", title)
                     doc.add_metadata("document_type", doc_info.get("document_type", ""))
                     doc.add_metadata("document_path", doc_info.get("path", ""))
                     doc.add_metadata("full_text", windows[window_index])
+                    doc.add_metadata(
+                        "section_headings", SECTION_SEPARATOR.join(headings)
+                    )
+                    doc.add_metadata("page_number", page_number)
                     doc.add_metadata("page_count", doc_info.get("page_count", 1))
                     doc.add_metadata("chunk_index", window_index)
                     doc.add_metadata("chunk_count", len(spans))

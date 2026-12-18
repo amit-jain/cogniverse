@@ -17,6 +17,7 @@ from cogniverse_core.ingestion.exceptions import (
     PipelineException,
 )
 
+from .document_text import extract_document_text
 from .processor_base import BaseStrategy
 from .strategies import AUDIO_EXTENSIONS, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS
 
@@ -421,7 +422,7 @@ class ProcessingStrategySet:
 
             document_file_list = []
             for idx, doc_path in enumerate(doc_files):
-                extracted_text = self._extract_document_text(doc_path)
+                document = extract_document_text(doc_path)
                 document_file_list.append(
                     {
                         "document_id": doc_path.stem,
@@ -429,8 +430,11 @@ class ProcessingStrategySet:
                         "path": str(doc_path),
                         "filename": doc_path.name,
                         "document_type": doc_path.suffix.lstrip("."),
-                        "extracted_text": extracted_text,
-                        "text_length": len(extracted_text),
+                        "extracted_text": document["extracted_text"],
+                        "text_length": len(document["extracted_text"]),
+                        "page_count": document["page_count"],
+                        "page_starts": document["page_starts"],
+                        "sections": document["sections"],
                     }
                 )
 
@@ -814,35 +818,3 @@ class ProcessingStrategySet:
                 f"  ✅ Embeddings generated: {docs_fed} documents fed to backend"
             )
         return {"embeddings": embeddings}
-
-    @staticmethod
-    def _extract_document_text(doc_path: Path) -> str:
-        """Extract text content from a document file.
-
-        Supports PDF (via PyPDF2), plain text (.txt, .md, .rtf), and raises
-        ValueError for unsupported formats.
-        """
-        suffix = doc_path.suffix.lower()
-
-        if suffix == ".pdf":
-            import PyPDF2
-
-            text = ""
-            with open(doc_path, "rb") as f:
-                reader = PyPDF2.PdfReader(f)
-                for page in reader.pages:
-                    page_text = page.extract_text()
-                    if page_text:
-                        text += page_text + "\n"
-            return text.strip()
-
-        if suffix in {".txt", ".md", ".rtf"}:
-            return doc_path.read_text(encoding="utf-8").strip()
-
-        if suffix in {".docx", ".doc"}:
-            raise ValueError(
-                f"Document type {suffix!r} requires python-docx. "
-                f"Install it with: pip install python-docx"
-            )
-
-        raise ValueError(f"Unsupported document type: {suffix!r} for {doc_path}")
