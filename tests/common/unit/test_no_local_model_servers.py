@@ -327,6 +327,7 @@ def test_the_allowlisted_recording_script_is_the_one_in_process_loader() -> None
         "SentenceTransformer(...)",
         "SentenceTransformer(...)",
         "FaceAnalysis(...)",
+        "AutoModel.from_pretrained(...)",
     ]
     assert set(offenders(allowlist=frozenset())) == {RECORDING_SCRIPT}
 
