@@ -64,6 +64,7 @@ from cogniverse_core.query.encoders import (
     query_encoder_identity,
 )
 from cogniverse_core.query.serving_pause import (
+    ServingPause,
     ServingPausedError,
     current_serving_pause,
 )
@@ -1455,12 +1456,16 @@ class SearchAgent(
         _stamp_rewrite_path(QUERY_ENHANCEMENT_PATH_HEURISTIC_FALLBACK)
         return query, None, None
 
-    async def _serving_paused_or(self, exc: EncoderUnavailableError) -> Exception:
-        """``ServingPausedError`` when an optimization run stopped the
-        encoder's service, else ``exc``."""
-        pause = await asyncio.to_thread(
-            current_serving_pause, self.config_manager.store
-        )
+    async def _serving_pause(self) -> Optional[ServingPause]:
+        """The recorded serving pause, read off the event loop."""
+        return await asyncio.to_thread(current_serving_pause, self.config_manager.store)
+
+    @staticmethod
+    def _paused_or(
+        exc: EncoderUnavailableError, pause: Optional[ServingPause]
+    ) -> Exception:
+        """``ServingPausedError`` when ``pause`` stopped the encoder's
+        service, else ``exc``."""
         if pause is None or exc.service not in pause.services:
             return exc
         paused = ServingPausedError(
@@ -1468,6 +1473,11 @@ class SearchAgent(
         )
         paused.__cause__ = exc
         return paused
+
+    async def _serving_paused_or(self, exc: EncoderUnavailableError) -> Exception:
+        """``ServingPausedError`` when an optimization run stopped the
+        encoder's service, else ``exc``."""
+        return self._paused_or(exc, await self._serving_pause())
 
     def _leg_count(self, profiles: Sequence[str]) -> int:
         """How many legs an ensemble over ``profiles`` runs (``search_legs``);
@@ -1639,12 +1649,17 @@ class SearchAgent(
             if isinstance(result, EnsembleLegTimeout):
                 logger.warning("Search leg %s: %s", profile, result)
 
-        profile_results_list = [
-            (profile, await self._serving_paused_or(result))
-            if isinstance(result, EncoderUnavailableError)
-            else (profile, result)
-            for profile, result in profile_results_list
-        ]
+        if any(
+            isinstance(result, EncoderUnavailableError)
+            for _profile, result in profile_results_list
+        ):
+            pause = await self._serving_pause()
+            profile_results_list = [
+                (profile, self._paused_or(result, pause))
+                if isinstance(result, EncoderUnavailableError)
+                else (profile, result)
+                for profile, result in profile_results_list
+            ]
 
         # A leg that raised returns its exception. If EVERY leg failed, that's a
         # backend outage — re-raise like the plain-text path instead of
@@ -2807,11 +2822,13 @@ class SearchAgent(
                 except EncoderUnavailableError as exc:
                     raise await self._serving_paused_or(exc) from exc
 
+        tier_field = SECOND_PASS_TIER_FIELDS.get(modality)
         order = await second_pass_order(
             self.search_config,
             modality,
             query,
             [result.get("content") for result in results],
+            [result.get(tier_field) for result in results] if tier_field else None,
         )
         results = [results[i] for i in order][:requested]
 
@@ -2822,13 +2839,11 @@ class SearchAgent(
         # Build context from results for RLM decision
         results_context = "\n".join(
             [
-        tier_field = SECOND_PASS_TIER_FIELDS.get(modality)
                 f"Result {i + 1}: {r.get('summary', r.get('title', str(r)))}"
                 for i, r in enumerate(results[:20])
             ]
         )
 
-            [result.get(tier_field) for result in results] if tier_field else None,
         if self.should_use_rlm_for_query(input.rlm, results_context):
             self.emit_progress("rlm_synthesis", "Synthesizing answer with RLM...")
             logger.info(f"RLM enabled for query: {query[:50]}...")
