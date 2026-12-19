@@ -78,9 +78,20 @@ EXPECTED_MODELS = {
         "2c4d510dd4a732063c31a0f70193e35067b51fd8",
         1024,
     ),
+    "pplx_page_embed": (
+        "perplexity-ai/pplx-embed-v2-context-0.6b",
+        "91073e9a1fa6f797033647ee7acc6ff27aad77fb",
+        1024,
+    ),
 }
 
-CLUSTER_ONLY_SERVICES = {"gliclass", "pplx_embed", "vllm_llm_pro", "vllm_omni_embed"}
+CLUSTER_ONLY_SERVICES = {
+    "gliclass",
+    "pplx_embed",
+    "pplx_page_embed",
+    "vllm_llm_pro",
+    "vllm_omni_embed",
+}
 
 EXPECTED_HF_TOKEN_SERVICES = {"vllm_llm_student", "vllm_llm_teacher"}
 
@@ -158,7 +169,7 @@ def test_mutable_or_missing_model_revisions_are_rejected():
         assert spec.model_revision not in {"main", "master", "latest"}
 
 
-def test_cluster_only_services_are_exactly_the_router_the_pro_pod_and_two_embedders():
+def test_cluster_only_services_are_exactly_the_router_the_pro_pod_and_the_embedders():
     assert {
         name
         for name, spec in INFERENCE_SERVICE_SPECS.items()

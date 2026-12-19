@@ -251,6 +251,14 @@ INFERENCE_SERVICE_SPECS: Mapping[str, InferenceServiceSpec] = MappingProxyType(
             context_window=8192,
             modal_deployable=False,
         ),
+        "pplx_page_embed": InferenceServiceSpec(
+            name="pplx_page_embed",
+            model_id="perplexity-ai/pplx-embed-v2-context-0.6b",
+            model_revision="91073e9a1fa6f797033647ee7acc6ff27aad77fb",
+            output_dimension=1024,
+            gpu_candidates=(),
+            modal_deployable=False,
+        ),
     }
 )
 

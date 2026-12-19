@@ -1060,6 +1060,55 @@
           "binary_dim": 96
         }
       },
+      "document_pplx_page_mv": {
+        "default_ranking": "default",
+        "result_granularity": "source",
+        "type": "document",
+        "description": "pplx-embed-v2-context PDF page embeddings: each page is rendered to an image and embedded as 8 horizontal bands, one vector per band stored as 1024 sign bits. A page scores by its best band. Served by the pplx_page_embed service.",
+        "schema_name": "document_pplx_page_mv",
+        "embedding_model": "perplexity-ai/pplx-embed-v2-context-0.6b",
+        "pipeline_config": {
+          "extract_keyframes": false,
+          "transcribe_audio": false,
+          "generate_descriptions": false,
+          "generate_embeddings": true
+        },
+        "strategies": {
+          "segmentation": {
+            "class": "DocumentVisualSegmentationStrategy",
+            "params": {
+              "max_files": 10000,
+              "dpi": 150
+            }
+          },
+          "transcription": {
+            "class": "NoTranscriptionStrategy",
+            "params": {}
+          },
+          "description": {
+            "class": "NoDescriptionStrategy",
+            "params": {}
+          },
+          "embedding": {
+            "class": "DocumentVisualEmbeddingStrategy",
+            "params": {}
+          }
+        },
+        "embedding_type": "multi_vector",
+        "model_loader": "pplx_page",
+        "model_config": {
+          "bands": 8
+        },
+        "inference_services": {
+          "embedding": "pplx_page_embed"
+        },
+        "schema_config": {
+          "schema_name": "document_pplx_page_mv",
+          "model_name": "pplx-embed-v2-context-0.6b",
+          "embedding_dim": 1024,
+          "binary_dim": 128
+        }
+      },
       "lateon_mv": {
         "type": "document",
         "description": "General text retrieval with LateOn multi-vector embeddings (128-dim per token). Binary-first MaxSim with bfloat16 rerank.",

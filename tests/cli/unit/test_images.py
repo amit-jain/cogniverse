@@ -43,6 +43,7 @@ DEV_VERSIONS = {
     "clap_embed": "0.1.dev15+geee555eee",
     "face_embed": "0.1.dev16+gfff666fff",
     "gliclass": "0.1.dev17+gggg777ggg",
+    "pplx_page_embed": "0.1.dev21+gkkk111kkk",
     "vllm_audio": "0.1.dev18+ghhh888hhh",
     "finetuning": "0.1.dev20+gjjj000jjj",
 }
@@ -135,6 +136,7 @@ class TestPerImageDevVersion:
         "clap_embed",
         "face_embed",
         "gliclass",
+        "pplx_page_embed",
         "vllm_audio",
         "finetuning",
     }
@@ -342,6 +344,24 @@ class TestPerImageDevVersion:
             "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
             "VALUE = 'changed'\n",
             {"gliclass"},
+        ),
+        (
+            "deploy/pplx_page_embed/Dockerfile",
+            "deploy/pplx_page_embed/Dockerfile",
+            "FROM busybox\n",
+            {"pplx_page_embed"},
+        ),
+        (
+            "deploy/pplx_page_embed/requirements.txt",
+            "deploy/pplx_page_embed/requirements.txt",
+            "package==1\n",
+            {"pplx_page_embed"},
+        ),
+        (
+            "libs/cli/cogniverse_cli/modal_inference/servers/pplx_page.py",
+            "libs/cli/cogniverse_cli/modal_inference/servers/pplx_page.py",
+            "VALUE = 'changed'\n",
+            {"pplx_page_embed"},
         ),
     ]
 

@@ -1276,7 +1276,20 @@ def test_remote_model_cache_isolates_custom_credentials():
     assert "second-key" not in cache_keys
 
 
-def test_remote_model_cache_is_bounded_lru_and_closes_evicted_client(monkeypatch):
+@pytest.fixture
+def emptied_model_cache():
+    """The process-wide model cache, emptied for the test and emptied of the
+    test's stand-in clients after it."""
+    held = list(model_loaders._model_cache.items())
+    model_loaders._model_cache.clear()
+    yield model_loaders._model_cache
+    model_loaders._model_cache.clear()
+    model_loaders._model_cache.update(held)
+
+
+def test_remote_model_cache_is_bounded_lru_and_closes_evicted_client(
+    monkeypatch, emptied_model_cache
+):
     from cogniverse_core.common.models import model_loaders
 
     class Client:
@@ -1330,7 +1343,7 @@ def test_remote_model_cache_is_bounded_lru_and_closes_evicted_client(monkeypatch
 
 
 def test_remote_model_cache_restores_old_entry_when_eviction_close_fails(
-    monkeypatch,
+    monkeypatch, emptied_model_cache
 ):
     from cogniverse_core.common.models import model_loaders
 

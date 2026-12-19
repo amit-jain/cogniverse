@@ -17,7 +17,10 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from cogniverse_core.common.models.model_loaders import PPLX_EMBED_LOADER
+from cogniverse_core.common.models.model_loaders import (
+    PPLX_EMBED_LOADER,
+    PPLX_PAGE_LOADER,
+)
 from cogniverse_core.ingestion.exceptions import (
     EmbeddingGenerationError,
     failure_record,
@@ -133,7 +136,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         """Loader that embeds a whole video segment in one remote call.
 
         EmbeddingGemma 2 returns ``{"embeddings_np": ...}`` from
-        ``process_video_segment`` and one vector from ``embed_image``.
+        ``process_video_segment`` and one vector from ``embed_image``; the
+        pplx page model returns one vector per band from ``embed_image``.
         """
         return self.segment_loader
 
@@ -204,7 +208,7 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
                 self.colbert_model, _ = get_or_load_model(
                     model_name, self.profile_config, self.logger
                 )
-            elif model_loader == "embeddinggemma2":
+            elif model_loader in ("embeddinggemma2", PPLX_PAGE_LOADER):
                 self.segment_loader, _ = get_or_load_model(
                     self.model_name, self.profile_config, self.logger
                 )
@@ -782,7 +786,8 @@ class EmbeddingGeneratorImpl(BaseEmbeddingGenerator):
         carrying ``path`` (page PNG) plus document_id/page_number/page_count/
         document_path/document_title, mapped onto the page schema's fields.
         ``_generate_frame_embeddings`` returns patch vectors for a ColPali
-        profile and one vector for an EmbeddingGemma 2 profile.
+        profile, one vector for an EmbeddingGemma 2 profile and one vector
+        per band for a pplx page profile.
         """
         content_id = video_data.get("video_id", "unknown")
 

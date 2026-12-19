@@ -109,7 +109,7 @@ The Ingestion Module transforms raw content files into searchable, multi-modal r
 4. **Embedding Generation** - ColPali, EmbeddingGemma 2, ColQwen, ColBERT embeddings
 5. **Image Processing** - Directory of images presented as keyframes (`ImageSegmentationStrategy`) for ColPali embedding
 6. **Document Processing** - Text extraction and ColBERT semantic embeddings for PDFs/documents
-7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) and embedded per page: one EmbeddingGemma 2 vector (`document_embeddinggemma2_sv` profile and schema) or ColPali patch vectors (`document_visual_colpali` profile → `document_visual` schema)
+7. **Document Visual Processing** - PDF pages rendered to images (pdf2image) and embedded per page: one EmbeddingGemma 2 vector (`document_embeddinggemma2_sv` profile and schema), one pplx-embed vector per horizontal band of the page (`document_pplx_page_mv` profile and schema) or ColPali patch vectors (`document_visual_colpali` profile → `document_visual` schema)
 8. **Audio Processing** - CLAP acoustic + ColBERT semantic dual embeddings for audio content, plus standalone audio-file discovery (`AudioFileSegmentationStrategy`)
 9. **Code Processing** - tree-sitter AST-aware chunking of source files (`CodeSegmentationStrategy`) with ColBERT multi-vector embeddings (`CodeTextEmbeddingStrategy`)
 10. **Backend Ingestion** - Feed documents to Vespa search

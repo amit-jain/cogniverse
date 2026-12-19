@@ -1281,6 +1281,7 @@ class TestDeclaredSchemaMappings:
             "audio_embeddinggemma2_schema.json",
             "code_lateon_mv_schema.json",
             "document_embeddinggemma2_sv_schema.json",
+            "document_pplx_page_mv_schema.json",
             "document_text_pplx_schema.json",
             "document_text_schema.json",
             "document_visual_schema.json",

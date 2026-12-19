@@ -168,6 +168,7 @@ class ProfileValidator:
         errors.extend(self._validate_description_service(profile))
         errors.extend(self._validate_video_chunk_frames(profile))
         errors.extend(self._validate_image_modality(profile))
+        errors.extend(self._validate_page_bands(profile))
         errors.extend(self._validate_embedding_dimensions(profile))
         errors.extend(self._validate_rankings(profile))
 
@@ -594,6 +595,37 @@ class ProfileValidator:
         return [
             f"{kind} on embeddinggemma2 needs 'image' in modalities, got {modalities}"
         ]
+
+    @staticmethod
+    def _validate_page_bands(profile: "BackendProfileConfig") -> List[str]:
+        """A pplx page profile is a document profile whose segmentation
+        renders pages, and names how many bands each page is embedded as."""
+        from cogniverse_core.common.models.model_loaders import (
+            PPLX_PAGE_BAND_COUNTS,
+            PPLX_PAGE_LOADER,
+        )
+
+        if profile.model_loader != PPLX_PAGE_LOADER:
+            return []
+        errors = []
+        segmentation = (profile.strategies.get("segmentation") or {}).get("class")
+        if (
+            profile.type != "document"
+            or segmentation != "DocumentVisualSegmentationStrategy"
+        ):
+            errors.append(
+                f"{PPLX_PAGE_LOADER} embeds rendered document pages: the profile "
+                "type must be 'document' and its segmentation "
+                "DocumentVisualSegmentationStrategy, got type "
+                f"{profile.type!r} and segmentation {segmentation!r}"
+            )
+        bands = (profile.extra_config.get("model_config") or {}).get("bands")
+        if isinstance(bands, bool) or bands not in PPLX_PAGE_BAND_COUNTS:
+            errors.append(
+                f"{PPLX_PAGE_LOADER} needs model_config.bands, one of "
+                f"{list(PPLX_PAGE_BAND_COUNTS)}, got {bands!r}"
+            )
+        return errors
 
     def _strategy_class_exists(self, class_name: str) -> bool:
         """Whether ``class_name`` is a registered ingestion strategy (the

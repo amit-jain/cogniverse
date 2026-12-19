@@ -309,6 +309,55 @@ class PplxEmbedQueryEncoder(QueryEncoder):
         return self.embedding_dim
 
 
+class PplxPageQueryEncoder(QueryEncoder):
+    """Encode a query into the page model's 8-bit vector, returned as a
+    one-row matrix: a page stores one vector per band, and the page's score
+    is the best band's, which is MaxSim with a single query vector. Remote
+    only, on the ``pplx_page_embed`` service."""
+
+    multi_vector = True
+
+    def __init__(
+        self,
+        inference_service_url: str,
+        model_name: str,
+        embedding_dim: int,
+        bands: int,
+    ):
+        from cogniverse_core.common.models.model_loaders import (
+            PPLX_PAGE_LOADER,
+            PPLX_PAGE_SERVICE,
+            get_or_load_model,
+        )
+        from cogniverse_foundation.inference_specs import get_inference_service_spec
+
+        served = get_inference_service_spec(PPLX_PAGE_SERVICE).output_dimension
+        if embedding_dim != served:
+            raise ValueError(
+                f"{PPLX_PAGE_SERVICE} serves {served}-dim vectors but the "
+                f"profile indexes {embedding_dim}"
+            )
+        self.model_name = model_name
+        self.embedding_dim = embedding_dim
+        self.inference_service_url = inference_service_url
+        self._model, _ = get_or_load_model(
+            model_name,
+            {
+                "model_name": model_name,
+                "model_loader": PPLX_PAGE_LOADER,
+                "model_config": {"bands": bands},
+                "remote_inference_url": inference_service_url,
+            },
+            logger,
+        )
+
+    def encode(self, query: str) -> np.ndarray:
+        return self._model.encode_query(query)
+
+    def get_embedding_dim(self) -> int:
+        return self.embedding_dim
+
+
 class ClapTextQueryEncoder(QueryEncoder):
     """Encode a query into CLAP's joint audio-text space.
 
@@ -806,6 +855,23 @@ class QueryEncoderFactory:
                 embedding_dim=(profile_config.get("schema_config") or {}).get(
                     "embedding_dim", 1024
                 ),
+            )
+
+        if model_loader == "pplx_page":
+            if not inference_url:
+                raise EncoderNotConfiguredError(
+                    f"Profile {profile!r} uses the pplx page model, which is "
+                    "served only remotely; set inference_services.embedding to "
+                    "pplx_page_embed.",
+                    profile=profile,
+                )
+            return PplxPageQueryEncoder(
+                inference_url,
+                model_name=model_name,
+                embedding_dim=(profile_config.get("schema_config") or {}).get(
+                    "embedding_dim"
+                ),
+                bands=(profile_config.get("model_config") or {}).get("bands"),
             )
 
         name = model_name.lower()

@@ -255,6 +255,11 @@ inference:
   gliclass:
     device: rocm
 
+  # When enabled, the page embedder runs on the GPU, in the image built on
+  # the vLLM ROCm image.
+  pplx_page_embed:
+    device: rocm
+
   # PyLate pods reuse the locally built cogniverse/pylate image — the
   # build bakes the host's torch backend (rocm here), so no per-device
   # image override is needed. device: rocm still drives the kfd/dri

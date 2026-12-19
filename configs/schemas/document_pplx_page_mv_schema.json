@@ -1,0 +1,199 @@
+{
+  "name": "document_pplx_page_mv",
+  "document": {
+    "name": "document_pplx_page_mv",
+    "fields": [
+      {
+        "name": "document_id",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "document_title",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "index"
+        ],
+        "index": "enable-bm25"
+      },
+      {
+        "name": "document_type",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "page_number",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "page_count",
+        "type": "int",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "document_path",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "source_url",
+        "type": "string",
+        "indexing": [
+          "summary",
+          "attribute"
+        ]
+      },
+      {
+        "name": "creation_timestamp",
+        "type": "long",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "embedding_binary",
+        "type": "tensor<int8>(band{}, v[128])",
+        "indexing": [
+          "attribute"
+        ]
+      },
+      {
+        "name": "entity_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "relation_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      },
+      {
+        "name": "claim_ids",
+        "type": "array<string>",
+        "indexing": [
+          "summary",
+          "attribute"
+        ],
+        "attribute": [
+          "fast-search"
+        ]
+      }
+    ]
+  },
+  "fieldsets": [
+    {
+      "name": "default",
+      "fields": [
+        "document_title"
+      ]
+    }
+  ],
+  "rank_profiles": [
+    {
+      "name": "default",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(querytoken{}, v[128])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "best_band_hamming",
+          "expression": "sum(1 - 2 * reduce(sum(hamming(query(qtb), attribute(embedding_binary)), v), min, band) / 1024, querytoken)"
+        }
+      ],
+      "first_phase": "best_band_hamming",
+      "timeout": 2.0
+    },
+    {
+      "name": "bm25_only",
+      "first_phase": "bm25(document_title)",
+      "timeout": 2.0
+    },
+    {
+      "name": "binary_binary",
+      "inputs": [
+        {
+          "name": "query(qtb)",
+          "type": "tensor<int8>(querytoken{}, v[128])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "best_band_hamming",
+          "expression": "sum(1 - 2 * reduce(sum(hamming(query(qtb), attribute(embedding_binary)), v), min, band) / 1024, querytoken)"
+        }
+      ],
+      "first_phase": "best_band_hamming",
+      "timeout": 2.0
+    },
+    {
+      "name": "float_binary",
+      "inputs": [
+        {
+          "name": "query(qt)",
+          "type": "tensor<float>(querytoken{}, v[1024])"
+        }
+      ],
+      "functions": [
+        {
+          "name": "best_band_dot",
+          "expression": "sum(reduce(sum(query(qt) * (2 * unpack_bits(attribute(embedding_binary)) - 1), v), max, band), querytoken)"
+        }
+      ],
+      "first_phase": "best_band_dot",
+      "timeout": 2.0
+    }
+  ],
+  "document_mapping": {
+    "id": "document_id",
+    "title": "document_title",
+    "content_path": "document_path",
+    "created_at": "creation_timestamp",
+    "created_at_format": "epoch",
+    "embeddings": {}
+  }
+}

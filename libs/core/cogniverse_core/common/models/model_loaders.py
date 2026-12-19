@@ -272,6 +272,21 @@ PPLX_BATCH = 16
 INT8_VECTOR_LOADERS = frozenset({PPLX_EMBED_LOADER})
 
 
+PPLX_PAGE_SERVICE = "pplx_page_embed"
+PPLX_PAGE_LOADER = "pplx_page"
+# How many horizontal bands the page model splits one page image into.
+PPLX_PAGE_BAND_COUNTS = (1, 2, 4, 8, 16, 32)
+
+
+def served_int8(vectors: np.ndarray, where: str) -> np.ndarray:
+    """Vectors a server returns in its model's 8-bit form, as int8. Raises
+    ValueError for a value that is not a whole number in [-128, 127]."""
+    whole = np.rint(vectors)
+    if not np.array_equal(vectors, whole) or whole.min() < -128 or whole.max() > 127:
+        raise ValueError(f"{where} returned values outside the 8-bit form")
+    return whole.astype(np.int8)
+
+
 def pplx_int8(vectors: np.ndarray) -> np.ndarray:
     """pplx-embed's own 8-bit form of its float vectors: round(tanh(x) * 127),
     compared by cosine."""
@@ -864,6 +879,74 @@ class RemoteInferenceClient:
         if not np.isfinite(vectors).all():
             raise ValueError(f"{where} returned non-finite values")
         return vectors
+
+    def embed_page_bands(
+        self, data: bytes, mime: str, bands: int, *, timeout: float
+    ) -> np.ndarray:
+        """``pplx_page_embed``'s 8-bit vectors for one page image: one int8
+        row per horizontal band, top to bottom. The server returns fewer than
+        ``bands`` rows for a page too small to hold that many.
+
+        A single attempt (ingestion retries a failed page itself). A 4xx is
+        the request's fault and raises ValueError; an unreachable, hung or
+        failing server raises InferenceServiceUnavailableError.
+        """
+        from cogniverse_foundation.inference_specs import (
+            get_inference_service_spec,
+        )
+
+        service = PPLX_PAGE_SERVICE
+        spec = get_inference_service_spec(service)
+        encoded = base64.b64encode(data).decode("ascii")
+        payload = {
+            "model": spec.model_id,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime};base64,{encoded}"},
+                        }
+                    ],
+                }
+            ],
+            "bands": bands,
+        }
+        where = f"{service} at {self.endpoint_url}"
+        try:
+            body = self._breaker.call(
+                self._post_embeddings, payload, timeout=timeout, service=service
+            )
+        except requests.HTTPError as exc:
+            raise InferenceServiceUnavailableError(
+                service,
+                f"{where} failed ({exc.response.status_code}): {exc.response.text}",
+            ) from exc
+        except (requests.RequestException, ConnectionError, TimeoutError) as exc:
+            raise InferenceServiceUnavailableError(
+                service, f"{where} did not answer: {type(exc).__name__}: {exc}"
+            ) from exc
+
+        rows = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(rows, list) or not 1 <= len(rows) <= bands:
+            got = len(rows) if isinstance(rows, list) else "no"
+            raise ValueError(f"{where} returned {got} band vectors for {bands} bands")
+        indices = [row.get("index") if isinstance(row, dict) else None for row in rows]
+        if indices != list(range(len(rows))):
+            raise ValueError(f"{where} returned band indices {indices}")
+        try:
+            vectors = np.asarray([row.get("embedding") for row in rows], np.float32)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{where} returned non-numeric vectors") from exc
+        if vectors.shape != (len(rows), spec.output_dimension):
+            raise ValueError(
+                f"{where} returned vectors of shape {vectors.shape}; the service "
+                f"contract is {spec.output_dimension} dimensions"
+            )
+        if not np.isfinite(vectors).all():
+            raise ValueError(f"{where} returned non-finite values")
+        return served_int8(vectors, where)
 
     def _post_embeddings(
         self, payload: Dict[str, Any], *, timeout: float, service: str
@@ -1814,6 +1897,82 @@ class ColBERTModelLoader(ModelLoader):
             raise
 
 
+class RemotePplxPageLoader(ModelLoader):
+    """Remote loader for pplx-embed-v2-context on the ``pplx_page_embed``
+    service. The profile's ``model_config.bands`` is how many horizontal
+    bands each page image is embedded as."""
+
+    def __init__(
+        self,
+        model_name: str,
+        config: Dict[str, Any],
+        logger: Optional[logging.Logger] = None,
+        *,
+        _resolved_headers: Optional[Mapping[str, str]] = None,
+    ):
+        super().__init__(model_name, config, logger)
+        self.remote_url = config.get("remote_inference_url")
+        if not self.remote_url:
+            raise ValueError(
+                "remote_inference_url required for remote pplx page loader"
+            )
+        bands = (config.get("model_config") or {}).get("bands")
+        if isinstance(bands, bool) or bands not in PPLX_PAGE_BAND_COUNTS:
+            raise ValueError(
+                f"pplx_page model_config.bands must be one of "
+                f"{PPLX_PAGE_BAND_COUNTS}, got {bands!r}"
+            )
+        self.bands = bands
+        resolved_headers = _resolved_headers or _resolved_inference_headers(
+            self.remote_url, config.get("remote_inference_api_key")
+        )
+        self.client = RemoteInferenceClient(
+            self.remote_url,
+            logger=self.logger,
+            _resolved_headers=resolved_headers,
+        )
+
+    def load_model(self) -> Tuple[Any, Any]:
+        """Return the remote page embedder."""
+        self.logger.info(
+            f"Initialized remote pplx page inference at {self.remote_url} "
+            f"({self.bands} bands a page)"
+        )
+        return _PplxPageRemote(self.client, self.bands), None
+
+
+class _PplxPageRemote:
+    """A page image as one 8-bit vector per horizontal band, and a query as
+    one 8-bit vector in the same space."""
+
+    def __init__(self, client: RemoteInferenceClient, bands: int):
+        self.client = client
+        self.bands = bands
+        self.endpoint_url = client.endpoint_url
+
+    def embed_image(self, image_path: Path) -> np.ndarray:
+        """The page's band vectors, top to bottom: int8, one row per band."""
+        return self.client.embed_page_bands(
+            image_path.read_bytes(),
+            mimetypes.guess_type(image_path.name)[0] or "image/png",
+            self.bands,
+            timeout=SEGMENT_EMBED_TIMEOUT_S,
+        )
+
+    def encode_query(self, query: str) -> np.ndarray:
+        """The query's vector as one int8 row. A single attempt."""
+        vectors = self.client.embed_texts(
+            [query],
+            service=PPLX_PAGE_SERVICE,
+            timeout=self.client.query_encode_timeout_s,
+            retried=False,
+        )
+        return served_int8(vectors, f"{PPLX_PAGE_SERVICE} at {self.endpoint_url}")
+
+    def _close(self) -> None:
+        self.client._close()
+
+
 class ModelLoaderFactory:
     """Factory for creating model loaders based on model_loader key from config."""
 
@@ -1828,6 +1987,7 @@ class ModelLoaderFactory:
         "colqwen": RemoteColPaliLoader,
         "embeddinggemma2": RemoteEmbeddingGemma2Loader,
         PPLX_EMBED_LOADER: RemotePplxEmbedLoader,
+        PPLX_PAGE_LOADER: RemotePplxPageLoader,
         "colbert": RemoteColBERTLoader,
         "whisper": RemoteWhisperLoader,
     }
@@ -1888,7 +2048,14 @@ class ModelLoaderFactory:
 # The model_loader values ingestion embeds with: the loaders
 # EmbeddingGeneratorImpl dispatches to, each with a remote loader.
 EMBEDDING_MODEL_LOADERS = frozenset(
-    {"colbert", "colpali", "colqwen", "embeddinggemma2", PPLX_EMBED_LOADER}
+    {
+        "colbert",
+        "colpali",
+        "colqwen",
+        "embeddinggemma2",
+        PPLX_EMBED_LOADER,
+        PPLX_PAGE_LOADER,
+    }
 )
 
 
@@ -1933,6 +2100,8 @@ def get_or_load_model(
     # Profiles sharing a model and service still differ in what they send.
     if config.get("modalities"):
         cache_key += f"|{','.join(sorted(config['modalities']))}"
+    if config.get("model_loader") == PPLX_PAGE_LOADER:
+        cache_key += f"|bands={(config.get('model_config') or {}).get('bands')}"
 
     def _cached_entry():
         """Return the valid cached pair, evicting invalid entries. Caller

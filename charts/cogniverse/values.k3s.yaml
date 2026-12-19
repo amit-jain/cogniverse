@@ -70,6 +70,20 @@ inference:
       pullPolicy: Never
     service:
       type: NodePort
+  pplx_page_embed:
+    image:
+      tag: "0.1.0-dev"
+      pullPolicy: Never
+    imagesByDevice:
+      cpu:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      cuda:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
+      rocm:
+        tag: "0.1.0-dev"
+        pullPolicy: Never
   # The gateway's index router; inert until a tenant's routing config names it.
   gliclass:
     enabled: true
