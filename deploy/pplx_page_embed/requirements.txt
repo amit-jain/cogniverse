@@ -1,0 +1,12 @@
+fastapi==0.141.1
+uvicorn[standard]==0.44.0
+pydantic==2.13.5
+# The model's own code needs transformers >= 5.4 and loads its image
+# processor through torchvision. torch and torchvision are installed per
+# backend by the Dockerfile.
+transformers==5.25.1
+huggingface-hub==2.4.0
+safetensors==0.8.0
+pillow==13.0.0
+numpy==2.4.6
+tqdm==4.67.3

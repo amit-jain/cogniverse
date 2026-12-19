@@ -1762,6 +1762,71 @@ inference:
       timeoutSeconds: 5
       failureThreshold: 30
 
+  # pplx-embed-v2-context page embedder: a rendered PDF page in, one 8-bit
+  # vector per horizontal band of it out, and one vector per query text.
+  # Profiles opt in via ``inference_services.embedding: "pplx_page_embed"``.
+  pplx_page_embed:
+    enabled: false
+    externalUrl: ""
+    engine: fastapi
+    replicaCount: 1
+    device: cpu                    # cpu | cuda | rocm
+    image:
+      repository: cogniverse/pplx-page-embed
+      tag: "0.1.0"
+      pullPolicy: IfNotPresent
+    # deploy/pplx_page_embed built for the device.
+    imagesByDevice:
+      cpu:
+        repository: cogniverse/pplx-page-embed
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+      cuda:
+        repository: cogniverse/pplx-page-embed-cuda
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+      rocm:
+        repository: cogniverse/pplx-page-embed-rocm
+        tag: "0.1.0"
+        pullPolicy: IfNotPresent
+    service:
+      type: ClusterIP
+      port: 8080
+      nodePort: 29015
+    # model + revision name the weights model-warm puts in the cache; the
+    # server loads exactly this pinned checkpoint.
+    # Must match INFERENCE_SERVICE_SPECS["pplx_page_embed"].model_revision.
+    model: perplexity-ai/pplx-embed-v2-context-0.6b
+    revision: 91073e9a1fa6f797033647ee7acc6ff27aad77fb
+    env:
+      MODEL_NAME: perplexity-ai/pplx-embed-v2-context-0.6b
+      MODEL_REVISION: 91073e9a1fa6f797033647ee7acc6ff27aad77fb
+      # The model's own code is loaded from the checkpoint; its import
+      # copies go to the pod's scratch space, not the shared model cache.
+      HF_MODULES_CACHE: /tmp/hf_modules
+    resources:
+      limits:
+        cpu: "4"
+        memory: "6Gi"
+      requests:
+        cpu: "1"
+        memory: "6Gi"
+    livenessProbe:
+      tcpSocket:
+        port: 8080
+      initialDelaySeconds: 60
+      periodSeconds: 30
+      timeoutSeconds: 5
+      failureThreshold: 10
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: 8080
+      initialDelaySeconds: 0
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 30
+
   # InsightFace Buffalo_L sidecar serving 512-dim ArcFace face
   # embeddings + RetinaFace detection. The cross-modal face-cluster
   # consumer POSTs one keyframe per request, clusters the returned

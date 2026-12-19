@@ -39,6 +39,7 @@ from cogniverse_cli.config import (
 from cogniverse_cli.deploy import helm_install
 from cogniverse_cli.images import DEVICE_IMAGE_BUILDS, SIDECAR_BUILDS
 from cogniverse_cli.modal_inference.servers import gliclass as gliclass_server
+from cogniverse_cli.modal_inference.servers import pplx_page as pplx_page_server
 from cogniverse_cli.modal_inference.servers.clap import ClapEmbedConfig
 from fastapi import Body, FastAPI, HTTPException
 
@@ -498,6 +499,88 @@ def test_rocm_overlay_runs_the_router_on_the_gpu():
         f"{overlay['imagesByDevice']['rocm']['tag']}"
     )
     assert _inference_env(deps, "gliclass")["DEVICE"] == "cuda"
+
+
+def test_no_shipped_values_file_runs_the_page_embedder():
+    """The page embedder is opt-in: no shipped composition renders its pod or
+    hands the runtime its URL."""
+    rendered = {}
+    for values in (None, "values.k3s.yaml", ("values.k3s.yaml", "values.rocm.yaml")):
+        docs = _render(values=values)
+        rendered[str(values)] = (
+            "pplx_page_embed" in _inference_deployments(docs),
+            "pplx_page_embed" in _service_urls(docs),
+        )
+
+    assert rendered == {
+        "None": (False, False),
+        "values.k3s.yaml": (False, False),
+        "('values.k3s.yaml', 'values.rocm.yaml')": (False, False),
+    }
+
+
+@pytest.mark.parametrize(
+    "values, device",
+    [("values.k3s.yaml", "cpu"), (("values.k3s.yaml", "values.rocm.yaml"), "rocm")],
+    ids=["k3s", "k3s-rocm"],
+)
+def test_an_enabled_page_embedder_serves_its_pinned_checkpoint_on_its_device(
+    values, device
+):
+    """Enabled, the page embedder runs the image built for the overlay's
+    device, warms and serves the checkpoint the spec and the server both pin
+    with the Hub offline, keeps the model's own code out of the shared model
+    cache, and holds its memory request at its limit."""
+    spec = get_inference_service_spec("pplx_page_embed")
+    base = _values("values.yaml")["inference"]["pplx_page_embed"]
+    overlay = _values("values.k3s.yaml")["inference"]["pplx_page_embed"]
+    docs = _render("inference.pplx_page_embed.enabled=true", values=values)
+    deps = _inference_deployments(docs)
+    pod = deps["pplx_page_embed"]["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    gpu = device == "rocm"
+
+    assert (spec.model_id, spec.model_revision) == (
+        pplx_page_server.MODEL_ID,
+        pplx_page_server.MODEL_REVISION,
+    )
+    assert container["image"] == (
+        f"{DEVICE_IMAGE_BUILDS['pplx_page_embed'][0][device]}:"
+        f"{overlay['imagesByDevice'][device]['tag']}"
+    )
+    assert container["imagePullPolicy"] == "Never"
+    assert _inference_env(deps, "pplx_page_embed") == {
+        "HOST": "0.0.0.0",
+        "PORT": "8080",
+        "HF_HOME": "/root/.cache/huggingface",
+        "DEVICE": "cuda" if gpu else "cpu",
+        "HF_HUB_OFFLINE": "1",
+        "HF_MODULES_CACHE": "/tmp/hf_modules",
+        "MODEL_NAME": spec.model_id,
+        "MODEL_REVISION": spec.model_revision,
+    }
+    assert [m["mountPath"] for m in container["volumeMounts"]] == (
+        ["/root/.cache/huggingface", "/dev/kfd", "/dev/dri", "/dev/shm"]
+        if gpu
+        else ["/root/.cache/huggingface"]
+    )
+
+    warm = next(c for c in pod["initContainers"] if c["name"] == "model-warm")
+    warm_env = {e["name"]: e.get("value") for e in warm["env"]}
+    assert (warm_env["MODEL"], warm_env["REVISION"]) == (
+        spec.model_id,
+        spec.model_revision,
+    )
+
+    assert container["readinessProbe"]["httpGet"] == {"path": "/health", "port": 8080}
+    assert container["resources"] == {
+        "limits": {"cpu": "4", "memory": "6Gi"},
+        "requests": {"cpu": "1", "memory": "6Gi"},
+    }
+    assert base["enabled"] is False
+    assert _service_urls(docs)["pplx_page_embed"] == (
+        "http://cogniverse-pplx-page-embed:8080"
+    )
 
 
 def test_k3s_overlay_serves_the_gliclass_router_with_its_pinned_checkpoint():
@@ -1130,7 +1213,7 @@ def test_rocm_overlay_selects_the_shipped_default_video_and_image_profiles():
     assert shipped == {
         "video": {"profile": _DEFAULT_VIDEO_PROFILE},
         "image": {"profile": "image_embeddinggemma2_sv"},
-        "audio": {"profile": "audio_embeddinggemma2"},
+        "audio": {"profile": "audio_clap_semantic"},
         "document": {
             "profile": "document_embeddinggemma2_sv",
             "beside": ["document_text_semantic"],
@@ -1990,6 +2073,32 @@ def _runtime_startup_budget(docs: list[dict]) -> int:
         probe["initialDelaySeconds"]
         + probe["periodSeconds"] * probe["failureThreshold"]
     )
+
+
+def test_the_rocm_pplx_embed_pod_has_the_time_and_memory_its_start_takes():
+    """On the ROCm image the pod answers /health 10 minutes after it starts
+    and peaks at 5.7 GiB on the way. Liveness must not act before then (a
+    restart begins the graph capture again) and the limit must hold the peak."""
+    docs = _render("inference.pplx_embed.enabled=true", values="values.rocm.yaml")
+    (pod,) = [
+        d
+        for d in docs
+        if d.get("kind") == "Deployment"
+        and d["metadata"]["name"] == "cogniverse-pplx-embed"
+    ]
+    (container,) = pod["spec"]["template"]["spec"]["containers"]
+
+    assert container["livenessProbe"] == {
+        "httpGet": {"path": "/health", "port": 8000},
+        "initialDelaySeconds": 900,
+        "periodSeconds": 30,
+        "timeoutSeconds": 5,
+        "failureThreshold": 10,
+    }
+    assert container["resources"] == {
+        "limits": {"cpu": "2", "memory": "7Gi"},
+        "requests": {"cpu": "500m", "memory": "7Gi"},
+    }
 
 
 def test_each_runtime_call_is_bounded_by_one_deploy_attempt():
@@ -3075,6 +3184,7 @@ def test_every_engine_the_shipped_values_select_is_one_the_chart_implements():
         "gliclass": "fastapi",
         "gliner": "gliner",
         "pplx_embed": "vllm_embed",
+        "pplx_page_embed": "fastapi",
         "vllm_asr": "vllm_transcription",
         "vllm_colpali": "vllm_token_embed",
         "vllm_llm_pro": "vllm_chat",

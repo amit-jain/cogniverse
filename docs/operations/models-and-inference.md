@@ -382,6 +382,33 @@ form. Document text is cut into windows of at most 6,000 characters
 the server refuses as too long fails its document. Used by the
 `document_text_pplx` profile.
 
+### pplx-embed page bands (multi-vector pages, stored as sign bits)
+
+| Field | Value |
+|---|---|
+| Chart key | `inference.pplx_page_embed` |
+| Model | `perplexity-ai/pplx-embed-v2-context-0.6b` (1024-dim, 8-bit output), pinned revision `91073e9a…`; model-warm puts it in the cache and the server loads it with the Hub offline |
+| Image | `cogniverse/pplx-page-embed{,-cuda,-rocm}` by `inference.pplx_page_embed.device` (CUSTOM, `deploy/pplx_page_embed/Dockerfile` built with `TORCH_BACKEND=<device>`; the ROCm build derives from `vllm/vllm-openai-rocm`) |
+| Engine | `fastapi` (`modal_inference/servers/pplx_page.py`), loading the checkpoint's own code |
+| Endpoint | `POST /v1/embeddings` with `{"model", "input": [texts]}` (at most 16 query texts of 8,000 characters) or `{"model", "messages": [one user message holding one base64 `image_url`], "bands": n}`; `GET /health` |
+| NodePort | 29015 |
+| Memory | 6 GiB request and limit (measured on ROCm: 4.7 GiB peak at load, 3.7 GiB after 1,360 pages; 2.5 GiB of GPU memory) |
+| Default state | disabled in every values file; `values.rocm.yaml` sets its device. Set `inference.pplx_page_embed.enabled=true` to serve it. Served only by the cluster |
+
+The model reads a page image whole and returns one vector for each of
+`bands` horizontal bands of it (1, 2, 4, 8, 16 or 32), top to bottom, and one
+vector for a query text, each as 1024 integers in [-128, 127]. A page too
+small to hold `bands` rows of visual tokens returns fewer. One forward pass
+runs at a time. An image that does not decode is a 400, a model that does not
+load a 503 and a failed forward pass a 500.
+
+The `document_pplx_page_mv` profile (`model_loader: pplx_page`,
+`model_config.bands: 8`) embeds each rendered PDF page through it and stores
+the sign bits of every band (`embedding_binary tensor<int8>(band{}, v[128])`).
+A page's score is its nearest band's: Hamming similarity to the query's sign
+bits (`default`, `binary_binary`), or the 8-bit query over the stored bits
+(`float_binary`).
+
 ---
 
 ## Audio (ASR + acoustic embeddings)
@@ -620,6 +647,7 @@ keyframes`.
 | `code_colbert_pylate` | `cogniverse/pylate` (shared image, built once) | **Yes** (`deploy/pylate/Dockerfile`) |
 | `denseon` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
 | `pplx_embed` | `vllm/vllm-openai-cpu` / `vllm/vllm-openai-rocm` | No (official) |
+| `pplx_page_embed` | `cogniverse/pplx-page-embed{,-cuda,-rocm}` | **Yes** (`deploy/pplx_page_embed/Dockerfile`, one build per device) |
 | `clap_embed` | `cogniverse/clap-embed` | **Yes** (`deploy/clap_embed/`) |
 | `gliner` | `cogniverse/gliner` | **Yes** (`deploy/gliner/Dockerfile`) |
 | `gliclass` | `cogniverse/gliclass{,-cuda,-rocm}` | **Yes** (`deploy/gliclass/Dockerfile`, one build per device) |
@@ -733,13 +761,16 @@ acoustic embedder and select no video, image or audio profile;
 |---|---|---|---|---|
 | `values.yaml` | none | none | none | `document_text_semantic` |
 | `values.k3s.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
-| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_embeddinggemma2` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
 | `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
 
-On the ROCm host every media type embeds with EmbeddingGemma 2
+On the ROCm host video, photos and document pages embed with EmbeddingGemma 2
 (`vllm_omni_embed`): `document_embeddinggemma2_sv` stores one vector per
-rendered PDF page. `clap_embed` stays deployed there as the voice detector of
-the video and audio profiles.
+rendered PDF page. Audio stays on `audio_clap_semantic`: `clap_embed` is
+deployed there as the voice detector of the video and audio profiles, and
+`audio_embeddinggemma2` is deployed beside it without being the default.
+`document_pplx_page_mv` is no values file's default; a tenant that selects it
+needs `pplx_page_embed` enabled.
 
 The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
 overlays enable. On the ROCm host the pro model takes ColPali's share of the

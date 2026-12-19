@@ -88,6 +88,11 @@ under the LoRA adapter the question names, on the device `DEVICE` names (see
 `DEVICE_IMAGE_BUILDS` entry: the service's `device` picks
 `cogniverse/gliclass{,-cuda,-rocm}` and the `TORCH_BACKEND` it is built with.
 
+The page embedder (`modal_inference/servers/pplx_page.py`) serves
+`POST /v1/embeddings` for the pinned `perplexity-ai/pplx-embed-v2-context-0.6b`:
+one 8-bit vector per query text, or one per horizontal band of a page image.
+Its image is a `DEVICE_IMAGE_BUILDS` entry, `cogniverse/pplx-page-embed{,-cuda,-rocm}`.
+
 The PyLate server (`modal_inference/servers/pylate.py`) serves `POST /pooling`
 for per-token embeddings and `POST /windows`, which returns the character spans
 that tile each text into pieces the pinned model encodes whole. The tokenizer

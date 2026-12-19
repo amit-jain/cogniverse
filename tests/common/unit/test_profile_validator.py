@@ -341,6 +341,7 @@ class TestModelLoaderValidation:
             "colqwen",
             "embeddinggemma2",
             "pplx_embed",
+            "pplx_page",
         }
         assert shipped == EMBEDDING_MODEL_LOADERS
         assert EMBEDDING_MODEL_LOADERS <= set(ModelLoaderFactory.REMOTE_LOADERS)
@@ -376,7 +377,7 @@ class TestModelLoaderValidation:
         valid_profile.model_loader = ""
         assert validator._validate_model_loader(valid_profile) == [
             "Profile type 'video' requires a model_loader, one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']"
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed', 'pplx_page']"
         ]
 
     def test_missing_loader_on_a_loaderless_type_passes(
@@ -392,7 +393,7 @@ class TestModelLoaderValidation:
         valid_profile.model_loader = "whisper"
         assert validator._validate_model_loader(valid_profile) == [
             "Invalid model_loader 'whisper'. Must be one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']"
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed', 'pplx_page']"
         ]
 
     @pytest.mark.parametrize("process_type", [None, "direct_video", "video_chunks"])
@@ -590,7 +591,7 @@ class TestModelLoaderValidation:
             errors = validator.validate_profile(valid_profile, tenant_id="t")
         assert errors == [
             "Invalid model_loader 'nope'. Must be one of: "
-            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed']",
+            "['colbert', 'colpali', 'colqwen', 'embeddinggemma2', 'pplx_embed', 'pplx_page']",
             "Invalid process_type 'nope'. Must be one of: "
             "['direct_video', 'frame_based', 'video_chunks']",
             "extra_config keys ['strategies'] are profile fields; "
@@ -878,6 +879,122 @@ class TestImageModality:
                 "image_embeddinggemma2_sv": ["image"],
                 "document_embeddinggemma2_sv": ["image"],
             },
+            "config.example.json": {},
+        }
+
+
+def _page_band_profile(
+    bands: object = 8,
+    *,
+    profile_type: str = "document",
+    segmentation: str = "DocumentVisualSegmentationStrategy",
+    model_config: bool = True,
+) -> BackendProfileConfig:
+    config = {
+        "type": profile_type,
+        "schema_name": "document_pplx_page_mv",
+        "embedding_model": "perplexity-ai/pplx-embed-v2-context-0.6b",
+        "embedding_type": "multi_vector",
+        "model_loader": "pplx_page",
+        "strategies": {"segmentation": {"class": segmentation, "params": {}}},
+    }
+    if model_config:
+        config["model_config"] = {"bands": bands}
+    return BackendProfileConfig.from_dict("bands", config)
+
+
+class TestPageBands:
+    """A pplx page profile renders document pages and names its band count."""
+
+    def test_each_accepted_band_count_passes(self, validator):
+        assert [
+            validator._validate_page_bands(_page_band_profile(bands))
+            for bands in (1, 2, 4, 8, 16, 32)
+        ] == [[]] * 6
+
+    def test_a_missing_or_unaccepted_band_count_is_refused(self, validator):
+        check = validator._validate_page_bands
+
+        assert [
+            check(profile)
+            for profile in (
+                _page_band_profile(model_config=False),
+                _page_band_profile(3),
+                _page_band_profile(0),
+                _page_band_profile(True),
+                _page_band_profile("8"),
+            )
+        ] == [
+            [
+                "pplx_page needs model_config.bands, one of [1, 2, 4, 8, 16, 32], "
+                f"got {got}"
+            ]
+            for got in ("None", "3", "0", "True", "'8'")
+        ]
+
+    def test_a_profile_that_does_not_render_document_pages_is_refused(self, validator):
+        check = validator._validate_page_bands
+
+        assert [
+            check(profile)
+            for profile in (
+                _page_band_profile(segmentation="DocumentSegmentationStrategy"),
+                _page_band_profile(profile_type="image"),
+            )
+        ] == [
+            [
+                "pplx_page embeds rendered document pages: the profile type must "
+                "be 'document' and its segmentation "
+                "DocumentVisualSegmentationStrategy, got type 'document' and "
+                "segmentation 'DocumentSegmentationStrategy'"
+            ],
+            [
+                "pplx_page embeds rendered document pages: the profile type must "
+                "be 'document' and its segmentation "
+                "DocumentVisualSegmentationStrategy, got type 'image' and "
+                "segmentation 'DocumentVisualSegmentationStrategy'"
+            ],
+        ]
+
+    def test_both_faults_are_reported_and_another_loader_is_not_checked(
+        self, validator, valid_profile
+    ):
+        both = _page_band_profile(5, profile_type="video")
+        other_loader = _page_band_profile(5, profile_type="video")
+        other_loader.model_loader = "colpali"
+        both.schema_name = valid_profile.schema_name
+
+        assert validator._validate_page_bands(other_loader) == []
+        assert [
+            error
+            for error in validator.validate_profile(both, "acme:prod")
+            if error.startswith("pplx_page ")
+        ] == [
+            "pplx_page embeds rendered document pages: the profile type must be "
+            "'document' and its segmentation DocumentVisualSegmentationStrategy, "
+            "got type 'video' and segmentation 'DocumentVisualSegmentationStrategy'",
+            "pplx_page needs model_config.bands, one of [1, 2, 4, 8, 16, 32], got 5",
+        ]
+
+    def test_the_shipped_page_band_profile_passes(self, validator):
+        from tests.fixtures.shipped_config import load_shipped_config
+
+        found = {}
+        for config_file in SHIPPED_CONFIG_FILES:
+            profiles = load_shipped_config(config_file)["backend"]["profiles"]
+            found[config_file.name] = {
+                name: (
+                    profile["model_config"],
+                    validator._validate_page_bands(
+                        BackendProfileConfig.from_dict(name, profile)
+                    ),
+                )
+                for name, profile in profiles.items()
+                if profile.get("model_loader") == "pplx_page"
+            }
+
+        assert found == {
+            "config.json": {"document_pplx_page_mv": ({"bands": 8}, [])},
             "config.example.json": {},
         }
 
@@ -1394,6 +1511,7 @@ class TestRankingValidation:
             "document_text_semantic": ("hybrid_float_bm25", None),
             "document_visual_colpali": ("phased", None),
             "document_embeddinggemma2_sv": ("default", None),
+            "document_pplx_page_mv": ("default", None),
             "document_text_pplx": ("int8_int8", None),
             "lateon_mv": ("default", None),
             "video_colqwen_omni_mv_chunk_30s": ("default", None),

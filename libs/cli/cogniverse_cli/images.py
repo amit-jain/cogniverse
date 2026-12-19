@@ -90,10 +90,22 @@ _ROUTER_BUILD = (
     "deploy/gliclass/Dockerfile",
     ".",
 )
+# The pplx page embedder runs the model's own code on the torch build of its
+# device, like the router.
+_PAGE_EMBED_BUILD = (
+    {
+        "cpu": "cogniverse/pplx-page-embed",
+        "cuda": "cogniverse/pplx-page-embed-cuda",
+        "rocm": "cogniverse/pplx-page-embed-rocm",
+    },
+    "deploy/pplx_page_embed/Dockerfile",
+    ".",
+)
 DEVICE_IMAGE_BUILDS = {
     "vllm_asr": _VLLM_AUDIO_BUILD,
     "vllm_omni_embed": _VLLM_AUDIO_BUILD,
     "gliclass": _ROUTER_BUILD,
+    "pplx_page_embed": _PAGE_EMBED_BUILD,
 }
 # colpali and the DenseOn dense embedder are served by stock vLLM, not
 # built here:
@@ -122,6 +134,7 @@ IMAGE_DOCKERFILES = {
     "clap_embed": "deploy/clap_embed/Dockerfile",
     "face_embed": "deploy/face_embed/Dockerfile",
     "gliclass": "deploy/gliclass/Dockerfile",
+    "pplx_page_embed": "deploy/pplx_page_embed/Dockerfile",
     "vllm_audio": "deploy/vllm_audio/Dockerfile",
     "finetuning": "deploy/finetuning/Dockerfile",
 }
@@ -174,6 +187,12 @@ IMAGE_INPUT_PATHS = {
         IMAGE_DOCKERFILES["gliclass"],
         "deploy/gliclass/requirements.txt",
         "libs/cli/cogniverse_cli/modal_inference/servers/gliclass.py",
+        ".dockerignore",
+    ),
+    "pplx_page_embed": (
+        IMAGE_DOCKERFILES["pplx_page_embed"],
+        "deploy/pplx_page_embed/requirements.txt",
+        "libs/cli/cogniverse_cli/modal_inference/servers/pplx_page.py",
         ".dockerignore",
     ),
     "vllm_audio": (

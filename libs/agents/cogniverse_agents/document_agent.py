@@ -752,12 +752,9 @@ class DocumentAgent(
         return results
 
     async def _search_hybrid(self, query: str, limit: int) -> List[DocumentResult]:
-        """
-        Combine visual and text search results using Reciprocal Rank Fusion
-
-        RRF score = sum(1 / (k + rank_i)) across all ranking lists
-        """
-        logger.info("🔀 Using hybrid strategy (visual + text fusion)")
+        """The documents of the visual and the text search, each on the better
+        of its two ranks."""
+        logger.info("🔀 Using hybrid strategy (visual + text)")
 
         # Execute both searches concurrently (each offloads its blocking HTTP
         # call), so hybrid latency is max(visual, text), not their sum.
@@ -766,10 +763,8 @@ class DocumentAgent(
             self._search_text(query, limit),
         )
 
-        # Apply Reciprocal Rank Fusion
         fused_results = self._fuse_results(visual_results, text_results, limit)
 
-        # Mark as hybrid
         for result in fused_results:
             result.strategy_used = "hybrid"
 
@@ -782,50 +777,32 @@ class DocumentAgent(
         limit: int,
         k: int = 60,
     ) -> List[DocumentResult]:
+        """The first ``limit`` documents of the two searches by the better of
+        each document's ranks, scored ``1 / (k + rank)``.
+
+        The visual search holds only the documents that have pages, so a
+        document is not credited for being in both. On the same rank the text
+        search's document comes first. A document both found keeps its page
+        and takes the text search's window.
         """
-        Reciprocal Rank Fusion algorithm
-
-        RRF score = sum(1 / (k + rank_i)) across all ranking lists
-
-        Args:
-            visual_results: Results from visual strategy
-            text_results: Results from text strategy
-            limit: Maximum results to return
-            k: RRF constant (default 60)
-
-        Returns:
-            Fused and sorted results
-        """
-        scores = {}
-        doc_objects = {}
-
-        # Add visual results
+        placed: Dict[str, tuple] = {}
+        found: Dict[str, DocumentResult] = {}
+        for rank, result in enumerate(text_results, 1):
+            placed[result.document_id] = (rank, 0)
+            found[result.document_id] = result
         for rank, result in enumerate(visual_results, 1):
             doc_id = result.document_id
-            scores[doc_id] = scores.get(doc_id, 0) + 1 / (k + rank)
-            if doc_id not in doc_objects:
-                doc_objects[doc_id] = result
+            placed[doc_id] = min(placed.get(doc_id, (rank, 1)), (rank, 1))
+            text_result = found.get(doc_id)
+            if text_result is not None:
+                result.content_preview = text_result.content_preview
+                result.metadata = {**result.metadata, **text_result.metadata}
+            found[doc_id] = result
 
-        # Add text results. A document both legs found keeps its page and
-        # takes the text leg's window.
-        for rank, result in enumerate(text_results, 1):
-            doc_id = result.document_id
-            scores[doc_id] = scores.get(doc_id, 0) + 1 / (k + rank)
-            if doc_id not in doc_objects:
-                doc_objects[doc_id] = result
-            else:
-                found = doc_objects[doc_id]
-                found.content_preview = result.content_preview
-                found.metadata = {**found.metadata, **result.metadata}
-
-        # Sort by RRF score
-        fused = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-
-        # Return top results with updated scores
         results = []
-        for doc_id, rrf_score in fused[:limit]:
-            doc = doc_objects[doc_id]
-            doc.relevance_score = rrf_score
+        for doc_id in sorted(placed, key=placed.__getitem__)[:limit]:
+            doc = found[doc_id]
+            doc.relevance_score = 1 / (k + placed[doc_id][0])
             results.append(doc)
 
         return results

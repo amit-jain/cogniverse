@@ -1131,6 +1131,7 @@ QueryEncoderFactory.get_supported_profiles(config=system_config)
 | `ColPaliQueryEncoder(...)` / `ColQwenQueryEncoder(...)` | — | Thin factory functions over `ColPaliFamilyQueryEncoder` with `model_loader="colpali"`/`"colqwen"` |
 | `ClapTextQueryEncoder` | CLAP | Single-vector 512-d; remote via the `clap_embed` sidecar's `/embed/text`; text in the space of the stored acoustic embeddings |
 | `EmbeddingGemma2QueryEncoder` | EmbeddingGemma 2 | Single-vector 768-d; remote via `vllm_omni_embed` with the `task: search result | query: ` prompt; built for `model_loader: embeddinggemma2` profiles and as the service text encoder for fields `vllm_omni_embed` embeds; `encode_image(image)` embeds a query photo (sent as PNG) for photo-to-photo search |
+| `PplxPageQueryEncoder` | pplx-embed-v2-context | The query's 8-bit vector as a one-row matrix (`multi_vector`), so MaxSim over a page's band vectors is its best band; remote via `pplx_page_embed`; built for `model_loader: pplx_page` profiles |
 
 `QueryEncoderFactory.create_for_profile(profile, profile_config, config)` is
 the one place a profile becomes a query encoder; `create_encoder` looks the
@@ -2420,6 +2421,7 @@ is_remote_only_model("TomoroAI/tomoro-colqwen3-embed-4b")  # True
 | `colqwen` | `ColQwenModelLoader` | `RemoteColPaliLoader` |
 | `embeddinggemma2` | — (remote only) | `RemoteEmbeddingGemma2Loader` |
 | `pplx_embed` | — (remote only) | `RemotePplxEmbedLoader` |
+| `pplx_page` | — (remote only) | `RemotePplxPageLoader` |
 | `colbert` | `ColBERTModelLoader` | `RemoteColBERTLoader` |
 | `whisper` | — | `RemoteWhisperLoader` |
 
@@ -2721,6 +2723,22 @@ spans of at most 6,000 characters that tile the text, each ending after the
 last whitespace in its final fifth when there is one. `INT8_VECTOR_LOADERS`
 names the loaders whose encoders return 8-bit values.
 
+### RemotePplxPageLoader (model_loaders.py)
+
+Selected by `model_loader: pplx_page`; remote only, on the `pplx_page_embed`
+service. The profile's `model_config.bands` (one of `PPLX_PAGE_BAND_COUNTS`:
+1, 2, 4, 8, 16, 32) is how many horizontal bands each page is embedded as, and
+is part of the loaded model's cache key. `embed_image(path)` returns the
+page's band vectors top to bottom, int8, one row per band;
+`encode_query(query)` returns the query's vector as one int8 row.
+
+`RemoteInferenceClient.embed_page_bands(data, mime, bands, timeout=...)` posts
+the image as one base64 `image_url` message with `bands` to the service's
+`/v1/embeddings`, in a single attempt. A reply with no rows, more than `bands`
+rows, rows out of order, the wrong width, or a value that is not a whole
+number in [-128, 127] (`served_int8`) raises `ValueError`. Failures follow
+`embed_messages`.
+
 ### RemoteEmbeddingGemma2Loader (model_loaders.py)
 
 Selected by `model_loader: embeddinggemma2`. The profile's `modalities`
@@ -2853,8 +2871,10 @@ Registered: [<sorted names>]`.
 embedding types. Profile types are the types of the shipped profiles in
 `configs/config.json` `backend.profiles`. `model_loader` must be one of
 `model_loaders.EMBEDDING_MODEL_LOADERS` (`colbert`, `colpali`, `colqwen`,
-`embeddinggemma2`, `pplx_embed`), and is required for every type whose shipped profiles all name one,
-so a profile ingestion cannot embed with is refused at creation.
+`embeddinggemma2`, `pplx_embed`, `pplx_page`), and is required for every type whose shipped profiles all name one,
+so a profile ingestion cannot embed with is refused at creation. A `pplx_page`
+profile must be a `document` profile segmented by
+`DocumentVisualSegmentationStrategy` and name `model_config.bands`.
 `process_type`, when set, must be one of `unified_config.PROCESS_TYPES`
 (`direct_video`, `frame_based`, `video_chunks`), and `extra_config` keys may
 not name a profile field. `default_ranking` must name a rank profile of the

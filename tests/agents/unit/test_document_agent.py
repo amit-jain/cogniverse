@@ -536,41 +536,58 @@ class TestDocumentAgent:
                     assert result.strategy_used == "hybrid"
 
     def test_fuse_results(self):
-        """Test Reciprocal Rank Fusion algorithm"""
-        visual_results = [
-            DocumentResult(
-                document_id="doc_001",
-                document_url="url1",
-                title="Doc 1",
-                relevance_score=0.9,
-            ),
-            DocumentResult(
-                document_id="doc_002",
-                document_url="url2",
-                title="Doc 2",
-                relevance_score=0.8,
-            ),
-        ]
+        """A document takes the better of its two ranks; on the same rank the
+        text search's document comes first."""
+
+        def found(doc_id, **fields):
+            return DocumentResult(
+                document_id=doc_id,
+                document_url=f"url/{doc_id}",
+                title=doc_id,
+                relevance_score=0.5,
+                **fields,
+            )
+
+        visual_results = [found("doc_001", page_number=4), found("doc_002")]
         text_results = [
-            DocumentResult(
-                document_id="doc_002",
-                document_url="url2",
-                title="Doc 2",
-                relevance_score=0.85,
-            ),
-            DocumentResult(
-                document_id="doc_003",
-                document_url="url3",
-                title="Doc 3",
-                relevance_score=0.7,
-            ),
+            found("doc_002", content_preview="window", metadata={"full_text": "w"}),
+            found("doc_003"),
         ]
 
         fused = self.agent._fuse_results(visual_results, text_results, limit=10, k=60)
 
-        # doc_002 appears in both lists, should be ranked highest
-        assert len(fused) == 3
-        assert fused[0].document_id == "doc_002"  # Appears in both, highest RRF score
+        assert [(r.document_id, r.relevance_score) for r in fused] == [
+            ("doc_002", 1 / 61),
+            ("doc_001", 1 / 61),
+            ("doc_003", 1 / 62),
+        ]
+        assert [(r.page_number, r.content_preview, r.metadata) for r in fused[:2]] == [
+            (None, "window", {"full_text": "w"}),
+            (4, "", {}),
+        ]
+
+    def test_a_document_both_searches_hold_gets_no_credit_twice(self):
+        """Pages index PDFs only. A note the text search ranks first stays
+        above the PDFs that the page search and the text search both return."""
+
+        def found(doc_id):
+            return DocumentResult(
+                document_id=doc_id,
+                document_url=f"url/{doc_id}",
+                title=doc_id,
+                relevance_score=0.5,
+            )
+
+        visual_results = [found("pdf_a"), found("pdf_b")]
+        text_results = [found("note"), found("pdf_a"), found("note_2"), found("pdf_b")]
+
+        fused = self.agent._fuse_results(visual_results, text_results, limit=3, k=60)
+
+        assert [(r.document_id, r.relevance_score) for r in fused] == [
+            ("note", 1 / 61),
+            ("pdf_a", 1 / 61),
+            ("pdf_b", 1 / 62),
+        ]
 
     @pytest.mark.asyncio
     async def test_search_documents_auto_strategy(self):

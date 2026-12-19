@@ -342,6 +342,8 @@ def test_model_image_markers_cover_every_model_service() -> None:
         "cogniverse/gliclass",
         "cogniverse/clap-embed",
         "cogniverse/face-embed",
+        "cogniverse/pplx-page-embed",
+        "deploy/pplx_page_embed/Dockerfile",
         "deploy/pylate/Dockerfile",
         "deploy/gliner/Dockerfile",
         "deploy/gliclass/Dockerfile",

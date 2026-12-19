@@ -255,6 +255,11 @@ inference:
   gliclass:
     device: rocm
 
+  # When enabled, the page embedder runs on the GPU, in the image built on
+  # the vLLM ROCm image.
+  pplx_page_embed:
+    device: rocm
+
   # PyLate pods reuse the locally built cogniverse/pylate image — the
   # build bakes the host's torch backend (rocm here), so no per-device
   # image override is needed. device: rocm still drives the kfd/dri
@@ -349,6 +354,16 @@ inference:
       - "8192"
       - "--gpu-memory-utilization"
       - "0.05"
+    # Measured on this image: 5.7 GiB peak while the engine captures its 51
+    # graph sizes, 5.1 GiB ready; /health answers 10 minutes after the
+    # container starts.
+    resources:
+      limits:
+        memory: "7Gi"
+      requests:
+        memory: "7Gi"
+    livenessProbe:
+      initialDelaySeconds: 900
 
   # Helm replaces lists, so this repeats every base extraArg.
   vllm_omni_embed:
@@ -410,7 +425,7 @@ config:
   defaultProfiles:
     video: video_embeddinggemma2_sv_chunk_30s
     image: image_embeddinggemma2_sv
-    audio: audio_embeddinggemma2
+    audio: audio_clap_semantic
     document: document_embeddinggemma2_sv
   defaultProfilesBeside:
     document:
