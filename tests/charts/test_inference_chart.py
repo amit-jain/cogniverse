@@ -501,9 +501,10 @@ def test_rocm_overlay_runs_the_router_on_the_gpu():
     assert _inference_env(deps, "gliclass")["DEVICE"] == "cuda"
 
 
-def test_no_shipped_values_file_runs_the_page_embedder():
-    """The page embedder is opt-in: no shipped composition renders its pod or
-    hands the runtime its URL."""
+def test_only_the_rocm_overlay_runs_the_page_embedder():
+    """The ROCm overlay serves the default document profile's page embedder:
+    it renders the pod and hands the runtime its URL. The base values and the
+    k3s overlay alone render neither."""
     rendered = {}
     for values in (None, "values.k3s.yaml", ("values.k3s.yaml", "values.rocm.yaml")):
         docs = _render(values=values)
@@ -515,17 +516,35 @@ def test_no_shipped_values_file_runs_the_page_embedder():
     assert rendered == {
         "None": (False, False),
         "values.k3s.yaml": (False, False),
-        "('values.k3s.yaml', 'values.rocm.yaml')": (False, False),
+        "('values.k3s.yaml', 'values.rocm.yaml')": (True, True),
     }
 
 
+def test_the_rocm_document_default_needs_the_page_embedder():
+    """The overlay's document default embeds pages with pplx_page_embed, so
+    the overlay without that service is refused."""
+    stderr = _composition_failure(
+        ("values.rocm.yaml",), "inference.pplx_page_embed.enabled=false"
+    )
+
+    assert stderr == (
+        "config.defaultProfiles.document=document_pplx_page_mv binds "
+        "inference_services.embedding to pplx_page_embed: set "
+        "inference.pplx_page_embed.enabled=true or "
+        "inference.pplx_page_embed.externalUrl"
+    ), stderr
+
+
 @pytest.mark.parametrize(
-    "values, device",
-    [("values.k3s.yaml", "cpu"), (("values.k3s.yaml", "values.rocm.yaml"), "rocm")],
+    "values, device, cpu_request",
+    [
+        ("values.k3s.yaml", "cpu", "1"),
+        (("values.k3s.yaml", "values.rocm.yaml"), "rocm", "500m"),
+    ],
     ids=["k3s", "k3s-rocm"],
 )
 def test_an_enabled_page_embedder_serves_its_pinned_checkpoint_on_its_device(
-    values, device
+    values, device, cpu_request
 ):
     """Enabled, the page embedder runs the image built for the overlay's
     device, warms and serves the checkpoint the spec and the server both pin
@@ -575,7 +594,7 @@ def test_an_enabled_page_embedder_serves_its_pinned_checkpoint_on_its_device(
     assert container["readinessProbe"]["httpGet"] == {"path": "/health", "port": 8080}
     assert container["resources"] == {
         "limits": {"cpu": "4", "memory": "6Gi"},
-        "requests": {"cpu": "1", "memory": "6Gi"},
+        "requests": {"cpu": cpu_request, "memory": "6Gi"},
     }
     assert base["enabled"] is False
     assert _service_urls(docs)["pplx_page_embed"] == (
@@ -1215,7 +1234,7 @@ def test_rocm_overlay_selects_the_shipped_default_video_and_image_profiles():
         "image": {"profile": "image_embeddinggemma2_sv"},
         "audio": {"profile": "audio_clap_semantic"},
         "document": {
-            "profile": "document_embeddinggemma2_sv",
+            "profile": "document_pplx_page_mv",
             "beside": ["document_text_semantic"],
         },
         "code": {"profile": "code_lateon_mv"},
@@ -1682,9 +1701,9 @@ def test_an_audio_default_bound_to_an_undeployed_service_is_refused():
     ("set_args", "message"),
     [
         (
-            ("config.defaultProfilesBeside.document={document_embeddinggemma2_sv}",),
+            ("config.defaultProfilesBeside.document={document_pplx_page_mv}",),
             "config.defaultProfilesBeside.document repeats "
-            "config.defaultProfiles.document=document_embeddinggemma2_sv",
+            "config.defaultProfiles.document=document_pplx_page_mv",
         ),
         (
             ("config.defaultProfilesBeside.document={document_text_pplx}",),
@@ -2457,6 +2476,7 @@ def test_rocm_overlay_wires_tunableop_env_on_rocm_pods_only():
         "colbert_pylate",
         "code_colbert_pylate",
         "vllm_omni_embed",
+        "pplx_page_embed",
     }, rocm_pods
     # These replay their results file without tuning new shapes: their step
     # lengths vary (batched mixes, or eager-mode prompts), and tuning an
@@ -3367,6 +3387,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "colbert_pylate": "pylate",
             "denseon": "vllm-embed",
             "gliner": "gliner",
+            "pplx_page_embed": "pplx-page-embed",
             "vllm_asr": "vllm-transcription",
             "vllm_llm_pro": "vllm-chat",
             "vllm_omni_embed": "vllm-embed",
@@ -3377,6 +3398,7 @@ def test_shipped_profiles_render_exactly_these_inference_containers():
             "colbert_pylate": "pylate",
             "denseon": "vllm-embed",
             "gliner": "gliner",
+            "pplx_page_embed": "pplx-page-embed",
             "vllm_asr": "vllm-transcription",
             "vllm_llm_pro": "vllm-chat",
             "vllm_llm_student": "vllm-chat",

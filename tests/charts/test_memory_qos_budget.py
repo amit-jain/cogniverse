@@ -72,10 +72,38 @@ def _resident_containers(documents: list[dict]) -> list[tuple[str, str, dict]]:
     return containers
 
 
-def _is_inference(workload_name: str) -> bool:
-    return "-vllm-" in workload_name or workload_name.endswith(
-        ("-denseon", "-gliner", "-clap-embed", "-colbert-pylate", "-face-embed")
-    )
+def _inference_workloads(documents: list[dict]) -> set[str]:
+    """The resident workloads the chart labels as inference services."""
+    return {
+        document["metadata"]["name"]
+        for document in documents
+        if document.get("kind") in RESIDENT_KINDS
+        and (document["metadata"].get("labels") or {})
+        .get("app.kubernetes.io/component", "")
+        .startswith("inference-")
+    }
+
+
+def test_inference_workloads_are_found_by_their_component_label():
+    """Any workload labelled inference-<service> is an inference workload,
+    whatever its name; a job or an unlabelled workload is not."""
+
+    def workload(kind: str, name: str, component: str | None) -> dict:
+        labels = {"app.kubernetes.io/component": component} if component else {}
+        return {"kind": kind, "metadata": {"name": name, "labels": labels}}
+
+    documents = [
+        workload("Deployment", "cogniverse-new-embedder", "inference-new_embedder"),
+        workload("StatefulSet", "cogniverse-vllm-thing", "inference-vllm_thing"),
+        workload("Deployment", "cogniverse-runtime", "runtime"),
+        workload("Deployment", "cogniverse-unlabelled", None),
+        workload("Job", "cogniverse-warm", "inference-warm"),
+    ]
+
+    assert _inference_workloads(documents) == {
+        "cogniverse-new-embedder",
+        "cogniverse-vllm-thing",
+    }
 
 
 def test_every_resident_container_reserves_the_memory_it_may_take():
@@ -122,11 +150,12 @@ def test_cluster_service_limits_stay_within_the_gpu_budget_reservation():
     """
     documents = _render()
     reserved = RESERVED_GIB["cluster services"]
+    inference = _inference_workloads(documents)
 
     total = 0.0
     breakdown = []
     for workload, container_name, container in _resident_containers(documents):
-        if _is_inference(workload):
+        if workload in inference:
             continue
         limit = _quantity_gib(
             ((container.get("resources") or {}).get("limits") or {}).get("memory")
@@ -314,9 +343,9 @@ def test_modal_llm_serving_fits_the_host_the_overlay_targets():
     """
     total = _scheduled_memory_gib(_render_as_deployed("values.modal-llm.yaml"))
 
-    assert total == 89.375, (
+    assert total == 95.375, (
         f"resident memory requests under Modal chat serving are {total:.2f}Gi, "
-        "not the pinned 89.375Gi"
+        "not the pinned 95.375Gi"
     )
     assert total <= SYSTEM_RAM_GIB, (
         f"the release requests {total:.2f}Gi but the host has "
@@ -337,9 +366,9 @@ def test_local_chat_serving_fits_this_host_and_modal_returns_the_student():
         f"the Modal overlay returns {local - modal:.2f}Gi, not the 24Gi its "
         "own header claims"
     )
-    assert local == 113.375, (
+    assert local == 119.375, (
         f"resident memory requests under local chat serving are {local:.2f}Gi, "
-        "not the pinned 113.375Gi"
+        "not the pinned 119.375Gi"
     )
     assert local <= SYSTEM_RAM_GIB
 
@@ -423,9 +452,9 @@ K3S_SYSTEM_CORES = 0.2
 NODE_CORES = 32.0
 # What a teacher run stops for room (argo.optimization.teacherRun.pauses at
 # their rocm requests: vllm_llm_pro 20Gi, vllm_omni_embed 8Gi, vllm_asr 6Gi,
-# code_colbert_pylate 2Gi, two 2Gi ingestors; vllm_colpali is off) and what
-# it starts (the teacher, 20Gi).
-TEACHER_RUN_FREES_GIB = 40.0
+# code_colbert_pylate 2Gi, pplx_page_embed 6Gi, two 2Gi ingestors;
+# vllm_colpali is off) and what it starts (the teacher, 20Gi).
+TEACHER_RUN_FREES_GIB = 46.0
 TEACHER_GIB = 20.0
 
 
@@ -484,9 +513,9 @@ def test_this_host_runs_the_release_a_workflow_step_and_a_teacher_run():
     step_gib, _ = _step(documents)
     budget = _host_budget(total, _trainer_gib(documents), step_gib)
 
-    assert (total, _trainer_gib(documents), step_gib) == (113.375, 5813 / 1024, 0.75)
+    assert (total, _trainer_gib(documents), step_gib) == (119.375, 5813 / 1024, 0.75)
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 116.262,
+        "serving": 122.262,
         "teacher run": 96.262,
         "router run": 81.188,
     }
@@ -504,7 +533,7 @@ def test_this_host_has_the_cpu_for_serving_and_a_workflow_step(tmp_path):
     serving = _scheduled_cores(documents) + K3S_SYSTEM_CORES
     _, step_cores = _step(documents)
 
-    assert (round(serving, 2), step_cores) == (30.2, 1.0)
+    assert (round(serving, 2), step_cores) == (30.7, 1.0)
     assert serving + step_cores <= NODE_CORES
 
 
@@ -558,9 +587,9 @@ def test_an_overlay_past_the_host_is_caught(tmp_path):
     total = _scheduled_memory_gib(documents)
     budget = _host_budget(total, 12.0, _step(documents)[0])
 
-    assert total == 123.875
+    assert total == 129.875
     assert {name: round(gib, 3) for name, gib in budget.items()} == {
-        "serving": 126.762,
+        "serving": 132.762,
         "teacher run": 106.762,
         "router run": 98.012,
     }

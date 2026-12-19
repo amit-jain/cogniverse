@@ -393,7 +393,7 @@ the server refuses as too long fails its document. Used by the
 | Endpoint | `POST /v1/embeddings` with `{"model", "input": [texts]}` (at most 16 query texts of 8,000 characters) or `{"model", "messages": [one user message holding one base64 `image_url`], "bands": n}`; `GET /health` |
 | NodePort | 29015 |
 | Memory | 6 GiB request and limit (measured on ROCm: 4.7 GiB peak at load, 3.7 GiB after 1,360 pages; 2.5 GiB of GPU memory) |
-| Default state | disabled in every values file; `values.rocm.yaml` sets its device. Set `inference.pplx_page_embed.enabled=true` to serve it. Served only by the cluster |
+| Default state | enabled on the GPU by `values.rocm.yaml`, for its default document profile; disabled in `values.yaml`, `values.k3s.yaml` and `values.cuda.yaml`. Served only by the cluster |
 
 The model reads a page image whole and returns one vector for each of
 `bands` horizontal bands of it (1, 2, 4, 8, 16 or 32), top to bottom, and one
@@ -761,16 +761,16 @@ acoustic embedder and select no video, image or audio profile;
 |---|---|---|---|---|
 | `values.yaml` | none | none | none | `document_text_semantic` |
 | `values.k3s.yaml` | none | none | `audio_clap_semantic` | `document_text_semantic` |
-| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_embeddinggemma2_sv` (`document_text_semantic`) |
+| `values.rocm.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_embeddinggemma2_sv` | `audio_clap_semantic` | `document_pplx_page_mv` (`document_text_semantic`) |
 | `values.cuda.yaml` | `video_embeddinggemma2_sv_chunk_30s` | `image_colpali_mv` | `audio_clap_semantic` | `document_visual_colpali` (`document_text_semantic`) |
 
-On the ROCm host video, photos and document pages embed with EmbeddingGemma 2
-(`vllm_omni_embed`): `document_embeddinggemma2_sv` stores one vector per
-rendered PDF page. Audio stays on `audio_clap_semantic`: `clap_embed` is
+On the ROCm host video and photos embed with EmbeddingGemma 2
+(`vllm_omni_embed`), and document pages with `pplx_page_embed`:
+`document_pplx_page_mv` stores 8 band vectors per rendered PDF page as sign
+bits. `document_embeddinggemma2_sv` (one EmbeddingGemma 2 vector per page) is
+no values file's default. Audio stays on `audio_clap_semantic`: `clap_embed` is
 deployed there as the voice detector of the video and audio profiles, and
 `audio_embeddinggemma2` is deployed beside it without being the default.
-`document_pplx_page_mv` is no values file's default; a tenant that selects it
-needs `pplx_page_embed` enabled.
 
 The 30-second profile's chunk descriptions bind `vllm_llm_pro`, which both
 overlays enable. On the ROCm host the pro model takes ColPali's share of the

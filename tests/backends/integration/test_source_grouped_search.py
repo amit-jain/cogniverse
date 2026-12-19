@@ -497,6 +497,7 @@ class TestSourceIdentityAttribute:
             "audio_embeddinggemma2": "audio_id",
             "code_lateon_mv": "code_id",
             "document_embeddinggemma2_sv": "document_id",
+            "document_pplx_page_mv": "document_id",
             "document_text": "document_id",
             "document_text_pplx": "document_id",
             "document_visual": "document_id",

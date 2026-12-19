@@ -73,9 +73,9 @@ _FRAME_VIDEO = {"video": {"profile": "video_colpali_smol500_mv_frame"}}
 _CLAP_AUDIO = {"audio": {"profile": "audio_clap_semantic"}}
 # A document default; the page profiles index the text profile beside them.
 _TEXT_DOCUMENT = {"document": {"profile": "document_text_semantic"}}
-_GEMMA_DOCUMENT = {
+_PAGE_BAND_DOCUMENT = {
     "document": {
-        "profile": "document_embeddinggemma2_sv",
+        "profile": "document_pplx_page_mv",
         "beside": ["document_text_semantic"],
     }
 }
@@ -96,7 +96,7 @@ _SELECTED = {
     **_SELECTED_VIDEO,
     **_SELECTED_IMAGE,
     **_CLAP_AUDIO,
-    **_GEMMA_DOCUMENT,
+    **_PAGE_BAND_DOCUMENT,
     **_SELECTED_TEXT,
 }
 

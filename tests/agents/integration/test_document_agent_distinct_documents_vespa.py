@@ -34,6 +34,10 @@ from cogniverse_agents.document_agent import (
     DocumentAgent,
     DocumentAgentDeps,
 )
+from cogniverse_agents.search.vespa_query import (
+    maxsim_profile_ranking,
+    maxsim_query_inputs,
+)
 from cogniverse_core.common.tenant_utils import SYSTEM_TENANT_ID
 from cogniverse_core.query.encoders import QueryEncoderFactory
 from cogniverse_core.registries.backend_registry import BackendRegistry
@@ -104,7 +108,7 @@ VISUAL_DOCUMENTS = {
 # puts stonewall's best window first).
 TEXT_ORDER = ["driveway", "stonewall", "gym", "campfire", "kitchen"]
 BEST_WINDOW = {"stonewall": 0, "driveway": 0, "campfire": 1, "kitchen": 0, "gym": 1}
-VISUAL_ORDER = ["yard", "driveway", "stonewall", "gym", "campfire"]
+VISUAL_ORDER = ["driveway", "yard", "stonewall", "gym", "campfire"]
 BEST_PAGE = {"driveway": 1, "yard": 1, "stonewall": 3, "campfire": 1, "gym": 1}
 
 
@@ -215,11 +219,11 @@ def _ingest(
             "embedding_model": settings["embedding_model"],
             "embedding_type": settings["embedding_type"],
             "model_loader": settings["model_loader"],
-            **(
-                {"modalities": settings["modalities"]}
-                if "modalities" in settings
-                else {}
-            ),
+            **{
+                key: settings[key]
+                for key in ("modalities", "model_config")
+                if key in settings
+            },
             "schema_name": schema,
             "remote_inference_url": service_url,
         },
@@ -422,14 +426,10 @@ def _ungrouped_hits(corpus, agent, strategy: str) -> list[dict]:
         )
     else:
         embedding = np.asarray(agent.query_encoder.encode(QUERY), dtype=np.float32)
-        binary = np.packbits(embedding > 0).astype(np.int8)
+        ranking = maxsim_profile_ranking(VISUAL_PROFILE, {"backend": _BACKEND})
         params.update(
             yql=f"select * from {schema} where true",
-            **{
-                "ranking.profile": PROFILES[VISUAL_PROFILE]["default_ranking"],
-                "input.query(qt)": embedding.tolist(),
-                "input.query(qtb)": binary.tolist(),
-            },
+            **{"ranking.profile": ranking, **maxsim_query_inputs(ranking, embedding)},
         )
     response = requests.post(
         f"http://localhost:{corpus['http_port']}/search/", json=params, timeout=30
@@ -457,7 +457,7 @@ def _page_id(document_id: str, page_number: int) -> str:
 def test_agent_groups_by_each_document_schema_identity_field():
     assert (TEXT_SCHEMA, VISUAL_SCHEMA) == (
         "document_text",
-        "document_embeddinggemma2_sv",
+        "document_pplx_page_mv",
     )
     for base in (TEXT_SCHEMA, VISUAL_SCHEMA):
         assert load_raw_schema_json(base)["document_mapping"]["id"] == (
@@ -480,8 +480,8 @@ def test_corpus_puts_top_windows_and_pages_in_fewer_documents(agent, corpus):
         for hit in _ungrouped_hits(corpus, agent, "visual")[:4]
     ]
     assert top_pages == [
-        _page_id("yard", 1),
         _page_id("driveway", 1),
+        _page_id("yard", 1),
         _page_id("driveway", 2),
         _page_id("yard", 2),
     ]
@@ -552,19 +552,19 @@ async def test_visual_returns_limit_distinct_documents_by_best_page(
 async def test_hybrid_fuses_per_document_rankings(agent):
     results = await agent.search_documents(QUERY, strategy="hybrid", limit=3)
 
-    # visual [yard, driveway, stonewall] and text [stonewall, driveway, gym]:
+    # visual [driveway, yard, stonewall] and text [stonewall, driveway, gym]:
     # each document on the better of its ranks, the text search's first on a
-    # tie, is [stonewall, yard, driveway]; the two with text then trade places
+    # tie, is [stonewall, driveway, yard]; the two with text then trade places
     # into LateOn's order of them and the page-only one keeps its place.
     assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("driveway", 1 / 62),
-        ("yard", 1 / 61),
+        ("driveway", 1 / 61),
         ("stonewall", 1 / 61),
+        ("yard", 1 / 62),
     ]
     assert [(r.strategy_used, r.page_number) for r in results] == [
         ("hybrid", 1),
-        ("hybrid", 1),
         ("hybrid", 3),
+        ("hybrid", 1),
     ]
 
 
@@ -579,8 +579,8 @@ async def test_hybrid_with_limit_two_keeps_two_documents(agent):
 
     # the three-document fusion above, cut to two after LateOn's order
     assert [(r.document_id, r.relevance_score) for r in results] == [
-        ("driveway", 1 / 62),
-        ("yard", 1 / 61),
+        ("driveway", 1 / 61),
+        ("stonewall", 1 / 61),
     ]
 
 
@@ -629,8 +629,8 @@ async def test_concurrent_searches_each_get_their_own_documents(
         expected[strategy][:limit]
         if strategy != "hybrid"
         else {
-            3: ["driveway", "yard", "stonewall"],
-            2: ["driveway", "yard"],
+            3: ["driveway", "stonewall", "yard"],
+            2: ["driveway", "stonewall"],
         }[limit]
         for strategy, limit in calls
     ]
@@ -650,16 +650,17 @@ async def test_vespa_down_raises_with_the_endpoint(strategy, config_manager):
 
 @pytest.mark.asyncio
 async def test_vespa_down_fails_a_page_search_with_the_endpoint(config_manager):
-    import httpr
-
     dead_port = 29071
     agent = _agent(dead_port, config_manager)
 
-    with pytest.raises(httpr.ConnectError) as excinfo:
+    with pytest.raises(requests.ConnectionError) as excinfo:
         await agent.search_documents(QUERY, strategy="visual", limit=3)
 
     assert str(excinfo.value) == (
-        f"error sending request for url (http://localhost:{dead_port}/search/)"
+        f"HTTPConnectionPool(host='localhost', port={dead_port}): Max retries "
+        'exceeded with url: /search/ (Caused by NewConnectionError("HTTPConnection'
+        f"(host='localhost', port={dead_port}): Failed to establish a new "
+        'connection: [Errno 111] Connection refused"))'
     )
 
 
